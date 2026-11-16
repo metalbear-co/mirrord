@@ -224,6 +224,15 @@ pub struct ExperimentalConfig {
         deprecated = "`guard_std_fds` is deprecated and enabled by default."
     )]
     pub guard_std_fds: bool,
+
+    /// ### _experimental_ use_intproxy_2 {#experimental-use_intproxy_2}
+    ///
+    /// Runs the session on the rewritten internal proxy, which is still in development and does
+    /// not support every feature yet.
+    ///
+    /// Defaults to `false`.
+    #[config(default = false)]
+    pub use_intproxy_2: bool,
 }
 
 impl CollectAnalytics for &ExperimentalConfig {
@@ -256,6 +265,7 @@ impl CollectAnalytics for &ExperimentalConfig {
             analytics.add("go_asmcgocall", go_asmcgocall);
         }
         analytics.add("guard_std_fds", self.guard_std_fds);
+        analytics.add("use_intproxy_2", self.use_intproxy_2);
     }
 }
 

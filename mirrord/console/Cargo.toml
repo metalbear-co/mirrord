@@ -23,7 +23,7 @@ required-features = ["binary"]
 [features]
 default = []
 binary = [
-    "dep:futures",
+	"dep:futures",
     "dep:mirrord-protocol",
     "dep:tracing",
     "dep:tracing-subscriber",
@@ -31,8 +31,8 @@ binary = [
     "mirrord-intproxy-protocol/codec-async"
 ]
 async-logger = [
+	"dep:futures",
     "mirrord-intproxy-protocol/codec-async",
-    "dep:futures",
     "dep:tokio",
     "dep:drain",
     "dep:tokio-util"
@@ -41,9 +41,8 @@ async-logger = [
 [dependencies]
 mirrord-intproxy-protocol = { path = "../intproxy/protocol", features = ["codec"] }
 mirrord-protocol = { path = "../protocol", optional = true }
-
-bincode.workspace = true
 futures = { workspace = true, optional = true }
+bincode.workspace = true
 log.workspace = true
 miette.workspace = true
 thiserror.workspace = true
