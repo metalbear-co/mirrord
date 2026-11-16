@@ -319,6 +319,8 @@ use regex::Regex;
 // `#[derive(Embed)]` in `ui_impl.rs` that's gated to release builds.
 #[cfg(debug_assertions)]
 use rust_embed as _;
+// Suppressor for the `unused-extern-crate` lint until the CLI runs `mirrord_intproxy_2`.
+use mirrord_intproxy_2 as _;
 use semver::Version;
 use tracing::{error, info, trace, warn};
 use which::which;
@@ -1297,7 +1299,12 @@ fn main() -> miette::Result<()> {
                 }
 
                 logging::init_intproxy_tracing_registry(&config).await?;
-                internal_proxy::proxy(config, port, watch, &user_data, shutdown_handler).await?
+                if config.experimental.use_intproxy_2 {
+                    internal_proxy::proxy2(config, port, watch, &user_data, shutdown_handler)
+                        .await?
+                } else {
+                    internal_proxy::proxy(config, port, watch, &user_data, shutdown_handler).await?
+                }
             }
             #[cfg(windows)]
             Commands::CrashMonitor { port, root_pid, .. } => {

@@ -3386,6 +3386,14 @@
             "boolean",
             "null"
           ]
+        },
+        "use_intproxy_2": {
+          "title": "_experimental_ use_intproxy_2 {#experimental-use_intproxy_2}",
+          "description": "Runs the session on the rewritten internal proxy, which is still in development and does\nnot support every feature yet.\n\nDefaults to `false`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "additionalProperties": false

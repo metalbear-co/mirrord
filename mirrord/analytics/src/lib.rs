@@ -393,7 +393,7 @@ impl ReportTarget {
 }
 
 /// Due to the drop nature using tokio::spawn, runtime must be started.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AnalyticsReporter {
     pub enabled: bool,
     error_only_send: bool,

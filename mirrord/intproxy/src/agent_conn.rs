@@ -198,11 +198,10 @@ impl AgentConnection {
 
         let (connection, reconnect) = match connect_info {
             AgentConnectInfo::Operator(session) => {
-                let connection =
-                    OperatorApi::connect_in_existing_session(config, session.clone(), analytics)
-                        .await?;
+                let client = OperatorApi::build_client(config, &session, analytics).await?;
+                let conn = OperatorApi::connect_target(&client, &session).await?;
                 (
-                    Connection::from_channel(connection.conn),
+                    Connection::from_channel(conn),
                     if session.allow_reconnect {
                         ReconnectFlow::ConnectInfo {
                             config: Box::new(config.clone()),

@@ -23,6 +23,7 @@ use mirrord_operator::{
     types::PaidFeatureGate,
 };
 use mirrord_progress::messages::AGENT_OPERATOR_HINT;
+use mirrord_protocol_api::client::ClientError;
 use mirrord_protocol_io::ProtocolError;
 use mirrord_tls_util::SecureChannelError;
 use mirrord_vpn::error::VpnError;
@@ -248,6 +249,12 @@ pub(crate) enum InternalProxyError {
     #[error("Initial ping pong with the agent failed: {0}")]
     #[diagnostic(help("{GENERAL_BUG}"))]
     InitialPingPongFailed(String),
+
+    #[error(transparent)]
+    ClientError(#[from] ClientError),
+
+    #[error(transparent)]
+    Intproxy2(#[from] mirrord_intproxy_2::Error),
 }
 
 /// Errors that can occur when executing the `mirrord operator setup` command.

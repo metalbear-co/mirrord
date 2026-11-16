@@ -5068,6 +5068,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "const-random",
+ "derive_more",
  "dotenvy",
  "drain",
  "dunce",
@@ -5095,6 +5096,7 @@ dependencies = [
  "mirrord-config",
  "mirrord-console",
  "mirrord-intproxy",
+ "mirrord-intproxy-2",
  "mirrord-intproxy-protocol",
  "mirrord-kube",
  "mirrord-layer-lib",
@@ -5473,6 +5475,23 @@ dependencies = [
  "utils-win",
  "uuid",
  "winapi",
+]
+
+[[package]]
+name = "mirrord-intproxy-2"
+version = "3.285.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "mirrord-config",
+ "mirrord-intproxy-protocol",
+ "mirrord-protocol",
+ "mirrord-protocol-api",
+ "nix 0.31.3",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

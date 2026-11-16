@@ -423,7 +423,7 @@ where
     Ok(Some(ConnectData {
         connect_info: AgentConnectInfo::Operator(session.clone()),
         connector: AgentConnector::Operator(OperatorConnector {
-            api: Box::new(api),
+            client: api.client().clone(),
             session,
             first_conn: Some(Box::new(conn)),
             failed: false,

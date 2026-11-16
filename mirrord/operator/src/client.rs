@@ -3401,13 +3401,13 @@ impl OperatorApi<PreparedClientCert> {
         }
     }
 
-    /// Connects to the target, reusing the given [`OperatorSession`].
-    #[tracing::instrument(level = Level::TRACE, skip(layer_config, reporter), ret, err)]
-    pub async fn connect_in_existing_session<R>(
+    /// Builds a new [`Client`] that can be used to connect to a target through the operator.
+    #[tracing::instrument(level = Level::TRACE, skip(layer_config, reporter), err)]
+    pub async fn build_client<R>(
         layer_config: &LayerConfig,
-        session: Box<OperatorSession>,
+        session: &OperatorSession,
         reporter: &mut R,
-    ) -> OperatorApiResult<OperatorSessionConnection>
+    ) -> OperatorApiResult<kube::Client>
     where
         R: Reporter,
     {
@@ -3427,22 +3427,14 @@ impl OperatorApi<PreparedClientCert> {
             .headers
             .push((HeaderName::from_static(CLIENT_CERT_HEADER), cert_header));
 
-        let client = ClientBuilder::try_from(config)
+        Ok(ClientBuilder::try_from(config)
             .map_err(KubeApiError::from)
             .map_err(OperatorApiError::CreateKubeClient)?
             .with_layer(&BufferLayer::new(1024))
             .with_layer(&RetryLayer::new(retry_policy_from_config(
                 &layer_config.startup_retry,
             )?))
-            .build();
-
-        let conn = Self::connect_target(&client, &session).await?;
-
-        Ok(OperatorSessionConnection {
-            conn,
-            session,
-            target_container_ports: Vec::new(),
-        })
+            .build())
     }
 
     /// Makes a websocket connection to the target of the given [`OperatorSession`], reusing this
@@ -3490,7 +3482,7 @@ impl OperatorApi<PreparedClientCert> {
 
     /// Creates websocket connection to the operator target.
     #[tracing::instrument(level = Level::TRACE, skip(client), err)]
-    async fn connect_target(
+    pub async fn connect_target(
         client: &Client,
         session: &OperatorSession,
     ) -> OperatorApiResult<OperatorConnection> {

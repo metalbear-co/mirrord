@@ -85,9 +85,10 @@ impl AgentConnector {
 /// The first connection is established while the session is set up and parked in
 /// [`Self::first_conn`], to be handed out on the first [`connect`](AgentConnector::connect) call.
 /// Reconnects go through [`OperatorApi::connect_to_session`], reusing [`Self::session`].
-#[derive(Debug)]
+#[derive(derive_more::Debug)]
 pub(crate) struct OperatorConnector {
-    pub(crate) api: Box<OperatorApi<PreparedClientCert>>,
+    #[debug(skip)]
+    pub(crate) client: kube::Client,
     pub(crate) session: Box<OperatorSession>,
     pub(crate) first_conn: Option<Box<OperatorConnection>>,
     pub(crate) failed: bool,
@@ -350,9 +351,7 @@ impl ProtocolConnector for AgentConnector {
             AgentConnector::Operator(operator) => match operator.first_conn.take() {
                 Some(conn) => Ok(AgentConnection::Operator(conn)),
                 None => Ok(AgentConnection::Operator(Box::new(
-                    operator
-                        .api
-                        .connect_to_session(&operator.session)
+                    OperatorApi::connect_target(&operator.client, &operator.session)
                         .await
                         .inspect_err(|err| operator.handle_error(err))?,
                 ))),

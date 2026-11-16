@@ -23,6 +23,7 @@ use std::{
     time::Duration,
 };
 
+use kube::Api;
 use mirrord_analytics::{
     AnalyticsError, AnalyticsReporter, CollectAnalytics, Reporter, read_correlation_id_from_env,
     read_kube_version_from_env,
@@ -34,14 +35,17 @@ use mirrord_config::{
 };
 use mirrord_intproxy::{
     IntProxy, IntProxyIntervals,
-    agent_conn::{AgentConnectInfo, AgentConnection},
+    agent_conn::{AgentConnectInfo, AgentConnection, AgentConnectionError},
     session_monitor::{
         MonitorTx,
         chaos::{ChaosWatcherRx, ChaosWatcherTx, analytics::ChaosAnalyticsReporter},
     },
 };
-use mirrord_kube::api::kubernetes::create_kube_config_with_context;
+use mirrord_kube::api::kubernetes::{KubernetesAPI, create_kube_config_with_context};
+use mirrord_operator::client::OperatorApi;
+use mirrord_progress::NullProgress;
 use mirrord_protocol::{ClientMessage, DaemonMessage, LogLevel, LogMessage};
+use mirrord_protocol_api::client::MirrordClient;
 use mirrord_session_monitor_protocol::SessionInfo;
 #[cfg(not(target_os = "windows"))]
 use nix::sys::resource::{Resource, setrlimit};
@@ -60,6 +64,7 @@ use tracing::{Level, warn};
 use crate::util::detach_io;
 use crate::{
     connection::AGENT_CONNECT_INFO_ENV_KEY,
+    connector::{AgentConnector, DirectConnector, OperatorConnector},
     data::{StoredLogin, UserData},
     error::{CliResult, InternalProxyError},
     execution::MIRRORD_EXECUTION_KIND_ENV,
@@ -291,6 +296,114 @@ async fn start_session_monitor(
     (proxy_monitor_tx, ChaosWatcherRx::new(chaos_rx))
 }
 
+/// Opens the listener for the layers and hands its address to the parent, which reads it from our
+/// stdout.
+///
+/// Outside container mode, the proxy then detaches from the parent's session and terminal. It does
+/// so only after printing the address, because detaching takes its stdout away from the parent.
+/// Once the parent reads the address it may exec or exit, so everything that must happen before
+/// that, such as opening our own connection to the agent, has to be done before calling this.
+fn announce_listener(
+    listen_port: u16,
+    container_mode: bool,
+) -> Result<TcpListener, InternalProxyError> {
+    // Port 0 lets the OS pick the port.
+    let listener = create_listen_socket(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), listen_port))
+        .map_err(InternalProxyError::ListenerSetup)?;
+    print_addr(&listener).map_err(InternalProxyError::ListenerSetup)?;
+
+    #[cfg(not(target_os = "windows"))]
+    if container_mode.not() {
+        unsafe { detach_io() }.map_err(InternalProxyError::SetSid)?;
+    }
+    #[cfg(target_os = "windows")]
+    let _ = container_mode;
+
+    Ok(listener)
+}
+
+/// Process-wide state the internal proxy holds for the whole session, however it ends.
+#[must_use = "dropping the guard ends what it holds right away"]
+struct ProcessGuard {
+    /// Removes the files copied for `feature.fs.prefetch` when dropped.
+    #[cfg(unix)]
+    _prefetched_files: Option<crate::prefetch::PrefetchedFilesGuard>,
+}
+
+/// Sets the process limits the internal proxy needs and takes ownership of the files the parent
+/// prefetched for it.
+fn prepare_process() -> ProcessGuard {
+    // According to https://wilsonmar.github.io/maximum-limits/ this is the limit on macOS
+    // so we assume Linux can be higher and set to that.
+    #[cfg(not(target_os = "windows"))]
+    if let Err(error) = setrlimit(Resource::RLIMIT_NOFILE, 12288, 12288) {
+        warn!(%error, "Failed to set the file descriptor limit");
+    }
+
+    ProcessGuard {
+        #[cfg(unix)]
+        _prefetched_files: crate::prefetch::PrefetchedFilesGuard::from_env(),
+    }
+}
+
+/// Reads how to reach the agent from [`AGENT_CONNECT_INFO_ENV_KEY`], which the parent sets after
+/// it has created the agent or the operator session.
+fn read_connect_info() -> Result<AgentConnectInfo, InternalProxyError> {
+    let var =
+        env::var_os(AGENT_CONNECT_INFO_ENV_KEY).ok_or(InternalProxyError::MissingConnectInfo)?;
+    #[cfg(target_os = "windows")]
+    let var = var.to_string_lossy();
+    serde_json::from_slice(var.as_bytes()).map_err(|error| {
+        InternalProxyError::DeseralizeConnectInfo(
+            String::from_utf8_lossy(var.as_bytes()).into_owned(),
+            error,
+        )
+    })
+}
+
+/// Creates the session's analytics reporter.
+///
+/// In container mode the parent CLI reports the session, so the internal proxy reports only its
+/// errors.
+fn analytics_reporter(
+    config: &LayerConfig,
+    watch: drain::Watch,
+    user_data: &UserData,
+) -> AnalyticsReporter {
+    let execution_kind = std::env::var(MIRRORD_EXECUTION_KIND_ENV)
+        .ok()
+        .and_then(|execution_kind| execution_kind.parse().ok())
+        .unwrap_or_default();
+    let key = Some(config.key.as_str().to_owned());
+
+    let mut analytics = if crate::util::intproxy_container_mode() {
+        AnalyticsReporter::only_error(
+            config.telemetry,
+            execution_kind,
+            watch,
+            user_data.machine_id(),
+            key,
+        )
+    } else {
+        AnalyticsReporter::new(
+            config.telemetry,
+            execution_kind,
+            watch,
+            user_data.machine_id(),
+            key,
+        )
+    };
+    config.collect_analytics(analytics.get_mut());
+    if let Some(correlation_id) = read_correlation_id_from_env() {
+        analytics.get_mut().add("correlation_id", correlation_id);
+    }
+    if let Some((major, minor)) = read_kube_version_from_env() {
+        analytics.get_mut().add("kube_version_major", major);
+        analytics.get_mut().add("kube_version_minor", minor);
+    }
+    analytics
+}
+
 /// Main entry point for the internal proxy.
 /// It listens for inbound layer connect and forwards to agent.
 #[mirrord_macros::boxed_future]
@@ -309,62 +422,10 @@ pub(crate) async fn proxy(
         "Starting mirrord-intproxy",
     );
 
-    // Held for the whole session, so that the files copied for `feature.fs.prefetch` are removed
-    // however this function returns.
-    #[cfg(unix)]
-    let _prefetched_files = crate::prefetch::PrefetchedFilesGuard::from_env();
-
-    // According to https://wilsonmar.github.io/maximum-limits/ this is the limit on macOS
-    // so we assume Linux can be higher and set to that.
-    #[cfg(not(target_os = "windows"))]
-    if let Err(error) = setrlimit(Resource::RLIMIT_NOFILE, 12288, 12288) {
-        warn!(%error, "Failed to set the file descriptor limit");
-    }
-
-    let agent_connect_info = env::var_os(AGENT_CONNECT_INFO_ENV_KEY)
-        .ok_or(InternalProxyError::MissingConnectInfo)
-        .and_then(|var| {
-            #[cfg(target_os = "windows")]
-            let var = var.to_string_lossy();
-            serde_json::from_slice(var.as_bytes()).map_err(|error| {
-                InternalProxyError::DeseralizeConnectInfo(
-                    String::from_utf8_lossy(var.as_bytes()).into_owned(),
-                    error,
-                )
-            })
-        })?;
-
-    let execution_kind = std::env::var(MIRRORD_EXECUTION_KIND_ENV)
-        .ok()
-        .and_then(|execution_kind| execution_kind.parse().ok())
-        .unwrap_or_default();
+    let _process_guard = prepare_process();
+    let agent_connect_info = read_connect_info()?;
     let container_mode = crate::util::intproxy_container_mode();
-
-    let mut analytics = if container_mode {
-        AnalyticsReporter::only_error(
-            config.telemetry,
-            execution_kind,
-            watch,
-            user_data.machine_id(),
-            Some(config.key.as_str().to_owned()),
-        )
-    } else {
-        AnalyticsReporter::new(
-            config.telemetry,
-            execution_kind,
-            watch,
-            user_data.machine_id(),
-            Some(config.key.as_str().to_owned()),
-        )
-    };
-    (&config).collect_analytics(analytics.get_mut());
-    if let Some(correlation_id) = read_correlation_id_from_env() {
-        analytics.get_mut().add("correlation_id", correlation_id);
-    }
-    if let Some((major, minor)) = read_kube_version_from_env() {
-        analytics.get_mut().add("kube_version_major", major);
-        analytics.get_mut().add("kube_version_minor", minor);
-    }
+    let mut analytics = analytics_reporter(&config, watch, user_data);
 
     let operator_session_id = if let AgentConnectInfo::Operator(session) = &agent_connect_info {
         Some(session.id())
@@ -415,16 +476,8 @@ pub(crate) async fn proxy(
         tracing::warn!(%err, "failed to set up DB branch port forwards, continuing without them");
     }
 
-    // Let it assign address for us then print it for the user.
-    let listener = create_listen_socket(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), listen_port))
-        .map_err(InternalProxyError::ListenerSetup)?;
+    let listener = announce_listener(listen_port, container_mode)?;
     let shutdown = shutdown_handler.token.clone();
-    print_addr(&listener).map_err(InternalProxyError::ListenerSetup)?;
-
-    #[cfg(not(target_os = "windows"))]
-    if container_mode.not() {
-        unsafe { detach_io() }.map_err(InternalProxyError::SetSid)?;
-    }
 
     let first_connection_timeout = Duration::from_secs(
         config
@@ -478,6 +531,165 @@ pub(crate) async fn proxy(
     };
 
     res
+}
+
+#[mirrord_macros::boxed_future]
+#[tracing::instrument(level = Level::INFO, skip_all, err)]
+pub(crate) async fn proxy2(
+    config: LayerConfig,
+    listen_port: u16,
+    watch: drain::Watch,
+    user_data: &UserData,
+    shutdown_handler: IntProxyShutdown,
+) -> Result<(), InternalProxyError> {
+    tracing::info!(
+        ?config,
+        listen_port,
+        version = env!("CARGO_PKG_VERSION"),
+        "Starting mirrord-intproxy2",
+    );
+
+    let _process_guard = prepare_process();
+    let agent_connect_info = read_connect_info()?;
+    let container_mode = crate::util::intproxy_container_mode();
+    let mut analytics = analytics_reporter(&config, watch, user_data);
+
+    // FIXME(intproxy2) used in db_portforwards
+    // let operator_session_id = if let AgentConnectInfo::Operator(session) = &agent_connect_info {
+    //     Some(session.id())
+    // } else {
+    //     None
+    // };
+
+    // The agent is spawned and our parent process already established a connection.
+    // However, the parent process (`exec` or `ext` command) is free to exec/exit as soon as it
+    // reads the TCP listener address from our stdout. We open our own connection with the agent
+    // **before** this happens to ensure that the agent does not prematurely exit.
+    // We also perform initial ping pong round to ensure that k8s runtime actually made connection
+    // with the agent (it's a must, because port forwarding may be done lazily).
+    let is_operator = agent_connect_info.is_operator();
+    let local_session_id =
+        env::var("MIRRORD_SESSION_ID").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
+    let needs_db_portforwards = config.feature.db_branches.is_empty().not();
+
+    // Keep the only strong reference in the intproxy so analytics are flushed when the session
+    // ends, while the session monitor receives a weak reference for chaos metrics.
+    let chaos_reporter = Arc::new(RwLock::new(ChaosAnalyticsReporter::new(analytics.clone())));
+    let (monitor_tx, chaos_rx) = start_session_monitor(
+        &config,
+        is_operator,
+        Arc::downgrade(&chaos_reporter),
+        local_session_id.clone(),
+        needs_db_portforwards,
+    )
+    .await;
+
+    // FIXME(intproxy2)
+    // if needs_db_portforwards
+    //     && let Some(session_id) = operator_session_id
+    //     && let Ok(daemon) = crate::ui::ensure_daemon().await.inspect_err(|error| {
+    //         tracing::warn!(%error, "failed to start the local mirrord daemon");
+    //     })
+    //     && let Err(err) = db_portforwards::setup(
+    //         &config,
+    //         &mut agent_conn,
+    //         session_id,
+    //         &local_session_id,
+    //         config.key.as_str(),
+    //         agent_connect_info,
+    //         &daemon,
+    //     )
+    //     .await
+    // {
+    //     tracing::warn!(%err, "failed to set up DB branch port forwards, continuing without them");
+    // }
+
+    let listener = announce_listener(listen_port, container_mode)?;
+    let shutdown = shutdown_handler.token.clone();
+
+    let first_connection_timeout = Duration::from_secs(
+        config
+            .internal_proxy
+            .start_idle_timeout
+            .unwrap_or(InternalProxyConfig::DEFAULT_START_IDLE_TIMEOUT),
+    );
+    let consecutive_connection_timeout = Duration::from_secs(config.internal_proxy.idle_timeout);
+    let ping_interval = Duration::from_secs(config.internal_proxy.ping_interval.max(1));
+    let _process_logging_interval =
+        Duration::from_secs(config.internal_proxy.process_logging_interval);
+
+    let mirrord_client = match agent_connect_info {
+        AgentConnectInfo::Operator(operator_session) => {
+            let client = OperatorApi::build_client(&config, &operator_session, &mut analytics)
+                .await
+                .map_err(AgentConnectionError::from)?;
+
+            AgentConnector::Operator(OperatorConnector {
+                client,
+                session: operator_session,
+                first_conn: None,
+                failed: false,
+            })
+        }
+        AgentConnectInfo::DirectKubernetes(info) => {
+            let k8s_api = KubernetesAPI::create(&config, &NullProgress)
+                .await
+                .map_err(AgentConnectionError::from)?;
+            let api = Api::namespaced(k8s_api.client().clone(), &info.pod_namespace);
+            AgentConnector::Direct(DirectConnector { api, info })
+        }
+        _rest => unimplemented!(), // FIXME(intproxy2)
+    }
+    // REVIEW(intproxy2) this uses ClientConfig::cli, is this what we want here?
+    .into_client()
+    .await?;
+
+    let intproxy = mirrord_intproxy_2::Intproxy::new(mirrord_client, listener).await?;
+
+    intproxy.run(CancellationToken::new()).await?;
+
+    // FIXME(intproxy2)
+    // let res = IntProxy::new_with_connection(
+    //     agent_conn,
+    //     listener,
+    //     config.feature.fs.readonly_file_buffer,
+    //     config
+    //         .feature
+    //         .network
+    //         .incoming
+    //         .tls_delivery
+    //         .or(config.feature.network.incoming.https_delivery)
+    //         .unwrap_or_default(),
+    //     IntProxyIntervals {
+    //         ping: ping_interval,
+    //         process_logging: process_logging_interval,
+    //     },
+    //     &config.experimental,
+    //     monitor_tx,
+    //     chaos_rx,
+    // )
+    // .run_with_shutdown(
+    //     first_connection_timeout,
+    //     consecutive_connection_timeout,
+    //     shutdown,
+    // )
+    // .await
+    // .map_err(From::from);
+
+    // if res.is_err()
+    //     && tokio::time::timeout(Duration::from_secs(1), async {
+    //         chaos_reporter
+    //             .write()
+    //             .await
+    //             .set_inner_error(AnalyticsError::IntProxyFirstConnection);
+    //     })
+    //     .await
+    //     .is_err()
+    // {
+    //     warn!("Error could not be set in analytics")
+    // };
+
+    Ok(())
 }
 
 /// Creates a connection with the agent and handles one round of ping pong.
