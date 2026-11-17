@@ -5483,6 +5483,7 @@ version = "3.285.0"
 dependencies = [
  "anyhow",
  "futures",
+ "mirrord-command",
  "mirrord-config",
  "mirrord-intproxy-protocol",
  "mirrord-protocol",

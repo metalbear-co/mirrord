@@ -16,6 +16,7 @@ use tracing::Level;
 use std::io;
 
 use crate::layer_conn::new_layer_conn;
+use crate::process_termination::terminate_processes;
 
 pub struct LayerInitializer {
     listener: TcpListener,
@@ -82,8 +83,9 @@ impl LayerInitializer {
         }
     }
 
+    /// Does the initial round-trip handshake with the layer.
     #[tracing::instrument(level = Level::INFO, skip(stream, cancel), ret)]
-    async fn handle_new_stream(
+    async fn initialize_layer(
         stream: TcpStream,
         layer_address: SocketAddr,
         id: LayerId,
@@ -115,12 +117,11 @@ impl LayerInitializer {
             .unwrap()
             .insert(id, process_info.pid);
 
-        match layerid_reuse {
-            Some(old_pid) => panic!(
+        if let Some(old_pid) = layerid_reuse {
+            panic!(
                 "LayerId reuse detected: old pid={old_pid}, new pid={}",
                 process_info.pid
-            ),
-            None => (),
+            )
         }
 
         let mut encoder: AsyncEncoder<LocalMessage<ProxyToLayerMessage>, _> =
@@ -197,7 +198,7 @@ impl LayerInitializer {
                     let cancel_child = cancel.child_token();
 
                     tokio::spawn(async move {
-                        let layer = Self::handle_new_stream(
+                        let layer = Self::initialize_layer(
                             stream,
                             layer_address,
                             id,
@@ -216,6 +217,8 @@ impl LayerInitializer {
                                         },
                                         Err(err) => {
                                             tracing::error!(?err, "error while reading from layer");
+                                            // TODO(intproxy2) check the type of error and if it implies
+                                            // the process is dead, remove pid from list.
                                         },
                                     }
                                 });
@@ -229,6 +232,15 @@ impl LayerInitializer {
                 }
             }
         }
+    }
+}
+
+impl Drop for LayerInitializer {
+    fn drop(&mut self) {
+        let processes = self.connected_layer_pids.lock().unwrap();
+        if let Err(err) = terminate_processes(processes.values().cloned()) {
+            tracing::error!(?err, "failed to terminate layer processes");
+        };
     }
 }
 

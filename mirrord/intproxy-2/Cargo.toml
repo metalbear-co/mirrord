@@ -27,8 +27,11 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true
-nix.workspace = true
 anyhow.workspace = true
+nix = { workspace = true, features = ["process", "signal"] }
+
+[dev-dependencies]
+mirrord-command = { path = "../command" }
 
 [lib]
 doctest = false
