@@ -5,14 +5,16 @@
 
 use std::fmt::Debug;
 
-use layer_init::{LayerInitializer, LayerInitError};
+use layer_init::{LayerInitError, LayerInitializer};
 use mirrord_protocol_api::client::MirrordClient;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-mod layer_init;
 mod layer_conn;
+mod layer_init;
 mod process_termination;
+
+mod api_ext;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -37,10 +39,10 @@ impl Intproxy {
 
     pub async fn run(self, cancel: CancellationToken) -> Result<()> {
         let Self {
-            client: _,
+            client,
             mut layer_handler,
         } = self;
 
-        Ok(layer_handler.run(cancel.child_token()).await?)
+        Ok(layer_handler.run(cancel.child_token(), &client).await?)
     }
 }

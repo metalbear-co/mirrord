@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::{net::SocketAddr, time::Duration};
 
@@ -9,6 +10,7 @@ use mirrord_intproxy_protocol::{
     ProxyToLayerMessage,
     codec::{AsyncDecoder, AsyncEncoder, CodecError},
 };
+use mirrord_protocol_api::client::MirrordClient;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 use tracing::Level;
@@ -145,7 +147,11 @@ impl LayerInitializer {
     }
 
     #[tracing::instrument(level = Level::TRACE, skip(self), ret, err)]
-    pub async fn run(&mut self, cancel: CancellationToken) -> Result<(), LayerInitError> {
+    pub async fn run(
+        &mut self,
+        cancel: CancellationToken,
+        client: &MirrordClient,
+    ) -> Result<(), LayerInitError> {
         let mut out_of_descriptors = false;
 
         loop {
@@ -196,6 +202,7 @@ impl LayerInitializer {
                     self.next_layer_id.0 += 1;
                     let connected_layer_pids = self.connected_layer_pids.clone();
                     let cancel_child = cancel.child_token();
+                    let client = client.clone_with_new_queue(NonZeroUsize::new(16).unwrap()).await;
 
                     tokio::spawn(async move {
                         let layer = Self::initialize_layer(
@@ -210,7 +217,7 @@ impl LayerInitializer {
                             Ok(Some(new_layer)) => {
                                 tracing::info!(?new_layer, "new layer connected");
                                 tokio::spawn(async move {
-                                    match new_layer_conn(new_layer, cancel_child).await {
+                                    match new_layer_conn(new_layer, client, cancel_child).await {
                                         Ok(()) => {
                                             tracing::info!(?id, ?layer_address, "layer exited");
                                             connected_layer_pids.lock().unwrap().remove(&id).expect("did not have entry for connected layer");
