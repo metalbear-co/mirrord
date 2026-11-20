@@ -20,6 +20,7 @@ workspace = true
 chrono.workspace = true
 fancy-regex.workspace = true
 mirrord-command.workspace = true
+mirrord-runfiles.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 
