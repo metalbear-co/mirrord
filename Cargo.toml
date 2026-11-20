@@ -473,11 +473,6 @@ private_intra_doc_links = "allow"
 indexing_slicing = "warn"
 str_to_string = "warn"
 
-[profile.release]
-strip = "debuginfo"
-# Enabling LTO causes this issue https://github.com/metalbear-co/mirrord/issues/906
-lto = false
-
 [patch.crates-io]
 tree-sitter = { git = "https://github.com/metalbear-co/tree-sitter.git", tag = "hotfix" }
 tree-sitter-language = { git = "https://github.com/metalbear-co/tree-sitter.git", tag = "hotfix" }
