@@ -17,13 +17,13 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-mirrord-config-derive = { path = "./derive" }
-mirrord-command = { path = "../command" }
-mirrord-analytics = { path = "../analytics" }
-mirrord-protocol = { path = "../protocol" }
-mirrord-jaq = { path = "../jaq" }
+mirrord-config-derive.workspace = true
+mirrord-command.workspace = true
+mirrord-analytics.workspace = true
+mirrord-protocol.workspace = true
+mirrord-jaq.workspace = true
 
-clap = { workspace = true, features = ["derive"] }
+clap.workspace = true
 itertools.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -36,7 +36,7 @@ bimap.workspace = true
 nom.workspace = true
 ipnet.workspace = true
 bitflags.workspace = true
-k8s-openapi = { workspace = true, features = ["schemars", "v1_32"] }
+k8s-openapi.workspace = true
 tera.workspace = true
 fancy-regex.workspace = true
 regex.workspace = true
@@ -54,7 +54,7 @@ semver.workspace = true
 wildmatch.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-mirrord-str-win = { path = "../str-win" }
+mirrord-str-win.workspace = true
 
 [dev-dependencies]
 rstest.workspace = true

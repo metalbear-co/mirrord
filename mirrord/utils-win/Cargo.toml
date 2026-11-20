@@ -20,54 +20,15 @@ workspace = true
 doctest = false
 
 [build-dependencies]
-embed-resource = "2"
+embed-resource.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-mirrord-config = { path = "../config" }
-mirrord-str-win = { path = "../str-win" }
-winapi = { workspace = true, features = [
-    "psapi",
-    "winver",
-    "errhandlingapi",
-    "winnt",
-    "minwinbase",
-    "memoryapi",
-    "libloaderapi",
-    "processthreadsapi",
-    "synchapi",
-    "handleapi",
-    "fileapi",
-    "winbase",
-    "minwindef",
-    "processenv",
-    "securitybaseapi",
-    "accctrl",
-    "aclapi",
-    "winerror",
-    "tlhelp32",
-    "wow64apiset",
-    "winuser",
-    "wingdi",
-    "shellapi",
-    "dwmapi",
-    "debugapi",
-    "excpt",
-] }
-zip = { version = "9", default-features = false }
-rustc-demangle = "0.1"
-windows-sys = { version = "0.59", features = [
-    "Wdk_Foundation",
-    "Wdk_Storage_FileSystem",
-    "Wdk_System_Threading",
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Storage_FileSystem",
-    "Win32_System_IO",
-    "Win32_System_Kernel",
-    "Win32_System_Memory",
-    "Win32_System_Diagnostics_Debug",
-    "Win32_System_Threading",
-] }
+mirrord-config.workspace = true
+mirrord-str-win.workspace = true
+winapi.workspace = true
+zip.workspace = true
+rustc-demangle.workspace = true
+windows-sys.workspace = true
 bincode.workspace = true
 chrono.workspace = true
 ci_info.workspace = true
@@ -76,6 +37,6 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
-mirrord-command = { path = "../command" }
+mirrord-command.workspace = true
 # Oplocks, to hold an open of a file from a test.
-winapi = { workspace = true, features = ["ioapiset", "winioctl"] }
+winapi.workspace = true

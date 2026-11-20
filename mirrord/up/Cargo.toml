@@ -14,29 +14,29 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-mirrord-analytics = { path = "../analytics" }
-mirrord-command = { path = "../command" }
-mirrord-config = { path = "../config" }
-mirrord-kube = { path = "../kube" }
-mirrord-progress = { path = "../progress/" }
+mirrord-analytics.workspace = true
+mirrord-command.workspace = true
+mirrord-config.workspace = true
+mirrord-kube.workspace = true
+mirrord-progress.workspace = true
 
 futures.workspace = true
 itertools.workspace = true
 json-patch.workspace = true
 k8s-openapi.workspace = true
 kube.workspace = true
-serde = { workspace = true, features = ["derive", "rc"] }
+serde.workspace = true
 serde_yaml.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
-miette = { workspace = true, features = ["fancy"] }
+miette.workspace = true
 process-wrap.workspace = true
 thiserror.workspace = true
 strum_macros.workspace = true
 strsim.workspace = true
 strum.workspace = true
-tokio = { workspace = true, features = ["process", "rt", "signal", "sync", "time"] }
+tokio.workspace = true
 dunce.workspace = true
 inquire.workspace = true
 uuid.workspace = true
@@ -46,7 +46,7 @@ tera.workspace = true
 textwrap.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-nix = { workspace = true, features = ["signal", "process"] }
+nix.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 winapi.workspace = true

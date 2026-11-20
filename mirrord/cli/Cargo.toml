@@ -17,26 +17,26 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-mirrord-macros = { path = "../macros" }
-mirrord-console = { path = "../console" }
-mirrord-operator = { path = "../operator" }
-mirrord-intproxy-protocol = { path = "../intproxy/protocol" }
-mirrord-progress = { path = "../progress" }
-mirrord-kube = { path = "../kube" }
-mirrord-config = { path = "../config" }
-mirrord-up = { path = "../up" }
-mirrord-tui = { path = "../tui" }
-mirrord-mcp = { path = "../mcp" }
-mirrord-protocol = { path = "../protocol" }
-mirrord-command = { path = "../command" }
-mirrord-analytics = { path = "../analytics" }
-mirrord-intproxy = { path = "../intproxy" }
-mirrord-vpn = { path = "../vpn" }
-mirrord-tls-util = { path = "../tls-util" }
-mirrord-protocol-io = { path = "../protocol-io" }
-mirrord-auth = { path = "../auth" }
-mirrord-protocol-api = { path = "../protocol-api" }
-mirrord-operator-websocket = { path = "../operator-websocket" }
+mirrord-macros.workspace = true
+mirrord-console.workspace = true
+mirrord-operator.workspace = true
+mirrord-intproxy-protocol.workspace = true
+mirrord-progress.workspace = true
+mirrord-kube.workspace = true
+mirrord-config.workspace = true
+mirrord-up.workspace = true
+mirrord-tui.workspace = true
+mirrord-mcp.workspace = true
+mirrord-protocol.workspace = true
+mirrord-command.workspace = true
+mirrord-analytics.workspace = true
+mirrord-intproxy.workspace = true
+mirrord-vpn.workspace = true
+mirrord-tls-util.workspace = true
+mirrord-protocol-io.workspace = true
+mirrord-auth.workspace = true
+mirrord-protocol-api.workspace = true
+mirrord-operator-websocket.workspace = true
 
 actix-codec.workspace = true
 atomic-write-file.workspace = true
@@ -53,20 +53,20 @@ which.workspace = true
 schemars.workspace = true
 secrecy.workspace = true
 semver.workspace = true
-chrono = { workspace = true, features = ["serde"] }
-reqwest = { workspace = true, features = ["stream"] }
+chrono.workspace = true
+reqwest.workspace = true
 const-random.workspace = true
-tokio = { workspace = true, features = ["rt", "net", "macros", "process", "signal", "sync"] }
+tokio.workspace = true
 tokio-retry.workspace = true
 kube.workspace = true
 k8s-openapi.workspace = true
 http.workspace = true
-miette = { workspace = true, features = ["fancy"] }
+miette.workspace = true
 thiserror.workspace = true
 humantime.workspace = true
 inquire.workspace = true
 shlex.workspace = true
-tokio-util = { workspace = true, features = ["rt"] }
+tokio-util.workspace = true
 socket2.workspace = true
 drain.workspace = true
 prettytable-rs.workspace = true
@@ -75,14 +75,14 @@ strum_macros.workspace = true
 clap_complete.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
-tokio-stream = { workspace = true, features = ["io-util", "net"] }
+tokio-stream.workspace = true
 regex.workspace = true
 mid.workspace = true
 uuid.workspace = true
 fs4.workspace = true
 tempfile.workspace = true
 hex.workspace = true
-tower = { workspace = true, features = ["retry"] }
+tower.workspace = true
 ci_info.workspace = true
 opener.workspace = true
 itertools.workspace = true
@@ -92,7 +92,7 @@ url.workspace = true
 whoami.workspace = true
 base64.workspace = true
 rand.workspace = true
-axum = { workspace = true, features = ["ws"] }
+axum.workspace = true
 axum-extra.workspace = true
 rust-embed.workspace = true
 notify.workspace = true
@@ -101,21 +101,21 @@ mime_guess.workspace = true
 mirrord-session-monitor-protocol.workspace = true
 mirrord-session-monitor-client.workspace = true
 mirrord-sessions-manager-client.workspace = true
-tower-http = { workspace = true, features = ["cors"] }
+tower-http.workspace = true
 hyper.workspace = true
 bytes.workspace = true
 sha2.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
-mirrord-layer-lib = { path = "../layer-lib" }
-mirrord-utils-win = { path = "../utils-win" }
+mirrord-layer-lib.workspace = true
+mirrord-utils-win.workspace = true
 stork.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
-nix = { workspace = true, features = ["process", "resource", "signal", "user"] }
+nix.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-mirrord-sip = { path = "../sip" }
+mirrord-sip.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 xmas-elf.workspace = true
@@ -126,7 +126,7 @@ path = "src/main.rs"
 
 [dev-dependencies]
 rstest.workspace = true
-hyper-util = { workspace = true, "features" = ["server"] }
+hyper-util.workspace = true
 http-body-util.workspace = true
 kube.workspace = true
 rcgen.workspace = true

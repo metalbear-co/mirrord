@@ -20,7 +20,7 @@ workspace = true
 base64.workspace = true
 bincode.workspace = true
 chrono.workspace = true
-derive_more = { workspace = true, features = ["eq"] }
+derive_more.workspace = true
 whoami.workspace = true
 pem.workspace = true
 flate2.workspace = true
@@ -29,19 +29,17 @@ k8s-openapi.workspace = true
 kube.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
-tokio = { workspace = true, features = ["fs", "time"] }
+tokio.workspace = true
 thiserror.workspace = true
 x509-certificate.workspace = true
 reqwest.workspace = true
 tracing.workspace = true
-
 
 [dev-dependencies]
 bcder.workspace = true
 http.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
 tower-test.workspace = true
 
 [lib]

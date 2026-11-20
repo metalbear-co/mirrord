@@ -18,6 +18,6 @@ anyhow.workspace = true
 clap.workspace = true
 dirs.workspace = true
 dunce.workspace = true
-mirrord-command = { path = "../mirrord/command" }
+mirrord-command.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true

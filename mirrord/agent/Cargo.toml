@@ -17,35 +17,27 @@ edition.workspace = true
 workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-mirrord-protocol = { path = "../protocol" }
-mirrord-protocol-io = { path = "../protocol-io" }
+mirrord-protocol.workspace = true
+mirrord-protocol-io.workspace = true
 mirrord-sessions-manager-client.workspace = true
 mirrord-cluster-auth.workspace = true
 mirrord-remote-layer-protocol.workspace = true
-mirrord-agent-env = { path = "./env" }
-mirrord-jaq = { path = "../jaq" }
-mirrord-agent-iptables = { path = "./iptables" }
-mirrord-tls-util = { path = "../tls-util" }
-mirrord-nightly-polyfill = { path = "../nightly-polyfill" }
+mirrord-agent-env.workspace = true
+mirrord-jaq.workspace = true
+mirrord-agent-iptables.workspace = true
+mirrord-tls-util.workspace = true
+mirrord-nightly-polyfill.workspace = true
 
 containerd-client.workspace = true
-tokio = { workspace = true, features = [
-    "rt",
-    "net",
-    "macros",
-    "fs",
-    "process",
-    "signal",
-    "io-util",
-] }
+tokio.workspace = true
 
 async-pidfd.workspace = true
 pin-project-lite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 bincode.workspace = true
-nix = { workspace = true, features = ["fs", "mount", "sched", "user", "socket", "uio"] }
-clap = { workspace = true, features = ["env"] }
+nix.workspace = true
+clap.workspace = true
 actix-codec.workspace = true
 futures.workspace = true
 tracing.workspace = true
@@ -62,8 +54,8 @@ bytes.workspace = true
 wildmatch.workspace = true
 enum_dispatch.workspace = true
 http-body-util.workspace = true
-hyper = { workspace = true, features = ["full"] }
-hyper-util = { workspace = true, features = ["client", "client-legacy", "http1", "tokio"] }
+hyper.workspace = true
+hyper-util.workspace = true
 httparse.workspace = true
 fancy-regex.workspace = true
 tonic.workspace = true
@@ -76,14 +68,14 @@ x509-parser.workspace = true
 rustls.workspace = true
 socket2.workspace = true
 prometheus.workspace = true
-axum = { workspace = true, features = ["macros"] }
+axum.workspace = true
 procfs.workspace = true
 rcgen.workspace = true
 serde_json_path.workspace = true
 dns-lookup.workspace = true
 tokio-retry.workspace = true
 jaq-core.workspace = true
-jaq-json = { workspace = true, features = ["serde_json"] }
+jaq-json.workspace = true
 
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

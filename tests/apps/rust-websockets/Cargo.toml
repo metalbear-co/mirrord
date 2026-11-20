@@ -8,5 +8,5 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-axum = { workspace = true, features = ["ws"] }
-tokio = { workspace = true, features = ["rt", "macros"] }
+axum.workspace = true
+tokio.workspace = true

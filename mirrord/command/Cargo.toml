@@ -17,7 +17,7 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-tokio = { workspace = true, features = ["process"] }
+tokio.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 which.workspace = true

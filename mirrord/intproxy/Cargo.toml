@@ -17,16 +17,16 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-mirrord-config = { path = "../config" }
-mirrord-kube = { path = "../kube" }
-mirrord-operator = { path = "../operator" }
-mirrord-protocol = { path = "../protocol" }
-mirrord-intproxy-protocol = { path = "./protocol" }
-mirrord-analytics = { path = "../analytics" }
-mirrord-nightly-polyfill = { path = "../nightly-polyfill" }
-mirrord-tls-util = { path = "../tls-util" }
-mirrord-progress = { path = "../progress" }
-mirrord-protocol-io = { path = "../protocol-io" }
+mirrord-config.workspace = true
+mirrord-kube.workspace = true
+mirrord-operator.workspace = true
+mirrord-protocol.workspace = true
+mirrord-intproxy-protocol.workspace = true
+mirrord-analytics.workspace = true
+mirrord-nightly-polyfill.workspace = true
+mirrord-tls-util.workspace = true
+mirrord-progress.workspace = true
+mirrord-protocol-io.workspace = true
 mirrord-sessions-manager-client.workspace = true
 
 futures.workspace = true
@@ -37,7 +37,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tokio-stream.workspace = true
-hyper = { workspace = true, features = ["client", "http1", "http2"] }
+hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true
 bytes.workspace = true
@@ -48,7 +48,7 @@ strum.workspace = true
 strum_macros.workspace = true
 tokio-retry.workspace = true
 tokio-rustls.workspace = true
-tokio-util = { workspace = true, features = ["rt"] }
+tokio-util.workspace = true
 url.workspace = true
 uuid.workspace = true
 anyhow.workspace = true
@@ -61,10 +61,10 @@ tower-http.workspace = true
 socket2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-nix = { workspace = true, features = ["signal"] }
+nix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-mirrord-utils-win = { path = "../utils-win" }
+mirrord-utils-win.workspace = true
 winapi.workspace = true
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
@@ -74,13 +74,13 @@ tokio-seqpacket.workspace = true
 rcgen.workspace = true
 rstest.workspace = true
 mirrord-session-monitor-client.workspace = true
-mirrord-command = { path = "../command" }
+mirrord-command.workspace = true
 futures.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "test-util"] }
+tokio.workspace = true
 tokio-util.workspace = true
 assert-json-diff.workspace = true
-tower = { workspace = true, features = ["util"] }
+tower.workspace = true
 
 [lib]
 doctest = false
