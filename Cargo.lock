@@ -5873,7 +5873,6 @@ dependencies = [
 name = "mirrord-tests"
 version = "3.293.0"
 dependencies = [
- "chrono",
  "fancy-regex 0.14.0",
  "futures",
  "futures-util",
