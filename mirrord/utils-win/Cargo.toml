@@ -19,9 +19,6 @@ workspace = true
 [lib]
 doctest = false
 
-[build-dependencies]
-embed-resource.workspace = true
-
 [target.'cfg(windows)'.dependencies]
 mirrord-config.workspace = true
 mirrord-str-win.workspace = true
