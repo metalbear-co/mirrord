@@ -81,6 +81,8 @@ members = [
     "tests/apps/rust-unix-socket-client",
     "tests/apps/rust-websockets",
     "xtask",
+    # A member, so that the runner takes its dependencies from this workspace.
+    "bazel/nextest-runner",
 ]
 
 exclude = [
@@ -271,7 +273,8 @@ mirrord-up = { path = "mirrord/up" }
 mirrord-utils-win = { path = "mirrord/utils-win" }
 mirrord-vpn = { path = "mirrord/vpn" }
 mockall = "0.13"
-nix = { version = "0.31", features = ["net", "fs", "mount", "sched", "user", "resource", "signal"] }
+nextest-metadata = "0.15"
+nix = { version = "0.31", features = ["net", "signal", "fs", "mount", "sched", "user", "resource"] }
 nom = "7.1"
 notify = { version = "8", features = ["macos_fsevent"] }
 null-terminated = { git = "https://github.com/metalbear-co/null-terminated.rs", default-features = false }
@@ -321,6 +324,7 @@ rust-embed = "8"
 # Without the `crate-name` feature, because it makes rstest's macros read `Cargo.toml`, and Bazel's
 # compile actions don't have the manifests.
 rstest = { version = "0.23", default-features = false }
+runfiles = "0.3"
 rustc-demangle = "0.1"
 rustls = "0.23"
 rustls-pemfile = "2"
@@ -350,6 +354,7 @@ strum_macros = "0.27.1"
 syn = { version = "2", features = ["full", "extra-traits"] }
 syscalls = { version = "0.6", features = ["full"] }
 tar = "0.4"
+target-spec = { version = "3", features = ["summaries"] }
 tempfile = "3"
 tera = "1"
 test-cdylib = "1"
