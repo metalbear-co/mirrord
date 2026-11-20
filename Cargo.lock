@@ -2358,7 +2358,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "dns_resolve"
+name = "dns-resolve"
 version = "0.1.0"
 
 [[package]]
@@ -2377,7 +2377,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
-name = "double_listen"
+name = "double-listen"
 version = "0.1.0"
 dependencies = [
  "libc",
@@ -3941,6 +3941,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
+name = "issue1054"
+version = "0.1.0"
+
+[[package]]
+name = "issue1123"
+version = "0.1.0"
+
+[[package]]
+name = "issue1458"
+version = "0.1.0"
+
+[[package]]
+name = "issue1458portnot53"
+version = "0.1.0"
+
+[[package]]
 name = "issue1776"
 version = "0.1.0"
 dependencies = [
@@ -3970,6 +3986,14 @@ version = "0.1.0"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "issue2058"
+version = "0.1.0"
+
+[[package]]
+name = "issue2204"
+version = "0.1.0"
 
 [[package]]
 name = "issue2438"
@@ -4529,7 +4553,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
-name = "listen_ports"
+name = "listen-ports"
 version = "0.1.0"
 
 [[package]]
@@ -7618,7 +7642,7 @@ name = "rebind0"
 version = "0.1.0"
 
 [[package]]
-name = "recv_from"
+name = "recv-from"
 version = "0.1.0"
 dependencies = [
  "socket2 0.5.10",
