@@ -5522,6 +5522,7 @@ dependencies = [
  "mirrord-intproxy",
  "mirrord-intproxy-protocol",
  "mirrord-protocol",
+ "mirrord-runfiles",
  "mirrord-sip",
  "mirrord-test-utils",
  "nix 0.31.3",
@@ -5899,6 +5900,7 @@ dependencies = [
  "fancy-regex 0.14.0",
  "futures",
  "mirrord-command",
+ "mirrord-runfiles",
  "tempfile",
  "tokio",
 ]

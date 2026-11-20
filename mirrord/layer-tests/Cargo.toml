@@ -22,6 +22,7 @@ mirrord-intproxy.workspace = true
 mirrord-intproxy-protocol.workspace = true
 mirrord-protocol.workspace = true
 
+mirrord-runfiles.workspace = true
 actix-codec.workspace = true
 futures.workspace = true
 tokio.workspace = true
