@@ -14,28 +14,28 @@ use std::{path::PathBuf, time::Duration};
 
 use k8s_openapi::api::core::v1::Pod;
 use kube::Api;
-use mirrord_config::{config::MirrordConfig, LayerConfig, LayerFileConfig};
+use mirrord_config::{LayerConfig, LayerFileConfig, config::MirrordConfig};
 use mirrord_kube::api::{
     container::ContainerConfig,
     kubernetes::{CreatedAgent, KubernetesAPI},
 };
 use mirrord_progress::NullProgress;
 use mirrord_protocol::{
+    ClientMessage, DaemonMessage, FileRequest, FileResponse, RemoteResult,
     file::{OpenFileRequest, OpenOptionsInternal, OpenRelativeFileRequest, ReadFileRequest},
     outgoing::{
-        tcp::{DaemonTcpOutgoing, LayerTcpOutgoing},
         LayerConnect, SocketAddress, UnixAddr,
+        tcp::{DaemonTcpOutgoing, LayerTcpOutgoing},
     },
-    ClientMessage, DaemonMessage, FileRequest, FileResponse, RemoteResult,
 };
 use mirrord_protocol_io::{Client, Connection};
 use rstest::rstest;
 use serde_json::json;
 
 use crate::utils::{
+    AgentMode, CONTAINER_NAME, KubeClient, PRESERVE_FAILED_ENV_NAME, TEST_RESOURCE_LABEL,
     client::kube_client, operator_installed, random_string, resource_guard::ResourceGuard,
-    watch::wait_until_pod_ready, AgentMode, KubeClient, CONTAINER_NAME, PRESERVE_FAILED_ENV_NAME,
-    TEST_RESOURCE_LABEL,
+    watch::wait_until_pod_ready,
 };
 
 /// A path that exists in the agent's filesystem and never in the target's: the agent's binary.
