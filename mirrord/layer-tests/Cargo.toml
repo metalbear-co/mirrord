@@ -23,26 +23,23 @@ mirrord-intproxy-protocol.workspace = true
 mirrord-protocol.workspace = true
 
 mirrord-runfiles.workspace = true
-actix-codec.workspace = true
-futures.workspace = true
-tokio.workspace = true
+mirrord-test-utils.workspace = true
 
-[dev-dependencies]
-fancy-regex.workspace = true
 actix-codec.workspace = true
 futures.workspace = true
 rstest.workspace = true
-serde_json.workspace = true
-tempfile.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[dev-dependencies]
+fancy-regex.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
 libc.workspace = true
-mirrord-intproxy.workspace = true
 mirrord-command.workspace = true
 rand.workspace = true
-tracing.workspace = true
-mirrord-test-utils.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 nix.workspace = true
