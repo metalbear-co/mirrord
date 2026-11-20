@@ -5785,6 +5785,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mirrord-runfiles"
+version = "3.293.0"
+dependencies = [
+ "runfiles",
+]
+
+[[package]]
 name = "mirrord-session-monitor-client"
 version = "3.293.0"
 dependencies = [
