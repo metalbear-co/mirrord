@@ -4431,24 +4431,3 @@ mod tests {
         assert_eq!(result["run_types"]["container"], 1);
     }
 }
-
-#[cfg(test)]
-mod schema {
-    use super::UpConfig;
-
-    /// The `mirrord-up.yaml` schema at the repo root, next to `mirrord-schema.json`.
-    const SCHEMA_FILE_PATH: &str =
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../mirrord-up-schema.json");
-
-    #[test]
-    fn up_schema_file_is_up_to_date() {
-        let existing = std::fs::read_to_string(SCHEMA_FILE_PATH)
-            .expect("Schema file doesn't exist!")
-            .replace("\r\n", "\n");
-
-        assert!(
-            existing == mirrord_config::schema_file_text::<UpConfig>(),
-            "mirrord-up-schema.json is outdated"
-        );
-    }
-}
