@@ -8,4 +8,4 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-nix = { workspace = true, features = ["fs"] }
+nix.workspace = true

@@ -22,17 +22,11 @@ doctest = false
 [dependencies]
 k8s-openapi.workspace = true
 kube.workspace = true
-mirrord-command = { path = "../mirrord/command" }
+mirrord-command.workspace = true
 reqwest.workspace = true
-tokio = { workspace = true, features = [
-    "rt",
-    "rt-multi-thread",
-    "net",
-    "macros",
-    "process",
-] }
+tokio.workspace = true
 serde_json.workspace = true
-mirrord-operator = { path = "../mirrord/operator" }
+mirrord-operator.workspace = true
 serde.workspace = true
 futures.workspace = true
 rand.workspace = true
@@ -42,14 +36,14 @@ hyper-util.workspace = true
 http-body-util.workspace = true
 rustls.workspace = true
 rstest.workspace = true
-mirrord-config = { path = "../mirrord/config" }
-mirrord-kube = { path = "../mirrord/kube" }
-mirrord-progress = { path = "../mirrord/progress" }
-mirrord-protocol = { path = "../mirrord/protocol" }
-mirrord-protocol-io = { path = "../mirrord/protocol-io" }
+mirrord-config.workspace = true
+mirrord-kube.workspace = true
+mirrord-progress.workspace = true
+mirrord-protocol.workspace = true
+mirrord-protocol-io.workspace = true
 
 futures-util.workspace = true
 tempfile.workspace = true
 tokio-tungstenite.workspace = true
 
-mirrord-test-utils = { path = "../mirrord/test-utils" }
+mirrord-test-utils.workspace = true

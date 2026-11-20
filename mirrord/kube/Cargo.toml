@@ -17,10 +17,10 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-mirrord-macros = { path = "../macros" }
-mirrord-agent-env = { path = "../agent/env" }
-mirrord-config = { path = "../config"}
-mirrord-progress = { path = "../progress" }
+mirrord-macros.workspace = true
+mirrord-agent-env.workspace = true
+mirrord-config.workspace = true
+mirrord-progress.workspace = true
 
 async-stream.workspace = true
 futures.workspace = true
@@ -35,7 +35,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tokio-retry.workspace = true
-tower = { workspace = true, features = ["retry"] }
+tower.workspace = true
 itertools.workspace = true
 
 [dev-dependencies]

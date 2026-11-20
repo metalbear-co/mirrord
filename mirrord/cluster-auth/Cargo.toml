@@ -17,11 +17,11 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-mirrord-nightly-polyfill = { path = "../nightly-polyfill" }
+mirrord-nightly-polyfill.workspace = true
 
 base64.workspace = true
 hyper-rustls.workspace = true
-hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
+hyper-util.workspace = true
 kube.workspace = true
 rustls.workspace = true
 rustls-pemfile.workspace = true
@@ -29,29 +29,24 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio.workspace = true
 tokio-retry.workspace = true
 tower.workspace = true
 tracing.workspace = true
 webpki-roots.workspace = true
 
-aws-config = { workspace = true,  features = [
-  "behavior-version-latest",
-  "default-https-client",
-  "rt-tokio",
-] }
+aws-config.workspace = true
 aws-credential-types.workspace = true
-aws-sigv4 = { workspace = true,  features = ["sign-http", "http1"] }
+aws-sigv4.workspace = true
 http.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-mirrord-operator-websocket = { path = "../operator-websocket" }
+mirrord-operator-websocket.workspace = true
 futures.workspace = true
 http-body-util.workspace = true
-hyper = { workspace = true, features = ["server", "http1"] }
+hyper.workspace = true
 rcgen.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "net"] }
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
 

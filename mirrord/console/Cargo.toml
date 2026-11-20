@@ -17,8 +17,8 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-mirrord-intproxy-protocol = { path = "../intproxy/protocol" }
-mirrord-protocol = { path = "../protocol" }
+mirrord-intproxy-protocol.workspace = true
+mirrord-protocol.workspace = true
 
 bincode.workspace = true
 futures.workspace = true
@@ -26,7 +26,7 @@ log.workspace = true
 miette.workspace = true
 thiserror.workspace = true
 
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 drain.workspace = true

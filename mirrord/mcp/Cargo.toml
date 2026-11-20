@@ -17,9 +17,9 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-mirrord-analytics = { path = "../analytics" }
-mirrord-config = { path = "../config" }
-mirrord-up = { path = "../up" }
+mirrord-analytics.workspace = true
+mirrord-config.workspace = true
+mirrord-up.workspace = true
 
 drain.workspace = true
 dunce.workspace = true
@@ -38,7 +38,7 @@ strum.workspace = true
 strum_macros.workspace = true
 tar.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-std", "rt", "macros"] }
+tokio.workspace = true
 uuid.workspace = true
 
 [build-dependencies]
@@ -46,6 +46,6 @@ flate2.workspace = true
 tar.workspace = true
 
 [dev-dependencies]
-rmcp = { workspace = true, features = ["client"] }
+rmcp.workspace = true
 rstest.workspace = true
 tempfile.workspace = true
