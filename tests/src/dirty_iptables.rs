@@ -167,7 +167,6 @@ async fn dirty_iptables_test_inner(kube_client: KubeClient) -> DirtyIptablesTest
 /// Startup check: `check_leftover_rules`/`check_existing_rules` in `mirrord/agent/src/entrypoint.rs`.
 /// Static chain/ table names: `IPTABLE_PREROUTING`, `IPTABLE_MESH`, `IPTABLE_STANDARD`,
 /// `IPTABLES_TABLE_NAME`
-#[cfg_attr(target_os = "windows", ignore)]
 #[rstest]
 #[tokio::test]
 pub async fn agent_exits_on_dirty_tables(
@@ -221,7 +220,6 @@ pub async fn agent_exits_on_dirty_tables(
 
 /// Verify that when the `agent.clean_iptables_on_start` option is set, the agent cleans up the
 /// iptables and starts, instead of erroring out.
-#[cfg_attr(target_os = "windows", ignore)]
 #[rstest]
 #[tokio::test]
 pub async fn agent_cleans_up_and_starts_on_dirty_tables(

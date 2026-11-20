@@ -7,7 +7,6 @@ use rstest::rstest;
 use crate::utils::{client::kube_client, images::PYTEST_IMAGE, services::basic_service};
 
 /// Test for the `mirrord ls` command.
-#[cfg_attr(target_os = "windows", ignore)]
 #[rstest]
 #[tokio::test]
 pub async fn mirrord_ls() {

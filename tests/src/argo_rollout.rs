@@ -11,7 +11,6 @@ use crate::utils::{
 /// Starts mirrord targeting a [rollout](https://argoproj.github.io/argo-rollouts/features/specification/).
 ///
 /// The goal here is to just validate that the session is started correctly.
-#[cfg_attr(target_os = "windows", ignore)]
 #[rstest]
 #[tokio::test]
 pub async fn target_rollout(

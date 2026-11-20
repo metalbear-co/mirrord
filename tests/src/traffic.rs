@@ -13,8 +13,6 @@ mod traffic_tests {
     use mirrord_test_utils::{node, python, run_command::run_exec_with_target};
     use rstest::*;
 
-    #[cfg(target_os = "windows")]
-    use crate::utils::windows::LegacyConsoleGuard;
     use crate::utils::{
         CONTAINER_NAME, KubeClient,
         application::GoVersion,
@@ -449,9 +447,6 @@ mod traffic_tests {
         .await;
 
         // Listen for UDP message directly from application.
-        #[cfg(target_os = "windows")]
-        const BUF_SIZE: usize = 28;
-        #[cfg(not(target_os = "windows"))]
         const BUF_SIZE: usize = 27;
 
         let mut buf = [0; BUF_SIZE];
@@ -462,16 +457,7 @@ mod traffic_tests {
 
         assert_eq!(amt, BUF_SIZE);
 
-        let expected_str = {
-            #[cfg(target_os = "windows")]
-            {
-                "Can I pass the test please?\n"
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                "Can I pass the test please?"
-            }
-        };
+        let expected_str = "Can I pass the test please?";
         assert_eq!(buf.get(..amt).unwrap_or(&[]), expected_str.as_bytes()); // Sure you can.
 
         let res = process.wait().await;
@@ -549,7 +535,6 @@ mod traffic_tests {
     /// 2. Run with mirrord a client application that connects to that socket, sends data, verifies
     /// its echo and panics if anything went wrong
     /// 3. Verify the client app did not panic.
-    #[cfg_attr(target_os = "windows", ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn outgoing_unix_stream_pathname(
@@ -578,7 +563,6 @@ mod traffic_tests {
     /// Verify that mirrord does not interfere with ignored unix sockets and connecting to a unix
     /// socket that is NOT configured to happen remotely works fine locally (testing the Bypass
     /// case of connections to unix sockets).
-    #[cfg_attr(target_os = "windows", ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn outgoing_bypassed_unix_stream_pathname(#[future] basic_service: KubeService) {
@@ -714,101 +698,5 @@ mod traffic_tests {
             )
         }
         process.assert_no_error_in_stderr().await;
-    }
-
-    /// Test that npm-based Node.js applications work with mirrord (tests Windows non-.exe
-    /// execution). This primarily tests outgoing traffic functionality with npm as a non-.exe
-    /// binary. Tests both regular Windows execution and legacy console scenarios (enforced via
-    /// ForceV2 registry toggle) for older Windows machines support.
-    #[cfg(target_os = "windows")]
-    #[rstest]
-    #[case::regular(false)]
-    #[case::legacy_console(true)]
-    #[tokio::test]
-    async fn outgoing_traffic_npm_node(
-        #[case] use_legacy_console: bool,
-        #[future] basic_service: KubeService,
-    ) {
-        let service = basic_service.await;
-
-        let _ = if use_legacy_console {
-            Some(
-                LegacyConsoleGuard::enable()
-                    .expect("failed to enable Windows legacy console mode for test"),
-            )
-        } else {
-            None
-        };
-
-        let npm_command = {
-            let mut args = vec![];
-            if use_legacy_console {
-                // Legacy console scenario for older machines support. Enabling legacy console
-                // mode (ForceV2=0) adjusts the console host to the legacy implementation.
-                args.extend(["cmd.exe", "/c"]);
-            }
-            args.extend(["npm", "--prefix", "apps/node-e2e", "run", "test-outgoing"]);
-            args.into_iter().map(String::from).collect::<Vec<String>>()
-        };
-
-        let mut process = run_exec_with_target(
-            npm_command,
-            &service.pod_container_target(),
-            Some(&service.namespace),
-            None,
-            None,
-        )
-        .await;
-
-        let res = process.wait().await;
-        assert!(res.success(), "npm process should exit with success");
-
-        // Get the combined stdout for validation
-        let stdout = process.get_stdout().await;
-
-        // Verify npm package info is displayed
-        assert!(
-            stdout.contains("mirrord-node-e2e-test@"),
-            "Expected npm package info"
-        );
-        assert!(stdout.contains("test-outgoing"), "Expected npm script name");
-
-        // Verify that npm executed the script (not direct node execution)
-        assert!(
-            stdout.contains("> node test-outgoing-traffic-npm/main.mjs"),
-            "Expected npm to execute the script, showing npm's command output"
-        );
-
-        // Verify the test script started properly
-        assert!(
-            stdout.contains(">> npm-based outgoing traffic test"),
-            "Expected test script startup message"
-        );
-
-        // Verify successful HTTP connection
-        assert!(
-            stdout.contains(">> statusCode: 200"),
-            "Expected successful HTTP response from rust-lang.org"
-        );
-
-        // Verify data was received from the outgoing request
-        assert!(
-            stdout.contains(">> received data chunk of size"),
-            "Expected to receive HTTP response data chunks"
-        );
-
-        // Verify successful completion
-        assert!(
-            stdout.contains(">> npm outgoing test completed successfully"),
-            "Expected successful test completion message"
-        );
-
-        // Verify multiple data chunks were received (indicating a real HTTP response)
-        let chunk_count = stdout.matches(">> received data chunk of size").count();
-        assert!(
-            chunk_count >= 5,
-            "Expected multiple data chunks (got {}), indicating real HTTP traffic",
-            chunk_count
-        );
     }
 }

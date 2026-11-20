@@ -20,7 +20,6 @@ mod cli {
     /// ```sh
     /// mirrord verify-config --ide /path/to/config.json
     /// ```
-    #[cfg_attr(target_os = "windows", ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn path_ide_verify_config(config_dir: &Path) {
@@ -41,7 +40,6 @@ mod cli {
     /// ```sh
     /// mirrord verify-config /path/to/config.json
     /// ```
-    #[cfg_attr(target_os = "windows", ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn no_ide_verify_config(config_dir: &Path) {
@@ -63,7 +61,6 @@ mod cli {
     /// ```sh
     /// mirrord verify-config --ide
     /// ```
-    #[cfg_attr(target_os = "windows", ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn no_path_verify_config(config_dir: &Path) {
@@ -82,7 +79,6 @@ mod cli {
     /// ```sh
     /// mirrord verify-config
     /// ```
-    #[cfg_attr(target_os = "windows", ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn no_path_no_ide_verify_config(config_dir: &Path) {

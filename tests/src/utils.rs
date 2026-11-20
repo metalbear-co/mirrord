@@ -21,9 +21,6 @@ pub mod port_forwarder;
 pub mod resource_guard;
 pub mod services;
 
-#[cfg(target_os = "windows")]
-pub mod windows;
-
 pub mod watch;
 
 pub use client::{KubeClient, kube_client};

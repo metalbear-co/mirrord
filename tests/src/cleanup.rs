@@ -19,7 +19,6 @@ use crate::utils::{
 ///
 /// It still takes the agent mode as an `rstest` value, which puts `Ephemeral` in its name, so that
 /// `-E 'test(/Ephemeral/)'` selects it.
-#[cfg_attr(target_os = "windows", ignore)]
 #[rstest]
 #[tokio::test]
 async fn agent_container_exits(

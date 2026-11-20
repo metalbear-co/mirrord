@@ -36,10 +36,7 @@ filegroup(
             "apps/node-e2e/**",
             "apps/python-e2e/**",
         ])
-    ] + glob(["configs/**"]) + [
-        # `npm --prefix apps/node-e2e` runs the scripts of this `package.json`.
-        "apps/node-e2e/package.json",
-    ] + select({
+    ] + glob(["configs/**"]) + select({
         # Only Linux has the `statfs` test.
         "@platforms//os:linux": ["//tests/apps/go-e2e-statfs"],
         "//conditions:default": [],

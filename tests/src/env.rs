@@ -11,7 +11,6 @@ mod env_tests {
         services::basic_service,
     };
 
-    #[cfg_attr(target_os = "windows", ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn bash_remote_env_vars(

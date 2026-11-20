@@ -38,10 +38,6 @@ async fn steal_http_ipv6_traffic(
         )
         .await;
 
-    #[cfg(target_os = "windows")]
-    application.wait_until_listening(&process).await;
-
-    #[cfg(not(target_os = "windows"))]
     process
         .wait_for_line(Duration::from_secs(40), "daemon subscribed")
         .await;
@@ -78,10 +74,6 @@ async fn mirror_http_ipv6_traffic(
         )
         .await;
 
-    #[cfg(target_os = "windows")]
-    application.wait_until_listening(&process).await;
-
-    #[cfg(not(target_os = "windows"))]
     process
         .wait_for_line(Duration::from_secs(40), "daemon subscribed")
         .await;
