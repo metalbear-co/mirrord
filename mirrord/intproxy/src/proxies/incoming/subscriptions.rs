@@ -99,16 +99,10 @@ impl Subscription {
             .collect()
     }
 
-    /// Rejects this subscription with the given `reason`.
+    /// Rejects this subscription, which the agent hasn't confirmed, with the given `reason`.
     /// Returns messages to be sent to the layers.
-    /// Returns [`Err`] if this subscription was already confirmed.
-    fn reject(self, reason: ResponseError) -> Result<Vec<ToLayer>, Box<Self>> {
-        if self.confirmed {
-            return Err(Box::new(self));
-        }
-
-        let responses = self
-            .queued_sources
+    fn reject(self, reason: ResponseError) -> Vec<ToLayer> {
+        self.queued_sources
             .into_iter()
             .chain(std::iter::once(self.active_source))
             .map(|source| ToLayer {
@@ -118,9 +112,15 @@ impl Subscription {
                     reason.clone(),
                 ))),
             })
-            .collect();
+            .collect()
+    }
 
-        Ok(responses)
+    /// The listening addresses of all the sources of this subscription.
+    fn listening_addresses(&self) -> impl Iterator<Item = &ListeningOn> {
+        self.queued_sources
+            .iter()
+            .chain(std::iter::once(&self.active_source))
+            .map(|source| &source.request.listening_on)
     }
 
     /// Removed a source from this subscription.
@@ -295,13 +295,7 @@ impl SubscriptionsManager {
                     return Ok(vec![]);
                 };
 
-                match subscription.reject(ResponseError::PortAlreadyStolen(port)) {
-                    Ok(responses) => Ok(responses),
-                    Err(subscription) => {
-                        self.subscriptions.insert(port, *subscription);
-                        Ok(vec![])
-                    }
-                }
+                Ok(self.reject(port, subscription, ResponseError::PortAlreadyStolen(port)))
             }
 
             Err(
@@ -330,16 +324,44 @@ impl SubscriptionsManager {
                     return Ok(vec![]);
                 };
 
-                subscription
-                    .reject(response_error.clone())
-                    .map_err(|subscription| {
-                        tracing::error!(?subscription, "Subscription was confirmed before, then requested again and blocked by a policy.");
-                        IncomingProxyError::SubscriptionFailed(response_error.clone())
-                    })
+                if subscription.confirmed {
+                    tracing::error!(
+                        ?subscription,
+                        "Subscription was confirmed before, then requested again and blocked by a policy."
+                    );
+                    return Err(IncomingProxyError::SubscriptionFailed(
+                        response_error.clone(),
+                    ));
+                }
+
+                Ok(self.reject(port, subscription, response_error.clone()))
             }
 
             Err(err) => Err(IncomingProxyError::SubscriptionFailed(err)),
         }
+    }
+
+    /// Rejects the subscription of `port` with `reason`, unless the agent confirmed it before, and
+    /// returns the messages to be sent to the layers.
+    ///
+    /// The layers don't unsubscribe a rejected subscription, so this forgets its sources in
+    /// [`Self::remote_ports`]. Otherwise a later subscription of the same listener would share
+    /// their entries, and its unsubscribe would never reach the agent.
+    fn reject(
+        &mut self,
+        port: Port,
+        subscription: Subscription,
+        reason: ResponseError,
+    ) -> Vec<ToLayer> {
+        if subscription.confirmed {
+            self.subscriptions.insert(port, subscription);
+            return vec![];
+        }
+
+        for listening_on in subscription.listening_addresses() {
+            self.remote_ports.forget(&(port, listening_on.clone()));
+        }
+        subscription.reject(reason)
     }
 
     /// Notifies this struct about layer closing.
@@ -372,6 +394,8 @@ impl SubscriptionsManager {
 
 #[cfg(test)]
 mod test {
+    use core::assert_matches;
+
     use mirrord_intproxy_protocol::PortSubscription;
     use mirrord_protocol::tcp::{LayerTcp, MirrorType};
 
@@ -583,5 +607,44 @@ mod test {
             .agent_responded(Err(ResponseError::PortAlreadyStolen(80)))
             .unwrap();
         assert!(responses.is_empty(), "{responses:?}");
+    }
+
+    /// The address of a listener on `127.0.0.1:<port>`.
+    fn listener(port: u16) -> ListeningOn {
+        std::net::SocketAddr::from(([127, 0, 0, 1], port)).into()
+    }
+
+    /// The request to mirror the port 80 to the listener on `listening_on`.
+    fn subscribe(listening_on: &ListeningOn) -> PortSubscribe {
+        PortSubscribe {
+            listening_on: listening_on.clone(),
+            subscription: PortSubscription::Mirror(MirrorType::All(80)),
+        }
+    }
+
+    /// A rejected subscription leaves no trace of its listener, also in a forked layer, so that a
+    /// later subscription of the same listener is undone when the layer that made it unsubscribes.
+    #[test]
+    fn rejection_forgets_the_listener() {
+        let listening_on = listener(1111);
+        let mut manager = SubscriptionsManager::default();
+        manager.layer_subscribed(LayerId(0), 0, subscribe(&listening_on), None);
+        manager.layer_forked(LayerId(0), LayerId(1));
+        let responses = manager
+            .agent_responded(Err(ResponseError::PortAlreadyStolen(80)))
+            .unwrap();
+        assert_eq!(responses.len(), 1, "{responses:?}");
+
+        manager.layer_subscribed(LayerId(0), 1, subscribe(&listening_on), None);
+        manager.agent_responded(Ok(80)).unwrap();
+        let unsubscribe = PortUnsubscribe {
+            port: 80,
+            listening_on,
+        };
+        let response = manager.layer_unsubscribed(LayerId(0), unsubscribe);
+        assert_matches!(
+            response,
+            Some(ClientMessage::Tcp(LayerTcp::PortUnsubscribe(80)))
+        );
     }
 }

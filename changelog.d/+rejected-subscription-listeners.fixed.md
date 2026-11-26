@@ -1,0 +1,1 @@
+Closing a listener releases its port in the agent even when an earlier `listen` on the same socket was rejected after the program forked, for example with `PortAlreadyStolen`. The port used to stay stolen or mirrored.
