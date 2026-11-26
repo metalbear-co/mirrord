@@ -152,7 +152,7 @@ pub struct LayerSetup {
     local_hostname: bool,
     // to be used on macOS to restore env on execv
     #[cfg(target_os = "macos")]
-    env_backup: Vec<(String, String)>,
+    env_backup: Vec<(std::ffi::OsString, std::ffi::OsString)>,
 }
 
 impl LayerSetup {
@@ -214,12 +214,17 @@ impl LayerSetup {
 
         // Only this process is held or reports `Ready!`, so children must never get these. The
         // layer removes them once it has started (its `ready` module), for the same reason.
+        //
+        // The names of these variables are UTF-8, but a value may not be, like an inherited
+        // `DYLD_INSERT_LIBRARIES` with a path that isn't UTF-8, which the CLI appends the layer to.
         #[cfg(target_os = "macos")]
-        let env_backup = std::env::vars()
-            .filter(|(k, _)| k.starts_with("MIRRORD_") || k == "DYLD_INSERT_LIBRARIES")
+        let env_backup = std::env::vars_os()
             .filter(|(k, _)| {
-                k != mirrord_config::MIRRORD_LAYER_READY
-                    && k != mirrord_config::MIRRORD_LAYER_DEBUG_HOLD
+                k.to_str().is_some_and(|k| {
+                    (k.starts_with("MIRRORD_") || k == "DYLD_INSERT_LIBRARIES")
+                        && k != mirrord_config::MIRRORD_LAYER_READY
+                        && k != mirrord_config::MIRRORD_LAYER_DEBUG_HOLD
+                })
             })
             .collect();
 
@@ -363,7 +368,7 @@ impl LayerSetup {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn env_backup(&self) -> &Vec<(String, String)> {
+    pub fn env_backup(&self) -> &[(std::ffi::OsString, std::ffi::OsString)] {
         &self.env_backup
     }
 

@@ -1,0 +1,1 @@
+mirrord no longer panics when the environment has a variable whose name or value isn't UTF-8: `mirrord exec` on Linux and macOS passes such a variable on to the program, the program no longer crashes when mirrord loads into it, also when an IDE extension runs it, and a session with a database branch no longer panics when it starts.

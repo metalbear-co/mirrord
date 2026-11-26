@@ -24,6 +24,9 @@ use crate::{
     login::apply_login_and_global_defaults,
 };
 
+#[cfg(all(test, unix))]
+mod tests;
+
 /// Address for mirrord-console is listening on.
 pub(crate) const MIRRORD_CONSOLE_ADDR_ENV: &str = "MIRRORD_CONSOLE_ADDR";
 
@@ -129,12 +132,11 @@ pub(crate) async fn resolve_layer_config(
 
 /// Sets `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` (in any case) to an empty string.
 pub(crate) fn remove_proxy_env() {
-    for (key, _val) in std::env::vars() {
-        let lower_key = key.to_lowercase();
-        if matches!(
-            lower_key.as_str(),
-            "http_proxy" | "https_proxy" | "all_proxy"
-        ) {
+    for (key, _val) in std::env::vars_os() {
+        if key.eq_ignore_ascii_case("http_proxy")
+            || key.eq_ignore_ascii_case("https_proxy")
+            || key.eq_ignore_ascii_case("all_proxy")
+        {
             // we set instead of unset since this way extension
             // will be able to propogate it as well.
             // TODO: Audit that the environment access only happens in single-threaded code.

@@ -1,6 +1,6 @@
 #![cfg_attr(windows, allow(unused))]
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     env::{self, temp_dir},
     io,
     ops::Not,
@@ -709,7 +709,7 @@ impl MirrordCi {
         progress: &mut P,
         binary_path: &Path,
         binary_args: &[String],
-        env_vars: &HashMap<String, String>,
+        env_vars: &crate::process_env::ProcessEnv,
         ci_config: &CiConfig,
     ) -> CiResult<()> {
         use nix::libc::{SIGINT, SIGKILL, SIGTERM};
@@ -891,7 +891,7 @@ impl MirrordCi {
         progress: &mut P,
         binary_path: &Path,
         binary_args: &[String],
-        env_vars: &HashMap<String, String>,
+        env_vars: &crate::process_env::ProcessEnv,
         ci_config: &CiConfig,
     ) -> CiResult<()> {
         unimplemented!("Not supported on windows.");

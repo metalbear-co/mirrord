@@ -1,0 +1,11 @@
+{
+  "feature": {
+    "fs": {
+      "mode": "localwithoverrides",
+      "read_only": ["^/mirrord-test-remote-only$"]
+    },
+    "env": {
+      "unset": ["MIRRORD_TEST_UNSET"]
+    }
+  }
+}

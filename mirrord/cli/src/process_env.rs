@@ -6,7 +6,10 @@
 //! ignores the case of names on every platform.
 
 #[cfg(not(windows))]
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    ffi::{OsStr, OsString},
+};
 
 #[cfg(windows)]
 use mirrord_layer_lib::process::windows::environment::WindowsEnv;
@@ -15,9 +18,10 @@ use mirrord_layer_lib::process::windows::environment::WindowsEnv;
 #[cfg(windows)]
 pub(crate) type ProcessEnv = WindowsEnv;
 
-/// A child process environment, keyed by variable name.
+/// A child process environment, keyed by variable name. Names and values hold any bytes, as
+/// they can on Unix.
 #[cfg(not(windows))]
-pub(crate) type ProcessEnv = HashMap<String, String>;
+pub(crate) type ProcessEnv = HashMap<OsString, OsString>;
 
 /// This process's environment, one entry per variable.
 pub(crate) fn inherited() -> ProcessEnv {
@@ -28,7 +32,7 @@ pub(crate) fn inherited() -> ProcessEnv {
 
     #[cfg(not(windows))]
     {
-        std::env::vars().collect()
+        std::env::vars_os().collect()
     }
 }
 
@@ -42,7 +46,20 @@ pub(crate) fn set(env: &mut ProcessEnv, name: &str, value: String) {
 
     #[cfg(not(windows))]
     {
-        env.insert(name.to_owned(), value);
+        env.insert(name.into(), value.into());
+    }
+}
+
+/// Removes `name`, under any spelling the platform treats as the same name.
+pub(crate) fn remove(env: &mut ProcessEnv, name: &str) {
+    #[cfg(windows)]
+    {
+        env.remove(name);
+    }
+
+    #[cfg(not(windows))]
+    {
+        env.remove(OsStr::new(name));
     }
 }
 
@@ -57,7 +74,7 @@ pub(crate) fn unset(env: &mut ProcessEnv, name: &str) {
     #[cfg(not(windows))]
     {
         let name = name.to_lowercase();
-        env.retain(|key, _| key.to_lowercase() != name);
+        env.retain(|key, _| key.to_str().is_none_or(|key| key.to_lowercase() != name));
     }
 }
 
@@ -70,7 +87,7 @@ pub(crate) fn get<'env>(env: &'env ProcessEnv, name: &str) -> Option<&'env str> 
 
     #[cfg(not(windows))]
     {
-        env.get(name).map(String::as_str)
+        env.get(OsStr::new(name)).and_then(|value| value.to_str())
     }
 }
 
