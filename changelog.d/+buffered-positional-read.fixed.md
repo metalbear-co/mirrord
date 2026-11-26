@@ -1,0 +1,1 @@
+With `feature.fs.readonly_file_buffer`, a read of a read-only remote file returns the data at the position of the file even after a `pread` of the same file. It used to return the data at the offset of the `pread`.

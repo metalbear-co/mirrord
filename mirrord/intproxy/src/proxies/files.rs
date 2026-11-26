@@ -212,9 +212,15 @@ enum AdditionalRequestData {
     ReadBuffered {
         /// File descriptor.
         fd: u64,
+
         /// Read buffer size of the user application.
         /// The user requested reading this many bytes.
         requested_amount: u64,
+
+        /// The offset that the agent reads from, which becomes the position of the buffer. It
+        /// differs from the descriptor's position for a positional read.
+        start_from: u64,
+
         /// Whether we should update fd position in file
         /// (we store it locally).
         update_fd_position: bool,
@@ -711,6 +717,7 @@ impl FilesProxy {
                         let additional_data = AdditionalRequestData::ReadBuffered {
                             fd: read.remote_fd,
                             requested_amount: read.buffer_size,
+                            start_from: data.fd_position,
                             update_fd_position: true,
                         };
                         self.request_queue.push_back_with_data(
@@ -765,6 +772,7 @@ impl FilesProxy {
                         let additional_data = AdditionalRequestData::ReadBuffered {
                             fd: read.remote_fd,
                             requested_amount: read.buffer_size,
+                            start_from: read.start_from,
                             update_fd_position: false,
                         };
                         self.request_queue.push_back_with_data(
@@ -986,6 +994,7 @@ impl FilesProxy {
                 let AdditionalRequestData::ReadBuffered {
                     fd,
                     requested_amount,
+                    start_from,
                     update_fd_position,
                 } = additional_data
                 else {
@@ -1026,7 +1035,7 @@ impl FilesProxy {
                 };
 
                 data.buffer = read.bytes.0.into();
-                data.buffer_position = data.fd_position;
+                data.buffer_position = start_from;
                 let message = if update_fd_position {
                     // User originally sent `FileRequest::Read`.
                     data.fd_position += response.read_amount;
@@ -2051,6 +2060,53 @@ mod tests {
                 bytes: expected.into(),
                 read_amount: 10,
             })))
+        );
+    }
+
+    /// The buffer that a positional read fills holds the bytes at that read's offset. So a later
+    /// read at the descriptor's position, which is still 0, doesn't get those bytes.
+    #[tokio::test]
+    async fn positional_read_buffers_its_own_offset() {
+        let (proxy, mut tasks, out) = setup_proxy(mirrord_protocol::VERSION.clone(), 4096).await;
+
+        let fd = open_file(&proxy, &mut tasks, &out, true).await;
+        let contents = std::iter::repeat(0_u8..=255).flatten();
+
+        let update = make_read_request(&proxy, &mut tasks, &out, fd, 10, Some(1000))
+            .await
+            .unwrap_left();
+        assert_eq!(
+            update,
+            ClientMessage::FileRequest(FileRequest::ReadLimited(ReadLimitedFileRequest {
+                remote_fd: fd,
+                buffer_size: 4096,
+                start_from: 1000,
+            })),
+        );
+        let data = contents.clone().skip(1000).take(4096).collect::<Vec<_>>();
+        respond_to_read_request(&proxy, &mut tasks, data, true).await;
+
+        let update = make_read_request(&proxy, &mut tasks, &out, fd, 10, None)
+            .await
+            .unwrap_left();
+        assert_eq!(
+            update,
+            ClientMessage::FileRequest(FileRequest::ReadLimited(ReadLimitedFileRequest {
+                remote_fd: fd,
+                buffer_size: 4096,
+                start_from: 0,
+            })),
+        );
+        let data = contents.clone().take(4096).collect::<Vec<_>>();
+        let update = respond_to_read_request(&proxy, &mut tasks, data, true)
+            .await
+            .unwrap_proxy_to_layer_message();
+        assert_eq!(
+            update,
+            ProxyToLayerMessage::File(FileResponse::Read(Ok(ReadFileResponse {
+                bytes: contents.take(10).collect::<Vec<_>>().into(),
+                read_amount: 10,
+            }))),
         );
     }
 
