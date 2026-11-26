@@ -1,12 +1,19 @@
-use std::{env, process};
+use std::{env, ffi::OsString, process};
 
 use bincode::{Decode, Encode};
 use log::Level;
 
+#[cfg(all(test, unix))]
+mod tests;
+
 #[derive(Debug, Encode, Decode)]
 pub struct ProcessInfo {
+    /// The process's arguments, with the bytes that aren't UTF-8 replaced.
     pub args: Vec<String>,
+
+    /// The process's environment, as `name=value`, with the bytes that aren't UTF-8 replaced.
     pub env: Vec<String>,
+
     pub cwd: Option<String>,
     pub id: u64,
 }
@@ -19,10 +26,28 @@ pub struct Hello {
 impl Hello {
     /// Creates a new [`Hello`] message from the environment of the current process.
     pub fn from_env() -> Self {
+        Self::new(env::args_os(), env::vars_os())
+    }
+
+    /// Creates a [`Hello`] message for the current process from its arguments, `args`, and its
+    /// environment, `vars`. Both can hold any bytes on Unix. The message replaces the bytes that
+    /// aren't UTF-8, because the console only shows them.
+    fn new(
+        args: impl IntoIterator<Item = OsString>,
+        vars: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> Self {
         Self {
             process_info: ProcessInfo {
-                args: env::args().collect(),
-                env: env::vars().map(|(k, v)| format!("{k}={v}")).collect(),
+                args: args
+                    .into_iter()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect(),
+                env: vars
+                    .into_iter()
+                    .map(|(name, value)| {
+                        format!("{}={}", name.to_string_lossy(), value.to_string_lossy())
+                    })
+                    .collect(),
                 cwd: env::current_dir()
                     .map(|p| p.to_str().map(String::from))
                     .unwrap_or(None),
