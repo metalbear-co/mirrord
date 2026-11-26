@@ -146,4 +146,19 @@ where
         ids.into_iter()
             .map(|id| (id, self.remove_all(id).collect()))
     }
+
+    /// Removes the given resource from all layer instances. Use it for a resource that the agent
+    /// never allocated, such as a port subscription that the agent rejected, which no layer
+    /// instance closes.
+    #[tracing::instrument(level = Level::TRACE, skip(self))]
+    pub(crate) fn forget(&mut self, resource: &T) {
+        if self.counts.remove(resource).is_none() {
+            return;
+        }
+
+        self.by_layer.retain(|_, resources| {
+            resources.remove(resource);
+            !resources.is_empty()
+        });
+    }
 }
