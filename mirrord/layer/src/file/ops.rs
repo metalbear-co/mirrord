@@ -3,8 +3,6 @@
 //! When operating on the paths provided from the user application, remember to verify/remap them.
 //! Canonical order of operations can be found in [`common_path_check`].
 
-#[cfg(target_os = "linux")]
-use std::time::Duration;
 use std::{
     env,
     ffi::CString,
@@ -730,6 +728,22 @@ pub(crate) fn xstat(
     Ok(response)
 }
 
+/// Converts a time in nanoseconds since the epoch from
+/// [`MetadataInternal`](mirrord_protocol::file::MetadataInternal) to a [`statx_timestamp`].
+///
+/// The seconds are rounded down, so a time before the epoch, which is negative, gets the earlier
+/// second and the positive nanoseconds after it. This is how `statx` represents such a time.
+#[cfg(target_os = "linux")]
+fn nanos_to_statx(nanos: i64) -> statx_timestamp {
+    // SAFETY: `statx_timestamp` only holds integers, for which zero is valid.
+    let mut result = unsafe { std::mem::zeroed::<statx_timestamp>() };
+    result.tv_sec = nanos.div_euclid(1_000_000_000);
+    // `rem_euclid` is in `0..1_000_000_000`, which fits.
+    result.tv_nsec = nanos.rem_euclid(1_000_000_000) as u32;
+
+    result
+}
+
 /// Logic for the `libc::statx` function.
 /// See [manual](https://man7.org/linux/man-pages/man2/statx.2.html) for reference.
 ///
@@ -756,7 +770,7 @@ pub(crate) fn statx_logic(
 ) -> Detour<c_int> {
     // SAFETY: we don't check pointers passed as arguments to hooked functions
 
-    use std::{mem, ops::Not};
+    use std::ops::Not;
 
     let statx_buf = unsafe { statx_buf.as_mut().ok_or(HookError::BadPointer)? };
 
@@ -808,20 +822,6 @@ pub(crate) fn statx_logic(
 
         common::make_proxy_request_with_response(request)??.metadata
     };
-
-    /// Converts a nanosecond timestamp from
-    /// [`MetadataInternal`](mirrord_protocol::file::MetadataInternal) to [`statx_timestamp`]
-    /// format.
-    fn nanos_to_statx(nanos: i64) -> statx_timestamp {
-        let duration = Duration::from_nanos(nanos.try_into().unwrap_or(0));
-
-        // Safety: This is just initializing a C-type, we should be fine.
-        let mut result = unsafe { mem::zeroed::<statx_timestamp>() };
-        result.tv_sec = duration.as_secs().try_into().unwrap_or(i64::MAX);
-        result.tv_nsec = duration.subsec_nanos();
-
-        result
-    }
 
     /// Converts a device id from [`MetadataInternal`](mirrord_protocol::file::MetadataInternal) to
     /// format expected by [`statx`]: (major,minor) number.
@@ -1031,6 +1031,17 @@ mod test {
             absolute_path(PathBuf::from("/a/b/./c")),
             PathBuf::from("/a/b/c")
         )
+    }
+
+    /// `nanos_to_statx` splits a time into the seconds since the epoch, rounded down, and the
+    /// nanoseconds after them, as `statx` does. So a time before the epoch gets negative seconds
+    /// and positive nanoseconds.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn statx_time_before_the_epoch() {
+        let timestamp = nanos_to_statx(-1);
+
+        assert_eq!((timestamp.tv_sec, timestamp.tv_nsec), (-1, 999_999_999));
     }
 
     /// Helper type for testing [`FileFilter`] results.

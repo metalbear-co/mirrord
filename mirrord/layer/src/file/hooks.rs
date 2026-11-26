@@ -8,7 +8,6 @@ use std::{
     ffi::CString,
     os::unix::{ffi::OsStrExt, io::RawFd},
     ptr, slice,
-    time::Duration,
 };
 
 use libc::{
@@ -974,26 +973,26 @@ fn best_effort_cast<I: Bounded, O: TryFrom<I> + Bounded>(input: I) -> O {
     input.try_into().unwrap_or_else(|_| O::max_value())
 }
 
-/// Converts time in nano seconds to seconds, to match the `stat` struct
-/// which has very weird types used
-fn nano_to_secs(nano: i64) -> i64 {
-    best_effort_cast(Duration::from_nanos(best_effort_cast(nano)).as_secs())
-}
-
 /// Fills the `stat` struct with the metadata
 unsafe extern "C" fn fill_stat(out_stat: *mut stat64, metadata: &MetadataInternal) {
+    const NANOS_PER_SEC: i64 = 1_000_000_000;
+
     unsafe {
         out_stat.write_bytes(0, 1);
         let out = &mut *out_stat;
         // on macOS the types might be different, so we try to cast and do our best..
         out.st_mode = best_effort_cast(metadata.mode);
         out.st_size = best_effort_cast(metadata.size);
-        out.st_atime_nsec = metadata.access_time;
-        out.st_mtime_nsec = metadata.modification_time;
-        out.st_ctime_nsec = metadata.creation_time;
-        out.st_atime = nano_to_secs(metadata.access_time);
-        out.st_mtime = nano_to_secs(metadata.modification_time);
-        out.st_ctime = nano_to_secs(metadata.creation_time);
+        // The times are in nanoseconds since the epoch. `stat` rounds the seconds down, so a time
+        // before the epoch gets negative seconds and positive nanoseconds after them. An agent
+        // older than `METADATA_FULL_TIMES_VERSION` sends only the nanoseconds within the second,
+        // which stay as they are.
+        out.st_atime_nsec = metadata.access_time.rem_euclid(NANOS_PER_SEC);
+        out.st_mtime_nsec = metadata.modification_time.rem_euclid(NANOS_PER_SEC);
+        out.st_ctime_nsec = metadata.creation_time.rem_euclid(NANOS_PER_SEC);
+        out.st_atime = metadata.access_time.div_euclid(NANOS_PER_SEC);
+        out.st_mtime = metadata.modification_time.div_euclid(NANOS_PER_SEC);
+        out.st_ctime = metadata.creation_time.div_euclid(NANOS_PER_SEC);
         out.st_nlink = best_effort_cast(metadata.hard_links);
         out.st_uid = metadata.user_id;
         out.st_gid = metadata.group_id;

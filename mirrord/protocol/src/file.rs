@@ -16,6 +16,9 @@ use semver::VersionReq;
 
 use crate::Payload;
 
+#[cfg(all(test, not(target_os = "windows")))]
+mod tests;
+
 /// Minimal mirrord-protocol version that allows [`ReadLinkFileRequest`].
 pub static READLINK_VERSION: LazyLock<VersionReq> =
     LazyLock::new(|| ">=1.6.0".parse().expect("Bad Identifier"));
@@ -49,8 +52,18 @@ pub static RENAME_VERSION: LazyLock<VersionReq> =
 pub static COPYFILE_VERSION: LazyLock<VersionReq> =
     LazyLock::new(|| ">=1.24.0".parse().expect("Bad Identifier"));
 
+/// Minimal mirrord-protocol version whose clients get the times of [`MetadataInternal`] in
+/// nanoseconds since the epoch. Older clients put each time, as it is, in a nanoseconds field of
+/// `stat`, like `st_atime_nsec`, so they get only the nanoseconds within the second.
+pub static METADATA_FULL_TIMES_VERSION: LazyLock<VersionReq> =
+    LazyLock::new(|| ">=1.32.0".parse().expect("Bad Identifier"));
+
 /// Internal version of Metadata across operating system (macOS, Linux)
 /// Only mutual attributes
+///
+/// The times, [`Self::access_time`], [`Self::modification_time`] and [`Self::creation_time`],
+/// are in nanoseconds since the epoch, for clients of [`METADATA_FULL_TIMES_VERSION`]. For older
+/// clients, they are only the nanoseconds within the second, like `st_atime_nsec`.
 #[derive(Encode, Decode, Debug, PartialEq, Clone, Copy, Eq, Default)]
 pub struct MetadataInternal {
     /// dev_id, st_dev
@@ -69,7 +82,6 @@ pub struct MetadataInternal {
     pub rdevice_id: u64,
     /// file size, st_size
     pub size: u64,
-    /// time is in nano seconds, can be converted to seconds by dividing by 1e9
     /// access time, st_atime_ns or FILETIME (windows)
     pub access_time: i64,
     /// modification time, st_mtime_ns (unix) or FILETIME (windows)
@@ -101,6 +113,34 @@ impl From<Metadata> for MetadataInternal {
             blocks: metadata.blocks(),
         }
     }
+}
+
+#[cfg(not(target_os = "windows"))]
+impl MetadataInternal {
+    /// The metadata with the times in nanoseconds since the epoch, for the clients of
+    /// [`METADATA_FULL_TIMES_VERSION`]. The conversion from [`Metadata`] keeps only the
+    /// nanoseconds within the second, for older clients.
+    pub fn with_full_times(metadata: Metadata) -> Self {
+        Self {
+            access_time: nanos_since_epoch(metadata.atime(), metadata.atime_nsec()),
+            modification_time: nanos_since_epoch(metadata.mtime(), metadata.mtime_nsec()),
+            creation_time: nanos_since_epoch(metadata.ctime(), metadata.ctime_nsec()),
+            ..Self::from(metadata)
+        }
+    }
+}
+
+/// The nanoseconds since the epoch of a time that `stat` gives as seconds and the nanoseconds
+/// after them.
+///
+/// An `i64` holds about 292 years of nanoseconds on each side of the epoch, so a time beyond that
+/// gets the nearest one that fits. The sum is computed in an `i128`, because the seconds alone can
+/// be beyond that range while the time with its nanoseconds isn't.
+#[cfg(not(target_os = "windows"))]
+fn nanos_since_epoch(secs: i64, nsecs: i64) -> i64 {
+    let nanos = i128::from(secs) * 1_000_000_000 + i128::from(nsecs);
+
+    i64::try_from(nanos).unwrap_or(if nanos < 0 { i64::MIN } else { i64::MAX })
 }
 
 #[derive(Encode, Decode, Debug, PartialEq, Clone, Copy, Eq, Default)]
