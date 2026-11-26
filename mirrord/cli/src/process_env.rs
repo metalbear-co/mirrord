@@ -2,7 +2,8 @@
 //!
 //! Environment variable names are case-sensitive on unix and case-insensitive on Windows, where
 //! `Path` and `PATH` are one variable. [`ProcessEnv`] matches names the way the platform does, so
-//! `compose_exec_environment` in `main.rs` is the same code on both.
+//! `compose_exec_environment` in `main.rs` is the same code on both. [`unset`] is the exception: it
+//! ignores the case of names on every platform.
 
 #[cfg(not(windows))]
 use std::collections::HashMap;
@@ -42,6 +43,21 @@ pub(crate) fn set(env: &mut ProcessEnv, name: &str, value: String) {
     #[cfg(not(windows))]
     {
         env.insert(name.to_owned(), value);
+    }
+}
+
+/// Removes the variables whose names match `name`, an entry of `feature.env.unset`, ignoring case,
+/// as the layer does in the program. So `AWS_PROFILE` also removes `aws_profile`.
+pub(crate) fn unset(env: &mut ProcessEnv, name: &str) {
+    #[cfg(windows)]
+    {
+        env.remove(name);
+    }
+
+    #[cfg(not(windows))]
+    {
+        let name = name.to_lowercase();
+        env.retain(|key, _| key.to_lowercase() != name);
     }
 }
 

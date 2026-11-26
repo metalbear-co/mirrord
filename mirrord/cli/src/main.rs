@@ -671,8 +671,9 @@ async fn exec_process(
 /// Environment the user's process is launched with: `inherited`, then the execution's
 /// `overrides` and progress output switched off, minus the variables in `unset`.
 ///
-/// Names are matched the way the platform matches them (see [`process_env`]), so on Windows an
-/// override or unset of `PATH` also applies to an inherited `Path`.
+/// Overrides match names the way the platform matches them (see [`process_env`]), so on Windows an
+/// override of `PATH` also applies to an inherited `Path`. Unsets ignore the case of names on every
+/// platform, as the layers do.
 fn compose_exec_environment(
     mut env: process_env::ProcessEnv,
     overrides: &HashMap<String, String>,
@@ -689,7 +690,7 @@ fn compose_exec_environment(
     // Only the CLI reports errors to `up`; the app must not pass this request on.
     env.remove(SESSION_OUTPUT_ENV);
     for name in unset {
-        env.remove(name);
+        process_env::unset(&mut env, name);
     }
     env.remove(ci::MIRRORD_CI_API_KEY);
     env
@@ -1580,6 +1581,24 @@ mod tests {
     #[cfg(windows)]
     use crate::SESSION_OUTPUT_ENV;
     use crate::{Cli, Commands, ci::MIRRORD_CI_API_KEY, compose_exec_environment, process_env};
+
+    /// `feature.env.unset` removes an inherited variable whatever the case of its name, even on
+    /// platforms whose names are case-sensitive.
+    #[test]
+    fn exec_environment_unsets_names_case_insensitively() {
+        let env = compose_exec_environment(
+            process_env::from_entries([
+                ("aws_profile", "lower".to_owned()),
+                ("Aws_Profile", "mixed".to_owned()),
+                ("KEPT", "kept".to_owned()),
+            ]),
+            &HashMap::new(),
+            &["AWS_PROFILE".to_owned()],
+        );
+        assert_eq!(process_env::get(&env, "aws_profile"), None);
+        assert_eq!(process_env::get(&env, "Aws_Profile"), None);
+        assert_eq!(process_env::get(&env, "KEPT"), Some("kept"));
+    }
 
     /// Windows matches names case-insensitively when overriding or removing them, including
     /// the CLI's JSON error request, which the app must not inherit.
