@@ -178,16 +178,62 @@ impl Subscription {
 ///    subscription requests
 /// 4. Subscription response from the agent most of the time cannot be tracked down to its
 ///    subscription request
+///
+/// Because of 4, a subscription whose last source is removed before the agent responds stays in
+/// [`PortSubscriptions::released`] until the agent responds, see
+/// [`PortSubscriptions::release_source`].
 #[derive(Default)]
 pub struct SubscriptionsManager {
     remote_ports: RemoteResources<(Port, ListeningOn)>,
-    subscriptions: HashMap<Port, Subscription>,
+    subscriptions: PortSubscriptions,
+}
+
+/// The port subscriptions of a [`SubscriptionsManager`].
+#[derive(Default)]
+struct PortSubscriptions {
+    by_port: HashMap<Port, Subscription>,
+
+    /// The unsubscribe messages of the subscriptions whose last source was removed before the
+    /// agent responded, by port. Each message waits here for the agent's response, and is sent to
+    /// the agent with the first response, whether it confirms or rejects the subscription: when
+    /// the layer is connected to several agents, another agent may still confirm it.
+    ///
+    /// The agent's response doesn't say which subscribe it answers, so a response that rejects the
+    /// released subscription would be taken for the response to a later subscription of the port.
+    /// So a later subscription of the port takes over the subscription here instead of sending
+    /// another subscribe, see [`SubscriptionsManager::layer_subscribed`].
+    released: HashMap<Port, ClientMessage>,
+}
+
+impl PortSubscriptions {
+    /// Removes the source with `listening_on` from the subscription of `port`.
+    ///
+    /// Returns the unsubscribe message for the agent when the source was the subscription's last
+    /// one and the agent has confirmed the subscription. When the agent hasn't confirmed it yet,
+    /// the message waits in [`Self::released`] for the agent's response.
+    fn release_source(&mut self, port: Port, listening_on: &ListeningOn) -> Option<ClientMessage> {
+        let subscription = self.by_port.remove(&port)?;
+        let confirmed = subscription.confirmed;
+
+        match subscription.remove_source(listening_on) {
+            Ok(subscription) => {
+                self.by_port.insert(port, subscription);
+                None
+            }
+            Err(message) if confirmed => Some(*message),
+            Err(message) => {
+                self.released.insert(port, *message);
+                None
+            }
+        }
+    }
 }
 
 impl SubscriptionsManager {
     /// Returns active [`PortSubscribe`] request for the given [`Port`].
     pub fn get(&self, port: Port) -> Option<&PortSubscribe> {
         self.subscriptions
+            .by_port
             .get(&port)
             .map(|sub| &sub.active_source.request)
     }
@@ -195,16 +241,21 @@ impl SubscriptionsManager {
     /// Returns where the local application listens for each subscribed [`Port`].
     pub fn listeners(&self) -> impl Iterator<Item = (Port, &ListeningOn)> + '_ {
         self.subscriptions
+            .by_port
             .iter()
             .map(|(port, subscription)| (*port, &subscription.active_source.request.listening_on))
     }
 
     pub fn hit_count(&self, port: Port) -> Option<u64> {
-        self.subscriptions.get(&port).map(Subscription::hit_count)
+        self.subscriptions
+            .by_port
+            .get(&port)
+            .map(Subscription::hit_count)
     }
 
     pub fn count_hit(&mut self, port: Port) -> Option<u64> {
         self.subscriptions
+            .by_port
             .get_mut(&port)
             .map(Subscription::add_new_hit)
     }
@@ -235,7 +286,7 @@ impl SubscriptionsManager {
             request,
         };
 
-        match self.subscriptions.entry(port) {
+        match self.subscriptions.by_port.entry(port) {
             Entry::Occupied(mut e) => e
                 .get_mut()
                 .push_source(source)
@@ -243,7 +294,14 @@ impl SubscriptionsManager {
             Entry::Vacant(e) => {
                 let (subscription, message) = Subscription::new(source, protocol_version);
                 e.insert(subscription);
-                Some(Either::Right(message))
+
+                // The agent's response to the subscription in `PortSubscriptions::released`
+                // answers this one.
+                self.subscriptions
+                    .released
+                    .remove(&port)
+                    .is_none()
+                    .then_some(Either::Right(message))
             }
         }
     }
@@ -263,39 +321,46 @@ impl SubscriptionsManager {
             return None;
         }
 
-        let subscription = self.subscriptions.remove(&request.port)?;
-
-        match subscription.remove_source(&request.listening_on) {
-            Ok(subscription) => {
-                self.subscriptions.insert(request.port, subscription);
-                None
-            }
-            Err(message) => Some(*message),
-        }
+        self.subscriptions
+            .release_source(request.port, &request.listening_on)
     }
 
     /// Notifies this struct about agent's response.
-    /// Returns messages to be sent to the layers.
+    /// Returns messages to be sent to the layers, and optionally a message to be sent to the
+    /// agent.
     #[tracing::instrument(level = Level::TRACE, ret, skip(self))]
     pub fn agent_responded(
         &mut self,
         result: RemoteResult<Port>,
-    ) -> Result<Vec<ToLayer>, IncomingProxyError> {
+    ) -> Result<(Vec<ToLayer>, Option<ClientMessage>), IncomingProxyError> {
         match result {
             Ok(port) => {
-                let Some(subscription) = self.subscriptions.get_mut(&port) else {
-                    return Ok(vec![]);
+                // No layer uses the subscription anymore, see `PortSubscriptions::released`.
+                if let Some(unsubscribe) = self.subscriptions.released.remove(&port) {
+                    return Ok((vec![], Some(unsubscribe)));
+                }
+
+                let Some(subscription) = self.subscriptions.by_port.get_mut(&port) else {
+                    return Ok((vec![], None));
                 };
 
-                Ok(subscription.confirm())
+                Ok((subscription.confirm(), None))
             }
 
             Err(ResponseError::PortAlreadyStolen(port)) => {
-                let Some(subscription) = self.subscriptions.remove(&port) else {
-                    return Ok(vec![]);
+                // No layer uses the subscription anymore, see `PortSubscriptions::released`.
+                if let Some(unsubscribe) = self.subscriptions.released.remove(&port) {
+                    return Ok((vec![], Some(unsubscribe)));
+                }
+
+                let Some(subscription) = self.subscriptions.by_port.remove(&port) else {
+                    return Ok((vec![], None));
                 };
 
-                Ok(self.reject(port, subscription, ResponseError::PortAlreadyStolen(port)))
+                Ok((
+                    self.reject(port, subscription, ResponseError::PortAlreadyStolen(port)),
+                    None,
+                ))
             }
 
             Err(
@@ -316,12 +381,17 @@ impl SubscriptionsManager {
                             ?addr,
                             "This code is handling incoming policies - the operator shouldn't produce an outgoing blocked action at this point"
                         );
-                        return Ok(vec![]);
+                        return Ok((vec![], None));
                     }
                 };
 
-                let Some(subscription) = self.subscriptions.remove(&port) else {
-                    return Ok(vec![]);
+                // No layer uses the subscription anymore, see `PortSubscriptions::released`.
+                if let Some(unsubscribe) = self.subscriptions.released.remove(&port) {
+                    return Ok((vec![], Some(unsubscribe)));
+                }
+
+                let Some(subscription) = self.subscriptions.by_port.remove(&port) else {
+                    return Ok((vec![], None));
                 };
 
                 if subscription.confirmed {
@@ -334,7 +404,10 @@ impl SubscriptionsManager {
                     ));
                 }
 
-                Ok(self.reject(port, subscription, response_error.clone()))
+                Ok((
+                    self.reject(port, subscription, response_error.clone()),
+                    None,
+                ))
             }
 
             Err(err) => Err(IncomingProxyError::SubscriptionFailed(err)),
@@ -354,7 +427,7 @@ impl SubscriptionsManager {
         reason: ResponseError,
     ) -> Vec<ToLayer> {
         if subscription.confirmed {
-            self.subscriptions.insert(port, subscription);
+            self.subscriptions.by_port.insert(port, subscription);
             return vec![];
         }
 
@@ -370,25 +443,37 @@ impl SubscriptionsManager {
         self.remote_ports
             .remove_all(layer_id)
             .filter_map(|(port, listening_on)| {
-                let subscription = self.subscriptions.remove(&port)?;
-                match subscription.remove_source(&listening_on) {
-                    Ok(subscription) => {
-                        self.subscriptions.insert(port, subscription);
-                        None
-                    }
-                    Err(message) => Some(*message),
-                }
+                self.subscriptions.release_source(port, &listening_on)
             })
             .collect()
+    }
+
+    /// Restores the subscriptions in a new connection to the agent, and returns the messages to
+    /// send to it.
+    ///
+    /// The agent of the old connection never responds to the subscriptions in
+    /// [`PortSubscriptions::released`], so this forgets them. It can't forget them when the old
+    /// connection closes, because until the subscriptions are restored, a layer can still release a
+    /// subscription that the old agent didn't answer. A later subscription of the port would then
+    /// take over a subscription that no agent answers.
+    pub fn resubscribe_all<'a>(
+        &'a mut self,
+        protocol_version: Option<&'a Version>,
+    ) -> impl Iterator<Item = ClientMessage> + 'a {
+        self.subscriptions.released.clear();
+
+        self.subscriptions
+            .by_port
+            .values_mut()
+            .map(move |subscription| {
+                tracing::info!(?subscription, "Resubscribing after connection refresh");
+                subscription.resubscribe_message(protocol_version)
+            })
     }
 
     /// Notifies this struct about layer forking.
     pub fn layer_forked(&mut self, parent: LayerId, child: LayerId) {
         self.remote_ports.clone_all(parent, child);
-    }
-
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Subscription> + '_ {
-        self.subscriptions.values_mut()
     }
 }
 
@@ -398,6 +483,7 @@ mod test {
 
     use mirrord_intproxy_protocol::PortSubscription;
     use mirrord_protocol::tcp::{LayerTcp, MirrorType};
+    use rstest::rstest;
 
     use super::*;
 
@@ -444,7 +530,7 @@ mod test {
         );
         assert!(response.is_none(), "{response:?}");
 
-        let mut responses = manager.agent_responded(Ok(80)).unwrap();
+        let mut responses = manager.agent_responded(Ok(80)).unwrap().0;
         assert_eq!(responses.len(), 2, "{responses:?}");
         responses.sort_by_key(|r| r.message_id);
         for i in [0, 1] {
@@ -517,7 +603,7 @@ mod test {
             "{response:?}"
         );
 
-        let responses = manager.agent_responded(Ok(80)).unwrap();
+        let responses = manager.agent_responded(Ok(80)).unwrap().0;
         assert_eq!(responses.len(), 1, "{responses:?}");
         let response = responses.into_iter().next().unwrap();
         assert!(
@@ -587,7 +673,7 @@ mod test {
             "{response:?}"
         );
 
-        let responses = manager.agent_responded(Ok(80)).unwrap();
+        let responses = manager.agent_responded(Ok(80)).unwrap().0;
         assert_eq!(responses.len(), 1, "{responses:?}");
         let response = responses.into_iter().next().unwrap();
         assert!(
@@ -605,7 +691,8 @@ mod test {
 
         let responses = manager
             .agent_responded(Err(ResponseError::PortAlreadyStolen(80)))
-            .unwrap();
+            .unwrap()
+            .0;
         assert!(responses.is_empty(), "{responses:?}");
     }
 
@@ -622,15 +709,91 @@ mod test {
         }
     }
 
-    /// A rejected subscription leaves no trace of its listener, also in a forked layer, so that a
-    /// later subscription of the same listener is undone when the layer that made it unsubscribes.
+    /// When a listener closes before the agent responds to its subscription, a later subscription
+    /// of the same port takes over the unanswered subscription instead of sending another
+    /// subscribe, and gets the agent's response to it. The agent's response doesn't say which
+    /// subscribe it answers, so with a second subscribe, the response to the first one would be
+    /// taken for the response to the second one.
+    #[test]
+    fn later_subscription_takes_over_the_unanswered_one() {
+        let (first, second) = (listener(1111), listener(2222));
+        let mut manager = SubscriptionsManager::default();
+
+        let response = manager.layer_subscribed(LayerId(0), 0, subscribe(&first), None);
+        assert_matches!(
+            response,
+            Some(Either::Right(ClientMessage::Tcp(LayerTcp::PortSubscribe(
+                80
+            ))))
+        );
+
+        let unsubscribe = PortUnsubscribe {
+            port: 80,
+            listening_on: first,
+        };
+        let response = manager.layer_unsubscribed(LayerId(0), unsubscribe);
+        assert!(response.is_none(), "{response:?}");
+
+        let response = manager.layer_subscribed(LayerId(0), 1, subscribe(&second), None);
+        assert!(response.is_none(), "{response:?}");
+
+        let (responses, to_agent) = manager.agent_responded(Ok(80)).unwrap();
+        assert!(to_agent.is_none(), "{to_agent:?}");
+        assert_matches!(
+            responses.as_slice(),
+            [ToLayer {
+                layer_id: LayerId(0),
+                message: ProxyToLayerMessage::Incoming(IncomingResponse::PortSubscribe(Ok(()))),
+                message_id: 1,
+            }]
+        );
+        assert_eq!(manager.get(80).unwrap().listening_on, second);
+    }
+
+    /// When a listener closes before the agents respond to its subscription, the agents get the
+    /// unsubscribe with the first response, whether it confirms or rejects the subscription, and
+    /// the later responses send nothing. With two agents, one may reject the subscription and the
+    /// other confirm it, and the one that confirmed it must still get the unsubscribe.
+    #[rstest]
+    #[case::confirmed_first(Ok(80), Err(ResponseError::PortAlreadyStolen(80)))]
+    #[case::rejected_first(Err(ResponseError::PortAlreadyStolen(80)), Ok(80))]
+    fn released_subscription_waits_for_the_first_response(
+        #[case] first: RemoteResult<Port>,
+        #[case] second: RemoteResult<Port>,
+    ) {
+        let listening_on = listener(1111);
+        let mut manager = SubscriptionsManager::default();
+        manager.layer_subscribed(LayerId(0), 0, subscribe(&listening_on), None);
+        let unsubscribe = PortUnsubscribe {
+            port: 80,
+            listening_on,
+        };
+        let response = manager.layer_unsubscribed(LayerId(0), unsubscribe);
+        assert!(response.is_none(), "{response:?}");
+
+        let (responses, to_agent) = manager.agent_responded(first).unwrap();
+        assert!(responses.is_empty(), "{responses:?}");
+        assert_eq!(
+            to_agent,
+            Some(ClientMessage::Tcp(LayerTcp::PortUnsubscribe(80)))
+        );
+
+        let (responses, to_agent) = manager.agent_responded(second).unwrap();
+        assert!(responses.is_empty(), "{responses:?}");
+        assert_eq!(to_agent, None);
+        assert!(manager.get(80).is_none());
+    }
+
+    /// A rejected subscription leaves no trace of its listener, even in a layer that forked from
+    /// the one that subscribed. So when a later subscription of the same listener is
+    /// unsubscribed, the agent gets the unsubscribe.
     #[test]
     fn rejection_forgets_the_listener() {
         let listening_on = listener(1111);
         let mut manager = SubscriptionsManager::default();
         manager.layer_subscribed(LayerId(0), 0, subscribe(&listening_on), None);
         manager.layer_forked(LayerId(0), LayerId(1));
-        let responses = manager
+        let (responses, _) = manager
             .agent_responded(Err(ResponseError::PortAlreadyStolen(80)))
             .unwrap();
         assert_eq!(responses.len(), 1, "{responses:?}");

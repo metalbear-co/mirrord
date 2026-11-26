@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{net::SocketAddr, time::Duration};
 
 use bytes::Bytes;
 use futures::FutureExt;
@@ -10,7 +10,7 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use mirrord_intproxy_protocol::{
-    IncomingRequest, IncomingResponse, LayerId, PortSubscribe, PortSubscription,
+    IncomingRequest, IncomingResponse, LayerId, PortSubscribe, PortSubscription, PortUnsubscribe,
     ProxyToLayerMessage,
 };
 use mirrord_protocol::{
@@ -30,7 +30,7 @@ use tower::ServiceExt;
 
 use crate::{
     background_tasks::BackgroundTasks,
-    main_tasks::{ProxyMessage, ToLayer},
+    main_tasks::{ConnectionRefresh, ProxyMessage, ToLayer},
     proxies::incoming::{
         IncomingProxy, IncomingProxyError, IncomingProxyMessage, tls::LocalTlsSetup,
     },
@@ -354,4 +354,85 @@ async fn call_api(api: &axum::Router, method: Method, uri: &str) -> Bytes {
     let response = api.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     response.into_body().collect().await.unwrap().to_bytes()
+}
+
+/// After a reconnect, a subscription of a port reaches the new agent, even when the old agent
+/// didn't answer an earlier subscription of the port and the earlier subscription's listener
+/// closed before the subscriptions were restored.
+#[tokio::test]
+async fn subscription_released_during_reconnect_leaves_no_trace() {
+    let steal_type = StealType::All(80);
+    let subscribe = |port: u16| {
+        IncomingRequest::PortSubscribe(PortSubscribe {
+            listening_on: SocketAddr::from(([127, 0, 0, 1], port)).into(),
+            subscription: PortSubscription::Steal(steal_type.clone()),
+        })
+    };
+    let (conn, _, out) = Connection::dummy();
+    let proxy = IncomingProxy::new(
+        Duration::from_secs(3),
+        LocalTlsSetup::from_config(Default::default()),
+        MonitorTx::disabled(),
+    );
+    let mut background_tasks: BackgroundTasks<(), ProxyMessage, IncomingProxyError> =
+        BackgroundTasks::new(conn.tx_handle());
+    let proxy = background_tasks.register(proxy, (), 8);
+    proxy
+        .send(IncomingProxyMessage::AgentProtocolVersion(
+            mirrord_protocol::VERSION.clone(),
+        ))
+        .await;
+
+    proxy
+        .send(IncomingProxyMessage::LayerRequest(
+            0,
+            LayerId(0),
+            subscribe(1111),
+        ))
+        .await;
+    assert_eq!(
+        out.next().await.unwrap(),
+        ClientMessage::TcpSteal(LayerTcpSteal::PortSubscribe(steal_type.clone())),
+    );
+    proxy
+        .send(IncomingProxyMessage::ConnectionRefresh(
+            ConnectionRefresh::Start,
+        ))
+        .await;
+    proxy
+        .send(IncomingProxyMessage::LayerRequest(
+            1,
+            LayerId(0),
+            IncomingRequest::PortUnsubscribe(PortUnsubscribe {
+                port: 80,
+                listening_on: SocketAddr::from(([127, 0, 0, 1], 1111)).into(),
+            }),
+        ))
+        .await;
+    proxy
+        .send(IncomingProxyMessage::ConnectionRefresh(
+            ConnectionRefresh::End(conn.tx_handle()),
+        ))
+        .await;
+    proxy
+        .send(IncomingProxyMessage::AgentProtocolVersion(
+            mirrord_protocol::VERSION.clone(),
+        ))
+        .await;
+
+    proxy
+        .send(IncomingProxyMessage::LayerRequest(
+            2,
+            LayerId(0),
+            subscribe(2222),
+        ))
+        .await;
+    let message = tokio::time::timeout(Duration::from_secs(5), out.next())
+        .await
+        .expect("the new agent got no subscription")
+        .unwrap();
+    assert_eq!(
+        message,
+        ClientMessage::TcpSteal(LayerTcpSteal::PortSubscribe(steal_type)),
+    );
 }

@@ -773,11 +773,14 @@ impl IncomingProxy {
             }
 
             DaemonTcp::SubscribeResult(result) => {
-                let msgs = self.subscriptions.agent_responded(result)?;
+                let (msgs, to_agent) = self.subscriptions.agent_responded(result)?;
                 self.sync_replay_listeners();
 
                 for msg in msgs {
                     message_bus.send(msg).await;
+                }
+                if let Some(msg) = to_agent {
+                    message_bus.send_agent(msg).await;
                 }
             }
         }
@@ -867,14 +870,11 @@ impl IncomingProxy {
                 self.protocol_version.replace(protocol_version);
 
                 if self.restore_subscriptions_on_protocol_version_switch {
-                    for subscription in self.subscriptions.iter_mut() {
-                        tracing::info!(?subscription, "Resubscribing after connection refresh");
-
-                        message_bus
-                            .send_agent(
-                                subscription.resubscribe_message(self.protocol_version.as_ref()),
-                            )
-                            .await
+                    for message in self
+                        .subscriptions
+                        .resubscribe_all(self.protocol_version.as_ref())
+                    {
+                        message_bus.send_agent(message).await;
                     }
                     self.restore_subscriptions_on_protocol_version_switch = false;
                 }
