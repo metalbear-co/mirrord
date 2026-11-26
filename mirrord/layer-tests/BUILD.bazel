@@ -79,6 +79,13 @@ TESTS = {
             "print-env-var",
             "up-greeter",
         ],
+        # `sigpipe` doesn't build on Windows, and only the Unix test
+        # `exec_gives_the_program_the_default_sigpipe` runs it. Leaving it out there keeps the
+        # target, with its test `exec_loads_the_clis_own_layer`, compatible with Windows.
+        "data": select({
+            "@platforms//os:windows": [],
+            "//conditions:default": ["//mirrord/layer-tests/apps/sigpipe"],
+        }),
     },
     "fileops": {
         "apps": [

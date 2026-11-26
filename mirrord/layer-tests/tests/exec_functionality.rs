@@ -67,6 +67,30 @@ async fn exec_loads_the_clis_own_layer() {
     }
 }
 
+/// `mirrord exec` executes the program with the default disposition of `SIGPIPE`, as a shell does,
+/// rather than with the CLI's own, which ignores it, so that a program that writes to a closed pipe
+/// ends quietly.
+#[cfg(unix)]
+#[tokio::test]
+async fn exec_gives_the_program_the_default_sigpipe() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let env = get_env(
+        listener.local_addr().unwrap(),
+        vec![("MIRRORD_FILE_MODE", "local")],
+    );
+    let env = env
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+
+    let cmdline = vec!["apps/sigpipe/sigpipe".to_owned()];
+    let mut process = run_exec(cmdline, None, None, None, Some(env), None).await;
+    let _intproxy = TestIntProxy::new(listener, None).await;
+
+    process.wait_assert_success().await;
+    process.assert_stdout_contains("SIGPIPE default").await;
+}
+
 /// `Ready!` means the layer in the program has started, so `mirrord exec` prints it only once the
 /// layer's session with the internal proxy is through.
 #[cfg(unix)]
