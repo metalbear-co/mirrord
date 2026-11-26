@@ -124,6 +124,17 @@ where
         }
     }
 
+    /// Returns the resources held by the layer instance with the given [`LayerId`], including
+    /// those that other layer instances hold too.
+    pub(crate) fn of_layer(&self, layer_id: LayerId) -> impl '_ + Iterator<Item = &T> {
+        self.by_layer.get(&layer_id).into_iter().flatten()
+    }
+
+    /// Returns whether any layer instance holds the given resource.
+    pub(crate) fn contains(&self, resource: &T) -> bool {
+        self.counts.contains_key(resource)
+    }
+
     /// Removes all resources held by all layers instances.
     /// Returns an [`Iterator`] of layers and remote files/folders that were removed.
     ///

@@ -9,13 +9,13 @@ use std::{future::poll_fn, io, ops::Not, sync::Arc};
 
 use bytes::Bytes;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio_util::sync::PollSemaphore;
+use tokio_util::sync::{CancellationToken, PollSemaphore};
 use tracing::Level;
 
 use super::InterceptorId;
 use crate::{
     background_tasks::{BackgroundTask, MessageBus},
-    proxies::outgoing::net_protocol_ext::{PreparedSocket, READ_BUFFER_BYTES},
+    proxies::outgoing::net_protocol_ext::{ConnectedSocket, PreparedSocket, READ_BUFFER_BYTES},
 };
 
 /// Messages sent from the [`OutgoingProxy`](super::OutgoingProxy) to the [`Interceptor`] via the
@@ -43,6 +43,14 @@ pub enum InterceptorCommand {
     ///
     /// Socket is open, but no bytes are sent to neither the agent or the layer.
     Stall,
+
+    /// The layer closed its socket of this datagram connection. The [`Interceptor`] forwards to
+    /// the agent the datagrams that the layer sent before the close, and then exits.
+    ///
+    /// The close reaches the [`OutgoingProxy`](super::OutgoingProxy) over the layer's own
+    /// connection to the intproxy, so the interceptor's socket can still hold the layer's last
+    /// datagrams when the close arrives.
+    Drain,
 }
 
 /// Maximum amount of data (in bytes) that can be in flight in the client-to-agent direction of a
@@ -64,16 +72,65 @@ pub struct Interceptor {
     socket: Option<PreparedSocket>,
     /// Budget for in-flight client-to-agent bytes of a intercepted connection.
     write_budget: Arc<Semaphore>,
+
+    /// The token that `OutgoingProxy::release_connection` cancels once no layer holds the
+    /// connection anymore. It starts cancelled when no layer held the connection at the agent's
+    /// answer.
+    ///
+    /// It ends the interceptor only while the interceptor waits for the layer's connection,
+    /// because a layer that abandoned its connect never connects, and nothing else would end the
+    /// wait. The interceptor still accepts a connection that the layer made before the release,
+    /// see [`PreparedSocket::accept`].
+    released: CancellationToken,
 }
 
 impl Interceptor {
     /// Creates a new instance. This instance will use the provided [`PreparedSocket`] to accept the
     /// layer's connection and manage it.
-    pub fn new(id: InterceptorId, socket: PreparedSocket, write_budget: Arc<Semaphore>) -> Self {
+    ///
+    /// * `released` - see [`Self::released`].
+    pub fn new(
+        id: InterceptorId,
+        socket: PreparedSocket,
+        write_budget: Arc<Semaphore>,
+        released: CancellationToken,
+    ) -> Self {
         Self {
             id,
             socket: Some(socket),
             write_budget,
+            released,
+        }
+    }
+
+    /// Forwards to the agent the datagrams that the layer sent before it closed its socket, see
+    /// [`InterceptorCommand::Drain`]. It sends `pending_write`, which waits for write budget,
+    /// first, and then the datagrams that `socket` still holds.
+    async fn drain(
+        &self,
+        socket: &ConnectedSocket,
+        mut pending_write: Option<Bytes>,
+        message_bus: &mut MessageBus<Self>,
+    ) -> io::Result<()> {
+        loop {
+            let bytes = match pending_write.take() {
+                Some(bytes) => bytes,
+                None => match socket.try_receive_datagram()? {
+                    Some(bytes) => Bytes::from(bytes),
+                    None => break Ok(()),
+                },
+            };
+
+            let permits = bytes.len().try_into().unwrap_or(READ_BUFFER_BYTES as u32);
+            let Ok(permit) = Arc::clone(&self.write_budget)
+                .acquire_many_owned(permits)
+                .await
+            else {
+                tracing::trace!("Client-to-agent write budget semaphore closed, exiting");
+                break Ok(());
+            };
+
+            message_bus.send((bytes, permit)).await;
         }
     }
 }
@@ -84,8 +141,7 @@ impl BackgroundTask for Interceptor {
     type MessageOut = (Bytes, OwnedSemaphorePermit);
 
     /// Accepts one connection the owned [`PreparedSocket`] and transparently proxies bytes between
-    /// the [`MessageBus`] and the new
-    /// [`ConnectedSocket`](crate::proxies::outgoing::net_protocol_ext::ConnectedSocket).
+    /// the [`MessageBus`] and the new [`ConnectedSocket`].
     ///
     /// # Notes
     ///
@@ -112,12 +168,16 @@ impl BackgroundTask for Interceptor {
             return Ok(());
         };
 
-        let mut connected_socket = tokio::select! {
-            socket = socket.accept() => socket?,
+        let accepted = tokio::select! {
+            accepted = socket.accept(&self.released) => accepted?,
             _ = message_bus.closed_token().cancelled() => {
                 tracing::trace!("Connection closed from the outgoing_proxy side, exiting");
                 return Ok(());
             },
+        };
+        let Some(mut connected_socket) = accepted else {
+            tracing::debug!("The layer released the connection without connecting to it, exiting");
+            return Ok(());
         };
 
         let mut write_budget = PollSemaphore::new(Arc::clone(&self.write_budget));
@@ -190,6 +250,14 @@ impl BackgroundTask for Interceptor {
                         tracing::trace!("Stalling connection with layer");
                         chaos_stalled = true;
                         pending_write = None;
+                    }
+                    Some(InterceptorCommand::Drain) if chaos_stalled => {
+                        tracing::trace!("Layer closed its stalled socket, exiting");
+                        break Ok(());
+                    }
+                    Some(InterceptorCommand::Drain) => {
+                        tracing::trace!("Layer closed its socket, forwarding what it sent before");
+                        break self.drain(&connected_socket, pending_write, message_bus).await;
                     }
 
                     None => {

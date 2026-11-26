@@ -1,0 +1,1 @@
+The agent closes a UDP socket when the program closes it, instead of keeping it open until the session ends. A program that made each DNS lookup with a new socket used to leave one socket open in the agent for each lookup.

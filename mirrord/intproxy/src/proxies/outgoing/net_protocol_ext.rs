@@ -1,10 +1,12 @@
 //! Utilities for handling multiple network protocol stacks within one
 //! [`OutgoingProxy`](super::OutgoingProxy).
 
+#[cfg(all(unix, not(target_os = "macos")))]
+use std::os::fd::OwnedFd;
 #[cfg(unix)]
 use std::{env, path::PathBuf};
 use std::{
-    io,
+    io::{self, Read},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     time::Duration,
 };
@@ -33,11 +35,12 @@ use mirrord_protocol::{
 };
 #[cfg(unix)]
 use rand::distr::{Alphanumeric, SampleString};
-use socket2::SockRef;
+use socket2::{SockRef, Socket};
 #[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 #[cfg(all(unix, not(target_os = "macos")))]
 use tokio_seqpacket::{UnixSeqpacket, UnixSeqpacketListener};
+use tokio_util::sync::CancellationToken;
 
 #[cfg(unix)]
 use super::UNIX_STREAMS_DIRNAME;
@@ -270,12 +273,23 @@ impl PreparedSocket {
         Ok(address)
     }
 
-    /// Accepts one connection on this socket and returns a new socket
-    /// for sending and receiving data.
-    pub async fn accept(self) -> io::Result<ConnectedSocket> {
+    /// Accepts one connection on this socket and returns a new socket for sending and receiving
+    /// data, or `None` when `released` is cancelled and the layer hasn't connected.
+    ///
+    /// The layer can connect, send its data and close its socket right before the release. So
+    /// after `released` is cancelled, this still accepts a connection that waits in the
+    /// listener's backlog, see [`accept_waiting`].
+    pub async fn accept(self, released: &CancellationToken) -> io::Result<Option<ConnectedSocket>> {
         let (inner, is_really_connected) = match self {
             Self::TcpListener(listener) => {
-                let (stream, _) = listener.accept().await?;
+                let stream = tokio::select! {
+                    biased;
+                    accepted = listener.accept() => accepted?.0,
+                    () = released.cancelled() => match accept_waiting(&listener)? {
+                        Some(socket) => TcpStream::from_std(socket.into())?,
+                        None => return Ok(None),
+                    },
+                };
                 // This socket relays the application's outgoing traffic to the agent, so
                 // buffering small writes here only adds latency to the connection. Failing to
                 // set it costs latency, not correctness, so it must not fail the connection.
@@ -287,21 +301,56 @@ impl PreparedSocket {
             Self::UdpSocket(socket) => (InnerConnectedSocket::UdpSocket(socket), false),
             #[cfg(unix)]
             Self::UnixListener(listener) => {
-                let (stream, _) = listener.accept().await?;
+                let stream = tokio::select! {
+                    biased;
+                    accepted = listener.accept() => accepted?.0,
+                    () = released.cancelled() => match accept_waiting(&listener)? {
+                        Some(socket) => UnixStream::from_std(socket.into())?,
+                        None => return Ok(None),
+                    },
+                };
                 (InnerConnectedSocket::UnixStream(stream), true)
             }
             #[cfg(all(unix, not(target_os = "macos")))]
             Self::UnixSeqpacketListener(mut listener) => {
-                let stream = listener.accept().await?;
+                let stream = tokio::select! {
+                    biased;
+                    accepted = listener.accept() => accepted?,
+                    () = released.cancelled() => match accept_waiting(&listener)? {
+                        Some(socket) => UnixSeqpacket::try_from(OwnedFd::from(socket))?,
+                        None => return Ok(None),
+                    },
+                };
                 (InnerConnectedSocket::UnixSeqpacket(stream), true)
             }
         };
 
-        Ok(ConnectedSocket {
+        Ok(Some(ConnectedSocket {
             inner,
             is_really_connected,
             buffer: BytesMut::with_capacity(READ_BUFFER_BYTES),
-        })
+        }))
+    }
+}
+
+/// Accepts a connection that waits in the backlog of `listener`, without waiting for one, or
+/// returns `None` when there is none.
+///
+/// It accepts directly rather than through tokio, because tokio only tries to accept on a listener
+/// that its event loop has seen become readable, which can be later than the connection arrived.
+fn accept_waiting<'a, L>(listener: &'a L) -> io::Result<Option<Socket>>
+where
+    SockRef<'a>: From<&'a L>,
+{
+    match SockRef::from(listener).accept() {
+        Ok((socket, _)) => {
+            // tokio needs its sockets non-blocking, and an accepted socket doesn't inherit that
+            // from the listener on every platform.
+            socket.set_nonblocking(true)?;
+            Ok(Some(socket))
+        }
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -393,6 +442,30 @@ impl ConnectedSocket {
                 self.buffer.clear();
                 Ok(bytes)
             }
+        }
+    }
+
+    /// Receives a datagram that the layer has already sent, without waiting for one, or `None`
+    /// when the socket holds none or isn't a datagram socket.
+    ///
+    /// It reads the socket directly rather than through tokio, because tokio only tries to read a
+    /// socket that its event loop has seen become readable, which can be later than the datagram
+    /// arrived.
+    pub fn try_receive_datagram(&self) -> io::Result<Option<Vec<u8>>> {
+        let InnerConnectedSocket::UdpSocket(socket) = &self.inner else {
+            return Ok(None);
+        };
+
+        let socket = SockRef::from(socket);
+        let mut socket: &Socket = &socket;
+        let mut buffer = vec![0; READ_BUFFER_BYTES];
+        match socket.read(&mut buffer) {
+            Ok(length) => {
+                buffer.truncate(length);
+                Ok(Some(buffer))
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(error) => Err(error),
         }
     }
 
