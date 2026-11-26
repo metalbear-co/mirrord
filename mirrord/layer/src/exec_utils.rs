@@ -1,6 +1,7 @@
 use std::{
     env,
     ffi::{CStr, CString, c_void},
+    os::unix::ffi::OsStrExt,
     path::PathBuf,
     sync::OnceLock,
 };
@@ -183,24 +184,24 @@ fn intercept_tmp_dir(argv_arr: &Nul<*const c_char>) -> Detour<Argv> {
 fn intercept_environment(envp_arr: &Nul<*const c_char>) -> Detour<Argv> {
     let mut c_string_vec = Argv::default();
 
+    // The entries are compared and copied as bytes, because their names and values may not be
+    // UTF-8.
     let mut found_dyld = false;
     for arg in envp_arr.iter() {
-        let Ok(arg_str): Detour<&str> = arg.checked_into() else {
-            tracing::debug!("Failed to convert envp argument to string. Skipping.");
-            c_string_vec.push(unsafe { CStr::from_ptr(*arg).to_owned() });
-            continue;
-        };
-
-        if arg_str.split('=').next() == Some("DYLD_INSERT_LIBRARIES") {
+        let entry = unsafe { CStr::from_ptr(*arg) };
+        if entry.to_bytes().split(|&byte| byte == b'=').next() == Some(b"DYLD_INSERT_LIBRARIES") {
             found_dyld = true;
         }
 
-        c_string_vec.push(CString::new(arg_str)?)
+        c_string_vec.push(entry.to_owned())
     }
 
     if !found_dyld {
         for (key, value) in crate::setup().env_backup() {
-            c_string_vec.push(CString::new(format!("{key}={value}"))?);
+            let mut entry = key.as_bytes().to_vec();
+            entry.push(b'=');
+            entry.extend_from_slice(value.as_bytes());
+            c_string_vec.push(CString::new(entry)?);
         }
     }
     Ok(c_string_vec)

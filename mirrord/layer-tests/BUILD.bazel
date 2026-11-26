@@ -73,6 +73,7 @@ TESTS = {
             "exec-debug-hold",
             "up-greeter",
         ],
+        "configs": ["env_unset.json"],
         # `sigpipe` doesn't build on Windows, and only the Unix test
         # `exec_gives_the_program_the_default_sigpipe` runs it. Leaving it out there keeps the
         # target, with its test `exec_loads_the_clis_own_layer`, compatible with Windows.

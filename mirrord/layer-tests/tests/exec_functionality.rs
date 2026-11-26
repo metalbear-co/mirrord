@@ -1,5 +1,5 @@
 #[cfg(unix)]
-use std::{fs::OpenOptions, io::Write, net::SocketAddr, ops::Not, time::Duration};
+use std::{fs::OpenOptions, io::Write, net::SocketAddr, ops::Not, path::Path, time::Duration};
 
 use rstest::rstest;
 use tokio::net::TcpListener;
@@ -87,6 +87,60 @@ async fn exec_gives_the_program_the_default_sigpipe() {
 
     process.wait_assert_success().await;
     process.assert_stdout_contains("SIGPIPE default").await;
+}
+
+/// The layer starts in a program whose environment has a variable with a name and a value that
+/// aren't UTF-8. `mirrord exec` passes such a variable on to the program as it inherits it, even
+/// when `feature.env.unset` unsets other variables. The program sets the variable and executes
+/// Python again, so that the layer starts in the new image with the variable in its environment.
+/// The new image checks the variable's bytes, and reads a remote file that doesn't exist locally,
+/// which it gets only if the layer runs in it.
+#[cfg(unix)]
+#[rstest]
+#[tokio::test]
+async fn layer_starts_with_a_variable_that_isnt_utf8(config_dir: &Path) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let env = get_env(listener.local_addr().unwrap(), vec![]);
+    let env = env
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let config = config_dir.join("env_unset.json");
+    let script = r#"
+import os, sys
+env = dict(os.environb)
+env[b"MIRRORD_TEST_\xff"] = b"\xff"
+new_image = """
+import os
+assert os.environb[b"MIRRORD_TEST_\\xff"] == b"\\xff"
+fd = os.open("/mirrord-test-remote-only", os.O_RDONLY)
+print(os.read(fd, 64).decode(), end="")
+os.close(fd)
+"""
+os.execve(sys.executable, [sys.executable, "-c", new_image], env)
+"#;
+    let cmdline = vec![python(), "-c".to_owned(), script.to_owned()];
+
+    let mut process = run_exec(
+        cmdline,
+        None,
+        None,
+        Some(vec!["-f", config.to_str().unwrap()]),
+        Some(env),
+        None,
+    )
+    .await;
+    let mut intproxy = TestIntProxy::new(listener, None).await;
+
+    // `configs/env_unset.json` sends this path, and only this one, to the remote.
+    let remote_file = "/mirrord-test-remote-only";
+    let remote_content = "the remote content\n";
+    intproxy.expect_file_open_for_reading(remote_file, 1).await;
+    intproxy.expect_single_file_read(remote_content, 1).await;
+    intproxy.expect_file_close(1).await;
+
+    process.wait_assert_success().await;
+    process.assert_stdout_contains(remote_content).await;
 }
 
 /// `Ready!` means the layer in the program has started, so `mirrord exec` prints it only once the

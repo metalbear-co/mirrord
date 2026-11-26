@@ -447,8 +447,8 @@ fn layer_start(config: LayerConfig) {
     collect_sip_x64_fallback();
 
     // remove resolved encoded config from env vars when logging them
-    let env_vars_print_only: Vec<_> = std::env::vars()
-        .filter(|(k, _v)| k != LayerConfig::RESOLVED_CONFIG_ENV)
+    let env_vars_print_only: Vec<_> = std::env::vars_os()
+        .filter(|(k, _v)| k.as_os_str() != LayerConfig::RESOLVED_CONFIG_ENV)
         .collect();
     tracing::info!("Initializing mirrord-layer!");
     #[cfg(target_os = "linux")]
@@ -502,8 +502,12 @@ fn layer_start(config: LayerConfig) {
 
     if let Some(unset) = setup().env_config().unset.as_ref() {
         let unset = unset.iter().map(|s| s.to_lowercase()).collect::<Vec<_>>();
-        std::env::vars().for_each(|(key, _)| {
-            if unset.contains(&key.to_lowercase()) {
+        // The names in the config are UTF-8, so a name that isn't matches none of them.
+        std::env::vars_os().for_each(|(key, _)| {
+            if key
+                .to_str()
+                .is_some_and(|key| unset.contains(&key.to_lowercase()))
+            {
                 // TODO: Audit that the environment access only happens in single-threaded code.
                 unsafe { std::env::remove_var(&key) };
             }
@@ -613,8 +617,12 @@ fn sip_only_layer_start(
 
     if let Some(unset) = setup().env_config().unset.as_ref() {
         let unset = unset.iter().map(|s| s.to_lowercase()).collect::<Vec<_>>();
-        std::env::vars().for_each(|(key, _)| {
-            if unset.contains(&key.to_lowercase()) {
+        // The names in the config are UTF-8, so a name that isn't matches none of them.
+        std::env::vars_os().for_each(|(key, _)| {
+            if key
+                .to_str()
+                .is_some_and(|key| unset.contains(&key.to_lowercase()))
+            {
                 unsafe { std::env::remove_var(&key) };
             }
         });

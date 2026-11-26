@@ -6,8 +6,7 @@
 //! port-forward claims before deciding whether it can exit.
 
 use std::{
-    collections::HashMap,
-    env::{self, temp_dir, vars},
+    env::{self, temp_dir},
     fs::File,
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
@@ -313,22 +312,22 @@ pub(super) async fn ui_start(
     // already running, this short-lived child still writes its startup logs to the new file.
     let std_err_file = std_err_dir.join(format!("stderr-{timestamp}"));
 
-    let mut env_vars: HashMap<String, String> = vars().collect();
-    env_vars.insert(MIRRORD_SERVER_PORT_ENV_NAME.to_owned(), port.to_string());
-    env_vars.insert(MIRRORD_PROGRESS_ENV.to_owned(), "off".to_owned());
-
-    // default to debug level for logs sent to `std_err_file`
-    if !env_vars.contains_key("MIRRORD_LOG") {
-        env_vars.insert("MIRRORD_LOG".to_owned(), "mirrord=debug".to_owned());
-    }
-
+    // The daemon inherits the rest of the environment as it is, which can hold names and values
+    // that aren't UTF-8.
     let mut command = resolve_tokio_command(mirrord_binary);
     command
         .arg("ui")
-        .envs(env_vars)
+        .env(MIRRORD_SERVER_PORT_ENV_NAME, port.to_string())
+        .env(MIRRORD_PROGRESS_ENV, "off")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(File::create(&std_err_file)?);
+
+    // default to debug level for logs sent to `std_err_file`
+    if env::var_os("MIRRORD_LOG").is_none() {
+        command.env("MIRRORD_LOG", "mirrord=debug");
+    }
+
     // The daemon must survive terminal signals sent to the foreground command's process group.
     #[cfg(unix)]
     command.process_group(0);

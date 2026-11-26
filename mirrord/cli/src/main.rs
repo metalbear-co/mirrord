@@ -262,11 +262,14 @@
 #![warn(clippy::indexing_slicing)]
 #![deny(unused_crate_dependencies)]
 
+#[cfg(target_os = "macos")]
+use std::ffi::OsString;
 use std::{collections::HashMap, net::SocketAddr, time::Duration};
 #[cfg(not(target_os = "windows"))]
-use std::{ffi::CString, os::unix::ffi::OsStrExt};
-#[cfg(target_os = "macos")]
-use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+use std::{
+    ffi::CString,
+    os::unix::ffi::{OsStrExt, OsStringExt},
+};
 
 use clap::Parser;
 use clap_complete::generate;
@@ -645,14 +648,36 @@ async fn exec_process(
 /// Overrides match names the way the platform matches them (see [`process_env`]), so on Windows an
 /// override of `PATH` also applies to an inherited `Path`. Unsets ignore the case of names on every
 /// platform, as the layers do.
+///
+/// `MirrordExecution::start_internal` appends the layer to an inherited `LD_PRELOAD` (or
+/// `DYLD_INSERT_LIBRARIES`) only when its value is UTF-8, because the overrides are strings, and
+/// otherwise sets the variable to the layer alone. The program must keep the libraries of an
+/// inherited value that isn't UTF-8 too, so this function appends the layer to that value.
 fn compose_exec_environment(
     mut env: process_env::ProcessEnv,
     overrides: &HashMap<String, String>,
     unset: &[String],
 ) -> process_env::ProcessEnv {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let inherited_preload = env
+        .get(std::ffi::OsStr::new(execution::INJECTION_ENV_VAR))
+        .filter(|value| value.to_str().is_none())
+        .cloned();
+
     for (name, value) in overrides {
         process_env::set(&mut env, name, value.clone());
     }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let (Some(mut preload), Some(layer)) = (
+        inherited_preload,
+        overrides.get(execution::INJECTION_ENV_VAR),
+    ) {
+        preload.push(":");
+        preload.push(layer);
+        env.insert(execution::INJECTION_ENV_VAR.into(), preload);
+    }
+
     process_env::set(
         &mut env,
         mirrord_progress::MIRRORD_PROGRESS_ENV,
@@ -673,7 +698,7 @@ fn process_which(binary: &str) -> Result<std::path::PathBuf, CliError> {
 async fn run_process_with_mirrord<P: Progress>(
     binary: String,
     binary_args: Vec<String>,
-    mut env_vars: HashMap<String, String>,
+    mut env_vars: process_env::ProcessEnv,
     _did_sip_patch: bool,
     mut progress: P,
     analytics: &mut AnalyticsReporter,
@@ -714,8 +739,9 @@ async fn run_process_with_mirrord<P: Progress>(
             // means the layer has started, which happens only after `execve`, so the layer prints
             // it, and only in the process with this pid.
             if let Some(ready) = layer_ready {
-                env_vars.insert(
-                    MIRRORD_LAYER_READY.to_owned(),
+                process_env::set(
+                    &mut env_vars,
+                    MIRRORD_LAYER_READY,
                     format!("{}:{}", ready.as_str(), std::process::id()),
                 );
             }
@@ -723,7 +749,12 @@ async fn run_process_with_mirrord<P: Progress>(
             // env vars should be formatted as "varname=value" CStrings
             let env = env_vars
                 .into_iter()
-                .map(|(k, v)| CString::new(format!("{k}={v}")))
+                .map(|(name, value)| {
+                    let mut entry = name.into_vec();
+                    entry.push(b'=');
+                    entry.extend(value.into_vec());
+                    CString::new(entry)
+                })
                 .collect::<CliResult<Vec<_>, _>>()?;
 
             // Otherwise the layer prints it, as asked above.
@@ -1540,6 +1571,8 @@ async fn prompt_outdated_version(progress: &ProgressTracker) {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    #[cfg(unix)]
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
     use clap::Parser;
     #[cfg(windows)]
@@ -1566,6 +1599,47 @@ mod tests {
         assert_eq!(process_env::get(&env, "aws_profile"), None);
         assert_eq!(process_env::get(&env, "Aws_Profile"), None);
         assert_eq!(process_env::get(&env, "KEPT"), Some("kept"));
+    }
+
+    /// The program gets the inherited variables whose names or values aren't UTF-8 unchanged, even
+    /// when `feature.env.unset` names other variables. The unset compares names as strings, so it
+    /// must keep the names that aren't UTF-8.
+    #[cfg(unix)]
+    #[test]
+    fn exec_environment_keeps_what_isnt_utf8() {
+        let name = OsString::from_vec(b"NAME_\xff".to_vec());
+        let value = OsString::from_vec(b"\xff".to_vec());
+        let env = compose_exec_environment(
+            process_env::ProcessEnv::from([(name.clone(), value.clone())]),
+            &HashMap::new(),
+            &["OTHER".to_owned()],
+        );
+        assert_eq!(env.get(&name), Some(&value));
+    }
+
+    /// The program keeps the libraries of an inherited `LD_PRELOAD` (or `DYLD_INSERT_LIBRARIES`)
+    /// whose value isn't UTF-8, and gets the layer after them. The overrides then set the
+    /// variable to the layer alone, because `MirrordExecution::start_internal` can't read the
+    /// inherited value as a string.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn exec_environment_appends_the_layer_to_a_preload_that_isnt_utf8() {
+        let name = OsString::from(crate::execution::INJECTION_ENV_VAR);
+        let env = compose_exec_environment(
+            process_env::ProcessEnv::from([(
+                name.clone(),
+                OsString::from_vec(b"/lib\xff.so".to_vec()),
+            )]),
+            &HashMap::from([(
+                crate::execution::INJECTION_ENV_VAR.to_owned(),
+                "/layer.so".to_owned(),
+            )]),
+            &[],
+        );
+        assert_eq!(
+            env.get(&name),
+            Some(&OsString::from_vec(b"/lib\xff.so:/layer.so".to_vec()))
+        );
     }
 
     /// On Windows an override or unset reaches an inherited variable spelled in another casing,

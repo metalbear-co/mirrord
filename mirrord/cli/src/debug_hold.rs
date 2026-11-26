@@ -36,13 +36,11 @@ impl ExecHold {
     pub(crate) fn hand_to_program(self, env: &mut ProcessEnv) {
         // The request is for this `exec` alone: a `mirrord exec` the program starts reads it too,
         // and would hold with no IDE waiting for it.
-        env.remove(MIRRORD_DEBUG_HOLD);
+        process_env::remove(env, MIRRORD_DEBUG_HOLD);
 
         match platform::layer_pid(self) {
             Some(pid) => process_env::set(env, MIRRORD_LAYER_DEBUG_HOLD, pid.to_string()),
-            None => {
-                env.remove(MIRRORD_LAYER_DEBUG_HOLD);
-            }
+            None => process_env::remove(env, MIRRORD_LAYER_DEBUG_HOLD),
         }
     }
 }
