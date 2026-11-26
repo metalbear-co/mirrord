@@ -311,6 +311,8 @@ use mirrord_protocol_io::Connection;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use nix::errno::Errno;
 #[cfg(not(target_os = "windows"))]
+use nix::sys::signal::{SigHandler, Signal, signal};
+#[cfg(not(target_os = "windows"))]
 use no_layer::NoLayer;
 use operator::operator_command;
 use port_forward::{PortForwardError, PortForwarder, ReversePortForwarder};
@@ -729,9 +731,18 @@ async fn run_process_with_mirrord<P: Progress>(
                 progress.success(Some(SESSION_READY_MESSAGE));
             }
 
+            // The Rust runtime ignores `SIGPIPE` in this process, and the program would inherit
+            // that through `execve`, so `yes` in `mirrord exec -- yes | head -1` would fail with
+            // `EPIPE` instead of ending quietly, as it does in a shell. `std::process::Command`
+            // restores the default for the programs that it spawns in the same way.
+            // SAFETY: neither disposition is a handler.
+            let _ = unsafe { signal(Signal::SIGPIPE, SigHandler::SigDfl) };
+
             // The execve hook is not yet active and does not hijack this call.
             let errno = nix::unistd::execve(&path, args.as_slice(), env.as_slice())
                 .expect_err("call to execve cannot succeed");
+            // SAFETY: as above.
+            let _ = unsafe { signal(Signal::SIGPIPE, SigHandler::SigIgn) };
             error!("Couldn't execute {:?}", errno);
             analytics.set_error(AnalyticsError::BinaryExecuteFailed);
 

@@ -1,0 +1,1 @@
+A program that writes to a closed pipe under `mirrord exec`, like `yes` in `mirrord exec -- yes | head -1`, ends quietly, as it does in a shell, rather than failing with an error. `mirrord exec` used to start the program with `SIGPIPE` ignored.
