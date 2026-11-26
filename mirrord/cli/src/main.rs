@@ -640,8 +640,9 @@ async fn exec_process(
 /// Environment the user's process is launched with: `inherited`, then the execution's
 /// `overrides` and progress output switched off, minus the variables in `unset`.
 ///
-/// Names are matched the way the platform matches them (see [`process_env`]), so on Windows an
-/// override or unset of `PATH` also applies to an inherited `Path`.
+/// Overrides match names the way the platform matches them (see [`process_env`]), so on Windows an
+/// override of `PATH` also applies to an inherited `Path`. Unsets ignore the case of names on every
+/// platform, as the layers do.
 fn compose_exec_environment(
     mut env: process_env::ProcessEnv,
     overrides: &HashMap<String, String>,
@@ -656,7 +657,7 @@ fn compose_exec_environment(
         "off".to_owned(),
     );
     for name in unset {
-        env.remove(name);
+        process_env::unset(&mut env, name);
     }
     env
 }
@@ -1527,7 +1528,6 @@ async fn prompt_outdated_version(progress: &ProgressTracker) {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(windows)]
     use std::collections::HashMap;
 
     use clap::Parser;
@@ -1537,9 +1537,25 @@ mod tests {
     use mirrord_progress::MIRRORD_PROGRESS_ENV;
     use rstest::rstest;
 
-    #[cfg(windows)]
-    use crate::compose_exec_environment;
-    use crate::{Cli, Commands};
+    use crate::{Cli, Commands, compose_exec_environment, process_env};
+
+    /// `feature.env.unset` removes an inherited variable whatever the case of its name, even on
+    /// platforms whose names are case-sensitive.
+    #[test]
+    fn exec_environment_unsets_names_case_insensitively() {
+        let env = compose_exec_environment(
+            process_env::from_entries([
+                ("aws_profile", "lower".to_owned()),
+                ("Aws_Profile", "mixed".to_owned()),
+                ("KEPT", "kept".to_owned()),
+            ]),
+            &HashMap::new(),
+            &["AWS_PROFILE".to_owned()],
+        );
+        assert_eq!(process_env::get(&env, "aws_profile"), None);
+        assert_eq!(process_env::get(&env, "Aws_Profile"), None);
+        assert_eq!(process_env::get(&env, "KEPT"), Some("kept"));
+    }
 
     /// On Windows an override or unset reaches an inherited variable spelled in another casing,
     /// so the child gets one `PATH`, holding the override.

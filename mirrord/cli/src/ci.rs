@@ -721,8 +721,11 @@ impl MirrordCi {
             Self::create_run_output_dir(progress, binary_path, ci_config).await?;
 
         let mut command = resolve_tokio_command(binary_path);
+        // `env_vars` is the program's whole environment. It lacks the variables of
+        // `feature.env.unset`, which this process may still have.
         command
             .args(binary_args.iter().skip(1))
+            .env_clear()
             .envs(env_vars)
             .stdin(Stdio::null())
             .stdout(File::create(ci_run_output_dir.join("stdout"))?)
