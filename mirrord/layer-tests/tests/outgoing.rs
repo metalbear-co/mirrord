@@ -25,12 +25,30 @@ use tokio::net::TcpListener;
 // TODO: add a test for when DNS lookup is unsuccessful, to make sure the layer returns a valid
 //      error to the user application.
 
+/// Returns the next message from the intproxy that isn't the close of a datagram connection, and
+/// adds the ids of the closed connections to `closed`.
+///
+/// The intproxy closes a datagram connection in the agent once the program closes its socket,
+/// which can come before or after the program's next request.
+#[cfg(unix)]
+async fn recv_skipping_closes(intproxy: &mut TestIntProxy, closed: &mut Vec<u64>) -> ClientMessage {
+    loop {
+        match intproxy.recv().await {
+            ClientMessage::UdpOutgoing(LayerUdpOutgoing::Close(LayerClose { connection_id })) => {
+                closed.push(connection_id)
+            }
+            message => break message,
+        }
+    }
+}
+
 /// Test outgoing UDP.
 /// Application, for each remote peer in [`RUST_OUTGOING_PEERS`]:
 /// 1. Opens a UDP port at [`RUST_OUTGOING_LOCAL`]
 /// 2. Connects to the remote peer
 /// 3. Sends some data
 /// 4. Expects the peer to send the same data back
+/// 5. Closes the socket, which closes the connection in the agent
 /// Note: windows excluded because UDP recvfrom hook not yet implemented (WIN-82)
 #[cfg(unix)]
 #[rstest]
@@ -44,22 +62,30 @@ async fn outgoing_udp() {
         .split(',')
         .map(|s| s.parse::<SocketAddr>().unwrap())
         .collect::<Vec<_>>();
+    let mut closed = Vec::new();
 
-    for (connection_id, peer) in peers.into_iter().enumerate() {
+    for (connection_id, peer) in peers.iter().copied().enumerate() {
         let connection_id = connection_id as u64;
 
-        let (uid, addr) = intproxy.recv_udp_connect().await;
-        assert_eq!(addr, peer);
+        let msg = recv_skipping_closes(&mut intproxy, &mut closed).await;
+        let ClientMessage::UdpOutgoing(LayerUdpOutgoing::ConnectV2(LayerConnectV2 {
+            uid,
+            remote_address,
+        })) = msg
+        else {
+            panic!("Invalid message received from the intproxy: {msg:?}");
+        };
+        assert_eq!(remote_address, SocketAddress::Ip(peer));
         intproxy
             .send_udp_connect_ok(
                 uid,
                 connection_id,
-                addr,
+                peer,
                 RUST_OUTGOING_LOCAL.parse().unwrap(),
             )
             .await;
 
-        let msg = intproxy.recv().await;
+        let msg = recv_skipping_closes(&mut intproxy, &mut closed).await;
         let ClientMessage::UdpOutgoing(LayerUdpOutgoing::Write(LayerWrite {
             connection_id: response_connection_id,
             bytes,
@@ -78,13 +104,18 @@ async fn outgoing_udp() {
                 },
             ))))
             .await;
-
-        intproxy
-            .send(DaemonMessage::UdpOutgoing(DaemonUdpOutgoing::Close(
-                connection_id,
-            )))
-            .await;
     }
+
+    while closed.len() < peers.len() {
+        match intproxy.recv().await {
+            ClientMessage::UdpOutgoing(LayerUdpOutgoing::Close(LayerClose { connection_id })) => {
+                closed.push(connection_id)
+            }
+            msg => panic!("Invalid message received from the intproxy: {msg:?}"),
+        }
+    }
+    closed.sort_unstable();
+    assert_eq!(closed, (0..peers.len() as u64).collect::<Vec<_>>());
 
     test_process.wait_assert_success().await;
 }
