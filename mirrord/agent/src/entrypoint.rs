@@ -467,7 +467,7 @@ impl ClientConnectionHandler {
     ) -> AgentResult<Self> {
         let protocol_version = ClientProtocolVersion::default();
 
-        let file_manager = FileManager::new(state.target_root.clone());
+        let file_manager = FileManager::new(state.target_root.clone(), protocol_version.clone());
 
         let tcp_mirror_api = bg_tasks
             .mirror_handle

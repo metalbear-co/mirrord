@@ -480,9 +480,8 @@ impl Downloader<'_> {
 
 /// Applies the remote file's permission bits to its local copy.
 ///
-/// Only permissions are restored. [`MetadataInternal`]'s timestamps carry just the sub-second
-/// component of the remote ones (they come from `st_atime_nsec` and friends), so there is no
-/// meaningful time to restore from them.
+/// It doesn't restore the times, because an agent older than `METADATA_FULL_TIMES_VERSION` sends
+/// only the nanoseconds within the second of each time in [`MetadataInternal`].
 fn set_permissions(path: &Path, mode: u32) -> Result<(), PrefetchError> {
     // Everything but the file type is the permission bits. `mode_t` is `u16` on macOS, where the
     // cast widens it, but `u32` on Linux, where clippy calls it useless.

@@ -29,7 +29,10 @@ use tracing::{Level, error, trace};
 use crate::{
     error::AgentResult,
     metrics::OPEN_FD_COUNT,
-    util::target_root::{Directory, TargetRoot, proc_fd_path},
+    util::{
+        protocol_version::ClientProtocolVersion,
+        target_root::{Directory, TargetRoot, proc_fd_path},
+    },
 };
 
 /// The most bytes one read request reads, so that a client can't make the agent allocate as much
@@ -138,6 +141,10 @@ pub(crate) struct FileManager {
     dir_streams: HashMap<u64, Enumerate<ReadDir>>,
     getdents_streams: HashMap<u64, Peekable<GetDEnts64Stream>>,
     fds_iter: RangeInclusive<u64>,
+
+    /// The client's protocol version, which decides whether the times of [`MetadataInternal`]
+    /// are the full times or only their nanoseconds within the second.
+    protocol_version: ClientProtocolVersion,
 }
 
 impl Drop for FileManager {
@@ -297,13 +304,14 @@ impl FileManager {
 
     /// Confines the requests to `root`.
     #[tracing::instrument(level = Level::TRACE, ret)]
-    pub fn new(root: TargetRoot) -> Self {
+    pub fn new(root: TargetRoot, protocol_version: ClientProtocolVersion) -> Self {
         Self {
             root,
             open_files: Default::default(),
             dir_streams: Default::default(),
             getdents_streams: Default::default(),
             fds_iter: (0..=u64::MAX),
+            protocol_version,
         }
     }
 
@@ -720,7 +728,11 @@ impl FileManager {
         };
 
         Ok(XstatResponse {
-            metadata: metadata.into(),
+            metadata: if self.protocol_version.matches(&METADATA_FULL_TIMES_VERSION) {
+                MetadataInternal::with_full_times(metadata)
+            } else {
+                metadata.into()
+            },
         })
     }
 
@@ -943,6 +955,13 @@ impl FileManager {
 mod tests {
     use std::{fs, os::unix::fs::symlink};
 
+    use nix::{
+        fcntl::AT_FDCWD,
+        sys::{
+            stat::{UtimensatFlags, utimensat},
+            time::TimeSpec,
+        },
+    };
     use rstest::rstest;
 
     use super::*;
@@ -985,7 +1004,10 @@ mod tests {
             Mode::Targeted => (root.path().to_path_buf(), PathBuf::from("/a/b/c")),
             Mode::Targetless => (PathBuf::from("/"), host_dir.clone()),
         };
-        let manager = FileManager::new(TargetRoot::with_resolver(root_path, resolver));
+        let manager = FileManager::new(
+            TargetRoot::with_resolver(root_path, resolver),
+            ClientProtocolVersion::default(),
+        );
 
         fs::write(host_dir.join("file"), "hello").unwrap();
         symlink("file", host_dir.join("link")).unwrap();
@@ -1098,6 +1120,30 @@ mod tests {
             Some(FileResponse::Unlink(result)) => result,
             response => panic!("unexpected unlink response: {response:?}"),
         }
+    }
+
+    /// The clients of [`METADATA_FULL_TIMES_VERSION`] get the times in nanoseconds since the
+    /// epoch, and older clients get only the nanoseconds within the second, which is what they
+    /// expect.
+    #[rstest]
+    #[case::full_times("1.32.0", 1_700_000_000_000_000_123)]
+    #[case::older("1.31.0", 123)]
+    fn metadata_times(#[case] version: &str, #[case] expected: i64) {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("file");
+        fs::write(&file, "x").unwrap();
+        let time = TimeSpec::new(1_700_000_000, 123);
+        utimensat(AT_FDCWD, &file, &time, &time, UtimensatFlags::FollowSymlink).unwrap();
+
+        let mut manager = FileManager::new(
+            TargetRoot::with_resolver(PathBuf::from("/"), Resolver::detect()),
+            version.parse().unwrap(),
+        );
+        let metadata = manager.xstat(Some(file), None, true).unwrap().metadata;
+        assert_eq!(
+            (metadata.access_time, metadata.modification_time),
+            (expected, expected)
+        );
     }
 
     /// `Futimens` gives the file the access and modification times that it asks for.
@@ -1446,7 +1492,10 @@ mod tests {
             symlink(&outside, dir.join("abs_escape")).unwrap();
             symlink("../../../../outside", dir.join("rel_escape")).unwrap();
 
-            let mut manager = FileManager::new(TargetRoot::with_resolver(root.clone(), resolver));
+            let mut manager = FileManager::new(
+                TargetRoot::with_resolver(root.clone(), resolver),
+                ClientProtocolVersion::default(),
+            );
             let dir_fd = open_readonly(&mut manager, PathBuf::from("/a/b/c"), None);
 
             Self {
