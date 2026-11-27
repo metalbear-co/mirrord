@@ -1,0 +1,1 @@
+`unlink` of a remote path runs on the local file system, and `statfs`, `ftruncate`, `futimens`, `fchown` and `fchmod` fail, when the agent is too old for them. They used to make the program exit with "Proxy error, connectivity issue or a bug".
