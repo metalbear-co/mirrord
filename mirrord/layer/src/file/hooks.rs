@@ -48,6 +48,9 @@ use crate::{
     replace,
 };
 
+#[cfg(test)]
+mod tests;
+
 #[cfg(target_os = "macos")]
 #[allow(non_camel_case_types)]
 type stat64 = stat;
@@ -324,6 +327,28 @@ pub(super) unsafe extern "C" fn ftruncate_detour(fd: c_int, length: off_t) -> c_
         .unwrap_or_bypass_with(|_| unsafe { FN_FTRUNCATE(fd, length) })
 }
 
+/// Converts a time of `futimens` to the protocol's, whose special times have Linux's values,
+/// because the agent runs on Linux. macOS's `UTIME_NOW` and `UTIME_OMIT` are -1 and -2, which
+/// Linux rejects with `EINVAL`.
+fn futimens_time(time: &timespec) -> Timespec {
+    /// Linux's `UTIME_NOW`.
+    const LINUX_UTIME_NOW: i64 = (1 << 30) - 1;
+
+    /// Linux's `UTIME_OMIT`.
+    const LINUX_UTIME_OMIT: i64 = (1 << 30) - 2;
+
+    let tv_nsec = match time.tv_nsec {
+        libc::UTIME_NOW => LINUX_UTIME_NOW,
+        libc::UTIME_OMIT => LINUX_UTIME_OMIT,
+        tv_nsec => tv_nsec,
+    };
+
+    Timespec {
+        tv_sec: time.tv_sec,
+        tv_nsec,
+    }
+}
+
 /// Hook for [`libc::futimens`].
 #[hook_guard_fn]
 pub(super) unsafe extern "C" fn futimens_detour(fd: c_int, raw_times: *const timespec) -> c_int {
@@ -333,16 +358,7 @@ pub(super) unsafe extern "C" fn futimens_detour(fd: c_int, raw_times: *const tim
                 unreachable!("We create the slice with two elements")
             };
 
-            Some([
-                Timespec {
-                    tv_sec: first.tv_sec,
-                    tv_nsec: first.tv_nsec,
-                },
-                Timespec {
-                    tv_sec: second.tv_sec,
-                    tv_nsec: second.tv_nsec,
-                },
-            ])
+            Some([futimens_time(first), futimens_time(second)])
         } else {
             None
         };
