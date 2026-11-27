@@ -19,10 +19,10 @@ use mirrord_protocol::{FileRequest, FileResponse, RemoteResult, ResponseError, f
 use nix::{
     fcntl::{self, OFlag},
     sys::{
-        stat::{Mode, fstat, futimens},
+        stat::{Mode, fchmod, fstat, futimens},
         time::TimeSpec,
     },
-    unistd::UnlinkatFlags,
+    unistd::{Gid, Uid, UnlinkatFlags, fchown},
 };
 use tracing::{Level, error, trace};
 
@@ -539,7 +539,7 @@ impl FileManager {
             .ok_or(ResponseError::NotFound(fd))?;
 
         match file {
-            RemoteFile::File(file) => {
+            RemoteFile::File(file) | RemoteFile::Directory(Directory { file }) => {
                 // Without times, both are the current time, as with a NULL `times` of `futimens`.
                 let [access, modification] = times.map_or([TimeSpec::UTIME_NOW; 2], |times| {
                     times.map(|time| TimeSpec::new(time.tv_sec, time.tv_nsec))
@@ -547,7 +547,6 @@ impl FileManager {
                 futimens(file, &access, &modification).map_err(io::Error::from)?;
                 Ok(())
             }
-            _ => Err(ResponseError::NotFile(fd)),
         }
     }
 
@@ -558,14 +557,11 @@ impl FileManager {
             .ok_or(ResponseError::NotFound(fd))?;
 
         match file {
-            RemoteFile::File(file) => {
-                let result = unsafe { libc::fchown(file.as_raw_fd(), owner, group) };
-                match result {
-                    -1 => Err(ResponseError::from(io::Error::last_os_error())),
-                    _ => Ok(()),
-                }
+            RemoteFile::File(file) | RemoteFile::Directory(Directory { file }) => {
+                fchown(file, Some(Uid::from_raw(owner)), Some(Gid::from_raw(group)))
+                    .map_err(io::Error::from)?;
+                Ok(())
             }
-            _ => Err(ResponseError::NotFile(fd)),
         }
     }
 
@@ -576,14 +572,10 @@ impl FileManager {
             .ok_or(ResponseError::NotFound(fd))?;
 
         match file {
-            RemoteFile::File(file) => {
-                let result = unsafe { libc::fchmod(file.as_raw_fd(), mode) };
-                match result {
-                    -1 => Err(ResponseError::from(io::Error::last_os_error())),
-                    _ => Ok(()),
-                }
+            RemoteFile::File(file) | RemoteFile::Directory(Directory { file }) => {
+                fchmod(file, Mode::from_bits_retain(mode)).map_err(io::Error::from)?;
+                Ok(())
             }
-            _ => Err(ResponseError::NotFile(fd)),
         }
     }
 
@@ -1133,6 +1125,35 @@ mod tests {
             (metadata.mtime(), metadata.mtime_nsec()),
             (1_100_000_000, 2)
         );
+    }
+
+    /// `Fchmod`, `Fchown` and `Futimens` change the metadata of an opened directory, as the kernel
+    /// does.
+    #[rstest]
+    fn metadata_changes_of_a_directory(
+        #[values(Resolver::detect(), Resolver::Userspace)] resolver: Resolver,
+        #[values(Mode::Targeted, Mode::Targetless)] mode: Mode,
+    ) {
+        let (root, mut manager, dir) = setup(mode, resolver);
+        let fd = open_readonly(&mut manager, dir, None);
+
+        manager.fchmod(fd, 0o700).unwrap();
+        manager
+            .fchown(
+                fd,
+                nix::unistd::getuid().as_raw(),
+                nix::unistd::getgid().as_raw(),
+            )
+            .unwrap();
+        let time = Timespec {
+            tv_sec: 1_000_000_000,
+            tv_nsec: 0,
+        };
+        manager.futimens(fd, Some([time, time])).unwrap();
+
+        let metadata = fs::metadata(root.path().join("a/b/c")).unwrap();
+        assert_eq!(metadata.mode() & 0o7777, 0o700);
+        assert_eq!(metadata.mtime(), 1_000_000_000);
     }
 
     #[rstest]
