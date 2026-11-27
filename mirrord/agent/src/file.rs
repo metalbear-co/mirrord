@@ -1127,6 +1127,37 @@ mod tests {
         );
     }
 
+    /// `Futimens` fails with `EINVAL` and changes neither time when a `tv_nsec` is negative, as
+    /// Linux's `futimens` does, even for -1 and -2, macOS's values of `UTIME_NOW` and `UTIME_OMIT`.
+    /// A macOS client sends Linux's values of the two special times instead.
+    #[test]
+    fn futimens_rejects_negative_nanoseconds() {
+        let (root, mut manager, dir) = setup(Mode::Targetless, Resolver::detect());
+        let fd = open_readonly(&mut manager, dir.join("file"), None);
+        let old = Timespec {
+            tv_sec: 1_000_000_000,
+            tv_nsec: 0,
+        };
+        manager.futimens(fd, Some([old, old])).unwrap();
+
+        for tv_nsec in [-1, -2] {
+            let invalid = Timespec { tv_sec: 0, tv_nsec };
+            core::assert_matches!(
+                manager.futimens(fd, Some([invalid, old])),
+                Err(ResponseError::RemoteIO(mirrord_protocol::RemoteIOError {
+                    raw_os_error: Some(libc::EINVAL),
+                    ..
+                }))
+            );
+        }
+
+        let metadata = fs::metadata(root.path().join("a/b/c/file")).unwrap();
+        assert_eq!(
+            (metadata.atime(), metadata.mtime()),
+            (1_000_000_000, 1_000_000_000)
+        );
+    }
+
     /// `Fchmod`, `Fchown` and `Futimens` change the metadata of an opened directory, as the kernel
     /// does.
     #[rstest]
