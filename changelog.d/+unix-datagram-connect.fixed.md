@@ -1,0 +1,1 @@
+A Unix socket of type `SOCK_DGRAM` connects locally when `feature.network.outgoing.unix_streams` matches its path, because `unix_streams` applies only to stream sockets. Its `connect` used to fail, and could crash the intproxy.

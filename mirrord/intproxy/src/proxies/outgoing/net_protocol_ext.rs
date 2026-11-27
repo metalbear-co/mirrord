@@ -188,11 +188,12 @@ impl NetProtocolExt for NetProtocol {
                     make_unix_listener_connectable(&path, intproxy_container_mode())?;
                     PreparedSocket::UnixListener(listener)
                 }
+                // `OutgoingProxy` refuses such requests before the agent connects anything.
                 Self::Datagrams => {
-                    tracing::error!(
-                        "layer requested intercepting outgoing datagrams over unix socket, this is not supported"
-                    );
-                    panic!("layer requested outgoing datagrams over unix sockets");
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "outgoing datagrams over Unix sockets are not supported",
+                    ));
                 }
                 Self::Seqpacket => {
                     #[cfg(all(unix, not(target_os = "macos")))]
