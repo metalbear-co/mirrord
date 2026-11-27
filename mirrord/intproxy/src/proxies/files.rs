@@ -2,7 +2,6 @@ use core::fmt;
 use std::{
     borrow::Borrow,
     collections::{HashMap, HashSet, VecDeque},
-    ops::Not,
     vec,
 };
 
@@ -547,49 +546,68 @@ impl FilesProxy {
     }
 
     /// Checks if the mirrord protocol version supports this [`FileRequest`].
+    ///
+    /// The error holds the response that the layer gets instead, which must be the variant that
+    /// the layer expects for that request, see
+    /// [`IsLayerRequestWithResponse`](mirrord_intproxy_protocol::IsLayerRequestWithResponse).
     #[tracing::instrument(level = Level::TRACE, skip(self), ret, err(level = Level::WARN, Debug))]
     fn is_request_supported(&self, request: &FileRequest) -> Result<(), FileResponse> {
-        let protocol_version = self.protocol_version.as_ref();
+        let (required_version, response) = match request {
+            FileRequest::ReadLink(..) => (
+                &READLINK_VERSION,
+                FileResponse::ReadLink(Err(ResponseError::NotImplemented)),
+            ),
+            FileRequest::MakeDir(..) | FileRequest::MakeDirAt(..) => (
+                &MKDIR_VERSION,
+                FileResponse::MakeDir(Err(ResponseError::NotImplemented)),
+            ),
+            FileRequest::RemoveDir(..) => (
+                &RMDIR_VERSION,
+                FileResponse::RemoveDir(Err(ResponseError::NotImplemented)),
+            ),
+            FileRequest::Unlink(..) | FileRequest::UnlinkAt(..) => (
+                &RMDIR_VERSION,
+                FileResponse::Unlink(Err(ResponseError::NotImplemented)),
+            ),
+            FileRequest::StatFs(..) => (
+                &STATFS_VERSION,
+                FileResponse::XstatFs(Err(ResponseError::NotImplemented)),
+            ),
+            FileRequest::StatFsV2(..) => (
+                &STATFS_VERSION,
+                FileResponse::XstatFsV2(Err(ResponseError::NotImplemented)),
+            ),
+            FileRequest::Rename(..) => (
+                &RENAME_VERSION,
+                FileResponse::Rename(Err(ResponseError::NotImplemented)),
+            ),
+            FileRequest::Ftruncate(..) => (
+                &COPYFILE_VERSION,
+                FileResponse::Ftruncate(Err(ResponseError::NotImplemented)),
+            ),
+            FileRequest::Futimens(..) => (
+                &COPYFILE_VERSION,
+                FileResponse::Futimens(Err(ResponseError::NotImplemented)),
+            ),
+            FileRequest::Fchown(..) => (
+                &COPYFILE_VERSION,
+                FileResponse::Fchown(Err(ResponseError::NotImplemented)),
+            ),
+            FileRequest::Fchmod(..) => (
+                &COPYFILE_VERSION,
+                FileResponse::Fchmod(Err(ResponseError::NotImplemented)),
+            ),
+            _ => return Ok(()),
+        };
 
-        match request {
-            FileRequest::ReadLink(..)
-                if protocol_version.is_none_or(|version| !READLINK_VERSION.matches(version)) =>
-            {
-                Err(FileResponse::ReadLink(Err(ResponseError::NotImplemented)))
-            }
-            FileRequest::MakeDir(..) | FileRequest::MakeDirAt(..)
-                if protocol_version.is_none_or(|version| !MKDIR_VERSION.matches(version)) =>
-            {
-                Err(FileResponse::MakeDir(Err(ResponseError::NotImplemented)))
-            }
-            FileRequest::RemoveDir(..) | FileRequest::Unlink(..) | FileRequest::UnlinkAt(..)
-                if protocol_version
-                    .is_none_or(|version: &Version| !RMDIR_VERSION.matches(version)) =>
-            {
-                Err(FileResponse::RemoveDir(Err(ResponseError::NotImplemented)))
-            }
-            FileRequest::StatFs(..) | FileRequest::StatFsV2(..)
-                if protocol_version
-                    .is_none_or(|version: &Version| !STATFS_VERSION.matches(version)) =>
-            {
-                Err(FileResponse::XstatFs(Err(ResponseError::NotImplemented)))
-            }
-            FileRequest::Rename(..)
-                if protocol_version
-                    .is_none_or(|version: &Version| RENAME_VERSION.matches(version).not()) =>
-            {
-                Err(FileResponse::Rename(Err(ResponseError::NotImplemented)))
-            }
-            FileRequest::Ftruncate(..)
-            | FileRequest::Futimens(..)
-            | FileRequest::Fchown(..)
-            | FileRequest::Fchmod(..)
-                if protocol_version
-                    .is_none_or(|version: &Version| COPYFILE_VERSION.matches(version).not()) =>
-            {
-                Err(FileResponse::Rename(Err(ResponseError::NotImplemented)))
-            }
-            _ => Ok(()),
+        if self
+            .protocol_version
+            .as_ref()
+            .is_some_and(|version| required_version.matches(version))
+        {
+            Ok(())
+        } else {
+            Err(response)
         }
     }
 
@@ -1266,10 +1284,12 @@ mod tests {
     use mirrord_protocol::{
         ClientMessage, ErrorKindInternal, FileRequest, FileResponse, RemoteIOError, ResponseError,
         file::{
-            CloseDirRequest, CloseFileRequest, FdOpenDirRequest, OpenDirResponse, OpenFileRequest,
+            CloseDirRequest, CloseFileRequest, FchmodRequest, FchownRequest, FdOpenDirRequest,
+            FtruncateRequest, FutimensRequest, MakeDirAtRequest, OpenDirResponse, OpenFileRequest,
             OpenFileResponse, OpenOptionsInternal, ReadDirBatchRequest, ReadDirBatchResponse,
             ReadDirRequest, ReadDirResponse, ReadFileRequest, ReadFileResponse,
             ReadLimitedFileRequest, SeekFileRequest, SeekFileResponse, SeekFromInternal,
+            StatFsRequestV2, UnlinkAtRequest, UnlinkRequest,
         },
     };
     use mirrord_protocol_io::{Client, Connection, ConnectionOutput};
@@ -2165,5 +2185,62 @@ mod tests {
             update,
             ProxyToLayerMessage::File(FileResponse::Read(Err(res_error))),
         );
+    }
+
+    /// A request that the agent's protocol version doesn't support gets the response variant that
+    /// the layer expects for that request. So the layer can fall back, rather than fail on a
+    /// response to another request.
+    #[rstest]
+    #[case::make_dir_at(
+        FileRequest::MakeDirAt(MakeDirAtRequest { dirfd: 1, pathname: "dir".into(), mode: 0o755 }),
+        FileResponse::MakeDir(Err(ResponseError::NotImplemented)),
+    )]
+    #[case::unlink(
+        FileRequest::Unlink(UnlinkRequest { pathname: "file".into() }),
+        FileResponse::Unlink(Err(ResponseError::NotImplemented)),
+    )]
+    #[case::unlink_at(
+        FileRequest::UnlinkAt(UnlinkAtRequest { dirfd: None, pathname: "file".into(), flags: 0 }),
+        FileResponse::Unlink(Err(ResponseError::NotImplemented)),
+    )]
+    #[case::statfs_v2(
+        FileRequest::StatFsV2(StatFsRequestV2 { path: "/".into() }),
+        FileResponse::XstatFsV2(Err(ResponseError::NotImplemented)),
+    )]
+    #[case::ftruncate(
+        FileRequest::Ftruncate(FtruncateRequest { fd: 1, length: 0 }),
+        FileResponse::Ftruncate(Err(ResponseError::NotImplemented)),
+    )]
+    #[case::futimens(
+        FileRequest::Futimens(FutimensRequest { fd: 1, times: None }),
+        FileResponse::Futimens(Err(ResponseError::NotImplemented)),
+    )]
+    #[case::fchown(
+        FileRequest::Fchown(FchownRequest { fd: 1, owner: 0, group: 0 }),
+        FileResponse::Fchown(Err(ResponseError::NotImplemented)),
+    )]
+    #[case::fchmod(
+        FileRequest::Fchmod(FchmodRequest { fd: 1, mode: 0o644 }),
+        FileResponse::Fchmod(Err(ResponseError::NotImplemented)),
+    )]
+    #[tokio::test]
+    async fn unsupported_request_gets_its_own_response(
+        #[case] request: FileRequest,
+        #[case] expected: FileResponse,
+    ) {
+        let (proxy, mut tasks, _out) = setup_proxy(Version::new(1, 0, 0), 0).await;
+
+        proxy
+            .send(FilesProxyMessage::FileReq(0, LayerId(0), request))
+            .await;
+        let response = tasks
+            .next()
+            .await
+            .unwrap()
+            .1
+            .unwrap_message()
+            .unwrap_proxy_to_layer_message();
+
+        assert_eq!(response, ProxyToLayerMessage::File(expected));
     }
 }
