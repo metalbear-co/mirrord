@@ -10,7 +10,6 @@ use std::{
         unix::{ffi::OsStrExt, fs::MetadataExt, prelude::FileExt},
     },
     path::{Path, PathBuf},
-    ptr,
 };
 
 use bytes::Bytes;
@@ -19,7 +18,10 @@ use libc::DT_DIR;
 use mirrord_protocol::{FileRequest, FileResponse, RemoteResult, ResponseError, file::*};
 use nix::{
     fcntl::{self, OFlag},
-    sys::stat::{Mode, fstat},
+    sys::{
+        stat::{Mode, fstat, futimens},
+        time::TimeSpec,
+    },
     unistd::UnlinkatFlags,
 };
 use tracing::{Level, error, trace};
@@ -538,28 +540,12 @@ impl FileManager {
 
         match file {
             RemoteFile::File(file) => {
-                let times = times.map(|times| {
-                    [
-                        libc::timespec {
-                            tv_sec: times[0].tv_sec,
-                            tv_nsec: times[0].tv_nsec,
-                        },
-                        libc::timespec {
-                            tv_sec: times[1].tv_sec,
-                            tv_nsec: times[1].tv_nsec,
-                        },
-                    ]
+                // Without times, both are the current time, as with a NULL `times` of `futimens`.
+                let [access, modification] = times.map_or([TimeSpec::UTIME_NOW; 2], |times| {
+                    times.map(|time| TimeSpec::new(time.tv_sec, time.tv_nsec))
                 });
-                let result = unsafe {
-                    libc::futimens(
-                        file.as_raw_fd(),
-                        times.map(|times| times.as_ptr()).unwrap_or(ptr::null()),
-                    )
-                };
-                match result {
-                    -1 => Err(ResponseError::from(io::Error::last_os_error())),
-                    _ => Ok(()),
-                }
+                futimens(file, &access, &modification).map_err(io::Error::from)?;
+                Ok(())
             }
             _ => Err(ResponseError::NotFile(fd)),
         }
@@ -1120,6 +1106,33 @@ mod tests {
             Some(FileResponse::Unlink(result)) => result,
             response => panic!("unexpected unlink response: {response:?}"),
         }
+    }
+
+    /// `Futimens` gives the file the access and modification times that it asks for.
+    #[test]
+    fn futimens_sets_the_times() {
+        let (root, mut manager, dir) = setup(Mode::Targetless, Resolver::detect());
+        let fd = open_readonly(&mut manager, dir.join("file"), None);
+
+        let access = Timespec {
+            tv_sec: 1_000_000_000,
+            tv_nsec: 1,
+        };
+        let modification = Timespec {
+            tv_sec: 1_100_000_000,
+            tv_nsec: 2,
+        };
+        manager.futimens(fd, Some([access, modification])).unwrap();
+
+        let metadata = fs::metadata(root.path().join("a/b/c/file")).unwrap();
+        assert_eq!(
+            (metadata.atime(), metadata.atime_nsec()),
+            (1_000_000_000, 1)
+        );
+        assert_eq!(
+            (metadata.mtime(), metadata.mtime_nsec()),
+            (1_100_000_000, 2)
+        );
     }
 
     #[rstest]
