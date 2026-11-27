@@ -395,13 +395,17 @@ where
     let enabled_udp_outgoing = setup().outgoing_config().udp;
 
     match NetProtocol::from(user_socket_info.kind) {
-        NetProtocol::Datagrams if enabled_udp_outgoing => connect_outgoing_common(
-            sockfd,
-            remote_address,
-            user_socket_info,
-            NetProtocol::Datagrams,
-            &mut call_connect_fn,
-        ),
+        // `unix_streams` applies only to stream sockets, and the intproxy serves no datagrams over
+        // Unix sockets, so a Unix datagram socket connects locally.
+        NetProtocol::Datagrams if enabled_udp_outgoing && optional_ip_address.is_some() => {
+            connect_outgoing_common(
+                sockfd,
+                remote_address,
+                user_socket_info,
+                NetProtocol::Datagrams,
+                &mut call_connect_fn,
+            )
+        }
 
         NetProtocol::Stream => match user_socket_info.state {
             SocketState::Initialized | SocketState::Bound { .. }

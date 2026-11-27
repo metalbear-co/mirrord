@@ -573,7 +573,13 @@ impl OutgoingProxy {
         #[cfg(not(target_os = "linux"))]
         let supports_seqpacket = false;
 
-        if (request.protocol == NetProtocol::Seqpacket) && supports_seqpacket.not() {
+        // The intproxy serves no datagrams over Unix sockets, see `NetProtocolExt::prepare_socket`,
+        // so it refuses them before the agent connects anything.
+        let unix_datagrams = request.protocol == NetProtocol::Datagrams
+            && matches!(request.remote_address, SocketAddress::Unix(..));
+        if unix_datagrams
+            || ((request.protocol == NetProtocol::Seqpacket) && supports_seqpacket.not())
+        {
             message_bus
                 .send(ToLayer {
                     message: ProxyToLayerMessage::Outgoing(OutgoingResponse::Connect(Err(
@@ -974,6 +980,59 @@ mod test {
         proxies::outgoing::{OutgoingProxy, OutgoingProxyError, OutgoingProxyMessage},
         session_monitor::{MonitorTx, chaos::ChaosWatcherRx},
     };
+
+    /// The proxy refuses the request of a Unix datagram connection, which it can't serve, with
+    /// `NotImplemented`, before the agent connects anything, rather than failing once the agent
+    /// has connected.
+    #[tokio::test]
+    async fn unix_datagrams_are_refused() {
+        let (connection, _, _out) = Connection::dummy();
+        let (_, chaos_rx) = watch::channel(Default::default());
+        let mut background_tasks: BackgroundTasks<(), ProxyMessage, OutgoingProxyError> =
+            BackgroundTasks::new(connection.tx_handle());
+        let outgoing = background_tasks.register(
+            OutgoingProxy::new(
+                false,
+                0,
+                0,
+                ChaosWatcherRx::new(chaos_rx),
+                MonitorTx::disabled(),
+            ),
+            (),
+            8,
+        );
+
+        outgoing
+            .send(OutgoingProxyMessage::Layer(
+                OutgoingRequest::Connect(OutgoingConnectRequest {
+                    remote_address: SocketAddress::Unix(
+                        mirrord_protocol::outgoing::UnixAddr::Pathname("/run/app.sock".into()),
+                    ),
+                    protocol: NetProtocol::Datagrams,
+                    metadata: OutgoingConnectRequestMetadata::default(),
+                }),
+                0,
+                LayerId(0),
+            ))
+            .await;
+
+        let message =
+            tokio::time::timeout(std::time::Duration::from_secs(5), background_tasks.next())
+                .await
+                .expect("the layer got no response")
+                .unwrap()
+                .1
+                .unwrap_message();
+        core::assert_matches!(
+            message,
+            ProxyMessage::ToLayer(ToLayer {
+                message: ProxyToLayerMessage::Outgoing(OutgoingResponse::Connect(Err(
+                    mirrord_protocol::ResponseError::NotImplemented,
+                ))),
+                ..
+            })
+        );
+    }
 
     /// Verifies that the outgoing proxy can handle operator reconnect
     /// when there is an open connection.
