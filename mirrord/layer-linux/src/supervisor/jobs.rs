@@ -77,10 +77,11 @@ pub async fn kill_program_with_wrapper(
 ///
 /// The kernel lists the children of each thread in the thread's own `children` file, which a
 /// kernel without `CONFIG_PROC_CHILDREN` lacks, so the call fails then, rather than reporting no
-/// children: the supervisor would exit while the program's daemons still run. The main thread lives
-/// as long as the supervisor, but another thread may exit while the call reads the list, and take
-/// its file along, so a missing file of such a thread only means that the thread is gone. Its
-/// children then belong to another thread.
+/// children: the supervisor would exit while the program's daemons still run. The probe checks
+/// for the file, see [`mod@crate::probe`]. The main thread lives as long as the supervisor, but
+/// another thread may exit while the call reads the list, and take its file along, so a missing
+/// file of such a thread only means that the thread is gone. Its children then belong to another
+/// thread.
 ///
 /// The files are read here rather than with procfs's `Task::children`, because procfs's list of
 /// the threads skips a thread whose directory it fails to open, for example with `EMFILE`, which
