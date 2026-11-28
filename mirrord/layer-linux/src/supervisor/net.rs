@@ -32,6 +32,13 @@
 //! traffic depends on the socket, as for a receive or an address query, the syscall continues in
 //! the kernel, and only the faked addresses are lost.
 //!
+//! The supervisor executes every receive that asks for the source on an unconnected datagram
+//! socket, because it can't take over a receive that already waits in the kernel, see
+//! [`datagram`]. It does so whenever the filter traps the outgoing traffic, even with `udp` off,
+//! because the datagrams that a send addresses to port 53 go through the remote anyway, see
+//! [`selection`]. Each of these receives takes 10 to 20 µs longer than in the kernel, which a
+//! program that receives many datagrams on unconnected sockets notices.
+//!
 //! # Waiting
 //!
 //! An emulated call waits like the native one ([`Wait`], [`Wait::run`]): for readiness, for an
