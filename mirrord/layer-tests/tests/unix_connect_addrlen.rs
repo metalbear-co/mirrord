@@ -27,8 +27,9 @@ async fn unix_connect_addrlen_normalizes_pathname(
     config_dir: &Path,
 ) {
     let config_path = config_dir.join("unix_streams.json");
-    let (mut test_process, mut intproxy) =
-        application.start_process(vec![], Some(&config_path)).await;
+    let (mut test_process, mut intproxy) = application
+        .start_process(Layer::Preload, vec![], Some(&config_path))
+        .await;
 
     let expected_path = std::path::PathBuf::from("/tmp/mirrord_test_uds_addrlen.sock");
 

@@ -207,6 +207,7 @@ async fn filter_ports(
 
         let (mut test_process, intproxy) = application
             .start_process(
+                Layer::Preload,
                 vec![("APP_PORTS", &port.to_string())],
                 Some(config_file.path()),
             )
@@ -286,6 +287,7 @@ async fn excluded_port_in_use_fails_bind() {
 
     let (mut test_process, _intproxy) = Application::RustListenPorts
         .start_process(
+            Layer::Preload,
             vec![("APP_PORTS", &port.to_string())],
             Some(config_file.path()),
         )
@@ -340,6 +342,7 @@ async fn filter_ports_preserves_custom_ast_and_mapping(
 ) {
     let (_process, mut intproxy) = Application::RustListenPorts
         .start_process(
+            Layer::Preload,
             vec![("APP_PORTS", &local_port.to_string())],
             Some(&config_dir.join(fixture)),
         )
@@ -384,6 +387,7 @@ async fn filter_ports_session_key_wire_contract(#[case] key: &str, #[case] port:
         .unwrap();
     let (_process, mut intproxy) = Application::RustListenPorts
         .start_process(
+            Layer::Preload,
             vec![("APP_PORTS", &port.to_string())],
             Some(config_file.path()),
         )

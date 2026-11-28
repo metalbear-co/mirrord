@@ -18,6 +18,7 @@ use mirrord_layer_tests::*;
 async fn test_issue1458(#[values(Application::RustIssue1458)] application: Application) {
     let (mut test_process, mut intproxy) = application
         .start_process(
+            Layer::Preload,
             vec![
                 ("MIRRORD_FILE_MODE", "local"),
                 ("MIRRORD_UDP_OUTGOING", "false"),
@@ -74,6 +75,7 @@ async fn test_issue1458_port_not_53(
 ) {
     let (mut test_process, mut intproxy) = application
         .start_process(
+            Layer::Preload,
             vec![
                 ("MIRRORD_FILE_MODE", "local"),
                 ("MIRRORD_UDP_OUTGOING", "false"),

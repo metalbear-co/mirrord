@@ -7,8 +7,9 @@ use mirrord_layer_tests::*;
 #[rstest]
 #[tokio::test]
 async fn test_issue2178(#[values(Application::CIssue2178)] application: Application) {
-    let (mut test_process, mut intproxy) =
-        application.start_process(Default::default(), None).await;
+    let (mut test_process, mut intproxy) = application
+        .start_process(Layer::Preload, Default::default(), None)
+        .await;
 
     println!("waiting for file request.");
 

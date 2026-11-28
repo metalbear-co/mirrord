@@ -29,7 +29,11 @@ async fn skip_based_on_exec_name() {
     let ignore = app.get_executable().rsplit('/').next().unwrap().to_owned();
 
     let (mut test_process, _intproxy) = symlinked_app
-        .start_process(vec![("MIRRORD_SKIP_PROCESSES", &ignore)], None)
+        .start_process(
+            Layer::Preload,
+            vec![("MIRRORD_SKIP_PROCESSES", &ignore)],
+            None,
+        )
         .await;
 
     test_process.wait_assert_success().await;
@@ -49,7 +53,11 @@ async fn skip_based_on_invocation_name() {
         .to_owned();
 
     let (mut test_process, _intproxy) = symlinked_app
-        .start_process(vec![("MIRRORD_SKIP_PROCESSES", &ignore)], None)
+        .start_process(
+            Layer::Preload,
+            vec![("MIRRORD_SKIP_PROCESSES", &ignore)],
+            None,
+        )
         .await;
 
     test_process.wait_assert_success().await;
@@ -62,7 +70,9 @@ async fn dont_skip() {
     let app = Application::OpenFile;
     let symlinked_app = symlink_app(&app);
 
-    let (mut test_process, mut intproxy) = symlinked_app.start_process(vec![], None).await;
+    let (mut test_process, mut intproxy) = symlinked_app
+        .start_process(Layer::Preload, vec![], None)
+        .await;
 
     intproxy
         .expect_file_open_for_reading("/etc/resolv.conf", 5)

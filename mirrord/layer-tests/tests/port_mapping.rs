@@ -13,7 +13,11 @@ async fn port_mapping(
     config_dir: &Path,
 ) {
     let (mut test_process, mut intproxy) = application
-        .start_process_with_port(vec![], Some(&config_dir.join("port_mapping.json")))
+        .start_process_with_port(
+            Layer::Preload,
+            vec![],
+            Some(&config_dir.join("port_mapping.json")),
+        )
         .await;
 
     println!("Application subscribed to port, sending data.");

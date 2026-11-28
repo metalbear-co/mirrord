@@ -26,7 +26,7 @@ async fn test_issue2614(
         version: go_version,
     };
     let (mut test_process, mut intproxy) = application
-        .start_process(vec![("MIRRORD_FILE_MODE", "local")], None)
+        .start_process(Layer::Preload, vec![("MIRRORD_FILE_MODE", "local")], None)
         .await;
 
     let message = intproxy.try_recv().await;

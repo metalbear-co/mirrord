@@ -17,6 +17,7 @@ async fn test_issue1054(
 
     let (mut test_process, mut intproxy) = application
         .start_process_with_port(
+            Layer::Preload,
             vec![
                 ("MIRRORD_FILE_MODE", "local"),
                 ("MIRRORD_UDP_OUTGOING", "false"),

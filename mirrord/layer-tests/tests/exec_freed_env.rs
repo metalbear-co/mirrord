@@ -39,7 +39,7 @@ async fn exec_with_environment_freed_by_sip_patching() {
         vec![binary.to_str().unwrap().to_owned()],
     );
     let (mut test_process, _intproxy) = application
-        .start_process(vec![("MIRRORD_FILE_MODE", "local")], None)
+        .start_process(Layer::Preload, vec![("MIRRORD_FILE_MODE", "local")], None)
         .await;
 
     test_process.wait_assert_success().await;

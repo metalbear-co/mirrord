@@ -100,7 +100,7 @@ dns.lookup("missing.example.test", (err) => {
         Application::DynamicApp(node(), vec![app.path().to_string_lossy().to_string()]);
 
     let (mut test_process, mut intproxy) = application
-        .start_process(vec![("MIRRORD_REMOTE_DNS", "true")], None)
+        .start_process(Layer::Preload, vec![("MIRRORD_REMOTE_DNS", "true")], None)
         .await;
 
     let GetAddrInfoRequestV2 { node, .. } = loop {

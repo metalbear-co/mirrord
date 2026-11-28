@@ -21,7 +21,9 @@ async fn test_connectx(#[values(Application::Connectx)] application: Application
         },
     };
 
-    let (mut test_process, mut intproxy) = application.start_process(vec![], None).await;
+    let (mut test_process, mut intproxy) = application
+        .start_process(Layer::Preload, vec![], None)
+        .await;
 
     let msg = intproxy.recv().await;
     let ClientMessage::TcpOutgoing(LayerTcpOutgoing::ConnectV2(LayerConnectV2 {

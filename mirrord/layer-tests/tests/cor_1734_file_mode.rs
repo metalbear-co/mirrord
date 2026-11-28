@@ -29,7 +29,7 @@ async fn cor_1734_file_mode() {
         .expect("failed to save layer config to tmp file");
 
     let (mut test_process, mut intproxy) = Application::Cor1734FileMode
-        .start_process(Default::default(), Some(&config_path))
+        .start_process(Layer::Preload, Default::default(), Some(&config_path))
         .await;
 
     // Every path the application touches is local, so nothing should reach the agent.

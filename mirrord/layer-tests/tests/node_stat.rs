@@ -29,6 +29,7 @@ async fn node_stat() {
 
     let (mut test_process, mut intproxy) = Application::NodeStat
         .start_process(
+            Layer::Preload,
             vec![
                 ("MIRRORD_FILE_MODE", "localwithoverrides"),
                 ("MIRRORD_FILE_READ_ONLY_PATTERN", "^/app/"),

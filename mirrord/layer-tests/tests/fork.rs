@@ -9,8 +9,9 @@ use mirrord_layer_tests::*;
 #[tokio::test]
 async fn fork() {
     let application = Application::Fork;
-    let (mut test_process, mut intproxy) =
-        application.start_process(Default::default(), None).await;
+    let (mut test_process, mut intproxy) = application
+        .start_process(Layer::Preload, Default::default(), None)
+        .await;
 
     println!("waiting for file request.");
     intproxy

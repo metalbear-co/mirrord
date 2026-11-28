@@ -23,7 +23,11 @@ use mirrord_layer_tests::*;
 async fn dns_sd(config_dir: &Path) {
     let config_path = config_dir.join("dns_sd.json");
     let (mut test_process, mut intproxy) = Application::DnsSd
-        .start_process(vec![("MIRRORD_REMOTE_DNS", "true")], Some(&config_path))
+        .start_process(
+            Layer::Preload,
+            vec![("MIRRORD_REMOTE_DNS", "true")],
+            Some(&config_path),
+        )
         .await;
 
     let lookups: [(&str, &[&str]); 5] = [

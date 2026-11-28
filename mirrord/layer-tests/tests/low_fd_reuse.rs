@@ -7,6 +7,9 @@
 //! The `low-fd-reuse` app overwrites fds 3 to 9 with `dup2`, closes them, and
 //! then opens a remote file. When the connection is on one of these fds, the layer loses it, and
 //! the remote `open` never reaches the internal proxy.
+//!
+//! The app runs under the `LD_PRELOAD` layer only, because the seccomp layer talks to the internal
+//! proxy from its supervisor, a process of its own, so the app has no descriptor of the connection.
 
 use std::time::Duration;
 
@@ -38,7 +41,9 @@ async fn app_reuses_low_fds() {
     );
     let app_path = app_script("low-fd-reuse/main.py");
     let application = Application::DynamicApp(python(), vec!["-u".to_owned(), app_path]);
-    let mut process = application.get_test_process(env, None).await;
+    let mut process = application
+        .get_test_process(Layer::Preload, env, None)
+        .await;
 
     let mut layer = intproxy
         .try_accept(TIMEOUT)

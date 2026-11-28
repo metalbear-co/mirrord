@@ -18,7 +18,11 @@ async fn ignore_ports(
 ) {
     let config_path = config_dir.join("ignore_ports.json");
     let (mut test_process, mut intproxy) = application
-        .start_process(vec![("MIRRORD_FILE_MODE", "local")], Some(&config_path))
+        .start_process(
+            Layer::Preload,
+            vec![("MIRRORD_FILE_MODE", "local")],
+            Some(&config_path),
+        )
         .await;
 
     // Make sure no listen request was made.

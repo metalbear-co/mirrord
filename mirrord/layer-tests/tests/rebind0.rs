@@ -10,8 +10,9 @@ use mirrord_layer_tests::*;
 ///
 /// Both of those things used to happen, and this test verifies there is no regression to that.
 #[rstest]
+#[case::preload(Layer::Preload)]
 #[tokio::test]
-async fn rebind0(config_dir: &Path) {
+async fn rebind0(#[case] layer: Layer, config_dir: &Path) {
     let mut config_path = config_dir.to_path_buf();
 
     // This configuration used to trigger a false warning, it is not used for any functionality,
@@ -19,7 +20,9 @@ async fn rebind0(config_dir: &Path) {
     config_path.push("http_filter_for_rebind0.json");
 
     let application = Application::RustRebind0;
-    let (mut test_process, _intproxy) = application.start_process(vec![], Some(&config_path)).await;
+    let (mut test_process, _intproxy) = application
+        .start_process(layer, vec![], Some(&config_path))
+        .await;
 
     // Before https://github.com/metalbear-co/mirrord/pull/2811, this would panic.
     test_process.wait_assert_success().await;

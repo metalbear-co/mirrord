@@ -24,8 +24,9 @@ async fn test_issue1776(
     config_dir: &Path,
 ) {
     let config_path = config_dir.join("issue1776.json");
-    let (mut test_process, mut intproxy) =
-        application.start_process(vec![], Some(&config_path)).await;
+    let (mut test_process, mut intproxy) = application
+        .start_process(Layer::Preload, vec![], Some(&config_path))
+        .await;
 
     println!("Application started, preparing to resolve DNS with sendmsg/recvmsg.");
 
@@ -75,8 +76,9 @@ async fn test_issue1776_port_not_53(
     config_dir: &Path,
 ) {
     let config_path = config_dir.join("issue1776.json");
-    let (mut test_process, mut intproxy) =
-        application.start_process(vec![], Some(&config_path)).await;
+    let (mut test_process, mut intproxy) = application
+        .start_process(Layer::Preload, vec![], Some(&config_path))
+        .await;
 
     println!("Application started, preparing to send UDP packet.");
 

@@ -24,6 +24,7 @@ async fn skip_sip() {
     let application = Application::RustIssue3248;
     let (mut test_process, _intproxy) = application
         .start_process(
+            Layer::Preload,
             vec![
                 ("MIRRORD_LOG", "mirrord=info"),
                 (

@@ -22,7 +22,11 @@ async fn test_issue2283(
     let config_path = config_dir.join("outgoing_filter_local_not_existing_host.json");
 
     let (mut test_process, mut intproxy) = application
-        .start_process(vec![("MIRRORD_REMOTE_DNS", "true")], Some(&config_path))
+        .start_process(
+            Layer::Preload,
+            vec![("MIRRORD_REMOTE_DNS", "true")],
+            Some(&config_path),
+        )
         .await;
 
     if cfg!(target_os = "macos") {

@@ -17,7 +17,7 @@ use mirrord_layer_tests::*;
 #[tokio::test]
 async fn realpath() {
     let (mut test_process, mut intproxy) = Application::Realpath
-        .start_process(Default::default(), None)
+        .start_process(Layer::Preload, Default::default(), None)
         .await;
 
     // `absolute_remotely` and `absolute_remotely_malloc` both resolve the same existing path.

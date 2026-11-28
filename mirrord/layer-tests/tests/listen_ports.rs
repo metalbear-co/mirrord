@@ -64,6 +64,7 @@ async fn listen_ports(#[values(Application::RustListenPorts)] application: Appli
 
     let (mut test_process, mut intproxy) = application
         .start_process(
+            Layer::Preload,
             vec![("MIRRORD_LOG", "mirrord=info"), ("APP_PORTS", &app_ports)],
             Some(config_file.path()),
         )

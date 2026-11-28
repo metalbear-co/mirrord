@@ -14,8 +14,9 @@ use mirrord_layer_tests::*;
 #[tokio::test]
 async fn dup_listen() {
     let application = Application::DupListen;
-    let (mut test_process, mut intproxy) =
-        application.start_process(Default::default(), None).await;
+    let (mut test_process, mut intproxy) = application
+        .start_process(Layer::Preload, Default::default(), None)
+        .await;
 
     assert_eq!(
         intproxy.recv().await,

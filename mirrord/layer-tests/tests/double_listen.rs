@@ -32,7 +32,7 @@ async fn double_listen() {
         .unwrap();
 
     let (mut test_process, mut intproxy) = Application::DoubleListen
-        .start_process(vec![], Some(config_file.path()))
+        .start_process(Layer::Preload, vec![], Some(config_file.path()))
         .await;
 
     let ClientMessage::TcpSteal(LayerTcpSteal::PortSubscribe(StealType::All(port))) =

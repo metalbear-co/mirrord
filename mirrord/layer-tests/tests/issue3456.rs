@@ -36,7 +36,7 @@ async fn test_issue3456(#[values(Application::NodeIssue3456)] application: Appli
     let _ = File::create("/tmp/wanda.pol").unwrap();
 
     let (mut test_process, mut intproxy) = application
-        .start_process(Default::default(), Some(config_file.path()))
+        .start_process(Layer::Preload, Default::default(), Some(config_file.path()))
         .await;
 
     intproxy

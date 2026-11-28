@@ -13,7 +13,9 @@ use mirrord_layer_tests::*;
 #[tokio::test]
 async fn python_socketpair_windows() {
     let application = Application::PythonSocketPair;
-    let (mut test_process, mut intproxy) = application.start_process(vec![], None).await;
+    let (mut test_process, mut intproxy) = application
+        .start_process(Layer::Preload, vec![], None)
+        .await;
 
     // Ensure no unexpected mirrord messages are sent for local socketpair.
     if let Ok(Some(msg)) = tokio::time::timeout(Duration::from_secs(2), intproxy.try_recv()).await {

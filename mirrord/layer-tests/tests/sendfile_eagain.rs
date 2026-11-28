@@ -28,7 +28,7 @@ async fn sendfile_eagain() {
         .expect("failed to save layer config to tmp file");
 
     let (mut test_process, mut intproxy) = Application::SendfileEagain
-        .start_process(Default::default(), Some(&config_path))
+        .start_process(Layer::Preload, Default::default(), Some(&config_path))
         .await;
 
     assert_eq!(intproxy.try_recv().await, None);

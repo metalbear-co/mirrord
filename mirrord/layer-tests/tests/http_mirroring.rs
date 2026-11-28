@@ -31,6 +31,7 @@ async fn mirroring_with_http(
 
     let (mut test_process, mut intproxy) = application
         .start_process_with_port(
+            Layer::Preload,
             vec![
                 ("MIRRORD_LOG", "mirrord=info"),
                 ("MIRRORD_FILE_MODE", "local"),

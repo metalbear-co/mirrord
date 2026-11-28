@@ -41,7 +41,7 @@ async fn sendfile_partial() {
         .expect("failed to save layer config to tmp file");
 
     let (mut test_process, mut intproxy) = Application::SendfilePartial
-        .start_process(Default::default(), Some(&config_path))
+        .start_process(Layer::Preload, Default::default(), Some(&config_path))
         .await;
 
     const SOURCE_FD: u64 = 1;

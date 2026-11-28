@@ -9,8 +9,9 @@ use mirrord_layer_tests::*;
 #[tokio::test]
 async fn posix_spawn_children_receive_shared_socket_metadata() {
     let application = Application::PosixSpawnSharedSockets;
-    let (mut test_process, mut intproxy) =
-        application.start_process(Default::default(), None).await;
+    let (mut test_process, mut intproxy) = application
+        .start_process(Layer::Preload, Default::default(), None)
+        .await;
 
     let (uid, peer) = intproxy.recv_tcp_connect().await;
     assert_eq!(peer, "1.1.1.1:4567".parse::<SocketAddr>().unwrap());

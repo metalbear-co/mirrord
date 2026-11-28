@@ -11,8 +11,9 @@ use mirrord_layer_tests::*;
 #[rstest]
 #[tokio::test]
 async fn test_issue2204(#[values(Application::RustIssue2204)] application: Application) {
-    let (mut test_process, mut intproxy) =
-        application.start_process(Default::default(), None).await;
+    let (mut test_process, mut intproxy) = application
+        .start_process(Layer::Preload, Default::default(), None)
+        .await;
 
     intproxy
         .expect_xstat(Some(PathBuf::from("/some/remote/file/1")), None)
