@@ -9,7 +9,11 @@ mod common;
 use std::{
     ffi::CString,
     fs,
-    os::unix::{ffi::OsStrExt, process::CommandExt},
+    io::Read,
+    os::{
+        fd::{AsFd, AsRawFd},
+        unix::{ffi::OsStrExt, process::CommandExt},
+    },
     path::Path,
     process::Stdio,
     thread,
@@ -20,6 +24,7 @@ use common::*;
 use nix::{
     errno::Errno,
     fcntl::OFlag,
+    poll::{PollFd, PollFlags, PollTimeout, poll},
     sys::{
         resource::{Resource, setrlimit},
         signal::{self, SigHandler, SigSet, SigmaskHow, Signal, kill, killpg, sigprocmask},
@@ -312,6 +317,44 @@ fn stopped_job_left_by_the_shell_is_hung_up() {
     assert!(hung_up, "the orphaned stopped job wasn't hung up");
 }
 
+/// The program inherits the descriptors that the wrapper inherited, but the supervisor doesn't
+/// keep them open. So the reader of an inherited pipe reads EOF once the program closes the pipe,
+/// although the supervisor keeps running for a background `sleep`.
+#[test]
+fn inherited_fds_are_not_held() {
+    let dir = RunDir::new();
+    let (read_end, write_end) = pipe2(OFlag::O_CLOEXEC).expect("pipe2");
+
+    let mut command = dir.command([
+        "sh",
+        "-c",
+        "test -e /proc/self/fd/9 && echo has-fd; exec 9>&-; sleep 3 &",
+    ]);
+    // The hook owns the test's write end, so that the test's copy is closed with the command, once
+    // the wrapper has started.
+    // SAFETY: the hook only makes async-signal-safe calls. Only this child inherits the pipe,
+    // although the other tests start processes at the same time.
+    unsafe {
+        command.pre_exec(move || {
+            // `dup2` keeps `FD_CLOEXEC` when the pipe already is 9.
+            Errno::result(libc::dup2(write_end.as_raw_fd(), 9))?;
+            Errno::result(libc::fcntl(9, libc::F_SETFD, 0))?;
+            Ok(())
+        });
+    }
+    let outcome = dir.run(command);
+    outcome.expect_code(0).expect_stdout("has-fd\n");
+
+    let start = Instant::now();
+    let mut pollfd = [PollFd::new(read_end.as_fd(), PollFlags::POLLIN)];
+    assert_eq!(
+        poll(&mut pollfd, PollTimeout::from(2000u16)),
+        Ok(1),
+        "the inherited pipe should reach EOF, and didn't after {:?}\n{outcome}",
+        start.elapsed()
+    );
+}
+
 /// The program gets the `ITIMER_REAL` that the wrapper inherited, so that it can cancel the timer,
 /// as it could without the layer. The `SIGALRM` comes from the program's own timer, with the
 /// kernel's `SI_KERNEL` as its code, rather than from the wrapper, which would send it with
@@ -469,6 +512,69 @@ fn dispositions_are_restored(#[case] ignored: &'static [Signal]) {
         "of the signals {checked:#x}, the program should ignore {:#x}, but it ignores the \
          signals {ignored_now:#x}\n{outcome}",
         signal_mask(ignored)
+    );
+}
+
+/// A daemon that the program starts keeps running under the layer after the program and the
+/// wrapper exit, because the supervisor adopts it. Nothing waits for the daemon: the wrapper exits
+/// with the program, and the supervisor holds none of the wrapper's stdio, so `$(mirrord ...)`
+/// returns.
+#[rstest]
+fn daemon_is_adopted_and_served(#[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor) {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in");
+    let output = dir.path().join("out");
+    fs::write(&input, "daemon input\n").unwrap();
+
+    let program = app("lifecycle", "daemon", flavor);
+    let start = Instant::now();
+    // The output goes to pipes, like the output of `$(...)`, which a supervisor that kept the
+    // wrapper's stdio would hold open.
+    let result = wrapper([program.as_os_str(), input.as_os_str(), output.as_os_str()])
+        .output()
+        .expect("run the wrapper");
+    let elapsed = start.elapsed();
+    assert!(result.status.success(), "{result:?}");
+    // The daemon writes its output 2 seconds after the program has exited.
+    assert!(
+        !output.exists(),
+        "the wrapper's output should end before the daemon finishes, and ended after {elapsed:?}"
+    );
+
+    let written = wait_until(Duration::from_secs(10), || fs::read_to_string(&output).ok())
+        .expect("the daemon didn't write its output");
+    let (parent, content) = written.split_once('\n').unwrap();
+    assert_eq!(content, "daemon input\n");
+    assert!(
+        parent.contains("layer-linux supervisor"),
+        "the daemon's parent should be the supervisor, and is {parent:?}"
+    );
+}
+
+/// The wrapper doesn't hold the program's stdout, so the reader sees EOF as soon as the program
+/// closes it, while the program still runs, as it would without the layer.
+#[test]
+fn closed_stdout_reaches_eof() {
+    let mut command = wrapper(["sh", "-c", "echo out; exec >&-; sleep 3"]);
+    command.stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = command.spawn().unwrap();
+
+    let start = Instant::now();
+    let mut output = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut output)
+        .unwrap();
+    let elapsed = start.elapsed();
+
+    assert!(child.wait().unwrap().success());
+    assert_eq!(output, "out\n");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "the output should end when the program closes its stdout, and ended {elapsed:?} after the \
+         start"
     );
 }
 

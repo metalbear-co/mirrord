@@ -15,6 +15,7 @@ crate.integration_tests(
         "//mirrord/cli",
         "//mirrord/layer-linux/apps/basic:cat",
         "//mirrord/layer-linux/apps/basic:exit-code",
+        "//mirrord/layer-linux/apps/lifecycle:daemon",
         "//mirrord/layer-linux/apps/lifecycle:raise-signal",
         "//mirrord/layer-linux/apps/lifecycle:signal-info",
     ],
