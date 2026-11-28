@@ -24,6 +24,7 @@ async fn mirrord_exec(
 
     let execution_info = MirrordExecution::start_internal(
         &mut config,
+        false,
         #[cfg(target_os = "macos")]
         executable,
         #[cfg(target_os = "macos")]
@@ -107,6 +108,15 @@ pub(crate) async fn extension_exec(
         progress.warning(&warning);
     }
     result?;
+
+    // The IDE runs the program itself, with the environment that `mirrord_exec` prints, so the
+    // program can't run under the seccomp layer's wrapper.
+    if config.runs_under_seccomp_layer() {
+        progress.warning(
+            "The IDE extensions don't support `experimental.seccomp_layer`, so the program runs \
+             under the `LD_PRELOAD` layer.",
+        );
+    }
 
     #[cfg(target_os = "linux")]
     {

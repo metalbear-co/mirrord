@@ -570,7 +570,9 @@ fn fetch_env_vars() -> HashMap<String, String> {
         Default::default()
     };
 
-    setup().layer_config().sanitize_remote_env(&mut env_vars);
+    setup()
+        .layer_config()
+        .sanitize_remote_env(&mut env_vars, false);
     // As in `exec`'s own fetch: a pod's own ports name sockets inside the pod, which no local
     // runtime can reach, and one with `suspend` keeps it paused for good. They're dropped before
     // the env file and the overrides apply, and only fetched variables are set, so the user's own

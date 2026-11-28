@@ -144,6 +144,13 @@ pub(crate) struct MirrordExecution {
     /// The path to the patched binary, if patched for SIP sidestepping.
     pub patched_path: Option<String>,
 
+    /// The path of the layer's library that the CLI extracted for the program. On Linux and macOS,
+    /// [`Self::environment`] injects it with `LD_PRELOAD` or `DYLD_INSERT_LIBRARIES`, see
+    /// `compose_exec_environment`. [`None`] under the seccomp layer, where the program loads no
+    /// library.
+    #[serde(skip)]
+    pub layer_path: Option<String>,
+
     /// Variables to unset in the user application environment.
     pub env_to_unset: Vec<String>,
 
@@ -418,13 +425,24 @@ impl MirrordExecution {
     /// tl;dr: In `exec_process`, you need to call and `await` either
     /// [`tokio::time::sleep`] or [`tokio::task::yield_now`] after calling this function.
     ///
+    /// # Layer
+    ///
+    /// `seccomp_layer` says whether the program runs under the seccomp layer rather than the
+    /// `LD_PRELOAD` layer. Only `exec` and `ci start` run the program under the seccomp layer, when
+    /// [`LayerConfig::runs_under_seccomp_layer`] says so. The IDE extensions run the program
+    /// themselves, with [`MirrordExecution::environment`], so the program of `ext` gets the
+    /// `LD_PRELOAD` layer.
+    ///
     /// # Returns
     ///
     /// Returned [`MirrordExecution::environment`] contains everything that the user application
-    /// might need, including `INJECTION_ENV_VAR` and [`LayerConfig::RESOLVED_CONFIG_ENV`].
+    /// might need, including [`LayerConfig::RESOLVED_CONFIG_ENV`], and `INJECTION_ENV_VAR` under the
+    /// `LD_PRELOAD` layer.
+    #[allow(clippy::too_many_arguments)]
     #[tracing::instrument(level = Level::TRACE, skip_all, ret, err(level = Level::DEBUG))]
     pub(crate) async fn start_internal(
         config: &mut LayerConfig,
+        seccomp_layer: bool,
         // We only need the executable and args on macos, for SIP handling.
         #[cfg(target_os = "macos")] executable: Option<&str>,
         #[cfg(target_os = "macos")] args: Option<&[OsString]>,
@@ -433,7 +451,13 @@ impl MirrordExecution {
         mirrord_for_ci: Option<&MirrordCi>,
         #[cfg_attr(not(windows), allow(unused_variables))] crash_reporting: CrashReporting,
     ) -> CliResult<Self> {
-        let lib_path = extract_library(None, progress, true)?;
+        // The seccomp layer runs the program under its supervisor instead of loading a library into
+        // it, see `exec_process`, so the CLI doesn't write the library to the temporary directory.
+        let loads_ld_preload_layer = !seccomp_layer;
+        let lib_path = loads_ld_preload_layer
+            .then(|| extract_library(None, progress, true))
+            .transpose()?
+            .map(|lib_path| lib_path.to_string_lossy().into_owned());
 
         if !config.use_proxy {
             remove_proxy_env();
@@ -450,7 +474,14 @@ impl MirrordExecution {
         } = match std::env::var(MIRRORD_TEST_INTPROXY_ADDR) {
             Ok(addr) => Self::setup_existing_intproxy(addr, config)?,
             _ => {
-                Self::spawn_agent_and_intproxy(config, progress, analytics, mirrord_for_ci).await?
+                Self::spawn_agent_and_intproxy(
+                    config,
+                    seccomp_layer,
+                    progress,
+                    analytics,
+                    mirrord_for_ci,
+                )
+                .await?
             }
         };
 
@@ -469,9 +500,9 @@ impl MirrordExecution {
             );
         }
 
-        let lib_path = lib_path.to_string_lossy().into_owned();
+        let layer_path = lib_path.clone();
         #[cfg(unix)]
-        {
+        if let Some(lib_path) = lib_path {
             // Set LD_PRELOAD/DYLD_INSERT_LIBRARIES
             // If already exists, we append.
             if let Ok(v) = std::env::var(INJECTION_ENV_VAR) {
@@ -482,7 +513,7 @@ impl MirrordExecution {
         }
         #[cfg(windows)]
         let crash_monitor = {
-            env_vars.insert(MIRRORD_LAYER_FILE_ENV.to_owned(), lib_path);
+            env_vars.extend(lib_path.map(|lib_path| (MIRRORD_LAYER_FILE_ENV.to_owned(), lib_path)));
             if crash_reporting.configure_environment(&mut env_vars) {
                 Self::spawn_crash_monitor(&mut env_vars).await
             } else {
@@ -579,6 +610,7 @@ impl MirrordExecution {
             #[cfg(windows)]
             crash_monitor,
             patched_path,
+            layer_path,
             env_to_unset: config
                 .feature
                 .env
@@ -690,7 +722,7 @@ impl MirrordExecution {
         let mut env_vars = if config.feature.env.load_from_process.unwrap_or(false) {
             Default::default()
         } else {
-            Self::fetch_env_vars(config, &mut client)
+            Self::fetch_env_vars(config, &mut client, false)
                 .await
                 .inspect_err(|_| analytics.set_error(AnalyticsError::EnvFetch))?
         };
@@ -770,6 +802,7 @@ impl MirrordExecution {
             #[cfg(windows)]
             crash_monitor: None,
             patched_path: None,
+            layer_path: None,
             env_to_unset: config
                 .feature
                 .env
@@ -826,6 +859,7 @@ impl MirrordExecution {
     #[tracing::instrument(level = Level::TRACE, skip_all)]
     async fn spawn_agent_and_intproxy(
         config: &mut LayerConfig,
+        seccomp_layer: bool,
         progress: &mut ProgressTracker,
         analytics: &mut AnalyticsReporter,
         mirrord_for_ci: Option<&MirrordCi>,
@@ -866,7 +900,7 @@ impl MirrordExecution {
         let mut env_vars = if config.feature.env.load_from_process.unwrap_or(false) {
             Default::default()
         } else {
-            Self::fetch_env_vars(config, &mut client)
+            Self::fetch_env_vars(config, &mut client, seccomp_layer)
                 .await
                 .inspect_err(|_| analytics.set_error(AnalyticsError::EnvFetch))?
         };
@@ -1074,10 +1108,14 @@ impl MirrordExecution {
 
     /// Construct filter and retrieve remote environment from the connected agent using
     /// `MirrordExecution::get_remote_env`.
+    ///
+    /// `seccomp_layer` says whether the program runs under the seccomp layer, see
+    /// [`LayerConfig::sanitize_remote_env`].
     #[mirrord_macros::boxed_future]
     async fn fetch_env_vars(
         config: &LayerConfig,
         connection: &mut MirrordClient,
+        seccomp_layer: bool,
     ) -> CliResult<HashMap<String, String>> {
         let (env_vars_exclude, env_vars_include) = match (
             config
@@ -1119,7 +1157,7 @@ impl MirrordExecution {
             Default::default()
         };
 
-        Self::program_env(config, env_vars)
+        Self::program_env(config, env_vars, seccomp_layer)
     }
 
     /// The environment the program gets of the session: `env_vars`, the pod's, without what can't
@@ -1130,8 +1168,9 @@ impl MirrordExecution {
     fn program_env(
         config: &LayerConfig,
         mut env_vars: HashMap<String, String>,
+        seccomp_layer: bool,
     ) -> CliResult<HashMap<String, String>> {
-        config.sanitize_remote_env(&mut env_vars);
+        config.sanitize_remote_env(&mut env_vars, seccomp_layer);
         // Debugged or not: a pod's own ports name sockets inside the pod, which no local runtime
         // can reach, and one with `suspend` keeps it paused for good. A debugged program's
         // runtimes pause on the port `mirrord up` serves instead.
@@ -1283,13 +1322,15 @@ mod tests {
             ("DOTNET_gcServer".to_owned(), "1".to_owned()),
         ]);
 
-        let session = MirrordExecution::program_env(&config, pod).expect("no env file to read");
+        let session =
+            MirrordExecution::program_env(&config, pod, false).expect("no env file to read");
         let program = crate::compose_exec_environment(
             process_env::from_entries(
                 local.map(|value| (DOTNET_DIAGNOSTIC_PORTS, value.to_owned())),
             ),
             &session,
             &[],
+            None,
         );
 
         assert_eq!(
