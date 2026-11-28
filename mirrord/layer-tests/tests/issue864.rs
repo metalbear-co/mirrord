@@ -26,8 +26,11 @@ use mirrord_layer_tests::*;
 /// The worker completion line verifies request handling. A successful parent exit checks
 /// parent shutdown, but does not establish the worker's exit status.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn test_issue864(
+    #[case] layer: Layer,
     #[values(Application::PythonIssue864)] application: Application,
     config_dir: &Path,
 ) {
@@ -42,7 +45,7 @@ async fn test_issue864(
         ],
     );
     let mut test_process = application
-        .get_test_process(Layer::Preload, env, Some(&config))
+        .get_test_process(layer, env, Some(&config))
         .await;
     let pid = Pid::from_raw(test_process.child.id().unwrap() as i32);
     let mut intproxy = None;
@@ -69,7 +72,7 @@ async fn test_issue864(
                     listener,
                     application.get_app_port(),
                     Some(&config),
-                    Layer::Preload,
+                    layer,
                 ),
             )
             .await

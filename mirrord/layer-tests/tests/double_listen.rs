@@ -12,8 +12,10 @@ use mirrord_protocol::{
 };
 
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn double_listen() {
+async fn double_listen(#[case] layer: Layer) {
     let config = serde_json::json!({
         "target": "pod/real-pod",
         "feature": {
@@ -32,7 +34,7 @@ async fn double_listen() {
         .unwrap();
 
     let (mut test_process, mut intproxy) = Application::DoubleListen
-        .start_process(Layer::Preload, vec![], Some(config_file.path()))
+        .start_process(layer, vec![], Some(config_file.path()))
         .await;
 
     let ClientMessage::TcpSteal(LayerTcpSteal::PortSubscribe(StealType::All(port))) =
@@ -48,13 +50,13 @@ async fn double_listen() {
         ))))
         .await;
 
-    let file_request = match intproxy.recv().await {
+    let file_request = match intproxy.consume_xstats().await {
         // Port unsubscribed after calling listen the second time
         ClientMessage::TcpSteal(LayerTcpSteal::PortUnsubscribe(4567)) => {
             panic!("listener socket closed")
         }
         ClientMessage::FileRequest(FileRequest::Open(req)) => req,
-        _ => panic!("unexpected client message"),
+        other => panic!("unexpected client message {other:?}"),
     };
     assert_eq!(file_request.path.to_str().unwrap(), "/why_double_listen");
 

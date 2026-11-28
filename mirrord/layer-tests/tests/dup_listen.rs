@@ -11,11 +11,13 @@ use rstest::rstest;
 use mirrord_layer_tests::*;
 
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn dup_listen() {
+async fn dup_listen(#[case] layer: Layer) {
     let application = Application::DupListen;
     let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, Default::default(), None)
+        .start_process(layer, Default::default(), None)
         .await;
 
     assert_eq!(

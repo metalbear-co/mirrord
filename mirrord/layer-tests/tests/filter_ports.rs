@@ -149,6 +149,7 @@ fn expected_behavior(port: u16, incoming: &IncomingConfig) -> BindMode {
 #[rstest]
 #[tokio::test]
 async fn filter_ports(
+    #[values(Layer::Preload, Layer::Seccomp)] layer: Layer,
     // Reusing test app
     #[values(Application::RustListenPorts)] application: Application,
 
@@ -207,7 +208,7 @@ async fn filter_ports(
 
         let (mut test_process, intproxy) = application
             .start_process(
-                Layer::Preload,
+                layer,
                 vec![("APP_PORTS", &port.to_string())],
                 Some(config_file.path()),
             )
@@ -273,8 +274,9 @@ async fn filter_ports(
 }
 
 /// Excluded ports use real local binds, so an occupied port must not fall back to another address.
+#[rstest]
 #[tokio::test]
-async fn excluded_port_in_use_fails_bind() {
+async fn excluded_port_in_use_fails_bind(#[values(Layer::Preload, Layer::Seccomp)] layer: Layer) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     // An empty whitelist excludes any port, including u16::MAX, without adding an offset.
@@ -287,7 +289,7 @@ async fn excluded_port_in_use_fails_bind() {
 
     let (mut test_process, _intproxy) = Application::RustListenPorts
         .start_process(
-            Layer::Preload,
+            layer,
             vec![("APP_PORTS", &port.to_string())],
             Some(config_file.path()),
         )
@@ -303,7 +305,7 @@ async fn excluded_port_in_use_fails_bind() {
 /// In a shared session, a custom AST must survive session widening, and filter scope follows the
 /// mapped remote port.
 ///
-/// Each case starts its app on a fixed local port that no other test in the `mirrord-layer-tests`
+/// Each case and layer starts its app on a fixed local port that no other test in the `mirrord-layer-tests`
 /// package uses, because nextest runs the tests of every test binary in the package in parallel,
 /// and each test starts its own app. The layer binds and listens on the app's real local port even
 /// when that port is stolen or mapped to a stolen remote port, so two apps on the same local port
@@ -311,18 +313,18 @@ async fn excluded_port_in_use_fails_bind() {
 ///
 /// When you add a case to either of these tests, copy one of them, or copy a `session_*.toml`
 /// fixture, give the new case, test or fixture a local port that no other test in the package uses,
-/// and grep the package for the number before you use it. A case's port must equal the local port in its
-/// fixture's `port_mapping`, or the layer never subscribes and the test hangs until nextest times
-/// it out. The ports lie above the default Linux ephemeral range (32768-60999) and above the ports
+/// and grep the package for the number before you use it. Each fixture maps both local ports to
+/// filtered remote ports so both layers subscribe. The ports lie above the default Linux ephemeral
+/// range (32768-60999) and above the ports
 /// that the `filter_ports` test picks at random (10000-60000), so neither the OS nor that test
 /// gives them to another test.
 #[rstest]
-#[case::body("session_body.toml", 61001, HttpFilter::Body(HttpBodyFilter::Json {
+#[case::body("session_body.toml", 61001, 61009, HttpFilter::Body(HttpBodyFilter::Json {
     query: JsonPathQuery::new_unchecked("$.selected".to_owned()),
     matches: Filter::new("^true$".to_owned()).unwrap(),
 }))]
-#[case::jq("session_jq.toml", 61002, HttpFilter::HeaderJq(JqQuery::new("contains(\"x-team: local\")").unwrap()))]
-#[case::composite("session_composite.toml", 61003, HttpFilter::Composite {
+#[case::jq("session_jq.toml", 61002, 61010, HttpFilter::HeaderJq(JqQuery::new("contains(\"x-team: local\")").unwrap()))]
+#[case::composite("session_composite.toml", 61003, 61011, HttpFilter::Composite {
     all: true,
     filters: vec![
         HttpFilter::Path(Filter::new("^/custom$".to_owned()).unwrap()),
@@ -333,27 +335,35 @@ async fn excluded_port_in_use_fails_bind() {
         HttpFilter::HeaderJq(JqQuery::new("contains(\"x-team: local\")").unwrap()),
     ],
 })]
+#[rstest]
 #[tokio::test]
 async fn filter_ports_preserves_custom_ast_and_mapping(
+    #[values(Layer::Preload, Layer::Seccomp)] layer: Layer,
     config_dir: &std::path::Path,
     #[case] fixture: &str,
-    #[case] local_port: u16,
+    #[case] preload_port: u16,
+    #[case] seccomp_port: u16,
     #[case] custom: HttpFilter,
 ) {
+    let (local_port, remote_port) = match layer {
+        Layer::Preload => (preload_port, 23456),
+        Layer::Seccomp => (seccomp_port, 23457),
+    };
     let (_process, mut intproxy) = Application::RustListenPorts
         .start_process(
-            Layer::Preload,
+            layer,
             vec![("APP_PORTS", &local_port.to_string())],
             Some(&config_dir.join(fixture)),
         )
         .await;
     let ClientMessage::TcpSteal(LayerTcpSteal::PortSubscribe(StealType::FilteredHttpEx(
-        23456,
+        subscribed_port,
         filter,
     ))) = intproxy.recv().await
     else {
         panic!("expected mapped filtered subscription")
     };
+    assert_eq!(subscribed_port, remote_port);
     assert_fixture_session(filter, Some(custom));
 }
 
@@ -365,13 +375,22 @@ async fn filter_ports_preserves_custom_ast_and_mapping(
 /// Each case starts its app on its own fixed local port, for the reason that
 /// `filter_ports_preserves_custom_ast_and_mapping` explains.
 #[rstest]
-#[case("alice", 61004)]
-#[case("Alice", 61005)]
-#[case("alice.*", 61006)]
-#[case("a=b", 61007)]
-#[case("", 61008)]
+#[case("alice", 61004, 61012)]
+#[case("Alice", 61005, 61013)]
+#[case("alice.*", 61006, 61014)]
+#[case("a=b", 61007, 61015)]
+#[case("", 61008, 61016)]
 #[tokio::test]
-async fn filter_ports_session_key_wire_contract(#[case] key: &str, #[case] port: u16) {
+async fn filter_ports_session_key_wire_contract(
+    #[values(Layer::Preload, Layer::Seccomp)] layer: Layer,
+    #[case] key: &str,
+    #[case] preload_port: u16,
+    #[case] seccomp_port: u16,
+) {
+    let port = match layer {
+        Layer::Preload => preload_port,
+        Layer::Seccomp => seccomp_port,
+    };
     let config = json!({
         "key": key,
         "share": true,
@@ -387,7 +406,7 @@ async fn filter_ports_session_key_wire_contract(#[case] key: &str, #[case] port:
         .unwrap();
     let (_process, mut intproxy) = Application::RustListenPorts
         .start_process(
-            Layer::Preload,
+            layer,
             vec![("APP_PORTS", &port.to_string())],
             Some(config_file.path()),
         )

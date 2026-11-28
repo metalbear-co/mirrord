@@ -1,14 +1,14 @@
-# The local port 61001 in `port_mapping` must equal the port of this fixture's case in
+# The local ports in `port_mapping` must equal the ports of this fixture's case in
 # `filter_ports_preserves_custom_ast_and_mapping` (`filter_ports.rs`). Give a copy of this file a
 # local port that no other test in `mirrord-layer-tests` uses; that test's doc comment explains why.
 key = 'dev.[A]+'
 share = true
 [feature.network.incoming]
 mode = "steal"
-ports = [23456]
-port_mapping = [[61001, 23456]]
+ports = [23456, 23457]
+port_mapping = [[61001, 23456], [61009, 23457]]
 [feature.network.incoming.http_filter]
-ports = [23456]
+ports = [23456, 23457]
 [feature.network.incoming.http_filter.body_filter]
 body = "json"
 query = "$.selected"
