@@ -11,6 +11,13 @@
 //! `resolv-conf` crate, and a magic nameserver ([`magic_nameserver`]: `127.53.53.53`,
 //! `127.53.53.54`, ...) in place of each real one. The mock lacks the options that the crate
 //! doesn't know, like glibc's `strict-error`, so the program's resolver uses their defaults.
+//! `resolv.conf` can't change the port of a nameserver, and port 53 can't be bound without
+//! privileges. So when the program sends to a magic nameserver, the supervisor redirects the
+//! traffic to the [`DnsServer`], like the traffic to the remote (see [`super::net`]). Each magic
+//! nameserver has an endpoint of its own in the server, and the server forwards the queries of an
+//! endpoint to the real nameserver that its magic nameserver stands for. So the resolver's own
+//! logic stays intact: its timeouts, its attempts, `rotate`, and the failover to the next
+//! nameserver on errors or silence.
 //!
 //! # The real `resolv.conf`
 //!
@@ -18,7 +25,9 @@
 //! replaces the file during a run. glibc does the same, and checks the file before each lookup. A
 //! change replaces several things together: the real nameservers that the magic ones stand for,
 //! the search domains, the mocked `resolv.conf`, and the nameservers whose traffic stays local
-//! (see [`RealResolvConf`]).
+//! (see [`RealResolvConf`]). The server has an endpoint for each of the [`MAX_NAMESERVERS`] magic
+//! nameservers, whatever the file lists at the moment. It doesn't forward the queries to a magic
+//! nameserver that stands for no real one, so that the resolver treats it like a dead nameserver.
 //!
 //! # Answers
 //!
@@ -65,11 +74,27 @@
 //!
 //! A query doesn't carry the port that the program connects to, so the server checks the names
 //! with the port 0, like the `LD_PRELOAD` layer checks those of a `getaddrinfo` without a service:
-//! a filter of `feature.network.dns` with a port, like `db:5432`, never matches.
+//! a filter of `feature.network.dns` with a port, like `db:5432`, never matches. The supervisor
+//! warns the user about such filters when it starts (see [`DnsServer::port_filters_warning`]).
+//!
+//! # Access
+//!
+//! The server's endpoints listen on loopback, where every process of the machine can reach them.
+//! So the server only answers the program's sockets that the supervisor redirected to it, which it
+//! recognizes by their local addresses (see [`DnsClients`]). Otherwise another process could
+//! resolve names with the user's access to the cluster, or change the reverse mapping of the
+//! program's connections. Without the watch of the destroyed sockets (see [`super::sockdiag`]),
+//! the server would keep answering the port of a closed socket of the program, which another
+//! process could then bind.
+//!
+//! The server works on at most [`MAX_QUERIES`] queries at the same time, over both transports. It
+//! drops any further queries over UDP, and answers them with `SERVFAIL` over TCP, as an overloaded
+//! nameserver does.
 
 use std::{
     cell::{RefCell, RefMut},
     collections::HashMap,
+    convert::Infallible,
     ffi::CString,
     fs::File,
     io::{self, Write},
@@ -80,14 +105,16 @@ use std::{
     },
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::Context;
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use futures::{
     FutureExt, SinkExt, StreamExt,
     future::{LocalBoxFuture, Shared},
+    stream::FuturesUnordered,
 };
 use hickory_proto::{
     op::{Edns, Header, Message, MessageType, OpCode, Query, ResponseCode},
@@ -102,6 +129,7 @@ use mirrord_config::{
     },
     util::VecOrSingle,
 };
+use mirrord_intproxy_protocol::NetProtocol;
 use mirrord_layer_lib::{
     setup::{LayerSetup, SetupError},
     socket::{dns::reverse_dns::update_dns_reverse_mapping_bulk, dns_selector::DnsSelector},
@@ -117,10 +145,12 @@ use nix::{
 use resolv_conf::ScopedIp;
 use rustix::fs::{MemfdFlags, memfd_create};
 use tokio::{
-    net::{TcpStream, UdpSocket},
+    net::{TcpListener, TcpStream, UdpSocket},
+    sync::{Semaphore, mpsc},
+    task::JoinSet,
     time::timeout,
 };
-use tokio_util::codec::{Framed, LengthDelimitedCodec};
+use tokio_util::codec::{Framed, FramedRead, FramedWrite, LengthDelimitedCodec};
 
 use super::proxy::ProxyClient;
 
@@ -147,6 +177,11 @@ const MAX_LOOKUPS: usize = 1024;
 /// The maximum number of nameservers that the supervisor takes from `resolv.conf`. glibc's and
 /// musl's `MAXNS` is the same, so the resolvers ignore any further nameserver.
 const MAX_NAMESERVERS: usize = 3;
+
+/// The maximum number of queries that the server works on at the same time, on all the endpoints,
+/// see the module's docs. These are the remote lookups and the forwards, and each forward takes a
+/// socket of its own.
+const MAX_QUERIES: usize = 256;
 
 /// The UDP payload size that the server's own responses advertise with EDNS.
 const EDNS_PAYLOAD: u16 = 1232;
@@ -501,6 +536,228 @@ impl MockResolvConf {
     }
 }
 
+/// Where the supervisor redirects the program's traffic to a magic nameserver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DnsRoute {
+    pub magic: SocketAddr,
+
+    /// The UDP socket of the magic nameserver's endpoint.
+    pub udp: SocketAddr,
+
+    /// The TCP listener of the magic nameserver's endpoint.
+    pub tcp: SocketAddr,
+}
+
+impl DnsRoute {
+    /// The address of the endpoint for the traffic of a socket of `protocol`.
+    pub fn endpoint(&self, protocol: NetProtocol) -> SocketAddr {
+        match protocol {
+            NetProtocol::Stream => self.tcp,
+            _ => self.udp,
+        }
+    }
+}
+
+/// What the supervisor needs to redirect the program's DNS traffic to the DNS server, see
+/// [`super::net`].
+pub struct Redirection {
+    /// Where the traffic to each magic nameserver goes.
+    pub routes: Vec<DnsRoute>,
+
+    /// The program's sockets that the server answers.
+    pub clients: Rc<DnsClients>,
+}
+
+/// The program's sockets that the supervisor redirected to the DNS server, by their local
+/// addresses. The server answers only the queries from these addresses, see the module's docs.
+///
+/// The supervisor binds such a socket before its first query, so that the server knows the
+/// socket's port before the query arrives. The supervisor forgets the socket once the kernel
+/// destroys it.
+#[derive(Default)]
+pub struct DnsClients {
+    /// The cookie of each socket, by the transport of its queries, and its local address.
+    cookies: RefCell<HashMap<(Transport, SocketAddr), u64>>,
+}
+
+impl DnsClients {
+    fn cookies(&self) -> RefMut<'_, HashMap<(Transport, SocketAddr), u64>> {
+        self.cookies.borrow_mut()
+    }
+
+    /// Lets the socket `cookie` of `protocol`, bound to `local`, query the server.
+    pub fn admit(&self, cookie: u64, protocol: NetProtocol, local: SocketAddr) {
+        let transport = if protocol == NetProtocol::Stream {
+            Transport::Tcp
+        } else {
+            Transport::Udp
+        };
+
+        self.cookies().insert((transport, local), cookie);
+    }
+
+    /// Forgets the socket `cookie`, which was destroyed.
+    pub fn forget(&self, cookie: u64) {
+        self.cookies().retain(|_, admitted| *admitted != cookie);
+    }
+
+    /// Whether the server answers the queries from `peer` over `transport`, which it does when
+    /// `peer` is the address of an admitted socket. The socket may be bound to the unspecified
+    /// address of either family.
+    fn admits(&self, transport: Transport, peer: SocketAddr) -> bool {
+        let port = peer.port();
+        let cookies = self.cookies();
+
+        [
+            peer,
+            (Ipv4Addr::UNSPECIFIED, port).into(),
+            (Ipv6Addr::UNSPECIFIED, port).into(),
+        ]
+        .into_iter()
+        .any(|local| cookies.contains_key(&(transport, local)))
+    }
+}
+
+/// The endpoint of a magic nameserver, see the module's docs.
+struct Endpoint {
+    /// The index of the magic nameserver, and of the real one that it stands for.
+    index: usize,
+    udp: std::net::UdpSocket,
+    tcp: std::net::TcpListener,
+}
+
+/// Why [`DnsServer::bind`] failed.
+#[derive(Debug, thiserror::Error)]
+pub enum BindError {
+    #[error(transparent)]
+    Io(#[from] io::Error),
+
+    #[error(transparent)]
+    Selector(#[from] SetupError),
+}
+
+/// The DNS server, see the module's docs.
+pub struct DnsServer {
+    endpoints: Vec<Endpoint>,
+
+    /// The filters of `feature.network.dns` that name a port, which never match, see the module's
+    /// docs.
+    port_filters: Vec<String>,
+
+    state: ServerState,
+}
+
+impl DnsServer {
+    /// Binds an endpoint for each magic nameserver, on `127.0.0.1` and a port that the kernel
+    /// picks. Works outside of the runtime.
+    ///
+    /// * `resolv_conf` - the real `resolv.conf`, whose nameservers the endpoints forward to.
+    /// * `dns` - the DNS configuration, which decides which names go to the remote.
+    /// * `local_domain` - the program's `LOCALDOMAIN`, whose search domains replace those of
+    ///   `resolv.conf`, see the module's docs.
+    pub fn bind(
+        resolv_conf: Rc<RealResolvConf>,
+        dns: &DnsConfig,
+        local_domain: Option<&str>,
+    ) -> Result<Self, BindError> {
+        /// How long the server waits to write a response on a TCP connection of the program, see
+        /// [`ServerState::tcp_write_timeout`].
+        const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+        let endpoints = (0..MAX_NAMESERVERS)
+            .map(|index| {
+                let udp = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+                udp.set_nonblocking(true)?;
+                let tcp = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+                tcp.set_nonblocking(true)?;
+                Ok(Endpoint { index, udp, tcp })
+            })
+            .collect::<io::Result<_>>()?;
+        let state = ServerState {
+            queries: Arc::new(Semaphore::new(MAX_QUERIES)),
+            lookups: RefCell::default(),
+            selector: normalized_selector(dns)?,
+            resolv_conf,
+            local_domain: local_domain
+                .map(|domains| domains.split_whitespace().map(str::to_owned).collect())
+                .unwrap_or_default(),
+            clients: Rc::default(),
+            remote_ttl: REMOTE_TTL,
+            tcp_write_timeout: TCP_WRITE_TIMEOUT,
+        };
+        let port_filters = match &dns.filter {
+            Some(DnsFilterConfig::Local(filters) | DnsFilterConfig::Remote(filters)) => filters
+                .iter()
+                .filter(|filter| {
+                    filter
+                        .parse::<AddressFilter>()
+                        .is_ok_and(|parsed| parsed.port() != 0)
+                })
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
+
+        Ok(Self {
+            endpoints,
+            port_filters,
+            state,
+        })
+    }
+
+    /// The warning about the filters of `feature.network.dns` that name a port, which never
+    /// match, see the module's docs. [`None`] when no filter names a port.
+    pub fn port_filters_warning(&self) -> Option<String> {
+        (!self.port_filters.is_empty()).then(|| {
+            format!(
+                "the DNS queries that the program sends don't carry the port that it connects to, \
+                 so these filters of `feature.network.dns.filter` never match: {}",
+                self.port_filters.join(", ")
+            )
+        })
+    }
+
+    /// What the supervisor needs to redirect the program's DNS traffic to the server.
+    pub fn redirection(&self) -> io::Result<Redirection> {
+        let routes = self
+            .endpoints
+            .iter()
+            .map(|endpoint| {
+                Ok(DnsRoute {
+                    magic: magic_nameserver(endpoint.index as u8),
+                    udp: endpoint.udp.local_addr()?,
+                    tcp: endpoint.tcp.local_addr()?,
+                })
+            })
+            .collect::<io::Result<_>>()?;
+
+        Ok(Redirection {
+            routes,
+            clients: self.state.clients.clone(),
+        })
+    }
+
+    /// Serves the queries. Never returns. Must run inside the runtime.
+    ///
+    /// Each UDP query and each TCP connection is served in a task of its
+    /// own, which is aborted when this future is dropped. The remote lookups run in tasks of their
+    /// own as well, which end at the intproxy's deadline, see [`Resolver::lookup`].
+    pub async fn run(self, proxy: ProxyClient, setup: &'static LayerSetup) -> Infallible {
+        let resolver = Rc::new(Resolver {
+            proxy,
+            setup,
+            state: Rc::new(self.state),
+        });
+        let mut endpoints = JoinSet::new();
+        for endpoint in self.endpoints {
+            endpoints.spawn_local(endpoint.serve(resolver.clone()));
+        }
+        while endpoints.join_next().await.is_some() {}
+
+        std::future::pending().await
+    }
+}
+
 /// The selector of `feature.network.dns`, with the names of its filters in lowercase and without
 /// a final dot.
 ///
@@ -536,6 +793,200 @@ fn normalized_selector(dns: &DnsConfig) -> Result<DnsSelector, SetupError> {
     };
 
     DnsSelector::try_from(&dns)
+}
+
+impl Endpoint {
+    /// Serves the queries to the endpoint's magic nameserver.
+    async fn serve(self, resolver: Rc<Resolver>) {
+        /// The maximum number of TCP connections of the program to an endpoint. Any further
+        /// connections are closed.
+        const MAX_TCP_CONNECTIONS: usize = 64;
+
+        let sockets = UdpSocket::from_std(self.udp)
+            .and_then(|udp| Ok((udp, TcpListener::from_std(self.tcp)?)));
+        let (udp, tcp) = match sockets {
+            Ok((udp, tcp)) => (Rc::new(udp), tcp),
+            Err(error) => {
+                tracing::error!(%error, "failed to register the sockets of the DNS server");
+                return;
+            }
+        };
+
+        let connections = Arc::new(Semaphore::new(MAX_TCP_CONNECTIONS));
+        let mut tasks = JoinSet::new();
+        let mut buf = vec![0; usize::from(u16::MAX)];
+
+        tracing::info!(
+            magic = %magic_nameserver(self.index as u8),
+            "the DNS server serves a magic nameserver"
+        );
+        let clients = &resolver.state.clients;
+        let index = self.index;
+
+        loop {
+            tokio::select! {
+                result = udp.recv_from(&mut buf) => match result {
+                    Ok((_, peer)) if !clients.admits(Transport::Udp, peer) => {
+                        tracing::debug!(%peer, "dropping a DNS query of another process");
+                    }
+                    Ok((len, peer)) => {
+                        let Ok(permit) = resolver.state.queries.clone().try_acquire_owned() else {
+                            tracing::debug!(%peer, "too many DNS queries, dropping one");
+                            continue;
+                        };
+                        let query = buf.get(..len).unwrap_or_default().to_vec();
+                        let udp = udp.clone();
+                        let resolver = resolver.clone();
+                        tasks.spawn_local(async move {
+                            // The query counts against `MAX_QUERIES` until it's answered, but not
+                            // while its response is sent.
+                            let response = {
+                                let _permit = permit;
+                                resolver.handle(&query, Transport::Udp, index).await
+                            };
+                            let Some(response) = response else {
+                                return;
+                            };
+                            if let Err(error) = udp.send_to(&response, peer).await {
+                                tracing::debug!(%error, %peer, "failed to send a DNS response");
+                            }
+                        });
+                    }
+                    Err(error) => tracing::warn!(%error, "failed to receive a DNS query"),
+                },
+
+                result = tcp.accept() => match result {
+                    Ok((_, peer)) if !clients.admits(Transport::Tcp, peer) => {
+                        tracing::debug!(%peer, "closing a DNS connection of another process");
+                    }
+                    Ok((stream, peer)) => {
+                        let Ok(permit) = connections.clone().try_acquire_owned() else {
+                            tracing::warn!(%peer, "too many DNS connections, closing one");
+                            continue;
+                        };
+                        let resolver = resolver.clone();
+                        tasks.spawn_local(async move {
+                            // The connection counts against `MAX_TCP_CONNECTIONS` until it closes.
+                            let _permit = permit;
+                            if let Err(error) = resolver.serve_tcp(stream, index).await {
+                                tracing::debug!(%error, %peer, "a DNS connection failed");
+                            }
+                        });
+                    }
+                    Err(error) => tracing::warn!(%error, "failed to accept a DNS connection"),
+                },
+
+                Some(result) = tasks.join_next(), if !tasks.is_empty() => {
+                    if let Err(error) = result {
+                        tracing::error!(%error, "a task of the DNS server failed");
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Resolver {
+    /// Serves a TCP connection of the program to the magic nameserver `index`.
+    ///
+    /// The connection carries any number of length-prefixed queries, which may come before the
+    /// responses to the previous ones. The server works on up to `MAX_TCP_PENDING` of them at the
+    /// same time, and answers them in the order in which they complete. The connection closes
+    /// when either direction fails, including when a response can't be written within
+    /// [`ServerState::tcp_write_timeout`].
+    async fn serve_tcp(self: Rc<Self>, stream: TcpStream, index: usize) -> io::Result<()> {
+        /// The maximum number of queries of one TCP connection that the server works on at the same
+        /// time. The server reads the next query of the connection once one of the pending queries
+        /// is answered, so that one connection doesn't take all of [`MAX_QUERIES`].
+        const MAX_TCP_PENDING: usize = 16;
+
+        /// How long an idle TCP connection of the program stays open.
+        const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+        let (reader, writer) = stream.into_split();
+        let mut reader = FramedRead::new(reader, tcp_codec());
+        let mut writer = FramedWrite::new(writer, tcp_codec());
+        let write_timeout = self.state.tcp_write_timeout;
+        // read_queries --queries--> write_responses
+        let (query_tx, mut query_rx) = mpsc::channel::<BytesMut>(8);
+
+        let read_queries = async move {
+            loop {
+                let query = match timeout(TCP_IDLE_TIMEOUT, reader.next()).await {
+                    // The connection was idle, the client stopped in the middle of a query, or the
+                    // client closed the connection.
+                    Err(..) | Ok(None) => return Ok(()),
+                    Ok(Some(query)) => query?,
+                };
+
+                if query_tx.send(query).await.is_err() {
+                    return Ok(());
+                }
+            }
+        };
+
+        let write_responses = async {
+            let stalled = |_| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the client doesn't read the DNS responses",
+                )
+            };
+            let mut pending = FuturesUnordered::new();
+            let mut reading = true;
+            loop {
+                tokio::select! {
+                    query = query_rx.recv(), if reading && pending.len() < MAX_TCP_PENDING => {
+                        match query {
+                            Some(query) => {
+                                let permit = self.state.queries.clone().try_acquire_owned().ok();
+                                let resolver = self.clone();
+                                pending.push(async move {
+                                    match permit {
+                                        Some(_permit) => resolver.handle(&query, Transport::Tcp, index).await,
+                                        // The server has no capacity for the query, so it answers
+                                        // `SERVFAIL`, unless the message isn't a query.
+                                        None => {
+                                            tracing::debug!("too many DNS queries, answering SERVFAIL");
+                                            Message::from_vec(&query)
+                                                .ok()
+                                                .filter(|query| {
+                                                    query.metadata.message_type
+                                                        == MessageType::Query
+                                                })
+                                                .and_then(|query| {
+                                                    encode(&response_to(
+                                                        &query,
+                                                        ResponseCode::ServFail,
+                                                    ))
+                                                })
+                                        }
+                                    }
+                                });
+                            }
+                            None => reading = false,
+                        }
+                    }
+                    Some(response) = pending.next(), if !pending.is_empty() => {
+                        if let Some(response) = response {
+                            timeout(write_timeout, writer.send(Bytes::from(response)))
+                                .await
+                                .map_err(stalled)??;
+                        }
+                    }
+                    else => break,
+                }
+            }
+
+            // The close flushes the responses, and shuts the connection down.
+            timeout(write_timeout, writer.close())
+                .await
+                .map_err(stalled)?
+        };
+
+        // Either failure drops both halves, which closes the connection.
+        tokio::try_join!(read_queries, write_responses).map(|_| ())
+    }
 }
 
 /// The codec of DNS over TCP, whose messages have a 2-byte length prefix (RFC 1035 4.2.2).
@@ -608,6 +1059,9 @@ impl Lookup {
 
 /// What the endpoints of the server share.
 struct ServerState {
+    /// The permits of the queries that the server works on, see [`MAX_QUERIES`].
+    queries: Arc<Semaphore>,
+
     /// The remote lookups, by the name that the server sends to the remote (see [`remote_node`]),
     /// in lowercase, and the type of the question. A lookup serves the queries of the same
     /// question while it runs, and its result serves them for [`Self::remote_ttl`]. The server
@@ -625,9 +1079,16 @@ struct ServerState {
     /// The search domains of the program's `LOCALDOMAIN`, see the module's docs.
     local_domain: Vec<String>,
 
+    /// The program's sockets that the server answers.
+    clients: Rc<DnsClients>,
+
     /// How long the server keeps the remote's answers, and the TTL of their records, see
     /// [`REMOTE_TTL`].
     remote_ttl: Duration,
+
+    /// How long the server waits to write a response on a TCP connection of the program before it
+    /// closes the connection, which a client that stops reading would otherwise hold forever.
+    tcp_write_timeout: Duration,
 }
 
 impl ServerState {
