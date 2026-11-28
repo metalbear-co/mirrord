@@ -43,6 +43,7 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/outgoing:tcp-disconnect",
         "//mirrord/layer-linux/apps/outgoing:udp-connect-takes-the-route-over",
         "//mirrord/layer-linux/apps/outgoing:udp-reconnect",
+        "//mirrord/layer-linux/apps/outgoing:unix-connect-invalid-lengths",
         "//mirrord/layer-linux/apps/remote_files:append-write",
         "//mirrord/layer-linux/apps/remote_files:changes",
         "//mirrord/layer-linux/apps/remote_files:chmod-fd",

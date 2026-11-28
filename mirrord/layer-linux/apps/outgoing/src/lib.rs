@@ -27,6 +27,7 @@ pub mod tcp_connect_again;
 pub mod tcp_disconnect;
 pub mod udp_connect_takes_the_route_over;
 pub mod udp_reconnect;
+pub mod unix_connect_invalid_lengths;
 
 use layer_linux_apps_common::arm_watchdog;
 
