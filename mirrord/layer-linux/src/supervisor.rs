@@ -73,6 +73,7 @@ use crate::{
     sys,
 };
 
+mod convert;
 mod filter;
 mod jobs;
 pub(crate) mod launch;
