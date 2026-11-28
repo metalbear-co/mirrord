@@ -429,6 +429,17 @@ pub struct Net {
     status: Rc<SupervisorEnd>,
 }
 
+/// How a socket syscall completes, see [`Net::handle`].
+#[derive(derive_more::From)]
+pub enum Handled {
+    /// The syscall completes with this response.
+    Respond(Response),
+
+    /// The handler delivered the result itself, see [`incoming`].
+    #[from(skip)]
+    Delivered,
+}
+
 /// The supervisor's copy of a socket of the program.
 struct Socket {
     fd: OwnedFd,
@@ -828,7 +839,7 @@ impl Net {
     /// connects, except on a socket with state, whose faked peer the kernel's connect replaces, see
     /// [`Self::connect_locally`]. Apart from that, the sockets that the skipped process inherited
     /// keep their faked addresses.
-    pub async fn handle(self: &Rc<Self>, call: &Call) -> Response {
+    pub async fn handle(self: &Rc<Self>, call: &Call) -> Handled {
         let skipped = || call.state.skipped.is_skipped(call);
         let result = match call.notif.nr {
             libc::SYS_connect => self.connect(call, skipped()).await,
@@ -851,6 +862,7 @@ impl Net {
             Ok(None) => Response::Continue,
             Err(error) => Response::error(error),
         }
+        .into()
     }
 
     /// Returns the program's socket from the first argument, and the value that `f` reads from the

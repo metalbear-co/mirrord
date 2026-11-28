@@ -5604,6 +5604,7 @@ dependencies = [
  "bincode",
  "bytes",
  "clap",
+ "derive_more",
  "futures",
  "itertools 0.14.0",
  "libc",
