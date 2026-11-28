@@ -262,12 +262,10 @@
 #![warn(clippy::indexing_slicing)]
 #![deny(unused_crate_dependencies)]
 
-#[cfg(target_os = "macos")]
-use std::ffi::OsString;
 use std::{collections::HashMap, net::SocketAddr, time::Duration};
 #[cfg(not(target_os = "windows"))]
 use std::{
-    ffi::CString,
+    ffi::{CString, OsString},
     os::unix::ffi::{OsStrExt, OsStringExt},
 };
 
@@ -446,13 +444,14 @@ async fn exec_process(
     }
 
     #[cfg(target_os = "linux")]
-    let binary_is_static = {
+    let binary_is_static = !seccomp_layer && {
         let mut sub_progress =
             sub_progress.subtask("checking if target binary is dynamically linked");
         let is_static = is_static::is_binary_static(&binary_path);
         if is_static {
             sub_progress.failure(Some(
-                "target binary might not be dynamically linked, mirrord might not work!",
+                "target binary might not be dynamically linked, mirrord might not work! \
+                 `experimental.seccomp_layer` supports static binaries.",
             ));
         } else {
             sub_progress.success(Some("target binary is dynamically linked"));
@@ -469,6 +468,10 @@ async fn exec_process(
     #[cfg(not(target_os = "windows"))]
     let no_layer = no_layer
         .or_else(|| no_layer::changes_identity(&binary_path).then_some(NoLayer::ChangesIdentity));
+    // Under the seccomp layer, a setuid or setgid program runs as the user, because the program
+    // gets `no_new_privs`, which its filter needs.
+    #[cfg(not(target_os = "windows"))]
+    let no_layer = no_layer.filter(|_| !seccomp_layer);
 
     // `mirrord up --debug` asks this on the `mirrord exec` of each service it names.
     let debug_hold = ExecHold::from_env();
@@ -480,6 +483,10 @@ async fn exec_process(
             binary: args.binary.clone(),
             reason,
         });
+    }
+    #[cfg(target_os = "linux")]
+    if debug_hold == ExecHold::Requested && seccomp_layer {
+        return Err(layer_linux::SeccompLayerError::DebugHold(args.binary.clone()).into());
     }
     // The hold is bound to this pid, which only an `execve`d program keeps.
     #[cfg(not(target_os = "windows"))]
@@ -733,6 +740,20 @@ async fn run_process_with_mirrord<P: Progress>(
         .map(CString::new)
         .collect::<CliResult<Vec<_>, _>>()?;
 
+    // Under the seccomp layer, this executable runs as the layer's wrapper, which runs the program
+    // under the supervisor with the `argv[0]` that the user typed.
+    #[cfg(target_os = "linux")]
+    let wrapper_args = if config.runs_under_seccomp_layer() {
+        env_vars = layer_linux::hide_loader_variables(env_vars);
+        Some(|exec_errno_fd| {
+            layer_linux::wrapper_args(Some(&binary_path), exec_errno_fd, &binary_args)
+        })
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
+    let wrapper_args = None::<fn(Option<std::os::fd::RawFd>) -> std::iter::Empty<OsString>>;
+
     // Foreground CI start command with no given log output location is treated same as mirrord exec
     // upon this point, while background CI start command spawns a child process
     match mirrord_for_ci {
@@ -778,6 +799,28 @@ async fn run_process_with_mirrord<P: Progress>(
                 progress.success(Some(SESSION_READY_MESSAGE));
             }
 
+            // Under the seccomp layer, this process becomes the layer's wrapper, whose environment
+            // reaches the program.
+            let wrapper_args = wrapper_args
+                .map(|wrapper_args| {
+                    std::iter::once(OsString::from("mirrord"))
+                        .chain(wrapper_args(None))
+                        .map(|arg| CString::new(arg.into_vec()))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?;
+            let (path, args, wrapper) = match wrapper_args {
+                Some(wrapper_args) => {
+                    let wrapper = std::env::current_exe().map_err(CliError::CliPathError)?;
+                    (
+                        CString::new(wrapper.as_os_str().as_bytes())?,
+                        wrapper_args,
+                        Some(wrapper),
+                    )
+                }
+                None => (path, args, None),
+            };
+
             // The Rust runtime ignores `SIGPIPE` in this process, and the program would inherit
             // that through `execve`, so `yes` in `mirrord exec -- yes | head -1` would fail with
             // `EPIPE` instead of ending quietly, as it does in a shell. `std::process::Command`
@@ -807,6 +850,12 @@ async fn run_process_with_mirrord<P: Progress>(
                     return Err(layer_linux::SeccompLayerError::ExecveE2Big.into());
                 }
                 return Err(CliError::ExecveE2Big);
+            }
+
+            // The wrapper executes the program later, so this `execve` only failed to execute the
+            // CLI itself, for example because an update replaced its binary.
+            if let Some(wrapper) = wrapper {
+                return Err(CliError::WrapperExecuteFailed(wrapper, errno));
             }
 
             Err(CliError::BinaryExecuteFailed(binary, binary_args))
