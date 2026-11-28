@@ -10,6 +10,8 @@
 //! - requests that the remote doesn't answer or answers late. The signal handlers, stops and
 //!   debuggers that arrive meanwhile wait for the request to end, as they would on a hard NFS
 //!   mount;
+//! - the operations that the supervisor executes itself on the local paths that
+//!   `feature.fs.mapping` gives.
 //!
 //! The behavior that both layers share, like what a program reads from a remote file, is tested in
 //! layer-tests' `files`.
@@ -57,15 +59,20 @@ use mirrord_protocol::{
     },
 };
 use nix::{
+    errno::Errno,
+    fcntl::OFlag,
+    pty::{grantpt, posix_openpt, ptsname_r, unlockpt},
     sys::{
         ptrace,
         signal::{Signal, kill, killpg},
+        stat::Mode,
         wait::{WaitPidFlag, WaitStatus, waitpid},
     },
-    unistd::{Gid, Pid, Uid, getpgid},
+    unistd::{Gid, Pid, Uid, getpgid, mkfifo},
 };
 use procfs::process::Process;
 use rstest::rstest;
+use rustix::fs::XattrFlags;
 use tokio::{net::TcpListener, sync::watch};
 
 /// The remote file that the tests read when the remote should work.
@@ -941,6 +948,76 @@ echo OK cat
         .run(["sh", "-c", script])
         .expect_code(0)
         .expect_stdout_contains("OK cat");
+}
+
+/// The supervisor executes the operations on a local path that `feature.fs.mapping` changed, and
+/// a `getxattr` or `listxattr` that only asks for the size gets it, as it would without the layer.
+#[test]
+fn mapped_local_xattr_sizes() {
+    let dir = RunDir::new();
+    let local = dir.path().join("local");
+    fs::create_dir(&local).unwrap();
+    let file = local.join("file");
+    fs::write(&file, "content\n").unwrap();
+    rustix::fs::setxattr(&file, "user.rf", b"hello", XattrFlags::empty()).expect("setxattr");
+
+    let mut config = config();
+    config.feature.fs.mapping = Some(HashMap::from([(
+        "^/mapped".to_owned(),
+        local.to_str().unwrap().to_owned(),
+    )]));
+    let mut command = dir.command([
+        app("remote_files", "xattr-sizes", Flavor::Glibc).as_os_str(),
+        OsStr::new("/mapped/file"),
+    ]);
+    set_config(&mut command, &config);
+    let outcome = dir.run(command);
+    outcome.expect_code(0);
+    // The sizes are those of the value `hello`, and of the name `user.rf` with its NUL.
+    outcome.expect_stdout("XATTR 5 8\n");
+}
+
+/// The supervisor opens a terminal at a mapped local path without making it its controlling
+/// terminal. The supervisor is a session leader without a controlling terminal, so a plain open
+/// would make the terminal its controlling terminal.
+#[test]
+fn mapped_local_terminal() {
+    let dir = RunDir::new();
+    // The terminal exists as long as its master is open, and the master stays open until the end
+    // of the test.
+    let master =
+        posix_openpt(OFlag::O_RDWR | OFlag::O_NOCTTY | OFlag::O_CLOEXEC).expect("posix_openpt");
+    grantpt(&master).expect("grantpt");
+    unlockpt(&master).expect("unlockpt");
+    let terminal = ptsname_r(&master).expect("ptsname_r");
+
+    let mut config = config();
+    config.feature.fs.mapping = Some(HashMap::from([("^/mapped/terminal$".to_owned(), terminal)]));
+    let mut command = dir.command([
+        "sh",
+        "-c",
+        "exec 3<> /mapped/terminal && echo opened && sleep 30",
+    ]);
+    set_config(&mut command, &config);
+    let mut running = dir.start(command);
+    if running
+        .wait_for_line("opened", Duration::from_secs(10))
+        .is_none()
+    {
+        panic!("the program didn't open the terminal\n{}", running.kill());
+    }
+    let controlling_terminal = running.supervisor().and_then(|supervisor| {
+        Process::new(supervisor.as_raw())
+            .and_then(|supervisor| supervisor.stat())
+            .ok()
+            .map(|stat| stat.tty_nr)
+    });
+    let outcome = running.kill();
+    assert_eq!(
+        controlling_terminal,
+        Some(0),
+        "the supervisor should have no controlling terminal\n{outcome}"
+    );
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2096,4 +2173,115 @@ async fn prefetched_files_are_served_from_their_copy() {
     outcome
         .expect_code(0)
         .expect_stdout(&format!("copy\nchanged\n{HELLO_CONTENT}"));
+}
+
+/// The opens of a FIFO at a mapped local path wait for their peer without taking the threads that
+/// the other opens need. The test starts more readers than the blocking pool has threads, and the
+/// writer's open still succeeds while they wait.
+#[test]
+fn mapped_local_fifo_opens_wait_for_their_peer() {
+    let dir = RunDir::new();
+    let local = dir.path().join("local");
+    fs::create_dir(&local).unwrap();
+    mkfifo(&local.join("fifo"), Mode::S_IRUSR | Mode::S_IWUSR).expect("mkfifo");
+
+    let mut config = config();
+    config.feature.fs.mapping = Some(HashMap::from([(
+        "^/mapped".to_owned(),
+        local.to_str().unwrap().to_owned(),
+    )]));
+    // More readers than the supervisor's blocking pool has threads (64). Each reader reads one
+    // line, and the writer stays open until all have read theirs, so a reader that opens after
+    // the writer gets a line too.
+    const READERS: usize = 70;
+    let script = format!(
+        r#"
+i=0; while [ $i -lt {READERS} ]; do {{ read -r line; echo "read $line"; }} < /mapped/fifo & i=$((i + 1)); done
+sleep 2
+exec 3> /mapped/fifo
+i=0; while [ $i -lt {READERS} ]; do echo "$i" >&3; i=$((i + 1)); done
+wait
+echo done
+"#
+    );
+    let mut command = dir.command(["sh", "-c", &script]);
+    set_config(&mut command, &config);
+    let outcome = dir.start(command).timeout(Duration::from_secs(20)).wait();
+    outcome.expect_code(0).expect_stdout_contains("done");
+    let reads = outcome
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("read "))
+        .count();
+    assert_eq!(reads, READERS, "each reader should read a line\n{outcome}");
+}
+
+/// The supervisor ends its open of a FIFO at a mapped local path when the program's thread is
+/// killed while the open waits for its peer. Otherwise the supervisor would stay a reader of the
+/// FIFO, and a later writer's open would succeed with the supervisor as its only reader.
+#[test]
+fn mapped_local_fifo_open_of_a_killed_thread_ends() {
+    let dir = RunDir::new();
+    let local = dir.path().join("local");
+    fs::create_dir(&local).unwrap();
+    let fifo = local.join("fifo");
+    mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).expect("mkfifo");
+
+    let mut config = config();
+    config.feature.fs.mapping = Some(HashMap::from([(
+        "^/mapped".to_owned(),
+        local.to_str().unwrap().to_owned(),
+    )]));
+    let script = "(exec 3< /mapped/fifo) & echo \"subshell $!\"; wait; echo waited; sleep 30";
+    let mut command = dir.command(["sh", "-c", script]);
+    set_config(&mut command, &config);
+    let mut running = dir.start(command);
+    let Some(line) = running.wait_for_line("subshell ", Duration::from_secs(10)) else {
+        panic!("the subshell didn't start\n{}", running.kill());
+    };
+    let subshell = Pid::from_raw(line["subshell ".len()..].parse().unwrap());
+    // Nothing shows that the supervisor's open waits, so the test gives it time to start.
+    thread::sleep(Duration::from_millis(500));
+    kill(subshell, Signal::SIGKILL).expect("kill the subshell");
+    if running
+        .wait_for_line("waited", Duration::from_secs(10))
+        .is_none()
+    {
+        panic!("the subshell wasn't killed\n{}", running.kill());
+    }
+
+    // A non-blocking open for writing fails when the FIFO has no reader, and when it has one, it
+    // completes the reader's open. So the test opens the FIFO only once, after the supervisor has
+    // had time to end its open.
+    thread::sleep(Duration::from_secs(1));
+    let writer = nix::fcntl::open(&fifo, OFlag::O_WRONLY | OFlag::O_NONBLOCK, Mode::empty());
+    let outcome = running.kill();
+    assert_matches!(
+        writer,
+        Err(Errno::ENXIO),
+        "the FIFO should have no reader, which fails the open of a writer\n{outcome}"
+    );
+}
+
+/// `openat2` with `O_PATH` of a mapped local directory fails with `EOPNOTSUPP`, as the same open
+/// of a remote path does, rather than with the error of a descriptor that the kernel can't inject.
+#[test]
+fn mapped_local_o_path_fails_like_a_remote_one() {
+    let dir = RunDir::new();
+    let local = dir.path().join("local");
+    fs::create_dir(&local).unwrap();
+
+    let mut config = config();
+    config.feature.fs.mapping = Some(HashMap::from([(
+        "^/mapped".to_owned(),
+        local.to_str().unwrap().to_owned(),
+    )]));
+    let mut command = dir.command([
+        app("remote_files", "open-path", Flavor::Glibc).as_os_str(),
+        OsStr::new("/mapped"),
+    ]);
+    set_config(&mut command, &config);
+    dir.run(command)
+        .expect_code(1)
+        .expect_stdout("OPEN ERR EOPNOTSUPP\n");
 }
