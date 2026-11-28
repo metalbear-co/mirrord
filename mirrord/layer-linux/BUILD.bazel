@@ -15,6 +15,9 @@ crate.integration_tests(
         "//mirrord/cli",
         "//mirrord/layer-linux/apps/basic:cat",
         "//mirrord/layer-linux/apps/basic:exit-code",
+        "//mirrord/layer-linux/apps/dns:query",
+        "//mirrord/layer-linux/apps/dns:resolve-while-listening",
+        "//mirrord/layer-linux/apps/dns:stress",
         "//mirrord/layer-linux/apps/hang:open",
         "//mirrord/layer-linux/apps/hang:read",
         "//mirrord/layer-linux/apps/hang:splice",
@@ -94,9 +97,16 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/remote_files:stat",
         "//mirrord/layer-linux/apps/remote_files:write",
         "//mirrord/layer-linux/apps/remote_files:xattr-sizes",
+        "//mirrord/layer-tests/apps/dns:resolve",
         "//mirrord/layer-tests/apps/incoming-traffic:accept-own-connection",
     ],
     tests = {
+        # The tests run 4 at a time, because each of them waits a few seconds for the test
+        # intproxy to exit after the program.
+        "dns": {
+            "size": "medium",
+            "test_threads": 4,
+        },
         # The tests run 4 at a time, because there are many of them. More at a time would upset the
         # timing that their signals and stops depend on.
         "incoming": {"test_threads": 4},

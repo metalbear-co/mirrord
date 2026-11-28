@@ -4,15 +4,327 @@
 //! mocked `/etc/resolv.conf` and the varlink endpoint in place of systemd-resolved's socket. The
 //! behavior that both layers share, like the remote resolution and the DNS filters, is in
 //! layer-tests' `tests/dns.rs`.
+//!
+//! The tests run the programs of `apps/dns`, and layer-tests' `resolve`, under the wrapper. The
+//! remote is a [`TestIntProxy`], which resolves [`REMOTE_HOSTNAME`] to [`REMOTE_IP`], and a local
+//! nameserver of the test stands for the machine's nameserver (see `dns/nameserver.rs`). The tests
+//! check:
+//!
+//! - that the names that stay local go to the machine's nameserver, over UDP, over TCP with
+//!   `options use-vc`, and after the failover from a silent nameserver to the next one, and that
+//!   the remote's names don't;
+//! - that a raw query to a magic nameserver gets its response from that nameserver, and that a raw
+//!   query to the real nameserver stays local, even with `ignore_localhost` off;
+//! - many threads that resolve names at the same time;
+//! - that the TCP queries of a program that listens on the nameservers' port still go to the DNS
+//!   server.
+//!
+//! The programs check what they see themselves, and exit with 0 only if every check passed.
 
+mod common;
 // The module is in `tests/dns/`, because Cargo builds each file right under `tests/` as a test.
 #[path = "dns/nameserver.rs"]
 mod nameserver;
 
-use std::net::Ipv4Addr;
+use std::{ffi::OsStr, net::Ipv4Addr, path::PathBuf, process::Stdio};
+
+use common::{app, cli, config};
+use mirrord_command::resolve_command;
+use mirrord_config::{
+    LayerConfig, MIRRORD_LAYER_INTPROXY_ADDR,
+    feature::{fs::FsModeConfig, network::dns::DnsFilterConfig},
+    target::{Target, pod::PodTarget},
+    util::VecOrSingle,
+};
+use mirrord_layer_tests::{Flavor, Layer, TestIntProxy, TestProcess, program};
+use mirrord_protocol::{
+    ClientMessage, DaemonMessage,
+    tcp::{DaemonTcp, LayerTcp},
+};
+use nameserver::{LOCAL_HOSTNAME, LOCAL_IP, Nameserver, RESOLV_CONF_ENV};
+use rstest::rstest;
+use tokio::net::TcpListener;
 
 /// The name that the remote resolves to [`REMOTE_IP`].
 const REMOTE_HOSTNAME: &str = "remote.test";
 
 /// The address of [`REMOTE_HOSTNAME`], from TEST-NET-1.
 const REMOTE_IP: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+
+/// The options of the test's `resolv.conf`, which make a resolver try each nameserver once with a
+/// short timeout, so that a failed lookup fails fast.
+const OPTIONS: &str = "timeout:2 attempts:1";
+
+/// The local nameserver and the configuration of a test's runs.
+struct Setup {
+    nameserver: Nameserver,
+    config: LayerConfig,
+
+    /// The path of the real `resolv.conf` that the supervisor reads, in place of the nameserver's.
+    resolv_conf: Option<PathBuf>,
+}
+
+impl Setup {
+    /// Starts a local nameserver for the test, with the harness's configuration.
+    fn new() -> Self {
+        Self::with_nameserver(Nameserver::start(OPTIONS))
+    }
+
+    /// Like [`Self::new`], with a nameserver that the test started.
+    fn with_nameserver(nameserver: Nameserver) -> Self {
+        Self {
+            nameserver,
+            config: config(),
+            resolv_conf: None,
+        }
+    }
+
+    /// Sets `feature.network.dns.filter` to a `local` filter that matches [`LOCAL_HOSTNAME`].
+    fn local_dns_filter(mut self) -> Self {
+        self.config.feature.network.dns.filter = Some(DnsFilterConfig::Local(VecOrSingle::Single(
+            LOCAL_HOSTNAME.to_owned(),
+        )));
+
+        self
+    }
+
+    /// Starts `command` under the wrapper, with the configuration, and with the supervisor pointed
+    /// at the nameserver, against a test intproxy that resolves [`REMOTE_HOSTNAME`].
+    async fn start<I, S>(&self, command: I) -> (TestProcess, TestIntProxy)
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let mut wrapper = tokio::process::Command::from(resolve_command(cli()));
+        wrapper
+            .args(["layer-linux", "wrapper", "--"])
+            .args(command)
+            .env(
+                MIRRORD_LAYER_INTPROXY_ADDR,
+                listener.local_addr().unwrap().to_string(),
+            )
+            .env(
+                LayerConfig::RESOLVED_CONFIG_ENV,
+                self.config.encode().expect("encode the configuration"),
+            )
+            .envs(self.nameserver.env())
+            .envs(self.resolv_conf.iter().map(|path| (RESOLV_CONF_ENV, path)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let process = TestProcess::from_child(wrapper.spawn().expect("start the wrapper"), None);
+
+        let mut intproxy = TestIntProxy::for_layer(listener, None, Layer::Seccomp).await;
+        intproxy.answer_names([(REMOTE_HOSTNAME, REMOTE_IP.into())]);
+        (process, intproxy)
+    }
+
+    /// Runs `command` like [`Self::start`], answers the remote requests until the intproxy exits,
+    /// and expects the program to succeed.
+    async fn run_ok<I, S>(&self, command: I) -> (TestProcess, TestIntProxy)
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let (mut process, mut intproxy) = self.start(command).await;
+        assert_eq!(intproxy.try_recv().await, None);
+        process.wait_assert_success().await;
+        (process, intproxy)
+    }
+
+    /// Whether the local nameserver got a query for `name`.
+    fn resolved_locally(&self, name: &str) -> bool {
+        self.nameserver.queries().iter().any(|query| query == name)
+    }
+}
+
+/// Whether the remote resolved `name`.
+fn resolved_remotely(intproxy: &TestIntProxy, name: &str) -> bool {
+    intproxy
+        .resolved_names()
+        .iter()
+        .any(|resolved| resolved.eq_ignore_ascii_case(name))
+}
+
+/// The path of layer-tests' program `resolve`, which checks the addresses of the names in its
+/// arguments.
+fn resolve(flavor: Flavor) -> PathBuf {
+    program("layer-tests/apps/dns", "resolve", flavor)
+}
+
+/// The arguments of [`resolve`] that check the addresses of [`REMOTE_HOSTNAME`] and
+/// [`LOCAL_HOSTNAME`].
+fn both_names() -> [String; 2] {
+    [
+        format!("{REMOTE_HOSTNAME}={REMOTE_IP}"),
+        format!("{LOCAL_HOSTNAME}={LOCAL_IP}"),
+    ]
+}
+
+// ------------------------------------------------------------------------------------------------
+// Resolution
+// ------------------------------------------------------------------------------------------------
+
+/// The supervisor forwards the queries of a name that a `local` filter matches to the machine's
+/// nameserver, and the queries of the other names only to the remote.
+#[rstest]
+#[tokio::test]
+async fn local_names(#[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor) {
+    let setup = Setup::new().local_dns_filter();
+    let resolve = resolve(flavor);
+    let [remote, local] = both_names();
+    let (_, intproxy) = setup
+        .run_ok([resolve.as_os_str(), remote.as_ref(), local.as_ref()])
+        .await;
+
+    assert!(setup.resolved_locally(LOCAL_HOSTNAME));
+    assert!(!setup.resolved_locally(REMOTE_HOSTNAME));
+    assert!(resolved_remotely(&intproxy, REMOTE_HOSTNAME));
+    assert!(!resolved_remotely(&intproxy, LOCAL_HOSTNAME));
+}
+
+/// With `options use-vc`, glibc and Go resolve over TCP, remotely and locally. musl ignores the
+/// option.
+#[rstest]
+#[tokio::test]
+async fn tcp(#[values(Flavor::Glibc, Flavor::Go)] flavor: Flavor) {
+    let setup =
+        Setup::with_nameserver(Nameserver::start(&format!("{OPTIONS} use-vc"))).local_dns_filter();
+    let resolve = resolve(flavor);
+    let [remote, local] = both_names();
+    setup
+        .run_ok([resolve.as_os_str(), remote.as_ref(), local.as_ref()])
+        .await;
+
+    assert!(
+        setup
+            .nameserver
+            .tcp_queries()
+            .contains(&LOCAL_HOSTNAME.to_owned()),
+        "the local nameserver should get a query over TCP"
+    );
+}
+
+/// The first nameserver of the `resolv.conf` never answers, so the resolvers fail over to the
+/// second one, through the magic nameservers.
+#[rstest]
+#[tokio::test]
+async fn failover(#[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor) {
+    let setup = Setup::with_nameserver(Nameserver::start_after_silent("timeout:1 attempts:1"))
+        .local_dns_filter();
+    let resolve = resolve(flavor);
+    let local = format!("{LOCAL_HOSTNAME}={LOCAL_IP}");
+    setup.run_ok([resolve.as_os_str(), local.as_ref()]).await;
+
+    assert!(
+        setup.resolved_locally(LOCAL_HOSTNAME),
+        "the second nameserver should get a query"
+    );
+}
+
+/// Many threads or goroutines resolve names remotely and locally at the same time.
+#[rstest]
+#[tokio::test]
+async fn stress(#[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor) {
+    let setup = Setup::new().local_dns_filter();
+    let stress = app("dns", "stress", flavor);
+    setup
+        .run_ok([stress.as_os_str(), "8".as_ref(), "20".as_ref()])
+        .await;
+}
+
+/// A raw query to the real nameserver stays local, even with `ignore_localhost` off, which sends
+/// the other traffic to loopback to the remote. The supervisor knows the local nameserver as the
+/// real one from the test's `resolv.conf`. When the DNS is on, a program that doesn't read
+/// `resolv.conf` sends such queries. When the DNS is off, every program does, because the program
+/// reads the real `resolv.conf`.
+#[rstest]
+#[tokio::test]
+async fn real_nameserver_stays_local(
+    #[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor,
+    #[values(true, false)] dns: bool,
+) {
+    let mut setup = Setup::new();
+    setup.config.feature.network.dns.enabled = dns;
+    setup.config.feature.network.outgoing.ignore_localhost = false;
+    let address = setup.nameserver.address();
+    let query = app("dns", "query", flavor);
+    let (process, intproxy) = setup
+        .run_ok([
+            query.as_os_str(),
+            address.ip().to_string().as_ref(),
+            address.port().to_string().as_ref(),
+            LOCAL_HOSTNAME.as_ref(),
+        ])
+        .await;
+
+    process
+        .assert_stdout_contains(&format!("ANSWER {LOCAL_IP}\n"))
+        .await;
+    assert_eq!(intproxy.resolved_names(), [] as [String; 0]);
+}
+
+/// A raw query to a magic nameserver on an unconnected socket, as musl sends it, gets the remote's
+/// answer, which comes from the address of the magic nameserver.
+#[rstest]
+#[tokio::test]
+async fn query_magic_nameserver(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    let setup = Setup::new();
+    let query = app("dns", "query", flavor);
+    let (process, _) = setup
+        .run_ok([
+            query.as_os_str(),
+            "127.53.53.53".as_ref(),
+            "53".as_ref(),
+            REMOTE_HOSTNAME.as_ref(),
+        ])
+        .await;
+
+    process
+        .assert_stdout_contains(&format!("ANSWER {REMOTE_IP}\n"))
+        .await;
+}
+
+// ------------------------------------------------------------------------------------------------
+// The program's own listeners
+// ------------------------------------------------------------------------------------------------
+
+/// When a program listens on the nameservers' port with `ignore_localhost` off, its connects to the
+/// magic nameservers, which are loopback addresses, still go to the DNS server. They don't go to
+/// the program's own listener, which the `LD_PRELOAD` layer prefers for the other connects to
+/// loopback. The run has a target, because the listener isn't subscribed without one, and its files
+/// stay local, as in a targetless run.
+#[tokio::test]
+async fn listening_on_the_nameserver_port() {
+    let mut setup = Setup::with_nameserver(Nameserver::start(&format!("{OPTIONS} use-vc")));
+    setup.config.target.path = Some(Target::Pod(PodTarget {
+        pod: "test-pod".to_owned(),
+        container: None,
+    }));
+    setup.config.feature.fs.mode = FsModeConfig::LocalWithOverrides;
+    setup.config.feature.network.outgoing.ignore_localhost = false;
+    let program = app("dns", "resolve-while-listening", Flavor::Glibc);
+    let (mut process, mut intproxy) = setup
+        .start([
+            program.as_os_str(),
+            "53".as_ref(),
+            REMOTE_HOSTNAME.as_ref(),
+            REMOTE_IP.to_string().as_ref(),
+        ])
+        .await;
+
+    while let Some(message) = intproxy.try_recv().await {
+        match message {
+            ClientMessage::Tcp(LayerTcp::PortSubscribe(port)) => {
+                intproxy
+                    .send(DaemonMessage::Tcp(DaemonTcp::SubscribeResult(Ok(port))))
+                    .await
+            }
+            ClientMessage::Tcp(LayerTcp::PortUnsubscribe(..)) => {}
+            other => panic!("unexpected message {other:?}"),
+        }
+    }
+    process.wait_assert_success().await;
+}
