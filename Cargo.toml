@@ -51,6 +51,7 @@ members = [
     "mirrord/layer-tests/apps/issue3248",
     "mirrord/layer-tests/apps/listen-ports",
     "mirrord/layer-tests/apps/outgoing",
+    "mirrord/layer-tests/apps/outgoing-traffic",
     "mirrord/layer-tests/apps/posix-spawn-shared-sockets",
     "mirrord/layer-tests/apps/rebind0",
     "mirrord/layer-tests/apps/recv-from",
