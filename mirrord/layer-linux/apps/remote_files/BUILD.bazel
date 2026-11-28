@@ -200,6 +200,12 @@ layer_test_program(
 )
 
 layer_test_program(
+    name = "exec-from-thread",
+    crate = crate,
+    flavors = ["glibc"],
+)
+
+layer_test_program(
     name = "retitle",
     crate = crate,
     flavors = ["glibc"],

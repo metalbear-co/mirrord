@@ -4,6 +4,7 @@
 //! the first line of the file at the same path from several processes, which shows which file each
 //! process saw.
 
+pub mod exec_from_thread;
 pub mod failed_exec;
 pub mod fork_then_exec;
 pub mod retitle;

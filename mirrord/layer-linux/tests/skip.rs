@@ -100,6 +100,36 @@ impl SameFile {
     }
 }
 
+/// A process that executes another program from a thread other than its main thread gets the
+/// decision for the new program, even when the main thread keeps making syscalls until
+/// the exec ends it, so that the supervisor sees these syscalls before the exec completes. The
+/// test executes the program in many rounds, because the main thread's syscalls reach the
+/// supervisor before the exec completes only in some rounds.
+#[tokio::test(flavor = "multi_thread")]
+async fn exec_from_another_thread() {
+    const ROUNDS: usize = 30;
+    let same = SameFile::new();
+    let program = app("remote_files", "exec-from-thread", Flavor::Glibc);
+    let path = same.path();
+    let rounds = ROUNDS.to_string();
+    let (mut intproxy, output) = same
+        .start(
+            [program.as_os_str(), path.as_os_str(), OsStr::new(&rounds)],
+            "skipme",
+        )
+        .await;
+
+    let output = intproxy
+        .serve_files(&[(path.to_str().unwrap(), REMOTE)], output)
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "READ remote\n".repeat(ROUNDS + 1)
+    );
+}
+
 /// Each process of a program gets the supervisor's decision for that program, which the program's
 /// output shows.
 #[rstest]
