@@ -19,6 +19,10 @@
 //!   program with the filter installed, handles the notifications, and reports the program's state
 //!   to the wrapper over the [`status`] channel.
 //!
+//! In a container that `mirrord container` runs, the roles run from a binary of their own instead,
+//! `mirrord-layer-linux`, which links musl statically, so that it needs no glibc in the image (see
+//! `src/main.rs`).
+//!
 //! The supervisor must be an ancestor of the program, because the default `ptrace_scope=1` of
 //! [Yama] (for example on Ubuntu) only allows an ancestor to read the program's memory and
 //! descriptors (`process_vm_readv(2)`, `pidfd_getfd(2)`), and the supervisor needs both to handle a
@@ -80,10 +84,12 @@ mod supervisor;
 mod sys;
 mod wrapper;
 
-pub use probe::default_sigchld;
+pub use probe::{ProbeError, default_sigchld, probe};
 pub use wrapper::hidden_loader_variable;
+pub use wrapper::main as wrapper_main;
 
-/// The roles of the seccomp layer, each a subcommand of `mirrord layer-linux`, which runs it.
+/// The roles of the seccomp layer, each a subcommand of the executable that runs it: of
+/// `mirrord layer-linux` in the CLI, and of `mirrord-layer-linux` in a container.
 #[derive(Debug, clap::Subcommand)]
 pub enum Role {
     /// Runs the program under the seccomp layer, in place of the program itself.

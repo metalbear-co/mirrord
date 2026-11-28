@@ -119,6 +119,13 @@ pub const MIRRORD_LAYER_WAIT_FOR_DEBUGGER: &str = "MIRRORD_LAYER_WAIT_FOR_DEBUGG
 /// constructor started before the variable was removed.
 pub const MIRRORD_LAYER_READY: &str = "MIRRORD_LAYER_READY";
 
+/// Environment variable that makes `mirrord-layer-linux`, the binary with the seccomp layer's
+/// roles, run as the entrypoint of the user's container. The binary then runs the command after
+/// the image under the layer's wrapper, rather than being the supervisor that the wrapper starts.
+/// `mirrord container` sets it when it replaces the container's entrypoint under
+/// `experimental.seccomp_layer`.
+pub const MIRRORD_SECCOMP_LAYER_ENTRYPOINT: &str = "MIRRORD_SECCOMP_LAYER_ENTRYPOINT";
+
 /// Environment variable asking `mirrord exec` to hold the program it starts before the program's
 /// own code runs, until an IDE releases it. `mirrord up --debug` sets it on each named service's
 /// `mirrord exec`, and only `exec` reads it.

@@ -136,8 +136,10 @@ toolchain(
 
 # The builds that link musl statically, which the llvm toolchain does for every program. They build
 # the test apps of the seccomp layer, which are static binaries that the seccomp layer supports and
-# the `LD_PRELOAD` layer can't load into (see `//mirrord/layer-linux/apps`). The platforms extend
-# rules_rs's, so that Rust builds for its musl targets too.
+# the `LD_PRELOAD` layer can't load into (see `//mirrord/layer-linux/apps`). They also build the
+# seccomp layer's roles in the CLI's image, which run in containers without glibc (see
+# `//mirrord/layer-linux:mirrord-layer-linux-musl`). The platforms extend rules_rs's, so that Rust
+# builds for its musl targets too.
 [
     platform(
         name = cpu + "-linux-musl",

@@ -197,7 +197,7 @@ pub fn main() -> ! {
 }
 
 /// Runs the probe, and returns the step that failed.
-fn probe() -> Result<(), ProbeError> {
+pub fn probe() -> Result<(), ProbeError> {
     // The filter traps `getppid`, which the child calls only once after it installs the filter.
     let program = [
         filter::stmt(filter::LOAD, filter::DATA_NR),

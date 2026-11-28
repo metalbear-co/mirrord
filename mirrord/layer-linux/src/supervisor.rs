@@ -365,7 +365,7 @@ pub fn main(command: Vec<OsString>) -> ! {
     // This must come before the supervisor changes any attribute. It opens nothing, so it can come
     // before `prepare`, but its failure is reported through the status channel, which `prepare`
     // takes.
-    // SAFETY: the CLI runs the roles before it starts any thread.
+    // SAFETY: the CLI and `mirrord-layer-linux` run the roles before they start any thread.
     let restore = unsafe { Restore::record() };
 
     let code = match prepare() {
@@ -424,7 +424,7 @@ fn prepare() -> anyhow::Result<(SupervisorEnd, FromWrapper)> {
     unsafe { nix::sys::signal::signal(NixSignal::SIGCHLD, SigHandler::SigDfl) }
         .context("failed to set SIGCHLD to its default action")?;
 
-    // SAFETY: the CLI runs the roles before it starts any thread.
+    // SAFETY: the CLI and `mirrord-layer-linux` run the roles before they start any thread.
     unsafe { FromWrapper::take() }
 }
 
