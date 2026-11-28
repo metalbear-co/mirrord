@@ -78,6 +78,7 @@ use nix::{
 use socket2::{SockAddr, SockRef, Type};
 use tokio::{io::Interest, sync::watch, time::Instant};
 
+use self::incoming::Bound;
 use super::{
     Call,
     notify::Response,
@@ -92,6 +93,7 @@ use crate::sys;
 mod tests;
 
 mod datagram;
+mod incoming;
 mod outgoing;
 mod selection;
 mod unix;
@@ -157,6 +159,10 @@ struct SocketState {
 
     /// The intproxy's connections, which the supervisor closes when the socket is destroyed.
     connections: HashSet<u128>,
+
+    /// The address that the program bound the socket to, and the one that the supervisor bound it
+    /// to in its place, see [`incoming`].
+    bound: Option<Bound>,
 }
 
 impl SocketState {
@@ -405,8 +411,9 @@ pub struct Net {
     /// The client of the intproxy, for the outgoing connections.
     proxy: ProxyClient,
 
-    /// The configuration, whose `feature.network.outgoing` decides where the traffic goes, see
-    /// [`selection`].
+    /// The configuration, whose `feature.network.outgoing` decides where the traffic goes (see
+    /// [`selection`]), and whose `feature.network.incoming` decides which ports are subscribed (see
+    /// [`incoming`]).
     setup: &'static LayerSetup,
 }
 
@@ -803,6 +810,7 @@ impl Net {
             libc::SYS_recvmmsg => self.recvmmsg(call).await,
             libc::SYS_getpeername => self.getpeername(call),
             libc::SYS_getsockname => self.getsockname(call).await,
+            libc::SYS_bind if !skipped() => self.bind(call),
             _ => Ok(None),
         };
 
@@ -846,20 +854,28 @@ impl Net {
         Ok(Some(Response::Return(0)))
     }
 
-    /// Returns the pod's address of a socket that is connected through the remote, which the
-    /// supervisor asks the intproxy for when the response of the connect didn't have it, as the
-    /// `LD_PRELOAD` layer does. Continues when the intproxy doesn't know it.
+    /// Returns the faked address of a socket, as the `LD_PRELOAD` layer does. For a socket that is
+    /// connected through the remote, this is the pod's address. When the response of the connect
+    /// didn't have the pod's address, the supervisor asks the intproxy for it, and the syscall
+    /// continues in the kernel when the intproxy doesn't know it. For a socket that the supervisor
+    /// bound in the program's place, this is the address that the program asked for, see
+    /// [`incoming`].
     async fn getsockname(&self, call: &Call) -> CallResult<Option<Response>> {
-        let Some((socket, (local, connection))) = self.socket_with(call, |state| {
-            let peer = state.peer?;
-            Some((peer.local, peer.connection))
+        let Some((socket, (local, connection, requested))) = self.socket_with(call, |state| {
+            if state.peer.is_none() && state.bound.is_none() {
+                return None;
+            }
+            let requested = state.bound.map(|bound| bound.requested);
+            let local = state.peer.and_then(|peer| peer.local);
+            let connection = state.peer.and_then(|peer| peer.connection);
+            Some((local, connection, requested))
         }) else {
             return Ok(None);
         };
 
-        let local = match (local, connection) {
-            (Some(local), _) => local,
-            (None, Some(conn_id)) => {
+        let local = match (local, connection, requested) {
+            (Some(local), ..) => local,
+            (None, Some(conn_id), _) => {
                 let request = self
                     .proxy
                     .request_in_time(OutgoingConnMetadataRequest { conn_id });
@@ -879,7 +895,8 @@ impl Net {
                 });
                 local
             }
-            (None, None) => return Ok(None),
+            (None, None, Some(requested)) => requested,
+            (None, None, None) => return Ok(None),
         };
 
         call.ensure_valid()?;
