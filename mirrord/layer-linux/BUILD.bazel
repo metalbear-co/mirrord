@@ -34,6 +34,7 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/remote_files:meta",
         "//mirrord/layer-linux/apps/remote_files:mmap",
         "//mirrord/layer-linux/apps/remote_files:moved-dir",
+        "//mirrord/layer-linux/apps/remote_files:open-path",
         "//mirrord/layer-linux/apps/remote_files:open-trunc-append",
         "//mirrord/layer-linux/apps/remote_files:openat-during-close",
         "//mirrord/layer-linux/apps/remote_files:pread",
@@ -49,6 +50,7 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/remote_files:special",
         "//mirrord/layer-linux/apps/remote_files:stat",
         "//mirrord/layer-linux/apps/remote_files:write",
+        "//mirrord/layer-linux/apps/remote_files:xattr-sizes",
     ],
     tests = {
         # The tests run 4 at a time, because many of them wait a few seconds for a remote timeout.
