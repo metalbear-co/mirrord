@@ -12,6 +12,8 @@
 pub mod net;
 pub mod outgoing;
 pub mod process;
+pub mod signals;
+pub mod task;
 
 use nix::{
     sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction},
