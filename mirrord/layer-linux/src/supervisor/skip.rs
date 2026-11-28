@@ -56,7 +56,7 @@
 //! working directory, `HOME` and `TMPDIR`, see [`Skipped::file_filter`].
 
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     ffi::OsStr,
     fs::{self, File},
@@ -198,6 +198,10 @@ pub struct Image {
     /// The fs filter of the processes that run the image, once it's compiled, see
     /// [`Skipped::file_filter`].
     filter: OnceCell<Rc<FileFilter>>,
+
+    /// Whether the supervisor warned that it can't read the memory of a process that runs the
+    /// image, see [`Skipped::first_unreadable`].
+    warned_unreadable: Cell<bool>,
 }
 
 /// A thread that executes another program, see [`Skipped::on_exec`].
@@ -364,6 +368,14 @@ impl Skipped {
     /// Whether the thread of the trapped syscall belongs to a skipped process.
     pub fn is_skipped(&self, call: &Call) -> bool {
         self.image(call).skipped
+    }
+
+    /// Whether the supervisor should warn that it can't read the memory of the trapped thread's
+    /// process: only the first time for each image, so that it warns once for each program rather
+    /// than for every syscall. The triage has already looked the image up for a path syscall, so
+    /// this costs no syscall.
+    pub fn first_unreadable(&self, call: &Call) -> bool {
+        !self.image(call).warned_unreadable.replace(true)
     }
 
     /// The image of the thread of the trapped syscall, see the module's docs. Looked up once for
@@ -647,6 +659,7 @@ impl Skipped {
             executable,
             cwd: fs::read_link(format!("/proc/{tid}/cwd")).ok(),
             filter: OnceCell::new(),
+            warned_unreadable: Cell::new(false),
         }
     }
 }

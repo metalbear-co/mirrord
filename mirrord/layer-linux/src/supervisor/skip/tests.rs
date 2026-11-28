@@ -216,6 +216,7 @@ fn exec_forgets_the_threads_that_exited() {
         executable: None,
         cwd: None,
         filter: OnceCell::new(),
+        warned_unreadable: Cell::new(false),
     };
     let thread_state = Thread {
         pidfd: pidfd.clone(),
@@ -305,6 +306,7 @@ fn make_room_forgets_the_other_threads_first() {
         executable: None,
         cwd: None,
         filter: OnceCell::new(),
+        warned_unreadable: Cell::new(false),
     });
     let thread = |tgid| Thread {
         pidfd: pidfd.clone(),
