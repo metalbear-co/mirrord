@@ -28,7 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{remote_fs::HELLO_CONTENT, *};
+use common::{fake_intproxy::LocalIntProxy, remote_fs::HELLO_CONTENT, *};
 use mirrord_config::MIRRORD_LAYER_INTPROXY_ADDR;
 use mirrord_layer_tests::{Layer, Served, TestIntProxy};
 use mirrord_protocol::{
@@ -51,6 +51,67 @@ const HELLO: &str = "/remote/hello.txt";
 
 /// How long the supervisor may take to close a remote file after the program has released it.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// A run under the layer against a [`LocalIntProxy`] of its own, so that the run's program may
+/// change the remote filesystem.
+struct Remote {
+    intproxy: LocalIntProxy,
+    dir: RunDir,
+}
+
+impl Remote {
+    fn new() -> Self {
+        Self {
+            intproxy: LocalIntProxy::start(),
+            dir: RunDir::new(),
+        }
+    }
+
+    /// Runs the wrapper with `command`, connected to the fake intproxy, to its end. The program
+    /// gets the backing directory of `/remote` in `REMOTE_BACKING`.
+    fn run<I, S>(&self, command: I) -> Outcome
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut wrapper = self.dir.command(command);
+        wrapper
+            .env(
+                MIRRORD_LAYER_INTPROXY_ADDR,
+                self.intproxy.address().to_string(),
+            )
+            .env("REMOTE_BACKING", self.intproxy.backing());
+        self.dir.run(wrapper)
+    }
+}
+
+/// Runs the program `name` of `apps/remote_files` under the layer, see [`Remote::program_ok`].
+fn program_ok(flavor: Flavor, name: &str) -> Outcome {
+    Remote::new().program_ok(flavor, name)
+}
+
+impl Remote {
+    /// Runs the program `name` of `apps/remote_files` under the layer, and expects it to succeed.
+    /// Also checks that the supervisor never closed a remote descriptor that wasn't open, and
+    /// never opened a remote FIFO, socket or device.
+    fn program_ok(&self, flavor: Flavor, name: &str) -> Outcome {
+        let outcome = self.run([app("remote_files", name, flavor)]);
+        outcome.expect_code(0);
+        let remote_fs = self.intproxy.remote_fs();
+        assert_eq!(
+            remote_fs.unknown_closes(),
+            0,
+            "the supervisor closed a remote descriptor that wasn't open\n{outcome}"
+        );
+        assert_eq!(
+            remote_fs.special_opens(),
+            0,
+            "the supervisor opened a remote FIFO, socket or device\n{outcome}"
+        );
+
+        outcome
+    }
+}
 
 // ------------------------------------------------------------------------------------------------
 // The release of remote files
@@ -305,6 +366,14 @@ async fn access_mode(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
         })
         .await
         .expect_code(0);
+}
+
+/// The writes to remote files change the backing files as they would change local files: write,
+/// pwrite, writev, pwritev, pwritev2, holes, `O_TRUNC`, `O_APPEND` (including from two processes),
+/// and an ftruncate that grows the file or shrinks it.
+#[rstest]
+fn write(#[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor) {
+    program_ok(flavor, "write");
 }
 
 /// fstat, and fstatat and statx with `AT_EMPTY_PATH`, of a remote file or directory give what a

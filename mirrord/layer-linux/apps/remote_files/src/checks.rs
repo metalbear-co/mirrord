@@ -34,6 +34,7 @@ pub mod share;
 pub mod share_write;
 pub mod special;
 pub mod stat;
+pub mod write;
 
 use std::{
     env, fs,
