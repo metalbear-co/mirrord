@@ -90,8 +90,11 @@ impl TestedStealVariant {
 ///
 /// - If you add a new variant to `config_variant`, remember to update `assert_matches`.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn test_issue2817(
+    #[case] layer: Layer,
     #[values(Application::NodeHTTP)] application: Application,
     #[values(
         TestedStealVariant::Unfiltered,
@@ -123,7 +126,7 @@ async fn test_issue2817(
         .expect("failed to saving layer config to tmp file");
 
     let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, Default::default(), Some(&config_path))
+        .start_process(layer, Default::default(), Some(&config_path))
         .await;
 
     let message = intproxy.recv().await;

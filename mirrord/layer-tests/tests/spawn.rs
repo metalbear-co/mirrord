@@ -24,11 +24,13 @@ use mirrord_layer_tests::*;
 /// spawning we won't load to it. So if we get file requests for `/app/test.txt`, it means we
 /// successfully hooked the spawning and patched bash (or we're not on macOS).
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn node_spawn() {
+async fn node_spawn(#[case] layer: Layer) {
     let application = Application::NodeSpawn;
     let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, vec![("MIRRORD_FILE_MODE", "read")], None)
+        .start_process(layer, vec![("MIRRORD_FILE_MODE", "read")], None)
         .await;
 
     let mut opened_paths = HashSet::new();

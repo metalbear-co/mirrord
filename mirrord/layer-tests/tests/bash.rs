@@ -12,10 +12,13 @@ use rstest::rstest;
 
 use mirrord_layer_tests::*;
 
-/// Run a bash script and verify that mirrord is able to load and hook into env, bash and cat.
+/// Runs a bash script that `env` starts, and checks that the layer works in each program that runs:
+/// bash gets the remote hostname, and the `cat` that bash runs reads a remote file.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn bash_script(config_dir: &Path) {
+async fn bash_script(#[case] layer: Layer, config_dir: &Path) {
     let mut config_path = config_dir.to_path_buf();
     // use a config file since cat sometimes opens some weird paths
     // before opening the file we want to read, and it makes testing easier
@@ -23,7 +26,7 @@ async fn bash_script(config_dir: &Path) {
     config_path.push("bash_script.json");
 
     let (test_process, mut intproxy) = Application::EnvBashCat
-        .start_process(Layer::Preload, vec![], Some(&config_path))
+        .start_process(layer, vec![], Some(&config_path))
         .await;
 
     let fd: u64 = 1;
