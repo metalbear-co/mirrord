@@ -52,6 +52,7 @@ mod dns;
 mod files;
 pub mod incoming;
 pub mod outgoing;
+mod process;
 
 /// The file type of a directory in [`MetadataInternal::mode`], which holds an `st_mode` of Linux,
 /// where the agent runs.
