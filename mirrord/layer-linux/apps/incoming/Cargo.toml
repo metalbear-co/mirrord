@@ -17,3 +17,4 @@ clap.workspace = true
 itertools.workspace = true
 libc.workspace = true
 nix.workspace = true
+procfs.workspace = true
