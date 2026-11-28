@@ -158,7 +158,25 @@ layer_test_program(
 )
 
 layer_test_program(
+    name = "openat-during-close",
+    crate = crate,
+    flavors = ["glibc"],
+)
+
+layer_test_program(
+    name = "dir-writes",
+    crate = crate,
+    flavors = ["glibc"],
+)
+
+layer_test_program(
     name = "open-trunc-append",
+    crate = crate,
+    flavors = ["glibc"],
+)
+
+layer_test_program(
+    name = "append-write",
     crate = crate,
     flavors = ["glibc"],
 )
