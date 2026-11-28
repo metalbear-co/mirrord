@@ -49,6 +49,17 @@
 //!   `..`, which the supervisor makes up). The `d_off` of an entry is the index of the next entry.
 //!   `lseek` on these dummies, with `SEEK_SET` or `SEEK_CUR`, starts the stream again
 //!   (`FdOpenDirRequest`) and skips to the offset, for `rewinddir` and `seekdir`.
+//! - `sendfile`, `splice` and `copy_file_range` with a dummy on either side. The supervisor copies
+//!   the data through its own copy of the program's local descriptor (`pidfd_getfd`), on the
+//!   blocking pool for a local file (see [`super::blocking`]). A copy into a pipe reads only what
+//!   fits into the pipe, and returns once the pipe is full and the copy has written something, as
+//!   in the kernel (see `copy::Remote::copy_data`). The data of a pipe leaves the pipe only once
+//!   the remote file has taken it, as in the kernel: the supervisor reads the data without
+//!   consuming it (`tee`), and consumes it after the remote write. Limitation: the kernel holds
+//!   the pipe's lock during the whole copy, but the supervisor can't hold it. So another reader of
+//!   the pipe that reads meanwhile gets the copied data too, and the supervisor then consumes the
+//!   data that follows it, so that data reaches neither of them. The supervisor warns when it sees
+//!   that, unless the data that follows is the same.
 //! - `mmap` of a dummy, private, or shared and read-only: the supervisor fills the mapped range of
 //!   the memfd with the file's content through the anchor, and the syscall then continues. A
 //!   shared mapping of a dummy that the program opened writable fails with `ENODEV`, even without
@@ -190,6 +201,7 @@ use crate::sys;
 #[cfg(test)]
 mod tests;
 
+mod copy;
 mod dir;
 mod file;
 mod registry;
@@ -363,6 +375,15 @@ pub enum Classified {
 pub enum DummyOp {
     /// A syscall on one descriptor.
     One(Rc<Dummy>),
+
+    /// A copy (`sendfile`, `splice` or `copy_file_range`). At least one side is a dummy.
+    Copy {
+        /// The dummy that the copy reads from, [`None`] for a local descriptor.
+        src: Option<Rc<Dummy>>,
+
+        /// The dummy that the copy writes to, [`None`] for a local descriptor.
+        dst: Option<Rc<Dummy>>,
+    },
 }
 
 /// The registry of dummies, and the emulation of their data syscalls.
@@ -478,6 +499,22 @@ impl Remote {
                 }
                 4
             }
+            // (source, destination)
+            libc::SYS_sendfile | libc::SYS_splice | libc::SYS_copy_file_range => {
+                let (src, dst) = if nr == libc::SYS_sendfile {
+                    (1, 0)
+                } else {
+                    (0, 2)
+                };
+                let tid = call.notif.tid;
+                let src = self.lookup(tid, call.arg(src) as RawFd);
+                let dst = self.lookup(tid, call.arg(dst) as RawFd);
+                return if src.is_none() && dst.is_none() {
+                    Classified::Continue
+                } else {
+                    Classified::Dummy(DummyOp::Copy { src, dst })
+                };
+            }
             _ => return Classified::Other,
         };
 
@@ -492,6 +529,7 @@ impl Remote {
     pub async fn emulate(&self, call: &Call, op: DummyOp) -> Reply {
         let result = match op {
             DummyOp::One(dummy) => self.emulate_one(call, &dummy).await,
+            DummyOp::Copy { src, dst } => self.copy(call, src, dst).await,
         };
 
         match result {

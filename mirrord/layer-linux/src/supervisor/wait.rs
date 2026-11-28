@@ -1,4 +1,4 @@
-//! Holding a trapped syscall.
+//! Holding a trapped syscall, and waiting for the readiness of local descriptors.
 //!
 //! The filter is installed with `SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV` (see
 //! [`super::filter::install`]): once the supervisor has received a notification, only a fatal
@@ -33,9 +33,12 @@
 //! hold has lasted 1 s), so that the supervisor learns when the thread is gone, see [`Call::gone`].
 //! Only long holds pay for the checks, see [`next_sample`].
 
-use std::time::Duration;
+use std::{io, os::fd::BorrowedFd, time::Duration};
 
-use tokio::time::Instant;
+use tokio::{
+    io::{Interest, unix::AsyncFd},
+    time::Instant,
+};
 
 use super::Call;
 
@@ -77,4 +80,16 @@ fn next_sample(since: Instant, now: Instant) -> Instant {
     } else {
         now + WATCH_SLOW_INTERVAL
     }
+}
+
+/// Waits until the local descriptor is ready. Fails with `EPERM` for descriptors that epoll
+/// doesn't support, like regular files.
+///
+/// Waits as long as it takes, because the file syscalls that wait here hold their thread anyway.
+pub async fn wait_ready(fd: BorrowedFd<'_>, interest: Interest) -> io::Result<()> {
+    // SAFETY: the borrow keeps the descriptor open as long as the registration lives.
+    let registered = unsafe { AsyncFd::register_with_interest(fd, interest)? };
+    registered.ready(interest).await?.clear_ready();
+
+    Ok(())
 }

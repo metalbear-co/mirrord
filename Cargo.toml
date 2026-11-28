@@ -291,7 +291,6 @@ nextest-metadata = "0.15"
 nix = { version = "0.31", features = [
     "net",
     "signal",
-    "fs",
     "mount",
     "sched",
     "user",
@@ -301,6 +300,7 @@ nix = { version = "0.31", features = [
     "mman",
     "poll",
     "time",
+    "zerocopy",
     "ptrace",
     "term",
 ] }
