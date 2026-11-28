@@ -363,3 +363,94 @@ fn assert_ci_start_fails(intproxy: SocketAddr, subcommand: &[&str], program: &st
         );
     }
 }
+
+/// The program doesn't get the inherited variables that `feature.env.unset` names, whatever the
+/// case of their names, while the CLI still has them. This holds both when the CLI becomes the
+/// wrapper (`exec`) and when it spawns the wrapper (`ci start` with the output in files).
+#[rstest]
+#[case::exec(&["exec"])]
+#[case::ci_start_spawning(&["ci", "start", "--foreground"])]
+fn program_doesnt_get_the_unset_variables(#[case] subcommand: &[&str]) {
+    let intproxy = SessionIntproxy::start();
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+
+    let config = format!(
+        r#"{{"experimental": {{"seccomp_layer": true}}, "feature": {{"env": {{"unset": ["AWS_PROFILE"]}}}}, "ci": {{"output_dir": "{}"}}}}"#,
+        dir.path().display()
+    );
+    let script = format!("echo ${{aws_profile-unset}} > {}", profile.display());
+    let output = run_mirrord(
+        intproxy.address(),
+        "off",
+        subcommand,
+        &config,
+        &["sh", "-c", &script],
+        &[("aws_profile", std::ffi::OsStr::new("production"))],
+    );
+    assert!(output.status.success());
+
+    assert_eq!(fs::read_to_string(&profile).unwrap(), "unset\n");
+}
+
+/// An `LD_PRELOAD` value that names a library that doesn't exist. The dynamic loader of each
+/// dynamically linked process that starts with it prints an error on stderr, and continues.
+const MISSING_LIBRARY: &str = "/nonexistent/libmissing.so";
+
+/// Checks, from the loaders' errors in `stderr`, that the CLI that the test runs is the only
+/// process that loaded with [`MISSING_LIBRARY`], and that the static program, which ignores the
+/// variable, still got it in its `environ`.
+fn assert_only_the_cli_loaded_with_preload(stderr: &[u8], environ: &[u8]) {
+    let stderr = String::from_utf8_lossy(stderr);
+    assert_eq!(
+        stderr.matches(MISSING_LIBRARY).count(),
+        1,
+        "only the CLI that the test runs should load with LD_PRELOAD: {stderr}"
+    );
+
+    let preload = format!("LD_PRELOAD={MISSING_LIBRARY}");
+    assert!(
+        environ
+            .split(|&byte| byte == 0)
+            .any(|variable| variable == preload.as_bytes()),
+        "the program should get LD_PRELOAD: {}",
+        String::from_utf8_lossy(environ)
+    );
+}
+
+/// The program gets the variables of the dynamic loader, but the wrapper and the supervisor, which
+/// run the dynamically linked CLI, don't load with them. This holds both when the CLI becomes the
+/// wrapper (`exec`) and when it spawns the wrapper (`ci start` with the output in files).
+#[rstest]
+#[case::exec(&["exec"])]
+#[case::ci_start_spawning(&["ci", "start", "--foreground"])]
+fn program_gets_the_loader_variables(#[case] subcommand: &[&str]) {
+    let intproxy = SessionIntproxy::start();
+    let dir = tempfile::tempdir().unwrap();
+    let app = app("basic", "cat", Flavor::Musl);
+
+    let config = format!(
+        r#"{{"experimental": {{"seccomp_layer": true}}, "ci": {{"output_dir": "{}"}}}}"#,
+        dir.path().display()
+    );
+    let output = run_mirrord(
+        intproxy.address(),
+        "off",
+        subcommand,
+        &config,
+        &[app.to_str().unwrap(), "/proc/self/environ"],
+        &[("LD_PRELOAD", MISSING_LIBRARY.as_ref())],
+    );
+    assert!(output.status.success());
+
+    // `ci start` writes the program's output to files in a directory of its own.
+    let (environ, program_stderr) = match fs::read_dir(dir.path()).unwrap().next() {
+        Some(run) => {
+            let run = run.unwrap().path();
+            let stdout = fs::read(run.join("stdout")).unwrap();
+            (stdout, fs::read(run.join("stderr")).unwrap())
+        }
+        None => (output.stdout, Vec::new()),
+    };
+    assert_only_the_cli_loaded_with_preload(&[output.stderr, program_stderr].concat(), &environ);
+}
