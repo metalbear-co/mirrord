@@ -10,6 +10,7 @@ use std::{
     mem::{self, MaybeUninit},
     net::{Ipv4Addr, SocketAddr},
     os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
+    ptr,
     time::Duration,
 };
 
@@ -38,6 +39,10 @@ pub const BACKLOG: i32 = 16;
 
 /// The `SO_RCVTIMEO` of the accepts that must time out, or fail before they would.
 pub const RECEIVE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// An address in the first page, which is never mapped, so the kernel fails to write to it with
+/// `EFAULT`.
+pub const UNMAPPED: *mut libc::sockaddr = ptr::without_provenance_mut(1);
 
 /// The syscalls of an accept, because each libc makes one of `accept` and `accept4`.
 pub const ACCEPT: [libc::c_long; 2] = [libc::SYS_accept, libc::SYS_accept4];
