@@ -87,7 +87,7 @@ use super::{
     wait::{Interrupted, wait_ready},
 };
 use crate::supervisor::{CallError, CallResult};
-use crate::sys;
+use crate::{status::SupervisorEnd, sys};
 
 #[cfg(test)]
 mod tests;
@@ -415,6 +415,10 @@ pub struct Net {
     /// [`selection`]), and whose `feature.network.incoming` decides which ports are subscribed (see
     /// [`incoming`]).
     setup: &'static LayerSetup,
+
+    /// The supervisor's end of the status channel, for the user's warnings about the port
+    /// subscriptions, see [`incoming`].
+    status: Rc<SupervisorEnd>,
 }
 
 /// The supervisor's copy of a socket of the program.
@@ -699,11 +703,13 @@ fn is_connected_or_listening(sock: &SockRef<'_>) -> io::Result<bool> {
 }
 
 impl Net {
-    pub fn new(setup: &'static LayerSetup, proxy: ProxyClient) -> Self {
+    /// * `status` - see [`Self::status`].
+    pub fn new(setup: &'static LayerSetup, proxy: ProxyClient, status: Rc<SupervisorEnd>) -> Self {
         Self {
             sockets: RefCell::default(),
             proxy,
             setup,
+            status,
         }
     }
 

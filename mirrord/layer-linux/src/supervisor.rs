@@ -502,7 +502,7 @@ fn serve(
         let listener =
             Listener::new(listener).context("failed to register the filter's listener")?;
         let remote = Rc::new(remote::Remote::new(proxy.clone()));
-        let net = Net::new(setup, proxy.clone());
+        let net = Net::new(setup, proxy.clone(), status.clone());
         let state = Rc::new(State {
             proxy,
             setup,
