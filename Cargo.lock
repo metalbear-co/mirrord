@@ -5590,6 +5590,7 @@ version = "3.293.0"
 dependencies = [
  "anyhow",
  "bincode",
+ "bitflags 2.13.1",
  "bytes",
  "clap",
  "derive_more",
