@@ -105,6 +105,7 @@ mod notify;
 mod proxy;
 mod remote;
 mod skip;
+mod sockdiag;
 mod wait;
 
 #[cfg(test)]
