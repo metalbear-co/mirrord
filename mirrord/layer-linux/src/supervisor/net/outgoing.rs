@@ -19,6 +19,18 @@
 //! connects the socket, the socket isn't connecting in the kernel, so `poll` reports it closed
 //! (`POLLHUP`).
 //!
+//! The faked peer changes only once the kernel has connected the socket. So the supervisor executes
+//! the connects of the sockets with state itself, including the local ones, the `AF_UNSPEC`
+//! disconnects, and the connects to an address that the kernel rejects (see
+//! [`Net::connect_locally`]). A later connect on the socket replaces the one that still runs, and
+//! the task of the earlier connect then neither connects the socket nor changes its state (see
+//! [`Net::connect_resolved`]). A connect that replaces the faked peer, or a disconnect, closes the
+//! intproxy's connection of the previous peer. The datagrams that the program sends with the
+//! peer's address go to the peer's local address rather than to a route of their own, because the
+//! kernel drops what a connected socket receives from other addresses. A disconnect that releases
+//! the port that the kernel bound the socket to drops the routes too, because their intproxy
+//! connections reply to that port (see [`super::SocketState::disconnected`]).
+//!
 //! A connect of a datagram socket to the remote address of one of its routes makes the route the
 //! faked peer, with the route's intproxy connection, so that the remote keeps seeing the same
 //! source, and the socket receives the replies to the datagrams that it sent before the connect.
@@ -52,7 +64,8 @@ use tokio::{io::Interest, sync::watch};
 
 use super::{
     super::{Call, notify::Response, proxy::ProxyError, wait::wait_ready},
-    Connecting, Net, Peer, Pending, Socket, Wait, completed, is_connected_or_listening,
+    ConnectAddress, Connecting, Net, Peer, Pending, Socket, Wait, completed,
+    is_connected_or_listening,
     selection::{Destination, Traffic},
 };
 use crate::supervisor::{CallError, CallResult};
@@ -263,8 +276,105 @@ impl Net {
         })
     }
 
-    /// Executes a `connect` through the remote, see the module's docs. Returns [`None`] for the
-    /// other connects, which the kernel then executes, see [`Net::handle`].
+    /// Takes the program's socket, and connects it to `address` with [`Self::connect_locally`].
+    pub(super) async fn take_and_connect_locally(
+        &self,
+        call: &Call,
+        address: &ConnectAddress,
+    ) -> CallResult<Option<Response>> {
+        if !self.tracking() {
+            return Ok(None);
+        }
+
+        match call.take_socket_or_continue(None) {
+            Some(socket) => self.connect_locally(call, &socket, address).await,
+            None => Ok(None),
+        }
+    }
+
+    /// Executes a connect to `address` that doesn't go through the remote, on a datagram socket
+    /// with state, or on a stream that has a faked peer or a connect that is still running. Such a
+    /// connect goes to a local address, or has `AF_UNSPEC` or an address that the kernel rejects.
+    /// The supervisor executes it, so that the socket's state changes only once the kernel has
+    /// connected, or disconnected, the socket. Returns [`None`] for the other sockets, whose
+    /// connects continue in the kernel.
+    ///
+    /// A stream connect may really connect the stream, for example when the stream's connect to
+    /// the remote failed in the background, and the kernel's connect to an address that doesn't
+    /// answer would block for minutes. So a stream connect waits like the native one, without
+    /// blocking the runtime's thread, see [`Socket::connect_waiting`]. A datagram connect, and an
+    /// `AF_UNSPEC` disconnect, never block.
+    pub(super) async fn connect_locally(
+        &self,
+        call: &Call,
+        socket: &Socket,
+        address: &ConnectAddress,
+    ) -> CallResult<Option<Response>> {
+        let stream = socket.ty == Type::STREAM;
+        // A datagram socket with state, for example with routes only, matters too, because an
+        // `AF_UNSPEC` disconnect may release its port, and so drop its routes.
+        let changes_state = self
+            .sockets()
+            .by_cookie
+            .get(&socket.cookie)
+            .is_some_and(|state| state.peer.is_some() || state.connecting.is_some() || !stream);
+        if !changes_state {
+            return Ok(None);
+        }
+
+        let to = address
+            .sock_addr()
+            .ok_or_else(|| io::Error::from(Errno::EINVAL))?;
+        let unspec = address.is_unspec();
+        call.ensure_valid()?;
+
+        // The result of an `AF_UNSPEC` disconnect, which never blocks, and the intproxy
+        // connections that the disconnect released.
+        let disconnected = {
+            let mut sockets = self.sockets();
+            let Some(state) = sockets.by_cookie.get_mut(&socket.cookie) else {
+                return Ok(None);
+            };
+            if stream && state.connecting.is_some() && !unspec {
+                return Err(io::Error::from(Errno::EALREADY).into());
+            }
+            // This connect replaces the one that is still running, see `Self::connect_resolved`.
+            state.connecting = None;
+
+            unspec.then(|| {
+                let result = socket.sock().connect(&to);
+                let released = match &result {
+                    // `AF_UNSPEC` releases the port that the kernel bound the socket to for a
+                    // send or a connect, but not the one that the program bound it to.
+                    Ok(()) => {
+                        let unbound = socket.local_addr().is_ok_and(|local| local.port() == 0);
+                        state.disconnected(unbound)
+                    }
+                    Err(..) => Vec::new(),
+                };
+                (result, released)
+            })
+        };
+        if let Some((result, released)) = disconnected {
+            for conn_id in released {
+                self.proxy.notify(OutgoingConnCloseRequest { conn_id });
+            }
+            return Ok(Some(Response::from_result(result.map(|()| 0))));
+        }
+
+        let wait = Wait::new(!stream || socket.is_nonblocking(), || {
+            socket.sock().write_timeout()
+        });
+        let result = socket
+            .connect_waiting(call, &to, wait, || self.on_local_connect(socket.cookie))
+            .await;
+
+        Ok(Some(Response::from_result(result.map(|()| 0))))
+    }
+
+    /// Executes a `connect` through the remote, and the local connects of the sockets with state,
+    /// see the module's docs and [`Self::connect_locally`]. Returns [`None`] for the other
+    /// connects, which the kernel then executes, see [`Net::handle`].
     ///
     /// The connects of a `skipped` process stay local, see [`Net::handle`].
     pub(super) async fn connect(
@@ -274,11 +384,11 @@ impl Net {
     ) -> CallResult<Option<Response>> {
         let address = call.read_connect_address()?;
         if skipped {
-            return Ok(None);
+            return self.take_and_connect_locally(call, &address).await;
         }
 
         let Some(fake) = address.ip() else {
-            return Ok(None);
+            return self.take_and_connect_locally(call, &address).await;
         };
 
         // With `tcp_ping4_mock`, the supervisor answers the connects to port 7 itself, without
@@ -293,7 +403,7 @@ impl Net {
                     != Some(Destination::Local)
             });
         if !ping && !maybe_remote {
-            return Ok(None);
+            return self.take_and_connect_locally(call, &address).await;
         }
 
         let Some(socket) = call.take_socket(None)? else {
@@ -351,7 +461,7 @@ impl Net {
             )
             .await?;
         if destination == Destination::Local {
-            return Ok(None);
+            return self.connect_locally(call, &socket, &address).await;
         }
 
         let next = self.update(&socket, |state| {
