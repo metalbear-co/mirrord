@@ -1,8 +1,10 @@
-//! Thin wrappers over the Linux APIs that std, nix and rustix don't wrap the way the roles need.
+//! Calls of the Linux APIs that std, nix and rustix don't wrap the way the roles need, readers of
+//! `/proc`, and conversions of the kernel's socket addresses.
 
 use std::{
     fs, io,
     mem::{self, MaybeUninit},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6},
     os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd},
     sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
@@ -14,6 +16,7 @@ use nix::{
     unistd::{dup2_stderr, dup2_stdin, dup2_stdout},
 };
 use procfs::{FromBufRead, ProcResult, process::Status};
+use socket2::SockAddr;
 
 #[cfg(test)]
 mod tests;
@@ -355,4 +358,70 @@ pub fn preadv2(
     })?;
 
     Ok(read as usize)
+}
+
+/// Parses a raw IP socket address, and unmaps an IPv4-mapped IPv6 address, see [`unmap`].
+///
+/// Returns [`None`] for the other families, and for addresses that are too short.
+pub fn parse_sockaddr(raw: &[u8]) -> Option<SocketAddr> {
+    /// The size of a `sockaddr_in6` without `sin6_scope_id`, from RFC 2133, which the kernel also
+    /// accepts.
+    const SIN6_LEN_RFC2133: usize = 24;
+
+    let family = libc::sa_family_t::from_ne_bytes(*raw.first_chunk()?);
+    let addr = match libc::c_int::from(family) {
+        libc::AF_INET if raw.len() >= mem::size_of::<libc::sockaddr_in>() => {
+            // SAFETY: `raw` holds at least a `sockaddr_in`, which may be unaligned.
+            let sin = unsafe { std::ptr::read_unaligned(raw.as_ptr().cast::<libc::sockaddr_in>()) };
+            SocketAddr::new(
+                Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)).into(),
+                u16::from_be(sin.sin_port),
+            )
+        }
+        libc::AF_INET6 if raw.len() >= SIN6_LEN_RFC2133 => {
+            let mut padded = [0u8; mem::size_of::<libc::sockaddr_in6>()];
+            let len = raw.len().min(padded.len());
+            padded.get_mut(..len)?.copy_from_slice(raw.get(..len)?);
+            // SAFETY: `padded` holds a `sockaddr_in6`, which may be unaligned.
+            let sin6 =
+                unsafe { std::ptr::read_unaligned(padded.as_ptr().cast::<libc::sockaddr_in6>()) };
+            SocketAddr::V6(SocketAddrV6::new(
+                Ipv6Addr::from(sin6.sin6_addr.s6_addr),
+                u16::from_be(sin6.sin6_port),
+                sin6.sin6_flowinfo,
+                sin6.sin6_scope_id,
+            ))
+        }
+        _ => return None,
+    };
+
+    Some(unmap(addr))
+}
+
+/// Turns an IPv4-mapped IPv6 address into the IPv4 address, so that the address of an IPv6
+/// socket that communicates over IPv4 compares equal to the IPv4 address.
+pub fn unmap(mut addr: SocketAddr) -> SocketAddr {
+    addr.set_ip(addr.ip().to_canonical());
+
+    addr
+}
+
+/// The socket address `addr` for a socket of `family`: an IPv4 address becomes an IPv4-mapped
+/// IPv6 address for an `AF_INET6` socket.
+pub fn sockaddr_for(addr: SocketAddr, family: libc::c_int) -> SockAddr {
+    let addr = match (addr, family) {
+        (SocketAddr::V4(v4), libc::AF_INET6) => {
+            SocketAddr::new(v4.ip().to_ipv6_mapped().into(), v4.port())
+        }
+        _ => addr,
+    };
+
+    SockAddr::from(addr)
+}
+
+/// The bytes of [`sockaddr_for`], to write into the program's memory.
+pub fn encode_sockaddr(addr: SocketAddr, family: libc::c_int) -> Vec<u8> {
+    let addr = sockaddr_for(addr, family);
+    // SAFETY: the storage holds `len` initialized bytes, which live as long as `addr`.
+    unsafe { std::slice::from_raw_parts(addr.as_ptr().cast::<u8>(), addr.len() as usize) }.to_vec()
 }
