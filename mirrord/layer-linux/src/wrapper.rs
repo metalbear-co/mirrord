@@ -9,6 +9,17 @@
 //! sender, as if the sender had queued it to the program itself. Every other signal that the
 //! wrapper forwards reaches the program with `SI_USER` as its code, and the wrapper as its sender.
 //!
+//! The wrapper queues the signals that it receives before [`Status::Started`], including the ones
+//! that the terminal generated: the program may not have existed, or joined the process group,
+//! when the terminal sent them. When [`Status::Started`] comes, the wrapper forwards the queued
+//! signals and the pending ones, and only then answers the supervisor with [`Answer::Forwarded`].
+//! The supervisor starts the program only once it has the answer. Among the pending signals may
+//! be one that the terminal sent after the program joined the process group, which the program
+//! then received directly too: the wrapper can't tell when the terminal sent it.
+//! The program can't tell that it got the signal twice either: both copies come before the
+//! supervisor's child executes the program, while the child's dispositions can only be the default
+//! actions and `SIG_IGN`, for which a signal that comes twice acts like one that comes once.
+//!
 //! A signal that a process other than the terminal sends to the whole job, like `kill %1` from a
 //! shell, `timeout(1)`, or `kill(0, ...)` from a process of the job, reaches the program twice:
 //! directly, as a member of the job, and from the wrapper, which forwards its own copy. A program
@@ -22,6 +33,28 @@
 //! either to the program alone or to the program's whole process group. Without the seccomp
 //! layer, `kill %1` reaches the program's children in the job too, and `docker stop` reaches the
 //! program alone, so either choice would get one of them wrong.
+//!
+//! # Stops
+//!
+//! The wrapper never stops on the stop signals that it receives, which it blocks, because the
+//! program may ignore them. Instead, when the supervisor reports that the program stopped, the
+//! wrapper stops itself with the same signal, so that the shell sees the job stopped (see
+//! [`EventLoop::stop_self`]). On `^Z`, the terminal sends `SIGTSTP` to both the wrapper and the
+//! program, but only the program acts on it. The shell continues the job with `SIGCONT` sent to
+//! the whole process group, which resumes both the wrapper and the program. When the program is
+//! continued in another way, the supervisor sends the wrapper `SIGCONT`. `SIGSTOP` can't be
+//! blocked, so the supervisor stops the wrapper with it directly.
+//!
+//! Two sequences aren't mirrored:
+//!
+//! - When the stopped program alone gets `SIGCONT`, and exits right away, `waitpid` reports only
+//!   the exit. The wrapper then stays stopped, with the exit status on the status channel, until
+//!   the shell continues it, for example with `fg`.
+//! - When a process sends `SIGSTOP` to the wrapper alone, as an IDE may do to pause the process
+//!   that it started, only the wrapper stops, and the program keeps running. The stopped wrapper
+//!   forwards no signal, so a `SIGTERM` that follows reaches the program only after a `SIGCONT`.
+//!   Without the seccomp layer, the `SIGSTOP` would stop the program. The other stop signals,
+//!   which the wrapper blocks, reach the program, see [`Forwarder`].
 
 use std::{
     ffi::OsString,
@@ -34,12 +67,22 @@ use std::{
 
 use anyhow::Context;
 use mirrord_command::resolve_command;
-use nix::sys::{
-    signal::{SigSet, SigmaskHow, sigprocmask},
-    signalfd::{self, SfdFlags},
+use nix::{
+    errno::Errno,
+    poll::{PollFd, PollFlags, PollTimeout, poll},
+    sys::{
+        prctl,
+        resource::{Resource, setrlimit},
+        signal::{SigSet, SigmaskHow, sigprocmask},
+        signalfd::{self, SfdFlags},
+    },
 };
 
-use crate::{status::Status, supervisor::launch::RealTimer, sys};
+use crate::{
+    status::{Answer, ChannelError, Status, WrapperEnd},
+    supervisor::launch::RealTimer,
+    sys,
+};
 
 /// The signals that the wrapper forwards to the program: every signal that a process can catch,
 /// because a program can handle any of them in its own way, for example as the `STOPSIGNAL` of its
@@ -304,4 +347,207 @@ impl Forwarder {
 
         self.program = Program::Started { pidfd };
     }
+}
+
+/// Discards the pending signals of the set, which must be blocked. Async-signal-safe.
+fn discard_pending(signals: &SigSet) {
+    let no_wait = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    while unsafe { libc::sigtimedwait(signals.as_ref(), std::ptr::null_mut(), &no_wait) } > 0 {}
+}
+
+/// How the wrapper's [`EventLoop`] ended.
+enum Outcome {
+    /// The program exited.
+    Exited {
+        /// The program's exit code.
+        code: i32,
+    },
+
+    /// The program was killed by a signal.
+    Signaled {
+        /// The signal that killed the program.
+        signal: libc::c_int,
+    },
+
+    /// The status channel closed without the program's exit status.
+    SupervisorLost,
+}
+
+/// Forwards signals, and mirrors the program's state, until the supervisor reports the program's
+/// exit.
+struct EventLoop<'a> {
+    signals: &'a SignalFd,
+
+    /// The wrapper's end of the status channel.
+    status: &'a WrapperEnd,
+
+    forwarder: Forwarder,
+
+    /// The signal that stopped the program, when the wrapper must stop too.
+    stop: Option<libc::c_int>,
+
+    /// Whether the supervisor reported a message, like the error that it failed with.
+    message_reported: bool,
+}
+
+impl EventLoop<'_> {
+    fn run(&mut self) -> anyhow::Result<Outcome> {
+        loop {
+            let mut fds = [
+                PollFd::new(self.status.as_fd(), PollFlags::POLLIN),
+                PollFd::new(self.signals.fd.as_fd(), PollFlags::POLLIN),
+            ];
+            match poll(&mut fds, PollTimeout::NONE) {
+                Ok(_) => {}
+                Err(Errno::EINTR) => continue,
+                Err(errno) => return Err(errno).context("poll failed"),
+            }
+            let [status_ready, signals_ready] =
+                fds.map(|fd| fd.revents().is_some_and(|revents| !revents.is_empty()));
+
+            // The status first, so that the queued signals are forwarded right away.
+            if status_ready {
+                let status = self.status.recv().context("failed to receive the status")?;
+                if let Some(outcome) = self.on_status(status)? {
+                    return Ok(outcome);
+                }
+            }
+            if signals_ready {
+                self.drain_signals()?;
+            }
+            if let Some(signal) = self.stop
+                && let Some(outcome) = self.stop_self(signal)?
+            {
+                return Ok(outcome);
+            }
+        }
+    }
+
+    /// Handles a status from the supervisor. Returns the outcome when the run ended.
+    fn on_status(
+        &mut self,
+        received: Option<(Status, Option<OwnedFd>)>,
+    ) -> anyhow::Result<Option<Outcome>> {
+        match received {
+            Some((Status::Started { pid }, pidfd)) => {
+                let pidfd = pidfd.context("the supervisor didn't pass the program's pidfd")?;
+                // The signals that came before the status are queued with the others, see the
+                // module docs.
+                self.drain_signals()?;
+                self.forwarder.started(pid, pidfd);
+                self.status
+                    .send_answer(Answer::Forwarded)
+                    .context("failed to answer the supervisor")?;
+            }
+            Some((Status::Stopped { signal }, _)) => {
+                tracing::debug!(signal, "the program stopped");
+                // The supervisor stops the wrapper with `SIGSTOP` itself.
+                self.stop = (signal != libc::SIGSTOP).then_some(signal);
+            }
+            Some((Status::Continued, _)) => {
+                tracing::debug!("the program continued");
+                self.stop = None;
+            }
+            Some((Status::Exited { code }, _)) => return Ok(Some(Outcome::Exited { code })),
+            Some((Status::Signaled { signal }, _)) => {
+                return Ok(Some(Outcome::Signaled { signal }));
+            }
+            Some((Status::Message(message), _)) => {
+                tracing::warn!(message, "the supervisor reported a message");
+                eprintln!("mirrord: {message}");
+                self.message_reported = true;
+            }
+            None => return Ok(Some(Outcome::SupervisorLost)),
+        }
+
+        Ok(None)
+    }
+
+    /// Handles all pending signals.
+    fn drain_signals(&mut self) -> anyhow::Result<()> {
+        while let Some(info) = self
+            .signals
+            .fd
+            .read_signal()
+            .context("failed to read the signals")?
+        {
+            self.forwarder.handle(&info);
+        }
+
+        Ok(())
+    }
+
+    /// Stops the wrapper with the stop signal that stopped the program, until the wrapper receives
+    /// `SIGCONT`. Returns the outcome when the run ended meanwhile.
+    ///
+    /// The wrapper raises the signal while the signal is blocked, so that it stays pending. It then
+    /// handles the statuses that arrived meanwhile, and only then unblocks the signal. A `SIGCONT`
+    /// generated after the raise discards the pending signal, or continues the wrapper, and the
+    /// supervisor sends one after every [`Status::Continued`]. So when the program continues before
+    /// the wrapper stops, the wrapper either sees the status, or doesn't stay stopped.
+    ///
+    /// Raising the same signal makes the shell report the same reason for the stop as for the
+    /// program. The kernel discards it in an orphaned process group, as it does for the program.
+    fn stop_self(&mut self, signal: libc::c_int) -> anyhow::Result<Option<Outcome>> {
+        let stop_signal = sigset_of([signal]);
+
+        // Raising a stop signal discards a pending `SIGCONT`, which may need forwarding. A
+        // `SIGCONT` sent to the wrapper alone between this and the raise is lost.
+        self.drain_signals()?;
+
+        unsafe {
+            // The supervisor runs already, so the wrapper's dispositions don't matter to it
+            // anymore.
+            libc::signal(signal, libc::SIG_DFL);
+            libc::raise(signal);
+        }
+        loop {
+            match self.status.try_recv() {
+                Ok(status) => {
+                    if let Some(outcome) = self.on_status(status)? {
+                        discard_pending(&stop_signal);
+                        return Ok(Some(outcome));
+                    }
+                }
+                Err(ChannelError::Socket(Errno::EAGAIN)) => break,
+                Err(error) => return Err(error).context("failed to receive the status"),
+            }
+        }
+        if self.stop.is_none() {
+            tracing::debug!(signal, "the program continued meanwhile, not stopping");
+            discard_pending(&stop_signal);
+            return Ok(None);
+        }
+
+        tracing::debug!(signal, "stopping the wrapper");
+        let _ = sigprocmask(SigmaskHow::SIG_UNBLOCK, Some(&stop_signal), None);
+        let _ = sigprocmask(SigmaskHow::SIG_BLOCK, Some(&stop_signal), None);
+        self.stop = None;
+        tracing::debug!("the wrapper continued");
+
+        Ok(None)
+    }
+}
+
+/// Kills the wrapper with the signal, without dumping core.
+///
+/// The wrapper doesn't dump core, because its core is of no use, so the shell never reports
+/// `(core dumped)` for it, even when the program dumped core.
+///
+/// Returns `128 + signal` when the wrapper survives it.
+fn die_by_signal(signal: libc::c_int) -> i32 {
+    let _ = setrlimit(Resource::RLIMIT_CORE, 0, 0);
+    // A `core_pattern` that pipes the core to a program may ignore the limit.
+    let _ = prctl::set_dumpable(false);
+
+    unsafe { libc::signal(signal, libc::SIG_DFL) };
+    let _ = sigprocmask(SigmaskHow::SIG_UNBLOCK, Some(&sigset_of([signal])), None);
+    unsafe { libc::raise(signal) };
+
+    tracing::warn!(signal, "survived the signal, exiting with 128 + signal");
+
+    128 + signal
 }
