@@ -16,6 +16,9 @@ use super::{Bail, Outcome, paths::Access};
 #[cfg(test)]
 mod tests;
 
+#[cfg(target_arch = "x86_64")]
+mod x86_64;
+
 const PATH_MAX: usize = libc::PATH_MAX as usize;
 
 /// The longest path that the kernel accepts, without the terminator. `getname` fails with
@@ -333,6 +336,9 @@ impl Call {
     /// A syscall that isn't a path syscall continues. Invalid arguments fail as they do in the
     /// kernel, which checks them before it looks up the path, so a local and a remote path get the
     /// same error.
+    ///
+    /// AArch64 has only the `*at` variants of most path syscalls. x86-64 has them too, and
+    /// `decode_x86_64` decodes its other variants.
     pub(super) fn decode(&self) -> Outcome<Decoded> {
         let arg = |index| self.arg(index);
         let nr = self.notif.nr;
@@ -349,6 +355,11 @@ impl Call {
             new: PathArg::at(2, 3),
             op,
         };
+
+        #[cfg(target_arch = "x86_64")]
+        if let Some(decoded) = self.decode_x86_64()? {
+            return Ok(decoded);
+        }
 
         let decoded = match nr {
             libc::SYS_renameat => two_at(TwoPathOp::Rename { flags: 0 }),
