@@ -94,6 +94,35 @@ pub enum FileMode {
     ReadWrite(bool),
 }
 
+/// What an operation does with its path. [`FileFilter::route`] reads it only for the patterns of
+/// `FileFilter::default_local_entries`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathUse {
+    /// Describes the entry itself without opening it: `stat`, `access`, `readlink`, `realpath`
+    /// or `statfs`.
+    Describe,
+
+    /// Anything else: opens it, or creates, removes or renames it.
+    Other,
+}
+
+/// Where a file operation on a path goes, see [`FileFilter::route`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    /// The remote executes the operation.
+    Remote,
+
+    /// The local filesystem executes the operation, on the path that `feature.fs.mapping` gave.
+    Local,
+
+    /// The local filesystem executes the operation, on the path that the program gave, because
+    /// the operation writes and the fs mode is `read`.
+    LocalReadOnly,
+
+    /// The operation fails with `ENOENT`.
+    NotFound,
+}
+
 #[derive(Debug)]
 pub struct FileFilter {
     pub read_only: RegexSet,
@@ -198,6 +227,43 @@ impl FileFilter {
                     None
                 }
             }
+        }
+    }
+
+    /// Decides where an operation on the absolute `path` goes. `path` is the path that
+    /// `feature.fs.mapping` gave.
+    ///
+    /// Unlike [`Self::check`], this takes into account what the operation does. A write to a path
+    /// that is only readable remotely (a `read_only` pattern, the default remote set, or the fs
+    /// mode `read`) stays local, and so does an operation that describes an ancestor of the
+    /// working directory.
+    ///
+    /// * `write` - whether the operation modifies the file.
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    pub fn route(&self, path: &str, write: bool, path_use: PathUse) -> Route {
+        match self.mode {
+            FsModeConfig::Local => Route::Local,
+            _ if self.not_found.is_match(path) => Route::NotFound,
+            _ if self.read_write.is_match(path) => Route::Remote,
+            _ if self.read_only.is_match(path) => {
+                if write {
+                    Route::Local
+                } else {
+                    Route::Remote
+                }
+            }
+            _ if self.local.is_match(path) => Route::Local,
+            _ if self.default_not_found.is_match(path) => Route::NotFound,
+            _ if self.default_remote_ro.is_match(path) && !write => Route::Remote,
+            _ if self.default_local.is_match(path) => Route::Local,
+            #[cfg(unix)]
+            _ if path_use == PathUse::Describe && self.default_local_entries.is_match(path) => {
+                Route::Local
+            }
+            FsModeConfig::LocalWithOverrides => Route::Local,
+            FsModeConfig::Write => Route::Remote,
+            FsModeConfig::Read if write => Route::LocalReadOnly,
+            FsModeConfig::Read => Route::Remote,
         }
     }
 
