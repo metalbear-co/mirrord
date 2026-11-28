@@ -95,9 +95,10 @@ use std::{
     io,
     os::fd::{AsRawFd, RawFd},
     path::Path,
+    rc::Rc,
 };
 
-use mirrord_layer_lib::file::filter::PathUse;
+use mirrord_layer_lib::file::filter::{FileFilter, PathUse};
 use nix::{errno::Errno, sys::stat::stat};
 
 use self::{
@@ -230,6 +231,13 @@ impl Call {
         }
     }
 
+    /// The fs filter of the trapped thread's process, see [`super::skip::Skipped::file_filter`].
+    fn file_filter(&self) -> Rc<FileFilter> {
+        self.state
+            .skipped
+            .file_filter(self, self.state.setup.file_filter())
+    }
+
     /// Resolves a path argument (see [`Resolved`]).
     ///
     /// `dirfd` is the directory descriptor argument, [`None`] for a syscall without one, and
@@ -273,20 +281,20 @@ impl Call {
             {
                 return if dummy.is_dir() {
                     Resolved::beneath(
-                        setup.file_filter(),
+                        &self.file_filter(),
                         dummy,
                         link.rest,
                         access,
                         setup.prefetched_files(),
                     )
                 } else if link.rest.is_empty() {
-                    Resolved::reopen(setup.file_filter(), dummy.path(), access)
+                    Resolved::reopen(&self.file_filter(), dummy.path(), access)
                 } else {
                     Err(io::Error::from(Errno::ENOTDIR))
                 };
             }
             return Resolved::classify(
-                setup.file_filter(),
+                &self.file_filter(),
                 setup.file_remapper(),
                 raw,
                 access,
@@ -323,7 +331,7 @@ impl Call {
         }
 
         Resolved::beneath(
-            setup.file_filter(),
+            &self.file_filter(),
             dummy,
             raw,
             access,

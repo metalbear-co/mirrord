@@ -51,10 +51,14 @@
 //! `/proc`, because the thread then still waited in its syscall: the tid was the thread's, and the
 //! process didn't execute another program meanwhile, because the kernel ends the other threads'
 //! syscalls before it replaces the program.
+//!
+//! [`Skipped`] also keeps the fs filter of each image, which depends on the process's executable,
+//! working directory, `HOME` and `TMPDIR`, see [`Skipped::file_filter`].
 
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::HashMap,
+    ffi::OsStr,
     fs::{self, File},
     io::{self, BufRead, BufReader},
     os::{
@@ -67,6 +71,7 @@ use std::{
 
 use itertools::Itertools;
 use mirrord_config::LayerConfig;
+use mirrord_layer_lib::file::filter::FileFilter;
 use nix::{
     poll::{PollFd, PollFlags, PollTimeout, poll},
     sys::epoll::{Epoll, EpollCreateFlags, EpollEvent, EpollFlags, EpollTimeout},
@@ -83,6 +88,15 @@ use crate::sys;
 #[cfg(test)]
 mod tests;
 
+/// What the fs filter of a process depends on, see [`Skipped::file_filter`].
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct FilterKey {
+    executable: Option<PathBuf>,
+    cwd: Option<PathBuf>,
+    home: Option<String>,
+    temp_dir: PathBuf,
+}
+
 /// The bit of the data of a [`Skipped::exits`] event that tells the exit of a process of
 /// [`State::execs`], whose pid is in the low bits, from the exit of a thread of
 /// [`State::threads`], whose tid is in the low bits.
@@ -97,6 +111,9 @@ pub struct Skipped {
 
     /// The threads that made a trapped syscall, and the execs that haven't ended yet.
     state: RefCell<State>,
+
+    /// The compiled fs filters, see [`FilterKey`].
+    compiled: RefCell<HashMap<FilterKey, Rc<FileFilter>>>,
 
     /// An epoll that reports the threads and the processes that exited. It holds the pidfds of
     /// [`State::threads`], keyed by tid, and of the processes of [`State::execs`], keyed by pid and
@@ -173,6 +190,14 @@ pub struct Image {
 
     /// The executable of the process when the supervisor decided.
     executable: Option<PathBuf>,
+
+    /// The working directory of the process when the supervisor decided, which the `LD_PRELOAD`
+    /// layer reads when it loads into the process.
+    cwd: Option<PathBuf>,
+
+    /// The fs filter of the processes that run the image, once it's compiled, see
+    /// [`Skipped::file_filter`].
+    filter: OnceCell<Rc<FileFilter>>,
 }
 
 /// A thread that executes another program, see [`Skipped::on_exec`].
@@ -331,6 +356,7 @@ impl Skipped {
         Ok(Self {
             config,
             state: RefCell::default(),
+            compiled: RefCell::default(),
             exits: Epoll::new(EpollCreateFlags::EPOLL_CLOEXEC)?,
         })
     }
@@ -543,6 +569,59 @@ impl Skipped {
         state.execs.remove(&pid);
     }
 
+    /// The fs filter of the process of the trapped syscall's thread: `base`, with the default
+    /// local and not found patterns of the process's executable, working directory, `HOME` and
+    /// temporary directory, see [`FileFilter::for_process`].
+    ///
+    /// The `LD_PRELOAD` layer builds the filter when it loads into a process, so the working
+    /// directory is the one at the decision for the image (see the module's docs), and stays the
+    /// same after a `chdir`, even in the processes that the program forks. `HOME` and `TMPDIR` are
+    /// the ones that the program was executed with, from `/proc/<tid>/environ`.
+    pub fn file_filter(&self, call: &Call, base: &FileFilter) -> Rc<FileFilter> {
+        /// The maximum number of fs filters that are kept compiled, one for each executable,
+        /// working directory, `HOME` and temporary directory.
+        const MAX_FILTERS: usize = 64;
+
+        let image = self.image(call);
+        if let Some(filter) = image.filter.get() {
+            return filter.clone();
+        }
+
+        let (home, temp_dir) = read_home_and_temp_dir(call.notif.tid);
+        let filter = {
+            let mut compiled = self.compiled.borrow_mut();
+            if compiled.len() >= MAX_FILTERS
+                && let Some(key) = compiled.keys().next().cloned()
+            {
+                compiled.remove(&key);
+            }
+            let key = FilterKey {
+                executable: image.executable.clone(),
+                cwd: image.cwd.clone(),
+                home,
+                temp_dir,
+            };
+            compiled
+                .entry(key)
+                .or_insert_with_key(|key| {
+                    Rc::new(base.for_process(
+                        key.cwd.as_deref(),
+                        key.executable.as_deref(),
+                        key.home.as_deref(),
+                        &key.temp_dir,
+                    ))
+                })
+                .clone()
+        };
+        // The environment was the image's only if the notification is still valid, see the
+        // module's docs.
+        if call.ensure_valid().is_ok() {
+            let _ = image.filter.set(filter.clone());
+        }
+
+        filter
+    }
+
     /// Decides for the program that the thread `tid` runs, see the module's docs.
     fn decide(&self, tid: libc::pid_t) -> Image {
         let executable = fs::read_link(format!("/proc/{tid}/exe")).ok();
@@ -566,6 +645,8 @@ impl Skipped {
         Image {
             skipped,
             executable,
+            cwd: fs::read_link(format!("/proc/{tid}/cwd")).ok(),
+            filter: OnceCell::new(),
         }
     }
 }
@@ -584,6 +665,27 @@ fn read_argv0(tid: libc::pid_t) -> io::Result<Vec<u8>> {
     }
 
     Ok(argv0)
+}
+
+/// Reads `HOME` and the temporary directory from the environment that the program of the thread
+/// `tid` was executed with, as the `LD_PRELOAD` layer reads them in the process: it ignores a
+/// `HOME` that isn't UTF-8, and takes the temporary directory from `TMPDIR`, or `/tmp` without
+/// it, as `std::env::temp_dir` does on Linux.
+fn read_home_and_temp_dir(tid: libc::pid_t) -> (Option<String>, PathBuf) {
+    let environ = fs::read(format!("/proc/{tid}/environ")).unwrap_or_default();
+    let variable = |name: &[u8]| {
+        environ
+            .split(|&byte| byte == 0)
+            .find_map(|variable| variable.strip_prefix(name)?.strip_prefix(b"="))
+    };
+
+    let home = variable(b"HOME").and_then(|home| String::from_utf8(home.to_vec()).ok());
+    let temp_dir = variable(b"TMPDIR").map_or_else(
+        || PathBuf::from("/tmp"),
+        |temp_dir| PathBuf::from(OsStr::from_bytes(temp_dir)),
+    );
+
+    (home, temp_dir)
 }
 
 /// Whether the thread of the pidfd exited.
