@@ -9,3 +9,4 @@ workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 clap.workspace = true
+nix.workspace = true

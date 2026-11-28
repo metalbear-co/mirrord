@@ -316,8 +316,8 @@ nix = { version = "0.31", features = [
     "zerocopy",
     "ptrace",
     "term",
-    "dir",
     "hostname",
+    "dir",
 ] }
 nom = "7.1"
 notify = { version = "8", features = ["macos_fsevent"] }

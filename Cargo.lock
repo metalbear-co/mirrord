@@ -4508,6 +4508,7 @@ name = "layer-linux-app-basic"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "nix 0.31.3",
 ]
 
 [[package]]

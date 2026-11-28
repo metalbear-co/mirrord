@@ -19,3 +19,8 @@ layer_test_program(
     name = "exit-code",
     crate = crate,
 )
+
+layer_test_program(
+    name = "hostname",
+    crate = crate,
+)
