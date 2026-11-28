@@ -22,6 +22,7 @@ pub mod resolv_conf;
 pub mod resolv_conf_paths;
 pub mod resolve_while_listening;
 pub mod stress;
+pub mod varlink;
 
 mod stdio;
 

@@ -18,6 +18,8 @@
 //!   skipped, even when the supervisor can't read the real one;
 //! - that a raw query to a magic nameserver gets its response from that nameserver, and that a raw
 //!   query to the real nameserver stays local, even with `ignore_localhost` off;
+//! - the program's varlink calls to systemd-resolved's socket, which the remote answers for a name
+//!   that goes to the remote, and systemd-resolved, or nobody when it doesn't run, for the others;
 //! - many threads that resolve names at the same time;
 //! - that the TCP queries of a program that listens on the nameservers' port still go to the DNS
 //!   server.
@@ -29,9 +31,20 @@ mod common;
 #[path = "dns/nameserver.rs"]
 mod nameserver;
 
-use std::{ffi::OsStr, net::Ipv4Addr, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    ffi::OsStr,
+    io::{BufRead, BufReader, Write},
+    net::Ipv4Addr,
+    os::unix::net::UnixListener,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
 
 use common::{app, cli, config};
+use core::assert_matches;
 use itertools::Itertools;
 use mirrord_command::resolve_command;
 use mirrord_config::{
@@ -49,6 +62,7 @@ use nameserver::{
     FIRST_IP, LOCAL_HOSTNAME, LOCAL_IP, Nameserver, RESOLV_CONF_ENV, SEARCH_DOMAIN, SECOND_IP,
 };
 use rstest::rstest;
+use serde_json::json;
 use tokio::net::TcpListener;
 
 /// The name that the remote resolves to [`REMOTE_IP`].
@@ -487,6 +501,127 @@ async fn resolv_conf_changes(#[values("forward", "mock", "dns-off")] case: &str)
             assert_eq!(intproxy.resolved_names(), [] as [String; 0]);
         }
     }
+}
+
+// ------------------------------------------------------------------------------------------------
+// systemd-resolved
+// ------------------------------------------------------------------------------------------------
+
+/// A fake systemd-resolved, which replies to every varlink call with [`FakeResolved::reply`],
+/// and records the calls.
+struct FakeResolved {
+    /// Every varlink call so far.
+    calls: Arc<Mutex<Vec<String>>>,
+}
+
+impl FakeResolved {
+    /// Starts a fake systemd-resolved that listens on the socket at `path`.
+    fn start(path: &Path) -> Self {
+        let listener = UnixListener::bind(path).unwrap();
+        let calls = Arc::<Mutex<Vec<String>>>::default();
+        let seen = calls.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else {
+                    continue;
+                };
+                let seen = seen.clone();
+                thread::spawn(move || {
+                    let mut reader = BufReader::new(&stream);
+                    let mut call = Vec::new();
+                    while matches!(reader.read_until(0, &mut call), Ok(1..)) {
+                        call.pop();
+                        seen.lock()
+                            .unwrap()
+                            .push(String::from_utf8_lossy(&call).into_owned());
+                        call.clear();
+                        let mut reply = Self::reply().to_string().into_bytes();
+                        reply.push(0);
+                        if (&stream).write_all(&reply).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+
+        Self { calls }
+    }
+
+    fn reply() -> serde_json::Value {
+        json!({"parameters": {"fake": true}})
+    }
+}
+
+/// The reply that the program `varlink` printed, or [`None`] when the connection has closed without
+/// a reply.
+async fn varlink_reply(process: &TestProcess) -> Option<serde_json::Value> {
+    let stdout = process.get_stdout().await;
+    if stdout.lines().any(|line| line == "DISCONNECTED") {
+        return None;
+    }
+    let reply = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("REPLY "))
+        .expect("the program prints a REPLY or DISCONNECTED line");
+
+    Some(serde_json::from_str(reply).expect("the reply is JSON"))
+}
+
+/// A program that calls systemd-resolved's varlink socket itself, as glibc's NSS module `resolve`
+/// does, gets the remote's answer for a name that goes to the remote, even when systemd-resolved
+/// doesn't run.
+#[rstest]
+#[tokio::test]
+async fn resolved_remote_name(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    let setup = Setup::new();
+    let varlink = app("dns", "varlink", flavor);
+    let (process, intproxy) = setup
+        .run_ok([varlink.as_os_str(), REMOTE_HOSTNAME.as_ref()])
+        .await;
+
+    let expected = json!({
+        "parameters": {
+            "addresses": [{"family": libc::AF_INET, "address": REMOTE_IP.octets()}],
+            "name": REMOTE_HOSTNAME,
+            "flags": 1,
+        }
+    });
+    assert_eq!(varlink_reply(&process).await, Some(expected));
+    assert!(resolved_remotely(&intproxy, REMOTE_HOSTNAME));
+}
+
+/// A varlink call for a name that stays local goes to systemd-resolved, and the program gets its
+/// reply (`running`). When systemd-resolved doesn't run, the connection closes without a reply,
+/// which glibc's `resolve` module treats like a failed connect to a systemd-resolved that doesn't
+/// run.
+#[rstest]
+#[tokio::test]
+async fn resolved_local_name(
+    #[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor,
+    #[values(true, false)] running: bool,
+) {
+    let setup = Setup::new().local_dns_filter();
+    let resolved = running.then(|| FakeResolved::start(&setup.nameserver.resolved_socket()));
+    let varlink = app("dns", "varlink", flavor);
+    let (process, intproxy) = setup
+        .run_ok([varlink.as_os_str(), LOCAL_HOSTNAME.as_ref()])
+        .await;
+
+    let reply = varlink_reply(&process).await;
+    match resolved {
+        Some(resolved) => {
+            let calls = resolved.calls.lock().unwrap().clone();
+            assert_eq!(reply, Some(FakeResolved::reply()));
+            assert_matches!(
+                calls.as_slice(),
+                [call] if call.contains(LOCAL_HOSTNAME),
+                "the program should call systemd-resolved once"
+            );
+        }
+        None => assert_eq!(reply, None, "the connection should close without a reply"),
+    }
+    assert!(!resolved_remotely(&intproxy, LOCAL_HOSTNAME));
 }
 
 // ------------------------------------------------------------------------------------------------

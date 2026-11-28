@@ -18,3 +18,4 @@ clap.workspace = true
 hickory-proto.workspace = true
 libc.workspace = true
 nix.workspace = true
+serde_json.workspace = true
