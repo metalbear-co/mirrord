@@ -25,6 +25,7 @@ mirrord-protocol.workspace = true
 
 anyhow.workspace = true
 bincode.workspace = true
+bytes.workspace = true
 clap.workspace = true
 futures.workspace = true
 itertools.workspace = true
