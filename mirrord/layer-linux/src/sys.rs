@@ -3,10 +3,10 @@
 use std::{
     io, mem,
     os::fd::{AsRawFd, BorrowedFd},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
-use nix::errno::Errno;
+use nix::{errno::Errno, sys::signal::SigSet};
 
 /// The ioctls of a seccomp listener, see `seccomp_unotify(2)`, with libc's request numbers.
 mod seccomp_ioctl {
@@ -63,18 +63,39 @@ pub fn pidfd_send_signal(pidfd: BorrowedFd<'_>, signal: libc::c_int) -> io::Resu
 /// The disposition of `SIGPIPE` that this process was executed with, see [`original_sigpipe`].
 static ORIGINAL_SIGPIPE: AtomicUsize = AtomicUsize::new(libc::SIG_DFL);
 
-/// Runs [`record_original_sigpipe`] before `main`, so before the Rust runtime sets `SIGPIPE` to
-/// `SIG_IGN`. `#[unix_sigpipe]` and `-Zon-broken-pipe`, which would keep the disposition, aren't
-/// stable.
+/// The signal mask that this process was executed with, in the kernel's format, see
+/// [`original_sigmask`].
+static ORIGINAL_SIGMASK: AtomicU64 = AtomicU64::new(0);
+
+/// Runs [`record_original_signals`] before `main`, so before the Rust runtime changes the signals.
+/// The runtime sets `SIGPIPE` to `SIG_IGN`, and installs handlers of its own, which in a program
+/// built with musl unblocks the signals 32 to 34, see [`original_sigmask`].
 #[used]
 #[unsafe(link_section = ".init_array")]
-static RECORD_ORIGINAL_SIGPIPE: extern "C" fn() = record_original_sigpipe;
+static RECORD_ORIGINAL_SIGNALS: extern "C" fn() = record_original_signals;
 
-extern "C" fn record_original_sigpipe() {
+extern "C" fn record_original_signals() {
     // SAFETY: a zeroed `sigaction` is a valid value, which `sigaction` overwrites.
     let mut action: libc::sigaction = unsafe { mem::zeroed() };
     if unsafe { libc::sigaction(libc::SIGPIPE, std::ptr::null(), &mut action) } == 0 {
         ORIGINAL_SIGPIPE.store(action.sa_sigaction, Ordering::Relaxed);
+    }
+
+    // Raw, because musl's `sigprocmask` leaves the signals 32 to 34 out of the mask that it
+    // returns.
+    let mut mask = 0u64;
+    // SAFETY: without a new set, the kernel only writes the mask, of its size, into `mask`.
+    let read = unsafe {
+        libc::syscall(
+            libc::SYS_rt_sigprocmask,
+            libc::SIG_BLOCK,
+            std::ptr::null::<u64>(),
+            &raw mut mask,
+            mem::size_of::<u64>(),
+        )
+    };
+    if read == 0 {
+        ORIGINAL_SIGMASK.store(mask, Ordering::Relaxed);
     }
 }
 
@@ -88,7 +109,32 @@ pub fn original_sigpipe() -> libc::sighandler_t {
     // The linker only takes an object file out of this crate's archive when something refers to
     // one of its symbols, and `#[used]` doesn't count. This refers to the constructor, so that it's
     // linked into every program that asks for the disposition.
-    std::hint::black_box(&RECORD_ORIGINAL_SIGPIPE);
+    std::hint::black_box(&RECORD_ORIGINAL_SIGNALS);
 
     ORIGINAL_SIGPIPE.load(Ordering::Relaxed)
+}
+
+/// Returns the signal mask that this process was executed with, which the roles pass on to the
+/// program.
+///
+/// The mask is recorded before `main`, because musl, which the roles' own binary is built with,
+/// keeps the signals 32 to 34 for its threads. It unblocks them when the process installs its first
+/// handler, as the Rust runtime does before `main`, so a program would lose a block of the signal
+/// 34, which glibc and Go programs use like any other real-time signal.
+pub fn original_sigmask() -> SigSet {
+    // See `original_sigpipe`.
+    std::hint::black_box(&RECORD_ORIGINAL_SIGNALS);
+
+    // SAFETY: a zeroed `sigset_t` is a valid, empty set.
+    let mut set: libc::sigset_t = unsafe { mem::zeroed() };
+    // SAFETY: the kernel's signals are the first 64 bits of libc's `sigset_t`, on both supported
+    // architectures, which are little-endian.
+    unsafe {
+        std::ptr::write_unaligned(
+            (&raw mut set).cast::<u64>(),
+            ORIGINAL_SIGMASK.load(Ordering::Relaxed),
+        )
+    };
+    // SAFETY: the set is initialized.
+    unsafe { SigSet::from_sigset_t_unchecked(set) }
 }

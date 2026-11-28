@@ -54,13 +54,20 @@ mod tests;
 pub struct Restore {
     /// The signal dispositions. The Rust runtime ignores `SIGPIPE`.
     signals: Vec<(libc::c_int, libc::sigaction)>,
+
+    /// The signal mask that the wrapper was executed with, which the wrapper passes on to the
+    /// supervisor. The supervisor unblocks every signal for itself, see [`Self::record`].
+    mask: SigSet,
 }
 
 impl Restore {
-    /// Records the current attributes. Must be called before the supervisor changes any of them.
+    /// Records the current attributes, and then unblocks every signal, because a blocked
+    /// `SIGCHLD` would keep the supervisor from learning about the program's state.
     ///
-    /// `SIGPIPE` is recorded as it was before the Rust runtime ignored it, see
-    /// [`sys::original_sigpipe`].
+    /// Must be called before the supervisor changes any of the attributes.
+    ///
+    /// `SIGPIPE` and the signal mask are recorded as they were before the Rust runtime changed them,
+    /// see [`sys::original_sigpipe`] and [`sys::original_sigmask`].
     pub fn record() -> anyhow::Result<Self> {
         /// The signals whose dispositions the child restores.
         const SIGNALS: [libc::c_int; 1] = [libc::SIGPIPE];
@@ -77,7 +84,13 @@ impl Restore {
             signals.push((signal, action));
         }
 
-        Ok(Self { signals })
+        sigprocmask(SigmaskHow::SIG_SETMASK, Some(&SigSet::empty()), None)
+            .context("failed to unblock the signals")?;
+
+        Ok(Self {
+            signals,
+            mask: sys::original_sigmask(),
+        })
     }
 
     /// Restores the attributes. Async-signal-safe, because each call makes only its syscall.
@@ -90,6 +103,7 @@ impl Restore {
         for (signal, action) in &self.signals {
             unsafe { libc::sigaction(*signal, action, std::ptr::null_mut()) };
         }
+        let _ = sigprocmask(SigmaskHow::SIG_SETMASK, Some(&self.mask), None);
     }
 }
 
@@ -375,8 +389,6 @@ impl<'a> Exec<'a> {
         // destructors.
         let fail = || -> ! { unsafe { libc::_exit(126) } };
 
-        // The program gets an empty signal mask, whatever the supervisor's threads blocked.
-        let _ = sigprocmask(SigmaskHow::SIG_SETMASK, Some(&SigSet::empty()), None);
         // SAFETY: the caller guarantees that this is the child of `Launch::fork`.
         unsafe { self.restore.apply() };
         if prctl::set_no_new_privs().is_err() {
