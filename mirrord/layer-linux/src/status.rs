@@ -8,9 +8,10 @@
 //!    pidfd travels with the record as `SCM_RIGHTS`. The wrapper answers with
 //!    [`Answer::Forwarded`] once it has forwarded the signals that it received before, so that
 //!    they reach the program before it runs, see [`crate::wrapper`].
-//! 2. [`Status::SessionStarted`] once the intproxy has started the program's session, right
-//!    before the program runs, so that the wrapper can tell that mirrord is ready, see
-//!    [`crate::wrapper`].
+//! 2. [`Status::SessionStarted`] once the intproxy has started the program's session, so that the
+//!    wrapper can tell that mirrord is ready. The wrapper answers with [`Answer::SessionReported`]
+//!    once it has printed `Ready!`. Only then does the supervisor start the program, so that
+//!    `Ready!` comes before the program's output, see [`crate::wrapper`].
 //! 3. [`Status::Stopped`] and [`Status::Continued`] when the program stops and continues, so that
 //!    the wrapper can mirror the program's state for the shell's job control.
 //! 4. [`Status::Exited`] or [`Status::Signaled`] as soon as the program exits.
@@ -19,7 +20,7 @@
 //!    run: the program's exit status, or the end of the channel, follows.
 
 use std::{
-    io::{IoSlice, IoSliceMut},
+    io::{self, IoSlice, IoSliceMut},
     os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
 };
 
@@ -30,6 +31,7 @@ use nix::{
     },
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use tokio::io::{Interest, unix::AsyncFd};
 
 #[cfg(test)]
 mod tests;
@@ -44,7 +46,8 @@ pub enum Status {
         pid: libc::pid_t,
     },
 
-    /// The intproxy started the program's session.
+    /// The intproxy started the program's session. The supervisor starts the program once the
+    /// wrapper answers with [`Answer::SessionReported`].
     SessionStarted,
 
     /// The program was stopped by a signal.
@@ -77,6 +80,10 @@ pub enum Status {
 pub enum Answer {
     /// The wrapper forwarded the signals that it received before [`Status::Started`].
     Forwarded,
+
+    /// The wrapper handled [`Status::SessionStarted`]: it printed `Ready!`, if `mirrord exec` asked
+    /// for it with `MIRRORD_LAYER_READY`.
+    SessionReported,
 }
 
 /// The longest text of a [`Status::Message`]. [`SupervisorEnd::report_to_user`] cuts longer
@@ -89,6 +96,10 @@ pub enum ChannelError {
     /// The socket failed. [`WrapperEnd::try_recv`] fails with `EAGAIN` when no record is pending.
     #[error(transparent)]
     Socket(#[from] Errno),
+
+    /// The runtime failed to wait for the socket, see [`SupervisorEnd::wait_answer`].
+    #[error(transparent)]
+    Wait(#[from] io::Error),
 
     #[error("failed to encode a message for the status channel")]
     Encode(#[from] bincode::error::EncodeError),
@@ -190,7 +201,32 @@ impl SupervisorEnd {
     /// Waits for the wrapper's answer, which must be `expected`. Fails when the wrapper closed its
     /// end, for example because it was killed.
     pub fn recv_answer(&self, expected: Answer) -> Result<(), ChannelError> {
-        match self.socket.recv_record(MsgFlags::empty())? {
+        Self::check_answer(self.socket.recv_record(MsgFlags::empty())?, expected)
+    }
+
+    /// Like [`Self::recv_answer`], but waits on the runtime, so that the supervisor keeps
+    /// reporting the program's stops and continues meanwhile. The wrapper can only answer once the
+    /// supervisor has continued it after a stop of the program, see [`crate::wrapper`].
+    pub async fn wait_answer(&self, expected: Answer) -> Result<(), ChannelError> {
+        // SAFETY: the registration lives in this function, while `self` keeps the socket open.
+        let socket =
+            unsafe { AsyncFd::register_with_interest(self.socket.0.as_fd(), Interest::READABLE) }
+                .map_err(io::Error::from)?;
+        loop {
+            let mut ready = socket.readable().await?;
+            match self.socket.recv_record(MsgFlags::MSG_DONTWAIT) {
+                Err(ChannelError::Socket(Errno::EAGAIN)) => ready.clear_ready(),
+                received => return Self::check_answer(received?, expected),
+            }
+        }
+    }
+
+    /// Checks that a received answer is `expected`.
+    fn check_answer(
+        received: Option<(Answer, Option<OwnedFd>)>,
+        expected: Answer,
+    ) -> Result<(), ChannelError> {
+        match received {
             Some((answer, _)) if answer == expected => Ok(()),
             Some((received, _)) => Err(ChannelError::UnexpectedAnswer { expected, received }),
             None => Err(ChannelError::Closed),

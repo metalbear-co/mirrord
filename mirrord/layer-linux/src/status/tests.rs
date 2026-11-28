@@ -88,11 +88,20 @@ fn answers_round_trip() {
         wrapper.send_answer(Answer::Forwarded).unwrap();
         supervisor.recv_answer(Answer::Forwarded).unwrap();
 
+        wrapper.send_answer(Answer::Forwarded).unwrap();
+        assert_matches!(
+            supervisor.recv_answer(Answer::SessionReported),
+            Err(ChannelError::UnexpectedAnswer {
+                expected: Answer::SessionReported,
+                received: Answer::Forwarded,
+            })
+        );
+
         supervisor
     };
 
     assert_matches!(
-        supervisor.recv_answer(Answer::Forwarded),
+        supervisor.recv_answer(Answer::SessionReported),
         Err(ChannelError::Closed)
     );
 }
