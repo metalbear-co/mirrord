@@ -24,7 +24,6 @@ mirrord-layer-core.workspace = true
 mirrord-layer-macro.workspace = true
 mirrord-intproxy-protocol.workspace = true
 mirrord-layer-lib.workspace = true
-mirrord-progress.workspace = true
 
 base64.workspace = true
 bincode.workspace = true

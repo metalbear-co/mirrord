@@ -11,6 +11,7 @@ pub mod macros;
 pub mod mutex;
 pub mod process;
 pub mod proxy_connection;
+pub mod ready;
 pub mod setup;
 pub mod skip;
 pub mod socket;
