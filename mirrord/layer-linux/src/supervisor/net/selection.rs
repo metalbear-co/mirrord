@@ -2,7 +2,11 @@
 //! `feature.network.outgoing`.
 //!
 //! The traffic to a magic nameserver of the mocked `resolv.conf` goes to the supervisor's DNS
-//! server, whatever the configuration says, see [`super::super::dns`].
+//! server, whatever the configuration says, see [`super::super::dns`]. The traffic to the real
+//! nameservers stays local, because it's the machine's own DNS: the queries to a local stub
+//! resolver, such as systemd-resolved's `127.0.0.53`, must not go to the pod's loopback address
+//! when `ignore_localhost` is off. A program sends its queries to the real nameservers when
+//! `feature.network.dns` is off, or when it doesn't read `resolv.conf`.
 //!
 //! A connection, or a datagram, to another address goes through the remote unless one of these
 //! keeps it local, in this order:
@@ -178,6 +182,13 @@ impl Net {
     ) -> Result<Destination, E> {
         if let Some(route) = self.dns_route(addr) {
             return Ok(Destination::Dns(route));
+        }
+        if self
+            .resolv_conf
+            .as_ref()
+            .is_some_and(|resolv_conf| resolv_conf.is_nameserver(addr))
+        {
+            return Ok(Destination::Local);
         }
 
         let protocol = traffic.protocol();

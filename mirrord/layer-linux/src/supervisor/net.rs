@@ -103,7 +103,7 @@ use tokio::{io::Interest, sync::watch, time::Instant};
 use self::incoming::{Acceptor, Bound, Subscription, SubscriptionKey};
 use super::{
     Call,
-    dns::{DnsRoute, Redirection},
+    dns::{DnsRoute, RealResolvConf, Redirection},
     notify::Response,
     proxy::ProxyClient,
     sockdiag::SockEvent,
@@ -484,6 +484,9 @@ pub struct Net {
     /// The redirection of the traffic to the magic nameservers of the mocked `resolv.conf` to the
     /// DNS server, see [`super::dns`]. [`None`] when `feature.network.dns` is off.
     dns: Option<Redirection>,
+
+    /// The real `resolv.conf`, whose nameservers' traffic stays local, see [`selection`].
+    resolv_conf: Option<Rc<RealResolvConf>>,
 }
 
 /// How a socket syscall completes, see [`Net::handle`].
@@ -781,11 +784,13 @@ fn is_connected_or_listening(sock: &SockRef<'_>) -> io::Result<bool> {
 impl Net {
     /// * `status` - see [`Self::status`].
     /// * `dns` - see [`Self::dns`].
+    /// * `resolv_conf` - see [`Self::resolv_conf`].
     pub fn new(
         setup: &'static LayerSetup,
         proxy: ProxyClient,
         status: Rc<SupervisorEnd>,
         dns: Option<Redirection>,
+        resolv_conf: Option<Rc<RealResolvConf>>,
     ) -> Self {
         Self {
             sockets: RefCell::default(),
@@ -794,6 +799,7 @@ impl Net {
             setup,
             status,
             dns,
+            resolv_conf,
         }
     }
 
