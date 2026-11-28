@@ -895,7 +895,8 @@ where
 /// The data syscalls on remote files defer their writes, like the buffer of a `stat`, to the
 /// delivery, which does the validity check, the writes and the response in one step. So no
 /// handler has to place the check right before its writes itself, and the results of a thread
-/// that is gone are never written.
+/// that is gone are never written. Only the reads write their data themselves, because the count
+/// that they return depends on how much of it the program's memory takes, see [`remote`].
 #[derive(Debug)]
 pub struct Reply {
     pub response: Response,

@@ -27,6 +27,13 @@
 //!
 //! [`Remote::emulate`] emulates these syscalls with the intproxy:
 //!
+//! - `read`, `readv`, `write`, `writev` and `lseek` at the remote cursor (`ReadFileRequest`,
+//!   `WriteFileRequest`, `SeekFileRequest`), as the `LD_PRELOAD` layer does. So the descriptions
+//!   that `fork` and `dup` share have one offset, as in POSIX. The syscalls that use the cursor of
+//!   a dummy run one after another, as the kernel runs them with `f_pos_lock`.
+//! - `pread64`, `pwrite64`, `preadv`, `pwritev`, `preadv2` and `pwritev2`
+//!   (`ReadLimitedFileRequest`, `WriteLimitedFileRequest`), and at the cursor for the offset -1
+//!   of `preadv2` and `pwritev2`. `file::RwArgs::decode` checks their `RWF_*` flags.
 //! - `fstat`, and `newfstatat` and `statx` with `AT_EMPTY_PATH` and an empty or NULL path
 //!   (`XstatRequest` by descriptor), and `fstatfs` (`XstatFsRequestV2`).
 //! - `ftruncate`, `fchmod`, `fchown` and `futimens`, which is `utimensat` with a NULL path, or
@@ -38,12 +45,46 @@
 //!   remote paths local, as in the `LD_PRELOAD` layer. The kernel allows them on a descriptor that
 //!   is open only for reading, and the dummy doesn't record whether the configuration keeps a
 //!   write to its path local.
+//! - `mmap` of a dummy, private, or shared and read-only: the supervisor fills the mapped range of
+//!   the memfd with the file's content through the anchor, and the syscall then continues. A
+//!   shared mapping of a dummy that the program opened writable fails with `ENODEV`, even without
+//!   `PROT_WRITE`, because `mprotect` could make the mapping writable without a trap, and its
+//!   writes would never reach the remote file. An existing mapping doesn't see later changes,
+//!   neither remote ones nor those of `write`. Limitation: the kernel maps whatever the descriptor
+//!   refers to when the syscall continues. So when another thread replaces the dummy with another
+//!   dummy (`dup2`) in between, the mapping shows the other dummy's memfd, which is empty unless
+//!   that dummy was mapped before, and an access gets `SIGBUS`. The `LD_PRELOAD` layer maps an
+//!   empty file for every remote descriptor.
 //! - `fcntl(F_SETFL)`, which the supervisor executes on its own copy of the program's descriptor
 //!   to learn whether the writes append (see [`Dummy::set_status`]).
 //! - `fallocate` fails with `EOPNOTSUPP`, and the `f*xattr` syscalls fail with `ENOTSUP`.
 //!
 //! `fchownat`, `fchmodat2` and `faccessat2` with `AT_EMPTY_PATH` on dummies are path syscalls,
 //! which [`super::files`] emulates through [`Remote::lookup`].
+//!
+//! The data syscalls enforce the access mode that the program asked for, with `EBADF` like the
+//! kernel, because the remote file may be open for more, for example writable to create it with
+//! `O_CREAT`. When the program opened the file with `O_APPEND`, the remote file appends every
+//! write, so the writes need no other request. When `F_SETFL` puts a description into append mode
+//! later, the supervisor moves the description's writes to the end of the file, with a seek to the
+//! end before each write. The protocol has no request that does both together, so such a write
+//! can land at the same offset as a write through another remote descriptor of the file, for
+//! example of another open of the file, and overwrite it, where the kernel appends both. A
+//! description that `F_SETFL` takes out of append mode, or a `pwritev2` with `RWF_NOAPPEND`, still
+//! appends, because the protocol can't change how the remote file is open.
+//!
+//! The reads and writes consist of requests of at most [`CHUNK`] bytes. A write continues until it
+//! has written everything, as on a local regular file. The exception is an appending write, which
+//! stops after the first request, so that the write is short, as POSIX allows. Otherwise the
+//! writes through other remote descriptors of the file could append between two requests and
+//! split the written data, where the kernel appends it in one piece. A read continues until it has
+//! the count or reaches the end of the file, but it stops after [`MAX_READ`] bytes, so a larger
+//! read is short. Signals don't interrupt reads and writes: the supervisor holds the thread until
+//! the syscall completes, and the thread gets its signals right after the reply (see
+//! [`Call::handle_file`]). The supervisor writes the results into the program's memory when it
+//! delivers the reply (see [`super::Reply`]), except for the data of the reads. It writes those
+//! while it still holds the cursor, so that the bytes that a partly unmapped buffer doesn't take
+//! stay to be read again, as in the kernel.
 //!
 //! An error of the intproxy becomes the errno that the intproxy reports. Every request has a
 //! deadline ([`ProxyClient::request_in_time`]), after which the syscall fails with `EIO`.
@@ -151,6 +192,13 @@ mod registry;
 /// The prefix of the dummies' memfd names. `/proc/<pid>/fd/<n>` shows `/memfd:<name> (deleted)`.
 pub const DUMMY_NAME_PREFIX: &str = "mirrord-remote-";
 
+/// The maximum number of bytes that a single remote read or write request carries.
+pub const CHUNK: usize = 1024 * 1024;
+
+/// The maximum number of bytes that a single emulated read returns, so that a huge `count` doesn't
+/// exhaust the supervisor's memory. A larger read is short.
+pub const MAX_READ: usize = 16 * CHUNK;
+
 /// How often the supervisor probes the dummies without an inotify watch (see the module's docs).
 pub const UNWATCHED_PROBE_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -238,6 +286,10 @@ pub struct Dummy {
     /// The supervisor's own description of the memfd (see the module's docs).
     anchor: File,
 
+    /// The lock that makes the syscalls that use the remote cursor run one after another, like
+    /// the kernel's `f_pos_lock`.
+    cursor: tokio::sync::Mutex<()>,
+
     /// The state of the remote directory stream, for the dummy of a directory.
     dir: Option<tokio::sync::Mutex<DirState>>,
 }
@@ -258,8 +310,23 @@ impl Dummy {
         self.dir.is_some()
     }
 
+    fn readable(&self) -> bool {
+        matches!(self.flags & libc::O_ACCMODE, libc::O_RDONLY | libc::O_RDWR)
+    }
+
     fn writable(&self) -> bool {
         matches!(self.flags & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR)
+    }
+
+    /// Whether the program's description is in append mode now.
+    fn appends(&self) -> bool {
+        self.appending.get()
+    }
+
+    /// Whether the remote file appends every write itself, because the program opened it with
+    /// `O_APPEND`.
+    fn remote_appends(&self) -> bool {
+        self.flags & libc::O_APPEND != 0
     }
 }
 
@@ -375,7 +442,18 @@ impl Remote {
         }
 
         let fd_arg = match nr {
-            libc::SYS_fstat
+            libc::SYS_read
+            | libc::SYS_write
+            | libc::SYS_readv
+            | libc::SYS_writev
+            | libc::SYS_pread64
+            | libc::SYS_pwrite64
+            | libc::SYS_preadv
+            | libc::SYS_pwritev
+            | libc::SYS_preadv2
+            | libc::SYS_pwritev2
+            | libc::SYS_lseek
+            | libc::SYS_fstat
             | libc::SYS_fstatfs
             | libc::SYS_ftruncate
             | libc::SYS_fchmod
@@ -386,6 +464,12 @@ impl Remote {
             | libc::SYS_flistxattr
             | libc::SYS_fremovexattr => 0,
             libc::SYS_fcntl if call.arg(1) as i32 == libc::F_SETFL => 0,
+            libc::SYS_mmap => {
+                if call.arg(3) as i32 & libc::MAP_ANONYMOUS != 0 {
+                    return Classified::Continue;
+                }
+                4
+            }
             _ => return Classified::Other,
         };
 
@@ -434,6 +518,25 @@ impl Remote {
         };
 
         let reply = match call.notif.nr {
+            libc::SYS_read
+            | libc::SYS_pread64
+            | libc::SYS_readv
+            | libc::SYS_preadv
+            | libc::SYS_preadv2 => {
+                let args = file::RwArgs::decode(call)?;
+                self.read(call, dummy, args.offset, args.segments).await?
+            }
+            libc::SYS_write
+            | libc::SYS_pwrite64
+            | libc::SYS_writev
+            | libc::SYS_pwritev
+            | libc::SYS_pwritev2 => {
+                let args = file::RwArgs::decode(call)?;
+                self.write(call, dummy, args).await?
+            }
+            libc::SYS_lseek => {
+                Response::Return(self.lseek(dummy, arg(1) as i64, arg(2) as i32).await?).into()
+            }
             libc::SYS_fstat => self.stat(dummy, arg(1), None).await?,
             libc::SYS_newfstatat => self.stat(dummy, arg(2), None).await?,
             libc::SYS_statx => self.stat(dummy, arg(4), Some(arg(3) as u32)).await?,
@@ -494,6 +597,7 @@ impl Remote {
                 };
                 futimens(times).await?
             }
+            libc::SYS_mmap => self.mmap(call, dummy).await?,
             libc::SYS_fcntl => dummy.set_status(call).into(),
             libc::SYS_fallocate => return Err(Errno::EOPNOTSUPP.into()),
             libc::SYS_fgetxattr
@@ -515,7 +619,7 @@ impl Remote {
 impl Dummy {
     /// `fcntl(F_SETFL)` on the dummy. The supervisor executes it on a copy of the program's
     /// descriptor, so that it learns the new status flags of the description, and with them
-    /// whether the writes append.
+    /// whether the writes append (see [`Self::appends`]).
     ///
     /// The remote file keeps the `O_APPEND` that the program opened it with (see the module's
     /// docs).

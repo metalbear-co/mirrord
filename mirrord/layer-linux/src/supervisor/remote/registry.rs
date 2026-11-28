@@ -122,6 +122,7 @@ impl Remote {
             flags,
             appending: Cell::new(flags & libc::O_APPEND != 0),
             anchor,
+            cursor: tokio::sync::Mutex::new(()),
             dir,
         });
 
