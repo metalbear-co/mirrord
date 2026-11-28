@@ -64,6 +64,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{
     signal::unix::{Signal, SignalKind, signal},
     sync::oneshot,
+    time::Instant,
 };
 
 use self::{
@@ -84,6 +85,7 @@ pub(crate) mod launch;
 mod memory;
 mod notify;
 mod proxy;
+mod wait;
 
 #[cfg(test)]
 mod tests;
@@ -532,6 +534,9 @@ pub struct Call {
     notif: Notification,
 
     mem: Memory,
+
+    /// The time at which the supervisor received the notification, see [`wait`].
+    trapped_at: Instant,
 }
 
 impl Call {
@@ -541,6 +546,7 @@ impl Call {
             listener,
             mem: Memory::new(notif.tid),
             notif,
+            trapped_at: Instant::now(),
         }
     }
 
