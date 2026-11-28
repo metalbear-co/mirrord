@@ -38,13 +38,28 @@ use tokio::{
     sync::watch,
 };
 
+use crate::Layer;
+
 pub struct TestIntProxy {
     codec: Framed<TcpStream, DaemonCodec>,
     num_connections: u64,
+
+    /// The layer that the app runs under.
+    #[expect(
+        dead_code,
+        reason = "the seccomp layer sends the agent no requests to expect"
+    )]
+    layer: Layer,
 }
 
 impl TestIntProxy {
+    /// Starts the intproxy for an app under the `LD_PRELOAD` layer, see [`Self::for_layer`].
     pub async fn new(listener: TcpListener, config: Option<&Path>) -> Self {
+        Self::for_layer(listener, config, Layer::Preload).await
+    }
+
+    /// Starts the intproxy for an app under `layer`.
+    pub async fn for_layer(listener: TcpListener, config: Option<&Path>, layer: Layer) -> Self {
         let fake_agent_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let fake_agent_address = fake_agent_listener.local_addr().unwrap();
         let mut context = ConfigContext::default();
@@ -93,6 +108,7 @@ impl TestIntProxy {
         Self {
             codec,
             num_connections: 0,
+            layer,
         }
     }
 
@@ -230,8 +246,9 @@ impl TestIntProxy {
         listener: TcpListener,
         app_port: u16,
         config: Option<&Path>,
+        layer: Layer,
     ) -> Self {
-        let mut res = Self::new(listener, config).await;
+        let mut res = Self::for_layer(listener, config, layer).await;
 
         let msg = res.recv().await;
         println!("Got first message from library: {:?}", msg);
