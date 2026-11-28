@@ -18,6 +18,8 @@
 //! `io_uring_setup` fails with `ENOSYS`, because the operations of an io_uring don't go through
 //! the filter, so a program could use one to bypass it.
 //!
+//! The checks of the syscalls are a binary search over their numbers, see [`dispatch`].
+//!
 //! Only the native ABI of the architecture is supported, x86-64 or AArch64. The syscalls of other
 //! ABIs (i386 and x32 on x86-64, AArch32 on AArch64) fail with `ENOSYS`, because their syscall
 //! numbers differ, so the filter can't tell what they are.
@@ -157,8 +159,8 @@ const DENY: &[libc::c_long] = &[libc::SYS_io_uring_setup];
 
 const LOAD: u32 = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
 const JEQ: u32 = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
-#[cfg(target_arch = "x86_64")]
 const JGE: u32 = libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K;
+const JA: u32 = libc::BPF_JMP | libc::BPF_JA;
 const JSET: u32 = libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K;
 const RET: u32 = libc::BPF_RET | libc::BPF_K;
 
@@ -189,6 +191,44 @@ pub fn build(trap_data: bool) -> Vec<libc::sock_filter> {
     let ret_notify = stmt(RET, libc::SECCOMP_RET_USER_NOTIF);
     let ret_enosys = stmt(RET, libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32);
 
+    let data = if trap_data { NOTIFY_DATA } else { &[] };
+
+    // The checks of the syscalls, each of which expects the syscall number in the accumulator,
+    // and ends with a return.
+    let mut checks: Vec<(u32, Vec<libc::sock_filter>)> = data
+        .iter()
+        .chain(NOTIFY_PATHS)
+        .chain(LEGACY_PATHS)
+        .chain(NOTIFY_EXEC)
+        .map(|&nr| (nr as u32, vec![ret_notify]))
+        .collect();
+    checks.extend(DENY.iter().map(|&nr| (nr as u32, vec![ret_enosys])));
+
+    if trap_data {
+        // `fcntl(F_SETFL)`, which may change the `O_APPEND` of a dummy.
+        let fcntl = vec![
+            stmt(LOAD, data_arg_lo(1)),
+            jump(JEQ, libc::F_SETFL as u32, 0, 1),
+            ret_notify,
+            ret_allow,
+        ];
+        checks.push((libc::SYS_fcntl as u32, fcntl));
+    }
+
+    // `mmap` of a file: `MAP_ANONYMOUS` isn't set in `args[3]`, and `args[4]`, an `int` for the
+    // kernel, isn't -1.
+    if trap_data {
+        let check = vec![
+            stmt(LOAD, data_arg_lo(3)),
+            jump(JSET, libc::MAP_ANONYMOUS as u32, 3, 0),
+            stmt(LOAD, data_arg_lo(4)),
+            jump(JEQ, u32::MAX, 1, 0),
+            ret_notify,
+            ret_allow,
+        ];
+        checks.push((libc::SYS_mmap as u32, check));
+    }
+
     let mut program = vec![
         // The syscall's ABI, an `AUDIT_ARCH_*`.
         stmt(LOAD, mem::offset_of!(libc::seccomp_data, arch) as u32),
@@ -206,45 +246,45 @@ pub fn build(trap_data: bool) -> Vec<libc::sock_filter> {
         program.extend([jump(JGE, X32_SYSCALL_BIT, 0, 1), ret_enosys]);
     }
 
-    // The most frequent first, every `read` and `write` of the program. Each syscall matches one
-    // check at most, so the order of the checks doesn't change the result.
-    let data = if trap_data { NOTIFY_DATA } else { &[] };
-    for &nr in data
-        .iter()
-        .chain(NOTIFY_PATHS)
-        .chain(LEGACY_PATHS)
-        .chain(NOTIFY_EXEC)
-    {
-        program.extend([jump(JEQ, nr as u32, 0, 1), ret_notify]);
-    }
-
-    for &nr in DENY {
-        program.extend([jump(JEQ, nr as u32, 0, 1), ret_enosys]);
-    }
-
-    // `mmap` of a file: `MAP_ANONYMOUS` isn't set in `args[3]`, and `args[4]`, an `int` for the
-    // kernel, isn't -1.
-    if trap_data {
-        program.extend([
-            // `fcntl(F_SETFL)`, which may change the `O_APPEND` of a dummy.
-            jump(JEQ, libc::SYS_fcntl as u32, 0, 4),
-            stmt(LOAD, data_arg_lo(1)),
-            jump(JEQ, libc::F_SETFL as u32, 0, 1),
-            ret_notify,
-            ret_allow,
-            jump(JEQ, libc::SYS_mmap as u32, 0, 6),
-            stmt(LOAD, data_arg_lo(3)),
-            jump(JSET, libc::MAP_ANONYMOUS as u32, 3, 0),
-            stmt(LOAD, data_arg_lo(4)),
-            jump(JEQ, u32::MAX, 1, 0),
-            ret_notify,
-            ret_allow,
-        ]);
-    }
-
-    program.push(ret_allow);
+    checks.sort_unstable_by_key(|(nr, _)| *nr);
+    program.extend(dispatch(&checks));
 
     program
+}
+
+/// The code that runs the check of the syscall in the accumulator among `checks`, which are
+/// sorted by syscall number, and allows the syscalls without one.
+///
+/// A binary search over the syscall numbers, so that every syscall, even a frequent one that
+/// isn't trapped, takes a few comparisons, rather than one for each check before its own. The
+/// kernel caches the verdict of a syscall whose check doesn't look at its arguments, but runs the
+/// program for every call of the others, like `sendto`, `recvfrom`, `mmap` and `socket`.
+fn dispatch(checks: &[(u32, Vec<libc::sock_filter>)]) -> Vec<libc::sock_filter> {
+    /// The maximum number of checks that the code makes one after the other, rather than splitting
+    /// them.
+    const LINEAR_CHECKS: usize = 4;
+
+    let mut code = Vec::new();
+    if checks.len() <= LINEAR_CHECKS {
+        for (nr, check) in checks {
+            let skip = u8::try_from(check.len()).expect("a check is shorter than 256 instructions");
+            code.push(jump(JEQ, *nr, 0, skip));
+            code.extend_from_slice(check);
+        }
+        code.push(stmt(RET, libc::SECCOMP_RET_ALLOW));
+        return code;
+    }
+
+    let (low, high) = checks.split_at(checks.len() / 2);
+    let (split, _) = high.first().expect("the upper half has checks");
+    let low = dispatch(low);
+    let high = dispatch(high);
+    // Jumps past the code of `low` for the syscall numbers from the first check of `high` on.
+    code.extend([jump(JGE, *split, 0, 1), stmt(JA, low.len() as u32)]);
+    code.extend(low);
+    code.extend(high);
+
+    code
 }
 
 /// Installs the program in the calling thread, and returns the listener of its notifications.
