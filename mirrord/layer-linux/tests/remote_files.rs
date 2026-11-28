@@ -1013,6 +1013,14 @@ impl Scripted {
         Self::start(dir, command, RUN_TIMEOUT).await
     }
 
+    /// Starts `sh -c <script>`, see [`Self::start`].
+    async fn shell(script: &str, remote_timeout: Duration) -> Self {
+        let dir = RunDir::new();
+        let command = dir.command(["sh", "-c", script]);
+
+        Self::start(dir, command, remote_timeout).await
+    }
+
     /// Waits up to 10 seconds for a line of the stdout that starts with `prefix`, and returns the
     /// line. Kills the run and fails the test when no such line comes.
     fn line(&mut self, prefix: &str) -> String {
@@ -1048,6 +1056,55 @@ impl Scripted {
             ..Served::default()
         })
         .await
+    }
+
+    /// Answers the stats of `path` with the file type `kind`, an `S_IF*` value, until the open of
+    /// `path` comes, and leaves the open unanswered.
+    async fn expect_open(&mut self, path: &str, kind: u32) {
+        loop {
+            match self.intproxy.recv().await {
+                ClientMessage::FileRequest(FileRequest::Xstat(XstatRequest {
+                    path: Some(stated),
+                    ..
+                })) if stated == Path::new(path) => {
+                    let metadata = MetadataInternal {
+                        mode: kind | 0o755,
+                        ..Default::default()
+                    };
+                    self.intproxy
+                        .send(DaemonMessage::File(FileResponse::Xstat(Ok(
+                            XstatResponse { metadata },
+                        ))))
+                        .await;
+                }
+                ClientMessage::FileRequest(FileRequest::Open(OpenFileRequest {
+                    path: opened,
+                    ..
+                })) if opened == Path::new(path) => break,
+                other => panic!("expected the open of {path}, got {other:?}"),
+            }
+        }
+    }
+
+    /// Answers an open with the remote descriptor `fd`.
+    async fn answer_open(&mut self, fd: u64) {
+        self.intproxy
+            .send(DaemonMessage::File(FileResponse::Open(Ok(
+                OpenFileResponse { fd },
+            ))))
+            .await;
+    }
+
+    /// Expects the close of the remote descriptor `fd` within [`RELEASE_TIMEOUT`].
+    async fn expect_close(&mut self, fd: u64) {
+        match tokio::time::timeout(RELEASE_TIMEOUT, self.intproxy.recv()).await {
+            Ok(message) => assert_eq!(
+                message,
+                ClientMessage::FileRequest(FileRequest::Close(CloseFileRequest { fd })),
+                "expected the close of the remote file"
+            ),
+            Err(_) => panic!("the supervisor didn't close the remote file {fd}"),
+        }
     }
 }
 
@@ -1431,4 +1488,139 @@ async fn hung_read_stops_for_a_debugger_after_the_timeout() {
     assert!(detached, "PTRACE_DETACH failed\n{outcome}");
     outcome.expect_stop_after_timeout(stopped, TIMEOUT);
     outcome.expect_hung_read_continued(TIMEOUT);
+}
+
+/// When the answer to an open arrives after the open has timed out, the supervisor closes the
+/// remote file that the answer opened, both for a file and for a directory. The tools report the
+/// failed opens with their exit codes: `cat` with 1, and `ls` with 2.
+#[rstest]
+#[case::file("cat", libc::S_IFREG, 1)]
+#[case::directory("ls", libc::S_IFDIR, 2)]
+#[tokio::test(flavor = "multi_thread")]
+async fn late_open_is_closed(#[case] tool: &str, #[case] kind: u32, #[case] code: i32) {
+    const FD: u64 = 0x51;
+    let script = format!("{tool} /remote/slow; echo code=$?; sleep 6");
+    let mut scripted = Scripted::shell(&script, Duration::from_millis(300)).await;
+    scripted.expect_open("/remote/slow", kind).await;
+    let line = scripted.line("code=");
+    scripted.answer_open(FD).await;
+    scripted.expect_close(FD).await;
+    let outcome = scripted.running.kill();
+    assert_eq!(
+        line,
+        format!("code={code}"),
+        "`{tool}` should fail with {code}\n{outcome}"
+    );
+}
+
+/// The supervisor closes the remote file that it opened for a thread when the thread is killed
+/// while the open still waits for a later request. Here the later request is the `FdOpenDir` of a
+/// directory, which the test doesn't answer, and the remote timeout doesn't pass during the test.
+#[tokio::test(flavor = "multi_thread")]
+async fn open_of_a_killed_thread_is_closed() {
+    const FD: u64 = 0x52;
+    let script = "ls /remote/hangdir & echo \"ls $!\"; wait; echo waited; sleep 30";
+    let mut scripted = Scripted::shell(script, Duration::from_secs(60)).await;
+    scripted.expect_open("/remote/hangdir", libc::S_IFDIR).await;
+    scripted.answer_open(FD).await;
+    let message = scripted.intproxy.consume_xstats().await;
+    assert_matches!(
+        message,
+        ClientMessage::FileRequest(FileRequest::FdOpenDir(FdOpenDirRequest { remote_fd: FD })),
+        "expected the directory stream of the directory"
+    );
+
+    let line = scripted.line("ls ");
+    let ls = Pid::from_raw(line["ls ".len()..].parse().unwrap());
+    kill(ls, Signal::SIGKILL).expect("kill `ls`");
+    scripted.line("waited");
+    scripted.expect_close(FD).await;
+    scripted.running.kill();
+}
+
+/// An open of a remote file at the program's `RLIMIT_NOFILE` fails with `EMFILE`, because the
+/// kernel can't install the dummy descriptor, and the supervisor closes the remote file again.
+/// As in the kernel, an open that would truncate or create the file fails before it does so, so
+/// no such open reaches the remote. This also holds at a mapped local path, which the supervisor
+/// opens itself. The limit applies to the subshells only, so that the shell can run `sleep`
+/// afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn open_at_the_descriptor_limit_fails_with_emfile() {
+    const FD: u64 = 0x57;
+    let dir = RunDir::new();
+    let local = dir.path().join("local");
+    fs::create_dir(&local).unwrap();
+    fs::write(local.join("file.txt"), HELLO_CONTENT).unwrap();
+
+    let mut config = config();
+    config.feature.fs.mapping = Some(HashMap::from([(
+        "^/mapped".to_owned(),
+        local.to_str().unwrap().to_owned(),
+    )]));
+    let script = r#"
+(ulimit -n 3; read -r line < /remote/hello.txt; echo "read=$?")
+(ulimit -n 3; true > /remote/hello.txt; echo "truncate=$?")
+(ulimit -n 3; true > /remote/data/created.txt; echo "create=$?")
+(ulimit -n 3; true > /mapped/file.txt; echo "mapped-truncate=$?")
+(ulimit -n 3; true > /mapped/created.txt; echo "mapped-create=$?")
+sleep 30
+"#;
+    let mut command = dir.command(["sh", "-c", script]);
+    set_config(&mut command, &config);
+    let mut scripted = Scripted::start(dir, command, RUN_TIMEOUT).await;
+    scripted
+        .intproxy
+        .expect_file_open_for_reading(HELLO, FD)
+        .await;
+    scripted.expect_close(FD).await;
+
+    // Any other request fails the test.
+    let Scripted {
+        mut intproxy,
+        mut running,
+        _dir,
+    } = scripted;
+    let running = intproxy
+        .serve_files(
+            &[],
+            tokio::task::spawn_blocking(move || {
+                running.wait_for_line("mapped-create=", Duration::from_secs(10));
+                running
+            }),
+        )
+        .await
+        .unwrap();
+    let outcome = running.kill();
+
+    let succeeded = [
+        "read=0",
+        "truncate=0",
+        "create=0",
+        "mapped-truncate=0",
+        "mapped-create=0",
+    ];
+    assert!(
+        outcome.stdout.contains("mapped-create="),
+        "the opens didn't end\n{outcome}"
+    );
+    for line in succeeded {
+        assert!(
+            !outcome.stdout.lines().contains(&line),
+            "an open succeeded at the descriptor limit: {line}\n{outcome}"
+        );
+    }
+    assert_eq!(
+        outcome.stderr().matches("Too many open files").count(),
+        5,
+        "the shell should report EMFILE for each open\n{outcome}"
+    );
+    assert_eq!(
+        fs::read_to_string(local.join("file.txt")).ok().as_deref(),
+        Some(HELLO_CONTENT),
+        "a failed open truncated the mapped local file\n{outcome}"
+    );
+    assert!(
+        !local.join("created.txt").exists(),
+        "a failed open created the mapped local file\n{outcome}"
+    );
 }
