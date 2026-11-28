@@ -10,7 +10,7 @@ use mirrord_layer_tests::*;
 /// does too.
 #[rstest]
 #[tokio::test]
-async fn sendfile_partial() {
+async fn sendfile_partial(#[values(Layer::Preload, Layer::Seccomp)] layer: Layer) {
     let _tracing = init_tracing();
 
     let dir = tempfile::tempdir().unwrap();
@@ -28,7 +28,7 @@ async fn sendfile_partial() {
         .expect("failed to save layer config to tmp file");
 
     let (mut test_process, mut intproxy) = Application::SendfilePartial
-        .start_process(Layer::Preload, Default::default(), Some(&config_path))
+        .start_process(layer, Default::default(), Some(&config_path))
         .await;
 
     assert_eq!(intproxy.try_recv().await, None);

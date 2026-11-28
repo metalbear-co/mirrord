@@ -8,35 +8,28 @@ use mirrord_layer_tests::*;
 
 /// Verify that issue [#2001](https://github.com/metalbear-co/mirrord/issues/2001) is fixed.
 ///
-/// Test the `readdir` (linux and macos) and `readdir64` (linux) hooks.
+/// The program lists a remote directory with `readdir` and, on Linux, `readdir64`, and gets the
+/// directory's entries.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn test_issue2001(#[values(Application::RustIssue2001)] application: Application) {
+async fn test_issue2001(
+    #[case] layer: Layer,
+    #[values(Application::RustIssue2001)] application: Application,
+) {
     let (mut test_process, mut intproxy) = application
         .start_process(
-            Layer::Preload,
+            layer,
             vec![("MIRRORD_FILE_READ_WRITE_PATTERN", "/tmp")],
             None,
         )
         .await;
 
-    intproxy
-        .expect_file_open_with_options(
-            "/tmp",
-            10,
-            OpenOptionsInternal {
-                read: true,
-                write: false,
-                append: false,
-                truncate: false,
-                create: false,
-                create_new: false,
-            },
-        )
-        .await;
+    intproxy.expect_dir_open("/tmp", 10).await;
 
     assert_eq!(
-        intproxy.recv().await,
+        intproxy.consume_xstats().await,
         ClientMessage::FileRequest(FileRequest::FdOpenDir(FdOpenDirRequest { remote_fd: 10 }))
     );
 
@@ -47,7 +40,7 @@ async fn test_issue2001(#[values(Application::RustIssue2001)] application: Appli
         .await;
 
     assert_eq!(
-        intproxy.recv().await,
+        intproxy.consume_xstats().await,
         ClientMessage::FileRequest(FileRequest::ReadDirBatch(ReadDirBatchRequest {
             remote_fd: 11,
             amount: 128
@@ -75,6 +68,8 @@ async fn test_issue2001(#[values(Application::RustIssue2001)] application: Appli
             },
         ))))
         .await;
+
+    intproxy.answer_dir_end(10, 11).await;
 
     test_process.wait_assert_success().await;
     test_process

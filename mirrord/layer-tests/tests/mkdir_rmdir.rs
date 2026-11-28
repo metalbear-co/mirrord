@@ -8,14 +8,16 @@ use mirrord_layer_tests::*;
 
 /// Test for the [`libc::mkdir`], [`libc::mkdirat`] and [`libc::rmdir`] hooks.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn mkdir_rmdir(config_dir: &Path) {
+async fn mkdir_rmdir(#[case] layer: Layer, config_dir: &Path) {
     let _tracing = init_tracing();
     let application = Application::MkdirRmdir;
     let config_path = config_dir.join("fs.json");
 
     let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, Default::default(), Some(&config_path))
+        .start_process(layer, Default::default(), Some(&config_path))
         .await;
 
     println!("waiting for MakeDirRequest.");

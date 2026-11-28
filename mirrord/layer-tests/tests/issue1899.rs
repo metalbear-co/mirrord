@@ -10,11 +10,16 @@ use mirrord_layer_tests::*;
 ///
 /// Test the `opendir` hook by calling it and asserting that `*DIR` is not `null`.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn test_issue1899(#[values(Application::RustIssue1899)] application: Application) {
+async fn test_issue1899(
+    #[case] layer: Layer,
+    #[values(Application::RustIssue1899)] application: Application,
+) {
     let (mut test_process, mut intproxy) = application
         .start_process(
-            Layer::Preload,
+            layer,
             vec![("MIRRORD_FILE_READ_WRITE_PATTERN", "/tmp")],
             None,
         )
@@ -22,23 +27,10 @@ async fn test_issue1899(#[values(Application::RustIssue1899)] application: Appli
 
     let fd = 1;
 
-    intproxy
-        .expect_file_open_with_options(
-            "/tmp",
-            fd,
-            OpenOptionsInternal {
-                read: true,
-                write: false,
-                append: false,
-                truncate: false,
-                create: false,
-                create_new: false,
-            },
-        )
-        .await;
+    intproxy.expect_dir_open("/tmp", fd).await;
 
     assert_eq!(
-        intproxy.recv().await,
+        intproxy.consume_xstats().await,
         ClientMessage::FileRequest(FileRequest::FdOpenDir(FdOpenDirRequest { remote_fd: 1 }))
     );
 
@@ -47,6 +39,8 @@ async fn test_issue1899(#[values(Application::RustIssue1899)] application: Appli
             OpenDirResponse { fd: 2 },
         ))))
         .await;
+
+    intproxy.answer_dir_end(fd, 2).await;
 
     test_process.wait_assert_success().await;
     test_process

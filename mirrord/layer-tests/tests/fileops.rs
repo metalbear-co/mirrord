@@ -1,8 +1,6 @@
 #![cfg(target_family = "unix")]
 #![warn(clippy::indexing_slicing)]
 
-#[cfg(target_os = "linux")]
-use core::assert_matches;
 #[cfg(target_os = "macos")]
 use std::{env, fs};
 use std::{env::temp_dir, path::PathBuf};
@@ -28,14 +26,17 @@ fn get_rw_test_file_env_vars() -> Vec<(&'static str, &'static str)> {
 
 /// Verify that mirrord doesn't open remote file if it's the same binary it's running.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn go_self_open(
+    #[case] layer: Layer,
     #[values(GoVersion::GO_1_25, GoVersion::GO_1_26, GoVersion::GO_1_27)] go_version: GoVersion,
 ) {
     let _tracing = init_tracing();
 
     let (mut test_process, mut intproxy) = Application::GoSelfOpen(go_version)
-        .start_process(Layer::Preload, vec![], None)
+        .start_process(layer, vec![], None)
         .await;
 
     assert_eq!(intproxy.try_recv().await, None);
@@ -94,14 +95,19 @@ async fn read_from_mirrord_bin() {
 /// Verifies `pwrite` - if opening a file in write mode and writing to it at an offset of zero
 /// matches the expected bytes written.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn pwrite(#[values(Application::RustFileOps)] application: Application) {
+async fn pwrite(
+    #[case] layer: Layer,
+    #[values(Application::RustFileOps)] application: Application,
+) {
     let _tracing = init_tracing();
 
     // add rw override for the specific path
     let (mut test_process, mut intproxy) = application
         .start_process(
-            Layer::Preload,
+            layer,
             vec![("MIRRORD_FILE_READ_WRITE_PATTERN", "/tmp/test_file.txt")],
             None,
         )
@@ -211,13 +217,18 @@ async fn pwrite(#[values(Application::RustFileOps)] application: Application) {
 /// Verifies `pwrite` - if opening a file in write mode and writing to it at an offset of zero
 /// matches the expected bytes written.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn node_close(#[values(Application::NodeFileOps)] application: Application) {
+async fn node_close(
+    #[case] layer: Layer,
+    #[values(Application::NodeFileOps)] application: Application,
+) {
     let _tracing = init_tracing();
 
     let (mut test_process, mut intproxy) = application
         .start_process(
-            Layer::Preload,
+            layer,
             // add rw override for the specific path
             vec![("MIRRORD_FILE_READ_WRITE_PATTERN", "/tmp/test_file.txt")],
             None,
@@ -242,9 +253,12 @@ async fn node_close(#[values(Application::NodeFileOps)] application: Application
 }
 
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 #[cfg(target_os = "linux")]
 async fn go_stat(
+    #[case] layer: Layer,
     #[values(GoVersion::GO_1_25, GoVersion::GO_1_26, GoVersion::GO_1_27)] go_version: GoVersion,
 ) {
     let _tracing = init_tracing();
@@ -252,7 +266,7 @@ async fn go_stat(
     // add rw override for the specific path
     let (mut test_process, mut intproxy) = Application::GoFileOps(go_version)
         .start_process(
-            Layer::Preload,
+            layer,
             vec![("MIRRORD_FILE_READ_WRITE_PATTERN", "/tmp/test_file.txt")],
             None,
         )
@@ -326,7 +340,7 @@ async fn go_dir(
         .await;
 
     let fd = 1;
-    intproxy.expect_file_open_for_reading("/tmp/foo", fd).await;
+    intproxy.expect_dir_open("/tmp/foo", fd).await;
 
     let mut message = intproxy.recv().await;
     if matches!(message, ClientMessage::FileRequest(FileRequest::Xstat(..))) {
@@ -427,34 +441,27 @@ async fn go_dir(
 }
 
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 #[cfg(target_os = "linux")]
 async fn go_dir_on_linux(
+    #[case] layer: Layer,
     #[values(GoVersion::GO_1_25, GoVersion::GO_1_26, GoVersion::GO_1_27)] go_version: GoVersion,
 ) {
     let _tracing = init_tracing();
 
     let (mut test_process, mut intproxy) = Application::GoDir(go_version)
         .start_process(
-            Layer::Preload,
+            layer,
             vec![("MIRRORD_FILE_READ_ONLY_PATTERN", "/tmp/foo")],
             None,
         )
         .await;
 
     let fd = 1;
-    intproxy.expect_file_open_for_reading("/tmp/foo", fd).await;
 
-    // Go calls a bare syscall, the layer hooks it and sends the request to the agent.
-    assert_matches!(
-        intproxy.recv().await,
-        ClientMessage::FileRequest(FileRequest::GetDEnts64(GetDEnts64Request {
-            remote_fd: 1,
-            .. // Don't want to commit to a specific buffer size.
-        }))
-    );
-
-    // Simulating the agent: create the response the test expects - two files, "a" and "b".
+    // Two files, "a" and "b".
     let entries = vec![
         DirEntryInternal {
             inode: 1,
@@ -469,57 +476,21 @@ async fn go_dir_on_linux(
             file_type: libc::DT_REG,
         },
     ];
-
-    // The total size of the linux_dirent64 structs in memory.
-    let result_size = entries
-        .iter()
-        .map(|entry| entry.get_d_reclen64())
-        .sum::<u16>() as u64;
-
-    intproxy
-        .send(DaemonMessage::File(FileResponse::GetDEnts64(Ok(
-            GetDEnts64Response {
-                fd: 1,
-                entries,
-                result_size,
-            },
-        ))))
-        .await;
-
-    // The caller keeps calling the syscall until it gets an "empty" result.
-    assert_matches!(
-        intproxy.recv().await,
-        ClientMessage::FileRequest(FileRequest::GetDEnts64(GetDEnts64Request {
-            remote_fd: 1,
-            ..
-        }))
-    );
-
-    // "Empty" result: no entries, total size of 0.
-    intproxy
-        .send(DaemonMessage::File(FileResponse::GetDEnts64(Ok(
-            GetDEnts64Response {
-                fd: 1,
-                entries: vec![],
-                result_size: 0,
-            },
-        ))))
-        .await;
-
-    intproxy.expect_file_close(fd).await;
+    intproxy.expect_dir_listing("/tmp/foo", fd, entries).await;
 
     test_process.wait_assert_success().await;
     test_process.assert_no_error_in_stderr().await;
 }
 
-/// Test that the bypass works for reading dirs with Go.
-/// Run with mirrord a go program that opens a dir and fails it does not found expected files in it,
-/// then assert it did not fail.
-/// Have FS on, but the specific path of the dir local, so that we cover that case where the syscall
-/// is hooked, but we bypass.
+/// A Go program lists a local directory while `feature.fs` sends other paths to the remote, and
+/// gets the directory's local entries. The program fails unless it finds the two files that the
+/// test makes in the directory.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn go_dir_bypass(
+    #[case] layer: Layer,
     #[values(GoVersion::GO_1_25, GoVersion::GO_1_26, GoVersion::GO_1_27)] go_version: GoVersion,
 ) {
     let _tracing = init_tracing();
@@ -531,10 +502,10 @@ async fn go_dir_bypass(
 
     let path_string = tmp_dir.to_str().unwrap().to_owned();
 
-    // But make this path local so that in the getdents64 detour we get to the bypass.
+    // The local pattern keeps the directory local, so its listing must show the local files.
     let (mut test_process, _intproxy) = Application::GoDirBypass(go_version)
         .start_process(
-            Layer::Preload,
+            layer,
             vec![
                 ("MIRRORD_TEST_GO_DIR_BYPASS_PATH", &path_string),
                 ("MIRRORD_FILE_LOCAL_PATTERN", &path_string),
@@ -547,23 +518,24 @@ async fn go_dir_bypass(
     test_process.assert_no_error_in_stderr().await;
 }
 
-/// Test go file read and close.
-/// This test also verifies the close hook, since go's `os.ReadFile` calls `Close`.
-/// We don't call close in other tests because Go does not wait for the operation to complete before
-/// returning, which means we can't just normally wait in the test for the message from the layer
-/// because the app could close before the message is sent.
-/// What we do here in order to avoid race conditions is that the Go test app for this test waits
-/// for a signal after calling `Close` (implicitly, by calling `ReadFile`), and the test sends the
-/// signal to the app only once the close message was verified. Only then does the test app exit.
+/// A Go program reads a remote file with `os.ReadFile`, which closes the file, so the layer must
+/// close the remote file too.
+///
+/// The program's `Close` can return before the layer sends the close of the remote file, so the
+/// program could exit before the test sees the close. To avoid that race, the program waits for a
+/// `SIGTERM` after `ReadFile`, which the test sends only once it has seen the close.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn read_go(
+    #[case] layer: Layer,
     #[values(GoVersion::GO_1_25, GoVersion::GO_1_26, GoVersion::GO_1_27)] go_version: GoVersion,
 ) {
     let _tracing = init_tracing();
 
     let (mut test_process, mut intproxy) = Application::GoRead(go_version)
-        .start_process(Layer::Preload, vec![("MIRRORD_FILE_MODE", "read")], None)
+        .start_process(layer, vec![("MIRRORD_FILE_MODE", "read")], None)
         .await;
 
     let fd = 1;
@@ -579,9 +551,7 @@ async fn read_go(
         .await;
 
     intproxy.expect_file_close(fd).await;
-    // Notify Go test app that the close detour completed and it can exit.
-    // (The go app waits for this, since Go does not wait for the close detour to complete before
-    // returning from `Close`).
+    // The layer has closed the remote file, so the program can exit.
     signal::kill(
         Pid::from_raw(test_process.child.id().unwrap() as pid_t),
         Signal::SIGTERM,
@@ -595,14 +565,17 @@ async fn read_go(
 
 /// Test go file write.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn write_go(
+    #[case] layer: Layer,
     #[values(GoVersion::GO_1_25, GoVersion::GO_1_26, GoVersion::GO_1_27)] go_version: GoVersion,
 ) {
     let _tracing = init_tracing();
 
     let (mut test_process, mut layer_connection) = Application::GoWrite(go_version)
-        .start_process(Layer::Preload, get_rw_test_file_env_vars(), None)
+        .start_process(layer, get_rw_test_file_env_vars(), None)
         .await;
 
     let fd = 1;
@@ -621,14 +594,17 @@ async fn write_go(
 
 /// Test go file lseek.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn lseek_go(
+    #[case] layer: Layer,
     #[values(GoVersion::GO_1_25, GoVersion::GO_1_26, GoVersion::GO_1_27)] go_version: GoVersion,
 ) {
     let _tracing = init_tracing();
 
     let (mut test_process, mut intproxy) = Application::GoLSeek(go_version)
-        .start_process(Layer::Preload, get_rw_test_file_env_vars(), None)
+        .start_process(layer, get_rw_test_file_env_vars(), None)
         .await;
 
     let fd = 1;
@@ -649,14 +625,17 @@ async fn lseek_go(
 
 /// Test go file access.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn faccessat_go(
+    #[case] layer: Layer,
     #[values(GoVersion::GO_1_25, GoVersion::GO_1_26, GoVersion::GO_1_27)] go_version: GoVersion,
 ) {
     let _tracing = init_tracing();
 
     let (mut test_process, mut intproxy) = Application::GoFAccessAt(go_version)
-        .start_process(Layer::Preload, get_rw_test_file_env_vars(), None)
+        .start_process(layer, get_rw_test_file_env_vars(), None)
         .await;
 
     intproxy

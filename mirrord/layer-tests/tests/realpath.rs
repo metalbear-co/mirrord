@@ -1,44 +1,42 @@
 #![cfg(target_family = "unix")]
 
-use std::{io, path::PathBuf};
+use std::path::Path;
 
-use mirrord_protocol::{
-    ClientMessage, DaemonMessage, FileRequest, FileResponse, ResponseError, file::XstatRequest,
-};
 use rstest::rstest;
 
 use mirrord_layer_tests::*;
 
 /// Tests the layer's [`libc::realpath`] on local and remote paths.
 ///
-/// The layer makes a remote path absolute by itself, and only asks the agent whether the result
-/// exists, with an [`XstatRequest`]. The app's local paths must not reach the agent.
+/// The `LD_PRELOAD` layer makes a remote path absolute by itself, and only asks the agent whether
+/// the result exists, with an `XstatRequest`. Under the seccomp layer, libc reads the path's
+/// components as symlinks, see [`TestIntProxy::expect_path_lookup`]. The app's local paths must
+/// not reach the agent.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn realpath() {
+async fn realpath(#[case] layer: Layer) {
     let (mut test_process, mut intproxy) = Application::Realpath
-        .start_process(Layer::Preload, Default::default(), None)
+        .start_process(layer, Default::default(), None)
         .await;
 
     // `absolute_remotely` and `absolute_remotely_malloc` both resolve the same existing path.
     for _ in 0..2 {
         intproxy
-            .expect_xstat(Some(PathBuf::from("/app/data.txt")), None)
+            .expect_path_lookup(
+                Path::new("/app/config/../data.txt"),
+                Path::new("/app/data.txt"),
+                true,
+            )
             .await;
     }
-
-    assert_eq!(
-        intproxy.recv().await,
-        ClientMessage::FileRequest(FileRequest::Xstat(XstatRequest {
-            path: Some(PathBuf::from("/app/missing.txt")),
-            fd: None,
-            follow_symlink: true,
-        }))
-    );
     intproxy
-        .send(DaemonMessage::File(FileResponse::Xstat(Err(
-            ResponseError::from(io::Error::from_raw_os_error(libc::ENOENT)),
-        ))))
+        .expect_path_lookup(
+            Path::new("/app/missing.txt"),
+            Path::new("/app/missing.txt"),
+            false,
+        )
         .await;
 
     assert_eq!(intproxy.try_recv().await, None);

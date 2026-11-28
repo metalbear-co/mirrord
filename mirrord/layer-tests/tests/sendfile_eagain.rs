@@ -9,8 +9,10 @@ use mirrord_layer_tests::*;
 /// `IO.copy_stream` trust `*len` even when `sendfile` fails, so leaving it at the requested length
 /// makes them skip data that never reached the socket.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn sendfile_eagain() {
+async fn sendfile_eagain(#[case] layer: Layer) {
     let _tracing = init_tracing();
 
     let dir = tempfile::tempdir().unwrap();
@@ -28,7 +30,7 @@ async fn sendfile_eagain() {
         .expect("failed to save layer config to tmp file");
 
     let (mut test_process, mut intproxy) = Application::SendfileEagain
-        .start_process(Layer::Preload, Default::default(), Some(&config_path))
+        .start_process(layer, Default::default(), Some(&config_path))
         .await;
 
     assert_eq!(intproxy.try_recv().await, None);

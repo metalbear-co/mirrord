@@ -10,9 +10,12 @@ use mirrord_layer_tests::*;
 
 #[rstest]
 #[tokio::test]
-async fn test_issue2204(#[values(Application::RustIssue2204)] application: Application) {
+async fn test_issue2204(
+    #[values(Layer::Preload, Layer::Seccomp)] layer: Layer,
+    #[values(Application::RustIssue2204)] application: Application,
+) {
     let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, Default::default(), None)
+        .start_process(layer, Default::default(), None)
         .await;
 
     intproxy
