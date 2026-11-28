@@ -476,6 +476,22 @@ fn dirs(#[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor) {
     program_ok(flavor, "dirs");
 }
 
+/// The `*at` syscalls relative to a remote directory's descriptor reach the directory after it
+/// has moved, even when another directory has taken its old path. So does the descriptor's magic
+/// link.
+#[rstest]
+fn moved_dir(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    program_ok(flavor, "moved-dir");
+}
+
+/// The resolve flags of `openat2` work on remote paths. `RESOLVE_NO_SYMLINKS` checks every
+/// component, and `RESOLVE_NO_MAGICLINKS` fails an open through a magic link. `RESOLVE_NO_XDEV`,
+/// and `RESOLVE_BENEATH` from a remote directory, fail with `EINVAL`.
+#[rstest]
+fn resolve(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    program_ok(flavor, "resolve");
+}
+
 /// Private mappings and read-only shared mappings of remote files have their content, and a
 /// writable shared mapping, or a mapping of a directory, fails with `ENODEV`. The test fails any
 /// write, so a write to a private mapping must stay in the program's memory.

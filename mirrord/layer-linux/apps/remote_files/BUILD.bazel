@@ -114,6 +114,24 @@ layer_test_program(
 )
 
 layer_test_program(
+    name = "moved-dir",
+    crate = crate,
+    flavors = [
+        "glibc",
+        "musl",
+    ],
+)
+
+layer_test_program(
+    name = "resolve",
+    crate = crate,
+    flavors = [
+        "glibc",
+        "musl",
+    ],
+)
+
+layer_test_program(
     name = "release",
     crate = crate,
     flavors = ["glibc"],
