@@ -26,6 +26,7 @@ members = [
     "mirrord/layer-go",
     "mirrord/layer-lib",
     "mirrord/layer-linux",
+    "mirrord/layer-linux/apps/basic",
     "mirrord/layer-tests",
     "mirrord/layer-tests/apps/dns-resolve",
     "mirrord/layer-tests/apps/double-listen",

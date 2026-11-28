@@ -26,6 +26,9 @@
 //! [`pidfd_open(2)`]). The supervisor needs it to read a thread's descriptors without races. The
 //! seccomp layer needs no privileges.
 //!
+//! The integration tests in `tests/` run the test apps in `apps/`: Rust programs, each built
+//! against glibc and against musl, and Go programs.
+//!
 //! [user notifications]: https://man7.org/linux/man-pages/man2/seccomp_unotify.2.html
 //! [Yama]: https://www.kernel.org/doc/html/latest/admin-guide/LSM/Yama.html
 //! [`pidfd_open(2)`]: https://man7.org/linux/man-pages/man2/pidfd_open.2.html
