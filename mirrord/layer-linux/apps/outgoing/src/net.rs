@@ -5,15 +5,23 @@ use std::{
     mem::{self, MaybeUninit},
     os::fd::{AsFd, AsRawFd},
     ptr,
+    time::{Duration, Instant},
 };
 
 use clap::ValueEnum;
 use itertools::Itertools;
-use layer_linux_apps_common::{net::Address, outgoing::Datagram};
+use layer_linux_apps_common::{
+    net::Address,
+    outgoing::{Datagram, REMOTE_UDP_PORT, expect_datagram, send_payload},
+};
 use nix::{
     errno::Errno,
     sys::socket::{MsgFlags, SockaddrStorage, recvmsg},
+    unistd::getpid,
 };
+
+/// How long a program waits for a datagram.
+pub const READY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The capacity of the buffers that the programs receive a datagram into.
 const DATAGRAM_CAPACITY: usize = 2048;
@@ -101,6 +109,15 @@ pub enum Call {
 }
 
 impl Call {
+    /// The number of the call's syscall.
+    pub fn syscall(self) -> libc::c_long {
+        match self {
+            Self::Recvfrom => libc::SYS_recvfrom,
+            Self::Recvmsg => libc::SYS_recvmsg,
+            Self::Recvmmsg => libc::SYS_recvmmsg,
+        }
+    }
+
     /// Receives one datagram on `socket` with `flags`.
     pub fn receive(self, socket: &impl AsFd, flags: MsgFlags) -> nix::Result<Datagram> {
         let fd = socket.as_fd().as_raw_fd();
@@ -142,5 +159,29 @@ impl Call {
                 .pop()
                 .expect("a `recvmmsg` that succeeds receives at least one datagram")),
         }
+    }
+
+    /// Expects `socket` to be empty: the call must fail with `EAGAIN` immediately.
+    pub fn expect_empty(self, what: &str, socket: &impl AsFd, flags: MsgFlags) {
+        let start = Instant::now();
+        let received = self.receive(socket, flags).map(|datagram| datagram.payload);
+        let elapsed = start.elapsed();
+        assert_eq!(
+            received,
+            Err(Errno::EAGAIN),
+            "{what}: {self} should fail with EAGAIN"
+        );
+        assert!(
+            elapsed <= Duration::from_secs(1),
+            "{what}: {self} should fail with EAGAIN immediately, and took {elapsed:?}"
+        );
+    }
+
+    /// Checks with one echo that the path to the remote works before the program's checks.
+    pub fn warm_up(self, socket: &impl AsFd) {
+        let payload = format!("warmup-{}", getpid());
+        send_payload(socket, &payload);
+        let received = self.receive(socket, MsgFlags::empty());
+        expect_datagram("warmup", received, &payload, REMOTE_UDP_PORT);
     }
 }

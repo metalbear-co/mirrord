@@ -7,8 +7,10 @@
 #![cfg(target_os = "linux")]
 
 pub mod faked_address_lengths;
+pub mod interrupted_receive;
 pub mod mmsg_read_only_entry;
 mod net;
+pub mod receive_timeout;
 pub mod recvmmsg_wait;
 pub mod sendmmsg_local_and_remote;
 

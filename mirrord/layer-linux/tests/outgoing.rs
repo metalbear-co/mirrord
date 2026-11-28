@@ -21,6 +21,7 @@ use mirrord_config::{
     LayerConfig, feature::network::outgoing::OutgoingFilterConfig, util::VecOrSingle,
 };
 use mirrord_layer_tests::{Layer, TestIntProxy, intproxy::outgoing::Protocol};
+use nix::sys::signal::Signal;
 use rstest::rstest;
 use tokio::{net::TcpListener, time};
 
@@ -171,6 +172,67 @@ async fn sendmmsg_to_local_and_remote(#[values(Flavor::Glibc, Flavor::Musl)] fla
     intproxy.answer_names([("remote.test", REMOTE_IP)]);
     run(running, &mut intproxy, async |intproxy| {
         intproxy.echo_datagrams(REMOTE_UDP, 1).await;
+    })
+    .await
+    .expect_code(0);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Signals
+// ------------------------------------------------------------------------------------------------
+
+/// `SIGUSR1` interrupts a receive that the supervisor executes on a UDP socket connected to the
+/// remote the way it interrupts a receive without the layer, in each mode of the program.
+#[rstest]
+#[tokio::test]
+async fn interrupted_receive(
+    #[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor,
+    #[values("recvfrom", "recvmsg", "recvmmsg")] call: &str,
+    #[values("eintr", "eintr-again", "restart", "restart-early", "timeo-restart")] mode: &str,
+) {
+    // The test echoes the warm-up's datagram, and the datagrams that the program sends for the
+    // call.
+    let echoes = match mode {
+        "eintr" | "timeo-restart" => 1,
+        "restart" | "restart-early" => 2,
+        _ => 3,
+    };
+    let dir = RunDir::new();
+    let (running, mut intproxy) = start(&dir, flavor, "interrupted-receive", &[call, mode]).await;
+    run(running, &mut intproxy, async |intproxy| {
+        echo_on_one_connection(intproxy, echoes).await;
+    })
+    .await
+    .expect_code(0);
+}
+
+/// `SIGTERM`, with its default action, kills the program while it's blocked in a receive.
+#[rstest]
+#[tokio::test]
+async fn sigterm_kills_a_blocked_receive(
+    #[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor,
+    #[values("recvfrom", "recvmsg", "recvmmsg")] call: &str,
+) {
+    let dir = RunDir::new();
+    let (running, mut intproxy) = start(&dir, flavor, "interrupted-receive", &[call, "term"]).await;
+    run(running, &mut intproxy, async |intproxy| {
+        echo_on_one_connection(intproxy, 1).await;
+    })
+    .await
+    .expect_signal(Signal::SIGTERM);
+}
+
+/// With an `SO_RCVTIMEO` of 500 ms, the receive fails with `EAGAIN` after about 500 ms.
+#[rstest]
+#[tokio::test]
+async fn receive_timeout(
+    #[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor,
+    #[values("recvfrom", "recvmsg", "recvmmsg")] call: &str,
+) {
+    let dir = RunDir::new();
+    let (running, mut intproxy) = start(&dir, flavor, "receive-timeout", &[call]).await;
+    run(running, &mut intproxy, async |intproxy| {
+        echo_on_one_connection(intproxy, 1).await;
     })
     .await
     .expect_code(0);
