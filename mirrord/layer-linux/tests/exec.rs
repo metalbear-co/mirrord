@@ -7,6 +7,7 @@
 mod common;
 
 use std::{
+    fs,
     io::{self, Read, Write},
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     process::{Child, Command, Output, Stdio},
@@ -263,4 +264,102 @@ fn exec_is_ready_before_the_program_runs() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success());
     assert!(stdout.ends_with("Ready!\nran\n"), "{stdout}");
+}
+
+/// `mirrord ci start` runs the program under the layer too, even when it spawns the program
+/// rather than becoming it, which it does when the program's output goes to files. The program
+/// prints its hostname, which is the remote one only under the layer.
+#[test]
+fn ci_start_runs_the_program_under_the_layer() {
+    let intproxy = SessionIntproxy::start();
+    let output_dir = tempfile::tempdir().unwrap();
+    let program = app("basic", "hostname", Flavor::Musl);
+
+    let config = format!(
+        r#"{{"experimental": {{"seccomp_layer": true}}, "ci": {{"output_dir": "{}"}}}}"#,
+        output_dir.path().display()
+    );
+    let output = run_mirrord(
+        intproxy.address(),
+        "off",
+        &["ci", "start", "--foreground"],
+        &config,
+        &[program.to_str().unwrap()],
+        &[],
+    );
+    assert!(output.status.success());
+
+    // `ci start` writes the program's output to files in a directory of its own.
+    let run = fs::read_dir(output_dir.path())
+        .unwrap()
+        .next()
+        .expect("ci start made a directory for the run")
+        .unwrap()
+        .path();
+    assert_eq!(
+        fs::read(run.join("stdout")).unwrap(),
+        TestIntProxy::REMOTE_HOSTNAME
+    );
+}
+
+/// `mirrord ci start` fails when the program can't be executed, as it does when it spawns the
+/// program itself rather than the layer's wrapper, both with the program in the foreground and in
+/// the background. Here the program is a script whose interpreter doesn't exist.
+#[rstest]
+#[case::foreground(&["ci", "start", "--foreground"])]
+#[case::background(&["ci", "start"])]
+fn ci_start_fails_when_the_program_cant_be_executed(#[case] subcommand: &[&str]) {
+    let intproxy = SessionIntproxy::start();
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("script");
+    fs::write(&script, "#!/nonexistent/interpreter\n").unwrap();
+    fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    assert_ci_start_fails(intproxy.address(), subcommand, script.to_str().unwrap());
+}
+
+/// `mirrord ci start` fails when the layer fails before it executes the program, rather than
+/// report the wrapper as the running program, both with the program in the foreground and in the
+/// background. Here the wrapper can't connect to the intproxy, because nothing listens at its
+/// address.
+#[rstest]
+#[case::foreground(&["ci", "start", "--foreground"])]
+#[case::background(&["ci", "start"])]
+fn ci_start_fails_when_the_layer_fails(#[case] subcommand: &[&str]) {
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    assert_ci_start_fails(closed, subcommand, "true");
+}
+
+/// Runs `mirrord <subcommand>` with `program` under the seccomp layer, against the intproxy at
+/// `intproxy`, and checks that it fails, and that it leaves no process group in its state for
+/// `mirrord ci stop` to signal later.
+fn assert_ci_start_fails(intproxy: SocketAddr, subcommand: &[&str], program: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = format!(
+        r#"{{"experimental": {{"seccomp_layer": true}}, "ci": {{"output_dir": "{}"}}}}"#,
+        dir.path().display()
+    );
+    let output = run_mirrord(
+        intproxy,
+        "off",
+        subcommand,
+        &config,
+        &[program],
+        &[("TMPDIR", dir.path().as_os_str())],
+    );
+    assert!(!output.status.success(), "ci start should fail");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Failed to execute binary"));
+
+    // The state is in the CLI's `TMPDIR`. A foreground run writes none.
+    if let Ok(state) = fs::read(dir.path().join("mirrord/mirrord-for-ci.json")) {
+        let state: serde_json::Value = serde_json::from_slice(&state).unwrap();
+        assert_eq!(
+            state.get("user_process_groups"),
+            Some(&serde_json::json!([])),
+            "the state should record no process group"
+        );
+    }
 }
