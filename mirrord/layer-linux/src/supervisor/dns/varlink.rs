@@ -92,6 +92,9 @@ use tokio::{
 
 use super::{Resolver, remote_node};
 
+#[cfg(test)]
+mod tests;
+
 /// The method that the endpoint answers itself, see the module's docs.
 const RESOLVE_HOSTNAME: &str = "io.systemd.Resolve.ResolveHostname";
 
