@@ -101,6 +101,7 @@ mod filter;
 mod jobs;
 pub(crate) mod launch;
 mod memory;
+mod net;
 mod notify;
 mod proxy;
 mod remote;
