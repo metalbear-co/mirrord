@@ -85,7 +85,7 @@ pub async fn kill_program_with_wrapper(
 /// The files are read here rather than with procfs's `Task::children`, because procfs's list of
 /// the threads skips a thread whose directory it fails to open, for example with `EMFILE`, which
 /// would turn a failure into a list without that thread's children.
-fn children() -> io::Result<Vec<libc::pid_t>> {
+pub fn children() -> io::Result<Vec<libc::pid_t>> {
     let main_thread = std::process::id().to_string();
     let mut children = Vec::new();
     for task in fs::read_dir("/proc/self/task")? {

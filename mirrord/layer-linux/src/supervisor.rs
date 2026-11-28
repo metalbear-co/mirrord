@@ -37,20 +37,20 @@
 use std::{
     convert::Infallible,
     ffi::OsString,
+    io,
     os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd},
     pin::pin,
     rc::Rc,
+    time::Duration,
 };
 
 use anyhow::{Context, anyhow, bail};
 use itertools::Itertools;
-use nix::{
-    errno::Errno,
-    sys::{
-        prctl,
-        signal::{SigHandler, Signal as NixSignal},
-    },
+use nix::sys::{
+    prctl,
+    signal::{SigHandler, Signal as NixSignal},
 };
+use rustix::process::{WaitIdOptions, WaitOptions, waitpid};
 use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
@@ -371,13 +371,21 @@ async fn serve_notifications(listener: Listener, status: &SupervisorEnd) -> Infa
     }
 }
 
-/// Reaps the supervisor's children until none is left, and reports the program's state to the
-/// wrapper.
+/// Reaps the supervisor's children until only the program is left, as a zombie, and reports the
+/// program's state to the wrapper.
 ///
 /// The wrapper mirrors the program's stops and continues, see [`crate::wrapper`]. It stops itself,
 /// except with `SIGSTOP`, which it can't block, so the supervisor stops it. After it reports
 /// [`Status::Continued`], the supervisor also sends the wrapper `SIGCONT`, because the wrapper may
 /// have stopped itself while the status was on its way.
+///
+/// The supervisor never reaps the program, because the program's session in the intproxy, which
+/// registers the program's pid (see [`serve`]), lasts as long as any of the
+/// program's processes, like its daemons. A zombie keeps its pid. If another process got the pid,
+/// the intproxy would kill that process with `SIGKILL` when it loses the agent. When the supervisor
+/// exits, the zombie is reparented to `init`, or to the supervisor's own subreaper. So the
+/// supervisor learns the program's exit with `WNOWAIT`, and reaps each of its other children by its
+/// pid, because `waitpid(-1)` would reap the program too.
 struct Reaper<'a> {
     program: &'a Launched,
 
@@ -391,77 +399,121 @@ struct Reaper<'a> {
 impl Reaper<'_> {
     /// Reaps the children whenever `sigchld` reports that their state changed. Returns once none
     /// of the program's processes is left.
+    ///
+    /// When it fails to list the children temporarily, for example with `EMFILE`, it lists them
+    /// again at the next `SIGCHLD`, or 100 ms later, rather than ending the run, which would
+    /// terminate the program.
     async fn run(&self, sigchld: &mut Signal) -> anyhow::Result<()> {
-        let program = self.program.pid;
-        // Once the program is reaped, its pid may belong to another of its processes.
-        let mut program_running = true;
-        // Whether the wrapper mirrors a stop of the program.
-        let mut program_stopped = false;
-        loop {
-            loop {
-                let mut wstatus = 0;
-                // A raw `waitpid`, because nix's `WaitStatus` can't hold a real-time signal, and
-                // fails on a child that one killed.
-                let pid = unsafe {
-                    libc::waitpid(
-                        -1,
-                        &mut wstatus,
-                        libc::WNOHANG | libc::WUNTRACED | libc::WCONTINUED,
-                    )
-                };
-                match Errno::result(pid) {
-                    Ok(0) => break,
-                    Ok(_) => {}
-                    Err(Errno::ECHILD) => {
-                        tracing::info!("none of the program's processes is left");
-                        return Ok(());
-                    }
-                    Err(errno) => {
-                        return Err(errno).context("failed to wait for the program's processes");
-                    }
-                }
-                let is_program = pid == program && program_running;
+        /// How often the reaper tries again to list the children after it has failed.
+        const LIST_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
-                if libc::WIFSTOPPED(wstatus) {
-                    let signal = libc::WSTOPSIG(wstatus);
-                    tracing::info!(pid, signal, is_program, "stopped");
-                    if is_program {
-                        program_stopped = true;
+        /// What the reaper last reported to the wrapper of the program's state.
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Reported {
+            /// The program runs.
+            Running,
+
+            /// The program stopped, and the wrapper mirrors the stop.
+            Stopped,
+
+            /// The program exited.
+            Exited,
+        }
+
+        let program = self.program.pid;
+        let mut reported = Reported::Running;
+        loop {
+            if reported != Reported::Exited {
+                // The wait leaves out `WEXITED`, which would reap the program.
+                while let Some(state) = self
+                    .program
+                    .next_state_change(WaitIdOptions::STOPPED | WaitIdOptions::CONTINUED)?
+                {
+                    if state.continued() {
+                        tracing::info!(pid = program, "the program continued");
+                        reported = Reported::Running;
+                        self.report(&Status::Continued);
+                        self.signal_wrapper(libc::SIGCONT);
+                    } else {
+                        let signal = state.stopping_signal().unwrap_or_default();
+                        tracing::info!(pid = program, signal, "the program stopped");
+                        reported = Reported::Stopped;
                         self.report(&Status::Stopped { signal });
                         if signal == libc::SIGSTOP {
                             self.signal_wrapper(libc::SIGSTOP);
                         }
                     }
-                } else if libc::WIFCONTINUED(wstatus) {
-                    tracing::info!(pid, is_program, "continued");
-                    if is_program {
-                        program_stopped = false;
-                        self.report(&Status::Continued);
+                }
+                if let Some(state) = self
+                    .program
+                    .next_state_change(WaitIdOptions::EXITED | WaitIdOptions::NOWAIT)?
+                {
+                    let exit = match state.exit_status() {
+                        Some(code) => Status::Exited { code },
+                        None => Status::Signaled {
+                            signal: state.terminating_signal().unwrap_or_default(),
+                        },
+                    };
+                    tracing::info!(pid = program, ?exit, "the program exited");
+                    self.report(&exit);
+                    // A program that dies while it's stopped, for example from `SIGKILL`, never
+                    // continues, so the stopped wrapper would never read its exit status.
+                    if reported == Reported::Stopped {
                         self.signal_wrapper(libc::SIGCONT);
                     }
-                } else {
-                    let exit = if libc::WIFEXITED(wstatus) {
-                        Status::Exited {
-                            code: libc::WEXITSTATUS(wstatus),
-                        }
-                    } else {
-                        Status::Signaled {
-                            signal: libc::WTERMSIG(wstatus),
-                        }
-                    };
-                    tracing::info!(pid, ?exit, is_program, "reaped");
-                    if is_program {
-                        program_running = false;
-                        self.report(&exit);
-                        // A program that dies while it's stopped, like from `SIGKILL`, never
-                        // continues, so the stopped wrapper would never read its exit status.
-                        if program_stopped {
-                            self.signal_wrapper(libc::SIGCONT);
-                        }
-                    }
+                    reported = Reported::Exited;
                 }
             }
-            sigchld.recv().await;
+
+            // Read again after each reap, because the reaped child's own children have been
+            // adopted by then.
+            let mut listed = true;
+            loop {
+                let children = match jobs::children() {
+                    Ok(children) => children,
+                    // The kernel lacks the lists, see `jobs::children`.
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        return Err(error).context("failed to list the program's processes");
+                    }
+                    // Other errors are temporary, like `EMFILE` when the supervisor is out of
+                    // descriptors for a moment.
+                    Err(error) => {
+                        tracing::warn!(%error, "failed to list the program's processes, retrying");
+                        listed = false;
+                        break;
+                    }
+                };
+                let mut others = children
+                    .into_iter()
+                    .filter(|&pid| pid != program)
+                    .peekable();
+                if others.peek().is_none() && reported == Reported::Exited {
+                    tracing::info!("none of the program's processes is left");
+                    return Ok(());
+                }
+                let mut reaped = false;
+                for pid in others {
+                    let Some(child) = rustix::process::Pid::from_raw(pid) else {
+                        continue;
+                    };
+                    if let Ok(Some((_, status))) = waitpid(Some(child), WaitOptions::NOHANG) {
+                        tracing::info!(pid, wstatus = status.as_raw(), "reaped");
+                        reaped = true;
+                    }
+                }
+                if !reaped {
+                    break;
+                }
+            }
+
+            if listed {
+                sigchld.recv().await;
+            } else {
+                tokio::select! {
+                    _ = sigchld.recv() => {}
+                    () = tokio::time::sleep(LIST_RETRY_INTERVAL) => {}
+                }
+            }
         }
     }
 
