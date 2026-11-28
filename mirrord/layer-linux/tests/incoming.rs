@@ -4,13 +4,15 @@
 //!
 //! - the accepts that the supervisor emulates: how signals and stops interrupt them, as they
 //!   interrupt the accepts without the layer (`EINTR`, `SA_RESTART`, `SO_RCVTIMEO`, the default
-//!   action).
+//!   action), many threads that accept on one listener, and non-blocking accepts.
 //!
 //! The tests of what both layers do are in `tests/incoming_traffic.rs` of `mirrord-layer-tests`.
 //!
 //! The tests run the programs of `apps/incoming` under the wrapper against the real intproxy, and
 //! play the agent through `TestIntProxy`: they confirm the subscriptions, and send the programs'
-//! listeners remote connections.
+//! listeners remote connections. One test runs against the fake intproxy instead (see
+//! `common/remote_net.rs`), because it delays the intproxy's answer to the metadata request of an
+//! accepted connection, which the intproxy answers by itself, without the agent.
 //!
 //! The programs check what they see themselves, and a failed check ends a program with the check's
 //! message on stderr.
@@ -22,12 +24,17 @@ use std::{
     fs,
     io::Write,
     net::{Ipv4Addr, TcpListener as StdTcpListener, TcpStream},
+    path::Path,
     process::Command,
     thread,
     time::{Duration, Instant},
 };
 
-use common::*;
+use common::{
+    fake_intproxy::LocalIntProxy,
+    remote_net::{NetHooks, NetRequest},
+    *,
+};
 use itertools::Itertools;
 use mirrord_config::{
     LayerConfig, MIRRORD_LAYER_INTPROXY_ADDR,
@@ -104,6 +111,71 @@ async fn start(dir: &RunDir, mut command: Command) -> (Running, TestIntProxy) {
     (running, intproxy)
 }
 
+/// Makes the program that `command` runs, which prints `BLOCKED <what>` while its accepts or
+/// connects are blocked, wait for [`check_supervisor`]. See `apps/incoming/src/supervisor.rs`.
+fn wait_for_the_supervisor_check(dir: &RunDir, command: &mut Command) {
+    command.env("SUPERVISOR_CHECKED", dir.path().join("supervisor-checked"));
+}
+
+/// Waits until the program prints `BLOCKED <what>`, and then checks that no thread of the
+/// supervisor waits in an accept or a connect, because the supervisor should wait for the
+/// program's sockets on its runtime. Then tells the program to go on, and waits for its end. See
+/// [`wait_for_the_supervisor_check`].
+fn check_supervisor(dir: &RunDir, mut running: Running) -> Outcome {
+    const SOCKET_CALLS: [libc::c_long; 3] =
+        [libc::SYS_accept, libc::SYS_accept4, libc::SYS_connect];
+
+    let blocked = running.wait_for_line("BLOCKED ", Duration::from_secs(20));
+    let supervisor = running.supervisor();
+
+    // The first field of a thread's `syscall` file is the number of the syscall that it waits in.
+    // A thread that has exited meanwhile has no file.
+    let waiting = supervisor
+        .into_iter()
+        .flat_map(|supervisor| {
+            fs::read_dir(format!("/proc/{supervisor}/task")).expect("list the supervisor's threads")
+        })
+        .map(|task| task.expect("list the supervisor's threads").path())
+        .filter(|task| match fs::read_to_string(task.join("syscall")) {
+            Ok(syscall) => syscall
+                .split_whitespace()
+                .next()
+                .and_then(|number| number.parse().ok())
+                .is_some_and(|number| SOCKET_CALLS.contains(&number)),
+            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => false,
+            Err(error) => panic!("read {}: {error}", task.join("syscall").display()),
+        })
+        .collect_vec();
+    fs::write(dir.path().join("supervisor-checked"), "").unwrap();
+
+    let outcome = running.wait();
+    let (Some(blocked), Some(_)) = (blocked, supervisor) else {
+        panic!("the program should run under a supervisor, and block its calls\n{outcome}");
+    };
+    assert!(
+        waiting.is_empty(),
+        "while the program's calls were blocked ({blocked:?}), no thread of the supervisor should \
+         wait in an accept or a connect, but the threads {waiting:?} did\n{outcome}"
+    );
+
+    outcome
+}
+
+/// The contents of all the log files in `dir`, concatenated.
+fn read_logs(dir: &Path) -> String {
+    fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| {
+                    String::from_utf8_lossy(&fs::read(entry.path()).unwrap_or_default())
+                        .into_owned()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 // ------------------------------------------------------------------------------------------------
 // Signals
 // ------------------------------------------------------------------------------------------------
@@ -172,6 +244,35 @@ async fn accept_timeout(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
     let (running, mut intproxy) = start(&dir, command).await;
 
     intproxy.expect_subscription().await;
+    block_in_place(|| running.wait()).expect_code(0);
+}
+
+/// With `O_NONBLOCK`, the accept fails with `EAGAIN` immediately, and returns the remote connection
+/// once `poll` reports the listener readable.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn non_blocking_accept(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    let port = free_port().to_string();
+    let dir = RunDir::new();
+    let command = command(
+        &dir,
+        "non-blocking-accept",
+        flavor,
+        &[&port],
+        &incoming_config(),
+    );
+    let (mut running, mut intproxy) = start(&dir, command).await;
+
+    let subscription = intproxy.expect_subscription().await;
+    if block_in_place(|| running.wait_for_line("POLLING", RUN_TIMEOUT)).is_none() {
+        panic!(
+            "the program didn't poll\n{}",
+            block_in_place(|| running.kill())
+        );
+    }
+    intproxy
+        .send_remote_connection(&subscription, REMOTE_PEER, POD_IP)
+        .await;
     block_in_place(|| running.wait()).expect_code(0);
 }
 
@@ -247,4 +348,64 @@ async fn stop_while_blocked_in_accept(
         }
         outcome.expect_code(0);
     });
+}
+
+/// 8 threads block in accept on one listener and get signals all the time while 200 clients
+/// connect. Each connection is accepted exactly once, and the supervisor waits for the accepts
+/// without threads of its own.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn many_threads_accept(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    let port = free_port().to_string();
+    let dir = RunDir::new();
+    let mut command = command(
+        &dir,
+        "accept-threads",
+        flavor,
+        &["8", "200", &port],
+        &incoming_config(),
+    );
+    wait_for_the_supervisor_check(&dir, &mut command);
+    let (running, mut intproxy) = start(&dir, command).await;
+
+    intproxy.expect_subscription().await;
+    block_in_place(|| check_supervisor(&dir, running)).expect_code(0);
+}
+
+/// Like [`many_threads_accept`], but the fake intproxy answers the metadata request of each
+/// connection after 30 ms. The signals then reach threads that have dequeued a connection, and the
+/// supervisor queues that connection for the restarted accept. Each connection is still accepted
+/// exactly once.
+#[rstest]
+fn many_threads_accept_with_slow_metadata(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    let intproxy = LocalIntProxy::with_net_hooks(NetHooks {
+        slow: vec![NetRequest::IncomingMetadata],
+        slow_delay: Duration::from_millis(30),
+        ..Default::default()
+    });
+    let dir = RunDir::new();
+    let logs = dir.path().join("logs");
+    let port = free_port().to_string();
+    let mut command = command(
+        &dir,
+        "accept-threads",
+        flavor,
+        &["8", "200", &port],
+        &incoming_config(),
+    );
+    command
+        .env(MIRRORD_LAYER_INTPROXY_ADDR, intproxy.address().to_string())
+        .env("MIRRORD_LOG", "mirrord_layer_linux=debug")
+        .env("MIRRORD_LAYER_LOG_PATH", &logs);
+    wait_for_the_supervisor_check(&dir, &mut command);
+    let outcome = check_supervisor(&dir, dir.start(command));
+    outcome.expect_code(0);
+
+    let queued = read_logs(&logs)
+        .matches("queued for the next accept")
+        .count();
+    assert_ne!(
+        queued, 0,
+        "no connection was queued for a restarted accept, so the test checked nothing\n{outcome}"
+    );
 }
