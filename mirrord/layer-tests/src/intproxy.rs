@@ -45,6 +45,10 @@ use tokio::{
 
 use crate::Layer;
 
+pub use files::Served;
+
+mod files;
+
 /// The file type of a directory in [`MetadataInternal::mode`], which holds an `st_mode` of Linux,
 /// where the agent runs.
 const S_IFDIR: u32 = 0o040000;
