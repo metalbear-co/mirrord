@@ -1,12 +1,14 @@
 //! The outgoing traffic through the remote: `connect`, and the routes of the unconnected datagram
 //! sends ([`Net::route`]).
 //!
-//! The local address of a remote address comes from an `OutgoingConnectRequest`. The supervisor
-//! sends the request from a task of its own, whose result the syscalls that wait for the request
-//! share ([`Pending`]). A call that ends because the thread wants attention (see [`super::Wait`])
-//! leaves the request running, and the restarted call, or the next call on the socket, waits for
-//! the same request rather than send another one. In the kernel, an interrupted blocking `connect`
-//! goes on in the background as well, and the next `connect` waits for it.
+//! The local address of a remote address comes from an `OutgoingConnectRequest`. The request
+//! carries the hostname that the remote DNS resolved the address from, as in the `LD_PRELOAD`
+//! layer. The supervisor sends the request from a task of its own, whose result the syscalls that
+//! wait for the request share ([`Pending`]). A call that ends because the thread wants attention
+//! (see [`super::Wait`]) leaves the request running, and the restarted call, or the next call
+//! on the socket, waits for the same request rather than send another one. In the kernel, an
+//! interrupted blocking `connect` goes on in the background as well, and the next `connect` waits
+//! for it.
 //!
 //! The task of a `connect` also connects the socket to the local address, and keeps a copy of the
 //! socket until then. The supervisor's own connects never block its runtime's thread, which
@@ -57,6 +59,7 @@ use mirrord_intproxy_protocol::{
     NetProtocol, OutgoingConnCloseRequest, OutgoingConnectRequest, OutgoingConnectRequestMetadata,
     OutgoingConnectResponse,
 };
+use mirrord_layer_lib::socket::get_hostname_for_ip;
 use mirrord_protocol::{ResponseError, outgoing::SocketAddress};
 use nix::errno::Errno;
 use socket2::Type;
@@ -117,7 +120,8 @@ impl Net {
     /// Asks the intproxy for a connection to the remote address `remote`, of `protocol`. Returns
     /// the errno that the program gets when it fails.
     ///
-    /// `hostname` is the name that the remote DNS resolved an IP address from, if any.
+    /// `hostname` is the name that the remote DNS resolved an IP address from, see the module's
+    /// docs.
     pub(super) async fn request_connection(
         &self,
         remote: SocketAddress,
@@ -161,7 +165,10 @@ impl Net {
         fake: SocketAddr,
         protocol: NetProtocol,
     ) -> Result<Resolved, i32> {
-        let response = self.request_connection(fake.into(), protocol, None).await?;
+        let hostname = get_hostname_for_ip(fake.ip());
+        let response = self
+            .request_connection(fake.into(), protocol, hostname)
+            .await?;
         let Ok(mut real) = SocketAddr::try_from(response.layer_address) else {
             self.proxy.notify(OutgoingConnCloseRequest {
                 conn_id: response.connection_id,
@@ -483,8 +490,13 @@ impl Net {
                 libc::ETIMEDOUT,
             )
             .await?;
-        if destination == Destination::Local {
-            return self.connect_locally(call, &socket, &address).await;
+        match destination {
+            Destination::Remote => {}
+            Destination::Local => return self.connect_locally(call, &socket, &address).await,
+            Destination::LocalByName { hostname: name } => {
+                let result = self.connect_by_name(call, &socket, fake, &name, wait).await;
+                return Ok(Some(Response::from_result(result)));
+            }
         }
 
         let next = self.update(&socket, |state| {
@@ -761,5 +773,71 @@ impl Net {
         }
 
         if done { Ok(0) } else { Err(libc::EINPROGRESS) }
+    }
+
+    /// Connects the socket to the address that the local resolver gives for `name`, in place of
+    /// `fake`, which the remote DNS resolved from `name`, see [`Destination::LocalByName`]. Fails
+    /// with `EHOSTUNREACH` when `name` has no local address that the socket can connect to.
+    ///
+    /// The local resolution, and a blocking stream connect, wait as `wait` says. The connection
+    /// isn't a remote one, so the supervisor fakes no address of the socket, and neither does the
+    /// `LD_PRELOAD` layer.
+    async fn connect_by_name(
+        &self,
+        call: &Call,
+        socket: &Socket,
+        fake: SocketAddr,
+        name: &str,
+        wait: Wait,
+    ) -> CallResult<i64> {
+        let lookup = tokio::net::lookup_host((name, fake.port()));
+        // The lookup waits like the resolution of the filter's hostnames, see `Self::connect`.
+        let resolved: Vec<SocketAddr> = match wait.run(call, libc::ETIMEDOUT, lookup).await? {
+            Ok(resolved) => resolved.map(sys::unmap).collect(),
+            Err(error) => {
+                tracing::debug!(name, %error, "a hostname that the remote resolved didn't resolve locally");
+                Vec::new()
+            }
+        };
+
+        // An IPv6 socket connects to an IPv4 address through its IPv4-mapped one.
+        let local = resolved
+            .iter()
+            .find(|local| local.is_ipv4() == (socket.family == libc::AF_INET))
+            .or_else(|| resolved.first().filter(|_| socket.family == libc::AF_INET6))
+            .copied()
+            .ok_or_else(|| io::Error::from(Errno::EHOSTUNREACH))?;
+        tracing::info!(
+            %fake,
+            %local,
+            name,
+            "a local connection to an address that the remote resolved goes to the local address of its name"
+        );
+
+        // As in `Self::connect_locally`, this connect replaces the one that is still running, and
+        // `Self::on_local_connect` drops the faked peer once the kernel connects the socket
+        // elsewhere.
+        self.update_existing(socket.cookie, |state| {
+            let Some(state) = state else {
+                return Ok(());
+            };
+            if socket.ty == Type::STREAM
+                && state
+                    .connecting
+                    .as_ref()
+                    .is_some_and(Connecting::is_running)
+            {
+                return Err(io::Error::from(Errno::EALREADY));
+            }
+            state.connecting = None;
+            Ok(())
+        })?;
+
+        let to = sys::sockaddr_for(local, socket.family);
+
+        socket
+            .connect_waiting(call, &to, wait, || self.on_local_connect(socket.cookie))
+            .await
+            .map(|()| 0)
     }
 }
