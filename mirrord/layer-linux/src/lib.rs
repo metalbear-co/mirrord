@@ -57,6 +57,9 @@
 //! With `feature.hostname`, the supervisor executes the program's `uname`, which glibc's and musl's
 //! `gethostname` and Go's `os.Hostname` call, with the remote hostname as its `nodename`.
 //!
+//! The CLI runs the probe ([`Role::Probe`]) before it runs a program under the seccomp layer, so
+//! that it tells the user what the machine lacks before the program's output reaches the terminal.
+//!
 //! The seccomp layer supports Linux 6.9 and newer, the first version with `PIDFD_THREAD` (see
 //! [`pidfd_open(2)`]). The supervisor needs it to read a thread's descriptors without races. The
 //! seccomp layer needs no privileges.
@@ -77,6 +80,7 @@ mod supervisor;
 mod sys;
 mod wrapper;
 
+pub use probe::default_sigchld;
 pub use wrapper::hidden_loader_variable;
 
 /// The roles of the seccomp layer, each a subcommand of `mirrord layer-linux`, which runs it.

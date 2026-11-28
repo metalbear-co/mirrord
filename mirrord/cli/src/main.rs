@@ -361,6 +361,8 @@ mod internal_proxy;
 #[cfg(target_os = "linux")]
 mod is_static;
 mod kube;
+#[cfg(target_os = "linux")]
+mod layer_linux;
 mod list;
 mod local_redis;
 mod logging;
@@ -434,6 +436,14 @@ async fn exec_process(
     // Resolved the way `execve` below will find it, so a bare name on `PATH` is checked too.
     #[cfg(not(target_os = "windows"))]
     let binary_path = process_which(&args.binary).unwrap_or_else(|_| args.binary.clone().into());
+
+    // The seccomp layer runs the program under a supervisor instead of loading a library into the
+    // program, so static binaries work under it, and no program fails to load the layer.
+    let seccomp_layer = config.runs_under_seccomp_layer();
+    #[cfg(target_os = "linux")]
+    if seccomp_layer {
+        layer_linux::probe(&sub_progress)?;
+    }
 
     #[cfg(target_os = "linux")]
     let binary_is_static = {

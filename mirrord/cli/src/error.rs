@@ -837,6 +837,11 @@ pub(crate) enum CliError {
     ))]
     ExecveE2Big,
 
+    #[cfg(target_os = "linux")]
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    SeccompLayer(#[from] crate::layer_linux::SeccompLayerError),
+
     #[cfg(not(target_os = "windows"))]
     #[error(
         "`{binary}` never loads the mirrord layer ({reason}), so mirrord can't hold it for a debugger"
