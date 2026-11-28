@@ -1,0 +1,343 @@
+//! The harness that the seccomp layer's integration tests share. It runs the test programs under
+//! the CLI's `mirrord layer-linux wrapper`, waits for conditions with deadlines, and reads the
+//! state of processes from `/proc`.
+#![allow(dead_code, reason = "each test uses a part of the harness")]
+
+use std::{
+    ffi::OsStr,
+    fmt,
+    fs::{self, File},
+    os::unix::process::{CommandExt, ExitStatusExt},
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use mirrord_command::resolve_command;
+use nix::{
+    sys::signal::{Signal, kill, killpg},
+    unistd::Pid,
+};
+use procfs::process::Process;
+use tempfile::TempDir;
+
+/// How long a run may take before the test kills it.
+pub const RUN_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub use mirrord_layer_tests::{Flavor, program};
+
+/// The path of the CLI in the test's runfiles.
+pub fn cli() -> PathBuf {
+    mirrord_runfiles::runfile_program("cli/mirrord")
+}
+
+/// The path of the given build of the test program `name` of the package `apps/<package>` in the
+/// test's runfiles.
+pub fn app(package: &str, name: &str, flavor: Flavor) -> PathBuf {
+    program(&format!("layer-linux/apps/{package}"), name, flavor)
+}
+
+/// `mirrord layer-linux wrapper -- <command>`.
+pub fn wrapper<I, S>(command: I) -> Command
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut wrapper = resolve_command(cli());
+    wrapper.args(["layer-linux", "wrapper", "--"]).args(command);
+    wrapper
+}
+
+/// Calls `check` every 10 ms until it returns [`Some`], for at most `timeout`. The last call comes
+/// after the deadline, so a zero `timeout` checks once.
+pub fn wait_until<T>(timeout: Duration, mut check: impl FnMut() -> Option<T>) -> Option<T> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let last = Instant::now() >= deadline;
+        if let Some(value) = check() {
+            return Some(value);
+        }
+        if last {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A temporary directory for one run of the wrapper, which holds the run's stdout and stderr.
+pub struct RunDir {
+    dir: TempDir,
+}
+
+impl RunDir {
+    pub fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().expect("create the run directory"),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// The command that runs the wrapper with `command` in this directory, to pass to
+    /// [`Self::start`] or [`Self::run`].
+    ///
+    /// Its stdin is `/dev/null`. Its stdout and stderr are files in the directory rather than
+    /// pipes, because a daemon that the program starts could keep a pipe open. It runs in its own
+    /// process group, so that the test can signal the whole job and kill the whole job at the
+    /// timeout.
+    pub fn command<I, S>(&self, command: I) -> Command
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut wrapper = wrapper(command);
+        wrapper
+            .current_dir(self.path())
+            .stdin(Stdio::null())
+            .stdout(File::create(self.path().join("stdout")).expect("create the stdout file"))
+            .stderr(File::create(self.path().join("stderr")).expect("create the stderr file"))
+            .process_group(0);
+
+        wrapper
+    }
+
+    /// Starts a command from [`Self::command`].
+    pub fn start(&self, mut command: Command) -> Running {
+        let command_line = format!("{command:?}");
+        let child = command.spawn().expect("start the wrapper");
+
+        Running {
+            pid: Pid::from_raw(child.id() as libc::pid_t),
+            child,
+            start: Instant::now(),
+            timeout: RUN_TIMEOUT,
+            command_line,
+            dir: self.path().to_owned(),
+        }
+    }
+
+    /// Runs a command from [`Self::command`] to its end.
+    pub fn run(&self, command: Command) -> Outcome {
+        self.start(command).wait()
+    }
+}
+
+/// A run of the wrapper that [`RunDir::start`] started, and that may still be running.
+pub struct Running {
+    child: Child,
+
+    /// The wrapper's pid, which is also the pid of its process group.
+    pub pid: Pid,
+
+    start: Instant,
+    timeout: Duration,
+    command_line: String,
+    dir: PathBuf,
+}
+
+impl Running {
+    /// Changes how long the run may take, from its start, before [`Self::wait`] kills it.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// The stdout so far.
+    pub fn stdout(&self) -> String {
+        fs::read_to_string(self.dir.join("stdout")).unwrap_or_default()
+    }
+
+    /// Whether the wrapper still runs.
+    pub fn is_running(&mut self) -> bool {
+        self.child
+            .try_wait()
+            .expect("wait for the wrapper")
+            .is_none()
+    }
+
+    /// Waits until a line of the stdout starts with `prefix`, and returns the line. Returns
+    /// [`None`] when the wrapper exits first, or after `timeout`.
+    pub fn wait_for_line(&mut self, prefix: &str, timeout: Duration) -> Option<String> {
+        wait_until(timeout, || {
+            let exited = !self.is_running();
+            // The stdout is read after the check, because the program may have written the line
+            // right before it exited.
+            match self.stdout().lines().find(|line| line.starts_with(prefix)) {
+                Some(line) => Some(Some(line.to_owned())),
+                None => exited.then_some(None),
+            }
+        })
+        .flatten()
+    }
+
+    /// The pid of the supervisor, which is the wrapper's child, or [`None`] while the wrapper
+    /// hasn't started it.
+    pub fn supervisor(&self) -> Option<Pid> {
+        children(self.pid).next()
+    }
+
+    /// Waits for the wrapper to exit. At the run's timeout, kills the wrapper, its descendants and
+    /// its process group.
+    pub fn wait(mut self) -> Outcome {
+        let remaining = self.timeout.saturating_sub(self.start.elapsed());
+        let mut timed_out = false;
+        let status = wait_until(remaining, || {
+            self.child.try_wait().expect("wait for the wrapper")
+        })
+        .unwrap_or_else(|| {
+            timed_out = true;
+            kill_tree(self.pid);
+            self.child.wait().expect("wait for the wrapper")
+        });
+
+        Outcome {
+            command_line: self.command_line,
+            status,
+            timed_out,
+            elapsed: self.start.elapsed(),
+            stdout: fs::read_to_string(self.dir.join("stdout")).unwrap_or_default(),
+            dir: self.dir,
+        }
+    }
+
+    /// Kills the run now, and returns its outcome, which counts as timed out.
+    pub fn kill(mut self) -> Outcome {
+        self.timeout = Duration::ZERO;
+        self.wait()
+    }
+}
+
+/// The result of one run. Its `Display` shows everything about the run, for the messages of the
+/// checks that fail.
+pub struct Outcome {
+    pub command_line: String,
+    pub status: ExitStatus,
+    pub timed_out: bool,
+    pub elapsed: Duration,
+
+    /// The stdout when the wrapper exited.
+    pub stdout: String,
+
+    dir: PathBuf,
+}
+
+impl Outcome {
+    /// The stderr of the run, as it is now.
+    pub fn stderr(&self) -> String {
+        fs::read_to_string(self.dir.join("stderr")).unwrap_or_default()
+    }
+
+    pub fn not_timed_out(&self) -> &Self {
+        assert!(!self.timed_out, "the run timed out\n{self}");
+        self
+    }
+
+    pub fn expect_code(&self, code: i32) -> &Self {
+        self.not_timed_out();
+        assert_eq!(
+            self.status.code(),
+            Some(code),
+            "the wrapper should exit with the code {code}\n{self}"
+        );
+
+        self
+    }
+
+    pub fn expect_signal(&self, signal: Signal) -> &Self {
+        self.not_timed_out();
+        assert_eq!(
+            self.status.signal(),
+            Some(signal as libc::c_int),
+            "the signal {signal} should kill the wrapper\n{self}"
+        );
+
+        self
+    }
+
+    pub fn expect_stdout(&self, expected: &str) -> &Self {
+        assert_eq!(self.stdout, expected, "the wrapper's stdout\n{self}");
+        self
+    }
+
+    pub fn expect_stdout_contains(&self, expected: &str) -> &Self {
+        assert!(
+            self.stdout.contains(expected),
+            "the stdout should contain {expected:?}\n{self}"
+        );
+
+        self
+    }
+}
+
+impl fmt::Display for Outcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "=== command: {}", self.command_line)?;
+        if self.timed_out {
+            writeln!(f, "=== status: timed out after {:?}, killed", self.elapsed)?;
+        } else {
+            writeln!(f, "=== status: {} after {:?}", self.status, self.elapsed)?;
+        }
+        writeln!(f, "=== stdout:\n{}", self.stdout)?;
+        writeln!(f, "=== stderr:\n{}", self.stderr())
+    }
+}
+
+/// The state of the process `pid` in `/proc/<pid>/stat`, for example `R`, `S`, `T` (stopped) or
+/// `Z` (zombie), or [`None`] when the process is gone.
+pub fn state(pid: Pid) -> Option<char> {
+    Process::new(pid.as_raw())
+        .and_then(|process| process.stat())
+        .ok()
+        .map(|stat| stat.state)
+}
+
+/// Waits up to 10 seconds until the process is gone or a zombie. Returns whether it is.
+pub fn wait_dead(pid: Pid) -> bool {
+    wait_until(Duration::from_secs(10), || {
+        let alive = Process::new(pid.as_raw()).is_ok_and(|process| process.is_alive());
+        (!alive).then_some(())
+    })
+    .is_some()
+}
+
+/// All the descendants of the process, from `/proc/<pid>/task/*/children`.
+pub fn descendants(pid: Pid) -> Vec<Pid> {
+    let mut descendants = Vec::new();
+    let mut queue = vec![pid];
+    while let Some(pid) = queue.pop() {
+        for child in children(pid) {
+            if !descendants.contains(&child) {
+                descendants.push(child);
+                queue.push(child);
+            }
+        }
+    }
+
+    descendants
+}
+
+/// Kills the process, its process group and all its descendants. The descendants are killed one by
+/// one, because the supervisor runs in a session of its own and so isn't in the process group.
+pub fn kill_tree(pid: Pid) {
+    let descendants = descendants(pid);
+    // Any of them may be gone already.
+    let _ = killpg(pid, Signal::SIGKILL);
+    let _ = kill(pid, Signal::SIGKILL);
+    for descendant in descendants {
+        let _ = kill(descendant, Signal::SIGKILL);
+    }
+}
+
+/// The children of the process, from `/proc/<pid>/task/*/children`.
+pub fn children(pid: Pid) -> impl Iterator<Item = Pid> {
+    Process::new(pid.as_raw())
+        .and_then(|process| process.tasks())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|task| task.children().unwrap_or_default())
+        .map(|child| Pid::from_raw(child as libc::pid_t))
+}
