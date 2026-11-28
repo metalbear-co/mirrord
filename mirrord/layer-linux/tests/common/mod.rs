@@ -62,11 +62,15 @@ pub fn app(package: &str, name: &str, flavor: Flavor) -> PathBuf {
 /// The configuration of the runs, resolved the way the CLI resolves it.
 ///
 /// The run is targetless, so the supervisor keeps the files local (`localwithoverrides`), except
-/// for the files under `/remote`, which `feature.fs.read_write` sends to the remote.
+/// for the files under `/remote`, which `feature.fs.read_write` sends to the remote. The outgoing
+/// traffic goes to the remote, except for the traffic to loopback (`ignore_localhost`), because
+/// the tests' programs run their own servers there.
 pub fn config() -> LayerConfig {
     let mut config = LayerConfig::resolve(&mut ConfigContext::default().strict_env(true))
         .expect("resolve the default configuration");
     config.feature.fs.read_write = Some(VecOrSingle::Single("^/remote(/|$)".to_owned()));
+    config.feature.network.outgoing.ignore_localhost = true;
+
     config
 }
 
