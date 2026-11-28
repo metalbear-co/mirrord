@@ -40,6 +40,9 @@ use nix::{
 use resolv_conf::ScopedIp;
 use rustix::fs::{MemfdFlags, memfd_create};
 
+#[cfg(test)]
+mod tests;
+
 /// The path of the real `resolv.conf`.
 pub const RESOLV_CONF: &str = "/etc/resolv.conf";
 
