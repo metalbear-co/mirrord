@@ -49,6 +49,7 @@ use crate::Layer;
 pub use files::Served;
 
 mod files;
+pub mod incoming;
 pub mod outgoing;
 
 /// The file type of a directory in [`MetadataInternal::mode`], which holds an `st_mode` of Linux,
@@ -59,7 +60,9 @@ const S_IFDIR: u32 = 0o040000;
 const S_IFREG: u32 = 0o100000;
 
 /// The pod's address. The agent gives it as the local address of each outgoing connection that
-/// [`TestIntProxy::answer_connect`] accepts.
+/// [`TestIntProxy::answer_connect`] accepts, and the tests send the remote connections of the
+/// incoming traffic to it, as the test programs of the incoming traffic expect by default (`POD_IP`
+/// in `mirrord/layer-linux/apps/common/src/incoming.rs`).
 pub const POD_IP: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 42));
 
 /// A remote file, by the path or by the remote descriptor that a stat names it by.
