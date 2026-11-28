@@ -42,6 +42,7 @@ copy_file(
 
 crate.integration_tests(
     data = [
+        ":mirrord-layer-linux-musl",
         "//mirrord/cli",
         "//mirrord/layer-linux/apps/basic:cat",
         "//mirrord/layer-linux/apps/basic:exit-code",
