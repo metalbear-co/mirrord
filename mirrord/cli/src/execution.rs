@@ -655,9 +655,17 @@ impl MirrordExecution {
     ///
     /// Returned [`MirrordExecution::environment`] contains *only* remote environment and
     /// [`MIRRORD_LAYER_TARGET_CONTAINER_PORTS`].
+    ///
+    /// # Layer
+    ///
+    /// `seccomp_layer` says whether the container's program runs under the seccomp layer rather
+    /// than the `LD_PRELOAD` layer. Only `mirrord container` runs it under the seccomp layer, when
+    /// `experimental.seccomp_layer` is set. The IDE extensions run the container themselves, so the
+    /// program of `container-ext` gets the `LD_PRELOAD` layer.
     #[tracing::instrument(level = Level::DEBUG, skip_all)]
     pub(crate) async fn start_external(
         config: &mut LayerConfig,
+        seccomp_layer: bool,
         progress: &mut ProgressTracker,
         analytics: &mut AnalyticsReporter,
         tls: Option<&SecureChannelSetup>,
@@ -692,10 +700,14 @@ impl MirrordExecution {
 
         let mut client = connector.into_client().await?;
 
-        let mut env_vars = if config.feature.env.load_from_process.unwrap_or(false) {
+        // As in `spawn_agent_and_intproxy`, the CLI fetches the remote environment for the seccomp
+        // layer.
+        let layer_fetches_env =
+            config.feature.env.load_from_process.unwrap_or(false) && !seccomp_layer;
+        let mut env_vars = if layer_fetches_env {
             Default::default()
         } else {
-            Self::fetch_env_vars(config, &mut client, false)
+            Self::fetch_env_vars(config, &mut client, seccomp_layer)
                 .await
                 .inspect_err(|_| analytics.set_error(AnalyticsError::EnvFetch))?
         };

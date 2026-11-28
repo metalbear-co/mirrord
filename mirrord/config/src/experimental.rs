@@ -231,8 +231,9 @@ pub struct ExperimentalConfig {
     /// works even with static binaries, like Go programs built without cgo, which never load a
     /// library from `LD_PRELOAD`.
     ///
-    /// Only `mirrord exec` and `mirrord ci start` support it, on Linux. The IDE extensions and
-    /// `mirrord container` don't.
+    /// `mirrord exec` and `mirrord ci start` support it on Linux, and `mirrord container` supports
+    /// it on Linux and macOS. The IDE extensions don't, even when they run the program in a
+    /// container: they run the program under the `LD_PRELOAD` layer, and warn about the setting.
     ///
     /// Under the seccomp layer:
     ///
@@ -264,6 +265,28 @@ pub struct ExperimentalConfig {
     /// It needs Linux 6.9 or newer. In a container, it needs the `SYS_PTRACE` capability, because
     /// the default seccomp profile of Docker denies the `pidfd_getfd`, `process_vm_readv` and
     /// `process_vm_writev` syscalls without it. mirrord checks both before it runs the program.
+    ///
+    /// With `mirrord container`, a static build of the seccomp layer from the sidecar container
+    /// becomes the entrypoint of the container. So the command after the image must be the
+    /// program's whole command, and `--entrypoint`, `container.platform` and the options that
+    /// select another platform (`--platform`, and Podman's `--arch`, `--os` and `--variant`, in the
+    /// container's options or in `container.cli_extra_args`) can't be used. Without these options,
+    /// the container still runs on another CPU, under emulation, when `DOCKER_DEFAULT_PLATFORM`
+    /// selects one, or when the image only exists for one. The seccomp layer doesn't support
+    /// emulation.
+    ///
+    /// The static build needs nothing from the image, so it also works in images without glibc,
+    /// like `scratch` and Alpine. `mirrord container` adds the `SYS_PTRACE` capability to the
+    /// container, and the entrypoint checks the machine before it runs the program. When the
+    /// machine lacks something, the entrypoint reports it in the container's output, which
+    /// `docker logs` shows for a container that runs in the background (`run -d`).
+    ///
+    /// The container runtime runs the container's health check (`HEALTHCHECK` in the image, or
+    /// `--health-cmd`) as a process of its own, outside the program's processes, so the check runs
+    /// without the layer, and sees the container's own files and network rather than the
+    /// target's. To run the check under the layer too, put the entrypoint,
+    /// `/opt/mirrord/bin/mirrord-layer-linux`, before the check's command, as in
+    /// `--health-cmd '/opt/mirrord/bin/mirrord-layer-linux test -f /app/ready'`.
     #[config(default = false)]
     pub seccomp_layer: bool,
 }
