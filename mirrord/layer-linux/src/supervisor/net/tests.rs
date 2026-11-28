@@ -44,9 +44,12 @@ fn resync_by_inode() {
     }
 
     sockets.dump_started();
-    let removed = sockets.resync_inodes(&HashSet::from([20])).count();
+    let removed = sockets
+        .resync_inodes(&HashSet::from([20]))
+        .map(|(cookie, _)| cookie)
+        .collect_vec();
 
-    assert_eq!(removed, 1);
+    assert_eq!(removed, [destroyed]);
     let kept = sockets.by_cookie.keys().copied().sorted().collect_vec();
     assert_eq!(kept, [live, unknown]);
 }

@@ -367,13 +367,13 @@ impl Sockets {
     }
 
     /// Removes the states of the sockets that the latest dump didn't report, because those sockets
-    /// are destroyed, and returns the states, see [`SockEvent::Resync`].
+    /// are destroyed, and returns the states with their cookies, see [`SockEvent::Resync`].
     ///
     /// A dump also misses the live sockets that weren't bound when it started, so their states
     /// stay. The states with work that is still running stay too, because the work updates them
     /// when it finishes. The supervisor tears these states down when their sockets are destroyed,
     /// unless the destroy events were lost too.
-    fn resync(&mut self, live: &HashSet<u64>) -> impl Iterator<Item = SocketState> {
+    fn resync(&mut self, live: &HashSet<u64>) -> impl Iterator<Item = (u64, SocketState)> {
         self.remove_dead(|cookie, _| live.contains(cookie))
     }
 
@@ -382,24 +382,24 @@ impl Sockets {
     fn remove_dead(
         &mut self,
         is_live: impl Fn(&u64, &SocketState) -> bool,
-    ) -> impl Iterator<Item = SocketState> {
+    ) -> impl Iterator<Item = (u64, SocketState)> {
         let started = self.dump_epoch.take();
 
-        self.by_cookie
-            .extract_if(move |cookie, state| {
-                started
-                    .is_some_and(|started| state.dumped_since.is_some_and(|since| since < started))
-                    && !is_live(cookie, state)
-                    && state.routing.is_empty()
-                    && state.connecting.is_none()
-            })
-            .map(|(_, state)| state)
+        self.by_cookie.extract_if(move |cookie, state| {
+            started.is_some_and(|started| state.dumped_since.is_some_and(|since| since < started))
+                && !is_live(cookie, state)
+                && state.routing.is_empty()
+                && state.connecting.is_none()
+        })
     }
 
     /// Like [`Self::resync`], but with the inodes of the live sockets, see
     /// [`SockEvent::ResyncInodes`]. A socket whose inode the supervisor doesn't know counts as
     /// live.
-    fn resync_inodes(&mut self, live_inodes: &HashSet<u64>) -> impl Iterator<Item = SocketState> {
+    fn resync_inodes(
+        &mut self,
+        live_inodes: &HashSet<u64>,
+    ) -> impl Iterator<Item = (u64, SocketState)> {
         self.remove_dead(|_, state| state.inode.is_none_or(|inode| live_inodes.contains(&inode)))
     }
 }
@@ -767,25 +767,25 @@ impl Net {
         match event {
             SockEvent::Destroyed(cookie) => {
                 if let Some(state) = sockets.by_cookie.remove(&cookie) {
-                    self.tear_down(state);
+                    self.tear_down(cookie, state);
                 }
             }
             SockEvent::DumpStarted => sockets.dump_started(),
             SockEvent::Resync(live) => {
-                for state in sockets.resync(&live) {
-                    self.tear_down(state);
+                for (cookie, state) in sockets.resync(&live) {
+                    self.tear_down(cookie, state);
                 }
             }
             SockEvent::ResyncInodes(live_inodes) => {
-                for state in sockets.resync_inodes(&live_inodes) {
-                    self.tear_down(state);
+                for (cookie, state) in sockets.resync_inodes(&live_inodes) {
+                    self.tear_down(cookie, state);
                 }
             }
         }
     }
 
-    /// Tears down the removed state of a destroyed socket, see [`Self::on_sock_event`].
-    fn tear_down(&self, state: SocketState) {
+    /// Tears down the removed state of the destroyed socket `cookie`, see [`Self::on_sock_event`].
+    fn tear_down(&self, cookie: u64, state: SocketState) {
         tracing::debug!(?state, "a socket was destroyed, tearing its state down");
         for conn_id in state.connections {
             self.proxy.notify(OutgoingConnCloseRequest { conn_id });
