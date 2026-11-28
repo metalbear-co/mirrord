@@ -214,6 +214,8 @@ fn exec_forgets_the_threads_that_exited() {
     let image = Image {
         skipped: true,
         executable: None,
+        cwd: None,
+        filter: OnceCell::new(),
     };
     let thread_state = Thread {
         pidfd: pidfd.clone(),
@@ -301,6 +303,8 @@ fn make_room_forgets_the_other_threads_first() {
     let image = Rc::new(Image {
         skipped: false,
         executable: None,
+        cwd: None,
+        filter: OnceCell::new(),
     });
     let thread = |tgid| Thread {
         pidfd: pidfd.clone(),

@@ -6,7 +6,7 @@
 //! The test plays an agent with a few remote files, see [`TestIntProxy::serve_files`]. The
 //! programs of `apps/files` check what they read themselves.
 
-use std::fs;
+use std::{fs, path::Path};
 
 use mirrord_layer_tests::*;
 use mirrord_protocol::file::DirEntryInternal;
@@ -194,4 +194,55 @@ async fn skipped_processes_see_local_files(
         .await;
     assert!(status.success(), "the program failed: {status}");
     assert_eq!(process.get_stdout().await, expected);
+}
+
+/// The paths in the home directory that the layers report as not found, such as `~/.kube`, are
+/// the ones in the `HOME` that the process was executed with, so `cat` fails although the file
+/// exists locally, and nothing reaches the remote.
+#[rstest]
+#[case::preload(Layer::Preload)]
+#[case::seccomp(Layer::Seccomp)]
+#[tokio::test]
+async fn processes_get_their_own_home_directory(#[case] layer: Layer) {
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir(home.path().join(".kube")).unwrap();
+    fs::write(home.path().join(".kube/config"), "local\n").unwrap();
+    let (mut process, mut intproxy) = start_shell(
+        layer,
+        r#"HOME="$1" exec cat "$1/.kube/config""#,
+        &[home.path().to_str().unwrap()],
+        vec![],
+    )
+    .await;
+
+    let status = intproxy.serve_files(&[HOSTNAME], process.wait()).await;
+    assert!(!status.success(), "`cat` should fail");
+    process
+        .assert_stderr_contains("No such file or directory")
+        .await;
+}
+
+/// The temporary directory that the layers keep local is the one in the `TMPDIR` that the process
+/// was executed with, although the fs mode `read` sends the other paths to the remote. The file
+/// doesn't exist locally, so `cat` fails, and nothing reaches the remote.
+#[rstest]
+#[case::preload(Layer::Preload)]
+#[case::seccomp(Layer::Seccomp)]
+#[tokio::test]
+async fn processes_get_their_own_temporary_directory(#[case] layer: Layer) {
+    let tmpdir = Path::new("/mirrord-tmpdir");
+    assert!(!tmpdir.exists(), "/mirrord-tmpdir should not exist");
+    let (mut process, mut intproxy) = start_shell(
+        layer,
+        r#"TMPDIR="$1" exec cat "$1/object""#,
+        &[tmpdir.to_str().unwrap()],
+        vec![("MIRRORD_FILE_MODE", "read")],
+    )
+    .await;
+
+    let status = intproxy.serve_files(&[HOSTNAME], process.wait()).await;
+    assert!(!status.success(), "`cat` should fail");
+    process
+        .assert_stderr_contains("No such file or directory")
+        .await;
 }
