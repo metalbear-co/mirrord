@@ -4,6 +4,7 @@
 //! the first line of the file at the same path from several processes, which shows which file each
 //! process saw.
 
+pub mod failed_exec;
 pub mod retitle;
 
 use std::{

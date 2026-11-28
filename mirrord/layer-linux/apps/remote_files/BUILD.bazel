@@ -204,3 +204,9 @@ layer_test_program(
     crate = crate,
     flavors = ["glibc"],
 )
+
+layer_test_program(
+    name = "failed-exec",
+    crate = crate,
+    flavors = ["glibc"],
+)
