@@ -93,6 +93,7 @@ use tokio::{
 
 use self::{
     dns::{DnsServer, RealResolvConf},
+    hostname::Hostname,
     launch::{Launch, Launched, RealTimer, Restore, Starter},
     memory::Memory,
     net::{Handled, Net},
@@ -110,6 +111,7 @@ mod convert;
 mod dns;
 mod files;
 mod filter;
+mod hostname;
 mod jobs;
 pub(crate) mod launch;
 mod memory;
@@ -422,6 +424,7 @@ unsafe fn run(
         receives: true,
         incoming: setup.handles_incoming(),
         ipv6: setup.layer_config().feature.network.ipv6,
+        hostname: !setup.local_hostname(),
     };
     if !traps.incoming {
         tracing::info!(
@@ -659,6 +662,7 @@ fn serve(
                 .context("failed to watch the exits of the program's threads")?,
             net: Rc::new(net),
             resolv_conf: mocked_resolv_conf,
+            hostname: Hostname::default(),
             status: status.clone(),
         });
         // The watches of `SIGCHLD` and of the sockets start before the program runs, so that the
@@ -758,6 +762,9 @@ pub struct State {
     /// [`files`] and [`dns`].
     resolv_conf: Option<Rc<RealResolvConf>>,
 
+    /// The remote hostname, when `feature.hostname` is on, see [`hostname`].
+    hostname: Hostname,
+
     /// The supervisor's end of the status channel, for the warnings of the handlers.
     status: Rc<SupervisorEnd>,
 }
@@ -776,6 +783,9 @@ impl State {
                     match call.triage() {
                         Some(Handling::File { dummy }) => {
                             tokio::task::spawn_local(call.handle_file(dummy));
+                        }
+                        Some(Handling::Uname) => {
+                            tokio::task::spawn_local(call.handle_uname());
                         }
                         Some(Handling::Socket) => {
                             tokio::task::spawn_local(call.handle_socket());
@@ -990,6 +1000,15 @@ impl Call {
             return None;
         }
 
+        // Only `feature.hostname` traps `uname`, see `hostname`.
+        if notif.nr == libc::SYS_uname {
+            if self.state.skipped.is_skipped(self) {
+                self.respond(Response::Continue);
+                return None;
+            }
+            return Some(Handling::Uname);
+        }
+
         if filter::is_socket_syscall(notif.nr) && !self.state.net.continues_immediately(notif.nr) {
             return Some(Handling::Socket);
         }
@@ -1018,6 +1037,17 @@ impl Call {
             Handled::Respond(response) => self.respond(response),
             Handled::Delivered => {}
         }
+    }
+
+    /// Executes a `uname` with the remote hostname, and delivers its result. Like a file syscall,
+    /// it holds the thread until it completes, see [`Self::handle_file`].
+    async fn handle_uname(self) {
+        let reply = tokio::select! {
+            biased;
+            reply = self.catching(self.state.hostname.uname(&self)) => reply,
+            () = self.gone() => return,
+        };
+        self.deliver(reply);
     }
 
     /// Executes a file syscall, and delivers its result.
@@ -1214,6 +1244,9 @@ enum Handling {
         /// The operation of a data syscall on a dummy, or [`None`] for a path syscall.
         dummy: Option<remote::DummyOp>,
     },
+
+    /// A `uname`, see [`Call::handle_uname`].
+    Uname,
 
     /// A socket syscall, see [`Call::handle_socket`].
     Socket,
