@@ -27,6 +27,7 @@ use common::{remote_fs::HELLO_CONTENT, *};
 use mirrord_config::MIRRORD_LAYER_INTPROXY_ADDR;
 use mirrord_layer_tests::{Layer, Served, TestIntProxy};
 use procfs::process::Process;
+use rstest::rstest;
 use tokio::{net::TcpListener, sync::watch};
 
 /// The remote file that the tests read when the remote should work.
@@ -212,6 +213,82 @@ async fn many() {
     run_with_checks("many", &["2000", "200"], "warm", "together-closed").await;
 }
 
+// ------------------------------------------------------------------------------------------------
+// The path and data syscalls
+// ------------------------------------------------------------------------------------------------
+
+/// The remote file that the tests of the data syscalls serve.
+const DATA: &str = "/remote/data.bin";
+
+/// The first `len` bytes of the files that the tests serve with a formula rather than a fixed
+/// content, because they're large: the byte at each offset is the offset modulo 251. The programs
+/// check what they read against the same bytes.
+fn served_content(len: usize) -> Vec<u8> {
+    (0..len).map(|offset| (offset % 251) as u8).collect()
+}
+
+/// Reads of a remote file get its content: reads in chunks of a byte to a MiB to the end, reads
+/// after each kind of lseek, and preads of up to several MiB, which don't move the offset.
+#[rstest]
+#[case::chunks("read-chunks", 100_003)]
+#[case::seek("read-seek", 100_003)]
+#[case::pread("pread", 3 * (1 << 20) + 12_345)]
+#[tokio::test(flavor = "multi_thread")]
+async fn read(
+    #[case] program: &str,
+    #[case] size: usize,
+    #[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor,
+) {
+    let content = served_content(size);
+    let size = size.to_string();
+    Scripted::program(program, flavor, &[DATA, &size])
+        .await
+        .serve(Served {
+            files: &[(DATA, &content)],
+            ..Served::default()
+        })
+        .await
+        .expect_code(0);
+}
+
+/// A daemon that the program starts, and that the supervisor adopts, still reads remote files
+/// after the program has exited.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn daemon_reads_remote_files(
+    #[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor,
+) {
+    let dir = RunDir::new();
+    let output = dir.path().join("daemon.out");
+    let command = dir.command([
+        app("lifecycle", "daemon", flavor).as_os_str(),
+        OsStr::new(HELLO),
+        output.as_os_str(),
+    ]);
+    let Scripted {
+        mut intproxy,
+        running,
+        _dir,
+    } = Scripted::start(dir, command, RUN_TIMEOUT).await;
+
+    // The daemon writes its output 2 seconds after the program has exited.
+    let content = intproxy
+        .serve_files(
+            &[(HELLO, HELLO_CONTENT.as_bytes())],
+            tokio::task::spawn_blocking(move || {
+                running.wait().expect_code(0);
+                wait_until(Duration::from_secs(10), || fs::read_to_string(&output).ok())
+            }),
+        )
+        .await
+        .unwrap()
+        .expect("the daemon should write its output");
+    let (_, content) = content
+        .split_once('\n')
+        .expect("the daemon should write its parent's command line, a newline, and the content");
+    assert_eq!(content, HELLO_CONTENT);
+}
+
 /// A run of a program under the layer, connected to an intproxy whose agent the test plays.
 struct Scripted {
     intproxy: TestIntProxy,
@@ -241,5 +318,33 @@ impl Scripted {
             running,
             _dir: dir,
         }
+    }
+
+    /// Starts the program `name` of `apps/remote_files` in `flavor` with `args`, see
+    /// [`Self::start`].
+    async fn program(name: &str, flavor: Flavor, args: &[&str]) -> Self {
+        let dir = RunDir::new();
+        let program = app("remote_files", name, flavor);
+        let command = dir.command(
+            [program.as_os_str()]
+                .into_iter()
+                .chain(args.iter().map(OsStr::new)),
+        );
+
+        Self::start(dir, command, RUN_TIMEOUT).await
+    }
+
+    /// Serves the remote files and directories of `served` until the run ends, and returns its
+    /// outcome, see [`TestIntProxy::serve`].
+    async fn serve(self, served: Served<'_>) -> Outcome {
+        let Self {
+            mut intproxy,
+            running,
+            _dir,
+        } = self;
+        intproxy
+            .serve(served, tokio::task::spawn_blocking(move || running.wait()))
+            .await
+            .unwrap()
     }
 }

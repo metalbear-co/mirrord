@@ -11,6 +11,21 @@ crate.library(
 )
 
 layer_test_program(
+    name = "read-chunks",
+    crate = crate,
+)
+
+layer_test_program(
+    name = "read-seek",
+    crate = crate,
+)
+
+layer_test_program(
+    name = "pread",
+    crate = crate,
+)
+
+layer_test_program(
     name = "release",
     crate = crate,
     flavors = ["glibc"],
