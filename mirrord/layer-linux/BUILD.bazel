@@ -45,6 +45,7 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/remote_files:read-vectors",
         "//mirrord/layer-linux/apps/remote_files:release",
         "//mirrord/layer-linux/apps/remote_files:resolve",
+        "//mirrord/layer-linux/apps/remote_files:retitle",
         "//mirrord/layer-linux/apps/remote_files:share",
         "//mirrord/layer-linux/apps/remote_files:share-write",
         "//mirrord/layer-linux/apps/remote_files:special",

@@ -5600,6 +5600,7 @@ dependencies = [
  "mirrord-runfiles",
  "nix 0.31.3",
  "procfs",
+ "regex",
  "rstest",
  "rustix 1.1.6",
  "serde",
