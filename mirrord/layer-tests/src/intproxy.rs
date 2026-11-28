@@ -2,7 +2,7 @@ use core::assert_matches;
 use std::{
     collections::HashMap,
     io,
-    net::SocketAddr,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     str::FromStr,
     time::Duration,
@@ -20,8 +20,9 @@ use mirrord_intproxy::{
     session_monitor::chaos::ChaosWatcherRx,
 };
 use mirrord_protocol::{
-    ClientMessage, ConnectionId, DaemonCodec, DaemonMessage, FileRequest, FileResponse, Payload,
-    ResponseError,
+    ClientMessage, ConnectionId, DaemonCodec, DaemonMessage, DnsLookupError, FileRequest,
+    FileResponse, Payload, ResolveErrorKindInternal, ResponseError,
+    dns::{AddressFamily, DnsLookup, GetAddrInfoRequestV2, GetAddrInfoResponse, LookupRecord},
     file::{
         AccessFileRequest, AccessFileResponse, CloseDirRequest, CloseFileRequest, DirEntryInternal,
         FdOpenDirRequest, GetDEnts64Request, GetDEnts64Response, MetadataInternal, OpenDirResponse,
@@ -48,6 +49,7 @@ use crate::Layer;
 pub use files::Served;
 
 mod files;
+pub mod outgoing;
 
 /// The file type of a directory in [`MetadataInternal::mode`], which holds an `st_mode` of Linux,
 /// where the agent runs.
@@ -55,6 +57,10 @@ const S_IFDIR: u32 = 0o040000;
 
 /// The file type of a regular file in [`MetadataInternal::mode`], see [`S_IFDIR`].
 const S_IFREG: u32 = 0o100000;
+
+/// The pod's address. The agent gives it as the local address of each outgoing connection that
+/// [`TestIntProxy::answer_connect`] accepts.
+pub const POD_IP: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 42));
 
 /// A remote file, by the path or by the remote descriptor that a stat names it by.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -76,6 +82,10 @@ pub struct TestIntProxy {
     /// as a directory that the app made. [`Self::consume_xstats`] answers the stats of these files
     /// with it.
     files: HashMap<RemoteFile, MetadataInternal>,
+
+    /// The addresses of the names that [`Self::try_recv`] resolves for the app, once a test
+    /// calls [`Self::answer_names`].
+    names: Option<HashMap<String, Vec<IpAddr>>>,
 }
 
 impl TestIntProxy {
@@ -137,6 +147,7 @@ impl TestIntProxy {
             num_connections: 0,
             layer,
             files: HashMap::new(),
+            names: None,
         }
     }
 
@@ -245,7 +256,72 @@ impl TestIntProxy {
         .await
     }
 
+    /// Receives the next message for the agent, or [`None`] once the intproxy is gone.
+    ///
+    /// Once a test calls [`Self::answer_names`], this answers the app's name resolutions too.
     pub async fn try_recv(&mut self) -> Option<ClientMessage> {
+        loop {
+            let message = self.recv_any().await?;
+            match message {
+                ClientMessage::GetAddrInfoRequestV2(request) if self.names.is_some() => {
+                    self.answer_name(request).await;
+                }
+
+                other => break Some(other),
+            }
+        }
+    }
+
+    /// Makes [`Self::try_recv`] answer the app's name resolutions from now on: a name in `names`
+    /// with its addresses, and any other name with no addresses.
+    pub fn answer_names<'a>(&mut self, names: impl IntoIterator<Item = (&'a str, IpAddr)>) {
+        let mut answers: HashMap<String, Vec<IpAddr>> = HashMap::new();
+        for (name, ip) in names {
+            answers.entry(name.to_owned()).or_default().push(ip);
+        }
+        self.names = Some(answers);
+    }
+
+    /// Answers a request of a name resolution, see [`Self::answer_names`]. Like the agent, it
+    /// answers a name that has addresses, but none of the requested family, with the code
+    /// `NOERROR`, and any other name without addresses with `NXDOMAIN`, which tells a resolver
+    /// that the name doesn't exist at all.
+    async fn answer_name(&mut self, request: GetAddrInfoRequestV2) {
+        let ips = self
+            .names
+            .as_ref()
+            .and_then(|names| names.get(&request.node));
+        let records: Vec<LookupRecord> = ips
+            .into_iter()
+            .flatten()
+            .filter(|ip| match request.family {
+                AddressFamily::Ipv4Only => ip.is_ipv4(),
+                AddressFamily::Ipv6Only => ip.is_ipv6(),
+                _ => true,
+            })
+            .map(|&ip| LookupRecord {
+                name: request.node.clone(),
+                ip,
+            })
+            .collect();
+        let response = if records.is_empty() {
+            let code = if ips.is_some() { 0 } else { 3 };
+            Err(ResponseError::DnsLookup(DnsLookupError {
+                kind: ResolveErrorKindInternal::NoRecordsFound(code),
+            }))
+        } else {
+            Ok(DnsLookup(records))
+        };
+
+        self.send(DaemonMessage::GetAddrInfoResponse(GetAddrInfoResponse(
+            response,
+        )))
+        .await;
+    }
+
+    /// Receives the next message for the agent, or [`None`] once the intproxy is gone. Answers the
+    /// intproxy's own messages that come before it, such as pings.
+    async fn recv_any(&mut self) -> Option<ClientMessage> {
         loop {
             let msg = self.codec.next().await?.expect("inproxy connection failed");
 
