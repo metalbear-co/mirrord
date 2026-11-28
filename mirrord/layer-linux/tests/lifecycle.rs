@@ -607,6 +607,22 @@ fn program_killed_while_stopped_ends_the_wrapper() {
         .expect_stdout("");
 }
 
+/// When the supervisor can't wait for the program, it fails and says why, rather than waiting
+/// forever for the program's exit. The test denies `waitid` with a seccomp filter, as the seccomp
+/// profile of a container may.
+#[test]
+fn failed_wait_is_reported() {
+    let dir = RunDir::new();
+    let mut command = dir.command(["true"]);
+    filter_syscall(&mut command, libc::SYS_waitid, DENY);
+    let outcome = dir.run(command);
+    outcome.not_timed_out().expect_code(1);
+    assert!(
+        outcome.stderr().contains("failed to wait for the program"),
+        "the wrapper should say that the supervisor failed to wait\n{outcome}"
+    );
+}
+
 /// When something kills the wrapper, as an IDE does when it stops the program with `SIGKILL`, the
 /// supervisor kills the program, as the signal would have without the layer.
 #[test]
