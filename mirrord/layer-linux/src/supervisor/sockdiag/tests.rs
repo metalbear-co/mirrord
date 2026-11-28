@@ -8,7 +8,10 @@ use std::{
 
 use netlink_packet_core::NLM_F_MULTIPART;
 use netlink_packet_sock_diag::inet::InetResponse;
-use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::{
+    poll::{PollFd, PollFlags, PollTimeout, poll},
+    sys::stat::fstat,
+};
 use socket2::SockRef;
 use tokio::sync::mpsc;
 
@@ -150,6 +153,31 @@ async fn reports_the_destroyed_sockets() {
     assert!(!live.contains(&client_cookie));
 }
 
+fn inode_of(socket: &impl AsFd) -> u64 {
+    fstat(socket.as_fd()).unwrap().st_ino
+}
+
+/// `/proc/net` lists the bound sockets, like a dump, and not the closed ones.
+#[test]
+fn proc_net_lists_live_sockets() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let udp6 = UdpSocket::bind("[::1]:0").ok();
+    // The UDP socket closes at the end of the block.
+    let closed = {
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let live = live_inodes().unwrap();
+        for socket in [inode_of(&listener), inode_of(&client), inode_of(&udp)] {
+            assert!(live.contains(&socket));
+        }
+        if let Some(udp6) = &udp6 {
+            assert!(live.contains(&inode_of(udp6)));
+        }
+        inode_of(&udp)
+    };
+    assert!(!live_inodes().unwrap().contains(&closed));
+}
+
 /// A dump reports the bound and the connected sockets, and neither the unbound nor the closed ones.
 #[tokio::test]
 async fn a_dump_reports_the_bound_sockets() {
@@ -223,6 +251,7 @@ async fn an_overflow_starts_a_resync() {
                 assert!(live.contains(&cookie_of(&live_udp)));
                 break;
             }
+            SockEvent::ResyncInodes(..) => panic!("the watcher reported inodes"),
         }
     }
 }
