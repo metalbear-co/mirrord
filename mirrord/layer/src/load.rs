@@ -1,42 +1,12 @@
 use std::{
-    collections::HashSet,
     ffi::OsString,
     fmt::{self, Display},
-    sync::LazyLock,
 };
 
 use mirrord_config::LayerConfig;
 use mirrord_intproxy_protocol::ProcessInfo;
-use mirrord_layer_lib::error::LayerError;
+use mirrord_layer_lib::{error::LayerError, skip};
 use tracing::trace;
-
-static BUILD_TOOL_PROCESSES: LazyLock<HashSet<&str>> = LazyLock::new(|| {
-    HashSet::from([
-        "as",
-        "cc",
-        "ld",
-        "go",
-        "air",
-        "asm",
-        "cc1",
-        "cgo",
-        "dlv",
-        "gcc",
-        "git",
-        "link",
-        "math",
-        "cargo",
-        "hpack",
-        "rustc",
-        "compile",
-        "collect2",
-        "cargo-watch",
-        "debugserver",
-        "jspawnhelper",
-        "bazel-real",
-        "clang",
-    ])
-});
 
 /// Credentials of the process the layer is injected into.
 #[derive(Debug)]
@@ -83,64 +53,9 @@ impl ExecuteArgs {
         self.exec_name.ends_with(suffix) || self.invoked_as.ends_with(suffix)
     }
 
-    fn is_build_tool(&self, skip_extra_build_tools: Option<&[String]>) -> bool {
-        let mut skip_build_tools = HashSet::<_>::from_iter(
-            skip_extra_build_tools
-                .map(<[_]>::to_vec)
-                .unwrap_or_default(),
-        );
-
-        skip_build_tools.extend(BUILD_TOOL_PROCESSES.iter().map(ToString::to_string));
-
-        skip_build_tools.contains(self.exec_name.as_str())
-            || skip_build_tools.contains(self.invoked_as.as_str())
-    }
-
-    /// Checks if mirrord-layer should load with this process.
-    ///
-    /// ## Details
-    ///
-    /// Some processes may start other processes (like an IDE launching a program to be debugged),
-    /// and we don't want to hook mirrord-layer into those.
-    fn should_load<S: AsRef<str>>(
-        &self,
-        skip_processes: &[S],
-        skip_build_tools: bool,
-        skip_extra_build_tools: Option<&[String]>,
-    ) -> bool {
-        if skip_build_tools && self.is_build_tool(skip_extra_build_tools) {
-            return false;
-        }
-
-        // ignore intellij debugger https://github.com/metalbear-co/mirrord/issues/2408
-        // don't put it in build tools since we don't want to SIP load on macOS. (leads to above
-        // issue)
-        if self
-            .exec_name
-            .as_str()
-            .ends_with("JetBrains.Debugger.Worker")
-            || self
-                .invoked_as
-                .as_str()
-                .ends_with("JetBrains.Debugger.Worker")
-        {
-            return false;
-        }
-
-        !skip_processes
-            .iter()
-            .any(|name| name.as_ref() == self.exec_name || name.as_ref() == self.invoked_as)
-    }
-
     /// Determine the [`LoadType`] for this process.
     pub fn load_type(&self, config: &LayerConfig) -> LoadType {
-        let skip_processes = config.skip_processes.as_deref().unwrap_or(&[]);
-
-        if self.should_load(
-            skip_processes,
-            config.skip_build_tools,
-            config.skip_extra_build_tools.as_deref(),
-        ) {
+        if skip::should_load_with(&self.exec_name, &self.invoked_as, config) {
             trace!("Loading into process: {self}.");
             LoadType::Full
         } else {
@@ -181,6 +96,8 @@ impl Display for ExecuteArgs {
 /// `SIP_ONLY_PROCESSES`
 #[cfg(target_os = "macos")]
 mod sip {
+    use std::{collections::HashSet, sync::LazyLock};
+
     use super::*;
 
     static SIP_ONLY_PROCESSES: LazyLock<HashSet<&str>> =
@@ -190,8 +107,11 @@ mod sip {
         given_process: &ExecuteArgs,
         skip_extra_build_tools: Option<&[String]>,
     ) -> bool {
-        given_process.is_build_tool(skip_extra_build_tools)
-            || SIP_ONLY_PROCESSES.contains(given_process.exec_name.as_str())
+        skip::is_build_tool(
+            &given_process.exec_name,
+            &given_process.invoked_as,
+            skip_extra_build_tools,
+        ) || SIP_ONLY_PROCESSES.contains(given_process.exec_name.as_str())
             || SIP_ONLY_PROCESSES.contains(given_process.invoked_as.as_str())
     }
 }
@@ -208,67 +128,4 @@ pub enum LoadType {
     /// Skip on current process, make only a dummy connection to the internal proxy (to prevent
     /// timeouts)
     Skip,
-}
-
-#[cfg(test)]
-mod tests {
-    use rstest::rstest;
-
-    use super::*;
-
-    #[rstest]
-    #[case("test", "test", &["foo"], false, Some(vec!["KonradIofMasovia".to_owned()]))]
-    #[case("test", "test", &[], false, None)]
-    #[case("test", "test", &["foo", "bar", "baz"], false, Some(vec!["HenryIIthePious".to_owned()]))]
-    #[case("cargo", "cargo", &[], false, Some(vec!["BolesławIItheHorned".to_owned()]))]
-    #[case("cargo", "cargo", &["foo"], false, Some(vec!["HenrykIVProbus".to_owned()]))]
-    #[case("x86_64-linux-gnu-ld.bfd", "ld", &[], false, Some(vec!["PrzemysłII".to_owned()]))]
-    #[case("test", "test", &[], true, Some(vec!["HenryItheBearded".to_owned()]))]
-    fn should_load_true(
-        #[case] exec_name: &str,
-        #[case] invoked_as: &str,
-        #[case] skip_processes: &[&str],
-        #[case] skip_build_tools: bool,
-        #[case] skip_extra_build_tools: Option<Vec<String>>,
-    ) {
-        let executable_name = ExecuteArgs {
-            exec_name: exec_name.to_owned(),
-            invoked_as: invoked_as.to_owned(),
-            args: Vec::new(),
-        };
-
-        assert!(executable_name.should_load(
-            skip_processes,
-            skip_build_tools,
-            skip_extra_build_tools.as_deref()
-        ));
-    }
-
-    #[rstest]
-    #[case("test", "test", &["test"], false, None)]
-    #[case("test", "test", &["test", "foo", "bar", "baz"], false, Some(vec!["KonradIofMasovia".to_owned()]))]
-    #[case("cargo", "cargo", &[], true, None)]
-    #[case("cargo", "cargo", &["foo"], true, Some(vec!["HenryItheBearded".to_owned()]))]
-    #[case("x86_64-linux-gnu-ld.bfd", "ld", &["ld"], false, Some(vec!["BolesławIItheHorned".to_owned()]))]
-    #[case("x86_64-linux-gnu-ld.bfd", "ld", &[], true, None)]
-    #[case("PrzemysłII", "PrzemysłII", &[], true, Some(vec!["PrzemysłII".to_owned()]))]
-    fn should_load_false(
-        #[case] exec_name: &str,
-        #[case] invoked_as: &str,
-        #[case] skip_processes: &[&str],
-        #[case] skip_build_tools: bool,
-        #[case] skip_extra_build_tools: Option<Vec<String>>,
-    ) {
-        let executable_name = ExecuteArgs {
-            exec_name: exec_name.to_owned(),
-            invoked_as: invoked_as.to_owned(),
-            args: Vec::new(),
-        };
-
-        assert!(!executable_name.should_load(
-            skip_processes,
-            skip_build_tools,
-            skip_extra_build_tools.as_deref()
-        ));
-    }
 }
