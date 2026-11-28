@@ -33,7 +33,7 @@ mod common;
 use std::{
     collections::{BTreeMap, HashMap},
     ffi::OsStr,
-    fs,
+    fs, io,
     path::Path,
     process::Command,
     thread,
@@ -46,13 +46,14 @@ use itertools::Itertools;
 use mirrord_config::MIRRORD_LAYER_INTPROXY_ADDR;
 use mirrord_layer_tests::{Layer, Served, TestIntProxy};
 use mirrord_protocol::{
-    ClientMessage, DaemonMessage, FileRequest, FileResponse,
+    ClientMessage, DaemonMessage, FileRequest, FileResponse, RemoteResult, ResponseError,
     file::{
         CloseFileRequest, FchmodRequest, FchownRequest, FdOpenDirRequest, FsMetadataInternalV2,
-        FutimensRequest, MetadataInternal, OpenDirResponse, OpenFileRequest, OpenFileResponse,
-        ReadFileRequest, ReadFileResponse, ReadLimitedFileRequest, SeekFileRequest,
-        SeekFileResponse, SeekFromInternal, Timespec, WriteFileRequest, WriteFileResponse,
-        XstatFsResponseV2, XstatRequest, XstatResponse,
+        FtruncateRequest, FutimensRequest, MetadataInternal, OpenDirResponse, OpenFileRequest,
+        OpenFileResponse, OpenOptionsInternal, ReadFileRequest, ReadFileResponse,
+        ReadLimitedFileRequest, SeekFileRequest, SeekFileResponse, SeekFromInternal, Timespec,
+        UnlinkRequest, WriteFileRequest, WriteFileResponse, XstatFsResponseV2, XstatRequest,
+        XstatResponse,
     },
 };
 use nix::{
@@ -1623,4 +1624,277 @@ sleep 30
         !local.join("created.txt").exists(),
         "a failed open created the mapped local file\n{outcome}"
     );
+}
+
+/// The script of the tests that create `/remote/data/created.txt` with the shell.
+const CREATE: &str = r#"true > /remote/data/created.txt; echo "create=$?""#;
+
+/// The file that [`CREATE`] creates.
+const CREATED: &str = "/remote/data/created.txt";
+
+impl Scripted {
+    /// Expects the supervisor's open of [`CREATED`] with `create_new`, which tells the supervisor
+    /// that the open created the file, and answers the open with `fd`.
+    async fn expect_creation(&mut self, fd: u64) {
+        self.expect_creation_request().await;
+        self.answer_open(fd).await;
+    }
+
+    /// Expects the supervisor's creation of [`CREATED`], see [`Self::expect_creation`], and
+    /// leaves it unanswered.
+    async fn expect_creation_request(&mut self) {
+        let message = self.intproxy.consume_xstats().await;
+        assert_matches!(
+            &message,
+            ClientMessage::FileRequest(FileRequest::Open(OpenFileRequest {
+                path,
+                open_options: OpenOptionsInternal {
+                    create_new: true,
+                    ..
+                },
+            })) if path == Path::new(CREATED),
+            "expected the creation of {CREATED}"
+        );
+    }
+
+    /// Expects the `Fchmod` of the remote descriptor `fd` that gives a created file the mode
+    /// `mode`, and answers it with `response`.
+    async fn expect_fchmod(&mut self, fd: u64, mode: u32, response: RemoteResult<()>) {
+        assert_eq!(
+            self.intproxy.recv().await,
+            ClientMessage::FileRequest(FileRequest::Fchmod(FchmodRequest { fd, mode })),
+            "expected the mode of the created file"
+        );
+        self.intproxy
+            .send(DaemonMessage::File(FileResponse::Fchmod(response)))
+            .await;
+    }
+}
+
+/// An open that creates a remote file fails when the remote then can't set the file's mode, and
+/// the supervisor removes the file. Otherwise the program would get a file whose mode may grant
+/// more than the program asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn create_fails_when_the_mode_cant_be_set() {
+    const FD: u64 = 0x58;
+    let mut scripted = Scripted::shell(CREATE, RUN_TIMEOUT).await;
+    scripted.expect_creation(FD).await;
+    let refused = ResponseError::from(io::Error::from_raw_os_error(libc::EPERM));
+    scripted.expect_fchmod(FD, 0o644, Err(refused)).await;
+    assert_eq!(
+        scripted.intproxy.recv().await,
+        ClientMessage::FileRequest(FileRequest::Unlink(UnlinkRequest {
+            pathname: CREATED.into()
+        })),
+        "expected the removal of the created file"
+    );
+    scripted
+        .intproxy
+        .send(DaemonMessage::File(FileResponse::Unlink(Ok(()))))
+        .await;
+    scripted.expect_close(FD).await;
+
+    let outcome = scripted.running.wait();
+    outcome.expect_code(0).expect_stdout("create=1\n");
+    assert!(
+        outcome.stderr().contains("Operation not permitted"),
+        "the shell should report the EPERM of the `Fchmod`\n{outcome}"
+    );
+}
+
+/// When an open creates a remote file, the supervisor sets the file's mode to the one that the
+/// program asked for, even when the program's thread is killed while the open waits for the
+/// remote. Otherwise the file would keep the mode that the remote's umask gave it. The supervisor
+/// then closes the file.
+#[tokio::test(flavor = "multi_thread")]
+async fn create_of_a_killed_thread_gets_its_mode() {
+    const FD: u64 = 0x59;
+    let script =
+        format!("umask 077; ({CREATE}) & echo \"subshell $!\"; wait; echo waited; sleep 30");
+    let mut scripted = Scripted::shell(&script, Duration::from_secs(60)).await;
+    scripted.expect_creation_request().await;
+    let line = scripted.line("subshell ");
+    let subshell = Pid::from_raw(line["subshell ".len()..].parse().unwrap());
+    kill(subshell, Signal::SIGKILL).expect("kill the subshell");
+    scripted.line("waited");
+
+    scripted.answer_open(FD).await;
+    scripted.expect_fchmod(FD, 0o600, Ok(())).await;
+    scripted.expect_close(FD).await;
+    scripted.running.kill();
+}
+
+/// Against an agent older than `COPYFILE_VERSION`, which has no `Fchmod` and no `Ftruncate`, a
+/// created file keeps the mode that the remote gave it, as with the `LD_PRELOAD` layer. An open
+/// with `O_TRUNC` and `O_APPEND`, which such a remote rejects, fails with `EINVAL`.
+#[tokio::test(flavor = "multi_thread")]
+async fn old_agent_creates_and_rejects_truncating_appends() {
+    const CREATED_FD: u64 = 0x5a;
+    const APPENDED_FD: u64 = 0x5b;
+    let dir = RunDir::new();
+    let program = app("remote_files", "open-trunc-append", Flavor::Glibc);
+    let command = dir.command([
+        OsStr::new("sh"),
+        OsStr::new("-c"),
+        OsStr::new(&format!(r#"{CREATE}; "$1" "$2""#)),
+        OsStr::new("sh"),
+        program.as_os_str(),
+        OsStr::new(HELLO),
+    ]);
+    let mut scripted = Scripted::start(dir, command, RUN_TIMEOUT).await;
+    scripted.expect_creation(CREATED_FD).await;
+    scripted
+        .expect_fchmod(CREATED_FD, 0o644, Err(ResponseError::NotImplemented))
+        .await;
+    scripted.expect_close(CREATED_FD).await;
+
+    scripted
+        .intproxy
+        .expect_file_open_with_whatever_options(HELLO, APPENDED_FD)
+        .await;
+    assert_eq!(
+        scripted.intproxy.recv().await,
+        ClientMessage::FileRequest(FileRequest::Ftruncate(FtruncateRequest {
+            fd: APPENDED_FD,
+            length: 0
+        })),
+        "expected the truncation of the appending file"
+    );
+    scripted
+        .intproxy
+        .send(DaemonMessage::File(FileResponse::Ftruncate(Err(
+            ResponseError::NotImplemented,
+        ))))
+        .await;
+    scripted.expect_close(APPENDED_FD).await;
+
+    let outcome = scripted.running.wait();
+    outcome
+        .expect_code(1)
+        .expect_stdout("create=0\nOPEN ERR EINVAL\n");
+}
+
+/// `chmod`, `chown` and `touch` change the mode, the owner and the times of a remote directory,
+/// which the supervisor opens to change them: by path, by a descriptor of the directory with
+/// `fchmodat2(AT_EMPTY_PATH)`, and with `futimens`. An agent that can't change the metadata of a
+/// directory refuses the changes with `NotFile`, and they then fail with `EPERM`, which the tools
+/// report, rather than with an `EISDIR` that these syscalls never return.
+///
+/// The test serves `/remote/data` as a directory, which the tools and the shell open as often as
+/// they like.
+#[rstest]
+#[case::agent(false)]
+#[case::agent_without_directory_changes(true)]
+#[tokio::test(flavor = "multi_thread")]
+async fn metadata_changes_of_a_remote_directory(#[case] refused: bool) {
+    // With `-c`, `touch` doesn't open the path first, so it reports the failure of the time
+    // change rather than the failure of an open.
+    let script = r#"
+chmod 700 /remote/data; echo "chmod=$?"
+chown "$(id -u):$(id -g)" /remote/data; echo "chown=$?"
+touch -c -d @1000000000 /remote/data; echo "touch=$?"
+touch -c -d @1100000000 - 1</remote/data; echo "futimens=$?"
+"$1" 3 750 3</remote/data; echo "chmod-fd=$?"
+"#;
+    let dir = RunDir::new();
+    let program = app("remote_files", "chmod-fd", Flavor::Glibc);
+    let command = dir.command([
+        OsStr::new("sh"),
+        OsStr::new("-c"),
+        OsStr::new(script),
+        OsStr::new("sh"),
+        program.as_os_str(),
+    ]);
+    let Scripted {
+        mut intproxy,
+        running,
+        _dir,
+    } = Scripted::start(dir, command, RUN_TIMEOUT).await;
+    let mut done = std::pin::pin!(tokio::task::spawn_blocking(move || running.wait()));
+
+    // The changes that reach the remote, without their descriptors.
+    let mut changes = Vec::new();
+    let mut next_fd = 0x60;
+    let directory = MetadataInternal {
+        mode: libc::S_IFDIR | 0o755,
+        ..Default::default()
+    };
+    let change_response = || {
+        if refused {
+            Err(ResponseError::NotFile(0))
+        } else {
+            Ok(())
+        }
+    };
+    let outcome = loop {
+        let message = tokio::select! {
+            outcome = &mut done => break outcome.unwrap(),
+            message = intproxy.recv() => message,
+        };
+        let ClientMessage::FileRequest(request) = message else {
+            panic!("expected a request about the directory, got {message:?}");
+        };
+        let response = match request {
+            FileRequest::Xstat(XstatRequest { path, .. })
+                if path
+                    .as_deref()
+                    .is_none_or(|path| path == Path::new("/remote/data")) =>
+            {
+                FileResponse::Xstat(Ok(XstatResponse {
+                    metadata: directory,
+                }))
+            }
+            FileRequest::Open(OpenFileRequest { path, .. })
+                if path == Path::new("/remote/data") =>
+            {
+                next_fd += 1;
+                FileResponse::Open(Ok(OpenFileResponse { fd: next_fd }))
+            }
+            FileRequest::FdOpenDir(FdOpenDirRequest { remote_fd }) => {
+                FileResponse::OpenDir(Ok(OpenDirResponse {
+                    fd: remote_fd | 0x100,
+                }))
+            }
+            FileRequest::Close(..) | FileRequest::CloseDir(..) => continue,
+            FileRequest::Fchmod(FchmodRequest { mode, .. }) => {
+                changes.push(format!("mode {mode:o}"));
+                FileResponse::Fchmod(change_response())
+            }
+            FileRequest::Fchown(..) => {
+                changes.push("owner".to_owned());
+                FileResponse::Fchown(change_response())
+            }
+            FileRequest::Futimens(FutimensRequest { times, .. }) => {
+                let modified = times.map(|[_, modified]| modified.tv_sec);
+                changes.push(format!("times {modified:?}"));
+                FileResponse::Futimens(change_response())
+            }
+            other => panic!("expected a request about the directory, got {other:?}"),
+        };
+        intproxy.send(DaemonMessage::File(response)).await;
+    };
+
+    outcome.expect_code(0);
+    assert_eq!(
+        changes,
+        [
+            "mode 700",
+            "owner",
+            "times Some(1000000000)",
+            "times Some(1100000000)",
+            "mode 750",
+        ],
+        "the changes of the directory's metadata"
+    );
+    if refused {
+        outcome
+            .expect_stdout("chmod=1\nchown=1\ntouch=1\nfutimens=1\nCHMOD ERR EPERM\nchmod-fd=1\n");
+        let stderr = outcome.stderr();
+        assert!(
+            !stderr.contains("Is a directory") && stderr.contains("Operation not permitted"),
+            "the tools should report EPERM rather than EISDIR\n{outcome}"
+        );
+    } else {
+        outcome.expect_stdout("chmod=0\nchown=0\ntouch=0\nfutimens=0\nCHMOD OK\nchmod-fd=0\n");
+    }
 }

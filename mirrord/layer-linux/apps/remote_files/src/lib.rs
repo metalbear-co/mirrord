@@ -6,7 +6,8 @@
 //! check programs use remote files in all the ways that a program can, and check what they
 //! observe. Most of them use remote files that the test serves itself, and the rest use the remote
 //! filesystem of the fake intproxy, because their results depend on their own earlier changes, see
-//! [`checks`].
+//! [`checks`]. The other programs are helpers that make a few calls for a test and
+//! print what the calls return, see [`helpers`].
 //!
 //! Bazel builds the programs only for Linux, but Cargo builds every member of the workspace on
 //! every platform, so on the others the library is empty, and each program is an empty program.
@@ -20,3 +21,4 @@
 )]
 
 pub mod checks;
+pub mod helpers;
