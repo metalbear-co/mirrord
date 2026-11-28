@@ -612,29 +612,51 @@ impl OutgoingSelector {
         address: SocketAddr,
         protocol: NetProtocol,
     ) -> HookResult<ConnectionThrough> {
+        let force_local_dns = self.is_local();
+        let remote = self.goes_remote(address, protocol, |name, port| {
+            name_resolves_to(name, port, address, protocol, force_local_dns)
+        })?;
+
+        if remote {
+            Ok(ConnectionThrough::Remote(address))
+        } else {
+            Self::get_local_address_to_connect(address).map(ConnectionThrough::Local)
+        }
+    }
+
+    /// Whether a connection to `address` goes through the remote, by the rules of
+    /// [`Self::get_connection_through`].
+    ///
+    /// [`Self::get_connection_through`] also rewrites the address of a local connection: when the
+    /// remote DNS resolved a hostname to `address`, the connection goes to the address that the
+    /// local resolver gives for that hostname. This function leaves the address alone.
+    ///
+    /// A filter on a hostname matches when `name_matches(name, port)` returns `true`, and
+    /// `name_matches` must return `true` when `name` resolves to the IP of `address`. This
+    /// function calls `name_matches` only for the filters that the protocol and the port don't
+    /// rule out, in the order of [`Self::get_connection_through`], until a filter matches. The
+    /// caller should resolve the names of a [`Self::Local`] selector with the local resolver, and
+    /// the names of a [`Self::Remote`] selector with the remote resolver when the remote DNS is
+    /// enabled.
+    pub fn goes_remote<E>(
+        &self,
+        address: SocketAddr,
+        protocol: NetProtocol,
+        mut name_matches: impl FnMut(&str, u16) -> Result<bool, E>,
+    ) -> Result<bool, E> {
         let (filters, selector_is_local) = match self {
-            Self::Unfiltered => return Ok(ConnectionThrough::Remote(address)),
+            Self::Unfiltered => return Ok(true),
             Self::Local(filters) => (filters, true),
             Self::Remote(filters) => (filters, false),
         };
 
         for filter in filters {
-            if !filter.matches(address, protocol, selector_is_local)? {
-                continue;
+            if filter.matches(address, protocol, &mut name_matches)? {
+                return Ok(!selector_is_local);
             }
-
-            return if selector_is_local {
-                Self::get_local_address_to_connect(address).map(ConnectionThrough::Local)
-            } else {
-                Ok(ConnectionThrough::Remote(address))
-            };
         }
 
-        if selector_is_local {
-            Ok(ConnectionThrough::Remote(address))
-        } else {
-            Self::get_local_address_to_connect(address).map(ConnectionThrough::Local)
-        }
+        Ok(selector_is_local)
     }
 
     /// Helper function that looks into
@@ -710,26 +732,23 @@ trait ProtocolAndAddressFilterExt {
     /// Matches the outgoing connection request (given as [[`SocketAddr`], [`NetProtocol`]] pair)
     /// against this filter.
     ///
-    /// # Note on DNS resolution
-    ///
-    /// This method may require a DNS resolution (when [`ProtocolAndAddressFilter::address`] is
-    /// [`AddressFilter::Name`]). If remote DNS is disabled or `force_local_dns` flag is used, the
-    /// method uses local resolution. Otherwise, it uses remote resolution [`remote_getaddrinfo`].
-    fn matches(
+    /// When [`ProtocolAndAddressFilter::address`] is [`AddressFilter::Name`], the filter matches
+    /// when `name_matches(name, port)` returns `true`, see [`OutgoingSelector::goes_remote`].
+    fn matches<E>(
         &self,
         address: SocketAddr,
         protocol: NetProtocol,
-        force_local_dns: bool,
-    ) -> HookResult<bool>;
+        name_matches: impl FnMut(&str, u16) -> Result<bool, E>,
+    ) -> Result<bool, E>;
 }
 
 impl ProtocolAndAddressFilterExt for ProtocolAndAddressFilter {
-    fn matches(
+    fn matches<E>(
         &self,
         address: SocketAddr,
         protocol: NetProtocol,
-        force_local_dns: bool,
-    ) -> HookResult<bool> {
+        mut name_matches: impl FnMut(&str, u16) -> Result<bool, E>,
+    ) -> Result<bool, E> {
         if let (ProtocolFilter::Tcp, NetProtocol::Datagrams)
         | (ProtocolFilter::Udp, NetProtocol::Stream) = (self.protocol, protocol)
         {
@@ -741,63 +760,69 @@ impl ProtocolAndAddressFilterExt for ProtocolAndAddressFilter {
             return Ok(false);
         }
 
-        let family = if address.is_ipv4() { AF_INET } else { AF_INET6 };
-
-        let addr_protocol = if matches!(protocol, NetProtocol::Stream) {
-            SOCK_STREAM
-        } else {
-            SOCK_DGRAM
-        };
-
         match &self.address {
-            AddressFilter::Name(name, port) => {
-                let resolved_ips = if setup().remote_dns_enabled() && !force_local_dns {
-                    match remote_getaddrinfo(name.to_string(), *port, 0, family, 0, addr_protocol) {
-                        Ok(res) => res.into_iter().map(|(_, ip)| ip).collect(),
-                        Err(HookError::ResponseError(ResponseError::DnsLookup(
-                            DnsLookupError {
-                                kind: ResolveErrorKindInternal::NoRecordsFound(..),
-                            },
-                        ))) => vec![],
-                        Err(e) => {
-                            tracing::error!(error = ?e, "Remote resolution of OutgoingFilter failed");
-                            return Err(e);
-                        }
-                    }
-                } else {
-                    #[cfg(unix)]
-                    let _guard = DetourGuard::new();
-
-                    // Fall back to local resolution.
-                    match getaddrinfo(Some(name), None, None) {
-                        Ok(infos) => infos
-                            .filter_map(Result::ok)
-                            .map(|info| info.sockaddr.ip())
-                            .collect(),
-                        Err(e)
-                            if matches!(
-                                e.kind(),
-                                LookupErrorKind::NoName
-                                    | LookupErrorKind::NoData
-                                    | LookupErrorKind::Again
-                            ) =>
-                        {
-                            vec![]
-                        }
-                        Err(e) => {
-                            tracing::error!(error = ?e, "Local resolution of OutgoingFilter failed");
-                            return Err(HookError::DNSNoName);
-                        }
-                    }
-                };
-
-                Ok(resolved_ips.into_iter().any(|ip| ip == address.ip()))
-            }
+            AddressFilter::Name(name, port) => name_matches(name, *port),
             AddressFilter::Socket(addr) => {
                 Ok(addr.ip().is_unspecified() || addr.ip() == address.ip())
             }
             AddressFilter::Subnet(net, _) => Ok(net.contains(&address.ip())),
             AddressFilter::Port(..) => Ok(true),
+        }
+    }
+}
+
+/// Whether `name`, the hostname of a filter, resolves to the IP of `address`, for
+/// [`OutgoingSelector::get_connection_through`].
+///
+/// It resolves `name` with the local resolver when the remote DNS is disabled or when
+/// `force_local_dns` is set, and with [`remote_getaddrinfo`] otherwise.
+fn name_resolves_to(
+    name: &str,
+    port: u16,
+    address: SocketAddr,
+    protocol: NetProtocol,
+    force_local_dns: bool,
+) -> HookResult<bool> {
+    let family = if address.is_ipv4() { AF_INET } else { AF_INET6 };
+
+    let addr_protocol = if matches!(protocol, NetProtocol::Stream) {
+        SOCK_STREAM
+    } else {
+        SOCK_DGRAM
+    };
+
+    if setup().remote_dns_enabled() && !force_local_dns {
+        match remote_getaddrinfo(name.to_owned(), port, 0, family, 0, addr_protocol) {
+            Ok(res) => Ok(res.into_iter().any(|(_, ip)| ip == address.ip())),
+            Err(HookError::ResponseError(ResponseError::DnsLookup(DnsLookupError {
+                kind: ResolveErrorKindInternal::NoRecordsFound(..),
+            }))) => Ok(false),
+            Err(e) => {
+                tracing::error!(error = ?e, "Remote resolution of OutgoingFilter failed");
+                Err(e)
+            }
+        }
+    } else {
+        #[cfg(unix)]
+        let _guard = DetourGuard::new();
+
+        // Fall back to local resolution.
+        match getaddrinfo(Some(name), None, None) {
+            Ok(infos) => Ok(infos
+                .filter_map(Result::ok)
+                .any(|info| info.sockaddr.ip() == address.ip())),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    LookupErrorKind::NoName | LookupErrorKind::NoData | LookupErrorKind::Again
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(e) => {
+                tracing::error!(error = ?e, "Local resolution of OutgoingFilter failed");
+                Err(HookError::DNSNoName)
+            }
         }
     }
 }
@@ -846,5 +871,46 @@ mod outgoing_selector_tests {
             ),
             "{error:?}"
         );
+    }
+
+    /// A hostname filter calls its closure only when the protocol and the port match. A local
+    /// selector sends the connections that match to the local network, and the others to the
+    /// remote.
+    #[test]
+    fn hostname_filters_ask_the_closure() {
+        let selector = OutgoingSelector::new(&OutgoingConfig {
+            tcp: true,
+            udp: true,
+            filter: Some(OutgoingFilterConfig::Local(VecOrSingle::Multiple(vec![
+                "tcp://db.internal:5432".to_owned(),
+                "10.0.0.0/8".to_owned(),
+            ]))),
+            ..Default::default()
+        })
+        .unwrap();
+        let db: SocketAddr = "192.0.2.7:5432".parse().unwrap();
+        let mut queried_names = Vec::new();
+        let mut resolve = |name: &str, port: u16| {
+            queried_names.push((name.to_owned(), port));
+            Ok::<_, ()>(name == "db.internal")
+        };
+
+        assert_eq!(
+            selector.goes_remote(db, NetProtocol::Stream, &mut resolve),
+            Ok(false)
+        );
+        assert_eq!(
+            selector.goes_remote(db, NetProtocol::Datagrams, &mut resolve),
+            Ok(true)
+        );
+        assert_eq!(
+            selector.goes_remote(
+                "10.1.2.3:80".parse().unwrap(),
+                NetProtocol::Stream,
+                &mut resolve
+            ),
+            Ok(false)
+        );
+        assert_eq!(queried_names, [("db.internal".to_owned(), 5432)]);
     }
 }
