@@ -87,6 +87,7 @@ pub(crate) mod launch;
 mod memory;
 mod notify;
 mod proxy;
+mod remote;
 mod wait;
 
 #[cfg(test)]
@@ -428,9 +429,11 @@ fn serve(
     runtime.block_on(async {
         let listener =
             Listener::new(listener).context("failed to register the filter's listener")?;
+        let remote = Rc::new(remote::Remote::new(proxy.clone()));
         let state = Rc::new(State {
             proxy,
             setup,
+            remote: remote.clone(),
             status: status.clone(),
         });
         // Created before the program runs, so that no `SIGCHLD` is missed.
@@ -447,6 +450,7 @@ fn serve(
         let serving = async {
             tokio::select! {
                 never = state.clone().serve_notifications(listener) => never,
+                never = remote.watch_releases() => never,
                 never = state.terminate_on_proxy_loss(proxy_lost_rx) => never,
             }
         };
@@ -495,6 +499,8 @@ pub struct State {
 
     /// The configuration, see [`read_config`].
     setup: &'static LayerSetup,
+
+    remote: Rc<remote::Remote>,
 
     /// The supervisor's end of the status channel, for the warnings of the handlers.
     status: Rc<SupervisorEnd>,
@@ -739,7 +745,7 @@ impl From<Response> for Reply {
 impl Reply {
     /// Drops a result that nobody gets. A descriptor, for example of a local path that the
     /// supervisor opened, may be on a slow filesystem where closing flushes, so it's closed on the
-    /// blocking pool.
+    /// blocking pool. The dummy of a remote file is then released, see [`remote`].
     fn release(self) {
         if let Response::InjectFd { fd, .. } = self.response {
             // The task owns the descriptor, which it drops on its thread.
