@@ -23,8 +23,8 @@
 //! A datagram that a send addresses to port 53 skips the rules 1 to 3, as in the `LD_PRELOAD`
 //! layer, which sends these datagrams through the remote for the program's own DNS queries, even
 //! with `udp` off, see [`Traffic::SendTo`]. The supervisor sends them through the remote only
-//! while the filter traps the outgoing traffic, though: with `tcp` and `udp` off, and no
-//! `unix_streams`, the filter doesn't trap the sends, see [`super::super::filter`].
+//! while the filter traps the outgoing traffic, though: with `tcp`, `udp` and the remote DNS off,
+//! and no `unix_streams`, the filter doesn't trap the sends, see [`super::super::filter`].
 //!
 //! When `filter` keeps local a connection to an address that the remote DNS resolved, the
 //! connection goes to the address that the local resolver gives for the hostname, as the

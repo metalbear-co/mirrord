@@ -44,6 +44,10 @@
 //! The supervisor tells the kernel to execute the syscalls of the processes that the configuration
 //! skips, like build tools, see [`skip`].
 //!
+//! The supervisor resolves the program's DNS queries with a DNS server of its own, which serves
+//! the magic nameservers of the program's mocked `/etc/resolv.conf`, and which stands for
+//! systemd-resolved too, see [`dns`].
+//!
 //! The program gets back the attributes that the supervisor changes for itself, see [`Restore`],
 //! and the wrapper's `ITIMER_REAL`, see [`launch::RealTimer`].
 
@@ -88,7 +92,7 @@ use tokio::{
 };
 
 use self::{
-    dns::RealResolvConf,
+    dns::{DnsServer, RealResolvConf},
     launch::{Launch, Launched, RealTimer, Restore, Starter},
     memory::Memory,
     net::{Handled, Net},
@@ -405,7 +409,12 @@ unsafe fn run(
     let outgoing = setup.outgoing_config();
     let traps = filter::Traps {
         data: setup.fs_hooks_enabled(),
-        outgoing: outgoing.tcp || outgoing.udp || !setup.remote_unix_streams().is_empty(),
+        // The traffic to the magic nameservers goes to the DNS server like the outgoing traffic,
+        // and its replies need the magic nameserver as their source, which musl checks.
+        outgoing: outgoing.tcp
+            || outgoing.udp
+            || setup.remote_dns_enabled()
+            || !setup.remote_unix_streams().is_empty(),
         // The supervisor gives the replies to the datagrams that it sends through the remote their
         // remote source. It sends the datagrams to port 53 through the remote even with `udp` off
         // (see `net::selection`), so it executes the receives whenever the filter traps the
@@ -420,6 +429,53 @@ unsafe fn run(
             "the incoming traffic is off, the program's listeners stay local"
         );
     }
+
+    // The DNS server starts before the fork, so that a failure ends the run before the program
+    // starts, and the program's first query finds the server.
+    let read_resolv_conf = |mocked| {
+        let path = &from_wrapper.overrides.resolv_conf;
+        RealResolvConf::read(path.clone(), from_wrapper.overrides.nameserver_port, mocked)
+            .map(Rc::new)
+            .with_context(|| format!("failed to read {}", path.display()))
+    };
+    let (dns, resolv_conf) = if setup.remote_dns_enabled() {
+        let resolv_conf = read_resolv_conf(true)?;
+        // The program inherits the supervisor's environment, so the DNS server reads the
+        // program's `LOCALDOMAIN`, see `dns`.
+        let local_domain = std::env::var("LOCALDOMAIN").ok();
+        let dns = &setup.layer_config().feature.network.dns;
+        let server = DnsServer::bind(
+            resolv_conf.clone(),
+            from_wrapper.overrides.resolved_socket.clone(),
+            dns,
+            local_domain.as_deref(),
+        )
+        .context("failed to start the DNS server")?;
+        if let Some(warning) = server.port_filters_warning() {
+            tracing::warn!("{warning}");
+            status.report_to_user(&warning);
+        }
+        (Some(server), Some(resolv_conf))
+    } else {
+        tracing::info!("the remote DNS is off, the program reads the real resolv.conf");
+        // The supervisor needs the real nameservers only to keep the program's own queries to them
+        // local, see `net::selection`. That matters only while the filter traps the outgoing
+        // traffic, which includes the datagrams to port 53 with only `unix_streams` on, so a
+        // failure to read the file doesn't fail the run.
+        let resolv_conf = traps
+            .outgoing
+            .then(|| read_resolv_conf(false))
+            .transpose()
+            .inspect_err(|error| {
+                tracing::warn!(
+                    error = format!("{error:#}"),
+                    "the queries to the real nameservers may go to the remote"
+                )
+            })
+            .ok()
+            .flatten();
+        (None, resolv_conf)
+    };
 
     // SAFETY: the caller guarantees it.
     let (launched, starter, listener) = match unsafe {
@@ -495,6 +551,8 @@ unsafe fn run(
         launched,
         starter,
         listener,
+        dns,
+        resolv_conf,
         traps,
         from_wrapper,
         status,
@@ -511,6 +569,9 @@ unsafe fn run(
 /// * `setup` - the configuration, see [`read_config`].
 /// * `process_info` - the program's process, which its session in the intproxy registers.
 /// * `launched`, `starter` and `listener` - the forked program, see [`Launch::Ready`].
+/// * `dns` - the DNS server, when `feature.network.dns` is on, see [`dns`].
+/// * `resolv_conf` - the real `resolv.conf`, when `feature.network.dns` is on or the filter
+///   traps the outgoing traffic, see [`dns`].
 /// * `traps` - which syscalls the program's filter traps, see [`filter`].
 /// * `status` - the supervisor's end of the status channel.
 #[allow(clippy::too_many_arguments)]
@@ -520,6 +581,8 @@ fn serve(
     launched: Launched,
     starter: Starter,
     listener: OwnedFd,
+    dns: Option<DnsServer>,
+    resolv_conf: Option<Rc<RealResolvConf>>,
     traps: filter::Traps,
     from_wrapper: FromWrapper,
     status: &Rc<SupervisorEnd>,
@@ -569,11 +632,25 @@ fn serve(
         |runtime| runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT),
     );
 
+    let dns_redirection = dns
+        .as_ref()
+        .map(DnsServer::redirection)
+        .transpose()
+        .context("failed to redirect the program's DNS traffic")?;
+    // The program reads the mock of the real `resolv.conf` only when the DNS server runs.
+    let mocked_resolv_conf = resolv_conf.clone().filter(|_| dns.is_some());
+
     runtime.block_on(async {
         let listener =
             Listener::new(listener).context("failed to register the filter's listener")?;
         let remote = Rc::new(remote::Remote::new(proxy.clone()));
-        let net = Net::new(setup, proxy.clone(), status.clone());
+        let net = Net::new(
+            setup,
+            proxy.clone(),
+            status.clone(),
+            dns_redirection,
+            resolv_conf.clone(),
+        );
         let state = Rc::new(State {
             proxy,
             setup,
@@ -581,6 +658,7 @@ fn serve(
             skipped: Skipped::new(setup.layer_config())
                 .context("failed to watch the exits of the program's threads")?,
             net: Rc::new(net),
+            resolv_conf: mocked_resolv_conf,
             status: status.clone(),
         });
         // The watches of `SIGCHLD` and of the sockets start before the program runs, so that the
@@ -602,9 +680,16 @@ fn serve(
         // The supervisor polls this only once the program has started, because the program
         // makes no trapped syscall before.
         let serving = async {
+            let serve_dns = async {
+                match dns {
+                    Some(server) => server.run(state.proxy.clone(), setup).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 never = state.clone().serve_notifications(listener) => never,
                 never = remote.watch_releases() => never,
+                never = serve_dns => never,
                 never = state.watch_sockets(sock_events) => never,
                 never = state.terminate_on_proxy_loss(proxy_lost_rx) => never,
             }

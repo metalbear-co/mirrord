@@ -21,7 +21,8 @@
 //!   fakes the sources of datagrams, so the filter traps them only with the outgoing traffic:
 //!   `recvfrom` only with an address, and `recvmsg` and `recvmmsg` always. The outgoing traffic may
 //!   receive datagrams from the remote even with `udp` off: the replies to the program's datagrams
-//!   to port 53, see [`super::net`].
+//!   to port 53 (see [`super::net`]), and the answers of the supervisor's DNS server (see
+//!   [`super::dns`]).
 //!   For the incoming traffic ([`NOTIFY_INCOMING`]), the filter traps `bind`, `listen`, `accept`
 //!   and `accept4` on every socket, so that every accept on a listener goes through the supervisor,
 //!   see [`super::net`]. When the configuration keeps the outgoing or the incoming traffic local,
