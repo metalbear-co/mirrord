@@ -148,6 +148,15 @@ TESTS = {
         "configs": ["ignore_ports.json"],
         "target_compatible_with": LINUX_ONLY,
     },
+    "incoming_traffic": {
+        "apps": [
+            "incoming-traffic:accept-own-connection",
+            "incoming-traffic:accept-remote-connection",
+        ],
+        "target_compatible_with": LINUX_ONLY,
+        # Many cases, some of which wait a few seconds for the intproxy to exit.
+        "test_threads": 4,
+    },
     "issue1054": {
         "apps": ["issue1054"],
         "configs": ["port_mapping.json"],
