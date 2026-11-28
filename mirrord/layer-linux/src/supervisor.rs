@@ -418,9 +418,10 @@ fn serve(
     status: &Rc<SupervisorEnd>,
 ) -> anyhow::Result<()> {
     /// The maximum number of threads of the runtime's blocking pool, which runs the local file
-    /// operations that the supervisor executes for the program (see [`files`]), and which may
-    /// block, see [`blocking`]. The opens of FIFOs, which wait for their peers, wait on threads of
-    /// their own instead. A thread ends after 10 seconds without work.
+    /// operations that the supervisor executes for the program (see [`files`] and
+    /// [`remote`]), and which may block, see [`blocking`]. The opens of FIFOs, which wait for
+    /// their peers, wait on threads of their own instead. A thread ends after 10 seconds
+    /// without work.
     const MAX_BLOCKING_THREADS: usize = 64;
 
     /// How long the supervisor waits for the blocking operations when it exits.
@@ -703,8 +704,10 @@ impl Call {
     /// once: a signal never makes an `open(O_EXCL)` fail with `EEXIST`, for example.
     ///
     /// Only a fatal signal ends the hold early, and the operation is then dropped, as the kernel
-    /// drops the result of a killed syscall, see [`Self::gone`]. Only the creation of a remote file
-    /// finishes, so that the file gets its mode, see [`files`].
+    /// drops the result of a killed syscall, see [`Self::gone`]. The supervisor doesn't finish the
+    /// operation instead, because the operation may wait for a local descriptor without a deadline
+    /// (see [`remote`]), and the supervisor's copy of the descriptor would keep it open meanwhile.
+    /// Only the creation of a remote file finishes, so that the file gets its mode, see [`files`].
     ///
     /// * `dummy` - the operation of a data syscall on a dummy, or [`None`] for a path syscall.
     async fn handle_file(self, dummy: Option<remote::DummyOp>) {

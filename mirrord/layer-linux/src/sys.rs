@@ -1,7 +1,8 @@
 //! Thin wrappers over the Linux APIs that std, nix and rustix don't wrap the way the roles need.
 
 use std::{
-    fs, io, mem,
+    fs, io,
+    mem::{self, MaybeUninit},
     os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd},
     sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
@@ -332,4 +333,26 @@ pub fn task_tgid(tid: libc::pid_t) -> libc::pid_t {
 pub fn as_bytes<T: Copy>(value: &T) -> &[u8] {
     // SAFETY: `value` is a valid `T` of `size_of::<T>()` bytes, which lives as long as the slice.
     unsafe { std::slice::from_raw_parts((value as *const T).cast::<u8>(), mem::size_of::<T>()) }
+}
+
+/// `preadv2(2)` of a single buffer, at `offset`, or at the file's offset when it's -1. The buffer
+/// may be uninitialized, and the kernel initializes the bytes that it reads, whose number this
+/// returns.
+pub fn preadv2(
+    fd: BorrowedFd<'_>,
+    buf: &mut [MaybeUninit<u8>],
+    offset: i64,
+    flags: libc::c_int,
+) -> io::Result<usize> {
+    let iov = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: buf.len(),
+    };
+
+    // The offset's high half, which 64-bit kernels ignore, is 0.
+    let read = Errno::result(unsafe {
+        libc::syscall(libc::SYS_preadv2, fd.as_raw_fd(), &iov, 1, offset, 0, flags)
+    })?;
+
+    Ok(read as usize)
 }
