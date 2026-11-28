@@ -1,20 +1,26 @@
 //! The harness that the seccomp layer's integration tests share. It runs the test programs under
-//! the CLI's `mirrord layer-linux wrapper`, waits for conditions with deadlines, and reads the
-//! state of processes from `/proc`.
+//! the CLI's `mirrord layer-linux wrapper`, with a real intproxy, waits for conditions with
+//! deadlines, and reads the state of processes from `/proc`.
 #![allow(dead_code, reason = "each test uses a part of the harness")]
 
 use std::{
+    cell::OnceCell,
     ffi::OsStr,
     fmt,
     fs::{self, File},
+    net::SocketAddr,
     os::unix::process::{CommandExt, ExitStatusExt},
+    panic,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
-    thread,
+    sync::mpsc,
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use mirrord_command::resolve_command;
+use mirrord_config::MIRRORD_LAYER_INTPROXY_ADDR;
+use mirrord_layer_tests::{Layer, TestIntProxy};
 use nix::{
     errno::Errno,
     sys::{
@@ -25,6 +31,7 @@ use nix::{
 };
 use procfs::process::Process;
 use tempfile::TempDir;
+use tokio::{net::TcpListener, sync::oneshot};
 
 /// How long a run may take before the test kills it.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -43,6 +50,10 @@ pub fn app(package: &str, name: &str, flavor: Flavor) -> PathBuf {
 }
 
 /// `mirrord layer-linux wrapper -- <command>`.
+///
+/// The caller should set the address of its intproxy in [`MIRRORD_LAYER_INTPROXY_ADDR`], unless it
+/// starts the command with [`RunDir::start`], which sets the address of a [`SessionIntproxy`] when
+/// the command has none.
 pub fn wrapper<I, S>(command: I) -> Command
 where
     I: IntoIterator<Item = S>,
@@ -51,6 +62,84 @@ where
     let mut wrapper = resolve_command(cli());
     wrapper.args(["layer-linux", "wrapper", "--"]).args(command);
     wrapper
+}
+
+/// A real intproxy, for the runs whose programs need nothing from the remote but their sessions.
+///
+/// Its agent is a [`TestIntProxy`] under the seccomp layer. Any request to the agent fails the
+/// test, when the value is dropped.
+///
+/// The intproxy runs on a thread of its own until the value is dropped. Dropping the value closes
+/// the connections of the layers right away, as when the intproxy's process dies.
+pub struct SessionIntproxy {
+    address: SocketAddr,
+
+    /// The sender whose drop ends the thread.
+    stop_tx: Option<oneshot::Sender<()>>,
+
+    /// The thread that runs the intproxy and its agent.
+    thread: Option<JoinHandle<()>>,
+}
+
+impl SessionIntproxy {
+    pub fn start() -> Self {
+        let (address_tx, address_rx) = mpsc::channel();
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let thread = thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build the intproxy's runtime");
+            runtime.block_on(async move {
+                let listener = TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("bind the intproxy's listener");
+                address_tx
+                    .send(listener.local_addr().expect("the listener has an address"))
+                    .expect("the test waits for the address");
+                let mut agent = TestIntProxy::for_layer(listener, None, Layer::Seccomp).await;
+                tokio::select! {
+                    message = agent.try_recv() => if let Some(message) = message {
+                        panic!("the agent got an unexpected message: {message:?}");
+                    },
+                    // The runtime drops the intproxy once `block_on` returns.
+                    _ = stop_rx => {}
+                }
+            });
+        });
+
+        Self {
+            address: address_rx
+                .recv()
+                .expect("the intproxy's thread sends its address"),
+            stop_tx: Some(stop_tx),
+            thread: Some(thread),
+        }
+    }
+
+    /// The address that the wrapper connects to, in [`MIRRORD_LAYER_INTPROXY_ADDR`].
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// Stops the intproxy as if its process died, which is what dropping the value does.
+    pub fn kill(self) {}
+}
+
+impl Drop for SessionIntproxy {
+    fn drop(&mut self) {
+        // Closing the channel ends the thread.
+        self.stop_tx.take();
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        // The thread fails when the agent gets an unexpected message.
+        if let Err(failure) = thread.join()
+            && !thread::panicking()
+        {
+            panic::resume_unwind(failure);
+        }
+    }
 }
 
 /// Calls `check` every 10 ms until it returns [`Some`], for at most `timeout`. The last call comes
@@ -71,12 +160,18 @@ pub fn wait_until<T>(timeout: Duration, mut check: impl FnMut() -> Option<T>) ->
 
 /// A temporary directory for one run of the wrapper, which holds the run's stdout and stderr.
 pub struct RunDir {
+    /// The intproxy of the runs whose commands have no intproxy address, which [`Self::start`]
+    /// starts. It's dropped before the directory, so that the supervisor ends what still runs,
+    /// like a daemon, before the directory's files are removed.
+    intproxy: OnceCell<SessionIntproxy>,
+
     dir: TempDir,
 }
 
 impl RunDir {
     pub fn new() -> Self {
         Self {
+            intproxy: OnceCell::new(),
             dir: tempfile::tempdir().expect("create the run directory"),
         }
     }
@@ -109,7 +204,19 @@ impl RunDir {
     }
 
     /// Starts a command from [`Self::command`].
+    ///
+    /// A command without [`MIRRORD_LAYER_INTPROXY_ADDR`] connects to a [`SessionIntproxy`], which
+    /// the directory keeps for all its runs, and which lives as long as the directory, so that it
+    /// also serves the daemons that the program leaves behind.
     pub fn start(&self, mut command: Command) -> Running {
+        if command
+            .get_envs()
+            .all(|(name, _)| name != MIRRORD_LAYER_INTPROXY_ADDR)
+        {
+            let intproxy = self.intproxy.get_or_init(SessionIntproxy::start);
+            command.env(MIRRORD_LAYER_INTPROXY_ADDR, intproxy.address().to_string());
+        }
+
         let command_line = format!("{command:?}");
         let child = command.spawn().expect("start the wrapper");
 

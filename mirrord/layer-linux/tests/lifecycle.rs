@@ -21,6 +21,7 @@ use std::{
 };
 
 use common::*;
+use mirrord_config::MIRRORD_LAYER_INTPROXY_ADDR;
 use nix::{
     errno::Errno,
     fcntl::OFlag,
@@ -232,6 +233,7 @@ fn ignored_sigtstp_does_not_stop_the_wrapper() {
 /// pid to a pipe and exits.
 #[test]
 fn stopped_job_left_by_the_shell_is_hung_up() {
+    let intproxy = SessionIntproxy::start();
     let dir = RunDir::new();
     let pid_file = dir.path().join("program.pid");
     let script = format!(
@@ -252,6 +254,20 @@ fn stopped_job_left_by_the_shell_is_hung_up() {
         CString::new(script).unwrap(),
     ];
     let mut argv: Vec<*const libc::c_char> = args.iter().map(|arg| arg.as_ptr()).collect();
+    let env = [
+        CString::new(format!(
+            "PATH={}",
+            std::env::var("PATH").unwrap_or_default()
+        ))
+        .unwrap(),
+        CString::new(format!(
+            "{MIRRORD_LAYER_INTPROXY_ADDR}={}",
+            intproxy.address()
+        ))
+        .unwrap(),
+    ];
+    let mut envp: Vec<*const libc::c_char> = env.iter().map(|var| var.as_ptr()).collect();
+    envp.push(std::ptr::null());
     argv.push(std::ptr::null());
     let pid_file_c = CString::new(pid_file.as_os_str().as_bytes()).unwrap();
 
@@ -270,8 +286,8 @@ fn stopped_job_left_by_the_shell_is_hung_up() {
                 let job = match fork() {
                     Ok(ForkResult::Child) => {
                         let _ = setpgid(Pid::from_raw(0), Pid::from_raw(0));
-                        // Not nix's `execv`, which allocates.
-                        libc::execv(cli.as_ptr(), argv.as_ptr());
+                        // nix's `execve` would allocate, which the child must not do.
+                        libc::execve(cli.as_ptr(), argv.as_ptr(), envp.as_ptr());
                         libc::_exit(127);
                     }
                     Ok(ForkResult::Parent { child }) => child,
@@ -526,11 +542,14 @@ fn daemon_is_adopted_and_served(#[values(Flavor::Glibc, Flavor::Musl, Flavor::Go
     let output = dir.path().join("out");
     fs::write(&input, "daemon input\n").unwrap();
 
+    // The intproxy serves the daemon until the end of the test.
+    let intproxy = SessionIntproxy::start();
     let program = app("lifecycle", "daemon", flavor);
     let start = Instant::now();
     // The output goes to pipes, like the output of `$(...)`, which a supervisor that kept the
     // wrapper's stdio would hold open.
     let result = wrapper([program.as_os_str(), input.as_os_str(), output.as_os_str()])
+        .env(MIRRORD_LAYER_INTPROXY_ADDR, intproxy.address().to_string())
         .output()
         .expect("run the wrapper");
     let elapsed = start.elapsed();
@@ -555,8 +574,12 @@ fn daemon_is_adopted_and_served(#[values(Flavor::Glibc, Flavor::Musl, Flavor::Go
 /// closes it, while the program still runs, as it would without the layer.
 #[test]
 fn closed_stdout_reaches_eof() {
+    let intproxy = SessionIntproxy::start();
     let mut command = wrapper(["sh", "-c", "echo out; exec >&-; sleep 3"]);
-    command.stdout(Stdio::piped()).stderr(Stdio::null());
+    command
+        .env(MIRRORD_LAYER_INTPROXY_ADDR, intproxy.address().to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     let mut child = command.spawn().unwrap();
 
     let start = Instant::now();
