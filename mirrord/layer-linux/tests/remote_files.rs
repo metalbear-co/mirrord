@@ -469,6 +469,13 @@ async fn stat(#[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor)
     outcome.expect_code(0);
 }
 
+/// readdir, getdents64 and fdopendir work on remote directories, and so do the `*at` syscalls
+/// relative to a remote directory.
+#[rstest]
+fn dirs(#[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor) {
+    program_ok(flavor, "dirs");
+}
+
 /// Private mappings and read-only shared mappings of remote files have their content, and a
 /// writable shared mapping, or a mapping of a directory, fails with `ENODEV`. The test fails any
 /// write, so a write to a private mapping must stay in the program's memory.

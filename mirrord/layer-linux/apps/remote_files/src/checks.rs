@@ -20,6 +20,7 @@ mod listing;
 mod mapping;
 
 pub mod changes;
+pub mod dirs;
 pub mod many;
 pub mod meta;
 pub mod mmap;
