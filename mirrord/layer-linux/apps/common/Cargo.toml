@@ -8,5 +8,6 @@ license.workspace = true
 workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+anyhow.workspace = true
 libc.workspace = true
 nix.workspace = true

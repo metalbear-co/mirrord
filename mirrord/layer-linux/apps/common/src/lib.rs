@@ -1,13 +1,16 @@
-//! The helpers that the test programs of the seccomp layer share: the watchdog that fails a program
-//! that hangs, and a module of helpers for each topic.
+//! The helpers that the test programs of the layers share: the watchdog that fails a program that
+//! hangs, and a module of helpers for each topic.
 //!
 //! A program checks what it observes with `assert!` and its variants, and returns an
 //! `anyhow::Error` when it can't go on. The programs are built with `panic = "abort"`, so a failed
 //! check in any thread, including a helper thread while the main thread is blocked in the call
 //! under test, ends the program with its message on stderr. The tests in
-//! `mirrord/layer-linux/tests` read the exit status, and the lines that a program prints for them.
+//! `mirrord/layer-linux/tests` and `mirrord/layer-tests/tests` read the exit status, and the lines
+//! that a program prints for them.
 #![cfg(target_os = "linux")]
 
+pub mod net;
+pub mod outgoing;
 pub mod process;
 
 use nix::{
