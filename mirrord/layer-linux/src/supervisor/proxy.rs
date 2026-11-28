@@ -65,6 +65,10 @@ pub enum ProxyError {
     TimedOut,
 }
 
+/// The default deadline of the intproxy requests that the supervisor makes for the program, see
+/// [`ProxyClient::request_in_time`].
+pub const DEFAULT_REMOTE_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Where the response to a request goes, see [`ProxyClient::request`].
 type Responder = oneshot::Sender<ProxyToLayerMessage>;
 
@@ -159,6 +163,10 @@ pub struct ProxyClient {
     request_tx: mpsc::UnboundedSender<Request>,
 
     pending: Arc<Pending>,
+
+    /// The deadline of the requests that the supervisor makes for the program, see
+    /// [`Self::request_in_time`].
+    timeout: Duration,
 }
 
 // Only the tests send requests to the intproxy, because the supervisor doesn't send any syscall to
@@ -167,7 +175,9 @@ pub struct ProxyClient {
 impl ProxyClient {
     /// Creates the client and its connection. The connection sends the queued requests once it
     /// runs, see [`ProxyConnection::spawn`].
-    pub fn new(stream: StdTcpStream) -> (Self, ProxyConnection) {
+    ///
+    /// * `timeout` - the deadline of [`Self::request_in_time`].
+    pub fn new(stream: StdTcpStream, timeout: Duration) -> (Self, ProxyConnection) {
         let (request_tx, request_rx) = mpsc::unbounded_channel();
         let pending = Arc::<Pending>::default();
 
@@ -175,6 +185,7 @@ impl ProxyClient {
             Self {
                 request_tx,
                 pending: pending.clone(),
+                timeout,
             },
             ProxyConnection {
                 stream,
@@ -229,6 +240,18 @@ impl ProxyClient {
         tokio::time::timeout_at(deadline, self.request(request))
             .await
             .unwrap_or(Err(ProxyError::TimedOut))
+    }
+
+    /// Sends a request for the program, with the deadline from [`Self::new`], counted from the
+    /// first poll. Every request that a syscall waits for has a deadline, so that a remote that
+    /// never answers doesn't block the program forever.
+    pub async fn request_in_time<R>(&self, request: R) -> Result<R::Response, ProxyError>
+    where
+        R: IsLayerRequestWithResponse,
+    {
+        let deadline = tokio::time::Instant::now() + self.timeout;
+
+        self.request_with_deadline(request, deadline).await
     }
 
     /// Sends a request that has no response.
