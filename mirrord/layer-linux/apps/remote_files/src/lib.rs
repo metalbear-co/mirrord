@@ -1,5 +1,5 @@
-//! The remote files programs of the seccomp layer's tests, one module for each program in
-//! `src/bin`.
+//! The remote files programs of the seccomp layer's tests, which `tests/remote_files.rs` runs, one
+//! module for each program in `src/bin`.
 //!
 //! The seccomp layer gives the program a dummy descriptor, a memfd, for each remote file that it
 //! opens, and the supervisor emulates the syscalls on the dummy with requests to the remote. The
