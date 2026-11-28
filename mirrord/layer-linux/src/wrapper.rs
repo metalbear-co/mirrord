@@ -95,13 +95,13 @@
 //!   which the wrapper blocks, reach the program, see [`Forwarder`].
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io::{self, Write},
     mem,
     net::{SocketAddr, TcpStream},
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
-        unix::process::CommandExt,
+        unix::{ffi::OsStrExt, process::CommandExt},
     },
     process::{Child, ExitStatus},
     time::Duration,
@@ -128,9 +128,12 @@ use rustix::process::{PidfdFlags, pidfd_open};
 
 use crate::{
     status::{self, Answer, ChannelError, Status, SupervisorEnd, WrapperEnd},
-    supervisor::{HANDOVER_ENV, Handover, launch::RealTimer},
+    supervisor::{HANDOVER_ENV, HIDDEN_LOADER_VARIABLE_PREFIX, Handover, launch::RealTimer},
     sys,
 };
+
+#[cfg(test)]
+mod tests;
 
 /// The signals that the wrapper forwards to the program: every signal that a process can catch,
 /// because a program can handle any of them in its own way, for example as the `STOPSIGNAL` of its
@@ -156,6 +159,9 @@ fn forwarded_signals() -> impl Iterator<Item = libc::c_int> {
 }
 
 /// Runs the wrapper, and exits with the program's exit status.
+///
+/// The variables of the environment that the dynamic loader reads must be hidden, see
+/// [`hidden_loader_variable`].
 ///
 /// * `prefix` - the arguments before the role's name with which this executable runs a role, see
 ///   [`crate::Role::run`].
@@ -325,6 +331,9 @@ impl Supervisor {
     /// (see [`RealTimer`]). It replaces an inherited handover, for example one from a container
     /// image.
     ///
+    /// The supervisor gets the wrapper's environment, whose variables that the dynamic loader reads
+    /// are hidden already, see [`hidden_loader_variable`].
+    ///
     /// The supervisor gets `mask`, the signal mask that the wrapper was executed with (see
     /// [`sys::original_sigmask`]), rather than the wrapper's, which blocks the forwarded signals.
     /// It also gets the original dispositions of `SIGPIPE` (see [`sys::original_sigpipe`]) and of
@@ -418,6 +427,47 @@ impl Supervisor {
 
         None
     }
+}
+
+/// The name under which the wrapper and the supervisor get the program's variable `name`, or
+/// [`None`] when the variable keeps its name.
+///
+/// The hidden variables are the ones that the dynamic loader or the libc reads as an executable
+/// starts, like `LD_PRELOAD`, `LD_LIBRARY_PATH` and `GLIBC_TUNABLES`. The wrapper and the
+/// supervisor run with the program's environment, which the program inherits from them, but they
+/// can be a dynamically linked executable, like the CLI, whose own loading these variables would
+/// change. With `LD_TRACE_LOADED_OBJECTS`, for example, the loader would list the executable's
+/// libraries and exit before the program ran. So the process that executes the wrapper with the
+/// program's environment passes these variables under the names that this returns, and the
+/// supervisor gives them back their own names before it executes the program, see
+/// [`revealed_loader_variable`].
+///
+/// A hidden name is the variable's name after a prefix. A variable whose name starts with the
+/// prefix already gets the prefix once more, so that the supervisor gives it back its own name too,
+/// rather than taking it for a hidden variable of the loader.
+pub fn hidden_loader_variable(name: &OsStr) -> Option<OsString> {
+    let bytes = name.as_bytes();
+    let hidden = bytes.starts_with(b"LD_")
+        || bytes.starts_with(b"MALLOC_")
+        || bytes == b"GLIBC_TUNABLES"
+        || bytes.starts_with(HIDDEN_LOADER_VARIABLE_PREFIX.as_bytes());
+    hidden.then(|| {
+        let mut hidden_name = OsString::from(HIDDEN_LOADER_VARIABLE_PREFIX);
+        hidden_name.push(name);
+
+        hidden_name
+    })
+}
+
+/// The name of the program's variable that [`hidden_loader_variable`] hides under `hidden_name`,
+/// or [`None`] when `hidden_name` isn't a name that it returns.
+pub(crate) fn revealed_loader_variable(hidden_name: &OsStr) -> Option<&OsStr> {
+    let name = hidden_name
+        .as_bytes()
+        .strip_prefix(HIDDEN_LOADER_VARIABLE_PREFIX.as_bytes())
+        .map(OsStr::from_bytes)?;
+
+    (hidden_loader_variable(name).as_deref() == Some(hidden_name)).then_some(name)
 }
 
 /// The set of the given signals. Async-signal-safe.

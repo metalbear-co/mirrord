@@ -170,6 +170,10 @@ pub(crate) const NAMESERVER_PORT_ENV: &str = "MIRRORD_LAYER_LINUX_NAMESERVER_POR
 /// [`dns::RESOLVED_SOCKET`] still go to the DNS server.
 pub(crate) const RESOLVED_SOCKET_ENV: &str = "MIRRORD_LAYER_LINUX_RESOLVED_SOCKET";
 
+/// The prefix of the names under which the supervisor gets the program's variables that the
+/// dynamic loader reads, see [`crate::wrapper::hidden_loader_variable`].
+pub(crate) const HIDDEN_LOADER_VARIABLE_PREFIX: &str = "MIRRORD_LAYER_LINUX_HIDDEN_";
+
 /// What the supervisor takes from the [`Handover`] and the environment, other than the status
 /// channel, which outlives the rest, see [`Self::take`].
 struct FromWrapper {
@@ -209,6 +213,9 @@ impl FromWrapper {
     /// inherits, and takes the descriptors that the handover names. Also returns the supervisor's
     /// end of the status channel.
     ///
+    /// Restores the original names of the program's variables that the dynamic loader reads, see
+    /// [`crate::wrapper::hidden_loader_variable`].
+    ///
     /// # Safety
     ///
     /// The process must have a single thread, because this changes the environment.
@@ -237,6 +244,23 @@ impl FromWrapper {
         ] {
             // SAFETY: the caller guarantees that no other thread reads the environment.
             unsafe { std::env::remove_var(name) };
+        }
+
+        // Every hidden name is removed before any variable gets its name back, because a hidden
+        // name can be the original name of another variable, see `hidden_loader_variable`.
+        let revealed = std::env::vars_os()
+            .filter_map(|(hidden_name, value)| {
+                let name = crate::wrapper::revealed_loader_variable(&hidden_name)?.to_owned();
+                Some((hidden_name, name, value))
+            })
+            .collect_vec();
+        for (hidden_name, _, _) in &revealed {
+            // SAFETY: as above.
+            unsafe { std::env::remove_var(hidden_name) };
+        }
+        for (_, name, value) in revealed {
+            // SAFETY: as above.
+            unsafe { std::env::set_var(name, value) };
         }
 
         let from_wrapper = Self {
