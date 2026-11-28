@@ -293,6 +293,50 @@ fn marks_survive_the_exit_of_the_main_thread() {
     );
 }
 
+/// Making room for new threads forgets the threads other than the main threads first, and then
+/// as many main threads as it still needs to.
+#[test]
+fn make_room_forgets_the_other_threads_first() {
+    let pidfd = Rc::new(pidfd_open(rustix::process::getpid(), PidfdFlags::empty()).unwrap());
+    let image = Rc::new(Image {
+        skipped: false,
+        executable: None,
+    });
+    let thread = |tgid| Thread {
+        pidfd: pidfd.clone(),
+        tgid,
+        image: image.clone(),
+    };
+
+    // Two threads of the process 1, and main threads up to the limit.
+    let other_threads = [100_001, 100_002];
+    let mut state = State::default();
+    state
+        .threads
+        .extend(other_threads.map(|tid| (tid, thread(1))));
+    let main_threads = 1..=(MAX_THREADS - other_threads.len()) as libc::pid_t;
+    state
+        .threads
+        .extend(main_threads.clone().map(|pid| (pid, thread(pid))));
+
+    state.make_room(3);
+
+    assert_eq!(state.threads.len(), MAX_THREADS - 3);
+    assert!(
+        other_threads
+            .iter()
+            .all(|tid| !state.threads.contains_key(tid)),
+        "the other threads should be forgotten"
+    );
+    assert_eq!(
+        main_threads
+            .filter(|pid| !state.threads.contains_key(pid))
+            .count(),
+        1,
+        "one main thread should be forgotten"
+    );
+}
+
 /// Waits until `condition` holds, for at most 10 seconds.
 fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);

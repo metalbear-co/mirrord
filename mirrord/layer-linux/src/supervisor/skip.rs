@@ -88,6 +88,9 @@ mod tests;
 /// [`State::threads`], whose tid is in the low bits.
 const PROCESS_EXIT: u64 = 1 << 32;
 
+/// The maximum number of threads that [`Skipped`] keeps, see [`State::make_room`].
+const MAX_THREADS: usize = 4096;
+
 /// Decides which threads the supervisor skips, see the module's docs.
 pub struct Skipped {
     config: &'static LayerConfig,
@@ -124,6 +127,31 @@ impl State {
         let executable = fs::read_link(format!("/proc/{tgid}/exe")).ok()?;
 
         (parent.image.executable.as_ref() == Some(&executable)).then(|| parent.image.clone())
+    }
+
+    /// Forgets threads until `adding` more fit under the limit of the threads that [`Skipped`]
+    /// keeps: the threads other than the main threads first, because the later threads of a
+    /// process find its image on its main thread. When a forgotten thread traps again, the
+    /// supervisor decides afresh for it, which only changes the decision when the thread's program
+    /// has changed its `argv[0]` meanwhile.
+    fn make_room(&mut self, adding: usize) {
+        let excess = (self.threads.len() + adding).saturating_sub(MAX_THREADS);
+        if excess == 0 {
+            return;
+        }
+
+        // `extract_if` removes only the threads that the iterator yields, so each pass stops at
+        // the last thread that it forgets, rather than scanning all of them.
+        let forgotten = self
+            .threads
+            .extract_if(|&tid, thread| tid != thread.tgid)
+            .take(excess)
+            .count();
+        // Only main threads are left when the other threads weren't enough.
+        self.threads
+            .extract_if(|_, _| true)
+            .take(excess - forgotten)
+            .for_each(drop);
     }
 }
 
@@ -383,6 +411,7 @@ impl Skipped {
         if exec_end.is_some() {
             state.execs.remove(&tgid);
         }
+        state.make_room(pidfds.len());
         for (tid, pidfd) in pidfds {
             let event = EpollEvent::new(EpollFlags::EPOLLIN, tid as u64);
             if self.exits.add(&pidfd, event).is_ok() {
