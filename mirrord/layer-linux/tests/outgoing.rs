@@ -6,6 +6,9 @@
 //! - the receives that the supervisor executes: how signals interrupt them, as they interrupt the
 //!   calls without the layer (`EINTR`, `SA_RESTART`, `SO_RCVTIMEO`, the default action), their
 //!   non-blocking variants, and the details of `sendmmsg` and `recvmmsg`;
+//! - a `connect` or a `sendto` that a signal interrupts while the intproxy is slow, whose restarted
+//!   call waits for the request that the intproxy hasn't answered yet, and a `connect` whose
+//!   request is never answered;
 //!
 //! Each test plays the agent through a [`TestIntProxy`], with the real intproxy between it and the
 //! supervisor: it answers the connect requests to 192.0.2.1, serves HTTP on port 80, and echoes
@@ -20,7 +23,7 @@ use std::{
     time::Duration,
 };
 
-use common::*;
+use common::{fake_intproxy::LocalIntProxy, *};
 use mirrord_config::{
     LayerConfig, feature::network::outgoing::OutgoingFilterConfig, util::VecOrSingle,
 };
@@ -40,6 +43,10 @@ const REMOTE_UDP: SocketAddr = SocketAddr::new(REMOTE_IP, 9191);
 
 /// The remote's other UDP echo server, for a socket that talks to two remote addresses.
 const REMOTE_OTHER_UDP: SocketAddr = SocketAddr::new(REMOTE_IP, 9192);
+
+/// How long the tests delay the answer to a connect request, for the tests of an intproxy that is
+/// slow.
+const SLOW_ANSWER: Duration = Duration::from_millis(1500);
 
 /// Starts the program `name` of `apps/outgoing`, in its `flavor` build, with `args`, under the
 /// wrapper in `dir`, with the [default configuration](config), against a new [`TestIntProxy`].
@@ -293,6 +300,83 @@ async fn receive_during_a_new_route(
     run(running, &mut intproxy, async |intproxy| {
         intproxy.echo_datagrams(REMOTE_UDP, 1).await;
         intproxy.echo_datagrams(REMOTE_OTHER_UDP, 1).await;
+    })
+    .await
+    .expect_code(0);
+}
+
+/// A handled signal interrupts a connect of a UDP socket to the remote, or a `sendto` of a datagram
+/// to it, while the intproxy takes 1.5 s to answer the connect request. The restarted or repeated
+/// call completes with the answer to the interrupted call's request, so the remote gets only one
+/// request. The supervisor restarts the connect even without `SA_RESTART`, because a datagram
+/// connect never waits in the kernel.
+///
+/// The intproxy answers a TCP connect itself, before the agent has connected, so only the
+/// datagrams wait for the agent.
+#[rstest]
+#[tokio::test]
+async fn outgoing_call_interrupted_while_the_intproxy_is_slow(
+    #[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor,
+    #[values("connect", "sendto")] call: &str,
+    #[values("restart", "eintr")] mode: &str,
+) {
+    let dir = RunDir::new();
+    let (running, mut intproxy) =
+        start(&dir, flavor, "interrupted-outgoing-call", &[call, mode]).await;
+    run(running, &mut intproxy, async |intproxy| {
+        let uid = intproxy
+            .expect_connect_request(Protocol::Udp, REMOTE_UDP)
+            .await;
+        time::sleep(SLOW_ANSWER).await;
+        let connection = intproxy
+            .answer_connect(Protocol::Udp, uid, REMOTE_UDP)
+            .await;
+        intproxy.echo(Protocol::Udp, connection).await;
+    })
+    .await
+    .expect_code(0);
+}
+
+/// A blocking connect to the remote whose local server never completes the connection waits until
+/// `SO_SNDTIMEO` expires, as it does without the layer. Meanwhile the supervisor keeps answering
+/// the other syscalls, rather than waiting in the kernel's connect itself.
+///
+/// The test runs against a [`LocalIntProxy`], because the real intproxy accepts each connection on
+/// a listener of its own, whose backlog a test can't fill, so the kernel's connect never waits
+/// there.
+#[rstest]
+fn connect_to_a_full_backlog(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    let intproxy = LocalIntProxy::start();
+    let dir = RunDir::new();
+    let program = app("outgoing", "connect-to-a-full-backlog", flavor);
+    let command = dir.command_for(intproxy.address(), &config(), [program]);
+    dir.run(command).expect_code(0);
+}
+
+/// A connect of a UDP socket whose intproxy request is never answered fails with `ENETUNREACH`
+/// after the remote timeout, like a connect to a destination without a route. The intproxy answers
+/// a TCP connect itself, before the agent has connected, so only a datagram socket's connect waits
+/// for the agent.
+#[tokio::test]
+async fn connect_fails_at_the_deadline() {
+    const REMOTE_TIMEOUT_MS: &str = "1000";
+
+    let dir = RunDir::new();
+    let (running, mut intproxy) = start_with(
+        &dir,
+        Flavor::Glibc,
+        "connect-deadline",
+        &[REMOTE_TIMEOUT_MS],
+        &config(),
+        |command| {
+            command.env(REMOTE_TIMEOUT_ENV, REMOTE_TIMEOUT_MS);
+        },
+    )
+    .await;
+    run(running, &mut intproxy, async |intproxy| {
+        intproxy
+            .expect_connect_request(Protocol::Udp, REMOTE_UDP)
+            .await;
     })
     .await
     .expect_code(0);

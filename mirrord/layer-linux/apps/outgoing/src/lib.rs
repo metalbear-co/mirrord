@@ -6,8 +6,11 @@
 //! every platform, so on the others the library is empty, and each program is an empty program.
 #![cfg(target_os = "linux")]
 
+pub mod connect_deadline;
+pub mod connect_to_a_full_backlog;
 pub mod epoll_receive;
 pub mod faked_address_lengths;
+pub mod interrupted_outgoing_call;
 pub mod interrupted_receive;
 pub mod mmsg_read_only_entry;
 mod net;
