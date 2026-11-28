@@ -9,6 +9,7 @@
 //! - a `connect` or a `sendto` that a signal interrupts while the intproxy is slow, whose restarted
 //!   call waits for the request that the intproxy hasn't answered yet, and a `connect` whose
 //!   request is never answered;
+//! - the reconnects and disconnects of a socket, and the routes that a connect takes over;
 //!
 //! Each test plays the agent through a [`TestIntProxy`], with the real intproxy between it and the
 //! supervisor: it answers the connect requests to 192.0.2.1, serves HTTP on port 80, and echoes
@@ -27,7 +28,11 @@ use common::{fake_intproxy::LocalIntProxy, *};
 use mirrord_config::{
     LayerConfig, feature::network::outgoing::OutgoingFilterConfig, util::VecOrSingle,
 };
-use mirrord_layer_tests::{Layer, TestIntProxy, intproxy::outgoing::Protocol};
+use mirrord_layer_tests::{
+    Layer, TestIntProxy,
+    intproxy::outgoing::{Outgoing, Protocol},
+};
+use mirrord_protocol::ConnectionId;
 use nix::sys::signal::Signal;
 use rstest::rstest;
 use tokio::{net::TcpListener, time};
@@ -377,6 +382,194 @@ async fn connect_fails_at_the_deadline() {
         intproxy
             .expect_connect_request(Protocol::Udp, REMOTE_UDP)
             .await;
+    })
+    .await
+    .expect_code(0);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Reconnects
+// ------------------------------------------------------------------------------------------------
+
+/// A UDP socket that is connected to the remote: a `sendto` to its peer gets the echo, a connect
+/// that the kernel rejects keeps the faked peer, and `AF_UNSPEC` disconnects the socket. Each
+/// reconnect closes the intproxy's connection to the previous peer, so only the current peer's
+/// connection stays open.
+#[rstest]
+#[tokio::test]
+async fn udp_reconnect(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    /// Receives messages of the outgoing traffic until one isn't a close, removes from `open` each
+    /// connection that a close names, and returns the message that isn't a close.
+    async fn recv_tracking_closes(
+        intproxy: &mut TestIntProxy,
+        open: &mut Vec<ConnectionId>,
+    ) -> Outgoing {
+        loop {
+            match intproxy.recv_outgoing().await {
+                Outgoing::Close {
+                    protocol: Protocol::Udp,
+                    connection_id,
+                } => open.retain(|open| *open != connection_id),
+                other => break other,
+            }
+        }
+    }
+
+    let dir = RunDir::new();
+    let (running, mut intproxy) = start(&dir, flavor, "udp-reconnect", &[]).await;
+    run(running, &mut intproxy, async |intproxy| {
+        let mut open = Vec::new();
+        // The peers of the first connect and of the 6 reconnects, which alternate between the two
+        // servers.
+        let peers = [REMOTE_UDP]
+            .into_iter()
+            .chain([REMOTE_OTHER_UDP, REMOTE_UDP].into_iter().cycle().take(6));
+        for (index, peer) in peers.enumerate() {
+            let Outgoing::Connect {
+                protocol: Protocol::Udp,
+                uid,
+                remote,
+            } = recv_tracking_closes(intproxy, &mut open).await
+            else {
+                panic!("expected a UDP connect request to {peer}");
+            };
+            assert_eq!(remote, peer.into());
+            let connection = intproxy.answer_connect(Protocol::Udp, uid, peer).await;
+            open.push(connection);
+
+            // The first peer gets the `sendto` to the peer, and the send after the rejected
+            // connect.
+            let echoes = if index == 0 { 2 } else { 1 };
+            for _ in 0..echoes {
+                let Outgoing::Write {
+                    protocol: Protocol::Udp,
+                    connection_id,
+                    bytes,
+                } = recv_tracking_closes(intproxy, &mut open).await
+                else {
+                    panic!("expected a datagram to {peer}");
+                };
+                assert_eq!(connection_id, connection);
+                intproxy
+                    .send_outgoing_read(Protocol::Udp, connection, bytes)
+                    .await;
+            }
+        }
+
+        // The program keeps the socket open for a while after the reconnects.
+        let current = *open.last().expect("the last reconnect opened a connection");
+        while open.len() > 1 {
+            match intproxy.recv_outgoing().await {
+                Outgoing::Close {
+                    protocol: Protocol::Udp,
+                    connection_id,
+                } => open.retain(|open| *open != connection_id),
+                other => panic!("expected the closes of the previous peers, got {other:?}"),
+            }
+        }
+        assert_eq!(
+            open,
+            [current],
+            "only the current peer's connection should stay open"
+        );
+
+        intproxy.expect_close(Protocol::Udp, current).await;
+    })
+    .await
+    .expect_code(0);
+}
+
+/// A TCP socket connected to the remote has no peer once `AF_UNSPEC` disconnects it, and can
+/// connect again.
+#[rstest]
+#[tokio::test]
+async fn tcp_disconnect(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    let dir = RunDir::new();
+    let (running, mut intproxy) = start(&dir, flavor, "tcp-disconnect", &[]).await;
+    run(running, &mut intproxy, async |intproxy| {
+        for path in ["/first", "/second"] {
+            let connection = intproxy.expect_connect(Protocol::Tcp, REMOTE_HTTP).await;
+            assert_eq!(intproxy.answer_http_request(connection).await, path);
+        }
+    })
+    .await
+    .expect_code(0);
+}
+
+/// While the intproxy request of a UDP connect to the remote is slow, the program connects the same
+/// socket to a local address. The socket must end up connected to the local peer, as it would
+/// without the layer, where the remote connect completes first and the local connect then
+/// replaces its peer.
+#[rstest]
+#[tokio::test]
+async fn local_connect_during_a_remote_one(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    let dir = RunDir::new();
+    let (running, mut intproxy) =
+        start(&dir, flavor, "local-connect-during-a-remote-one", &[]).await;
+    run(running, &mut intproxy, async |intproxy| {
+        let uid = intproxy
+            .expect_connect_request(Protocol::Udp, REMOTE_UDP)
+            .await;
+        time::sleep(SLOW_ANSWER).await;
+        intproxy
+            .answer_connect(Protocol::Udp, uid, REMOTE_UDP)
+            .await;
+    })
+    .await
+    .expect_code(0);
+}
+
+/// A connect of a connected TCP stream to another remote address fails with `EISCONN` in the
+/// kernel, as without the layer, rather than asking the remote for a connection, which would come
+/// before the HTTP request that the script expects. A connect of a stream that the kernel is still
+/// connecting to a local listener fails the same way, with `EALREADY`.
+#[rstest]
+#[tokio::test]
+async fn tcp_connect_again(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    let dir = RunDir::new();
+    let (running, mut intproxy) = start(&dir, flavor, "tcp-connect-again", &[]).await;
+    run(running, &mut intproxy, async |intproxy| {
+        let connection = intproxy.expect_connect(Protocol::Tcp, REMOTE_HTTP).await;
+        assert_eq!(intproxy.answer_http_request(connection).await, "/again");
+    })
+    .await
+    .expect_code(0);
+}
+
+/// A connect of a UDP socket to the remote address that it sent a datagram to takes over the
+/// route of the datagram, with its intproxy connection, rather than asking the intproxy for
+/// another one, which the remote would see as another source.
+#[rstest]
+#[tokio::test]
+async fn udp_connect_takes_the_route_over(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    let dir = RunDir::new();
+    let (running, mut intproxy) =
+        start(&dir, flavor, "udp-connect-takes-the-route-over", &[]).await;
+    run(running, &mut intproxy, async |intproxy| {
+        echo_on_one_connection(intproxy, 2).await;
+    })
+    .await
+    .expect_code(0);
+}
+
+/// A skipped process that disconnects a UDP socket that it inherited, which is connected to the
+/// remote, disconnects it for the program too: the supervisor forgets the faked peer.
+#[tokio::test]
+async fn disconnect_in_a_skipped_process() {
+    let mut config = config();
+    config.skip_processes = Some(VecOrSingle::Single("skipped-disconnecter".to_owned()));
+    let dir = RunDir::new();
+    let (running, mut intproxy) = start_with(
+        &dir,
+        Flavor::Glibc,
+        "disconnect-in-a-skipped-process",
+        &[],
+        &config,
+        |_| {},
+    )
+    .await;
+    run(running, &mut intproxy, async |intproxy| {
+        intproxy.expect_connect(Protocol::Udp, REMOTE_UDP).await;
     })
     .await
     .expect_code(0);
