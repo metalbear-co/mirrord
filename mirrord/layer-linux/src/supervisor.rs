@@ -21,6 +21,7 @@ use self::{
 };
 
 mod filter;
+mod jobs;
 mod launch;
 mod notify;
 
