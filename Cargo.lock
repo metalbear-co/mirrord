@@ -4494,8 +4494,10 @@ name = "layer-linux-app-lifecycle"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "layer-linux-apps-common",
  "libc",
  "nix 0.31.3",
+ "procfs",
 ]
 
 [[package]]

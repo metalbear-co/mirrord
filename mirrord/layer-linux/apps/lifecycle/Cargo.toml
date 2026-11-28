@@ -8,6 +8,9 @@ license.workspace = true
 workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+layer-linux-apps-common.workspace = true
+
 clap.workspace = true
 libc.workspace = true
 nix.workspace = true
+procfs.workspace = true

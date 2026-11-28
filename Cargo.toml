@@ -232,6 +232,7 @@ kube = { git = "https://github.com/metalbear-co/kube.git", rev = "34bac0268731d8
     "socks5",
     "http-proxy",
 ] }
+layer-linux-apps-common = { path = "mirrord/layer-linux/apps/common" }
 libc = "0.2"
 log = { version = "0.4", features = ["std"] }
 mid = "3.0.0"
