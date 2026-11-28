@@ -15,7 +15,10 @@
 //!
 //! Each notification is [triaged](Call::triage) on the runtime's thread, and handled in a task of
 //! its own when that takes asynchronous work. File syscalls hold the thread until they complete,
-//! see [`Call::handle_file`]. The other syscalls continue in the kernel.
+//! see [`Call::handle_file`]. Socket syscalls, which may wait for a long time, end with a restart
+//! code as soon as something wants the thread's attention, so that the kernel handles the signal
+//! or the stop, see [`Call::handle_socket`] and [`wait`]. The other syscalls continue in the
+//! kernel.
 //!
 //! The supervisor is a child subreaper, so the program's orphaned descendants, like daemons, are
 //! reparented to it. So it stays an ancestor of all the program's processes, which Yama requires
@@ -63,7 +66,7 @@ use anyhow::{Context, anyhow, bail};
 use futures::FutureExt;
 use itertools::Itertools;
 use mirrord_intproxy_protocol::ProcessInfo;
-use mirrord_layer_lib::setup::LayerSetup;
+use mirrord_layer_lib::{debugger_ports::DebuggerPorts, setup::LayerSetup};
 use mirrord_protocol::ResponseError;
 use nix::{
     errno::Errno,
@@ -80,15 +83,17 @@ use serde::{Deserialize, Serialize};
 use tokio::{
     signal::unix::{Signal, SignalKind, signal},
     sync::oneshot,
-    time::Instant,
+    time::{Instant, MissedTickBehavior},
 };
 
 use self::{
     launch::{Launch, Launched, RealTimer, Restore, Starter},
     memory::Memory,
+    net::Net,
     notify::{Listener, Notification, Response},
     proxy::ProxyClient,
     skip::Skipped,
+    sockdiag::SockEvent,
 };
 use crate::{
     status::{Answer, Status, SupervisorEnd},
@@ -213,14 +218,23 @@ impl FromWrapper {
 /// layers share. The setup gets the adjustments that the `LD_PRELOAD` layer makes too: in a
 /// targetless run, for example, only the files that the configuration names go to the remote.
 ///
+/// The ports of the debuggers come from the program's command line, `command`, and from the
+/// environment, which the program inherits. The `LD_PRELOAD` layer detects them in the same way in
+/// the program's first process.
+///
 /// # Safety
 ///
-/// The process must have a single thread, because this reads the environment.
-unsafe fn read_config() -> anyhow::Result<&'static LayerSetup> {
+/// The process must have a single thread, because this reads and changes the environment.
+unsafe fn read_config(command: &[OsString]) -> anyhow::Result<&'static LayerSetup> {
     let config =
         mirrord_config::util::read_resolved_config().context("invalid mirrord configuration")?;
-    mirrord_layer_lib::setup::try_init_layer_setup(config, false)
-        .context("invalid mirrord configuration")?;
+    let debugger_ports = DebuggerPorts::from_env_and_command(command);
+    mirrord_layer_lib::setup::try_init_layer_setup_with_debugger_ports(
+        config,
+        false,
+        debugger_ports,
+    )
+    .context("invalid mirrord configuration")?;
 
     Ok(mirrord_layer_lib::setup::setup())
 }
@@ -315,13 +329,15 @@ unsafe fn run(
     tracing::info!(?command, pgid, ?inherited_fds, "supervisor starting");
 
     // SAFETY: the caller guarantees it.
-    let setup = unsafe { read_config() }?;
+    let setup = unsafe { read_config(command) }?;
 
     prctl::set_child_subreaper(true).context("failed to become a child subreaper")?;
     restore.raise_nofile();
     // The supervisor creates files for the program with the program's umask, see `files`.
     umask(Mode::empty());
 
+    let outgoing = setup.outgoing_config();
+    let trap_net = outgoing.tcp || outgoing.udp || !setup.remote_unix_streams().is_empty();
     // SAFETY: the caller guarantees it.
     let (launched, starter, listener) = match unsafe {
         Launch::fork(
@@ -329,6 +345,13 @@ unsafe fn run(
             restore,
             from_wrapper.real_timer,
             setup.fs_hooks_enabled(),
+            trap_net,
+            // The supervisor gives the replies to the datagrams that it sends through the remote
+            // their remote source. It sends the datagrams to port 53 through the remote even with
+            // `udp` off (see `net::selection`), so it executes the receives whenever the filter
+            // traps the outgoing traffic, see `net`.
+            true,
+            setup.layer_config().feature.network.ipv6,
         )
     }? {
         Launch::Ready {
@@ -401,6 +424,7 @@ unsafe fn run(
         launched,
         starter,
         listener,
+        trap_net,
         from_wrapper,
         status,
     )
@@ -416,13 +440,16 @@ unsafe fn run(
 /// * `setup` - the configuration, see [`read_config`].
 /// * `process_info` - the program's process, which its session in the intproxy registers.
 /// * `launched`, `starter` and `listener` - the forked program, see [`Launch::Ready`].
+/// * `trap_net` - whether the program's filter traps the socket syscalls, see [`filter`].
 /// * `status` - the supervisor's end of the status channel.
+#[allow(clippy::too_many_arguments)]
 fn serve(
     setup: &'static LayerSetup,
     process_info: ProcessInfo,
     launched: Launched,
     starter: Starter,
     listener: OwnedFd,
+    trap_net: bool,
     from_wrapper: FromWrapper,
     status: &Rc<SupervisorEnd>,
 ) -> anyhow::Result<()> {
@@ -475,16 +502,24 @@ fn serve(
         let listener =
             Listener::new(listener).context("failed to register the filter's listener")?;
         let remote = Rc::new(remote::Remote::new(proxy.clone()));
+        let net = Net::new(setup, proxy.clone());
         let state = Rc::new(State {
             proxy,
             setup,
             remote: remote.clone(),
             skipped: Skipped::new(setup.layer_config())
                 .context("failed to watch the exits of the program's threads")?,
+            net: Rc::new(net),
             status: status.clone(),
         });
-        // Created before the program runs, so that no `SIGCHLD` is missed.
+        // The watches of `SIGCHLD` and of the sockets start before the program runs, so that the
+        // supervisor misses no `SIGCHLD`, and sees every socket of the program that is destroyed.
         let mut sigchld = signal(SignalKind::child()).context("failed to watch SIGCHLD")?;
+        // Only the syscalls that the filter traps for the outgoing traffic create states of
+        // sockets, so the supervisor watches the sockets only when the filter traps them.
+        // Otherwise it would wake for every socket that is destroyed in the network namespace,
+        // and none of them would have a state.
+        let sock_events = trap_net.then(sockdiag::open);
 
         let wrapper = from_wrapper.wrapper.as_fd();
         let reaper = Reaper {
@@ -499,6 +534,7 @@ fn serve(
             tokio::select! {
                 never = state.clone().serve_notifications(listener) => never,
                 never = remote.watch_releases() => never,
+                never = state.watch_sockets(sock_events) => never,
                 never = state.terminate_on_proxy_loss(proxy_lost_rx) => never,
             }
         };
@@ -560,6 +596,8 @@ pub struct State {
 
     skipped: Skipped,
 
+    net: Rc<Net>,
+
     /// The supervisor's end of the status channel, for the warnings of the handlers.
     status: Rc<SupervisorEnd>,
 }
@@ -575,8 +613,14 @@ impl State {
             match listener.recv().await {
                 Ok(Some(notif)) => {
                     let call = Call::new(self.clone(), listener.clone(), notif);
-                    if let Some(dummy) = call.triage() {
-                        tokio::task::spawn_local(call.handle_file(dummy));
+                    match call.triage() {
+                        Some(Handling::File { dummy }) => {
+                            tokio::task::spawn_local(call.handle_file(dummy));
+                        }
+                        Some(Handling::Socket) => {
+                            tokio::task::spawn_local(call.handle_socket());
+                        }
+                        None => {}
                     }
                 }
                 Ok(None) => {
@@ -616,6 +660,54 @@ impl State {
         ));
 
         jobs::terminate().await
+    }
+
+    /// Tears down the state of the program's sockets that [`sockdiag`] reports destroyed, on the
+    /// events socket from [`sockdiag::open`], when the supervisor handles the program's traffic.
+    /// Never returns.
+    ///
+    /// When the watch fails, for example in an environment that restricts netlink, the supervisor
+    /// reads the live sockets from `/proc/net` every [`sockdiag::PROC_NET_INTERVAL`] instead, see
+    /// [`sockdiag::live_inodes`]. When that fails too, the supervisor continues rather than failing
+    /// the run, because the program can work without it. But the intproxy's outgoing connections
+    /// then stay open until the program's session ends.
+    async fn watch_sockets(&self, socket: Option<io::Result<netlink_sys::Socket>>) -> Infallible {
+        let Some(socket) = socket else {
+            std::future::pending().await
+        };
+        let on_event = |event| self.net.on_sock_event(event);
+        let result = match socket {
+            Ok(socket) => sockdiag::watch(socket, on_event).await,
+            Err(error) => Err(error),
+        };
+        let Err(error) = result;
+        tracing::warn!(
+            %error,
+            "the watch of the destroyed sockets failed, reading the live ones from /proc/net instead"
+        );
+
+        let mut ticks = tokio::time::interval(sockdiag::PROC_NET_INTERVAL);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            ticks.tick().await;
+            if !self.net.tracking() {
+                continue;
+            }
+            on_event(SockEvent::DumpStarted);
+            // `blocking` fails only with an `io::Error`, so the read's own error comes back as its
+            // value.
+            let live = blocking(|| Ok(sockdiag::live_inodes()))
+                .await
+                .map_err(procfs::ProcError::from)
+                .flatten();
+            match live {
+                Ok(live) => on_event(SockEvent::ResyncInodes(live)),
+                Err(error) => {
+                    tracing::error!(%error, "failed to read the live sockets");
+                    std::future::pending::<()>().await
+                }
+            }
+        }
     }
 }
 
@@ -693,18 +785,18 @@ impl Call {
     }
 
     /// Decides how to handle the trapped syscall, right after the supervisor has received it, on
-    /// the runtime's thread. Returns what [`Self::handle_file`] needs when the syscall doesn't
-    /// continue in the kernel right away: [`None`] for a path syscall, or the operation of a data
-    /// syscall on a dummy.
+    /// the runtime's thread. Returns how the syscall is handled, or [`None`] when it continues in
+    /// the kernel right away.
     ///
     /// A data syscall, which is trapped on every descriptor, continues right away unless the
-    /// descriptor is the dummy of a remote file.
-    fn triage(&self) -> Option<Option<remote::DummyOp>> {
+    /// descriptor is the dummy of a remote file, and so does a socket syscall that has nothing to
+    /// fake.
+    fn triage(&self) -> Option<Handling> {
         let notif = self.notif;
         tracing::trace!(tid = notif.tid, nr = notif.nr, args = ?notif.args, "trapped syscall");
 
         match self.state.remote.classify(self) {
-            remote::Classified::Dummy(op) => return Some(Some(op)),
+            remote::Classified::Dummy(op) => return Some(Handling::File { dummy: Some(op) }),
             remote::Classified::Continue => {
                 self.respond(Response::Continue);
                 return None;
@@ -718,6 +810,23 @@ impl Call {
             return None;
         }
 
+        // The filter traps `socket` only for the IPv6 sockets that `feature.network.ipv6` turns
+        // off. Their creation fails as in the `LD_PRELOAD` layer, except in a skipped process, into
+        // which the `LD_PRELOAD` layer doesn't load.
+        if notif.nr == libc::SYS_socket {
+            let response = if self.state.skipped.is_skipped(self) {
+                Response::Continue
+            } else {
+                Response::error(Errno::EAFNOSUPPORT)
+            };
+            self.respond(response);
+            return None;
+        }
+
+        if filter::is_socket_syscall(notif.nr) && !self.state.net.continues_immediately(notif.nr) {
+            return Some(Handling::Socket);
+        }
+
         // When the fs configuration keeps every file local, the path syscalls continue too. The
         // path syscalls of a skipped process continue as well. The dummies that the process
         // inherited, which hold its remote files, still work: the supervisor handles their data
@@ -728,11 +837,19 @@ impl Call {
             && (!self.state.skipped.is_skipped(self)
                 || self.state.remote.is_empty_path_on_dummy(self))
         {
-            Some(None)
+            Some(Handling::File { dummy: None })
         } else {
             self.respond(Response::Continue);
             None
         }
+    }
+
+    /// Executes a socket syscall, and delivers its result. See [`net`] for how it waits.
+    async fn handle_socket(self) {
+        let reply = self
+            .catching(async { self.state.net.handle(&self).await.into() })
+            .await;
+        self.deliver(reply);
     }
 
     /// Executes a file syscall, and delivers its result.
@@ -917,6 +1034,18 @@ impl From<rustix::io::Errno> for CallError {
     fn from(errno: rustix::io::Errno) -> Self {
         Self::Io(errno.into())
     }
+}
+
+/// How a trapped syscall that doesn't continue right away is handled, see [`Call::triage`].
+enum Handling {
+    /// A file syscall, see [`Call::handle_file`].
+    File {
+        /// The operation of a data syscall on a dummy, or [`None`] for a path syscall.
+        dummy: Option<remote::DummyOp>,
+    },
+
+    /// A socket syscall, see [`Call::handle_socket`].
+    Socket,
 }
 
 /// Runs an operation that may block on the blocking pool, because the runtime's thread must keep

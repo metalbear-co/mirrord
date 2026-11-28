@@ -1,6 +1,25 @@
 //! The socket syscalls, for the outgoing traffic that `feature.network.outgoing` sends through the
 //! remote.
 //!
+//! The supervisor takes the program's socket with `pidfd_getfd(2)`, and operates on its copy,
+//! which shares the open file description with the program's descriptor. It keeps the copy only
+//! while it works for the program: during the syscall, and while it finishes an outgoing `connect`
+//! in the background (see [`outgoing`]). A blocked native syscall keeps its socket alive too. The
+//! supervisor keys the state of a socket by its cookie (`SO_COOKIE`), and tears the state down
+//! once [`super::sockdiag`] reports the socket destroyed.
+//!
+//! - `connect`, `sendto`, `sendmsg` and `sendmmsg` to an address that goes through the remote (see
+//!   [`selection`]) go to the local address that the intproxy gives for it (see [`outgoing`]). The
+//!   supervisor fakes the remote peer in `getpeername`, and the pod's address in `getsockname`, as
+//!   the `LD_PRELOAD` layer does, and the remote address as the source of the datagrams that the
+//!   program receives from the remote (see [`datagram`]).
+//! - The other socket syscalls continue in the kernel. The filter traps the address queries on
+//!   every socket, but while the supervisor has no state for any socket, these syscalls continue
+//!   without the supervisor even taking the socket.
+//! - A `connect` of a Unix stream to a path that `unix_streams` selects goes to the local address
+//!   that the intproxy gives for it, as in the `LD_PRELOAD` layer (see [`unix`]). The connects of
+//!   the other Unix sockets continue in the kernel.
+//!
 //! When the supervisor can't take a socket that is about to talk to the remote, for example
 //! because the supervisor is out of descriptors, or because the process isn't dumpable, the
 //! syscall fails, so that traffic meant for the remote never goes to the local network. When no
