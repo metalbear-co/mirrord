@@ -1319,6 +1319,12 @@ fn main() -> miette::Result<()> {
 
     let cli = Cli::parse();
 
+    // The roles fork, so they must run before anything starts a thread, like the runtime below.
+    #[cfg(target_os = "linux")]
+    if let Commands::LayerLinux(role) = cli.commands {
+        role.run(&["layer-linux"])
+    }
+
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1518,6 +1524,10 @@ fn main() -> miette::Result<()> {
             Commands::PrintSchema => {
                 let schema = schemars::schema_for!(LayerFileConfig);
                 println!("{}", serde_json::to_string_pretty(&schema).unwrap());
+            }
+            #[cfg(target_os = "linux")]
+            Commands::LayerLinux(_) => {
+                unreachable!("the seccomp layer's roles run before the runtime starts")
             }
         };
 

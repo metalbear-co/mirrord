@@ -409,6 +409,11 @@ pub(super) enum Commands {
     /// Used by IDE plugins. IDEs can use the schema to improve config editing experience.
     #[command(hide = true)]
     PrintSchema,
+
+    /// Runs a role of the seccomp layer, see `mirrord_layer_linux`.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true, name = "layer-linux", subcommand)]
+    LayerLinux(mirrord_layer_linux::Role),
 }
 
 impl Commands {

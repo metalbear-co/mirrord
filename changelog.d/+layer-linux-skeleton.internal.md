@@ -1,0 +1,1 @@
+Added the skeleton of the seccomp layer. The seccomp layer intercepts the syscalls of a program with seccomp, so that mirrord can work with static binaries, which the `LD_PRELOAD` layer can't load into.

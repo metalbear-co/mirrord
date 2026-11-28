@@ -121,6 +121,8 @@ mirrord-sip.workspace = true
 crossterm.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+mirrord-layer-linux.workspace = true
+
 xmas-elf.workspace = true
 
 [[bin]]

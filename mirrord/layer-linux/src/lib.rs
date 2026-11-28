@@ -10,8 +10,63 @@
 //!   the syscalls that mirrord handles to another process. That process completes them on the
 //!   program's behalf, or tells the kernel to execute them.
 //!
+//! The seccomp layer runs as two processes, both roles of the mirrord CLI:
+//!
+//! - The [`wrapper`] is what the user runs in place of the program. It starts the supervisor and
+//!   exits with the program's exit status.
+//! - The [`supervisor`] is the wrapper's child, and the parent of the program. It forks the
+//!   program with the filter installed, and handles the notifications.
+//!
+//! The supervisor must be an ancestor of the program, because the default `ptrace_scope=1` of
+//! [Yama] (for example on Ubuntu) only allows an ancestor to read the program's memory and
+//! descriptors (`process_vm_readv(2)`, `pidfd_getfd(2)`), and the supervisor needs both to handle a
+//! syscall.
+//!
+//! The seccomp layer supports Linux 6.9 and newer, the first version with `PIDFD_THREAD` (see
+//! [`pidfd_open(2)`]). The supervisor needs it to read a thread's descriptors without races. The
+//! seccomp layer needs no privileges.
+//!
 //! [user notifications]: https://man7.org/linux/man-pages/man2/seccomp_unotify.2.html
+//! [Yama]: https://www.kernel.org/doc/html/latest/admin-guide/LSM/Yama.html
+//! [`pidfd_open(2)`]: https://man7.org/linux/man-pages/man2/pidfd_open.2.html
 #![cfg(target_os = "linux")]
+
+use std::ffi::OsString;
 
 mod supervisor;
 mod sys;
+mod wrapper;
+
+/// The roles of the seccomp layer, each a subcommand of `mirrord layer-linux`, which runs it.
+#[derive(Debug, clap::Subcommand)]
+pub enum Role {
+    /// Runs the program under the seccomp layer, in place of the program itself.
+    Wrapper {
+        /// The program and its arguments.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        command: Vec<OsString>,
+    },
+
+    /// Runs the program under the seccomp filter and handles its trapped syscalls. Only the
+    /// wrapper runs it, as its child.
+    Supervisor {
+        /// The program and its arguments.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        command: Vec<OsString>,
+    },
+}
+
+impl Role {
+    /// Runs the role, and exits with the role's exit status.
+    ///
+    /// The roles fork, so this must run before anything starts a thread, like a Tokio runtime.
+    ///
+    /// * `prefix` - the arguments before the role's name with which this executable runs a role,
+    ///   which the wrapper needs to run the supervisor.
+    pub fn run(self, prefix: &[&str]) -> ! {
+        match self {
+            Self::Wrapper { command } => wrapper::main(prefix, command),
+            Self::Supervisor { command } => supervisor::main(command),
+        }
+    }
+}

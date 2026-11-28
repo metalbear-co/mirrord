@@ -5101,6 +5101,7 @@ dependencies = [
  "mirrord-intproxy-protocol",
  "mirrord-kube",
  "mirrord-layer-lib",
+ "mirrord-layer-linux",
  "mirrord-macros",
  "mirrord-mcp",
  "mirrord-operator",
@@ -5527,8 +5528,10 @@ name = "mirrord-layer-linux"
 version = "3.296.0"
 dependencies = [
  "anyhow",
+ "clap",
  "itertools 0.14.0",
  "libc",
+ "mirrord-command",
  "mirrord-layer-lib",
  "nix 0.31.3",
  "rustix 1.1.6",

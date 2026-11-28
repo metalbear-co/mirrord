@@ -254,6 +254,7 @@ mirrord-kube = { path = "mirrord/kube" }
 mirrord-layer-core = { path = "mirrord/layer/core" }
 mirrord-layer-go = { path = "mirrord/layer-go" }
 mirrord-layer-lib = { path = "mirrord/layer-lib" }
+mirrord-layer-linux = { path = "mirrord/layer-linux" }
 mirrord-layer-macro = { path = "mirrord/layer/macro" }
 mirrord-layer-tests = { path = "mirrord/layer-tests" }
 mirrord-macros = { path = "mirrord/macros" }
