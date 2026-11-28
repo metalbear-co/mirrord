@@ -6,7 +6,9 @@
 //!   interrupt the accepts without the layer (`EINTR`, `SA_RESTART`, `SO_RCVTIMEO`, the default
 //!   action), many threads that accept on one listener, and non-blocking accepts;
 //! - subscriptions that the remote never answers, answers late, or refuses, and metadata requests
-//!   that the intproxy never answers or answers late.
+//!   that the intproxy never answers or answers late;
+//! - the teardown of the subscriptions once the program's listeners are destroyed, including
+//!   listeners that share an address with `SO_REUSEPORT`, and when `sock_diag` is unavailable.
 //!
 //! The tests of what both layers do are in `tests/incoming_traffic.rs` of `mirrord-layer-tests`.
 //!
@@ -26,7 +28,7 @@ use std::{
     ffi::OsStr,
     fs,
     io::Write,
-    net::{Ipv4Addr, TcpListener as StdTcpListener, TcpStream},
+    net::{Ipv4Addr, TcpListener as StdTcpListener, TcpStream, UdpSocket},
     path::Path,
     process::Command,
     thread,
@@ -45,11 +47,15 @@ use mirrord_config::{
     feature::fs::FsModeConfig,
     target::{Target, pod::PodTarget},
 };
+use mirrord_intproxy_protocol::PortSubscription;
 use mirrord_layer_tests::{
     Layer, TestIntProxy,
     intproxy::{POD_IP, incoming::REMOTE_PEER},
 };
-use mirrord_protocol::ResponseError;
+use mirrord_protocol::{
+    ClientMessage, DaemonMessage, ResponseError,
+    tcp::{DaemonTcp, LayerTcp},
+};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -185,6 +191,28 @@ fn check_supervisor(dir: &RunDir, mut running: Running) -> Outcome {
         waiting.is_empty(),
         "while the program's calls were blocked ({blocked:?}), no thread of the supervisor should \
          wait in an accept or a connect, but the threads {waiting:?} did\n{outcome}"
+    );
+
+    outcome
+}
+
+/// Waits until the intproxy unsubscribes `subscription` while the program still runs, then kills
+/// the program.
+async fn expect_unsubscribed_while_running(
+    intproxy: &mut TestIntProxy,
+    subscription: &PortSubscription,
+    mut running: Running,
+) -> Outcome {
+    let unsubscribed = timeout(
+        UNSUBSCRIBE_TIMEOUT,
+        intproxy.expect_unsubscription(subscription),
+    )
+    .await;
+    let still_running = block_in_place(|| running.is_running());
+    let outcome = block_in_place(|| running.kill());
+    assert!(
+        unsubscribed.is_ok() && still_running,
+        "the intproxy should unsubscribe {subscription:?} while the program runs\n{outcome}"
     );
 
     outcome
@@ -548,4 +576,227 @@ async fn refused_subscription() {
         outcome.stderr().contains(&expected),
         "the user should get the error {expected:?}\n{outcome}"
     );
+}
+
+// ------------------------------------------------------------------------------------------------
+// Teardown
+// ------------------------------------------------------------------------------------------------
+
+/// A listener that the program closes is unsubscribed while the program keeps running. This
+/// includes Go's listeners, which fall back to TCP because the seccomp filter makes the creation
+/// of an MPTCP socket fail, and the supervisor sees the destruction of a TCP socket.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn closed_listeners_are_unsubscribed(
+    #[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor,
+) {
+    let port = free_port().to_string();
+    let dir = RunDir::new();
+    let command = command(
+        &dir,
+        "close-listener",
+        flavor,
+        &[&port, "10000"],
+        &incoming_config(),
+    );
+    let (running, mut intproxy) = start(&dir, command).await;
+
+    let subscription = intproxy.expect_subscription().await;
+    expect_unsubscribed_while_running(&mut intproxy, &subscription, running).await;
+}
+
+/// Threads make listeners on their ports again and again and connect to each, while the supervisor
+/// learns of the closed listeners in the background. Every connection has its real peer, and every
+/// subscription is undone once the listeners are closed, while the program still runs.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn listeners_again_and_again(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    let ports = (0..4).map(|_| free_port().to_string()).collect_vec();
+    let args = ["25", "10000"]
+        .into_iter()
+        .chain(ports.iter().map(String::as_str))
+        .collect_vec();
+    let dir = RunDir::new();
+    let command = command(
+        &dir,
+        "listeners-again-and-again",
+        flavor,
+        &args,
+        &incoming_config(),
+    );
+    let (mut running, mut intproxy) = start(&dir, command).await;
+
+    // After `DONE`, the program makes no listeners, so once each subscription has its
+    // unsubscription, every subscription is undone.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let (mut subscriptions, mut unsubscriptions) = (0, 0);
+    while subscriptions == 0
+        || subscriptions != unsubscriptions
+        || !running.stdout().lines().contains(&"DONE")
+    {
+        if Instant::now() > deadline {
+            panic!(
+                "every subscription should be undone while the program runs, but the intproxy \
+                 made {subscriptions} subscriptions and {unsubscriptions} unsubscriptions\n{}",
+                block_in_place(|| running.kill())
+            );
+        }
+        let Ok(message) = timeout(Duration::from_millis(100), intproxy.recv()).await else {
+            continue;
+        };
+        match message {
+            ClientMessage::Tcp(LayerTcp::PortSubscribe(port)) => {
+                subscriptions += 1;
+                intproxy
+                    .send(DaemonMessage::Tcp(DaemonTcp::SubscribeResult(Ok(port))))
+                    .await;
+            }
+            ClientMessage::Tcp(LayerTcp::PortUnsubscribe(..)) => unsubscriptions += 1,
+            other => {
+                panic!("the program should only subscribe and unsubscribe, and sent {other:?}")
+            }
+        }
+    }
+    if !block_in_place(|| running.is_running()) {
+        panic!(
+            "the program should still run after its subscriptions are undone\n{}",
+            block_in_place(|| running.wait())
+        );
+    }
+    block_in_place(|| running.kill());
+}
+
+/// Two listeners of the program on one address with `SO_REUSEPORT` share the subscription. Once the
+/// program closes one, the other one still gets the remote connections, and the subscription is
+/// undone only once both are closed. This holds even when the supervisor has bound the listeners
+/// to another port, because another process listens on the requested one.
+#[rstest]
+#[case::free_port(false)]
+#[case::port_in_use(true)]
+#[tokio::test(flavor = "multi_thread")]
+async fn reuseport_listeners_share_the_subscription(#[case] in_use: bool) {
+    let occupied = StdTcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    let port = if in_use {
+        occupied.local_addr().unwrap().port()
+    } else {
+        free_port()
+    };
+    let dir = RunDir::new();
+    let command = command(
+        &dir,
+        "reuseport-listeners",
+        Flavor::Glibc,
+        &[&port.to_string(), "10000"],
+        &incoming_config(),
+    );
+    let (running, mut intproxy) = start(&dir, command).await;
+
+    // A second subscription of the address fails `expect_unsubscription`.
+    let subscription = intproxy.expect_subscription().await;
+    intproxy
+        .send_remote_connection(&subscription, REMOTE_PEER, POD_IP)
+        .await;
+    let outcome = expect_unsubscribed_while_running(&mut intproxy, &subscription, running).await;
+    assert!(
+        outcome.stdout.contains("CLOSED"),
+        "the subscription was undone before both listeners were closed\n{outcome}"
+    );
+}
+
+/// Two listeners of the program on one address with `SO_REUSEPORT` share the connections that
+/// weren't delivered, see `apps/incoming/src/reuseport_undelivered_connections.rs`.
+#[tokio::test(flavor = "multi_thread")]
+async fn reuseport_listeners_share_undelivered_connections() {
+    let port = free_port().to_string();
+    let dir = RunDir::new();
+    let command = command(
+        &dir,
+        "reuseport-undelivered-connections",
+        Flavor::Glibc,
+        &[&port, "10"],
+        &incoming_config(),
+    );
+    let (running, mut intproxy) = start(&dir, command).await;
+
+    intproxy.expect_subscription().await;
+    block_in_place(|| running.wait()).expect_code(0);
+}
+
+/// When the supervisor can't watch for destroyed sockets with `sock_diag`, it reads the live
+/// sockets from `/proc/net` every few seconds instead. It then undoes the subscription of a closed
+/// listener without showing the user an error.
+#[tokio::test(flavor = "multi_thread")]
+async fn sock_diag_unavailable() {
+    let port = free_port().to_string();
+    let dir = RunDir::new();
+    let mut command = command(
+        &dir,
+        "close-listener",
+        Flavor::Glibc,
+        &[&port, "15000"],
+        &incoming_config(),
+    );
+    deny_sock_diag(&mut command);
+    let (mut running, mut intproxy) = start(&dir, command).await;
+
+    let subscription = intproxy.expect_subscription().await;
+    let undone = timeout(
+        Duration::from_secs(10),
+        intproxy.expect_unsubscription(&subscription),
+    )
+    .await;
+    let still_running = block_in_place(|| running.is_running());
+    let outcome = block_in_place(|| running.kill());
+    assert!(
+        undone.is_ok() && still_running,
+        "the subscription should be undone while the program runs\n{outcome}"
+    );
+    assert!(
+        !outcome.stderr().contains("can't learn which sockets"),
+        "the user shouldn't get an error about the closed sockets\n{outcome}"
+    );
+}
+
+/// Without `sock_diag`, a socket that calls `listen` a while after its bind still gets its
+/// subscription, although a read of the live sockets from `/proc/net` comes in between, and
+/// `/proc/net` doesn't list a TCP socket that is only bound. The pause between the bind and
+/// `listen` is longer than the interval of the reads.
+#[tokio::test(flavor = "multi_thread")]
+async fn late_listen_without_sock_diag() {
+    let port = free_port().to_string();
+    let dir = RunDir::new();
+    let mut command = command(
+        &dir,
+        "late-listen",
+        Flavor::Glibc,
+        &[&port, "6000"],
+        &incoming_config(),
+    );
+    deny_sock_diag(&mut command);
+    let (running, mut intproxy) = start(&dir, command).await;
+
+    let subscription = intproxy.expect_subscription().await;
+    intproxy
+        .send_remote_connection(&subscription, REMOTE_PEER, POD_IP)
+        .await;
+    block_in_place(|| running.wait()).expect_code(0);
+}
+
+/// A `listen` on a UDP socket that the supervisor bound to another port fails with `EOPNOTSUPP`,
+/// as it does without the layer, and `getsockname` still returns the requested port afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn listen_on_a_udp_socket() {
+    let occupied = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    let port = occupied.local_addr().unwrap().port().to_string();
+    let dir = RunDir::new();
+    let command = command(
+        &dir,
+        "udp-listen",
+        Flavor::Glibc,
+        &[&port],
+        &incoming_config(),
+    );
+    let (running, _intproxy) = start(&dir, command).await;
+
+    block_in_place(|| running.wait()).expect_code(0);
 }
