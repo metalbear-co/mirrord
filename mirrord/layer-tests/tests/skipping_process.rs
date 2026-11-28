@@ -21,27 +21,27 @@ fn symlink_app(app: &Application) -> Application {
 // This doesn't work on macOS, probably different way it determines executable.
 #[cfg(not(target_os = "macos"))]
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn skip_based_on_exec_name() {
+async fn skip_based_on_exec_name(#[case] layer: Layer) {
     let app = Application::OpenFile;
     let symlinked_app = symlink_app(&app);
 
     let ignore = app.get_executable().rsplit('/').next().unwrap().to_owned();
 
     let (mut test_process, _intproxy) = symlinked_app
-        .start_process(
-            Layer::Preload,
-            vec![("MIRRORD_SKIP_PROCESSES", &ignore)],
-            None,
-        )
+        .start_process(layer, vec![("MIRRORD_SKIP_PROCESSES", &ignore)], None)
         .await;
 
     test_process.wait_assert_success().await;
 }
 
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn skip_based_on_invocation_name() {
+async fn skip_based_on_invocation_name(#[case] layer: Layer) {
     let app = Application::OpenFile;
     let symlinked_app = symlink_app(&app);
 
@@ -53,11 +53,7 @@ async fn skip_based_on_invocation_name() {
         .to_owned();
 
     let (mut test_process, _intproxy) = symlinked_app
-        .start_process(
-            Layer::Preload,
-            vec![("MIRRORD_SKIP_PROCESSES", &ignore)],
-            None,
-        )
+        .start_process(layer, vec![("MIRRORD_SKIP_PROCESSES", &ignore)], None)
         .await;
 
     test_process.wait_assert_success().await;

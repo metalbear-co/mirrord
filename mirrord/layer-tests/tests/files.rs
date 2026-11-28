@@ -1,6 +1,7 @@
 #![cfg(target_os = "linux")]
 //! The tests of remote files that hold for both layers: what the programs read from remote files
-//! and directories, and which paths the configuration keeps local.
+//! and directories, and which paths the configuration keeps local, for the program itself and for
+//! the processes that it starts.
 //!
 //! The test plays an agent with a few remote files, see [`TestIntProxy::serve_files`]. The
 //! programs of `apps/files` check what they read themselves.
@@ -151,4 +152,46 @@ async fn configuration_decides_what_is_remote(#[case] layer: Layer) {
         process.get_stdout().await,
         format!("local\n{REMOTE_CONTENT}")
     );
+}
+
+/// A script in which `cat` prints the file, and then the shell prints the line that it read from
+/// the file itself.
+const CAT_THEN_SHELL: &str = r#"cat "$1" && read -r line < "$1" && echo "sh: $line""#;
+
+/// A script in which the shell prints the line that it read from the file itself, and then turns
+/// into `cat` in the same process, and `cat` prints the file.
+const SHELL_THEN_EXEC_CAT: &str = r#"read -r line < "$1" && echo "sh: $line" && exec cat "$1""#;
+
+/// A skipped process reads the local file, and a process that isn't skipped reads the remote file
+/// at the same path. This also holds when one process turns into the other with `exec`, because
+/// the layers decide again whether to skip the new program.
+#[rstest]
+#[case::parent_skipped(CAT_THEN_SHELL, "sh", "remote\nsh: local\n")]
+#[case::program_skipped(CAT_THEN_SHELL, "cat", "local\nsh: remote\n")]
+#[case::exec_into_a_skipped_program(SHELL_THEN_EXEC_CAT, "cat", "sh: remote\nlocal\n")]
+#[case::exec_out_of_a_skipped_program(SHELL_THEN_EXEC_CAT, "sh", "sh: local\nremote\n")]
+#[tokio::test]
+async fn skipped_processes_see_local_files(
+    #[values(Layer::Preload, Layer::Seccomp)] layer: Layer,
+    #[case] script: &str,
+    #[case] skipped: &str,
+    #[case] expected: &str,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("same.txt");
+    fs::write(&path, "local\n").unwrap();
+    let path = path.to_str().unwrap();
+    let pattern = format!("^{path}$");
+    let env = vec![
+        ("MIRRORD_FILE_MODE", "localwithoverrides"),
+        ("MIRRORD_FILE_READ_WRITE_PATTERN", pattern.as_str()),
+        ("MIRRORD_SKIP_PROCESSES", skipped),
+    ];
+    let (mut process, mut intproxy) = start_shell(layer, script, &[path], env).await;
+
+    let status = intproxy
+        .serve_files(&[(path, b"remote\n"), HOSTNAME], process.wait())
+        .await;
+    assert!(status.success(), "the program failed: {status}");
+    assert_eq!(process.get_stdout().await, expected);
 }
