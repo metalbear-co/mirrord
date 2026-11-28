@@ -43,6 +43,7 @@ use std::{
     convert::Infallible,
     ffi::OsString,
     io,
+    mem::DropGuard,
     net::TcpStream,
     os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd},
     pin::pin,
@@ -405,6 +406,14 @@ fn serve(
     from_wrapper: FromWrapper,
     status: &Rc<SupervisorEnd>,
 ) -> anyhow::Result<()> {
+    /// The maximum number of threads of the runtime's blocking pool, which runs the local file
+    /// operations that the supervisor executes for the program (see [`files`]), and which may
+    /// block, see [`blocking`]. A thread ends after 10 seconds without work.
+    const MAX_BLOCKING_THREADS: usize = 64;
+
+    /// How long the supervisor waits for the blocking operations when it exits.
+    const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
+
     // The session registers the program's pid, which the intproxy kills with `SIGKILL` when it
     // loses the agent, as it kills the processes of the `LD_PRELOAD` layer. The program's
     // other processes, like daemons, aren't registered, and the supervisor terminates them
@@ -428,10 +437,18 @@ fn serve(
         })
         .context("failed to start the intproxy connection")?;
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context("failed to start the runtime")?;
+    // Dropping a runtime waits for its blocking pool without a limit, and a local file
+    // operation that the supervisor executes for the program, like the open of a FIFO, may
+    // never return, so the runtime shuts down with a timeout.
+    let runtime = DropGuard::new(
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(MAX_BLOCKING_THREADS)
+            .build()
+            .context("failed to start the runtime")?,
+        |runtime| runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT),
+    );
+
     runtime.block_on(async {
         let listener =
             Listener::new(listener).context("failed to register the filter's listener")?;
@@ -714,6 +731,12 @@ pub enum CallError {
     /// The syscall fails, with the error's errno, or with `EIO` when it has none.
     #[error(transparent)]
     Io(#[from] io::Error),
+
+    /// The supervisor can't read the umask of the trapped thread, which it needs to create a
+    /// file, see `Call::thread_umask`. The source is [`None`] when `/proc/<tid>/status` has no
+    /// umask, as before Linux 4.7.
+    #[error("failed to read the umask of the trapped thread")]
+    Umask(#[source] Option<procfs::ProcError>),
 }
 
 /// The result of a handler of a trapped syscall, see [`CallError`].
@@ -724,7 +747,7 @@ impl CallError {
     pub fn raw_os_error(&self) -> Option<i32> {
         match self {
             Self::Io(error) => error.raw_os_error(),
-            Self::Gone | Self::LeftLocal(..) => None,
+            Self::Gone | Self::LeftLocal(..) | Self::Umask(..) => None,
         }
     }
 }
@@ -733,6 +756,23 @@ impl From<Errno> for CallError {
     fn from(errno: Errno) -> Self {
         Self::Io(errno.into())
     }
+}
+
+/// Runs an operation that may block on the blocking pool, because the runtime's thread must keep
+/// answering the program's other syscalls meanwhile. A local file operation, for example, blocks
+/// for as long as its filesystem takes, and a FUSE filesystem that the program serves itself
+/// answers only once the supervisor has answered the trapped syscalls of the program's server.
+///
+/// Fails with `EIO` when the operation doesn't finish, because it panicked, or because the runtime
+/// is shutting down.
+async fn blocking<T, F>(operation: F) -> io::Result<T>
+where
+    F: FnOnce() -> io::Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(operation)
+        .await
+        .unwrap_or_else(|_| Err(Errno::EIO.into()))
 }
 
 /// How a syscall completes: the response, and the results to write into the program's memory

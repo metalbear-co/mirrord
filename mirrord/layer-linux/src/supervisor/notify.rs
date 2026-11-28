@@ -49,6 +49,15 @@ pub enum Response {
 }
 
 impl Response {
+    /// A response that returns the value of a successful result, and fails with the errno of a
+    /// failed one, see [`Self::error`].
+    pub fn from_result<T: Into<i64>, E: Into<CallError>>(result: Result<T, E>) -> Self {
+        match result {
+            Ok(value) => Self::Return(value.into()),
+            Err(error) => Self::error(error),
+        }
+    }
+
     /// A response that fails with the error's errno, or with `EIO` for an error without one. A
     /// thread that is gone never gets the reply, and a path request that the remote left local
     /// continues in [`super::files`] before it gets here.
