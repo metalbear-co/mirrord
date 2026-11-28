@@ -502,17 +502,8 @@ fn layer_start(config: LayerConfig) {
     }
 
     if let Some(unset) = setup().env_config().unset.as_ref() {
-        let unset = unset.iter().map(|s| s.to_lowercase()).collect::<Vec<_>>();
-        // The names in the config are UTF-8, so a name that isn't matches none of them.
-        std::env::vars_os().for_each(|(key, _)| {
-            if key
-                .to_str()
-                .is_some_and(|key| unset.contains(&key.to_lowercase()))
-            {
-                // TODO: Audit that the environment access only happens in single-threaded code.
-                unsafe { std::env::remove_var(&key) };
-            }
-        });
+        // TODO: Audit that the environment access only happens in single-threaded code.
+        unsafe { mirrord_layer_lib::env::unset_variables(unset) };
     }
 
     #[cfg(target_os = "macos")]
@@ -624,16 +615,7 @@ fn sip_only_layer_start(
     register_atfork_handlers();
 
     if let Some(unset) = setup().env_config().unset.as_ref() {
-        let unset = unset.iter().map(|s| s.to_lowercase()).collect::<Vec<_>>();
-        // The names in the config are UTF-8, so a name that isn't matches none of them.
-        std::env::vars_os().for_each(|(key, _)| {
-            if key
-                .to_str()
-                .is_some_and(|key| unset.contains(&key.to_lowercase()))
-            {
-                unsafe { std::env::remove_var(&key) };
-            }
-        });
+        unsafe { mirrord_layer_lib::env::unset_variables(unset) };
     }
 }
 

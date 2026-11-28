@@ -4,6 +4,7 @@ extern crate alloc;
 
 pub mod debugger_ports;
 pub mod detour;
+pub mod env;
 pub mod error;
 pub mod file;
 pub mod logging;
