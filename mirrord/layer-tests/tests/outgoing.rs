@@ -52,10 +52,12 @@ async fn recv_skipping_closes(intproxy: &mut TestIntProxy, closed: &mut Vec<u64>
 /// Note: windows excluded because UDP recvfrom hook not yet implemented (WIN-82)
 #[cfg(unix)]
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn outgoing_udp() {
+async fn outgoing_udp(#[case] layer: Layer) {
     let (mut test_process, mut intproxy) = Application::RustOutgoingUdp
-        .start_process(Layer::Preload, vec![], None)
+        .start_process(layer, vec![], None)
         .await;
 
     let peers = RUST_OUTGOING_PEERS
@@ -264,10 +266,12 @@ async fn outgoing_tcp_from_the_local_app_broken(
 /// Note: windows-excluded because dependancy Application::RustIssue2438 is unix only
 #[cfg(unix)]
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn outgoing_tcp_bound_socket() {
+async fn outgoing_tcp_bound_socket(#[case] layer: Layer) {
     let (mut test_process, mut intproxy) = Application::RustIssue2438
-        .start_process(Layer::Preload, vec![], None)
+        .start_process(layer, vec![], None)
         .await;
 
     let expected_peer_address = "1.1.1.1:4567".parse::<SocketAddr>().unwrap();

@@ -13,13 +13,14 @@ use mirrord_layer_tests::*;
 #[rstest]
 #[tokio::test]
 async fn ignore_ports(
+    #[values(Layer::Preload, Layer::Seccomp)] layer: Layer,
     #[values(Application::PythonListen)] application: Application,
     config_dir: &Path,
 ) {
     let config_path = config_dir.join("ignore_ports.json");
     let (mut test_process, mut intproxy) = application
         .start_process(
-            Layer::Preload,
+            layer,
             vec![("MIRRORD_FILE_MODE", "local")],
             Some(&config_path),
         )

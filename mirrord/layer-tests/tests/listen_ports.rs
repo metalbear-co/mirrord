@@ -21,7 +21,10 @@ use tokio::net::TcpStream;
 /// Verifies that the layer respects `feature.network.incoming.listen_ports` mapping.
 #[rstest]
 #[tokio::test]
-async fn listen_ports(#[values(Application::RustListenPorts)] application: Application) {
+async fn listen_ports(
+    #[values(Layer::Preload, Layer::Seccomp)] layer: Layer,
+    #[values(Application::RustListenPorts)] application: Application,
+) {
     // We need to know ports on which the application listens,
     // because we want to make the connections from the test code
     // (to verify that the layer respects `feature.network.incoming.listen_ports` mapping).
@@ -64,7 +67,7 @@ async fn listen_ports(#[values(Application::RustListenPorts)] application: Appli
 
     let (mut test_process, mut intproxy) = application
         .start_process(
-            Layer::Preload,
+            layer,
             vec![("MIRRORD_LOG", "mirrord=info"), ("APP_PORTS", &app_ports)],
             Some(config_file.path()),
         )

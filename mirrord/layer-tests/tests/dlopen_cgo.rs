@@ -11,7 +11,10 @@ use mirrord_protocol::tcp::{LayerTcpSteal, StealType};
 
 #[rstest]
 #[tokio::test]
-async fn test_dlopen_cgo(#[values(Application::DlopenCgo)] application: Application) {
+async fn test_dlopen_cgo(
+    #[values(Layer::Preload, Layer::Seccomp)] layer: Layer,
+    #[values(Application::DlopenCgo)] application: Application,
+) {
     use mirrord_protocol::ClientMessage;
 
     let dir = tempfile::tempdir().unwrap();
@@ -34,7 +37,7 @@ async fn test_dlopen_cgo(#[values(Application::DlopenCgo)] application: Applicat
 
     let (mut test_process, mut intproxy) = application
         .start_process(
-            Layer::Preload,
+            layer,
             vec![("MIRRORD_LOG", "mirrord=warn")],
             Some(&config_path),
         )

@@ -7,13 +7,18 @@ use mirrord_layer_tests::*;
 
 /// Verify that issue [#1123](https://github.com/metalbear-co/mirrord/issues/1123) is fixed.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn test_issue1123(#[values(Application::RustIssue1123)] application: Application) {
+async fn test_issue1123(
+    #[case] layer: Layer,
+    #[values(Application::RustIssue1123)] application: Application,
+) {
     let port = application.get_app_port();
 
     let (mut test_process, mut intproxy) = application
         .start_process_with_port(
-            Layer::Preload,
+            layer,
             vec![
                 ("MIRRORD_LOG", "mirrord=info"),
                 ("MIRRORD_FILE_MODE", "local"),

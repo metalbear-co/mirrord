@@ -9,13 +9,15 @@ use mirrord_layer_tests::*;
 
 const METHODS: [&str; 4] = ["GET", "POST", "PUT", "DELETE"];
 
-/// Start an HTTP server injected with the layer, simulate the agent, verify expected messages from
-/// the layer, send HTTP requests and verify in the server output that the application received
-/// them. Tests the layer's communication with the agent, the bind hook, and the forwarding of
-/// mirrored traffic to the application.
+/// Starts an HTTP server under the layer, plays the agent, sends mirrored HTTP requests to the
+/// server, and checks in the server's output that the server received them. So the layer must
+/// subscribe the port that the server listens on, and the server must get the mirrored traffic.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn mirroring_with_http(
+    #[case] layer: Layer,
     #[values(
         Application::PythonFlaskHTTP,
         Application::PythonFastApiHTTP,
@@ -31,7 +33,7 @@ async fn mirroring_with_http(
 
     let (mut test_process, mut intproxy) = application
         .start_process_with_port(
-            Layer::Preload,
+            layer,
             vec![
                 ("MIRRORD_LOG", "mirrord=info"),
                 ("MIRRORD_FILE_MODE", "local"),

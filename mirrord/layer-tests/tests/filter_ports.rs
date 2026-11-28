@@ -149,6 +149,7 @@ fn expected_behavior(port: u16, incoming: &IncomingConfig) -> BindMode {
 #[rstest]
 #[tokio::test]
 async fn filter_ports(
+    #[values(Layer::Preload, Layer::Seccomp)] layer: Layer,
     // Reusing test app
     #[values(Application::RustListenPorts)] application: Application,
 
@@ -205,7 +206,7 @@ async fn filter_ports(
 
         let (mut test_process, intproxy) = application
             .start_process(
-                Layer::Preload,
+                layer,
                 vec![("APP_PORTS", &port.to_string())],
                 Some(config_file.path()),
             )
@@ -271,8 +272,9 @@ async fn filter_ports(
 }
 
 /// Excluded ports use real local binds, so an occupied port must not fall back to another address.
+#[rstest]
 #[tokio::test]
-async fn excluded_port_in_use_fails_bind() {
+async fn excluded_port_in_use_fails_bind(#[values(Layer::Preload, Layer::Seccomp)] layer: Layer) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     // An empty whitelist excludes any port, including u16::MAX, without adding an offset.
@@ -285,7 +287,7 @@ async fn excluded_port_in_use_fails_bind() {
 
     let (mut test_process, _intproxy) = Application::RustListenPorts
         .start_process(
-            Layer::Preload,
+            layer,
             vec![("APP_PORTS", &port.to_string())],
             Some(config_file.path()),
         )
@@ -317,15 +319,17 @@ async fn excluded_port_in_use_fails_bind() {
         HttpFilter::HeaderJq(JqQuery::new("contains(\"x-team: local\")").unwrap()),
     ],
 })]
+#[rstest]
 #[tokio::test]
 async fn filter_ports_preserves_custom_ast_and_mapping(
+    #[values(Layer::Preload, Layer::Seccomp)] layer: Layer,
     config_dir: &std::path::Path,
     #[case] fixture: &str,
     #[case] custom: HttpFilter,
 ) {
     let (_process, mut intproxy) = Application::RustListenPorts
         .start_process(
-            Layer::Preload,
+            layer,
             vec![("APP_PORTS", "54321")],
             Some(&config_dir.join(fixture)),
         )
@@ -351,7 +355,10 @@ async fn filter_ports_preserves_custom_ast_and_mapping(
 #[case("a=b")]
 #[case("")]
 #[tokio::test]
-async fn filter_ports_session_key_wire_contract(#[case] key: &str) {
+async fn filter_ports_session_key_wire_contract(
+    #[values(Layer::Preload, Layer::Seccomp)] layer: Layer,
+    #[case] key: &str,
+) {
     let config = json!({
         "key": key,
         "share": true,
@@ -367,7 +374,7 @@ async fn filter_ports_session_key_wire_contract(#[case] key: &str) {
         .unwrap();
     let (_process, mut intproxy) = Application::RustListenPorts
         .start_process(
-            Layer::Preload,
+            layer,
             vec![("APP_PORTS", "54321")],
             Some(config_file.path()),
         )
