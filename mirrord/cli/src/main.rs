@@ -838,6 +838,10 @@ async fn run_process_with_mirrord<P: Progress>(
             }
 
             if errno == nix::errno::Errno::E2BIG {
+                #[cfg(target_os = "linux")]
+                if config.runs_under_seccomp_layer() {
+                    return Err(layer_linux::SeccompLayerError::ExecveE2Big.into());
+                }
                 return Err(CliError::ExecveE2Big);
             }
 
