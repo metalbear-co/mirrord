@@ -923,9 +923,11 @@ impl LayerConfig {
         }
     }
 
-    /// Whether the program that this machine runs gets the seccomp layer, rather than the
-    /// `LD_PRELOAD` layer. Only Linux has the seccomp layer, so `experimental.seccomp_layer`
-    /// changes nothing elsewhere.
+    /// Whether `mirrord exec` and `mirrord ci start` run the program under the seccomp layer,
+    /// rather than the `LD_PRELOAD` layer. Only Linux runs programs under the seccomp layer, so
+    /// this is false on other systems. `mirrord container` reads `experimental.seccomp_layer`
+    /// itself, because its containers run Linux on every system, and the IDE extensions (`mirrord
+    /// ext` and `mirrord container-ext`) always run the program under the `LD_PRELOAD` layer.
     pub fn runs_under_seccomp_layer(&self) -> bool {
         cfg!(target_os = "linux") && self.experimental.seccomp_layer
     }

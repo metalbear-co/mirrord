@@ -13,8 +13,8 @@ use command_display::CommandExt;
 use mirrord_analytics::{AnalyticsError, AnalyticsReporter, ExecutionKind, Reporter};
 use mirrord_command::resolve_tokio_command;
 use mirrord_config::{
-    LayerConfig, MIRRORD_LAYER_INTPROXY_ADDR, config::ConfigContext,
-    external_proxy::MIRRORD_EXTPROXY_TLS_SERVER_NAME,
+    LayerConfig, MIRRORD_LAYER_INTPROXY_ADDR, MIRRORD_SECCOMP_LAYER_ENTRYPOINT,
+    config::ConfigContext, external_proxy::MIRRORD_EXTPROXY_TLS_SERVER_NAME,
 };
 use mirrord_progress::{Progress, ProgressTracker, messages::SESSION_READY_MESSAGE};
 use mirrord_tls_util::SecureChannelSetup;
@@ -172,11 +172,15 @@ fn adjust_container_config_for_networking(runtime: ContainerRuntime, config: &mu
 /// 1. Prepared command to run the user container.
 /// 2. Handle to the external proxy.
 /// 3. Handle to temporary files containing intproxy-extproxy TLS configs.
+///
+/// `seccomp_layer` says whether the user's container runs the program under the seccomp layer
+/// rather than the `LD_PRELOAD` layer.
 async fn prepare_proxies(
     analytics: &mut AnalyticsReporter,
     progress: &ProgressTracker,
     config: &mut LayerConfig,
     runtime: ContainerRuntime,
+    seccomp_layer: bool,
     mirrord_for_ci: Option<&MirrordCi>,
 ) -> CliResult<PreparedProxies> {
     let tls_setup = config
@@ -189,6 +193,7 @@ async fn prepare_proxies(
     let mut sub_progress = progress.subtask("preparing to launch process");
     let (execution_info, extproxy_addr) = MirrordExecution::start_external(
         config,
+        seccomp_layer,
         &mut sub_progress,
         analytics,
         tls_setup.as_ref(),
@@ -218,8 +223,28 @@ async fn prepare_proxies(
     runtime_command.add_network(format!("container:{}", sidecar.container_id()));
     // Add the layer file to the user application container.
     runtime_command.add_volumes_from(sidecar.container_id());
-    // Inject the layer into the user application.
-    runtime_command.add_env(LINUX_INJECTION_ENV_VAR, &resolve_library_path(config)?);
+    if seccomp_layer {
+        /// The path, in the sidecar's volume, of the binary with the seccomp layer's roles, which
+        /// becomes the entrypoint of the user's container. The binary is linked statically against
+        /// musl, so unlike the CLI, which links glibc dynamically, it runs in images without
+        /// glibc, like `scratch` or Alpine. See `src/main.rs` of `mirrord-layer-linux`.
+        const SECCOMP_LAYER_ENTRYPOINT: &str = "/opt/mirrord/bin/mirrord-layer-linux";
+
+        // The seccomp layer's roles from the sidecar's image run the command after the image under
+        // the layer. Docker's default seccomp profile denies the layer's `pidfd_getfd`,
+        // `process_vm_readv` and `process_vm_writev` without `SYS_PTRACE`.
+        //
+        // `mirrord container` replaces the image's entrypoint, so the command after the image must
+        // be the program's whole command. A command made of the image's entrypoint and the
+        // arguments after the image would need the image's configuration, which the CLI would have
+        // to ask the container runtime for.
+        runtime_command.add_entrypoint(SECCOMP_LAYER_ENTRYPOINT);
+        runtime_command.add_capability("SYS_PTRACE");
+        runtime_command.add_env(MIRRORD_SECCOMP_LAYER_ENTRYPOINT, "1");
+    } else {
+        // Inject the layer into the user application.
+        runtime_command.add_env(LINUX_INJECTION_ENV_VAR, &resolve_library_path(config)?);
+    }
     runtime_command.add_env(LayerConfig::RESOLVED_CONFIG_ENV, &config.encode()?);
 
     // Add platform specification if configured
@@ -287,6 +312,10 @@ pub(crate) async fn container_command(
 
     adjust_container_config_for_networking(runtime_args.runtime, &mut config);
 
+    // The container runs Linux on every OS, so this checks `experimental.seccomp_layer` itself
+    // rather than `LayerConfig::runs_under_seccomp_layer`, which is false outside Linux.
+    let seccomp_layer = config.experimental.seccomp_layer;
+
     let PreparedProxies {
         runtime_command,
         execution_info,
@@ -300,6 +329,7 @@ pub(crate) async fn container_command(
         progress,
         &mut config,
         runtime_args.runtime,
+        seccomp_layer,
         mirrord_for_ci.as_ref(),
     )
     .await?;
@@ -402,6 +432,16 @@ pub async fn container_ext_command(
 
     adjust_container_config_for_networking(container_runtime, &mut config);
 
+    // The IDE runs the container itself, from the command that this prints, and may rely on the
+    // image's entrypoint or command, which the seccomp layer's entrypoint would replace. So the
+    // program runs under the `LD_PRELOAD` layer, as with `mirrord ext`.
+    if config.experimental.seccomp_layer {
+        progress.warning(
+            "The IDE extensions don't support `experimental.seccomp_layer`, so the program runs \
+             under the `LD_PRELOAD` layer.",
+        );
+    }
+
     let PreparedProxies {
         runtime_command,
         execution_info,
@@ -415,6 +455,7 @@ pub async fn container_ext_command(
         progress,
         &mut config,
         container_runtime,
+        false,
         mirrord_for_ci.as_ref(),
     )
     .await?;
