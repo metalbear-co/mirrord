@@ -19,6 +19,9 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/hang:read",
         "//mirrord/layer-linux/apps/hang:splice",
         "//mirrord/layer-linux/apps/hang:stat",
+        "//mirrord/layer-linux/apps/incoming:accept-timeout",
+        "//mirrord/layer-linux/apps/incoming:interrupted-accept",
+        "//mirrord/layer-linux/apps/incoming:stopped-accept",
         "//mirrord/layer-linux/apps/lifecycle:daemon",
         "//mirrord/layer-linux/apps/lifecycle:raise-signal",
         "//mirrord/layer-linux/apps/lifecycle:signal-info",
@@ -80,6 +83,7 @@ crate.integration_tests(
     tests = {
         # The tests run 4 at a time, because there are many of them. More at a time would upset the
         # timing that their signals and stops depend on.
+        "incoming": {"test_threads": 4},
         "outgoing": {"test_threads": 4},
         # The tests run 4 at a time, because many of them wait a few seconds for a remote timeout.
         "remote_files": {"test_threads": 4},
