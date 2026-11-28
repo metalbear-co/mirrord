@@ -1,3 +1,27 @@
+//! The probe role: checks that the machine lets the seccomp layer run a program, before the CLI
+//! gives up its terminal output to the program.
+//!
+//! The probe forks a child, which first makes the calls with which the wrapper and the supervisor
+//! set themselves up: it becomes a child subreaper, moves itself into a process group with
+//! `setpgid`, and starts a session of its own. The child then installs a seccomp
+//! filter and makes a trapped syscall. The probe handles that syscall the way the supervisor
+//! handles the program's: it takes the listener with `pidfd_getfd`, opens a pidfd of the trapped
+//! thread with `PIDFD_THREAD`, waits for the child with `waitid(P_PIDFD)`, reads and writes the
+//! thread's memory, and replies with a descriptor that it injects. It also checks that it may
+//! signal the child with `pidfd_send_signal`, with which the wrapper forwards signals to the
+//! program. Each step fails on its own on some machines, so the probe names the one that failed,
+//! and what usually causes it:
+//!
+//! - an older kernel, which lacks a flag or a syscall;
+//! - a container whose seccomp profile denies `pidfd_getfd`, `process_vm_readv` and
+//!   `process_vm_writev`, like Docker's default profile without the `SYS_PTRACE` capability;
+//! - a container whose seccomp profile denies `prctl`, `setpgid`, `setsid`, `waitid` or
+//!   `pidfd_send_signal`;
+//! - Yama's `ptrace_scope` 2 or 3, which deny reading another process's memory and descriptors
+//!   even to its ancestors;
+//! - a kernel built without `CONFIG_PROC_CHILDREN`, which lacks the lists of a process's children
+//!   that the supervisor reads to learn when the program's processes are gone.
+
 use std::{
     io::{self, IoSlice, IoSliceMut},
     mem::DropGuard,
@@ -147,6 +171,27 @@ impl Cause {
 
 /// How long the probe waits for each message from the child.
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Runs the probe, and exits with 0 when the seccomp layer can run a program, or prints the reason
+/// and exits with 1.
+///
+/// The reason is the failed step with its chain of causes on one line, and the hint on a line of
+/// its own.
+pub fn main() -> ! {
+    let code = match probe() {
+        Ok(()) => 0,
+        Err(error) => {
+            let hint = error.hint();
+            eprintln!("{:#}", anyhow::Error::new(error));
+            if let Some(hint) = hint {
+                eprintln!("{hint}");
+            }
+            1
+        }
+    };
+
+    std::process::exit(code)
+}
 
 /// Runs the probe, and returns the step that failed.
 fn probe() -> Result<(), ProbeError> {

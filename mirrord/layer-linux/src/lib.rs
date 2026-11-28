@@ -94,6 +94,9 @@ pub enum Role {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<OsString>,
     },
+
+    /// Checks that the machine lets the seccomp layer run a program, and prints what it lacks.
+    Probe,
 }
 
 impl Role {
@@ -107,6 +110,7 @@ impl Role {
         match self {
             Self::Wrapper { command } => wrapper::main(prefix, command),
             Self::Supervisor { command } => supervisor::main(command),
+            Self::Probe => probe::main(),
         }
     }
 }
