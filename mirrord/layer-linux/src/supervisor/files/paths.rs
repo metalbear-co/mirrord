@@ -282,7 +282,8 @@ pub(super) struct RemotePath {
     pub(super) request: PathBuf,
 
     /// The directories that the path walks through only to apply a `.` or `..` to them, as
-    /// prefixes of [`Self::request`]. Each must be a directory, following symlinks.
+    /// prefixes of [`Self::request`]. Each must be a directory, following symlinks (see
+    /// [`Self::check_walk`]).
     pub(super) walked: Vec<PathBuf>,
 
     pub(super) last: Last,

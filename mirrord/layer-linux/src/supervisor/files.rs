@@ -10,6 +10,7 @@ use crate::sys;
 mod decode;
 mod local;
 mod paths;
+mod proxied;
 
 /// Why a handler doesn't emulate the syscall.
 enum Bail {
