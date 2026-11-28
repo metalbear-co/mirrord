@@ -35,6 +35,7 @@ members = [
     "mirrord/layer-linux/apps/outgoing",
     "mirrord/layer-linux/apps/remote_files",
     "mirrord/layer-tests",
+    "mirrord/layer-tests/apps/dns",
     "mirrord/layer-tests/apps/dns-resolve",
     "mirrord/layer-tests/apps/double-listen",
     "mirrord/layer-tests/apps/dup-listen",

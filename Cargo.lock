@@ -4583,6 +4583,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "layer-tests-app-dns"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "itertools 0.14.0",
+ "layer-linux-apps-common",
+ "nix 0.31.3",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "layer-tests-app-files"
 version = "0.1.0"
 dependencies = [
