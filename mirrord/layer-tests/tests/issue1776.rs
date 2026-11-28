@@ -18,14 +18,17 @@ use mirrord_layer_tests::*;
 /// We test this with `outgoing.udp = false`, as we're just trying to resolve DNS, and not full UDP
 /// outgoing traffic.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn test_issue1776(
+    #[case] layer: Layer,
     #[values(Application::RustIssue1776)] application: Application,
     config_dir: &Path,
 ) {
     let config_path = config_dir.join("issue1776.json");
     let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, vec![], Some(&config_path))
+        .start_process(layer, vec![], Some(&config_path))
         .await;
 
     println!("Application started, preparing to resolve DNS with sendmsg/recvmsg.");
@@ -70,14 +73,17 @@ async fn test_issue1776(
 /// TODO(alex): When we fully implement proper UDP handling, this test will fail with some missing
 /// message (just delete it), you've been warned.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn test_issue1776_port_not_53(
+    #[case] layer: Layer,
     #[values(Application::RustIssue1776PortNot53)] application: Application,
     config_dir: &Path,
 ) {
     let config_path = config_dir.join("issue1776.json");
     let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, vec![], Some(&config_path))
+        .start_process(layer, vec![], Some(&config_path))
         .await;
 
     println!("Application started, preparing to send UDP packet.");

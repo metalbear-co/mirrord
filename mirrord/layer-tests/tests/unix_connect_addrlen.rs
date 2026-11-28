@@ -19,21 +19,30 @@ use mirrord_layer_tests::*;
 /// the same pathname to the kernel but socket2 needs the terminating NUL in its
 /// logical address length to retain the final path byte. The fourth uses libuv's
 /// 255-byte length, which is larger than `sockaddr_storage` and used to overflow
-/// the layer's stack.
+/// the `LD_PRELOAD` layer's stack. The seccomp layer fails that connect with `EINVAL` without
+/// sending it, as the kernel does.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn unix_connect_addrlen_normalizes_pathname(
+    #[case] layer: Layer,
     #[values(Application::UnixConnectAddrlen)] application: Application,
     config_dir: &Path,
 ) {
     let config_path = config_dir.join("unix_streams.json");
     let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, vec![], Some(&config_path))
+        .start_process(layer, vec![], Some(&config_path))
         .await;
 
     let expected_path = std::path::PathBuf::from("/tmp/mirrord_test_uds_addrlen.sock");
 
-    for label in ["exact", "padded", "php-style", "libuv-style"] {
+    let labels: &[&str] = match layer {
+        Layer::Preload => &["exact", "padded", "php-style", "libuv-style"],
+        #[cfg(target_os = "linux")]
+        Layer::Seccomp => &["exact", "padded", "php-style"],
+    };
+    for label in labels {
         let msg = intproxy.recv().await;
         let ClientMessage::TcpOutgoing(LayerTcpOutgoing::ConnectV2(LayerConnectV2 {
             uid,

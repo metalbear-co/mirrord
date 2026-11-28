@@ -14,11 +14,16 @@ use mirrord_layer_tests::*;
 
 /// Verify that issue [#1458](https://github.com/metalbear-co/mirrord/issues/1458) is fixed.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn test_issue1458(#[values(Application::RustIssue1458)] application: Application) {
+async fn test_issue1458(
+    #[case] layer: Layer,
+    #[values(Application::RustIssue1458)] application: Application,
+) {
     let (mut test_process, mut intproxy) = application
         .start_process(
-            Layer::Preload,
+            layer,
             vec![
                 ("MIRRORD_FILE_MODE", "local"),
                 ("MIRRORD_UDP_OUTGOING", "false"),
@@ -69,13 +74,16 @@ async fn test_issue1458(#[values(Application::RustIssue1458)] application: Appli
 /// TODO(alex): When we fully implement proper UDP handling, this test will fail with some missing
 /// message (just delete it), you've been warned.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn test_issue1458_port_not_53(
+    #[case] layer: Layer,
     #[values(Application::RustIssue1458PortNot53)] application: Application,
 ) {
     let (mut test_process, mut intproxy) = application
         .start_process(
-            Layer::Preload,
+            layer,
             vec![
                 ("MIRRORD_FILE_MODE", "local"),
                 ("MIRRORD_UDP_OUTGOING", "false"),
