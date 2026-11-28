@@ -4,7 +4,7 @@
 //!
 //! The fake serves any number of sessions, each on a connection of its own, on a thread with its
 //! own runtime. It answers `NewSession` itself, the file requests with a
-//! [remote filesystem](RemoteFs), and the outgoing requests with a
+//! [remote filesystem](RemoteFs), and the outgoing and incoming requests with a
 //! [remote network](RemoteNet). All its sessions share the remote filesystem and the remote
 //! network. As the supervisor does, the fake reads the requests and writes the responses
 //! independently, and it answers the file requests concurrently, on the blocking pool.
@@ -22,8 +22,8 @@ use std::{
 
 use futures::{SinkExt, StreamExt};
 use mirrord_intproxy_protocol::{
-    LayerId, LayerToProxyMessage, LocalMessage, MessageId, OutgoingRequest, OutgoingResponse,
-    ProxyToLayerMessage,
+    IncomingRequest, IncomingResponse, LayerId, LayerToProxyMessage, LocalMessage, MessageId,
+    OutgoingRequest, OutgoingResponse, ProxyToLayerMessage,
     codec::{AsyncDecoder, AsyncEncoder},
 };
 use mirrord_protocol::FileRequest;
@@ -33,7 +33,10 @@ use tokio::{
     sync::{mpsc, watch},
 };
 
-use super::{remote_fs::RemoteFs, remote_net::RemoteNet};
+use super::{
+    remote_fs::RemoteFs,
+    remote_net::{NetHooks, NetRequest, RemoteNet},
+};
 
 /// A running fake intproxy whose remote is on the local machine: a filesystem in a local directory,
 /// and a network of local sockets. It stops when it's dropped.
@@ -50,12 +53,17 @@ pub struct LocalIntProxy {
 }
 
 impl LocalIntProxy {
-    /// Starts a fake.
+    /// Starts a fake whose remote network has the default hooks.
     pub fn start() -> Self {
+        Self::with_net_hooks(NetHooks::default())
+    }
+
+    /// Starts a fake whose remote network has the given hooks.
+    pub fn with_net_hooks(hooks: NetHooks) -> Self {
         let remote_dir = tempfile::tempdir().expect("create the remote filesystem's directory");
         let remote_fs =
             Arc::new(RemoteFs::new(remote_dir.path()).expect("create the remote filesystem"));
-        let remote_net = Arc::new(RemoteNet::default());
+        let remote_net = Arc::new(RemoteNet::new(hooks));
         // The id of the next session.
         let next_layer_id = Arc::new(AtomicU64::new(1));
         let (stop_tx, stop_rx) = watch::channel(());
@@ -197,6 +205,31 @@ async fn serve_session(
                         remote_net.metadata(request.conn_id),
                     ))
                 });
+            }
+            LayerToProxyMessage::Incoming(IncomingRequest::PortSubscribe(request)) => {
+                remote_net.subscribe(&request);
+                let remote_net = remote_net.clone();
+                respond_later(&response_tx, message_id, Some(Duration::ZERO), async move {
+                    ProxyToLayerMessage::Incoming(IncomingResponse::PortSubscribe(
+                        remote_net.confirm_subscription(&request),
+                    ))
+                });
+            }
+            LayerToProxyMessage::Incoming(IncomingRequest::PortUnsubscribe(request)) => {
+                remote_net.unsubscribe(request);
+            }
+            LayerToProxyMessage::Incoming(IncomingRequest::ConnMetadata(request)) => {
+                let remote_net = remote_net.clone();
+                respond_later(
+                    &response_tx,
+                    message_id,
+                    remote_net.hooks().delay(NetRequest::IncomingMetadata),
+                    async move {
+                        ProxyToLayerMessage::Incoming(IncomingResponse::ConnMetadata(
+                            remote_net.incoming_metadata(&request),
+                        ))
+                    },
+                );
             }
             other => panic!("the fake intproxy got an unexpected request: {other:?}"),
         }
