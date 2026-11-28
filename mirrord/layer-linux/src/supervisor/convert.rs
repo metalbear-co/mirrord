@@ -81,11 +81,13 @@ pub fn to_statx(meta: &MetadataInternal) -> libc::statx {
 /// Fills a `statfs` from the remote metadata. As in the kernel, a zero `f_frsize`, for example
 /// from a remote that sends only the fields of the first protocol version, falls back to
 /// `f_bsize`.
+///
+/// The fields have other types in glibc and musl, but the same layout, hence the casts.
 pub fn to_statfs(fs: &FsMetadataInternalV2) -> libc::statfs {
     // SAFETY: a zeroed `statfs` is a valid value.
     let mut statfs: libc::statfs = unsafe { mem::zeroed() };
-    statfs.f_type = fs.filesystem_type;
-    statfs.f_bsize = fs.block_size;
+    statfs.f_type = fs.filesystem_type as _;
+    statfs.f_bsize = fs.block_size as _;
     statfs.f_blocks = fs.blocks;
     statfs.f_bfree = fs.blocks_free;
     statfs.f_bavail = fs.blocks_available;
@@ -98,12 +100,13 @@ pub fn to_statfs(fs: &FsMetadataInternalV2) -> libc::statfs {
             fs.filesystem_id,
         )
     };
-    statfs.f_namelen = fs.name_len;
-    statfs.f_frsize = if fs.fragment_size == 0 {
+    statfs.f_namelen = fs.name_len as _;
+    let fragment_size = if fs.fragment_size == 0 {
         fs.block_size
     } else {
         fs.fragment_size
     };
+    statfs.f_frsize = fragment_size as _;
     // SAFETY: `f_flags` is the 64-bit field right after `f_frsize`, on x86-64 and AArch64 alike,
     // which the libc crate keeps private, as padding.
     unsafe {
