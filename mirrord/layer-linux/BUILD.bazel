@@ -29,6 +29,7 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/remote_files:copy",
         "//mirrord/layer-linux/apps/remote_files:dir-writes",
         "//mirrord/layer-linux/apps/remote_files:dirs",
+        "//mirrord/layer-linux/apps/remote_files:exec-from-thread",
         "//mirrord/layer-linux/apps/remote_files:failed-exec",
         "//mirrord/layer-linux/apps/remote_files:fork-then-exec",
         "//mirrord/layer-linux/apps/remote_files:local-mix",
