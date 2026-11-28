@@ -14,3 +14,9 @@ layer_test_program(
     name = "raise-signal",
     crate = crate,
 )
+
+layer_test_program(
+    name = "signal-info",
+    crate = crate,
+    flavors = ["glibc"],
+)

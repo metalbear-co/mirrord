@@ -8,3 +8,4 @@
 #![allow(clippy::indexing_slicing)]
 
 pub mod raise_signal;
+pub mod signal_info;
