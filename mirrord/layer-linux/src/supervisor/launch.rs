@@ -54,7 +54,7 @@ use nix::{
         stat::{Mode, umask},
     },
     time::{ClockId, clock_gettime},
-    unistd::{ForkResult, Pid, fork, getpid, getppid, setpgid, setsid},
+    unistd::{ForkResult, Pid, fork, getpid, getppid, setpgid, setsid, write},
 };
 use rustix::process::{
     PidfdFlags, PidfdGetfdFlags, WaitId, WaitIdOptions, WaitIdStatus, WaitOptions, pidfd_getfd,
@@ -281,6 +281,10 @@ impl Launch {
     /// * `real_timer` - the wrapper's `ITIMER_REAL`, which the child arms before it executes the
     ///   program, if the wrapper's timer was armed.
     /// * `traps` - which syscalls the filter traps, see [`filter`].
+    /// * `exec_errno` - the write end of a pipe to which the child writes a byte right before
+    ///   `execve`, and the errno of a failed `execve` after it, see the wrapper's
+    ///   `--exec-errno-fd` in [`crate::Role`]. It must have `FD_CLOEXEC`, so that the program's
+    ///   `execve` closes it.
     ///
     /// # Safety
     ///
@@ -293,8 +297,9 @@ impl Launch {
         restore: &Restore,
         real_timer: Option<RealTimer>,
         traps: filter::Traps,
+        exec_errno: Option<OwnedFd>,
     ) -> anyhow::Result<Self> {
-        let exec = Exec::new(command, executable, restore, real_timer, traps)?;
+        let exec = Exec::new(command, executable, restore, real_timer, traps, exec_errno)?;
 
         // The supervisor's copies of the child's ends close at the end of the block, so that it
         // reads EOF when the child dies.
@@ -536,6 +541,10 @@ struct Exec<'a> {
     /// [`Self::exit_failed`].
     error_prefix: Vec<u8>,
 
+    /// The write end of the pipe that tells whether the child executes the program, see
+    /// [`Launch::fork`].
+    exec_errno: Option<OwnedFd>,
+
     /// The attributes that the child restores before it executes the program.
     restore: &'a Restore,
 
@@ -556,6 +565,7 @@ impl<'a> Exec<'a> {
         restore: &'a Restore,
         real_timer: Option<RealTimer>,
         traps: filter::Traps,
+        exec_errno: Option<OwnedFd>,
     ) -> anyhow::Result<Self> {
         let Some(argv0) = command.first() else {
             bail!("the command is empty");
@@ -609,6 +619,7 @@ impl<'a> Exec<'a> {
             listen_pid,
             filter: filter::build(traps),
             error_prefix,
+            exec_errno,
             restore,
             real_timer,
         })
@@ -671,6 +682,13 @@ impl<'a> Exec<'a> {
             unsafe { real_timer.arm() };
         }
 
+        // The byte tells the reader that the child got as far as `execve`. Without it, a failure
+        // before this point, which closes the pipe without data, would look like a successful
+        // `execve`.
+        if let Some(exec_errno) = &self.exec_errno {
+            let _ = write(exec_errno, &[0]);
+        }
+
         // SAFETY: `program`, the arguments and the variables are NUL-terminated, and `argv` and
         // `envp` end with a null pointer. The caller guarantees that `execvpe` may take locks.
         unsafe {
@@ -692,8 +710,9 @@ impl<'a> Exec<'a> {
         unsafe { self.exit_failed() }
     }
 
-    /// Reports the failed `execve` on stderr, as the error prefix and the errno, and exits like a
-    /// shell: with 127 when the program wasn't found, and with 126 otherwise. Async-signal-safe.
+    /// Reports the failed `execve` on stderr, as the error prefix and the errno, and to the pipe of
+    /// [`Self::exec_errno`], and exits like a shell: with 127 when the program wasn't found, and
+    /// with 126 otherwise. Async-signal-safe.
     ///
     /// # Safety
     ///
@@ -718,6 +737,12 @@ impl<'a> Exec<'a> {
                 self.error_prefix.len(),
             );
             libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), line.len());
+
+            if let Some(exec_errno) = &self.exec_errno {
+                let bytes = errno.to_ne_bytes();
+                libc::write(exec_errno.as_raw_fd(), bytes.as_ptr().cast(), bytes.len());
+            }
+
             libc::_exit(if errno == libc::ENOENT { 127 } else { 126 })
         }
     }

@@ -43,7 +43,7 @@ pub(in crate::supervisor) unsafe fn launch_ready(command: &[&str]) -> (Launched,
         hostname: true,
     };
     // SAFETY: the caller guarantees it.
-    match unsafe { Launch::fork(&command, None, &restore, None, traps) }.unwrap() {
+    match unsafe { Launch::fork(&command, None, &restore, None, traps, None) }.unwrap() {
         Launch::Ready {
             launched,
             starter,
