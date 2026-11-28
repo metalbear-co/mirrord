@@ -43,7 +43,10 @@ use nix::{
     time::{ClockId, clock_gettime},
     unistd::{ForkResult, Pid, fork, setpgid, setsid},
 };
-use rustix::process::{PidfdFlags, PidfdGetfdFlags, WaitOptions, pidfd_getfd, pidfd_open, waitpid};
+use rustix::process::{
+    PidfdFlags, PidfdGetfdFlags, WaitId, WaitIdOptions, WaitIdStatus, WaitOptions, pidfd_getfd,
+    pidfd_open, waitid, waitpid,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -337,6 +340,29 @@ impl Launched {
         setsid()?;
 
         Ok(())
+    }
+
+    /// `waitid(P_PIDFD, pidfd, options | WNOHANG)`: the next state change of the child, if it has
+    /// one.
+    ///
+    /// Fails when `waitid` fails, rather than reporting no state change, because the supervisor
+    /// would then wait for a `SIGCHLD` that may never come, for example after the program's exit,
+    /// in a container whose seccomp profile denies `waitid`.
+    pub fn next_state_change(
+        &self,
+        options: WaitIdOptions,
+    ) -> anyhow::Result<Option<WaitIdStatus>> {
+        // A wait with `WNOHANG` never sleeps, so a signal can't interrupt it.
+        match waitid(
+            WaitId::PidFd(self.pidfd.as_fd()),
+            options | WaitIdOptions::NOHANG,
+        ) {
+            Ok(status) => Ok(status),
+            // The program is a zombie after its exit, because the supervisor never reaps it, and the
+            // kernel fails a wait on a zombie that doesn't ask for exits.
+            Err(rustix::io::Errno::CHILD) if !options.contains(WaitIdOptions::EXITED) => Ok(None),
+            Err(errno) => Err(io::Error::from(errno)).context("failed to wait for the program"),
+        }
     }
 }
 
