@@ -41,7 +41,6 @@ uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
-frida-gum.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mirrord-sip.workspace = true
