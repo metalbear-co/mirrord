@@ -92,7 +92,18 @@ pub fn init_layer_setup(config: LayerConfig, sip_only: bool) {
 }
 
 /// Initialized LayerSetup from LayerConfig, reporting what went wrong instead of panicking.
-pub fn try_init_layer_setup(mut config: LayerConfig, sip_only: bool) -> Result<(), SetupError> {
+pub fn try_init_layer_setup(config: LayerConfig, sip_only: bool) -> Result<(), SetupError> {
+    try_init_layer_setup_with_debugger_ports(config, sip_only, DebuggerPorts::from_env())
+}
+
+/// Initializes the setup like [`try_init_layer_setup`], but with the given ports of the debuggers.
+/// A layer that doesn't detect the debuggers from its own process, like the seccomp layer, should
+/// call this (see [`DebuggerPorts::from_env_and_command`]).
+pub fn try_init_layer_setup_with_debugger_ports(
+    mut config: LayerConfig,
+    sip_only: bool,
+    debugger_ports: DebuggerPorts,
+) -> Result<(), SetupError> {
     // Check if we're in trace only mode (no agent)
     let trace_only = is_trace_only_mode();
 
@@ -123,7 +134,6 @@ pub fn try_init_layer_setup(mut config: LayerConfig, sip_only: bool) -> Result<(
     }
 
     // init setup
-    let debugger_ports = DebuggerPorts::from_env();
     let local_hostname = sip_only || trace_only || !config.feature.hostname;
     let state = LayerSetup::new(config, debugger_ports, local_hostname)?;
     SETUP.set(state).map_err(|_| SetupError::AlreadyInitialized)
