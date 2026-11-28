@@ -46,6 +46,9 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 
+#[cfg(test)]
+mod tests;
+
 /// Why a request to the intproxy failed.
 #[derive(Debug, thiserror::Error)]
 pub enum ProxyError {
