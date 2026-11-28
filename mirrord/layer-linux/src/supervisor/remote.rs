@@ -46,6 +46,33 @@
 //! when the runtime can't wait for its events. Without leases (`fs.leases-enable = 0`), the
 //! supervisor trusts the events as they are. So a dummy that the program opened again and closed
 //! early closes the remote file early, and the supervisor can't recover from an overflow.
+//!
+//! # Untrapped syscalls on dummies
+//!
+//! The syscalls that the filter doesn't trap act on the empty memfd:
+//!
+//! - `close`, `dup*`, `fcntl` other than `F_SETFL`, record locks, OFD locks and `flock` only act
+//!   locally, on the dummy's memfd. Each open of a remote file gets a memfd of its own, so the
+//!   locks exclude each other only on the descriptors of one open, which `dup`, `fork` and `exec`
+//!   share, and not across separate opens of the same file, like two workers that each open a
+//!   lock file. They never exclude the processes outside the program, as on a network
+//!   filesystem without locks.
+//! - `fsync`, `fdatasync`, `syncfs`, `sync_file_range`, `fadvise64` and `readahead` succeed and do
+//!   nothing, because the protocol has no request for them.
+//! - `ioctl` fails with `ENOTTY` for most requests. `FIONREAD` reports 0, or the size of a filled
+//!   mapping.
+//! - `fchdir` fails with `ENOTDIR`, even for remote directories.
+//! - `poll` and `select` report a dummy as always ready, and `epoll_ctl` fails with `EPERM`, as
+//!   for regular files.
+//! - `fexecve` and `execveat(AT_EMPTY_PATH)` execute the empty memfd, which fails with `ENOEXEC`.
+//! - Kernel AIO (`io_submit`) reads the empty memfd. The filter denies io_uring.
+//! - `F_ADD_SEALS` and `F_GET_SEALS` reveal that the dummy is a memfd, and a write seal breaks
+//!   `mmap` of the dummy.
+//! - An `mremap` that grows a mapping of a dummy shows zeros past the range that `mmap` filled.
+//!   `mremap` has no descriptor argument, so the filter would have to trap every `mremap`, like
+//!   the ones of `realloc` in glibc.
+//! - `readlink("/proc/self/fd/N")` shows `/memfd:mirrord-remote-<id> (deleted)`, because it
+//!   doesn't follow the link (see [`super::files`]).
 
 use std::{
     cell::{Cell, RefCell},

@@ -35,7 +35,7 @@ pub(in crate::supervisor) unsafe fn launch_ready(command: &[&str]) -> (Launched,
     // SAFETY: the caller guarantees it.
     let restore = unsafe { Restore::record() }.unwrap();
     // SAFETY: the caller guarantees it.
-    match unsafe { Launch::fork(&command, &restore, None) }.unwrap() {
+    match unsafe { Launch::fork(&command, &restore, None, true) }.unwrap() {
         Launch::Ready {
             launched,
             starter,

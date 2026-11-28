@@ -260,6 +260,7 @@ impl Launch {
     /// * `restore` - the attributes that the child restores before it executes the program.
     /// * `real_timer` - the wrapper's `ITIMER_REAL`, which the child arms before it executes the
     ///   program, if the wrapper's timer was armed.
+    /// * `trap_data` - whether the filter traps the data syscalls, see [`filter`].
     ///
     /// # Safety
     ///
@@ -270,8 +271,9 @@ impl Launch {
         command: &[OsString],
         restore: &Restore,
         real_timer: Option<RealTimer>,
+        trap_data: bool,
     ) -> anyhow::Result<Self> {
-        let exec = Exec::new(command, restore, real_timer)?;
+        let exec = Exec::new(command, restore, real_timer, trap_data)?;
 
         // The supervisor's copies of the child's ends close at the end of the block, so that it
         // reads EOF when the child dies.
@@ -507,6 +509,7 @@ impl<'a> Exec<'a> {
         command: &[OsString],
         restore: &'a Restore,
         real_timer: Option<RealTimer>,
+        trap_data: bool,
     ) -> anyhow::Result<Self> {
         let Some(program) = command.first() else {
             bail!("the command is empty");
@@ -527,7 +530,7 @@ impl<'a> Exec<'a> {
         Ok(Self {
             _args: args,
             argv,
-            filter: filter::build(),
+            filter: filter::build(trap_data),
             error_prefix,
             restore,
             real_timer,

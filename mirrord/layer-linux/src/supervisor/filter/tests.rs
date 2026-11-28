@@ -37,7 +37,14 @@ const ERESTARTNOINTR: i32 = 513;
 /// No syscall matches two checks of [`build`], which can then come in any order.
 #[test]
 fn checks_are_disjoint() {
-    let all = [NOTIFY_PATHS, LEGACY_PATHS, DENY].concat();
+    let all = [
+        NOTIFY_DATA,
+        NOTIFY_PATHS,
+        LEGACY_PATHS,
+        DENY,
+        &[libc::SYS_mmap],
+    ]
+    .concat();
     assert!(all.iter().all_unique());
 }
 
