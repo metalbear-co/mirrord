@@ -63,6 +63,11 @@ layer_test_program(
 )
 
 layer_test_program(
+    name = "dirs",
+    crate = crate,
+)
+
+layer_test_program(
     name = "mmap",
     crate = crate,
 )
