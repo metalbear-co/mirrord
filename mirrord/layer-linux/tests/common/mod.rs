@@ -19,7 +19,9 @@ use std::{
 };
 
 use mirrord_command::resolve_command;
-use mirrord_config::MIRRORD_LAYER_INTPROXY_ADDR;
+use mirrord_config::{
+    LayerConfig, MIRRORD_LAYER_INTPROXY_ADDR, config::ConfigContext, util::VecOrSingle,
+};
 use mirrord_layer_tests::{Layer, TestIntProxy};
 use nix::{
     errno::Errno,
@@ -49,7 +51,26 @@ pub fn app(package: &str, name: &str, flavor: Flavor) -> PathBuf {
     program(&format!("layer-linux/apps/{package}"), name, flavor)
 }
 
-/// `mirrord layer-linux wrapper -- <command>`.
+/// The configuration of the runs, resolved the way the CLI resolves it.
+///
+/// The run is targetless, so the supervisor keeps the files local (`localwithoverrides`), except
+/// for the files under `/remote`, which `feature.fs.read_write` sends to the remote.
+pub fn config() -> LayerConfig {
+    let mut config = LayerConfig::resolve(&mut ConfigContext::default().strict_env(true))
+        .expect("resolve the default configuration");
+    config.feature.fs.read_write = Some(VecOrSingle::Single("^/remote(/|$)".to_owned()));
+    config
+}
+
+/// Passes `config` to the supervisor in the wrapper's environment, as the CLI does.
+pub fn set_config(command: &mut Command, config: &LayerConfig) {
+    command.env(
+        LayerConfig::RESOLVED_CONFIG_ENV,
+        config.encode().expect("encode the configuration"),
+    );
+}
+
+/// `mirrord layer-linux wrapper -- <command>`, with the [default configuration](config).
 ///
 /// The caller should set the address of its intproxy in [`MIRRORD_LAYER_INTPROXY_ADDR`], unless it
 /// starts the command with [`RunDir::start`], which sets the address of a [`SessionIntproxy`] when
@@ -59,8 +80,18 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    wrapper_with(&config(), command)
+}
+
+/// `mirrord layer-linux wrapper -- <command>`, with `config` and without an intproxy address.
+fn wrapper_with<I, S>(config: &LayerConfig, command: I) -> Command
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let mut wrapper = resolve_command(cli());
     wrapper.args(["layer-linux", "wrapper", "--"]).args(command);
+    set_config(&mut wrapper, config);
     wrapper
 }
 

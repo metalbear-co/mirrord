@@ -10,6 +10,7 @@ mod common;
 use std::{fs, io::Write};
 
 use common::{Flavor, RunDir, app};
+use mirrord_config::LayerConfig;
 use rstest::rstest;
 
 /// The wrapper exits with the program's exit code.
@@ -68,4 +69,19 @@ fn program_runs_under_a_filter() {
     let outcome = dir.run(dir.command(["cat", "/proc/self/status"]));
     outcome.expect_code(0);
     assert_eq!(filter_count(&outcome.stdout), test_filters + 1);
+}
+
+/// Without the configuration that the CLI resolves, the supervisor fails the run before the
+/// program runs.
+#[test]
+fn missing_configuration_fails_the_run() {
+    let dir = RunDir::new();
+    let mut command = dir.command(["echo", "ran"]);
+    command.env_remove(LayerConfig::RESOLVED_CONFIG_ENV);
+    let outcome = dir.run(command);
+    outcome.expect_code(1).expect_stdout("");
+    assert!(
+        outcome.stderr().contains("invalid mirrord configuration"),
+        "the wrapper should say that the configuration is invalid\n{outcome}"
+    );
 }

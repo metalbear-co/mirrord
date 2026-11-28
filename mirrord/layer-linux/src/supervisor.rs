@@ -3,14 +3,15 @@
 //!
 //! The order of the startup matters:
 //!
-//! 1. The supervisor forks the program first, while it still has a single thread. The forked child
+//! 1. The supervisor reads the mirrord configuration, see [`read_config`].
+//! 2. The supervisor forks the program, while it still has a single thread. The forked child
 //!    installs the filter and waits, see [`Launch::fork`].
-//! 2. The supervisor reports the start to the wrapper, which forwards the signals that it received
+//! 3. The supervisor reports the start to the wrapper, which forwards the signals that it received
 //!    meanwhile, see [`crate::wrapper`].
-//! 3. The supervisor starts its runtime, which serves the notifications, and the intproxy starts
+//! 4. The supervisor starts its runtime, which serves the notifications, and the intproxy starts
 //!    the program's session, see [`serve`]. The supervisor watches for the program's death
 //!    meanwhile, because the program may die before it's executed, for example from a `^C`.
-//! 4. Only then is the program executed.
+//! 5. Only then is the program executed.
 //!
 //! Every trapped syscall continues in the kernel.
 //!
@@ -52,6 +53,7 @@ use std::{
 use anyhow::{Context, anyhow, bail};
 use itertools::Itertools;
 use mirrord_intproxy_protocol::ProcessInfo;
+use mirrord_layer_lib::setup::LayerSetup;
 use nix::{
     errno::Errno,
     sys::{
@@ -187,6 +189,22 @@ impl FromWrapper {
     }
 }
 
+/// Reads the mirrord configuration that the CLI resolved, and builds from it the setup that the
+/// layers share. The setup gets the adjustments that the `LD_PRELOAD` layer makes too: in a
+/// targetless run, for example, only the files that the configuration names go to the remote.
+///
+/// # Safety
+///
+/// The process must have a single thread, because this reads the environment.
+unsafe fn read_config() -> anyhow::Result<&'static LayerSetup> {
+    let config =
+        mirrord_config::util::read_resolved_config().context("invalid mirrord configuration")?;
+    mirrord_layer_lib::setup::try_init_layer_setup(config, false)
+        .context("invalid mirrord configuration")?;
+
+    Ok(mirrord_layer_lib::setup::setup())
+}
+
 /// Runs the supervisor. Exits with 0 once none of the program's processes is left, because the
 /// wrapper gets the program's exit status from the status channel.
 ///
@@ -276,6 +294,9 @@ unsafe fn run(
     let inherited_fds = sys::inherited_fds().collect_vec();
     tracing::info!(?command, pgid, ?inherited_fds, "supervisor starting");
 
+    // SAFETY: the caller guarantees it.
+    let setup = unsafe { read_config() }?;
+
     prctl::set_child_subreaper(true).context("failed to become a child subreaper")?;
 
     // SAFETY: the caller guarantees it.
@@ -347,6 +368,7 @@ unsafe fn run(
     };
 
     serve(
+        setup,
         process_info,
         launched,
         starter,
@@ -363,10 +385,12 @@ unsafe fn run(
 /// before it returns the error, see [`jobs::terminate_before_exit`]. Without the supervisor, every
 /// trapped syscall of the program would fail with `ENOSYS`.
 ///
+/// * `setup` - the configuration, see [`read_config`].
 /// * `process_info` - the program's process, which its session in the intproxy registers.
 /// * `launched`, `starter` and `listener` - the forked program, see [`Launch::Ready`].
 /// * `status` - the supervisor's end of the status channel.
 fn serve(
+    setup: &'static LayerSetup,
     process_info: ProcessInfo,
     launched: Launched,
     starter: Starter,
@@ -406,6 +430,7 @@ fn serve(
             Listener::new(listener).context("failed to register the filter's listener")?;
         let state = Rc::new(State {
             proxy,
+            setup,
             status: status.clone(),
         });
         // Created before the program runs, so that no `SIGCHLD` is missed.
@@ -467,6 +492,9 @@ fn serve(
 /// What the handlers of the notifications share.
 pub struct State {
     proxy: ProxyClient,
+
+    /// The configuration, see [`read_config`].
+    setup: &'static LayerSetup,
 
     /// The supervisor's end of the status channel, for the warnings of the handlers.
     status: Rc<SupervisorEnd>,

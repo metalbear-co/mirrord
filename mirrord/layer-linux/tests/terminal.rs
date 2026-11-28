@@ -27,7 +27,7 @@ use std::{
 use common::*;
 use core::assert_matches;
 use mirrord_command::resolve_command;
-use mirrord_config::MIRRORD_LAYER_INTPROXY_ADDR;
+use mirrord_config::{LayerConfig, MIRRORD_LAYER_INTPROXY_ADDR};
 use nix::{
     fcntl::{OFlag, open},
     pty::{grantpt, posix_openpt, ptsname_r, unlockpt},
@@ -130,6 +130,7 @@ impl Terminal {
             .env("LC_ALL", "C")
             .env("HISTFILE", "/dev/null")
             .env(MIRRORD_LAYER_INTPROXY_ADDR, intproxy.address().to_string())
+            .env(LayerConfig::RESOLVED_CONFIG_ENV, config().encode().unwrap())
             .env_remove("PROMPT_COMMAND")
             .env_remove("BASH_ENV")
             .env_remove("ENV");
