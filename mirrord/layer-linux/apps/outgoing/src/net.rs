@@ -185,3 +185,29 @@ impl Call {
         expect_datagram("warmup", received, &payload, REMOTE_UDP_PORT);
     }
 }
+
+/// Disconnects `socket` with a connect to an `AF_UNSPEC` address.
+pub fn disconnect(socket: &impl AsFd) {
+    // SAFETY: a `sockaddr` of zeros is valid.
+    let mut unspecified: libc::sockaddr = unsafe { mem::zeroed() };
+    unspecified.sa_family = libc::AF_UNSPEC as libc::sa_family_t;
+    // SAFETY: the address holds the length that the call gets.
+    Errno::result(unsafe {
+        libc::connect(
+            socket.as_fd().as_raw_fd(),
+            &unspecified,
+            mem::size_of_val(&unspecified) as libc::socklen_t,
+        )
+    })
+    .expect("connect(AF_UNSPEC)");
+}
+
+/// Checks that `getpeername` of `socket`, which `what` names, fails with `ENOTCONN`.
+pub fn expect_not_connected(socket: &impl AsFd, what: &str) {
+    let peer = Address::peer(socket).map(|peer| peer.to_string());
+    assert_eq!(
+        peer,
+        Err(Errno::ENOTCONN),
+        "{what}: getpeername should fail with ENOTCONN"
+    );
+}
