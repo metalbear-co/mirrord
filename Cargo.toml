@@ -300,6 +300,7 @@ nix = { version = "0.31", features = [
     "poll",
     "time",
     "ptrace",
+    "term",
 ] }
 nom = "7.1"
 notify = { version = "8", features = ["macos_fsevent"] }
