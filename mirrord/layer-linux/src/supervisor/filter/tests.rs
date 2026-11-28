@@ -44,6 +44,7 @@ fn checks_are_disjoint() {
         NOTIFY_OUTGOING,
         NOTIFY_RECV,
         NOTIFY_INCOMING,
+        NOTIFY_HOSTNAME,
         &[SEND_WITH_ADDRESS, RECV_WITH_ADDRESS],
         DENY,
         &[libc::SYS_mmap, libc::SYS_socket],
@@ -110,6 +111,7 @@ const ALL: Traps = Traps {
     receives: true,
     incoming: true,
     ipv6: true,
+    hostname: true,
 };
 
 /// Each syscall gets the action of its check, and the others are allowed.
@@ -125,6 +127,7 @@ fn every_syscall_gets_its_action() {
         NOTIFY_OUTGOING,
         NOTIFY_RECV,
         NOTIFY_INCOMING,
+        NOTIFY_HOSTNAME,
     ]
     .into_iter()
     .flatten()
@@ -143,6 +146,16 @@ fn every_syscall_gets_its_action() {
         };
         assert_eq!(run(&program, nr, args), expected, "syscall {nr}");
     }
+
+    // Without `feature.hostname`, `uname` costs no trap.
+    let without_hostname = build(Traps {
+        hostname: false,
+        ..ALL
+    });
+    assert_eq!(
+        run(&without_hostname, libc::SYS_uname, args),
+        libc::SECCOMP_RET_ALLOW
+    );
 }
 
 /// A syscall takes a few comparisons to its check, even one that the kernel runs the program
@@ -224,6 +237,7 @@ fn receives_are_trapped_only_for_datagrams() {
         receives,
         incoming: false,
         ipv6: true,
+        hostname: false,
     };
     let streams_only = build(outgoing(false));
     let datagrams = build(outgoing(true));
@@ -253,6 +267,7 @@ fn receives_are_trapped_only_for_datagrams() {
         receives: true,
         incoming: true,
         ipv6: true,
+        hostname: false,
     };
     assert_eq!(
         run(&build(incoming_only), libc::SYS_recvmsg, with_address),

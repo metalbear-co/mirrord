@@ -26,7 +26,9 @@
 //!   For the incoming traffic ([`NOTIFY_INCOMING`]), the filter traps `bind`, `listen`, `accept`
 //!   and `accept4` on every socket, so that every accept on a listener goes through the supervisor,
 //!   see [`super::net`]. When the configuration keeps the outgoing or the incoming traffic local,
-//!   the filter lets its syscalls through.
+//!   the filter lets its syscalls through;
+//! - `uname` ([`NOTIFY_HOSTNAME`]), which returns the remote hostname, when `feature.hostname` is
+//!   on, see [`super::hostname`].
 //!
 //! The filter lets every other syscall through. It lets `close`, `dup*`, `fcntl`, `flock`, `ioctl`
 //! and `fsync` through on purpose (see [`super::remote`] for what they do on dummies), and `send`
@@ -176,6 +178,9 @@ pub fn is_path_syscall(nr: libc::c_long) -> bool {
 /// The syscalls that execute another program, see [`super::skip`].
 pub const NOTIFY_EXEC: &[libc::c_long] = &[libc::SYS_execve, libc::SYS_execveat];
 
+/// The syscall that returns the hostname, see [`super::hostname`].
+const NOTIFY_HOSTNAME: &[libc::c_long] = &[libc::SYS_uname];
+
 /// The socket syscalls that go to the supervisor for the outgoing and for the incoming traffic,
 /// see [`super::net`].
 const NOTIFY_ADDRESSES: &[libc::c_long] = &[
@@ -244,6 +249,9 @@ pub struct Traps {
     /// doesn't fail it itself, because a skipped process creates its sockets in the kernel, see
     /// [`super::skip`].
     pub ipv6: bool,
+
+    /// `uname`, which returns the remote hostname, `feature.hostname`, see [`super::hostname`].
+    pub hostname: bool,
 }
 
 /// The syscalls that fail with `ENOSYS`.
@@ -289,6 +297,7 @@ pub fn build(traps: Traps) -> Vec<libc::sock_filter> {
     let outgoing = if traps.outgoing { NOTIFY_OUTGOING } else { &[] };
     let receives = if trap_receives { NOTIFY_RECV } else { &[] };
     let incoming = if traps.incoming { NOTIFY_INCOMING } else { &[] };
+    let hostname = if traps.hostname { NOTIFY_HOSTNAME } else { &[] };
 
     // The checks of the syscalls, each of which expects the syscall number in the accumulator,
     // and ends with a return.
@@ -301,6 +310,7 @@ pub fn build(traps: Traps) -> Vec<libc::sock_filter> {
         .chain(outgoing)
         .chain(receives)
         .chain(incoming)
+        .chain(hostname)
         .map(|&nr| (nr as u32, vec![ret_notify]))
         .collect();
     checks.extend(DENY.iter().map(|&nr| (nr as u32, vec![ret_enosys])));

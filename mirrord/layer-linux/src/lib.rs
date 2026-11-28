@@ -54,6 +54,9 @@
 //! `resolve` module of NSS asks systemd-resolved over varlink instead, so the supervisor connects
 //! the program to a varlink endpoint of the DNS server in place of systemd-resolved's socket.
 //!
+//! With `feature.hostname`, the supervisor executes the program's `uname`, which glibc's and musl's
+//! `gethostname` and Go's `os.Hostname` call, with the remote hostname as its `nodename`.
+//!
 //! The seccomp layer supports Linux 6.9 and newer, the first version with `PIDFD_THREAD` (see
 //! [`pidfd_open(2)`]). The supervisor needs it to read a thread's descriptors without races. The
 //! seccomp layer needs no privileges.
