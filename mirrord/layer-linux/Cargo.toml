@@ -17,9 +17,11 @@ edition.workspace = true
 workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+mirrord-command.workspace = true
 mirrord-layer-lib.workspace = true
 
 anyhow.workspace = true
+clap.workspace = true
 itertools.workspace = true
 libc.workspace = true
 nix.workspace = true
