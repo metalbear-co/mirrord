@@ -1,0 +1,38 @@
+load("@crates//layer-linux-app-incoming:data.bzl", "crate_data")
+load("//bazel:compatibility.bzl", "LINUX_ONLY")
+load("//bazel:rust.bzl", "crate_package")
+load("//mirrord/test-utils:layer_test_program.bzl", "layer_test_program")
+
+crate = crate_package(crate_data = crate_data())
+
+crate.library(
+    target_compatible_with = LINUX_ONLY,
+    visibility = ["//visibility:private"],
+)
+
+layer_test_program(
+    name = "accept-timeout",
+    crate = crate,
+    flavors = [
+        "glibc",
+        "musl",
+    ],
+)
+
+layer_test_program(
+    name = "interrupted-accept",
+    crate = crate,
+    flavors = [
+        "glibc",
+        "musl",
+    ],
+)
+
+layer_test_program(
+    name = "stopped-accept",
+    crate = crate,
+    flavors = [
+        "glibc",
+        "musl",
+    ],
+)
