@@ -8,9 +8,13 @@
 //! every platform, so on the others the library is empty, and each program is an empty program.
 #![cfg(target_os = "linux")]
 
+pub mod accept_threads;
 pub mod accept_timeout;
 pub mod interrupted_accept;
+pub mod non_blocking_accept;
 pub mod stopped_accept;
+
+mod supervisor;
 
 /// How long a program may run before its watchdog fails it.
 const WATCHDOG_SECONDS: u32 = 25;

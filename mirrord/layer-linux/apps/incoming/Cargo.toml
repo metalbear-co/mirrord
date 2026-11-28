@@ -14,5 +14,6 @@ anyhow.workspace = true
 layer-linux-apps-common.workspace = true
 
 clap.workspace = true
+itertools.workspace = true
 libc.workspace = true
 nix.workspace = true

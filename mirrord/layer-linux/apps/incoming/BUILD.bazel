@@ -11,6 +11,15 @@ crate.library(
 )
 
 layer_test_program(
+    name = "accept-threads",
+    crate = crate,
+    flavors = [
+        "glibc",
+        "musl",
+    ],
+)
+
+layer_test_program(
     name = "accept-timeout",
     crate = crate,
     flavors = [
@@ -21,6 +30,15 @@ layer_test_program(
 
 layer_test_program(
     name = "interrupted-accept",
+    crate = crate,
+    flavors = [
+        "glibc",
+        "musl",
+    ],
+)
+
+layer_test_program(
+    name = "non-blocking-accept",
     crate = crate,
     flavors = [
         "glibc",
