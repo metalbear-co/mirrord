@@ -34,6 +34,12 @@
 //! cleanup of the mounts that a killed supervisor leaves behind. The cost is a trap per data
 //! syscall, even on local descriptors, of about 4.5 µs.
 //!
+//! The supervisor sends the outgoing connections and datagrams that `feature.network.outgoing`
+//! selects through the intproxy. It takes the program's socket with `pidfd_getfd(2)`, connects it
+//! to the local address that the intproxy gives for the remote one, and fakes the remote addresses
+//! in the syscalls that return them. It learns from `sock_diag`, or from `/proc/net` where netlink
+//! isn't available, when a socket is destroyed, and then closes its connections in the intproxy.
+//!
 //! The seccomp layer supports Linux 6.9 and newer, the first version with `PIDFD_THREAD` (see
 //! [`pidfd_open(2)`]). The supervisor needs it to read a thread's descriptors without races. The
 //! seccomp layer needs no privileges.
