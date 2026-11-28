@@ -21,7 +21,11 @@ use mirrord_command::resolve_command;
 use mirrord_config::MIRRORD_TEST_INTPROXY_ADDR;
 use mirrord_layer_tests::TestIntProxy;
 use nix::{
-    sys::signal::{Signal, kill},
+    errno::Errno,
+    sys::{
+        prctl::set_no_new_privs,
+        signal::{Signal, kill},
+    },
     unistd::Pid,
 };
 use rstest::rstest;
@@ -453,4 +457,194 @@ fn program_gets_the_loader_variables(#[case] subcommand: &[&str]) {
         None => (output.stdout, Vec::new()),
     };
     assert_only_the_cli_loaded_with_preload(&[output.stderr, program_stderr].concat(), &environ);
+}
+
+/// `exec` says how the probe ended when the probe prints nothing. Here a seccomp filter kills the
+/// probe with `SIGSYS` when it forks: glibc's `fork` makes `clone`, which the CLI doesn't make
+/// before the probe, because glibc starts threads and spawns processes with `clone3`.
+#[test]
+fn exec_says_how_a_silent_probe_ended() {
+    use std::os::unix::process::CommandExt;
+
+    let stmt = |code: u32, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    // Loads the syscall's number, and kills the process that makes `clone`.
+    let program = [
+        stmt(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+        libc::sock_filter {
+            code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
+            jt: 0,
+            jf: 1,
+            k: libc::SYS_clone as u32,
+        },
+        stmt(libc::BPF_RET | libc::BPF_K, libc::SECCOMP_RET_KILL_PROCESS),
+        stmt(libc::BPF_RET | libc::BPF_K, libc::SECCOMP_RET_ALLOW),
+    ];
+
+    let intproxy = SessionIntproxy::start();
+    let mut command = resolve_command(cli());
+    command
+        .args(["exec", "--config-file", "-", "--", "true"])
+        .env("MIRRORD_IMPERSONATED_TARGET", "pod/mock-target")
+        .env(MIRRORD_TEST_INTPROXY_ADDR, intproxy.address().to_string())
+        .env("MIRRORD_PROGRESS_MODE", "off");
+    // SAFETY: the closure only makes syscalls, which are async-signal-safe.
+    unsafe {
+        command.pre_exec(move || {
+            let fprog = libc::sock_fprog {
+                len: program.len() as u16,
+                filter: program.as_ptr().cast_mut(),
+            };
+            set_no_new_privs()?;
+            Errno::result(libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                0,
+                &raw const fprog,
+            ))?;
+            Ok(())
+        })
+    };
+
+    let output = spawn_with_config(&mut command, SECCOMP_LAYER)
+        .wait_with_output()
+        .unwrap();
+    println!("{output:?}");
+
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("SIGSYS"),
+        "exec should say how the probe ended"
+    );
+}
+
+/// The probe fails, rather than waiting forever, when its child can't send it the number of the
+/// listener. Here a seccomp filter makes `sendto`, the syscall behind `send`, fail.
+#[test]
+fn probe_fails_when_its_child_cant_report() {
+    use std::{io::Read, os::unix::process::CommandExt, process::Stdio, time::Duration};
+
+    let stmt = |code: u32, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    // Loads the syscall's number, and fails `sendto`, which `send` makes, with `EPERM`.
+    let program = [
+        stmt(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+        libc::sock_filter {
+            code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
+            jt: 0,
+            jf: 1,
+            k: libc::SYS_sendto as u32,
+        },
+        stmt(
+            libc::BPF_RET | libc::BPF_K,
+            libc::SECCOMP_RET_ERRNO | libc::EPERM as u32,
+        ),
+        stmt(libc::BPF_RET | libc::BPF_K, libc::SECCOMP_RET_ALLOW),
+    ];
+
+    let mut command = resolve_command(cli());
+    command
+        .args(["layer-linux", "probe"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    // SAFETY: the closure only makes syscalls, which are async-signal-safe.
+    unsafe {
+        command.pre_exec(move || {
+            let fprog = libc::sock_fprog {
+                len: program.len() as u16,
+                filter: program.as_ptr().cast_mut(),
+            };
+            set_no_new_privs()?;
+            Errno::result(libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                0,
+                &raw const fprog,
+            ))?;
+            Ok(())
+        })
+    };
+    let mut probe = command.spawn().unwrap();
+
+    let status = wait_until(Duration::from_secs(20), || probe.try_wait().unwrap());
+    if status.is_none() {
+        probe.kill().unwrap();
+        probe.wait().unwrap();
+    }
+    let status = status.expect("the probe didn't exit");
+    let mut stderr = String::new();
+    probe
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(!status.success(), "{status:?}");
+    assert!(
+        stderr.contains("failed to receive the child's report: the child died"),
+        "{stderr}"
+    );
+}
+
+/// `exec` runs the program under the layer when it inherits an ignored `SIGCHLD`, with which the
+/// kernel would reap the probe before the CLI could wait for it, and the program inherits the
+/// ignored `SIGCHLD`.
+#[test]
+fn exec_runs_with_sigchld_ignored() {
+    use std::os::unix::process::CommandExt;
+
+    use nix::sys::signal::{SigHandler, signal};
+
+    let intproxy = SessionIntproxy::start();
+    let mut command = resolve_command(cli());
+    // The command has no shell, which would wait for `grep` with `SIGCHLD` ignored.
+    command
+        .args(["exec", "--config-file", "-", "--"])
+        .args(["grep", "SigIgn", "/proc/self/status"])
+        .env("MIRRORD_IMPERSONATED_TARGET", "pod/mock-target")
+        .env(MIRRORD_TEST_INTPROXY_ADDR, intproxy.address().to_string())
+        .env("MIRRORD_PROGRESS_MODE", "off");
+    // SAFETY: the hook only makes async-signal-safe calls.
+    unsafe {
+        command.pre_exec(|| {
+            signal(Signal::SIGCHLD, SigHandler::SigIgn)?;
+            Ok(())
+        });
+    }
+
+    let output = spawn_with_config(&mut command, SECCOMP_LAYER)
+        .wait_with_output()
+        .unwrap();
+    println!("{output:?}");
+    assert!(output.status.success());
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let ignored = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .expect("the program printed no SigIgn line");
+    assert_ne!(
+        ignored & 1 << (libc::SIGCHLD - 1),
+        0,
+        "the program should ignore SIGCHLD, and its ignored signals are {ignored:#x}"
+    );
+}
+
+/// The probe passes on the machines that the tests run on, which the layer supports.
+#[test]
+fn probe_passes() {
+    let output = resolve_command(cli())
+        .args(["layer-linux", "probe"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
 }
