@@ -20,6 +20,7 @@
 //! | stream `connect` (the intproxy request, the connection) | `-ERESTARTSYS` | `-EINTR`, `EINPROGRESS` once expired | `-ERESTARTNOINTR` |
 //! | Unix stream `connect` (the intproxy request) | `-ERESTARTSYS` | `-EINTR`, `EAGAIN` once expired | `-ERESTARTNOINTR` |
 //! | datagram `connect` (the intproxy request) | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` |
+//! | `getsockname` (the request of the pod's address) | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` |
 //!
 //! The kernel restarts `-ERESTARTSYS` after a handler with `SA_RESTART`, and fails it with `EINTR`
 //! otherwise. It always restarts `-ERESTARTNOINTR`, which the supervisor returns for the waits of
@@ -46,7 +47,7 @@ use std::{
 };
 
 use itertools::Itertools;
-use mirrord_intproxy_protocol::OutgoingConnCloseRequest;
+use mirrord_intproxy_protocol::{OutgoingConnCloseRequest, OutgoingConnMetadataRequest};
 use mirrord_layer_lib::setup::LayerSetup;
 use mirrord_protocol::outgoing::UnixAddr;
 use netlink_packet_sock_diag::TCP_SYN_SENT;
@@ -690,6 +691,14 @@ impl Net {
         !self.sockets().by_cookie.is_empty()
     }
 
+    /// Whether the socket syscall `nr` continues in the kernel without the supervisor taking its
+    /// socket: an address query while the supervisor has no state for any socket. The supervisor
+    /// always takes the socket of a receive, because another thread may create a route while the
+    /// receive waits, see [`Self::receiving_socket`].
+    pub fn continues_immediately(&self, nr: libc::c_long) -> bool {
+        !self.tracking() && matches!(nr, libc::SYS_getpeername | libc::SYS_getsockname)
+    }
+
     /// Returns a value of the socket's state, if it has one.
     fn state<T>(&self, cookie: u64, f: impl FnOnce(&SocketState) -> Option<T>) -> Option<T> {
         f(self.sockets().by_cookie.get(&cookie)?)
@@ -773,6 +782,8 @@ impl Net {
             libc::SYS_recvfrom => self.recvfrom(call).await,
             libc::SYS_recvmsg => self.recvmsg(call).await,
             libc::SYS_recvmmsg => self.recvmmsg(call).await,
+            libc::SYS_getpeername => self.getpeername(call),
+            libc::SYS_getsockname => self.getsockname(call).await,
             _ => Ok(None),
         };
 
@@ -782,6 +793,84 @@ impl Net {
             Ok(None) => Response::Continue,
             Err(error) => Response::error(error),
         }
+    }
+
+    /// Returns the program's socket from the first argument, and the value that `f` reads from the
+    /// socket's state, when the socket has state and `f` returns a value.
+    fn socket_with<T>(
+        &self,
+        call: &Call,
+        f: impl FnOnce(&SocketState) -> Option<T>,
+    ) -> Option<(Socket, T)> {
+        if !self.tracking() {
+            return None;
+        }
+
+        let socket = call.take_socket_or_continue(None)?;
+        let value = self.state(socket.cookie, f)?;
+
+        Some((socket, value))
+    }
+
+    fn getpeername(&self, call: &Call) -> CallResult<Option<Response>> {
+        let Some((socket, peer)) = self.socket_with(call, |state| Some(state.peer?.remote)) else {
+            return Ok(None);
+        };
+
+        call.ensure_valid()?;
+        call.mem.write_sockaddr(
+            call.arg(1),
+            call.arg(2),
+            &sys::encode_sockaddr(peer, socket.family),
+        )?;
+
+        Ok(Some(Response::Return(0)))
+    }
+
+    /// Returns the pod's address of a socket that is connected through the remote, which the
+    /// supervisor asks the intproxy for when the response of the connect didn't have it, as the
+    /// `LD_PRELOAD` layer does. Continues when the intproxy doesn't know it.
+    async fn getsockname(&self, call: &Call) -> CallResult<Option<Response>> {
+        let Some((socket, (local, connection))) = self.socket_with(call, |state| {
+            let peer = state.peer?;
+            Some((peer.local, peer.connection))
+        }) else {
+            return Ok(None);
+        };
+
+        let local = match (local, connection) {
+            (Some(local), _) => local,
+            (None, Some(conn_id)) => {
+                let request = self
+                    .proxy
+                    .request_in_time(OutgoingConnMetadataRequest { conn_id });
+                let response = match Wait::Restart.run(call, libc::EAGAIN, request).await? {
+                    Ok(Some(response)) => response,
+                    Ok(None) => return Ok(None),
+                    Err(error) => {
+                        tracing::debug!(%error, conn_id, "failed to get the pod's address");
+                        return Ok(None);
+                    }
+                };
+                let local = response.in_cluster_address;
+                self.update_existing(socket.cookie, |state| {
+                    if let Some(peer) = state.and_then(|state| state.peer.as_mut()) {
+                        peer.local = Some(local);
+                    }
+                });
+                local
+            }
+            (None, None) => return Ok(None),
+        };
+
+        call.ensure_valid()?;
+        call.mem.write_sockaddr(
+            call.arg(1),
+            call.arg(2),
+            &sys::encode_sockaddr(local, socket.family),
+        )?;
+
+        Ok(Some(Response::Return(0)))
     }
 }
 
