@@ -11,12 +11,27 @@
 //!   -1, which BPF checks, because programs call `mmap` often. When the fs configuration keeps
 //!   every file local, no file is ever remote, so the filter lets the data syscalls through;
 //! - `execve` and `execveat` ([`NOTIFY_EXEC`]), which change the program of a process, and with it
-//!   whether the supervisor skips the process, see [`super::skip`]. They always continue.
+//!   whether the supervisor skips the process, see [`super::skip`]. They always continue;
+//! - the socket syscalls that take or return an address ([`NOTIFY_NET`]), see [`super::net`]:
+//!   `sendto` and `recvfrom` only with an address, which BPF checks, and `sendmsg`, `recvmsg`,
+//!   `sendmmsg` and `recvmmsg` always, because BPF can't look into a `msghdr`. The supervisor
+//!   needs them to fake the addresses of the remote traffic. When the outgoing configuration
+//!   keeps all the traffic local, the filter lets them through. The receives
+//!   ([`NOTIFY_RECV`]) only fake the sources of datagrams, but the program may receive datagrams
+//!   from the remote even with `udp` off: the replies to its datagrams to port 53, see
+//!   [`super::net`].
 //!
 //! The filter lets every other syscall through. It lets `close`, `dup*`, `fcntl`, `flock`, `ioctl`
-//! and `fsync` through on purpose (see [`super::remote`] for what they do on dummies).
+//! and `fsync` through on purpose (see [`super::remote`] for what they do on dummies), and `send`
+//! and `recv` without an address too, because a socket is never a dummy.
 //! `io_uring_setup` fails with `ENOSYS`, because the operations of an io_uring don't go through
-//! the filter, so a program could use one to bypass it.
+//! the filter, so a program could use one to bypass it. Along with the socket syscalls,
+//! `socket(..., IPPROTO_MPTCP)` fails with `EPROTONOSUPPORT`, as on a kernel without MPTCP,
+//! because the supervisor would never learn that an MPTCP socket is destroyed, see
+//! [`super::sockdiag`]. A program that prefers MPTCP, like a Go listener, then falls back to TCP.
+//! With `feature.network.ipv6` off, `socket(AF_INET6, ...)` goes to the supervisor, which fails it
+//! with `EAFNOSUPPORT`, as in the `LD_PRELOAD` layer, unless the process is skipped, see
+//! [`build`].
 //!
 //! The checks of the syscalls are a binary search over their numbers, see [`dispatch`].
 //!
@@ -154,6 +169,35 @@ pub fn is_path_syscall(nr: libc::c_long) -> bool {
 /// The syscalls that execute another program, see [`super::skip`].
 pub const NOTIFY_EXEC: &[libc::c_long] = &[libc::SYS_execve, libc::SYS_execveat];
 
+/// The socket syscalls that always go to the supervisor, see [`super::net`].
+const NOTIFY_NET: &[libc::c_long] = &[
+    libc::SYS_connect,
+    libc::SYS_getsockname,
+    libc::SYS_getpeername,
+    libc::SYS_sendmsg,
+    libc::SYS_sendmmsg,
+];
+
+/// The receives that always go to the supervisor when it fakes the sources of datagrams, see
+/// [`super::net`].
+const NOTIFY_RECV: &[libc::c_long] = &[libc::SYS_recvmsg, libc::SYS_recvmmsg];
+
+/// The socket syscall that goes to the supervisor only when its address argument, `args[4]`,
+/// isn't NULL, see [`super::net`].
+const SEND_WITH_ADDRESS: libc::c_long = libc::SYS_sendto;
+
+/// The receive that goes to the supervisor only when its address argument, `args[4]`, isn't
+/// NULL, and when the supervisor fakes the sources of datagrams, see [`super::net`].
+const RECV_WITH_ADDRESS: libc::c_long = libc::SYS_recvfrom;
+
+/// Whether the syscall is a trapped socket syscall, see [`super::net`].
+pub fn is_socket_syscall(nr: libc::c_long) -> bool {
+    NOTIFY_NET.contains(&nr)
+        || NOTIFY_RECV.contains(&nr)
+        || nr == SEND_WITH_ADDRESS
+        || nr == RECV_WITH_ADDRESS
+}
+
 /// The syscalls that fail with `ENOSYS`.
 const DENY: &[libc::c_long] = &[libc::SYS_io_uring_setup];
 
@@ -161,6 +205,7 @@ const LOAD: u32 = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
 const JEQ: u32 = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
 const JGE: u32 = libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K;
 const JA: u32 = libc::BPF_JMP | libc::BPF_JA;
+const AND: u32 = libc::BPF_ALU | libc::BPF_AND | libc::BPF_K;
 const JSET: u32 = libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K;
 const RET: u32 = libc::BPF_RET | libc::BPF_K;
 
@@ -186,12 +231,30 @@ fn jump(code: u32, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
 /// child doesn't allocate.
 ///
 /// * `trap_data` - whether to trap the data syscalls, see the module's docs.
-pub fn build(trap_data: bool) -> Vec<libc::sock_filter> {
+/// * `trap_net` - whether to trap the socket syscalls, and to deny MPTCP, see the module's docs.
+/// * `trap_receives` - whether to trap the receives too, which only matters with `trap_net`.
+/// * `ipv6` - whether the program may create IPv6 sockets, `feature.network.ipv6`. Without it,
+///   `socket(AF_INET6, ...)` of a stream, a datagram or a sequenced-packet socket goes to the
+///   supervisor, which fails it with `EAFNOSUPPORT`, as in the `LD_PRELOAD` layer. The filter
+///   doesn't fail it itself, because a skipped process creates its sockets in the kernel, see
+///   [`super::skip`].
+pub fn build(
+    trap_data: bool,
+    trap_net: bool,
+    trap_receives: bool,
+    ipv6: bool,
+) -> Vec<libc::sock_filter> {
     let ret_allow = stmt(RET, libc::SECCOMP_RET_ALLOW);
     let ret_notify = stmt(RET, libc::SECCOMP_RET_USER_NOTIF);
     let ret_enosys = stmt(RET, libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32);
 
     let data = if trap_data { NOTIFY_DATA } else { &[] };
+    let net = if trap_net { NOTIFY_NET } else { &[] };
+    let receives = if trap_net && trap_receives {
+        NOTIFY_RECV
+    } else {
+        &[]
+    };
 
     // The checks of the syscalls, each of which expects the syscall number in the accumulator,
     // and ends with a return.
@@ -200,9 +263,60 @@ pub fn build(trap_data: bool) -> Vec<libc::sock_filter> {
         .chain(NOTIFY_PATHS)
         .chain(LEGACY_PATHS)
         .chain(NOTIFY_EXEC)
+        .chain(net)
+        .chain(receives)
         .map(|&nr| (nr as u32, vec![ret_notify]))
         .collect();
     checks.extend(DENY.iter().map(|&nr| (nr as u32, vec![ret_enosys])));
+
+    let mut socket = Vec::new();
+    if trap_net {
+        // `socket(_, _, IPPROTO_MPTCP)` fails with `EPROTONOSUPPORT`.
+        socket.extend([
+            stmt(LOAD, data_arg_lo(2)),
+            jump(JEQ, libc::IPPROTO_MPTCP as u32, 0, 1),
+            stmt(RET, libc::SECCOMP_RET_ERRNO | libc::EPROTONOSUPPORT as u32),
+        ]);
+    }
+    if !ipv6 {
+        // `socket(AF_INET6, type, _)` of the types of the `LD_PRELOAD` layer's sockets goes to the
+        // supervisor, see `build`. The low bits of `type` hold it, without the flags.
+        socket.extend([
+            stmt(LOAD, data_arg_lo(0)),
+            jump(JEQ, libc::AF_INET6 as u32, 0, 6),
+            stmt(LOAD, data_arg_lo(1)),
+            stmt(AND, 0xf),
+            jump(JEQ, libc::SOCK_STREAM as u32, 2, 0),
+            jump(JEQ, libc::SOCK_DGRAM as u32, 1, 0),
+            jump(JEQ, libc::SOCK_SEQPACKET as u32, 0, 1),
+            ret_notify,
+        ]);
+    }
+    if !socket.is_empty() {
+        socket.push(ret_allow);
+        checks.push((libc::SYS_socket as u32, socket));
+    }
+
+    if trap_net {
+        // A call has an address when either half of the 64-bit pointer isn't 0.
+        let with_address: &[libc::c_long] = if trap_receives {
+            &[SEND_WITH_ADDRESS, RECV_WITH_ADDRESS]
+        } else {
+            &[SEND_WITH_ADDRESS]
+        };
+        for &nr in with_address {
+            let check = vec![
+                stmt(LOAD, data_arg_lo(4)),
+                jump(JEQ, 0, 0, 3),
+                // The high half.
+                stmt(LOAD, data_arg_lo(4) + 4),
+                jump(JEQ, 0, 0, 1),
+                ret_allow,
+                ret_notify,
+            ];
+            checks.push((nr as u32, check));
+        }
+    }
 
     if trap_data {
         // `fcntl(F_SETFL)`, which may change the `O_APPEND` of a dummy.
