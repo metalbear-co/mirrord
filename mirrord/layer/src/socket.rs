@@ -1,7 +1,5 @@
 //! We implement each hook function in a safe function as much as possible, having the unsafe do the
 //! absolute minimum
-use std::net::SocketAddr;
-
 use libc::{sockaddr, socklen_t};
 pub use mirrord_layer_lib::{
     detour::Detour,
@@ -14,11 +12,6 @@ use socket2::SockAddr;
 mod dns_sd;
 pub(super) mod hooks;
 pub(crate) mod ops;
-
-#[inline]
-fn is_ignored_port(addr: &SocketAddr) -> bool {
-    addr.port() == 0
-}
 
 /// Fill in the sockaddr structure for the given address.
 #[inline]
