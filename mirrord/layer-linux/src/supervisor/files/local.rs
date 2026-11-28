@@ -25,7 +25,7 @@ use std::{
     ffi::{CStr, CString, OsStr},
     io, mem,
     os::{
-        fd::OwnedFd,
+        fd::{AsFd, BorrowedFd, OwnedFd, RawFd},
         unix::ffi::{OsStrExt, OsStringExt},
     },
     sync::{
@@ -42,11 +42,11 @@ use nix::{
         stat::{Mode, fstatat, mkdirat},
         statfs::statfs,
     },
-    unistd::{Gid, Uid, fchownat, symlinkat, truncate},
+    unistd::{Gid, Uid, fchownat, linkat, symlinkat, truncate},
 };
 use tokio::sync::oneshot;
 
-use super::decode::{Op, XATTR_SIZE_MAX, opens_for_create};
+use super::decode::{Op, TwoPathOp, XATTR_SIZE_MAX, opens_for_create};
 use crate::supervisor::{Call, CallResult, blocking, filter::SYS_FCHMODAT2, notify::Response};
 
 /// Runs a call on the blocking pool, and returns its result.
@@ -500,6 +500,120 @@ fn open_now(
                 path,
                 OpenHow::new().flags(flags).mode(mode).resolve(resolve),
             )
+        }
+    }
+}
+
+/// One path of an operation on two paths, as the supervisor passes it to the kernel.
+pub(super) struct Side {
+    /// The directory that `path` is relative to, [`None`] for the supervisor's `AT_FDCWD`, which
+    /// only absolute paths use.
+    pub(super) dir: Option<OwnedFd>,
+
+    pub(super) path: CString,
+}
+
+impl Side {
+    pub(super) fn absolute(path: CString) -> Self {
+        Self { dir: None, path }
+    }
+
+    /// The side of a `path` that is relative to the program's directory descriptor `dirfd`.
+    ///
+    /// The supervisor takes a copy of `dirfd` ([`Call::take_fd`]), or opens the program's working
+    /// directory on the blocking pool for `AT_FDCWD`. It checks [`Call::ensure_valid`] afterwards,
+    /// because the tid may have been reused.
+    pub(super) async fn relative(call: &Call, dirfd: RawFd, path: CString) -> CallResult<Self> {
+        if dirfd != libc::AT_FDCWD {
+            return Ok(Self {
+                dir: Some(call.take_fd(dirfd)?),
+                path,
+            });
+        }
+
+        let tid = call.notif.tid;
+        let cwd = blocking(move || {
+            let path = format!("/proc/{tid}/cwd");
+            let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+            Ok(nix::fcntl::open(path.as_str(), flags, Mode::empty())?)
+        })
+        .await?;
+
+        if let Err(error) = call.ensure_valid() {
+            // The directory may be on a slow network filesystem, so it's closed on the blocking
+            // pool too.
+            let _ = blocking(move || {
+                drop(cwd);
+                Ok(())
+            })
+            .await;
+            return Err(error);
+        }
+
+        Ok(Self {
+            dir: Some(cwd),
+            path,
+        })
+    }
+
+    /// The side of a local `path` that the mapping didn't change, in an operation whose other path
+    /// the mapping changed, which the supervisor then executes for the program as the kernel
+    /// would. A relative path is relative to the program's directory descriptor `dirfd`, see
+    /// [`Self::relative`].
+    ///
+    /// An absolute path under `/proc` or `/dev` fails with `EXDEV`, because it may name the
+    /// program's own process, like `/proc/self/fd/3` or `/dev/fd/3` in
+    /// `linkat(AT_FDCWD, "/proc/self/fd/3", AT_FDCWD, "/mapped/x", AT_SYMLINK_FOLLOW)`, and the
+    /// supervisor would resolve it to its own process.
+    pub(super) async fn unchanged(call: &Call, dirfd: RawFd, path: CString) -> CallResult<Self> {
+        let bytes = path.as_bytes();
+        if !bytes.starts_with(b"/") {
+            return Self::relative(call, dirfd, path).await;
+        }
+        if bytes.starts_with(b"/proc/") || bytes.starts_with(b"/dev/") {
+            return Err(Errno::EXDEV.into());
+        }
+
+        Ok(Self::absolute(path))
+    }
+
+    pub(super) fn dirfd(&self) -> BorrowedFd<'_> {
+        self.dir.as_ref().map_or(AT_FDCWD, AsFd::as_fd)
+    }
+}
+
+impl TwoPathOp {
+    /// Executes the operation on the two paths. The descriptors of the sides are dropped on the
+    /// blocking pool too.
+    pub(super) async fn execute(self, old: Side, new: Side) -> Response {
+        match self {
+            Self::Rename { flags } => {
+                local_syscall(move || {
+                    let flags = rustix::fs::RenameFlags::from_bits_retain(flags);
+                    rustix::fs::renameat_with(
+                        old.dirfd(),
+                        old.path.as_c_str(),
+                        new.dirfd(),
+                        new.path.as_c_str(),
+                        flags,
+                    )
+                    .map(|()| 0)
+                })
+                .await
+            }
+            Self::Link { flags } => {
+                local_syscall(move || {
+                    linkat(
+                        old.dirfd(),
+                        old.path.as_c_str(),
+                        new.dirfd(),
+                        new.path.as_c_str(),
+                        AtFlags::from_bits_retain(flags),
+                    )
+                    .map(|()| 0)
+                })
+                .await
+            }
         }
     }
 }
