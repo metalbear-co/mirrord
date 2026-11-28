@@ -3,6 +3,7 @@
 use std::{
     mem,
     os::fd::{AsRawFd, BorrowedFd},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 /// The ioctls of a seccomp listener, see `seccomp_unotify(2)`, with libc's request numbers.
@@ -40,4 +41,37 @@ pub fn seccomp_notif_send(
     unsafe { seccomp_ioctl::send(listener.as_raw_fd(), response) }?;
 
     Ok(())
+}
+
+/// The disposition of `SIGPIPE` that this process was executed with, see [`original_sigpipe`].
+static ORIGINAL_SIGPIPE: AtomicUsize = AtomicUsize::new(libc::SIG_DFL);
+
+/// Runs [`record_original_sigpipe`] before `main`, so before the Rust runtime sets `SIGPIPE` to
+/// `SIG_IGN`. `#[unix_sigpipe]` and `-Zon-broken-pipe`, which would keep the disposition, aren't
+/// stable.
+#[used]
+#[unsafe(link_section = ".init_array")]
+static RECORD_ORIGINAL_SIGPIPE: extern "C" fn() = record_original_sigpipe;
+
+extern "C" fn record_original_sigpipe() {
+    // SAFETY: a zeroed `sigaction` is a valid value, which `sigaction` overwrites.
+    let mut action: libc::sigaction = unsafe { mem::zeroed() };
+    if unsafe { libc::sigaction(libc::SIGPIPE, std::ptr::null(), &mut action) } == 0 {
+        ORIGINAL_SIGPIPE.store(action.sa_sigaction, Ordering::Relaxed);
+    }
+}
+
+/// Returns the disposition of `SIGPIPE` that this process was executed with, `SIG_DFL` or
+/// `SIG_IGN`, because `execve` resets handlers.
+///
+/// The roles must restore it in the processes they execute, which would otherwise inherit the
+/// `SIG_IGN` of the Rust runtime, or the `SIG_DFL` that [`std::process::Command`] sets. A program
+/// started with `nohup`, for example, must keep ignoring it.
+pub fn original_sigpipe() -> libc::sighandler_t {
+    // The linker only takes an object file out of this crate's archive when something refers to
+    // one of its symbols, and `#[used]` doesn't count. This refers to the constructor, so that it's
+    // linked into every program that asks for the disposition.
+    std::hint::black_box(&RECORD_ORIGINAL_SIGPIPE);
+
+    ORIGINAL_SIGPIPE.load(Ordering::Relaxed)
 }
