@@ -161,7 +161,9 @@ impl<'a> HookManager<'a> {
         // on Go we use `replace_fast` since we don't use the original function.
         self.interceptor
             .replace_fast(function, NativePointer(detour))
-            .map_err(Into::into)
+            .map_err(|error| LayerError::Frida {
+                message: error.to_string(),
+            })
     }
 
     /// Resolve symbol in main module
@@ -212,7 +214,9 @@ impl<'a> HookManager<'a> {
         // on Go we use `replace_fast` since we don't use the original function.
         self.interceptor
             .replace_fast(function, NativePointer(detour))
-            .map_err(Into::into)
+            .map_err(|error| LayerError::Frida {
+                message: error.to_string(),
+            })
     }
 }
 

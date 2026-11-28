@@ -245,9 +245,14 @@ pub enum LayerError {
     #[error("mirrord-layer: `{0}`")]
     ResponseError(#[from] ResponseError),
 
+    /// Frida failed to hook a function.
     #[cfg(unix)]
-    #[error("mirrord-layer: Frida failed with `{0}`!")]
-    Frida(frida_gum::Error),
+    #[error("mirrord-layer: Frida failed with `{message}`!")]
+    Frida {
+        /// The message of the `frida_gum::Error`. The variant holds the message rather than the
+        /// error, so that only the crates that hook with Frida depend on Frida.
+        message: String,
+    },
 
     #[error("mirrord-layer: Failed to find export for name `{0}`!")]
     NoExportName(String),
@@ -773,13 +778,6 @@ impl From<HookError> for *mut c_char {
         let _ = i64::from(fail);
 
         ptr::null_mut()
-    }
-}
-
-#[cfg(unix)]
-impl From<frida_gum::Error> for LayerError {
-    fn from(err: frida_gum::Error) -> Self {
-        LayerError::Frida(err)
     }
 }
 
