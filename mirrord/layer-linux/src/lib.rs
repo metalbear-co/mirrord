@@ -26,6 +26,14 @@
 //! place, would be simpler, with no signals or exit status to pass on, but it wouldn't be the
 //! program's ancestor.
 //!
+//! The supervisor executes the path syscalls on remote files with the intproxy, and gives the
+//! program a dummy descriptor, an empty memfd, for each remote file that it opens. The filter traps
+//! the data syscalls on every descriptor, and the supervisor emulates those on dummies with the
+//! intproxy. This needs nothing from the machine, unlike FUSE. FUSE would keep the data in the
+//! kernel's page cache, but it needs `/dev/fuse` and a setuid helper or `CAP_SYS_ADMIN`, and
+//! cleanup of the mounts that a killed supervisor leaves behind. The cost is a trap per data
+//! syscall, even on local descriptors, of about 4.5 µs.
+//!
 //! The seccomp layer supports Linux 6.9 and newer, the first version with `PIDFD_THREAD` (see
 //! [`pidfd_open(2)`]). The supervisor needs it to read a thread's descriptors without races. The
 //! seccomp layer needs no privileges.

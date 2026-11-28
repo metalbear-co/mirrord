@@ -1,4 +1,4 @@
-//! Remote files: the dummy descriptors that stand for them.
+//! Remote files: the dummy descriptors and the emulation of their data syscalls.
 //!
 //! # Dummies
 //!
@@ -15,6 +15,38 @@
 //! memfd, the *anchor*, which doesn't delay the release. When the program releases the dummy (see
 //! [Release detection]), the supervisor closes the remote file (`CloseFileRequest`,
 //! `CloseDirRequest`).
+//!
+//! # Data syscalls
+//!
+//! The filter traps the data syscalls on every descriptor (see [`super::filter`]), and
+//! [`Remote::classify`] picks those on dummies. The others continue in the kernel: right away
+//! while no dummy exists, and otherwise once `readlink("/proc/<tid>/fd/<fd>")` shows that the
+//! descriptor isn't a dummy. The link shows the memfd's name, and the registry looks up the id in
+//! the name. The memfd's inode must also be the dummy's, because the program may have a memfd of
+//! its own with the same name.
+//!
+//! [`Remote::emulate`] emulates these syscalls with the intproxy:
+//!
+//! - `fstat`, and `newfstatat` and `statx` with `AT_EMPTY_PATH` and an empty or NULL path
+//!   (`XstatRequest` by descriptor), and `fstatfs` (`XstatFsRequestV2`).
+//! - `ftruncate`, `fchmod`, `fchown` and `futimens`, which is `utimensat` with a NULL path, or
+//!   with `AT_EMPTY_PATH` and an empty path, and on x86-64, `futimesat` with a NULL path (the
+//!   `Ftruncate`, `Fchmod`, `Fchown` and `Futimens` requests). A change of the mode, owner or times
+//!   of a directory fails with `EPERM` when the agent can't change the metadata of a directory
+//!   (see [`CallError::for_metadata_change`](super::CallError::for_metadata_change)). Limitation:
+//!   these changes reach the remote file even in the fs mode `read`, which keeps the writes to
+//!   remote paths local, as in the `LD_PRELOAD` layer. The kernel allows them on a descriptor that
+//!   is open only for reading, and the dummy doesn't record whether the configuration keeps a
+//!   write to its path local.
+//! - `fcntl(F_SETFL)`, which the supervisor executes on its own copy of the program's descriptor
+//!   to learn whether the writes append (see [`Dummy::set_status`]).
+//! - `fallocate` fails with `EOPNOTSUPP`, and the `f*xattr` syscalls fail with `ENOTSUP`.
+//!
+//! `fchownat`, `fchmodat2` and `faccessat2` with `AT_EMPTY_PATH` on dummies are path syscalls,
+//! which [`super::files`] emulates through [`Remote::lookup`].
+//!
+//! An error of the intproxy becomes the errno that the intproxy reports. Every request has a
+//! deadline ([`ProxyClient::request_in_time`]), after which the syscall fails with `EIO`.
 //!
 //! # Release detection
 //!
@@ -79,22 +111,41 @@ use std::{
     ffi::CStr,
     fmt::Display,
     fs::File,
-    io::Write,
-    os::fd::RawFd,
+    io::{self, Write},
+    os::fd::{OwnedFd, RawFd},
     path::{Path, PathBuf},
+    rc::Rc,
     time::Duration,
 };
 
-use mirrord_protocol::file::{CloseDirRequest, CloseFileRequest};
-use nix::sys::inotify::{InitFlags, Inotify};
+use mirrord_intproxy_protocol::IsLayerRequestWithResponse;
+use mirrord_protocol::{
+    RemoteResult,
+    file::{
+        CloseDirRequest, CloseFileRequest, FchmodRequest, FchownRequest, FtruncateRequest,
+        FutimensRequest, XstatFsRequestV2,
+    },
+};
+use nix::{
+    errno::Errno,
+    fcntl::{FcntlArg, OFlag, fcntl},
+    sys::inotify::{InitFlags, Inotify},
+};
 
 use self::{dir::DirState, registry::Registry};
-use super::proxy::ProxyClient;
+use super::{
+    Call, CallError, CallResult, Reply,
+    convert::{check_timespec, to_protocol_times, to_statfs},
+    notify::Response,
+    proxy::{FileTarget, ProxyClient},
+};
+use crate::sys;
 
 #[cfg(test)]
 mod tests;
 
 mod dir;
+mod file;
 mod registry;
 
 /// The prefix of the dummies' memfd names. `/proc/<pid>/fd/<n>` shows `/memfd:<name> (deleted)`.
@@ -180,6 +231,10 @@ pub struct Dummy {
     /// may differ from the remote file's, and `O_APPEND`, which the remote file has too.
     flags: i32,
 
+    /// Whether the program's description is in append mode, which `fcntl(F_SETFL)` changes (see
+    /// [`Dummy::set_status`]).
+    appending: Cell<bool>,
+
     /// The supervisor's own description of the memfd (see the module's docs).
     anchor: File,
 
@@ -202,6 +257,10 @@ impl Dummy {
     pub fn is_dir(&self) -> bool {
         self.dir.is_some()
     }
+
+    fn writable(&self) -> bool {
+        matches!(self.flags & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR)
+    }
 }
 
 impl std::fmt::Debug for Dummy {
@@ -215,7 +274,26 @@ impl std::fmt::Debug for Dummy {
     }
 }
 
-/// The registry of dummies.
+/// How [`Call::triage`] proceeds with a trapped syscall (see [`Remote::classify`]).
+pub enum Classified {
+    /// The syscall isn't a data syscall, for example a path syscall with a path, so another
+    /// handler takes it.
+    Other,
+
+    /// A data syscall on local descriptors, which continues in the kernel.
+    Continue,
+
+    /// A data syscall on a dummy, which the supervisor [emulates](Remote::emulate).
+    Dummy(DummyOp),
+}
+
+/// The dummies that a data syscall operates on.
+pub enum DummyOp {
+    /// A syscall on one descriptor.
+    One(Rc<Dummy>),
+}
+
+/// The registry of dummies, and the emulation of their data syscalls.
 pub struct Remote {
     proxy: ProxyClient,
 
@@ -254,6 +332,236 @@ impl Remote {
             warned_unwatched: Cell::new(false),
             warned_no_leases: Cell::new(false),
         }
+    }
+
+    /// Classifies a trapped syscall: [`Classified::Dummy`] if it's a data syscall on a dummy.
+    ///
+    /// Some path syscalls may operate on a descriptor: `newfstatat` and `statx` with
+    /// `AT_EMPTY_PATH` and an empty or NULL path, and `utimensat` with a NULL path, or with
+    /// `AT_EMPTY_PATH` and an empty path. glibc's `fstat`, for example, is
+    /// `newfstatat(fd, "", AT_EMPTY_PATH)`. These syscalls are [`Classified::Dummy`] when they
+    /// operate on a dummy, and they continue when they operate on another descriptor. With a path,
+    /// or while there are no dummies, they are [`Classified::Other`]. On x86-64, `futimesat` with a
+    /// NULL path is [`Classified::Dummy`] on a dummy too, and [`Classified::Other`] otherwise.
+    pub fn classify(&self, call: &Call) -> Classified {
+        let nr = call.notif.nr;
+        // The index of the flags argument of the path syscalls that may operate on the descriptor
+        // in their first argument, with the path in their second argument.
+        let flags_arg = match nr {
+            libc::SYS_newfstatat | libc::SYS_utimensat => Some(3),
+            libc::SYS_statx => Some(2),
+            _ => None,
+        };
+
+        if let Some(flags_arg) = flags_arg {
+            if !self.has_dummies() || !call.has_empty_path(flags_arg) {
+                return Classified::Other;
+            }
+            return match self.lookup(call.notif.tid, call.arg(0) as RawFd) {
+                Some(dummy) => Classified::Dummy(DummyOp::One(dummy)),
+                None => Classified::Continue,
+            };
+        }
+
+        // `futimesat` with a NULL path operates on its descriptor too. On another descriptor, the
+        // path syscall's handler leaves it to the kernel.
+        #[cfg(target_arch = "x86_64")]
+        if nr == libc::SYS_futimesat
+            && call.arg(1) == 0
+            && self.has_dummies()
+            && let Some(dummy) = self.lookup(call.notif.tid, call.arg(0) as RawFd)
+        {
+            return Classified::Dummy(DummyOp::One(dummy));
+        }
+
+        let fd_arg = match nr {
+            libc::SYS_fstat
+            | libc::SYS_fstatfs
+            | libc::SYS_ftruncate
+            | libc::SYS_fchmod
+            | libc::SYS_fchown
+            | libc::SYS_fallocate
+            | libc::SYS_fgetxattr
+            | libc::SYS_fsetxattr
+            | libc::SYS_flistxattr
+            | libc::SYS_fremovexattr => 0,
+            libc::SYS_fcntl if call.arg(1) as i32 == libc::F_SETFL => 0,
+            _ => return Classified::Other,
+        };
+
+        match self.lookup(call.notif.tid, call.arg(fd_arg) as RawFd) {
+            Some(dummy) => Classified::Dummy(DummyOp::One(dummy)),
+            None => Classified::Continue,
+        }
+    }
+
+    /// Emulates a data syscall on a dummy. The reply holds the results to write into the program's
+    /// memory (see [`Reply`]).
+    pub async fn emulate(&self, call: &Call, op: DummyOp) -> Reply {
+        let result = match op {
+            DummyOp::One(dummy) => self.emulate_one(call, &dummy).await,
+        };
+
+        match result {
+            Ok(reply) => reply,
+            Err(error) => Response::error(error).into(),
+        }
+    }
+
+    /// Sends a request on the remote file of a dummy, see [`ProxyClient::file_request`].
+    async fn request<R, T>(&self, request: R) -> CallResult<T>
+    where
+        R: IsLayerRequestWithResponse<Response = RemoteResult<T>> + std::fmt::Debug,
+    {
+        self.proxy
+            .file_request(request, FileTarget::Descriptor)
+            .await
+    }
+
+    /// Emulates a syscall on one dummy, see [`Self::emulate`]. Fails with the errno of the
+    /// syscall, which [`Self::emulate`] replies.
+    async fn emulate_one(&self, call: &Call, dummy: &Rc<Dummy>) -> CallResult<Reply> {
+        let arg = |i| call.arg(i);
+        let fd = dummy.file.fd;
+        let futimens = async |times| -> CallResult<Reply> {
+            self.request(FutimensRequest {
+                fd,
+                times: to_protocol_times(times),
+            })
+            .await
+            .map_err(CallError::for_metadata_change)?;
+            Ok(Response::Return(0).into())
+        };
+
+        let reply = match call.notif.nr {
+            libc::SYS_fstat => self.stat(dummy, arg(1), None).await?,
+            libc::SYS_newfstatat => self.stat(dummy, arg(2), None).await?,
+            libc::SYS_statx => self.stat(dummy, arg(4), Some(arg(3) as u32)).await?,
+            libc::SYS_fstatfs => {
+                let statfs = self.request(XstatFsRequestV2 { fd }).await?;
+                Reply {
+                    response: Response::Return(0),
+                    writes: vec![(arg(1), sys::as_bytes(&to_statfs(&statfs.metadata)).to_vec())],
+                }
+            }
+            libc::SYS_ftruncate => {
+                let length = arg(1) as i64;
+                if length < 0 || dummy.dir.is_some() || !dummy.writable() {
+                    return Err(Errno::EINVAL.into());
+                }
+                self.request(FtruncateRequest { fd, length }).await?;
+                Response::Return(0).into()
+            }
+            libc::SYS_fchmod => {
+                let mode = arg(1) as u32 & 0o7777;
+                self.request(FchmodRequest { fd, mode })
+                    .await
+                    .map_err(CallError::for_metadata_change)?;
+                Response::Return(0).into()
+            }
+            libc::SYS_fchown => {
+                self.request(FchownRequest {
+                    fd,
+                    owner: arg(1) as u32,
+                    group: arg(2) as u32,
+                })
+                .await
+                .map_err(CallError::for_metadata_change)?;
+                Response::Return(0).into()
+            }
+            libc::SYS_utimensat => {
+                let times = if arg(2) == 0 {
+                    None
+                } else {
+                    let times: [libc::timespec; 2] = call.mem.read_value(arg(2))?;
+                    call.ensure_valid()?;
+                    times.iter().try_for_each(check_timespec)?;
+                    Some(times)
+                };
+                futimens(times).await?
+            }
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_futimesat => {
+                let times = if arg(2) == 0 {
+                    None
+                } else {
+                    let [atime, mtime]: [libc::timeval; 2] = call.mem.read_value(arg(2))?;
+                    call.ensure_valid()?;
+                    Some([
+                        super::convert::timeval_to_timespec(atime)?,
+                        super::convert::timeval_to_timespec(mtime)?,
+                    ])
+                };
+                futimens(times).await?
+            }
+            libc::SYS_fcntl => dummy.set_status(call).into(),
+            libc::SYS_fallocate => return Err(Errno::EOPNOTSUPP.into()),
+            libc::SYS_fgetxattr
+            | libc::SYS_fsetxattr
+            | libc::SYS_flistxattr
+            | libc::SYS_fremovexattr => {
+                return Err(Errno::ENOTSUP.into());
+            }
+            nr => {
+                tracing::error!(nr, "unexpected data syscall on a dummy");
+                return Err(Errno::ENOSYS.into());
+            }
+        };
+
+        Ok(reply)
+    }
+}
+
+impl Dummy {
+    /// `fcntl(F_SETFL)` on the dummy. The supervisor executes it on a copy of the program's
+    /// descriptor, so that it learns the new status flags of the description, and with them
+    /// whether the writes append.
+    ///
+    /// The remote file keeps the `O_APPEND` that the program opened it with (see the module's
+    /// docs).
+    fn set_status(&self, call: &Call) -> Response {
+        let flags = call.arg(2) as libc::c_int;
+        let set = |fd: &OwnedFd| {
+            fcntl(fd, FcntlArg::F_SETFL(OFlag::from_bits_retain(flags)))?;
+            fcntl(fd, FcntlArg::F_GETFL)
+        };
+
+        match call.take_fd(call.arg(0) as RawFd) {
+            Ok(fd) => match set(&fd) {
+                Ok(status) => {
+                    let appending = status & libc::O_APPEND != 0;
+                    self.appending.set(appending);
+                    Response::Return(0)
+                }
+                Err(error) => Response::error(io::Error::from(error)),
+            },
+            // The kernel then executes the call, and the dummy takes the `O_APPEND` that the
+            // program asks for, which is the result unless the kernel rejects another flag.
+            Err(error) => {
+                tracing::debug!(%error, "failed to take a dummy for `F_SETFL`");
+                let appending = flags & libc::O_APPEND != 0;
+                self.appending.set(appending);
+                Response::Continue
+            }
+        }
+    }
+}
+
+impl Call {
+    /// Whether the path in the second argument makes an `*at` syscall operate on the descriptor
+    /// in its first argument, with the flags in the argument at the index `flags_arg`.
+    fn has_empty_path(&self, flags_arg: usize) -> bool {
+        let nr = self.notif.nr;
+        let flags = self.arg(flags_arg) as i32;
+        let addr = self.arg(1);
+        if addr == 0 {
+            // `futimens`, and `statx` and `newfstatat` with `AT_EMPTY_PATH` since Linux 6.11.
+            return nr == libc::SYS_utimensat
+                || (matches!(nr, libc::SYS_statx | libc::SYS_newfstatat)
+                    && flags & libc::AT_EMPTY_PATH != 0);
+        }
+
+        flags & libc::AT_EMPTY_PATH != 0 && matches!(self.mem.read_value::<u8>(addr), Ok(0))
     }
 }
 

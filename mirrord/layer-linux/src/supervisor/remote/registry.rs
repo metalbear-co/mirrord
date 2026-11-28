@@ -120,6 +120,7 @@ impl Remote {
             dev: stat.st_dev,
             ino: stat.st_ino,
             flags,
+            appending: Cell::new(flags & libc::O_APPEND != 0),
             anchor,
             dir,
         });

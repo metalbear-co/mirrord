@@ -560,8 +560,8 @@ impl State {
             match listener.recv().await {
                 Ok(Some(notif)) => {
                     let call = Call::new(self.clone(), listener.clone(), notif);
-                    if call.triage() {
-                        tokio::task::spawn_local(call.handle_file());
+                    if let Some(dummy) = call.triage() {
+                        tokio::task::spawn_local(call.handle_file(dummy));
                     }
                 }
                 Ok(None) => {
@@ -662,27 +662,40 @@ impl Call {
     }
 
     /// Decides how to handle the trapped syscall, right after the supervisor has received it, on
-    /// the runtime's thread. Returns whether [`Self::handle_file`] handles it: a path syscall
-    /// doesn't continue in the kernel right away.
-    fn triage(&self) -> bool {
+    /// the runtime's thread. Returns what [`Self::handle_file`] needs when the syscall doesn't
+    /// continue in the kernel right away: [`None`] for a path syscall, or the operation of a data
+    /// syscall on a dummy.
+    ///
+    /// A data syscall, which is trapped on every descriptor, continues right away unless the
+    /// descriptor is the dummy of a remote file.
+    fn triage(&self) -> Option<Option<remote::DummyOp>> {
         let notif = self.notif;
         tracing::trace!(tid = notif.tid, nr = notif.nr, args = ?notif.args, "trapped syscall");
 
+        match self.state.remote.classify(self) {
+            remote::Classified::Dummy(op) => return Some(Some(op)),
+            remote::Classified::Continue => {
+                self.respond(Response::Continue);
+                return None;
+            }
+            remote::Classified::Other => {}
+        }
+
         // When the fs configuration keeps every file local, the path syscalls continue too.
         if filter::is_path_syscall(notif.nr) && self.state.setup.fs_hooks_enabled() {
-            true
+            Some(None)
         } else {
             self.respond(Response::Continue);
-            false
+            None
         }
     }
 
     /// Executes a file syscall, and delivers its result.
     ///
-    /// The supervisor can't undo the file syscalls that it executes, the path syscalls. It
-    /// executes them through the intproxy, on the blocking pool, or with
-    /// `SECCOMP_IOCTL_NOTIF_ADDFD`, and a signal doesn't interrupt a local syscall on a regular
-    /// file either. So they behave as on a hard NFS mount (`TASK_KILLABLE`): the thread
+    /// The supervisor can't undo the file syscalls that it executes: the path syscalls, and the
+    /// data syscalls on dummies. It executes them through the intproxy, on the blocking pool, or
+    /// with `SECCOMP_IOCTL_NOTIF_ADDFD`, and a signal doesn't interrupt a local syscall on a
+    /// regular file either. So they behave as on a hard NFS mount (`TASK_KILLABLE`): the thread
     /// is held until the operation completes, or until an intproxy request misses its deadline and
     /// the syscall fails with `EIO`, see [`ProxyClient::request_in_time`]. Signals, stops and
     /// debuggers wait meanwhile, and reach the thread right after the reply, see [`wait`]. So the
@@ -692,8 +705,15 @@ impl Call {
     /// Only a fatal signal ends the hold early, and the operation is then dropped, as the kernel
     /// drops the result of a killed syscall, see [`Self::gone`]. Only the creation of a remote file
     /// finishes, so that the file gets its mode, see [`files`].
-    async fn handle_file(self) {
-        let operation = async { self.handle_path().await.into() };
+    ///
+    /// * `dummy` - the operation of a data syscall on a dummy, or [`None`] for a path syscall.
+    async fn handle_file(self, dummy: Option<remote::DummyOp>) {
+        let operation = async {
+            match dummy {
+                Some(op) => self.state.remote.emulate(&self, op).await,
+                None => self.handle_path().await.into(),
+            }
+        };
         let reply = tokio::select! {
             biased;
             reply = self.catching(operation) => reply,
@@ -871,6 +891,11 @@ where
 
 /// How a syscall completes: the response, and the results to write into the program's memory
 /// right before it.
+///
+/// The data syscalls on remote files defer their writes, like the buffer of a `stat`, to the
+/// delivery, which does the validity check, the writes and the response in one step. So no
+/// handler has to place the check right before its writes itself, and the results of a thread
+/// that is gone are never written.
 #[derive(Debug)]
 pub struct Reply {
     pub response: Response,
