@@ -4529,6 +4529,7 @@ dependencies = [
  "layer-linux-apps-common",
  "libc",
  "nix 0.31.3",
+ "rustix 1.1.6",
  "strum_macros 0.27.2",
 ]
 

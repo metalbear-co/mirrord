@@ -6,7 +6,11 @@
 //! every platform, so on the others the library is empty, and each program is an empty program.
 #![cfg(target_os = "linux")]
 
+pub mod faked_address_lengths;
+pub mod mmsg_read_only_entry;
 mod net;
+pub mod recvmmsg_wait;
+pub mod sendmmsg_local_and_remote;
 
 use layer_linux_apps_common::arm_watchdog;
 
