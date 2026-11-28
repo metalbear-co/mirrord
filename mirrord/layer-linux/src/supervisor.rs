@@ -89,7 +89,7 @@ use tokio::{
 use self::{
     launch::{Launch, Launched, RealTimer, Restore, Starter},
     memory::Memory,
-    net::Net,
+    net::{Handled, Net},
     notify::{Listener, Notification, Response},
     proxy::ProxyClient,
     skip::Skipped,
@@ -853,10 +853,10 @@ impl Call {
 
     /// Executes a socket syscall, and delivers its result. See [`net`] for how it waits.
     async fn handle_socket(self) {
-        let reply = self
-            .catching(async { self.state.net.handle(&self).await.into() })
-            .await;
-        self.deliver(reply);
+        match self.catching(self.state.net.handle(&self)).await {
+            Handled::Respond(response) => self.respond(response),
+            Handled::Delivered => {}
+        }
     }
 
     /// Executes a file syscall, and delivers its result.
@@ -904,7 +904,10 @@ impl Call {
     /// must not leave the program's thread waiting forever.
     ///
     /// Not an `async fn`, which would store the handler's future twice.
-    fn catching(&self, handler: impl Future<Output = Reply>) -> impl Future<Output = Reply> {
+    fn catching<T: From<Response>>(
+        &self,
+        handler: impl Future<Output = T>,
+    ) -> impl Future<Output = T> {
         let Notification { tid, nr, .. } = self.notif;
         AssertUnwindSafe(handler).catch_unwind().map(move |result| {
             result.unwrap_or_else(|_| {

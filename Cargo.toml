@@ -174,7 +174,7 @@ clap_complete = "4.4.1"
 containerd-client = "0.9"
 crossterm = { version = "0.29.0", features = ["event-stream"] }
 ctor = "0.2"
-derive_more = { version = "2.0.1", features = ["eq", "from", "into", "deref", "display"] }
+derive_more = { version = "2.0.1", features = ["eq", "display", "from", "into", "deref"] }
 dns-lookup = "3"
 dotenvy = "0.15"
 drain = "0.1"
