@@ -40,6 +40,12 @@
 //! in the syscalls that return them. It learns from `sock_diag`, or from `/proc/net` where netlink
 //! isn't available, when a socket is destroyed, and then closes its connections in the intproxy.
 //!
+//! The supervisor subscribes, in the intproxy, to the ports that the program listens on and that
+//! `feature.network.incoming` selects. The intproxy then connects to the program's listener for
+//! each connection that the remote receives. The supervisor executes the accepts on such a
+//! listener itself, to fake the remote addresses of the connections, and undoes the subscription
+//! once `sock_diag` reports the listener destroyed.
+//!
 //! The seccomp layer supports Linux 6.9 and newer, the first version with `PIDFD_THREAD` (see
 //! [`pidfd_open(2)`]). The supervisor needs it to read a thread's descriptors without races. The
 //! seccomp layer needs no privileges.

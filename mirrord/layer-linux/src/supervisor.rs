@@ -345,8 +345,15 @@ unsafe fn run(
         // (see `net::selection`), so it executes the receives whenever the filter traps the
         // outgoing traffic, see `net`.
         receives: true,
+        incoming: setup.handles_incoming(),
         ipv6: setup.layer_config().feature.network.ipv6,
     };
+    if !traps.incoming {
+        tracing::info!(
+            targetless = setup.targetless(),
+            "the incoming traffic is off, the program's listeners stay local"
+        );
+    }
 
     // SAFETY: the caller guarantees it.
     let (launched, starter, listener) = match unsafe {
@@ -513,11 +520,11 @@ fn serve(
         // The watches of `SIGCHLD` and of the sockets start before the program runs, so that the
         // supervisor misses no `SIGCHLD`, and sees every socket of the program that is destroyed.
         let mut sigchld = signal(SignalKind::child()).context("failed to watch SIGCHLD")?;
-        // Only the syscalls that the filter traps for the outgoing traffic create states of
-        // sockets, so the supervisor watches the sockets only when the filter traps them.
-        // Otherwise it would wake for every socket that is destroyed in the network namespace,
-        // and none of them would have a state.
-        let sock_events = traps.outgoing.then(sockdiag::open);
+        // Only the syscalls that the filter traps for the outgoing and the incoming traffic
+        // create states of sockets, so the supervisor watches the sockets only when the filter
+        // traps them. Otherwise it would wake for every socket that is destroyed in the network
+        // namespace, and none of them would have a state.
+        let sock_events = (traps.outgoing || traps.incoming).then(sockdiag::open);
 
         let wrapper = from_wrapper.wrapper.as_fd();
         let reaper = Reaper {

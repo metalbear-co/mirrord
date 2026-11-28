@@ -40,8 +40,10 @@ fn checks_are_disjoint() {
         NOTIFY_PATHS,
         LEGACY_PATHS,
         NOTIFY_EXEC,
-        NOTIFY_NET,
+        NOTIFY_ADDRESSES,
+        NOTIFY_OUTGOING,
         NOTIFY_RECV,
+        NOTIFY_INCOMING,
         &[SEND_WITH_ADDRESS, RECV_WITH_ADDRESS],
         DENY,
         &[libc::SYS_mmap, libc::SYS_socket],
@@ -106,6 +108,7 @@ const ALL: Traps = Traps {
     data: true,
     outgoing: true,
     receives: true,
+    incoming: true,
     ipv6: true,
 };
 
@@ -118,8 +121,10 @@ fn every_syscall_gets_its_action() {
         NOTIFY_PATHS,
         LEGACY_PATHS,
         NOTIFY_EXEC,
-        NOTIFY_NET,
+        NOTIFY_ADDRESSES,
+        NOTIFY_OUTGOING,
         NOTIFY_RECV,
+        NOTIFY_INCOMING,
     ]
     .into_iter()
     .flatten()
@@ -217,6 +222,7 @@ fn receives_are_trapped_only_for_datagrams() {
         data: false,
         outgoing: true,
         receives,
+        incoming: false,
         ipv6: true,
     };
     let streams_only = build(outgoing(false));
@@ -241,14 +247,15 @@ fn receives_are_trapped_only_for_datagrams() {
         run(&datagrams, libc::SYS_recvfrom, [3, 0, 0, 0, 0, 0]),
         allow
     );
-    let no_outgoing = Traps {
+    let incoming_only = Traps {
         data: false,
         outgoing: false,
         receives: true,
+        incoming: true,
         ipv6: true,
     };
     assert_eq!(
-        run(&build(no_outgoing), libc::SYS_recvmsg, with_address),
+        run(&build(incoming_only), libc::SYS_recvmsg, with_address),
         allow
     );
 }

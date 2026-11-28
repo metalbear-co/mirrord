@@ -5,6 +5,10 @@
 //! traffic reaches, so that a program can bind a UDP socket to an address of the pod, for example
 //! before it sends datagrams through the remote.
 //!
+//! The supervisor handles these syscalls only when the incoming mode isn't `off` and the run has a
+//! target (see [`LayerSetup::handles_incoming`]). The `LD_PRELOAD` layer keeps the listeners of a
+//! targetless run local too, because no service exposes a targetless agent.
+//!
 //! # Bind
 //!
 //! The supervisor binds a TCP socket that the program binds to a port other than 0, and a UDP
@@ -87,16 +91,17 @@
 //! once it has delivered the connection, because a connection that isn't delivered goes to the
 //! next accept, which may return the real addresses.
 //!
-//! The supervisor dequeues a connection only on its runtime's thread, with a zero-timeout `poll`
-//! and then `accept4`, so its `accept4` never blocks, even when many threads accept on one
-//! listener. That holds only while the kernel never executes an accept on the listener for the
-//! program, because such an accept would take the connection between the `poll` and the
-//! `accept4`. So the supervisor keeps emulating the accepts on a listener for as long as the
-//! listener lives, even after its subscription has failed. When the supervisor can't take the
-//! socket of an accept, for example because the process isn't dumpable, it can't tell whether the
-//! socket is a listener whose accepts it emulates. So while the supervisor emulates the accepts on
-//! any listener, an accept whose socket it can't take fails with the error of `pidfd_getfd`, such
-//! as `EPERM`.
+//! Every accept on the listener goes through the supervisor, because the filter traps `accept` and
+//! `accept4` on every socket, even in forked children and on duplicated descriptors. The
+//! supervisor dequeues a connection only on its runtime's thread, with a zero-timeout `poll` and
+//! then `accept4`, so its `accept4` never blocks, even when many threads accept on one listener.
+//! That holds only while the kernel never executes an accept on the listener for the program,
+//! because such an accept would take the connection between the `poll` and the `accept4`. So the
+//! supervisor keeps emulating the accepts on a listener for as long as the listener lives, even
+//! after its subscription has failed. When the supervisor can't take the socket of an accept, for
+//! example because the process isn't dumpable, it can't tell whether the socket is a listener
+//! whose accepts it emulates. So while the supervisor emulates the accepts on any listener, an
+//! accept whose socket it can't take fails with the error of `pidfd_getfd`, such as `EPERM`.
 //!
 //! An emulated accept behaves as follows:
 //!
@@ -133,10 +138,13 @@
 //! - A bind to an address that another socket of the program requested fails only when the kernel
 //!   refuses the other socket's real address, so two listeners with `SO_REUSEPORT` share the
 //!   address. The `LD_PRELOAD` layer always fails such a bind with `EADDRINUSE`.
+//! - With the incoming mode `off`, or without a target, the kernel executes the binds, where the
+//!   `LD_PRELOAD` layer still binds a similar address.
 //! - The faked addresses of an accepted connection take the listener's family, where the
 //!   `LD_PRELOAD` layer writes them in the family of the remote address, for example a
 //!   `sockaddr_in6` for an IPv4 listener in an IPv6 cluster.
 //!
+//! [`LayerSetup::handles_incoming`]: mirrord_layer_lib::setup::LayerSetup::handles_incoming
 //! [`LayerSetup::ignores_incoming_bind`]: mirrord_layer_lib::setup::LayerSetup::ignores_incoming_bind
 //! [`LayerSetup::is_debugger_port`]: mirrord_layer_lib::setup::LayerSetup::is_debugger_port
 //! [`LayerSetup::port_not_in_target`]: mirrord_layer_lib::setup::LayerSetup::port_not_in_target

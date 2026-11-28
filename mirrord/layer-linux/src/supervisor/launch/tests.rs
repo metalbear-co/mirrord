@@ -38,6 +38,7 @@ pub(in crate::supervisor) unsafe fn launch_ready(command: &[&str]) -> (Launched,
         data: true,
         outgoing: true,
         receives: true,
+        incoming: true,
         ipv6: true,
     };
     // SAFETY: the caller guarantees it.

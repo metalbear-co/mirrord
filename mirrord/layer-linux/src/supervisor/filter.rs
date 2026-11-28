@@ -12,14 +12,20 @@
 //!   every file local, no file is ever remote, so the filter lets the data syscalls through;
 //! - `execve` and `execveat` ([`NOTIFY_EXEC`]), which change the program of a process, and with it
 //!   whether the supervisor skips the process, see [`super::skip`]. They always continue;
-//! - the socket syscalls that take or return an address ([`NOTIFY_NET`]), see [`super::net`]:
-//!   `sendto` and `recvfrom` only with an address, which BPF checks, and `sendmsg`, `recvmsg`,
-//!   `sendmmsg` and `recvmmsg` always, because BPF can't look into a `msghdr`. The supervisor
-//!   needs them to fake the addresses of the remote traffic. When the outgoing configuration
-//!   keeps all the traffic local, the filter lets them through. The receives
-//!   ([`NOTIFY_RECV`]) only fake the sources of datagrams, but the program may receive datagrams
-//!   from the remote even with `udp` off: the replies to its datagrams to port 53, see
-//!   [`super::net`].
+//! - the socket syscalls that take or return an address, see [`super::net`], which the supervisor
+//!   needs to fake the addresses of the remote traffic. When it handles the outgoing or the
+//!   incoming traffic, the filter traps `connect`, `getsockname` and `getpeername`
+//!   ([`NOTIFY_ADDRESSES`]). For the outgoing traffic ([`NOTIFY_OUTGOING`]), the filter traps
+//!   `sendto` only with an address, which BPF checks, and always traps `sendmsg` and `sendmmsg`,
+//!   because BPF can't look into a `msghdr`. On the receives ([`NOTIFY_RECV`]), the supervisor only
+//!   fakes the sources of datagrams, so the filter traps them only with the outgoing traffic:
+//!   `recvfrom` only with an address, and `recvmsg` and `recvmmsg` always. The outgoing traffic may
+//!   receive datagrams from the remote even with `udp` off: the replies to the program's datagrams
+//!   to port 53, see [`super::net`].
+//!   For the incoming traffic ([`NOTIFY_INCOMING`]), the filter traps `bind`, `listen`, `accept`
+//!   and `accept4` on every socket, so that every accept on a listener goes through the supervisor,
+//!   see [`super::net`]. When the configuration keeps the outgoing or the incoming traffic local,
+//!   the filter lets its syscalls through.
 //!
 //! The filter lets every other syscall through. It lets `close`, `dup*`, `fcntl`, `flock`, `ioctl`
 //! and `fsync` through on purpose (see [`super::remote`] for what they do on dummies), and `send`
@@ -169,33 +175,50 @@ pub fn is_path_syscall(nr: libc::c_long) -> bool {
 /// The syscalls that execute another program, see [`super::skip`].
 pub const NOTIFY_EXEC: &[libc::c_long] = &[libc::SYS_execve, libc::SYS_execveat];
 
-/// The socket syscalls that always go to the supervisor, see [`super::net`].
-const NOTIFY_NET: &[libc::c_long] = &[
+/// The socket syscalls that go to the supervisor for the outgoing and for the incoming traffic,
+/// see [`super::net`].
+const NOTIFY_ADDRESSES: &[libc::c_long] = &[
     libc::SYS_connect,
     libc::SYS_getsockname,
     libc::SYS_getpeername,
-    libc::SYS_sendmsg,
-    libc::SYS_sendmmsg,
 ];
 
-/// The receives that always go to the supervisor when it fakes the sources of datagrams, see
+/// The socket syscalls that always go to the supervisor for the outgoing traffic, see
 /// [`super::net`].
+const NOTIFY_OUTGOING: &[libc::c_long] = &[libc::SYS_sendmsg, libc::SYS_sendmmsg];
+
+/// The receives that always go to the supervisor when it fakes the sources of datagrams of the
+/// outgoing traffic, see [`super::net`].
 const NOTIFY_RECV: &[libc::c_long] = &[libc::SYS_recvmsg, libc::SYS_recvmmsg];
 
-/// The socket syscall that goes to the supervisor only when its address argument, `args[4]`,
-/// isn't NULL, see [`super::net`].
+/// The socket syscall that goes to the supervisor for the outgoing traffic only when its address
+/// argument, `args[4]`, isn't NULL, see [`super::net`].
 const SEND_WITH_ADDRESS: libc::c_long = libc::SYS_sendto;
 
 /// The receive that goes to the supervisor only when its address argument, `args[4]`, isn't
-/// NULL, and when the supervisor fakes the sources of datagrams, see [`super::net`].
+/// NULL, and when the supervisor fakes the sources of datagrams of the outgoing traffic, see
+/// [`super::net`].
 const RECV_WITH_ADDRESS: libc::c_long = libc::SYS_recvfrom;
+
+/// The socket syscalls that go to the supervisor for the incoming traffic, see [`super::net`].
+const NOTIFY_INCOMING: &[libc::c_long] = &[
+    libc::SYS_bind,
+    libc::SYS_listen,
+    libc::SYS_accept,
+    libc::SYS_accept4,
+];
 
 /// Whether the syscall is a trapped socket syscall, see [`super::net`].
 pub fn is_socket_syscall(nr: libc::c_long) -> bool {
-    NOTIFY_NET.contains(&nr)
-        || NOTIFY_RECV.contains(&nr)
-        || nr == SEND_WITH_ADDRESS
-        || nr == RECV_WITH_ADDRESS
+    [
+        NOTIFY_ADDRESSES,
+        NOTIFY_OUTGOING,
+        NOTIFY_RECV,
+        NOTIFY_INCOMING,
+        &[SEND_WITH_ADDRESS, RECV_WITH_ADDRESS],
+    ]
+    .iter()
+    .any(|syscalls| syscalls.contains(&nr))
 }
 
 /// Which syscalls the filter traps, see the module's docs.
@@ -210,6 +233,9 @@ pub struct Traps {
     /// The receives of the outgoing traffic ([`NOTIFY_RECV`] and [`RECV_WITH_ADDRESS`]), which
     /// the filter traps only together with [`Traps::outgoing`].
     pub receives: bool,
+
+    /// The socket syscalls of the incoming traffic.
+    pub incoming: bool,
 
     /// Whether the program may create IPv6 sockets, `feature.network.ipv6`. Without it,
     /// `socket(AF_INET6, ...)` of a stream, a datagram or a sequenced-packet socket goes to the
@@ -255,10 +281,13 @@ pub fn build(traps: Traps) -> Vec<libc::sock_filter> {
     let ret_notify = stmt(RET, libc::SECCOMP_RET_USER_NOTIF);
     let ret_enosys = stmt(RET, libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32);
 
+    let trap_net = traps.outgoing || traps.incoming;
     let trap_receives = traps.outgoing && traps.receives;
     let data = if traps.data { NOTIFY_DATA } else { &[] };
-    let net = if traps.outgoing { NOTIFY_NET } else { &[] };
+    let addresses = if trap_net { NOTIFY_ADDRESSES } else { &[] };
+    let outgoing = if traps.outgoing { NOTIFY_OUTGOING } else { &[] };
     let receives = if trap_receives { NOTIFY_RECV } else { &[] };
+    let incoming = if traps.incoming { NOTIFY_INCOMING } else { &[] };
 
     // The checks of the syscalls, each of which expects the syscall number in the accumulator,
     // and ends with a return.
@@ -267,14 +296,16 @@ pub fn build(traps: Traps) -> Vec<libc::sock_filter> {
         .chain(NOTIFY_PATHS)
         .chain(LEGACY_PATHS)
         .chain(NOTIFY_EXEC)
-        .chain(net)
+        .chain(addresses)
+        .chain(outgoing)
         .chain(receives)
+        .chain(incoming)
         .map(|&nr| (nr as u32, vec![ret_notify]))
         .collect();
     checks.extend(DENY.iter().map(|&nr| (nr as u32, vec![ret_enosys])));
 
     let mut socket = Vec::new();
-    if traps.outgoing {
+    if trap_net {
         // `socket(_, _, IPPROTO_MPTCP)` fails with `EPROTONOSUPPORT`.
         socket.extend([
             stmt(LOAD, data_arg_lo(2)),

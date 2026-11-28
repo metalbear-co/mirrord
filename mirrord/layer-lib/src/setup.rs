@@ -366,6 +366,13 @@ impl LayerSetup {
             || incoming.ignore_ports.contains(&port)
     }
 
+    /// Whether the layer handles the incoming traffic: the incoming mode isn't `off`, and the run
+    /// has a target. No service exposes a targetless agent, so a targetless run keeps its
+    /// listeners local.
+    pub fn handles_incoming(&self) -> bool {
+        !self.incoming_config().mode.is_off() && !self.targetless()
+    }
+
     pub fn outgoing_selector(&self) -> &OutgoingSelector {
         &self.outgoing_selector
     }
