@@ -1,0 +1,11 @@
+{
+    "feature": {
+        "network": {
+            "outgoing": {
+                "filter": {
+                    "remote": ["remote.test:80"]
+                }
+            }
+        }
+    }
+}

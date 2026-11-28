@@ -1,0 +1,11 @@
+{
+    "feature": {
+        "network": {
+            "outgoing": {
+                "filter": {
+                    "remote": ["192.0.2.0/24"]
+                }
+            }
+        }
+    }
+}

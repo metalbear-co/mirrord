@@ -51,6 +51,22 @@ TESTS = {
         "apps": ["dlopen-cgo"],
         "target_compatible_with": LINUX_ONLY,
     },
+    "dns": {
+        "apps": [
+            "dns:addresses",
+            "dns:connect",
+            "dns:resolve",
+        ],
+        "configs": [
+            "dns_filter_local.json",
+            "dns_filter_remote.json",
+            "outgoing_filter_remote_name.json",
+            "outgoing_filter_remote_subnet.json",
+        ],
+        "target_compatible_with": LINUX_ONLY,
+        # Each case waits for the intproxy to exit, a few seconds after the program.
+        "test_threads": 4,
+    },
     "dns_resolve": {
         "apps": ["dns-resolve"],
     },
