@@ -408,7 +408,8 @@ fn serve(
 ) -> anyhow::Result<()> {
     /// The maximum number of threads of the runtime's blocking pool, which runs the local file
     /// operations that the supervisor executes for the program (see [`files`]), and which may
-    /// block, see [`blocking`]. A thread ends after 10 seconds without work.
+    /// block, see [`blocking`]. The opens of FIFOs, which wait for their peers, wait on threads of
+    /// their own instead. A thread ends after 10 seconds without work.
     const MAX_BLOCKING_THREADS: usize = 64;
 
     /// How long the supervisor waits for the blocking operations when it exits.
