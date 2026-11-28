@@ -18,10 +18,13 @@ use mirrord_layer_tests::*;
 /// handling, routed through intproxy, and can receive a packet back from the fake agent.
 #[rstest]
 #[tokio::test]
-async fn cor_1401_unix_seqpacket(config_dir: &Path) {
+async fn cor_1401_unix_seqpacket(
+    #[values(Layer::Preload, Layer::Seccomp)] layer: Layer,
+    config_dir: &Path,
+) {
     let config = config_dir.join("cor_1401_seqpacket.toml");
     let (mut test_process, mut intproxy) = Application::PythonCor1401Seqpacket
-        .start_process(Layer::Preload, vec![], Some(&config))
+        .start_process(layer, vec![], Some(&config))
         .await;
 
     let expected_address = SocketAddress::Unix(UnixAddr::Pathname(std::path::PathBuf::from(

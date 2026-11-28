@@ -126,7 +126,7 @@ async fn outgoing_udp() {
 /// 2. Connects to the remote peer
 /// 3. Sends some data
 /// 4. Expects the peer to send the same data back
-async fn outgoing_tcp_logic(with_config: Option<&str>, config_dir: &Path) {
+async fn outgoing_tcp_logic(layer: Layer, with_config: Option<&str>, config_dir: &Path) {
     let config = with_config.map(|config| {
         let mut config_path = config_dir.to_path_buf();
         config_path.push(config);
@@ -134,7 +134,7 @@ async fn outgoing_tcp_logic(with_config: Option<&str>, config_dir: &Path) {
     });
 
     let (mut test_process, mut intproxy) = Application::RustOutgoingTcp { non_blocking: true }
-        .start_process(Layer::Preload, vec![], config.as_deref())
+        .start_process(layer, vec![], config.as_deref())
         .await;
 
     let peers = RUST_OUTGOING_PEERS
@@ -218,12 +218,15 @@ async fn outgoing_tcp_logic(with_config: Option<&str>, config_dir: &Path) {
 
 /// See [`outgoing_tcp_logic`].
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn outgoing_tcp(
+    #[case] layer: Layer,
     #[values(None, Some("outgoing_filter.json"))] with_config: Option<&str>,
     config_dir: &Path,
 ) {
-    outgoing_tcp_logic(with_config, config_dir).await;
+    outgoing_tcp_logic(layer, with_config, config_dir).await;
 }
 
 /// 1. Tries to go through the [`outgoing_tcp_logic`] flow, except that outgoing traffic is
@@ -234,9 +237,12 @@ async fn outgoing_tcp(
 /// 2. Similar to the [`outgoing_tcp`] test, but we don't add the `remote` address `3.3.3.3` to the
 /// list, thus it should go through local, and hang.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 #[should_panic]
 async fn outgoing_tcp_from_the_local_app_broken(
+    #[case] layer: Layer,
     #[values(
         Some("outgoing_filter_local.json"),
         Some("outgoing_filter_remote_incomplete.json")
@@ -247,7 +253,7 @@ async fn outgoing_tcp_from_the_local_app_broken(
     // The local connection only fails at the kernel's TCP connect timeout, about two minutes.
     tokio::time::timeout(
         Duration::from_secs(10),
-        outgoing_tcp_logic(with_config, config_dir),
+        outgoing_tcp_logic(layer, with_config, config_dir),
     )
     .await
     .expect("timed out waiting for the connection to reach the agent");
@@ -305,8 +311,10 @@ async fn outgoing_tcp_bound_socket() {
 
 /// Verifies that issue <https://github.com/metalbear-co/mirrord/issues/3212> is fixed.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn outgoing_tcp_high_port() {
+async fn outgoing_tcp_high_port(#[case] layer: Layer) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let listener_addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -334,7 +342,7 @@ async fn outgoing_tcp_high_port() {
 
     let (mut test_process, mut intproxy) = Application::NodeMakeConnections
         .start_process(
-            Layer::Preload,
+            layer,
             vec![
                 ("TO_HOSTS", &peers.map(|p| p.to_string()).join(",")),
                 ("MIRRORD_IGNORE_DEBUGGER_PORTS", "1000-65535"),

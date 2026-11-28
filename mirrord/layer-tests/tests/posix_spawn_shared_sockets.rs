@@ -2,15 +2,20 @@
 
 use std::net::SocketAddr;
 
+use rstest::rstest;
+
 use mirrord_layer_tests::*;
 
 /// The application connects to a remote peer, then spawns two children that inherit the socket and
 /// check that the layer in each of them reports the remote peer for it.
+#[rstest]
 #[tokio::test]
-async fn posix_spawn_children_receive_shared_socket_metadata() {
+async fn posix_spawn_children_receive_shared_socket_metadata(
+    #[values(Layer::Preload, Layer::Seccomp)] layer: Layer,
+) {
     let application = Application::PosixSpawnSharedSockets;
     let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, Default::default(), None)
+        .start_process(layer, Default::default(), None)
         .await;
 
     let (uid, peer) = intproxy.recv_tcp_connect().await;

@@ -13,11 +13,14 @@ use rstest::rstest;
 use mirrord_layer_tests::*;
 
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn recv_from(#[values(Application::RustRecvFrom)] application: Application) {
-    let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, vec![], None)
-        .await;
+async fn recv_from(
+    #[case] layer: Layer,
+    #[values(Application::RustRecvFrom)] application: Application,
+) {
+    let (mut test_process, mut intproxy) = application.start_process(layer, vec![], None).await;
 
     let (uid, addr) = intproxy.recv_udp_connect().await;
     intproxy
