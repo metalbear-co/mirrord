@@ -15,6 +15,7 @@
 //!
 //! | wait | blocking | with `SO_RCVTIMEO` / `SO_SNDTIMEO` | non-blocking |
 //! |---|---|---|---|
+//! | `sendto` / `sendmsg` / `sendmmsg`, nothing sent yet (the route's request, a full buffer) | `-ERESTARTSYS` | `-EINTR`, `EAGAIN` once expired | `-ERESTARTNOINTR` during the route's request |
 //! | stream `connect` (the intproxy request, the connection) | `-ERESTARTSYS` | `-EINTR`, `EINPROGRESS` once expired | `-ERESTARTNOINTR` |
 //! | datagram `connect` (the intproxy request) | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` |
 
@@ -53,6 +54,7 @@ use crate::sys;
 #[cfg(test)]
 mod tests;
 
+mod datagram;
 mod outgoing;
 mod selection;
 
@@ -738,10 +740,18 @@ impl Net {
     }
 
     /// Handles a trapped socket syscall, see [`super::filter`].
+    ///
+    /// In a skipped process (see [`super::skip`]), the sends continue in the kernel, and so do the
+    /// connects, except on a socket with state, whose faked peer the kernel's connect replaces, see
+    /// [`Self::connect_locally`]. Apart from that, the sockets that the skipped process inherited
+    /// keep their faked addresses.
     pub async fn handle(self: &Rc<Self>, call: &Call) -> Response {
         let skipped = || call.state.skipped.is_skipped(call);
         let result = match call.notif.nr {
             libc::SYS_connect => self.connect(call, skipped()).await,
+            libc::SYS_sendto if !skipped() => self.sendto(call).await,
+            libc::SYS_sendmsg if !skipped() => self.sendmsg(call).await,
+            libc::SYS_sendmmsg if !skipped() => self.sendmmsg(call).await,
             _ => Ok(None),
         };
 
