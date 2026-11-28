@@ -19,14 +19,16 @@ use mirrord_layer_tests::*;
 /// as `__fxstat64`, and closes both files through libc's `syscall`. The layer hooks both by
 /// default, so it sees the same requests as on macOS.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn node_copyfile() {
+async fn node_copyfile(#[case] layer: Layer) {
     let _tracing = init_tracing();
 
     let application = Application::NodeCopyFile;
     let (mut test_process, mut intproxy) = application
         .start_process(
-            Layer::Preload,
+            layer,
             vec![("MIRRORD_FILE_READ_WRITE_PATTERN", "/app/dummy")],
             None,
         )
@@ -111,7 +113,7 @@ async fn node_copyfile() {
         .await;
 
     assert_matches!(
-        intproxy.recv().await,
+        intproxy.consume_xstats().await,
         ClientMessage::FileRequest(FileRequest::ReadLimited(ReadLimitedFileRequest {
             remote_fd: SRC_FD,
             ..

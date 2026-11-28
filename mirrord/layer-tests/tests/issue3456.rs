@@ -8,8 +8,13 @@ use tempfile::NamedTempFile;
 
 /// Verify that issue [#3456](https://github.com/metalbear-co/mirrord/issues/3456) properly hooks `rename`.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn test_issue3456(#[values(Application::NodeIssue3456)] application: Application) {
+async fn test_issue3456(
+    #[case] layer: Layer,
+    #[values(Application::NodeIssue3456)] application: Application,
+) {
     use std::{
         fs::{self, File},
         io::Write,
@@ -36,7 +41,7 @@ async fn test_issue3456(#[values(Application::NodeIssue3456)] application: Appli
     let _ = File::create("/tmp/wanda.pol").unwrap();
 
     let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, Default::default(), Some(config_file.path()))
+        .start_process(layer, Default::default(), Some(config_file.path()))
         .await;
 
     intproxy

@@ -6,11 +6,13 @@ use mirrord_layer_tests::*;
 
 /// Test that hooks work in a child process after a program calls `fork` without `execve`.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn fork() {
+async fn fork(#[case] layer: Layer) {
     let application = Application::Fork;
     let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, Default::default(), None)
+        .start_process(layer, Default::default(), None)
         .await;
 
     println!("waiting for file request.");

@@ -23,7 +23,7 @@ use mirrord_layer_tests::*;
 /// does too.
 #[rstest]
 #[tokio::test]
-async fn sendfile_partial() {
+async fn sendfile_partial(#[values(Layer::Preload, Layer::Seccomp)] layer: Layer) {
     let _tracing = init_tracing();
 
     let dir = tempfile::tempdir().unwrap();
@@ -40,8 +40,13 @@ async fn sendfile_partial() {
         .await
         .expect("failed to save layer config to tmp file");
 
+    // The seccomp layer follows the kernel and rejects socket inputs even for zero bytes.
+    let env = match layer {
+        Layer::Preload => vec![],
+        Layer::Seccomp => vec![("EXPECT_ZERO_LENGTH_SENDFILE_EINVAL", "1")],
+    };
     let (mut test_process, mut intproxy) = Application::SendfilePartial
-        .start_process(Layer::Preload, Default::default(), Some(&config_path))
+        .start_process(layer, env, Some(&config_path))
         .await;
 
     const SOURCE_FD: u64 = 1;
@@ -110,10 +115,11 @@ async fn sendfile_partial() {
             },
         )
         .await;
-    // Only the zero-byte call may reach the remote destination.
-    intproxy
-        .consume_xstats_then_expect_file_write("", DESTINATION_FD)
-        .await;
+    if layer == Layer::Preload {
+        intproxy
+            .consume_xstats_then_expect_file_write("", DESTINATION_FD)
+            .await;
+    }
     intproxy.expect_file_close(DESTINATION_FD).await;
     assert_eq!(intproxy.try_recv().await, None);
 

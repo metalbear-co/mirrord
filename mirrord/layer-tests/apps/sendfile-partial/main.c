@@ -255,7 +255,14 @@ static void unseekable_input_to_remote_file(unsigned char *chunk)
   close(sockets[0]);
 
   ssize_t sent = sendfile(destination, sockets[1], NULL, 0);
-  assert(sent == 0);
+  if (getenv("EXPECT_ZERO_LENGTH_SENDFILE_EINVAL") != NULL)
+  {
+    assert(sent == -1 && errno == EINVAL);
+  }
+  else
+  {
+    assert(sent == 0);
+  }
   sent = sendfile(destination, sockets[1], NULL, page);
   assert(sent == -1);
   ssize_t read_size = read(sockets[1], chunk, page);

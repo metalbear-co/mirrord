@@ -13,6 +13,7 @@ use mirrord_layer_tests::*;
 #[rstest]
 #[tokio::test]
 async fn test_issue2614(
+    #[values(Layer::Preload, Layer::Seccomp)] layer: Layer,
     #[values(GoVersion::GO_1_25, GoVersion::GO_1_26, GoVersion::GO_1_27)] go_version: GoVersion,
 ) {
     let tmpdir = tempfile::tempdir().unwrap();
@@ -26,7 +27,7 @@ async fn test_issue2614(
         version: go_version,
     };
     let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, vec![("MIRRORD_FILE_MODE", "local")], None)
+        .start_process(layer, vec![("MIRRORD_FILE_MODE", "local")], None)
         .await;
 
     let message = intproxy.try_recv().await;

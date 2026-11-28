@@ -10,8 +10,10 @@ use mirrord_layer_tests::*;
 ///
 /// See [COR-1734](https://linear.app/metalbear/issue/COR-1734).
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn cor_1734_file_mode() {
+async fn cor_1734_file_mode(#[case] layer: Layer) {
     let _tracing = init_tracing();
 
     let dir = tempfile::tempdir().unwrap();
@@ -29,7 +31,7 @@ async fn cor_1734_file_mode() {
         .expect("failed to save layer config to tmp file");
 
     let (mut test_process, mut intproxy) = Application::Cor1734FileMode
-        .start_process(Layer::Preload, Default::default(), Some(&config_path))
+        .start_process(layer, Default::default(), Some(&config_path))
         .await;
 
     // Every path the application touches is local, so nothing should reach the agent.

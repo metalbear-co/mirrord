@@ -64,19 +64,20 @@ async fn skip_based_on_invocation_name() {
 }
 
 /// This is just a sanity test. Tests whether the application actually uses the layer.
+///
+/// The app opens `/etc/hosts`, which the default configuration reads remotely, and which the
+/// machine has for the runs that skip the app.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn dont_skip() {
+async fn dont_skip(#[case] layer: Layer) {
     let app = Application::OpenFile;
     let symlinked_app = symlink_app(&app);
 
-    let (mut test_process, mut intproxy) = symlinked_app
-        .start_process(Layer::Preload, vec![], None)
-        .await;
+    let (mut test_process, mut intproxy) = symlinked_app.start_process(layer, vec![], None).await;
 
-    intproxy
-        .expect_file_open_for_reading("/etc/resolv.conf", 5)
-        .await;
+    intproxy.expect_file_open_for_reading("/etc/hosts", 5).await;
 
     test_process.wait_assert_success().await;
 }

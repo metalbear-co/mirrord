@@ -5,10 +5,15 @@ use rstest::rstest;
 use mirrord_layer_tests::*;
 
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn test_issue2178(#[values(Application::CIssue2178)] application: Application) {
+async fn test_issue2178(
+    #[case] layer: Layer,
+    #[values(Application::CIssue2178)] application: Application,
+) {
     let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, Default::default(), None)
+        .start_process(layer, Default::default(), None)
         .await;
 
     println!("waiting for file request.");

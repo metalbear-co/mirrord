@@ -17,7 +17,7 @@ use mirrord_layer_tests::*;
 /// by default.
 #[rstest]
 #[tokio::test]
-async fn node_stat() {
+async fn node_stat(#[values(Layer::Preload, Layer::Seccomp)] layer: Layer) {
     let _tracing = init_tracing();
 
     const FD: u64 = 1;
@@ -29,7 +29,7 @@ async fn node_stat() {
 
     let (mut test_process, mut intproxy) = Application::NodeStat
         .start_process(
-            Layer::Preload,
+            layer,
             vec![
                 ("MIRRORD_FILE_MODE", "localwithoverrides"),
                 ("MIRRORD_FILE_READ_ONLY_PATTERN", "^/app/"),

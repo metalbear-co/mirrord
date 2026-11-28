@@ -6,12 +6,14 @@ use mirrord_layer_tests::*;
 
 /// Test for the [`libc::statfs`] and [`libc::fstatfs`] functions.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn statfs() {
+async fn statfs(#[case] layer: Layer) {
     let application = Application::StatfsFstatfs;
 
     let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, Default::default(), None)
+        .start_process(layer, Default::default(), None)
         .await;
 
     println!("waiting for file request (statfs).");
