@@ -44,6 +44,7 @@ mirrord-layer-tests.workspace = true
 mirrord-runfiles.workspace = true
 
 nix.workspace = true
+regex.workspace = true
 rstest.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
