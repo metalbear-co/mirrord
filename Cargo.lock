@@ -5544,6 +5544,7 @@ dependencies = [
  "mirrord-layer-tests",
  "mirrord-runfiles",
  "nix 0.31.3",
+ "procfs",
  "rstest",
  "rustix 1.1.6",
  "serde",
