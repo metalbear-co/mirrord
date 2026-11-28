@@ -8,10 +8,12 @@
 
 pub mod connect_deadline;
 pub mod connect_to_a_full_backlog;
+pub mod disconnect_in_a_skipped_process;
 pub mod epoll_receive;
 pub mod faked_address_lengths;
 pub mod interrupted_outgoing_call;
 pub mod interrupted_receive;
+pub mod local_connect_during_a_remote_one;
 pub mod mmsg_read_only_entry;
 mod net;
 pub mod non_blocking_receive;
@@ -19,6 +21,10 @@ pub mod receive_during_a_new_route;
 pub mod receive_timeout;
 pub mod recvmmsg_wait;
 pub mod sendmmsg_local_and_remote;
+pub mod tcp_connect_again;
+pub mod tcp_disconnect;
+pub mod udp_connect_takes_the_route_over;
+pub mod udp_reconnect;
 
 use layer_linux_apps_common::arm_watchdog;
 
