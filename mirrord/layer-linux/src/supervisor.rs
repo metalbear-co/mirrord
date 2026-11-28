@@ -81,6 +81,7 @@ use crate::{
 };
 
 mod convert;
+mod files;
 mod filter;
 mod jobs;
 pub(crate) mod launch;
