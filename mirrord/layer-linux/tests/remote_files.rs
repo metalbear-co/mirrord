@@ -30,10 +30,12 @@ use mirrord_layer_tests::{Layer, Served, TestIntProxy};
 use mirrord_protocol::{
     ClientMessage, DaemonMessage, FileRequest, FileResponse,
     file::{
-        FdOpenDirRequest, FsMetadataInternalV2, MetadataInternal, OpenDirResponse, OpenFileRequest,
-        OpenFileResponse, XstatFsResponseV2, XstatRequest, XstatResponse,
+        CloseFileRequest, FchmodRequest, FchownRequest, FdOpenDirRequest, FsMetadataInternalV2,
+        FutimensRequest, MetadataInternal, OpenDirResponse, OpenFileRequest, OpenFileResponse,
+        Timespec, XstatFsResponseV2, XstatRequest, XstatResponse,
     },
 };
+use nix::unistd::{Gid, Uid};
 use procfs::process::Process;
 use rstest::rstest;
 use tokio::{net::TcpListener, sync::watch};
@@ -390,6 +392,126 @@ async fn stat(#[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor)
         intproxy.send(DaemonMessage::File(response)).await;
     };
     outcome.expect_code(0);
+}
+
+/// Private mappings and read-only shared mappings of remote files have their content, and a
+/// writable shared mapping, or a mapping of a directory, fails with `ENODEV`. The test fails any
+/// write, so a write to a private mapping must stay in the program's memory.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn mmap(#[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor) {
+    // More than two pages of 64 KiB, the largest pages of Linux on AArch64.
+    const SIZE: usize = 3 * (1 << 16) + 100;
+    let content = served_content(SIZE);
+    Scripted::program("mmap", flavor, &[DATA, &SIZE.to_string(), DIR])
+        .await
+        .serve(Served {
+            files: &[(DATA, &content)],
+            dirs: &[DIR],
+            ..Served::default()
+        })
+        .await
+        .expect_code(0);
+}
+
+/// fchmod, fchown, futimens and `futimesat` with a NULL path change the metadata of a remote file,
+/// with the values that the program passes, `UTIME_NOW` and `UTIME_OMIT` included, and fstat then
+/// returns the new metadata. fallocate and the `f*xattr` syscalls fail without reaching the remote.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn metadata(#[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor) {
+    const FILE: &str = "/remote/meta.txt";
+    const FD: u64 = 0x62;
+    let Scripted {
+        mut intproxy,
+        running,
+        _dir,
+    } = Scripted::program("meta", flavor, &[FILE]).await;
+    let mut done = std::pin::pin!(tokio::task::spawn_blocking(move || running.wait()));
+
+    let mut metadata = MetadataInternal {
+        mode: libc::S_IFREG | 0o644,
+        size: 5,
+        ..Default::default()
+    };
+    // The changes that reach the remote.
+    let mut changes = Vec::new();
+    let time = |time: &Timespec| match time.tv_nsec {
+        libc::UTIME_NOW => "now".to_owned(),
+        libc::UTIME_OMIT => "omit".to_owned(),
+        nanos => format!("{}.{nanos:09}", time.tv_sec),
+    };
+    let outcome = loop {
+        let message = tokio::select! {
+            outcome = &mut done => break outcome.unwrap(),
+            message = intproxy.recv() => message,
+        };
+        let ClientMessage::FileRequest(request) = message else {
+            panic!("expected a request about the file, got {message:?}");
+        };
+        let response = match request {
+            FileRequest::Xstat(XstatRequest { path, fd, .. })
+                if path.as_deref() == Some(Path::new(FILE)) || fd == Some(FD) =>
+            {
+                FileResponse::Xstat(Ok(XstatResponse { metadata }))
+            }
+            FileRequest::Open(OpenFileRequest { path, .. }) if path == Path::new(FILE) => {
+                FileResponse::Open(Ok(OpenFileResponse { fd: FD }))
+            }
+            FileRequest::Fchmod(FchmodRequest { fd: FD, mode }) => {
+                changes.push(format!("mode {mode:o}"));
+                metadata.mode = libc::S_IFREG | mode;
+                FileResponse::Fchmod(Ok(()))
+            }
+            FileRequest::Fchown(FchownRequest {
+                fd: FD,
+                owner,
+                group,
+            }) => {
+                changes.push(format!("owner {} {}", owner as i32, group as i32));
+                FileResponse::Fchown(Ok(()))
+            }
+            FileRequest::Futimens(FutimensRequest { fd: FD, times }) => {
+                match &times {
+                    Some([atime, mtime]) => {
+                        changes.push(format!("times {} {}", time(atime), time(mtime)));
+                        if mtime.tv_nsec != libc::UTIME_NOW && mtime.tv_nsec != libc::UTIME_OMIT {
+                            metadata.modification_time =
+                                mtime.tv_sec * 1_000_000_000 + mtime.tv_nsec;
+                        }
+                    }
+                    None => changes.push("times now".to_owned()),
+                }
+                FileResponse::Futimens(Ok(()))
+            }
+            FileRequest::Close(CloseFileRequest { fd: FD }) => continue,
+            other => panic!("expected a request about the file, got {other:?}"),
+        };
+        intproxy.send(DaemonMessage::File(response)).await;
+    };
+    outcome.expect_code(0);
+
+    let owner = format!("owner {} {}", Uid::current(), Gid::current());
+    let explicit = "times 1000000000.500000000 1100000000.250000000";
+    let expected = if flavor == Flavor::Go {
+        vec!["mode 600", &owner, explicit]
+    } else {
+        let mut expected = vec![
+            "mode 600",
+            "mode 644",
+            &owner,
+            "owner -1 -1",
+            explicit,
+            "times omit now",
+            "times omit 1200000000.250000000",
+            "times now",
+        ];
+        if cfg!(target_arch = "x86_64") {
+            expected.push("times 1300000000.000000000 1300000001.500000000");
+        }
+        expected
+    };
+    assert_eq!(changes, expected, "the changes of the file's metadata");
 }
 
 /// A daemon that the program starts, and that the supervisor adopts, still reads remote files

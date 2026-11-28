@@ -20,6 +20,8 @@ mod listing;
 mod mapping;
 
 pub mod many;
+pub mod meta;
+pub mod mmap;
 pub mod pread;
 pub mod read_access;
 pub mod read_chunks;

@@ -20,6 +20,8 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/lifecycle:signal-info",
         "//mirrord/layer-linux/apps/lifecycle:terminal-job",
         "//mirrord/layer-linux/apps/remote_files:many",
+        "//mirrord/layer-linux/apps/remote_files:meta",
+        "//mirrord/layer-linux/apps/remote_files:mmap",
         "//mirrord/layer-linux/apps/remote_files:pread",
         "//mirrord/layer-linux/apps/remote_files:read-access",
         "//mirrord/layer-linux/apps/remote_files:read-chunks",
