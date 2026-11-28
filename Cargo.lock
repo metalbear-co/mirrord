@@ -5605,6 +5605,7 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
+ "socket2 0.5.10",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",

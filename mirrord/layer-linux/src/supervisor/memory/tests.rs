@@ -12,6 +12,10 @@ use super::*;
 fn total_len_and_scatter_follow_the_segments() {
     let segments: Segments = vec![(100, 3), (200, 0), (300, 4)];
     assert_eq!(total_len(&segments).unwrap(), 7);
+    assert_eq!(
+        scatter(&segments, b"abcde").collect_vec(),
+        vec![(100, &b"abc"[..]), (300, &b"de"[..])]
+    );
 
     let overflow: Segments = vec![(0, usize::MAX), (0, 1)];
     assert_eq!(

@@ -62,8 +62,26 @@ pub fn total_len(segments: &[(u64, usize)]) -> io::Result<usize> {
         .ok_or_else(|| Errno::EINVAL.into())
 }
 
-/// Splits the chunks, concatenated, over the segments, in order, without copying them into one
-/// buffer, and returns where each part goes.
+/// Splits `data` over the segments, in order, and returns where each part goes. Empty parts are
+/// skipped.
+pub fn scatter<'a>(
+    segments: &'a [(u64, usize)],
+    data: &'a [u8],
+) -> impl Iterator<Item = (u64, &'a [u8])> + Clone {
+    segments
+        .iter()
+        .scan(data, |rest, &(addr, len)| {
+            if rest.is_empty() {
+                return None;
+            }
+            let (part, tail) = rest.split_at(len.min(rest.len()));
+            *rest = tail;
+            Some((addr, part))
+        })
+        .filter(|(_, part)| !part.is_empty())
+}
+
+/// [`scatter`] of the chunks, concatenated, without copying them into one buffer.
 pub fn scatter_chunks<'a, C: AsRef<[u8]>>(
     segments: &'a [(u64, usize)],
     chunks: &'a [C],
@@ -212,6 +230,14 @@ impl Memory {
         // SAFETY: `read_exact` initialized all the bytes of the value, and every bit pattern is a
         // valid plain-old-data value.
         Ok(unsafe { value.assume_init() })
+    }
+
+    /// Reads exactly `buf.len()` bytes into `buf`, for example a buffer on the stack.
+    pub fn read_into(&self, addr: u64, buf: &mut [u8]) -> io::Result<()> {
+        // SAFETY: the kernel writes only initialized bytes into the buffer.
+        let buf = unsafe { &mut *(buf as *mut [u8] as *mut [MaybeUninit<u8>]) };
+
+        self.read_exact(addr, buf)
     }
 
     /// Reads an `iovec` array of `count` entries, which the caller bounds, for example by
@@ -430,5 +456,24 @@ impl Memory {
     /// Writes a plain-old-data value, such as a libc struct.
     pub fn write_value<T: Copy>(&self, addr: u64, value: &T) -> io::Result<()> {
         self.write(addr, sys::as_bytes(value))
+    }
+
+    /// Writes a socket address like the kernel does for `getpeername`, `recvfrom` and the like
+    /// (`move_addr_to_user`): `*len_addr` holds the size of the buffer at `addr`, which gets as
+    /// much of `encoded` as fits, and then the full length of `encoded`, so that the program can
+    /// tell that the address was truncated.
+    ///
+    /// Fails as the kernel does. It fails with `EFAULT` when either address isn't writable, for
+    /// example because it's NULL, except for `addr` when nothing is written there. It fails with
+    /// `EINVAL` when the size is negative, because the kernel reads the size as an `int`.
+    pub fn write_sockaddr(&self, addr: u64, len_addr: u64, encoded: &[u8]) -> io::Result<()> {
+        let capacity: libc::c_int = self.read_value(len_addr)?;
+        let capacity = usize::try_from(capacity).map_err(|_| io::Error::from(Errno::EINVAL))?;
+        let fitting = encoded.get(..capacity).unwrap_or(encoded);
+        if !fitting.is_empty() {
+            self.write(addr, fitting)?;
+        }
+
+        self.write_value(len_addr, &(encoded.len() as libc::socklen_t))
     }
 }
