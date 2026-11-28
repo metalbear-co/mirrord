@@ -37,6 +37,7 @@ use crate::{
 
 mod command_builder;
 mod command_display;
+mod runtime_options;
 mod sidecar;
 
 /// Retrieves the value of [`MIRRORD_CONSOLE_ADDR_ENV`].
