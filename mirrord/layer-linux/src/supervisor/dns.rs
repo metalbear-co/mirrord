@@ -55,6 +55,9 @@
 //! a dead nameserver. A standard query with more than one question gets `FORMERR`, because its
 //! forward could send a name that goes remote to the real nameserver.
 //!
+//! The varlink endpoint makes the same decisions as the DNS endpoints, and shares their remote
+//! lookups and results (see [`Resolver::lookup`] and [`varlink`]).
+//!
 //! The name of a question is always fully qualified, because the resolver has already appended
 //! the program's search domains: `db` arrives as `db.example.internal.`, and then as `db.`, which
 //! is also how a lookup of `db.` arrives. The server sends a name to the remote without the final
@@ -81,11 +84,12 @@
 //!
 //! The server's endpoints listen on loopback, where every process of the machine can reach them.
 //! So the server only answers the program's sockets that the supervisor redirected to it, which it
-//! recognizes by their local addresses (see [`DnsClients`]). Otherwise another process could
-//! resolve names with the user's access to the cluster, or change the reverse mapping of the
-//! program's connections. Without the watch of the destroyed sockets (see [`super::sockdiag`]),
-//! the server would keep answering the port of a closed socket of the program, which another
-//! process could then bind.
+//! recognizes by their local addresses (see [`DnsClients`]), and the connections to the varlink
+//! endpoint that the supervisor made (see [`varlink`]). Otherwise another process could resolve
+//! names with the user's access to the cluster, or change the reverse mapping of the program's
+//! connections. Without the watch of the destroyed sockets (see [`super::sockdiag`]), the server
+//! would keep answering the port of a closed socket of the program, which another process could
+//! then bind.
 //!
 //! The server works on at most [`MAX_QUERIES`] queries at the same time, over both transports. It
 //! drops any further queries over UDP, and answers them with `SERVFAIL` over TCP, as an overloaded
@@ -101,7 +105,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6},
     os::{
         fd::{AsRawFd, OwnedFd},
-        unix::fs::MetadataExt,
+        unix::{fs::MetadataExt, net::UnixListener as StdUnixListener},
     },
     path::{Path, PathBuf},
     rc::Rc,
@@ -157,11 +161,17 @@ use super::proxy::ProxyClient;
 #[cfg(test)]
 mod tests;
 
+mod varlink;
+
 /// The path of the real `resolv.conf`.
 pub const RESOLV_CONF: &str = "/etc/resolv.conf";
 
 /// The port of the nameservers.
 pub const NAMESERVER_PORT: u16 = 53;
+
+/// The varlink socket of systemd-resolved, which the `resolve` module of NSS connects to, see
+/// [`varlink`].
+pub const RESOLVED_SOCKET: &str = "/run/systemd/resolve/io.systemd.Resolve";
 
 /// The TTL of the records that the remote resolved, and how long the server keeps the remote's
 /// answers. It's short, because the remote may resolve the name to other addresses later.
@@ -640,6 +650,13 @@ pub enum BindError {
 pub struct DnsServer {
     endpoints: Vec<Endpoint>,
 
+    /// The listener of the varlink endpoint, see [`varlink`].
+    varlink: StdUnixListener,
+
+    /// The path of systemd-resolved's socket, where the varlink endpoint forwards the calls that
+    /// it doesn't answer, see [`varlink`].
+    resolved_socket: PathBuf,
+
     /// The filters of `feature.network.dns` that name a port, which never match, see the module's
     /// docs.
     port_filters: Vec<String>,
@@ -649,14 +666,16 @@ pub struct DnsServer {
 
 impl DnsServer {
     /// Binds an endpoint for each magic nameserver, on `127.0.0.1` and a port that the kernel
-    /// picks. Works outside of the runtime.
+    /// picks, and the varlink endpoint. Works outside of the runtime.
     ///
     /// * `resolv_conf` - the real `resolv.conf`, whose nameservers the endpoints forward to.
+    /// * `resolved_socket` - the path of systemd-resolved's socket, see [`Self::resolved_socket`].
     /// * `dns` - the DNS configuration, which decides which names go to the remote.
     /// * `local_domain` - the program's `LOCALDOMAIN`, whose search domains replace those of
     ///   `resolv.conf`, see the module's docs.
     pub fn bind(
         resolv_conf: Rc<RealResolvConf>,
+        resolved_socket: PathBuf,
         dns: &DnsConfig,
         local_domain: Option<&str>,
     ) -> Result<Self, BindError> {
@@ -700,6 +719,8 @@ impl DnsServer {
 
         Ok(Self {
             endpoints,
+            varlink: varlink::bind()?,
+            resolved_socket,
             port_filters,
             state,
         })
@@ -737,9 +758,9 @@ impl DnsServer {
         })
     }
 
-    /// Serves the queries. Never returns. Must run inside the runtime.
+    /// Serves the queries and the varlink calls. Never returns. Must run inside the runtime.
     ///
-    /// Each UDP query and each TCP connection is served in a task of its
+    /// Each UDP query, each TCP connection and each varlink connection is served in a task of its
     /// own, which is aborted when this future is dropped. The remote lookups run in tasks of their
     /// own as well, which end at the intproxy's deadline, see [`Resolver::lookup`].
     pub async fn run(self, proxy: ProxyClient, setup: &'static LayerSetup) -> Infallible {
@@ -752,6 +773,7 @@ impl DnsServer {
         for endpoint in self.endpoints {
             endpoints.spawn_local(endpoint.serve(resolver.clone()));
         }
+        endpoints.spawn_local(varlink::serve(self.varlink, resolver, self.resolved_socket));
         while endpoints.join_next().await.is_some() {}
 
         std::future::pending().await
@@ -1169,7 +1191,7 @@ impl ServerState {
     }
 }
 
-/// Answers the queries to the magic nameservers.
+/// Answers the queries to the magic nameservers, and the calls to the varlink endpoint.
 struct Resolver {
     proxy: ProxyClient,
 
@@ -1331,7 +1353,7 @@ impl Resolver {
         let name = question.name().to_ascii();
         let name = name.strip_suffix('.').unwrap_or(&name);
         let node = remote_node(name, search);
-        let (ips, ttl) = match self.lookup(name, node, question.query_type()).await {
+        let (ips, ttl) = match self.lookup(name, node, question.query_type(), true).await {
             Ok(answer) => answer,
             Err(code) => return response_to(query, code),
         };
@@ -1366,18 +1388,25 @@ impl Resolver {
     /// `backend.svc.cluster.local` for `api.example`. As in the `LD_PRELOAD` layer, the latest
     /// lookup of an address decides its name, even when the server answers the query with the
     /// result of a previous lookup.
+    ///
+    /// With `cached` false, the lookup doesn't take the result of a lookup that is done, but
+    /// replaces it with a new one, as `SD_RESOLVED_NO_CACHE` asks of systemd-resolved (see
+    /// [`varlink`]). It still shares a lookup that is in progress.
     async fn lookup(
         &self,
         name: &str,
         node: String,
         record_type: RecordType,
+        cached: bool,
     ) -> Result<(Vec<IpAddr>, Duration), ResponseCode> {
         let key = (node.to_ascii_lowercase(), record_type);
         let now = Instant::now();
         let (lookup, expires) = {
             let mut lookups = self.state.lookups();
             match lookups.get(&key) {
-                Some(lookup) if !lookup.is_expired(now) => (lookup.result.clone(), lookup.expires),
+                Some(lookup) if !lookup.is_expired(now) && (cached || lookup.expires.is_none()) => {
+                    (lookup.result.clone(), lookup.expires)
+                }
                 _ => {
                     if lookups.len() >= MAX_LOOKUPS {
                         lookups.retain(|_, lookup| !lookup.is_expired(now));
