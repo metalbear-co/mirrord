@@ -1,0 +1,8 @@
+//! The `non-dumpable-accept` program, see [`layer_linux_app_incoming::non_dumpable_accept`].
+
+fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    layer_linux_app_incoming::non_dumpable_accept::main()?;
+
+    Ok(())
+}
