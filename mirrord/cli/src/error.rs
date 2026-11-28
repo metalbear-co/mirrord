@@ -362,6 +362,18 @@ pub(crate) enum CliError {
     ))]
     BinaryExecuteFailed(String, Vec<String>),
 
+    /// The CLI couldn't execute its own binary, at the path in the variant, as the seccomp layer's
+    /// wrapper.
+    #[cfg(not(target_os = "windows"))]
+    #[error(
+        "Failed to execute mirrord's own binary `{}` to run the program under the seccomp layer",
+        .0.display()
+    )]
+    #[diagnostic(help(
+        "Under `experimental.seccomp_layer`, `mirrord exec` executes its own binary again as the layer's wrapper, which then runs the program. Check that the binary still exists at this path, for example that an update didn't replace it while mirrord was running.{GENERAL_HELP}"
+    ))]
+    WrapperExecuteFailed(PathBuf, #[source] nix::errno::Errno),
+
     #[cfg(windows)]
     #[error("Failed to execute binary `{0}`")]
     #[diagnostic(help(

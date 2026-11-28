@@ -64,7 +64,7 @@ pub(crate) fn remove(env: &mut ProcessEnv, name: &str) {
 }
 
 /// Removes the variables whose names match `name`, an entry of `feature.env.unset`, ignoring case,
-/// as the layer does in the program. So `AWS_PROFILE` also removes `aws_profile`.
+/// as the layers do in the program. So `AWS_PROFILE` also removes `aws_profile`.
 pub(crate) fn unset(env: &mut ProcessEnv, name: &str) {
     #[cfg(windows)]
     {
