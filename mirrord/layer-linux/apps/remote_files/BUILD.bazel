@@ -68,6 +68,42 @@ layer_test_program(
 )
 
 layer_test_program(
+    name = "share",
+    crate = crate,
+    flavors = [
+        "glibc",
+        "musl",
+    ],
+)
+
+layer_test_program(
+    name = "share-write",
+    crate = crate,
+    flavors = [
+        "glibc",
+        "musl",
+    ],
+)
+
+layer_test_program(
+    name = "changes",
+    crate = crate,
+    flavors = [
+        "glibc",
+        "musl",
+    ],
+)
+
+layer_test_program(
+    name = "special",
+    crate = crate,
+    flavors = [
+        "glibc",
+        "musl",
+    ],
+)
+
+layer_test_program(
     name = "release",
     crate = crate,
     flavors = ["glibc"],

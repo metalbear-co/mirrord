@@ -19,6 +19,7 @@ mod content;
 mod listing;
 mod mapping;
 
+pub mod changes;
 pub mod many;
 pub mod meta;
 pub mod mmap;
@@ -29,6 +30,9 @@ pub mod read_seek;
 pub mod read_unmapped;
 pub mod read_vectors;
 pub mod release;
+pub mod share;
+pub mod share_write;
+pub mod special;
 pub mod stat;
 
 use std::{
