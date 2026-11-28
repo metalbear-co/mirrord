@@ -18,7 +18,7 @@ use std::{
 use libc::{AF_UNIX, c_int, c_void, hostent, sockaddr, socklen_t};
 #[cfg(target_os = "macos")]
 use libc::{SAE_ASSOCID_ANY, c_uint, iovec, sa_endpoints_t, sae_associd_t, sae_connid_t, size_t};
-use mirrord_config::feature::network::incoming::{IncomingConfig, IncomingMode};
+use mirrord_config::feature::network::incoming::IncomingMode;
 use mirrord_intproxy_protocol::{
     ConnMetadataRequest, ConnMetadataResponse, NetProtocol, OutgoingConnMetadataRequest,
     PortSubscribe,
@@ -151,23 +151,6 @@ fn bind_similar_address(
     Err(DetourError::Error(io::Error::last_os_error().into()))
 }
 
-/// Checks if given TCP port needs to be ignored based on ports logic
-fn is_ignored_tcp_port(addr: &SocketAddr, config: &IncomingConfig) -> bool {
-    let mapped_port = crate::setup()
-        .incoming_config()
-        .port_mapping
-        .get_by_left(&addr.port())
-        .copied()
-        .unwrap_or_else(|| addr.port());
-
-    let have_whitelist_and_port_is_not_whitelisted = config
-        .ports
-        .as_ref()
-        .is_some_and(|ports| ports.contains(&mapped_port).not());
-
-    is_ignored_port(addr) || have_whitelist_and_port_is_not_whitelisted
-}
-
 /// If the socket is not found in [`SOCKETS`], bypass.
 /// Otherwise, if it's not an ignored port, bind (possibly with a fallback to random port) and
 /// update socket state in [`SOCKETS`]. If it's an ignored port, remove the socket from [`SOCKETS`].
@@ -179,7 +162,6 @@ pub(super) fn bind(
     address_length: socklen_t,
 ) -> Detour<i32> {
     let requested_address = SocketAddr::try_from_raw(raw_address, address_length)?;
-    let requested_port = requested_address.port();
     let incoming_config = crate::setup().incoming_config();
     let mut socket = {
         SOCKETS
@@ -230,12 +212,10 @@ pub(super) fn bind(
 
     // we don't use `is_localhost` here since unspecified means to listen
     // on all IPs.
-    let will_not_trigger_subscription = (incoming_config.ignore_localhost
-        && requested_address.ip().is_loopback())
-        || ((matches!(socket.kind, SocketKind::Tcp(_)))
-            && is_ignored_tcp_port(&requested_address, incoming_config)
-            || crate::setup().is_debugger_port(&requested_address)
-            || incoming_config.ignore_ports.contains(&requested_port));
+    let will_not_trigger_subscription = crate::setup().ignores_incoming_bind(
+        &requested_address,
+        matches!(socket.kind, SocketKind::Tcp(_)),
+    );
 
     if will_not_trigger_subscription && listen_port.is_none() {
         return Err(DetourError::Bypass(Bypass::IgnoredInIncoming(

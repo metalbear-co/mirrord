@@ -338,6 +338,33 @@ impl LayerSetup {
             || (!matches!(address.port(), 50000 | 50001) && self.is_debugger_port(address))
     }
 
+    /// Whether binding a socket to `address` keeps the socket out of the incoming traffic, so that
+    /// `listen` subscribes no port, unless `feature.network.incoming.listen_ports` lists the port.
+    ///
+    /// A bind is ignored when `ignore_localhost` is on and the address is a loopback one, when the
+    /// port is a debugger's (see [`Self::is_debugger_port`]), or when `ignore_ports` lists the
+    /// port. A bind of a TCP socket (`tcp`) is also ignored when the port is 0, or when `ports` is
+    /// set and doesn't list the port that `port_mapping` maps the port to.
+    pub fn ignores_incoming_bind(&self, address: &SocketAddr, tcp: bool) -> bool {
+        let incoming = self.incoming_config();
+        let port = address.port();
+        let remote_port = incoming
+            .port_mapping
+            .get_by_left(&port)
+            .copied()
+            .unwrap_or(port);
+        let ignored_tcp_port = port == 0
+            || incoming
+                .ports
+                .as_ref()
+                .is_some_and(|ports| !ports.contains(&remote_port));
+
+        (incoming.ignore_localhost && address.ip().is_loopback())
+            || (tcp && ignored_tcp_port)
+            || self.is_debugger_port(address)
+            || incoming.ignore_ports.contains(&port)
+    }
+
     pub fn outgoing_selector(&self) -> &OutgoingSelector {
         &self.outgoing_selector
     }
