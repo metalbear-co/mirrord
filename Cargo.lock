@@ -5525,6 +5525,11 @@ dependencies = [
 [[package]]
 name = "mirrord-layer-linux"
 version = "3.296.0"
+dependencies = [
+ "itertools 0.14.0",
+ "libc",
+ "nix 0.31.3",
+]
 
 [[package]]
 name = "mirrord-layer-macro"
