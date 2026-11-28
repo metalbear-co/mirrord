@@ -28,6 +28,7 @@ members = [
     "mirrord/layer-linux",
     "mirrord/layer-linux/apps/basic",
     "mirrord/layer-linux/apps/common",
+    "mirrord/layer-linux/apps/dns",
     "mirrord/layer-linux/apps/hang",
     "mirrord/layer-linux/apps/incoming",
     "mirrord/layer-linux/apps/lifecycle",

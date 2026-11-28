@@ -1,0 +1,31 @@
+load("@crates//layer-linux-app-dns:data.bzl", "crate_data")
+load("//bazel:compatibility.bzl", "LINUX_ONLY")
+load("//bazel:rust.bzl", "crate_package")
+load("//mirrord/test-utils:layer_test_program.bzl", "layer_test_program")
+
+crate = crate_package(crate_data = crate_data())
+
+crate.library(
+    target_compatible_with = LINUX_ONLY,
+    visibility = ["//visibility:private"],
+)
+
+layer_test_program(
+    name = "query",
+    crate = crate,
+    flavors = [
+        "glibc",
+        "musl",
+    ],
+)
+
+layer_test_program(
+    name = "resolve-while-listening",
+    crate = crate,
+    flavors = ["glibc"],
+)
+
+layer_test_program(
+    name = "stress",
+    crate = crate,
+)
