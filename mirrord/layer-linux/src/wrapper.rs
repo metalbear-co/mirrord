@@ -16,8 +16,10 @@
 //!   wrapper's own syscalls, see [`Forwarder::handle`];
 //! - mirrors the program's stops ([`Status::Stopped`]) for the shell's job control, see below;
 //! - prints the errors and warnings that the supervisor reports ([`Status::Message`]);
-//! - releases its stdin and stdout once the program's session has started
-//!   ([`Status::SessionStarted`]);
+//! - prints `Ready!` once the program's session has started ([`Status::SessionStarted`]), when
+//!   `mirrord exec` asks for it with `MIRRORD_LAYER_READY`, as the `LD_PRELOAD` layer does, and
+//!   then replaces its stdin and stdout with `/dev/null`. The supervisor starts the program only
+//!   once the wrapper has answered, so that `Ready!` comes before the program's output;
 //! - exits as soon as the supervisor reports the program's exit, with the program's exit code. When
 //!   a signal killed the program, the wrapper kills itself with the same signal, without dumping
 //!   core, so that the shell reports the same death. When the signal doesn't kill the wrapper, it
@@ -94,7 +96,8 @@
 
 use std::{
     ffi::OsString,
-    io, mem,
+    io::{self, Write},
+    mem,
     net::{SocketAddr, TcpStream},
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
@@ -106,7 +109,8 @@ use std::{
 
 use anyhow::{Context, anyhow};
 use mirrord_command::resolve_command;
-use mirrord_config::MIRRORD_LAYER_INTPROXY_ADDR;
+use mirrord_config::{MIRRORD_LAYER_INTPROXY_ADDR, MIRRORD_LAYER_READY};
+use mirrord_layer_lib::ready::ReadyRequest;
 use nix::{
     errno::Errno,
     poll::{PollFd, PollFlags, PollTimeout, poll},
@@ -231,6 +235,8 @@ fn run(
         forwarder: Forwarder::new(supervisor.pid()),
         stop: None,
         message_reported: false,
+        ready: std::env::var_os(MIRRORD_LAYER_READY)
+            .and_then(|request| ReadyRequest::for_this_process(&request)),
     };
     match event_loop.run()? {
         Outcome::Exited { code } => {
@@ -363,6 +369,8 @@ impl Supervisor {
                 HANDOVER_ENV,
                 serde_json::to_string(&handover).context("failed to encode the handover")?,
             )
+            // Only the wrapper prints `Ready!`, so the program must not get the request.
+            .env_remove(MIRRORD_LAYER_READY)
             .process_group(0);
 
         // SAFETY: each call in the hook is async-signal-safe, because it makes only its syscall.
@@ -652,6 +660,15 @@ struct EventLoop<'a> {
 
     /// Whether the supervisor reported a message, like the error that it failed with.
     message_reported: bool,
+
+    /// The request to print `Ready!` once the program's session has started, when `mirrord exec`
+    /// asked the wrapper with [`MIRRORD_LAYER_READY`], as it asks the `LD_PRELOAD` layer.
+    ///
+    /// `exec` replaces itself with the wrapper, which keeps its pid, and `Ready!` then means that
+    /// the layer has started, which the wrapper learns from [`Status::SessionStarted`]. The request
+    /// names `exec`'s pid, so a wrapper that a process of the program runs with the inherited
+    /// variable ignores it.
+    ready: Option<ReadyRequest>,
 }
 
 impl EventLoop<'_> {
@@ -705,8 +722,20 @@ impl EventLoop<'_> {
             }
             Some((Status::SessionStarted, _)) => {
                 tracing::info!("the program's session started");
+                if let Some(ready) = self.ready.take() {
+                    let mut stdout = io::stdout().lock();
+                    if let Err(error) = stdout
+                        .write_all(ready.line().as_bytes())
+                        .and_then(|()| stdout.flush())
+                    {
+                        tracing::warn!(%error, "failed to print Ready!");
+                    }
+                }
                 sys::replace_with_null(&[libc::STDIN_FILENO, libc::STDOUT_FILENO])
                     .context("failed to replace the stdin and the stdout with /dev/null")?;
+                self.status
+                    .send_answer(Answer::SessionReported)
+                    .context("failed to answer the supervisor")?;
             }
             Some((Status::Stopped { signal }, _)) => {
                 tracing::debug!(signal, "the program stopped");

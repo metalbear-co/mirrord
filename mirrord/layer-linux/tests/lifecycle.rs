@@ -9,13 +9,15 @@ mod common;
 use std::{
     ffi::CString,
     fs,
-    io::Read,
+    io::{self, Read},
+    net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
     os::{
         fd::{AsFd, AsRawFd},
         unix::{ffi::OsStrExt, process::CommandExt},
     },
     path::Path,
     process::Stdio,
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -722,6 +724,61 @@ fn killed_supervisor_is_reported(#[values(false, true)] sigchld_ignored: bool) {
         "the wrapper should say how the supervisor died\n{outcome}"
     );
     assert!(killed, "the program survived the supervisor");
+}
+
+/// When the program is stopped while the intproxy starts its session, and then continued alone,
+/// the run continues. The supervisor stops the wrapper with the program, and the stopped wrapper
+/// can answer the session's start only once the supervisor has continued it, so the supervisor
+/// must keep reaping while it waits for the answer.
+///
+/// A proxy between the wrapper and the intproxy holds the session's start until the program is
+/// stopped.
+#[test]
+fn stop_during_the_session_start() {
+    let intproxy = SessionIntproxy::start();
+    let intproxy_address = intproxy.address();
+    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let held_address = held.local_addr().unwrap();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let proxy = thread::spawn(move || {
+        let (client, _) = held.accept().unwrap();
+        let upstream = TcpStream::connect(intproxy_address).unwrap();
+        let _ = release_rx.recv();
+        let copy = |mut from: TcpStream, mut to: TcpStream| {
+            thread::spawn(move || {
+                let _ = io::copy(&mut from, &mut to);
+                let _ = to.shutdown(Shutdown::Write);
+            })
+        };
+        copy(client.try_clone().unwrap(), upstream.try_clone().unwrap());
+        copy(upstream, client);
+    });
+
+    let dir = RunDir::new();
+    let mut command = dir.command(["true"]);
+    command.env(MIRRORD_LAYER_INTPROXY_ADDR, held_address.to_string());
+    let running = dir.start(command);
+    let program = wait_until(Duration::from_secs(10), || {
+        children(running.supervisor()?).next()
+    })
+    .expect("the supervisor forks the program");
+
+    kill(program, Signal::SIGSTOP).expect("stop the program");
+    match wait_state(running.pid, Duration::from_secs(10)) {
+        Some(WaitStatus::Stopped(_, Signal::SIGSTOP)) => {}
+        state => panic!(
+            "the wrapper should be stopped by SIGSTOP, and its state is {state:?}\n{}",
+            running.kill()
+        ),
+    }
+    release_tx.send(()).unwrap();
+    // The supervisor reports the session's start to the stopped wrapper, and waits for its answer.
+    // Nothing shows when it waits, so the test gives it time.
+    thread::sleep(Duration::from_millis(500));
+    kill(program, Signal::SIGCONT).expect("continue the program");
+
+    running.wait().expect_code(0);
+    proxy.join().unwrap();
 }
 
 /// The program gets the signal mask that the wrapper was executed with, although the wrapper

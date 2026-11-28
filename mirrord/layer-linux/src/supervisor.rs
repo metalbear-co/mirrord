@@ -721,6 +721,16 @@ fn serve(
                 status
                     .send(&Status::SessionStarted, None)
                     .context("failed to report the session's start to the wrapper")?;
+                // The program may have been stopped meanwhile, and the wrapper with it. The
+                // wrapper then answers only once the reaper has reported that the program
+                // continued.
+                tokio::select! {
+                    result = &mut reaped => return result,
+                    _ = &mut wrapper_watch => unreachable!("watching the wrapper never ends"),
+                    answered = status.wait_answer(Answer::SessionReported) => {
+                        answered.context("failed to wait for the wrapper's answer")?
+                    }
+                }
                 starter.start().context("failed to start the program")?;
 
                 let mut serving = pin!(serving);
