@@ -166,6 +166,26 @@ pub(crate) enum ContainerError {
 
     #[error("Unsupported platform used: {0}")]
     UnsupportedPlatform(String),
+
+    #[error("`experimental.seccomp_layer` can't be used with `--entrypoint`")]
+    #[diagnostic(help(
+        "Under the seccomp layer, mirrord runs the command after the image as the container's whole command, with an entrypoint of its own. Put the program and its arguments after the image instead."
+    ))]
+    SeccompLayerEntrypoint,
+
+    #[error(
+        "`experimental.seccomp_layer` can't be used with `container.platform`, or with `--platform` or Podman's `--arch`, `--os` or `--variant` in the container's options or in `container.cli_extra_args`"
+    )]
+    #[diagnostic(help(
+        "Under the seccomp layer, the container's entrypoint is a static binary from the sidecar's image, built for the CPU of the machine that runs the containers. The program must run on the same CPU, so leave out `container.platform` and the options that select a platform, and use an image for that CPU."
+    ))]
+    SeccompLayerPlatform,
+
+    #[error("`experimental.seccomp_layer` needs the program's command after the image")]
+    #[diagnostic(help(
+        "Under the seccomp layer, mirrord runs the command after the image as the container's whole command, with an entrypoint of its own, so the image's own command doesn't run. Put the program and its arguments after the image."
+    ))]
+    SeccompLayerCommand,
 }
 
 /// Errors that can occur when executing the `mirrord extproxy` command.

@@ -648,3 +648,76 @@ fn probe_passes() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
 }
+
+/// `mirrord container` refuses what it can't run under the seccomp layer before it starts
+/// anything, so the test needs no container runtime. It refuses:
+///
+/// - the user's `--entrypoint`, because it would replace the entrypoint of the seccomp layer;
+/// - a platform for the user's container or for the sidecar, in the configuration, in the user's
+///   options or in `container.cli_extra_args` (`--platform`, or Podman's `--arch`, `--os` and
+///   `--variant`), because the container's entrypoint, the seccomp layer's roles from the
+///   sidecar's image, and the program must run on the container runtime's own CPU;
+/// - an image without a command after it, because the entrypoint needs a command, and could
+///   report its absence only in the container's output, which `run -d` doesn't show.
+#[rstest]
+#[case::entrypoint(
+    SECCOMP_LAYER,
+    &["docker", "run", "--entrypoint", "sh", "debian", "true"],
+    "`--entrypoint`"
+)]
+#[case::platform(
+    r#"{"experimental": {"seccomp_layer": true}, "container": {"platform": "linux/amd64"}}"#,
+    &["docker", "run", "debian", "true"],
+    "`container.platform`"
+)]
+#[case::platform_option(
+    SECCOMP_LAYER,
+    &["docker", "run", "--platform", "linux/amd64", "debian", "true"],
+    "`--platform`"
+)]
+#[case::platform_option_with_its_value(
+    SECCOMP_LAYER,
+    &["docker", "run", "--platform=linux/amd64", "debian", "true"],
+    "`--platform`"
+)]
+#[case::podman_arch(
+    SECCOMP_LAYER,
+    &["podman", "run", "--arch", "amd64", "debian", "true"],
+    "`--arch`"
+)]
+#[case::podman_os(
+    SECCOMP_LAYER,
+    &["podman", "create", "--os=linux", "debian", "true"],
+    "`--os`"
+)]
+#[case::podman_variant(
+    SECCOMP_LAYER,
+    &["podman", "run", "--variant", "v8", "debian", "true"],
+    "`--variant`"
+)]
+#[case::sidecar_platform(
+    r#"{"experimental": {"seccomp_layer": true}, "container": {"cli_extra_args": ["--platform", "linux/amd64"]}}"#,
+    &["docker", "run", "debian", "true"],
+    "`container.cli_extra_args`"
+)]
+#[case::no_command(
+    SECCOMP_LAYER,
+    &["docker", "run", "-d", "debian"],
+    "needs the program's command"
+)]
+fn container_refuses(#[case] config: &str, #[case] runtime_command: &[&str], #[case] error: &str) {
+    let mut container = resolve_command(cli());
+    container
+        .args(["container", "--config-file", "-", "--"])
+        .args(runtime_command)
+        .env("MIRRORD_IMPERSONATED_TARGET", "pod/mock-target")
+        .env("MIRRORD_PROGRESS_MODE", "off");
+
+    let output = spawn_with_config(&mut container, config)
+        .wait_with_output()
+        .unwrap();
+    println!("{output:?}");
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains(error));
+}

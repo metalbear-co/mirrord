@@ -184,6 +184,18 @@ async fn prepare_proxies(
     seccomp_layer: bool,
     mirrord_for_ci: Option<&MirrordCi>,
 ) -> CliResult<PreparedProxies> {
+    // Under the seccomp layer, the container's entrypoint is a static binary from the sidecar's
+    // image, see `SECCOMP_LAYER_ENTRYPOINT` below, built for the CPU of the machine that runs the
+    // containers. The program must run on the same CPU, so neither the user's container nor the
+    // sidecar, whose `create` command gets `container.cli_extra_args`, may select a platform.
+    if seccomp_layer
+        && (config.container.platform.is_some()
+            || runtime_options::RuntimeOptions::parse(&config.container.cli_extra_args)
+                .selects_platform())
+    {
+        Err(ContainerError::SeccompLayerPlatform)?;
+    }
+
     let tls_setup = config
         .external_proxy
         .tls_enable
@@ -316,6 +328,28 @@ pub(crate) async fn container_command(
     // The container runs Linux on every OS, so this checks `experimental.seccomp_layer` itself
     // rather than `LayerConfig::runs_under_seccomp_layer`, which is false outside Linux.
     let seccomp_layer = config.experimental.seccomp_layer;
+
+    if seccomp_layer {
+        let options = runtime_args.command.options();
+
+        // The seccomp layer replaces the entrypoint, so the user's own would replace it back.
+        if options.has("entrypoint") {
+            Err(ContainerError::SeccompLayerEntrypoint)?;
+        }
+
+        // The program must run on the CPU of the machine that runs the containers, as
+        // `prepare_proxies` explains for `container.platform`.
+        if options.selects_platform() {
+            Err(ContainerError::SeccompLayerPlatform)?;
+        }
+
+        // The layer's entrypoint fails without the program's command, but it can tell the user
+        // only in the container's output, which they don't see when the container runs in the
+        // background (`run -d`).
+        if options.image_command().is_some_and(<[String]>::is_empty) {
+            Err(ContainerError::SeccompLayerCommand)?;
+        }
+    }
 
     let PreparedProxies {
         runtime_command,
