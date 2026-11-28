@@ -283,7 +283,17 @@ mirrord-utils-win = { path = "mirrord/utils-win" }
 mirrord-vpn = { path = "mirrord/vpn" }
 mockall = "0.13"
 nextest-metadata = "0.15"
-nix = { version = "0.31", features = ["net", "signal", "fs", "mount", "sched", "user", "resource"] }
+nix = { version = "0.31", features = [
+    "net",
+    "signal",
+    "fs",
+    "mount",
+    "sched",
+    "user",
+    "resource",
+    "ioctl",
+    "poll",
+] }
 nom = "7.1"
 notify = { version = "8", features = ["macos_fsevent"] }
 null-terminated = { git = "https://github.com/metalbear-co/null-terminated.rs", default-features = false }
