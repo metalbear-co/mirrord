@@ -1,8 +1,20 @@
 //! The seccomp BPF program that the program runs under.
 //!
-//! The filter sends the path syscalls ([`NOTIFY_PATHS`] and [`LEGACY_PATHS`]) to the supervisor,
-//! and lets every other syscall through. `io_uring_setup` fails with `ENOSYS`, because the
-//! operations of an io_uring don't go through the filter, so a program could use one to bypass it.
+//! The filter sends these syscalls to the supervisor:
+//!
+//! - the path syscalls ([`NOTIFY_PATHS`] and [`LEGACY_PATHS`]), see [`super::files`];
+//! - the data syscalls of files ([`NOTIFY_DATA`]), on every descriptor: the dummy descriptors of
+//!   remote files (see [`super::remote`]) are memfds, which BPF can't tell apart from other
+//!   descriptors. They continue in the kernel right away unless the descriptor is a dummy. `fcntl`
+//!   is trapped only for `F_SETFL`, which may change the `O_APPEND` of a dummy. `mmap` is
+//!   trapped only for file mappings: without `MAP_ANONYMOUS`, and with a descriptor other than
+//!   -1, which BPF checks, because programs call `mmap` often. When the fs configuration keeps
+//!   every file local, no file is ever remote, so the filter lets the data syscalls through.
+//!
+//! The filter lets every other syscall through. It lets `close`, `dup*`, `fcntl`, `flock`, `ioctl`
+//! and `fsync` through on purpose (see [`super::remote`] for what they do on dummies).
+//! `io_uring_setup` fails with `ENOSYS`, because the operations of an io_uring don't go through
+//! the filter, so a program could use one to bypass it.
 //!
 //! Only the native ABI of the architecture is supported, x86-64 or AArch64. The syscalls of other
 //! ABIs (i386 and x32 on x86-64, AArch32 on AArch64) fail with `ENOSYS`, because their syscall
@@ -27,6 +39,12 @@ compile_error!("the seccomp layer only supports x86-64 and AArch64");
 
 /// The offset of the syscall number in `struct seccomp_data`.
 const DATA_NR: u32 = mem::offset_of!(libc::seccomp_data, nr) as u32;
+
+/// The offset of the low half of the syscall argument `n` in `struct seccomp_data`. Both
+/// architectures are little-endian.
+const fn data_arg_lo(n: u32) -> u32 {
+    mem::offset_of!(libc::seccomp_data, args) as u32 + 8 * n
+}
 
 /// `fchmodat2(2)`, which has the same number on every architecture, and which the libc crate
 /// doesn't name.
@@ -91,6 +109,39 @@ const LEGACY_PATHS: &[libc::c_long] = &[
 #[cfg(target_arch = "aarch64")]
 const LEGACY_PATHS: &[libc::c_long] = &[];
 
+/// The data syscalls of files, which continue right away on descriptors other than dummies, see
+/// [`super::remote`]. The `*at` syscalls that can operate on a dummy itself (`newfstatat`,
+/// `statx`, `utimensat`, `fchownat`, ... with `AT_EMPTY_PATH` or a NULL path) are path syscalls.
+const NOTIFY_DATA: &[libc::c_long] = &[
+    libc::SYS_read,
+    libc::SYS_write,
+    libc::SYS_readv,
+    libc::SYS_writev,
+    libc::SYS_pread64,
+    libc::SYS_pwrite64,
+    libc::SYS_preadv,
+    libc::SYS_pwritev,
+    libc::SYS_preadv2,
+    libc::SYS_pwritev2,
+    libc::SYS_lseek,
+    libc::SYS_fstat,
+    libc::SYS_fstatfs,
+    libc::SYS_ftruncate,
+    libc::SYS_fchmod,
+    libc::SYS_fchown,
+    libc::SYS_fallocate,
+    libc::SYS_fgetxattr,
+    libc::SYS_fsetxattr,
+    libc::SYS_flistxattr,
+    libc::SYS_fremovexattr,
+    libc::SYS_getdents64,
+    libc::SYS_sendfile,
+    libc::SYS_splice,
+    libc::SYS_copy_file_range,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_getdents,
+];
+
 /// Whether the syscall is a trapped path syscall, see [`super::files`].
 pub fn is_path_syscall(nr: libc::c_long) -> bool {
     NOTIFY_PATHS.contains(&nr) || LEGACY_PATHS.contains(&nr)
@@ -103,6 +154,7 @@ const LOAD: u32 = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
 const JEQ: u32 = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
 #[cfg(target_arch = "x86_64")]
 const JGE: u32 = libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K;
+const JSET: u32 = libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K;
 const RET: u32 = libc::BPF_RET | libc::BPF_K;
 
 fn stmt(code: u32, k: u32) -> libc::sock_filter {
@@ -125,7 +177,9 @@ fn jump(code: u32, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
 
 /// Builds the BPF program. The supervisor builds it before it forks the program, so that the
 /// child doesn't allocate.
-pub fn build() -> Vec<libc::sock_filter> {
+///
+/// * `trap_data` - whether to trap the data syscalls, see the module's docs.
+pub fn build(trap_data: bool) -> Vec<libc::sock_filter> {
     let ret_allow = stmt(RET, libc::SECCOMP_RET_ALLOW);
     let ret_notify = stmt(RET, libc::SECCOMP_RET_USER_NOTIF);
     let ret_enosys = stmt(RET, libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32);
@@ -147,14 +201,35 @@ pub fn build() -> Vec<libc::sock_filter> {
         program.extend([jump(JGE, X32_SYSCALL_BIT, 0, 1), ret_enosys]);
     }
 
-    // Each syscall matches one check at most, so the order of the checks doesn't change the
-    // result.
-    for &nr in NOTIFY_PATHS.iter().chain(LEGACY_PATHS) {
+    // The most frequent first, every `read` and `write` of the program. Each syscall matches one
+    // check at most, so the order of the checks doesn't change the result.
+    let data = if trap_data { NOTIFY_DATA } else { &[] };
+    for &nr in data.iter().chain(NOTIFY_PATHS).chain(LEGACY_PATHS) {
         program.extend([jump(JEQ, nr as u32, 0, 1), ret_notify]);
     }
 
     for &nr in DENY {
         program.extend([jump(JEQ, nr as u32, 0, 1), ret_enosys]);
+    }
+
+    // `mmap` of a file: `MAP_ANONYMOUS` isn't set in `args[3]`, and `args[4]`, an `int` for the
+    // kernel, isn't -1.
+    if trap_data {
+        program.extend([
+            // `fcntl(F_SETFL)`, which may change the `O_APPEND` of a dummy.
+            jump(JEQ, libc::SYS_fcntl as u32, 0, 4),
+            stmt(LOAD, data_arg_lo(1)),
+            jump(JEQ, libc::F_SETFL as u32, 0, 1),
+            ret_notify,
+            ret_allow,
+            jump(JEQ, libc::SYS_mmap as u32, 0, 6),
+            stmt(LOAD, data_arg_lo(3)),
+            jump(JSET, libc::MAP_ANONYMOUS as u32, 3, 0),
+            stmt(LOAD, data_arg_lo(4)),
+            jump(JEQ, u32::MAX, 1, 0),
+            ret_notify,
+            ret_allow,
+        ]);
     }
 
     program.push(ret_allow);

@@ -315,7 +315,12 @@ unsafe fn run(
 
     // SAFETY: the caller guarantees it.
     let (launched, starter, listener) = match unsafe {
-        Launch::fork(command, restore, from_wrapper.real_timer)
+        Launch::fork(
+            command,
+            restore,
+            from_wrapper.real_timer,
+            setup.fs_hooks_enabled(),
+        )
     }? {
         Launch::Ready {
             launched,
