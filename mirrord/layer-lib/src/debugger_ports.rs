@@ -1,5 +1,7 @@
 use std::{
-    env, fmt, fs, io, mem,
+    env,
+    ffi::OsStr,
+    fmt, fs, io, mem,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     ops::RangeInclusive,
     path::Path,
@@ -559,6 +561,13 @@ impl DebuggerPorts {
     ///
     /// Log errors (like malformed env variables) but do not panic.
     pub fn from_env() -> Self {
+        Self::from_env_and_command(env::args_os())
+    }
+
+    /// Creates an instance like [`Self::from_env`], but from the arguments of `command`, a program
+    /// and its arguments, instead of the command line of the current process. A process that runs
+    /// the program, like the supervisor of the seccomp layer, should call this.
+    pub fn from_env_and_command(command: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Self {
         // Applies to both paths below: a JetBrains IDE port is always worth ignoring, whether or
         // not a debugger type was detected.
         let jetbrains = env::var(JB_IDE_PORT_ENV)
@@ -581,8 +590,9 @@ impl DebuggerPorts {
             }) {
             Some(debugger) => {
                 // Not `args`, which panics on an argument that is not valid Unicode.
-                let mut args = std::env::args_os()
-                    .map(|argument| argument.to_string_lossy().into_owned())
+                let mut args = command
+                    .into_iter()
+                    .map(|argument| argument.as_ref().to_string_lossy().into_owned())
                     .collect::<Vec<_>>();
                 // Only the Java launcher hides its args behind an `@argfile`; expanding
                 // for the other debugger types would shift their positional parsing.
