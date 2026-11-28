@@ -274,7 +274,7 @@ def _rust_doc_test(crate_data, name, **kwargs):
         target_compatible_with = kwargs.get("target_compatible_with"),
     )
 
-def _binary(crate_data, name, main_crate, has_library, doc = None, **kwargs):
+def _binary(crate_data, name, main_crate, has_library, binary = None, doc = None, **kwargs):
     """A binary crate, with the sources, the crate name and the library that Cargo gives it.
 
     Args:
@@ -286,6 +286,8 @@ def _binary(crate_data, name, main_crate, has_library, doc = None, **kwargs):
         main binary, so another name fails there rather than guess which binary it means.
       main_crate: The name of the package's main crate, as for `library`.
       has_library: Whether the package has a library, which the binary then depends on.
+      binary: The Cargo binary that the target builds, for a target whose name isn't the binary's,
+        like each of the builds of a test program against another libc.
       doc: Whether to document the crate. By default, only a package without a library documents
         its binaries, because a library's docs hold the package's API, and `cargo doc` skips a
         binary that has the library's name.
@@ -296,7 +298,13 @@ def _binary(crate_data, name, main_crate, has_library, doc = None, **kwargs):
       binary.
     """
     binaries = crate_data["package"].targets["bin"]
-    binary = name if name in binaries else _main_binary(crate_data)
+    if binary and binary not in binaries:
+        fail("{} isn't a binary of the package `{}`. Its binaries are: {}.".format(
+            binary,
+            crate_data["package_name"],
+            ", ".join(binaries.keys()),
+        ))
+    binary = binary or (name if name in binaries else _main_binary(crate_data))
     if binary == None and binaries:
         fail(("{} isn't a binary of the package `{}`, and the package has no main binary in " +
               "`src/main.rs` that a target of another name would build. Its binaries are: {}.").format(
