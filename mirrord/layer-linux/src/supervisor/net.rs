@@ -162,8 +162,8 @@ struct SocketState {
     /// socket supersedes the running one, and clears or replaces this field.
     connecting: Option<Connecting>,
 
-    /// The number of outgoing connects that the supervisor has started on the socket, which gives
-    /// each connect its [`Connecting::id`].
+    /// The number of connects that the supervisor has started on the socket, which gives each
+    /// connect its [`Connecting::id`].
     connects: u64,
 
     /// The intproxy's connections, which the supervisor closes when the socket is destroyed.
@@ -323,10 +323,10 @@ struct Route {
     connection: u128,
 }
 
-/// An outgoing `connect` that is still running, see [`Net::connect`].
+/// A `connect` that the supervisor runs for the program, see [`SocketState::connecting`].
 #[derive(Debug)]
 struct Connecting {
-    /// The remote address.
+    /// The remote address that the program connects to, see [`Net::connect`].
     to: SocketAddr,
 
     /// The connect's number among the socket's connects ([`SocketState::connects`]), which lets
@@ -334,6 +334,13 @@ struct Connecting {
     id: u64,
 
     pending: Pending<i64>,
+}
+
+impl Connecting {
+    /// Whether the connect is still running.
+    fn is_running(&self) -> bool {
+        self.pending.borrow().is_none()
+    }
 }
 
 /// The inode of the socket `fd`, see [`SocketState::inode`].
@@ -408,7 +415,10 @@ impl Sockets {
             started.is_some_and(|started| state.dumped_since.is_some_and(|since| since < started))
                 && !is_live(cookie, state)
                 && state.routing.is_empty()
-                && state.connecting.is_none()
+                && !state
+                    .connecting
+                    .as_ref()
+                    .is_some_and(Connecting::is_running)
         })
     }
 

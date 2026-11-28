@@ -335,7 +335,13 @@ impl Net {
             let Some(state) = sockets.by_cookie.get_mut(&socket.cookie) else {
                 return Ok(None);
             };
-            if stream && state.connecting.is_some() && !unspec {
+            if stream
+                && state
+                    .connecting
+                    .as_ref()
+                    .is_some_and(Connecting::is_running)
+                && !unspec
+            {
                 return Err(io::Error::from(Errno::EALREADY).into());
             }
             // This connect replaces the one that is still running, see `Self::connect_resolved`.
@@ -436,7 +442,10 @@ impl Net {
         let supervised = self
             .state(socket.cookie, |state| {
                 let to_peer = state.peer.is_some_and(|peer| peer.remote == fake);
-                let running = state.connecting.is_some();
+                let running = state
+                    .connecting
+                    .as_ref()
+                    .is_some_and(Connecting::is_running);
                 Some(to_peer || running)
             })
             .unwrap_or(false);
@@ -473,7 +482,9 @@ impl Net {
                 Some(connecting) if connecting.to == fake => {
                     return Ok(Connect::Wait(connecting.pending.clone()));
                 }
-                Some(..) if stream => return Err(io::Error::from(Errno::EALREADY)),
+                Some(connecting) if stream && connecting.is_running() => {
+                    return Err(io::Error::from(Errno::EALREADY));
+                }
                 _ => {}
             }
 
