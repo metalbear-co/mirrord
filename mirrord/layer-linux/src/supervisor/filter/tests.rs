@@ -101,10 +101,18 @@ fn run_counted(program: &[libc::sock_filter], nr: libc::c_long, args: [u64; 6]) 
     }
 }
 
+/// All the traps, the most that the filter can trap.
+const ALL: Traps = Traps {
+    data: true,
+    outgoing: true,
+    receives: true,
+    ipv6: true,
+};
+
 /// Each syscall gets the action of its check, and the others are allowed.
 #[test]
 fn every_syscall_gets_its_action() {
-    let program = build(true, true, true, true);
+    let program = build(ALL);
     let notified: HashSet<libc::c_long> = [
         NOTIFY_DATA,
         NOTIFY_PATHS,
@@ -136,7 +144,7 @@ fn every_syscall_gets_its_action() {
 /// for on every call, because the check looks at its arguments.
 #[test]
 fn checks_are_found_quickly() {
-    let program = build(true, true, true, true);
+    let program = build(ALL);
     let no_address = [3, 0, 0, 0, 0, 0];
     for nr in [
         libc::SYS_sendto,
@@ -155,8 +163,8 @@ fn checks_are_found_quickly() {
 /// supervisor, and the other sockets are allowed.
 #[test]
 fn ipv6_sockets_are_trapped_without_ipv6() {
-    let without_ipv6 = build(true, true, true, false);
-    let with_ipv6 = build(true, true, true, true);
+    let without_ipv6 = build(Traps { ipv6: false, ..ALL });
+    let with_ipv6 = build(ALL);
     let socket = |domain: libc::c_int, ty: libc::c_int| [domain as u64, ty as u64, 0, 0, 0, 0];
 
     for ty in [
@@ -205,8 +213,14 @@ fn receives_are_trapped_only_for_datagrams() {
     let notify = libc::SECCOMP_RET_USER_NOTIF;
     let allow = libc::SECCOMP_RET_ALLOW;
     let with_address = [3, 0, 0, 0, 0x1000, 16];
-    let streams_only = build(false, true, false, true);
-    let datagrams = build(false, true, true, true);
+    let outgoing = |receives| Traps {
+        data: false,
+        outgoing: true,
+        receives,
+        ipv6: true,
+    };
+    let streams_only = build(outgoing(false));
+    let datagrams = build(outgoing(true));
 
     for nr in [
         libc::SYS_connect,
@@ -227,12 +241,14 @@ fn receives_are_trapped_only_for_datagrams() {
         run(&datagrams, libc::SYS_recvfrom, [3, 0, 0, 0, 0, 0]),
         allow
     );
+    let no_outgoing = Traps {
+        data: false,
+        outgoing: false,
+        receives: true,
+        ipv6: true,
+    };
     assert_eq!(
-        run(
-            &build(false, false, true, true),
-            libc::SYS_recvmsg,
-            with_address
-        ),
+        run(&build(no_outgoing), libc::SYS_recvmsg, with_address),
         allow
     );
 }

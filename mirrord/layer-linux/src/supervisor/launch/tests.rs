@@ -34,8 +34,14 @@ pub(in crate::supervisor) unsafe fn launch_ready(command: &[&str]) -> (Launched,
     let command: Vec<OsString> = command.iter().map(OsString::from).collect();
     // SAFETY: the caller guarantees it.
     let restore = unsafe { Restore::record() }.unwrap();
+    let traps = filter::Traps {
+        data: true,
+        outgoing: true,
+        receives: true,
+        ipv6: true,
+    };
     // SAFETY: the caller guarantees it.
-    match unsafe { Launch::fork(&command, &restore, None, true, true, true, true) }.unwrap() {
+    match unsafe { Launch::fork(&command, &restore, None, traps) }.unwrap() {
         Launch::Ready {
             launched,
             starter,

@@ -337,22 +337,20 @@ unsafe fn run(
     umask(Mode::empty());
 
     let outgoing = setup.outgoing_config();
-    let trap_net = outgoing.tcp || outgoing.udp || !setup.remote_unix_streams().is_empty();
+    let traps = filter::Traps {
+        data: setup.fs_hooks_enabled(),
+        outgoing: outgoing.tcp || outgoing.udp || !setup.remote_unix_streams().is_empty(),
+        // The supervisor gives the replies to the datagrams that it sends through the remote their
+        // remote source. It sends the datagrams to port 53 through the remote even with `udp` off
+        // (see `net::selection`), so it executes the receives whenever the filter traps the
+        // outgoing traffic, see `net`.
+        receives: true,
+        ipv6: setup.layer_config().feature.network.ipv6,
+    };
+
     // SAFETY: the caller guarantees it.
     let (launched, starter, listener) = match unsafe {
-        Launch::fork(
-            command,
-            restore,
-            from_wrapper.real_timer,
-            setup.fs_hooks_enabled(),
-            trap_net,
-            // The supervisor gives the replies to the datagrams that it sends through the remote
-            // their remote source. It sends the datagrams to port 53 through the remote even with
-            // `udp` off (see `net::selection`), so it executes the receives whenever the filter
-            // traps the outgoing traffic, see `net`.
-            true,
-            setup.layer_config().feature.network.ipv6,
-        )
+        Launch::fork(command, restore, from_wrapper.real_timer, traps)
     }? {
         Launch::Ready {
             launched,
@@ -424,7 +422,7 @@ unsafe fn run(
         launched,
         starter,
         listener,
-        trap_net,
+        traps,
         from_wrapper,
         status,
     )
@@ -440,7 +438,7 @@ unsafe fn run(
 /// * `setup` - the configuration, see [`read_config`].
 /// * `process_info` - the program's process, which its session in the intproxy registers.
 /// * `launched`, `starter` and `listener` - the forked program, see [`Launch::Ready`].
-/// * `trap_net` - whether the program's filter traps the socket syscalls, see [`filter`].
+/// * `traps` - which syscalls the program's filter traps, see [`filter`].
 /// * `status` - the supervisor's end of the status channel.
 #[allow(clippy::too_many_arguments)]
 fn serve(
@@ -449,7 +447,7 @@ fn serve(
     launched: Launched,
     starter: Starter,
     listener: OwnedFd,
-    trap_net: bool,
+    traps: filter::Traps,
     from_wrapper: FromWrapper,
     status: &Rc<SupervisorEnd>,
 ) -> anyhow::Result<()> {
@@ -519,7 +517,7 @@ fn serve(
         // sockets, so the supervisor watches the sockets only when the filter traps them.
         // Otherwise it would wake for every socket that is destroyed in the network namespace,
         // and none of them would have a state.
-        let sock_events = trap_net.then(sockdiag::open);
+        let sock_events = traps.outgoing.then(sockdiag::open);
 
         let wrapper = from_wrapper.wrapper.as_fd();
         let reaper = Reaper {
