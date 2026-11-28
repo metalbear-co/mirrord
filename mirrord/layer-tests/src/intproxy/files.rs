@@ -1,7 +1,8 @@
 //! The helpers of the tests of remote files: [`TestIntProxy::serve`] and
 //! [`TestIntProxy::serve_files`], which play an agent that has a few remote files with fixed
-//! contents and a few empty remote directories.
+//! contents and a few empty remote directories, and [`TestIntProxy::expect_hostname_open`].
 
+use core::assert_matches;
 use std::{
     collections::{HashMap, HashSet},
     io,
@@ -265,5 +266,25 @@ fn read_response(bytes: &[u8]) -> ReadFileResponse {
     ReadFileResponse {
         bytes: bytes.to_vec().into(),
         read_amount: bytes.len() as u64,
+    }
+}
+
+impl TestIntProxy {
+    /// Expects the seccomp layer's open of the remote `/etc/hostname`, and answers it with the
+    /// remote descriptor `fd`. [`Self::try_recv`] would answer the open by itself, and the read
+    /// and the close of the file after it. After this, the test sees the read and the close, and
+    /// decides how to answer the read.
+    pub async fn expect_hostname_open(&mut self, fd: u64) {
+        let message = self.recv_any().await;
+        assert_matches!(
+            &message,
+            Some(ClientMessage::FileRequest(FileRequest::Open(OpenFileRequest { path, .. })))
+                if path == Path::new("/etc/hostname"),
+            "expected the open of the remote hostname"
+        );
+        self.send(DaemonMessage::File(FileResponse::Open(Ok(
+            OpenFileResponse { fd },
+        ))))
+        .await;
     }
 }

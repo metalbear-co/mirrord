@@ -98,6 +98,7 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/remote_files:share-write",
         "//mirrord/layer-linux/apps/remote_files:special",
         "//mirrord/layer-linux/apps/remote_files:stat",
+        "//mirrord/layer-linux/apps/remote_files:uname-child",
         "//mirrord/layer-linux/apps/remote_files:write",
         "//mirrord/layer-linux/apps/remote_files:xattr-sizes",
         "//mirrord/layer-tests/apps/dns:resolve",

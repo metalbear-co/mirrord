@@ -1616,6 +1616,34 @@ async fn open_of_a_killed_thread_is_closed() {
     scripted.running.kill();
 }
 
+/// The supervisor closes the remote `/etc/hostname`, which it opens for the first `uname` under
+/// `feature.hostname`, even when the thread is killed while the read of the file waits for the
+/// remote, which the test doesn't answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn hostname_of_a_killed_thread_is_closed() {
+    const FD: u64 = 0x53;
+    let dir = RunDir::new();
+    let mut command = dir.command([app("remote_files", "uname-child", Flavor::Glibc)]);
+    let mut config = config();
+    config.feature.hostname = true;
+    set_config(&mut command, &config);
+    let mut scripted = Scripted::start(dir, command, Duration::from_secs(60)).await;
+    scripted.intproxy.expect_hostname_open(FD).await;
+    let message = scripted.intproxy.recv().await;
+    assert_matches!(
+        message,
+        ClientMessage::FileRequest(FileRequest::Read(ReadFileRequest { remote_fd: FD, .. })),
+        "expected the read of the remote hostname"
+    );
+
+    let line = scripted.line("CHILD ");
+    let child = Pid::from_raw(line["CHILD ".len()..].parse().unwrap());
+    kill(child, Signal::SIGKILL).expect("kill the child");
+    scripted.line("WAITED");
+    scripted.expect_close(FD).await;
+    scripted.running.kill();
+}
+
 /// An open of a remote file at the program's `RLIMIT_NOFILE` fails with `EMFILE`, because the
 /// kernel can't install the dummy descriptor, and the supervisor closes the remote file again.
 /// As in the kernel, an open that would truncate or create the file fails before it does so, so
