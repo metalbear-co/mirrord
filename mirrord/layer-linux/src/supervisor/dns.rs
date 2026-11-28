@@ -27,6 +27,11 @@
 //!   as the source of the replies (see [`super::net`]).
 //! - glibc and Go use TCP with `options use-vc`, and the resolvers fall back to TCP when a reply
 //!   is truncated.
+//! - glibc asks nscd first when nscd runs, so the supervisor makes the program's `connect` calls
+//!   to nscd's socket fail (see [`LocalResolver::Nscd`]).
+//! - glibc's `resolve` module of NSS doesn't send DNS queries, but asks systemd-resolved over
+//!   varlink. So the supervisor connects the program to a varlink endpoint of the server in place
+//!   of systemd-resolved's socket (see [`varlink`]).
 //!
 //! # The real `resolv.conf`
 //!
@@ -157,6 +162,7 @@ use nix::{
 };
 use resolv_conf::ScopedIp;
 use rustix::fs::{MemfdFlags, memfd_create};
+use socket2::{SockAddr, SockRef};
 use tokio::{
     net::{TcpListener, TcpStream, UdpSocket},
     sync::{Semaphore, mpsc},
@@ -177,6 +183,9 @@ pub const RESOLV_CONF: &str = "/etc/resolv.conf";
 
 /// The port of the nameservers.
 pub const NAMESERVER_PORT: u16 = 53;
+
+/// The paths of nscd's socket that glibc connects to, see [`LocalResolver::Nscd`].
+const NSCD_SOCKETS: [&str; 2] = ["/var/run/nscd/socket", "/run/nscd/socket"];
 
 /// The varlink socket of systemd-resolved, which the `resolve` module of NSS connects to, see
 /// [`varlink`].
@@ -585,6 +594,10 @@ pub struct Redirection {
 
     /// The program's sockets that the server answers.
     pub clients: Rc<DnsClients>,
+
+    /// The address of the varlink endpoint, which the supervisor connects the program to in place
+    /// of systemd-resolved's socket, see [`LocalResolver::Resolved`].
+    pub varlink: SockAddr,
 }
 
 /// The program's sockets that the supervisor redirected to the DNS server, by their local
@@ -634,6 +647,46 @@ impl DnsClients {
         ]
         .into_iter()
         .any(|local| cookies.contains_key(&(transport, local)))
+    }
+}
+
+/// A local resolver that glibc asks rather than the nameservers of `resolv.conf`, and which would
+/// therefore resolve names without reading the mocked `resolv.conf`. When `feature.network.dns` is
+/// on, the supervisor traps the program's `connect` calls to the resolver's socket, see
+/// [`super::net`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalResolver {
+    /// nscd, which `getaddrinfo` asks first when nscd runs, at the paths that glibc connects to
+    /// ([`NSCD_SOCKETS`]). The supervisor makes the program's `connect` calls to nscd's socket
+    /// fail with `ECONNREFUSED`, as if nscd didn't run, so that glibc resolves the names itself,
+    /// with the mocked `resolv.conf` or systemd-resolved.
+    ///
+    /// The supervisor doesn't answer nscd's requests itself, because nscd's protocol is internal
+    /// to glibc and changes between glibc versions. Without nscd, the program loses only nscd's
+    /// cache. nscd also serves the users and the groups, which glibc then looks up itself. The
+    /// supervisor can't refuse only the requests of hosts, because glibc sends the type of a
+    /// request after the connect, with a `send` without an address, which the seccomp filter
+    /// doesn't trap. Nor can the supervisor tell from `/etc/nscd.conf` whether nscd serves the
+    /// hosts, because a daemon like nsncd, the default on NixOS, serves them whatever the file
+    /// says.
+    Nscd,
+
+    /// systemd-resolved, which the `resolve` module of NSS asks over varlink
+    /// ([`RESOLVED_SOCKET`]). The supervisor connects the program's socket to the server's
+    /// varlink endpoint instead, see [`varlink`].
+    Resolved,
+}
+
+impl LocalResolver {
+    /// The local resolver whose socket is at `path`.
+    pub fn of(path: &[u8]) -> Option<Self> {
+        if NSCD_SOCKETS.iter().any(|nscd| nscd.as_bytes() == path) {
+            Some(Self::Nscd)
+        } else if path == RESOLVED_SOCKET.as_bytes() {
+            Some(Self::Resolved)
+        } else {
+            None
+        }
     }
 }
 
@@ -764,6 +817,7 @@ impl DnsServer {
         Ok(Redirection {
             routes,
             clients: self.state.clients.clone(),
+            varlink: SockRef::from(&self.varlink).local_addr()?,
         })
     }
 

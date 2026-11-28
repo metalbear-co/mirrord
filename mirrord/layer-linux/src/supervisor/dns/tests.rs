@@ -1095,6 +1095,23 @@ async fn resolv_conf_changes() {
         .await;
 }
 
+/// `LocalResolver::of` recognizes the sockets of nscd and systemd-resolved by the paths that
+/// glibc connects to, and no other paths.
+#[test]
+fn local_resolvers() {
+    for path in NSCD_SOCKETS {
+        assert_eq!(
+            LocalResolver::of(path.as_bytes()),
+            Some(LocalResolver::Nscd)
+        );
+    }
+    assert_eq!(
+        LocalResolver::of(RESOLVED_SOCKET.as_bytes()),
+        Some(LocalResolver::Resolved)
+    );
+    assert_eq!(LocalResolver::of(b"/run/systemd/resolve/other"), None);
+}
+
 /// A name in one of the program's search domains, from `resolv.conf` or `LOCALDOMAIN`, goes
 /// to the remote with its final dot, so that the pod's search domains don't apply to it. The
 /// other names go to the remote without the final dot.
