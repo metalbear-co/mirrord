@@ -290,6 +290,9 @@ mirrord-up = { path = "mirrord/up" }
 mirrord-utils-win = { path = "mirrord/utils-win" }
 mirrord-vpn = { path = "mirrord/vpn" }
 mockall = "0.13"
+netlink-packet-core = "0.9"
+netlink-packet-sock-diag = "0.5"
+netlink-sys = { version = "0.9", default-features = false }
 nextest-metadata = "0.15"
 nix = { version = "0.31", features = [
     "net",
