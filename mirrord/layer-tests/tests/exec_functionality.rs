@@ -1,17 +1,65 @@
 #[cfg(unix)]
-use std::{fs::OpenOptions, io::Write, net::SocketAddr, ops::Not, path::Path, time::Duration};
+use std::{
+    collections::HashMap, ffi::OsStr, fs::OpenOptions, io::Write, net::SocketAddr, ops::Not,
+    os::unix::ffi::OsStrExt, path::Path, time::Duration,
+};
 
 use rstest::rstest;
 use tokio::net::TcpListener;
 #[cfg(unix)]
-use tokio::{io::copy_bidirectional, net::TcpStream};
+use tokio::{
+    io::{AsyncWriteExt, copy_bidirectional},
+    net::TcpStream,
+};
 
 use mirrord_layer_tests::*;
 
-/// Runs `python3 apps/<script>` under `mirrord exec` in `simple` progress mode, with the
-/// layer connecting to `intproxy`.
+/// Runs `cmdline` under `mirrord exec`, with `env`, and with `config` as its configuration, which
+/// the CLI reads from its stdin. The program runs under `layer`.
+///
+/// These tests check what `mirrord exec` itself gives the program, so they run the program under
+/// the seccomp layer through `mirrord exec` with `experimental.seccomp_layer`, rather than through
+/// `mirrord layer-linux wrapper`, as [`Application::get_test_process`] does.
+#[cfg(unix)]
+async fn exec(
+    layer: Layer,
+    cmdline: Vec<String>,
+    env: &HashMap<String, String>,
+    mut config: serde_json::Value,
+) -> TestProcess {
+    config
+        .as_object_mut()
+        .expect("the configuration is a JSON object")
+        .insert(
+            "experimental".to_owned(),
+            serde_json::json!({ "seccomp_layer": layer != Layer::Preload }),
+        );
+
+    let env = env
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+
+    let mut process = run_exec(cmdline, None, None, Some(vec!["-f", "-"]), Some(env), None).await;
+    // The stdin is dropped at the end of the statement, which closes the pipe, so that the CLI
+    // reads the end of the configuration.
+    process
+        .child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(config.to_string().as_bytes())
+        .await
+        .unwrap();
+
+    process
+}
+
+/// Runs `python3 apps/<script>` under `mirrord exec` and `layer` in `simple` progress mode, with
+/// the layer connecting to `intproxy`.
 #[cfg(unix)]
 async fn exec_python(
+    layer: Layer,
     intproxy: SocketAddr,
     script: &str,
     extra_env: Vec<(&str, &str)>,
@@ -27,17 +75,14 @@ async fn exec_python(
         .chain(extra_env)
         .collect(),
     );
-    let env = env
-        .iter()
-        .map(|(key, value)| (key.as_str(), value.as_str()))
-        .collect();
-    let cmdline = vec![python(), script];
 
-    run_exec(cmdline, None, None, None, Some(env), None).await
+    exec(layer, vec![python(), script], &env, serde_json::json!({})).await
 }
 
 /// Ensures that `mirrord exec` loads the CLI's own layer into the program. The CLI finds the layer
 /// in its runfiles, or, built with `standalone`, extracts the layer that it embeds to a file.
+///
+/// Only the `LD_PRELOAD` layer is a library that `exec` loads into the program.
 #[rstest]
 #[tokio::test]
 async fn exec_loads_the_clis_own_layer() {
@@ -69,21 +114,20 @@ async fn exec_loads_the_clis_own_layer() {
 /// rather than with the CLI's own, which ignores it, so that a program that writes to a closed pipe
 /// ends quietly.
 #[cfg(unix)]
+#[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn exec_gives_the_program_the_default_sigpipe() {
+async fn exec_gives_the_program_the_default_sigpipe(#[case] layer: Layer) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let env = get_env(
         listener.local_addr().unwrap(),
         vec![("MIRRORD_FILE_MODE", "local")],
     );
-    let env = env
-        .iter()
-        .map(|(key, value)| (key.as_str(), value.as_str()))
-        .collect();
 
     let cmdline = vec!["apps/sigpipe/sigpipe".to_owned()];
-    let mut process = run_exec(cmdline, None, None, None, Some(env), None).await;
-    let _intproxy = TestIntProxy::new(listener, None).await;
+    let mut process = exec(layer, cmdline, &env, serde_json::json!({})).await;
+    let _intproxy = TestIntProxy::for_layer(listener, None, layer).await;
 
     process.wait_assert_success().await;
     process.assert_stdout_contains("SIGPIPE default").await;
@@ -97,15 +141,13 @@ async fn exec_gives_the_program_the_default_sigpipe() {
 /// which it gets only if the layer runs in it.
 #[cfg(unix)]
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn layer_starts_with_a_variable_that_isnt_utf8(config_dir: &Path) {
+async fn layer_starts_with_a_variable_that_isnt_utf8(#[case] layer: Layer, config_dir: &Path) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let env = get_env(listener.local_addr().unwrap(), vec![]);
-    let env = env
-        .iter()
-        .map(|(key, value)| (key.as_str(), value.as_str()))
-        .collect();
-    let config = config_dir.join("env_unset.json");
+    let config = std::fs::read_to_string(config_dir.join("env_unset.json")).unwrap();
     let script = r#"
 import os, sys
 env = dict(os.environb)
@@ -121,16 +163,8 @@ os.execve(sys.executable, [sys.executable, "-c", new_image], env)
 "#;
     let cmdline = vec![python(), "-c".to_owned(), script.to_owned()];
 
-    let mut process = run_exec(
-        cmdline,
-        None,
-        None,
-        Some(vec!["-f", config.to_str().unwrap()]),
-        Some(env),
-        None,
-    )
-    .await;
-    let mut intproxy = TestIntProxy::new(listener, None).await;
+    let mut process = exec(layer, cmdline, &env, serde_json::from_str(&config).unwrap()).await;
+    let mut intproxy = TestIntProxy::for_layer(listener, None, layer).await;
 
     // `configs/env_unset.json` sends this path, and only this one, to the remote.
     let remote_file = "/mirrord-test-remote-only";
@@ -143,16 +177,50 @@ os.execve(sys.executable, [sys.executable, "-c", new_image], env)
     process.assert_stdout_contains(remote_content).await;
 }
 
+/// `mirrord exec` passes on an inherited variable whose value isn't UTF-8 to the program as it is.
+#[cfg(unix)]
+#[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
+#[tokio::test]
+async fn exec_passes_on_a_variable_that_isnt_utf8(#[case] layer: Layer) {
+    // The CLI inherits the test's environment, which can hold a value that `get_env` can't.
+    // SAFETY: nextest runs each test in a process of its own, and the test's runtime has a single
+    // thread, so no other thread reads the environment.
+    unsafe { std::env::set_var("NOT_UTF8", OsStr::from_bytes(b"\xffa")) };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let env = get_env(
+        listener.local_addr().unwrap(),
+        vec![("MIRRORD_FILE_MODE", "local")],
+    );
+    let script = r#"import os, sys; sys.exit(os.environb.get(b"NOT_UTF8") != b"\xffa")"#;
+    let cmdline = vec![python(), "-c".to_owned(), script.to_owned()];
+
+    let mut process = exec(layer, cmdline, &env, serde_json::json!({})).await;
+    let _intproxy = TestIntProxy::for_layer(listener, None, layer).await;
+
+    process.wait_assert_success().await;
+}
+
 /// `Ready!` means the layer in the program has started, so `mirrord exec` prints it only once the
 /// layer's session with the internal proxy is through.
 #[cfg(unix)]
+#[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn exec_prints_ready_only_once_the_layer_is_connected() {
+async fn exec_prints_ready_only_once_the_layer_is_connected(#[case] layer: Layer) {
     // The layer connects to `gate`, which holds its session back until the test forwards it.
     let gate = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let intproxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let intproxy_address = intproxy_listener.local_addr().unwrap();
-    let mut process = exec_python(gate.local_addr().unwrap(), "up-greeter/main.py", vec![]).await;
+    let mut process = exec_python(
+        layer,
+        gate.local_addr().unwrap(),
+        "up-greeter/main.py",
+        vec![],
+    )
+    .await;
 
     let (layer_stream, _) = tokio::time::timeout(Duration::from_secs(30), gate.accept())
         .await
@@ -163,7 +231,7 @@ async fn exec_prints_ready_only_once_the_layer_is_connected() {
         "Ready! came before the layer's session was accepted"
     );
 
-    let _intproxy = TestIntProxy::new(intproxy_listener, None).await;
+    let _intproxy = TestIntProxy::for_layer(intproxy_listener, None, layer).await;
     // Every layer session goes through, not only the first: on macOS, a framework Python's
     // `python3` is a launcher that `execve`s the real interpreter, whose layer connects again.
     tokio::spawn(async move {
@@ -204,10 +272,14 @@ const CHILD_RAN: &str = "its child runs";
 /// `mirrord up --debug` asks for it, and waits for the hold's announcement.
 ///
 /// Returns the process, its intproxy, and the release path the announcement names.
+///
+/// Only the `LD_PRELOAD` layer holds the program for a debugger, so `mirrord exec` refuses the hold
+/// under the seccomp layer.
 #[cfg(unix)]
 async fn start_held_program() -> (TestProcess, TestIntProxy, String) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let process = exec_python(
+        Layer::Preload,
         listener.local_addr().unwrap(),
         "exec-debug-hold/main.py",
         vec![("MIRRORD_DEBUG_HOLD", "1")],
