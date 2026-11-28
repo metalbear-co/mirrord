@@ -20,6 +20,7 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/lifecycle:signal-info",
         "//mirrord/layer-linux/apps/lifecycle:terminal-job",
         "//mirrord/layer-linux/apps/remote_files:changes",
+        "//mirrord/layer-linux/apps/remote_files:copy",
         "//mirrord/layer-linux/apps/remote_files:dirs",
         "//mirrord/layer-linux/apps/remote_files:many",
         "//mirrord/layer-linux/apps/remote_files:meta",

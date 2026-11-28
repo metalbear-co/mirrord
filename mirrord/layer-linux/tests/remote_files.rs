@@ -492,6 +492,26 @@ fn resolve(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
     program_ok(flavor, "resolve");
 }
 
+/// sendfile, copy_file_range and splice copy data between remote and local files.
+///
+/// A copy from a remote file into a pipe reads from the remote only what fits into the pipe, so
+/// the supervisor never seeks the remote file back over data that the pipe didn't take. The Go
+/// program's `sendfile` into a non-blocking socket can write less than the supervisor read, and
+/// the supervisor then seeks the remote file back over the rest, so the check skips the Go
+/// program.
+#[rstest]
+fn copy(#[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor) {
+    let remote = Remote::new();
+    remote.program_ok(flavor, "copy");
+    if flavor != Flavor::Go {
+        assert_eq!(
+            remote.intproxy.remote_fs().rewinds(),
+            0,
+            "the supervisor should read from a remote file only what the pipe takes"
+        );
+    }
+}
+
 /// Private mappings and read-only shared mappings of remote files have their content, and a
 /// writable shared mapping, or a mapping of a directory, fails with `ENODEV`. The test fails any
 /// write, so a write to a private mapping must stay in the program's memory.
