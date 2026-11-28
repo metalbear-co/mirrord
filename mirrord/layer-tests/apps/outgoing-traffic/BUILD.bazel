@@ -19,10 +19,6 @@ layer_test_program(
 layer_test_program(
     name = "http",
     crate = crate,
-    flavors = [
-        "glibc",
-        "musl",
-    ],
 )
 
 layer_test_program(
@@ -34,19 +30,11 @@ layer_test_program(
 layer_test_program(
     name = "udp-connected",
     crate = crate,
-    flavors = [
-        "glibc",
-        "musl",
-    ],
 )
 
 layer_test_program(
     name = "udp-unconnected",
     crate = crate,
-    flavors = [
-        "glibc",
-        "musl",
-    ],
 )
 
 layer_test_program(
