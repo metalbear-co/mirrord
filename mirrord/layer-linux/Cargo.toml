@@ -36,6 +36,7 @@ netlink-packet-sock-diag.workspace = true
 netlink-sys.workspace = true
 nix.workspace = true
 procfs.workspace = true
+resolv-conf.workspace = true
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
