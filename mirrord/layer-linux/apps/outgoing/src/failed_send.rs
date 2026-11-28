@@ -1,7 +1,8 @@
-//! Sends a datagram from a new UDP socket to the remote's echo server at 192.0.2.1:9191. The send
-//! fails before the intproxy's connection carries anything. The program then closes the socket,
-//! prints `CLOSED`, and keeps running for 20 s, so that the test can watch the intproxy's
-//! connections while the program runs. The ways the send fails:
+//! Sends a datagram from a new UDP socket to the remote's echo server at 192.0.2.1:9191, or to
+//! the port of 192.0.2.1 that `--port` names. The send fails before the intproxy's connection
+//! carries anything. The program then closes the socket, prints `CLOSED`, and keeps running for
+//! 20 s, so that the test can watch the intproxy's connections while the program runs. The ways
+//! the send fails:
 //!
 //! - `too-big`: the datagram has 65,536 bytes, more than UDP takes, so the send must fail with
 //!   `EMSGSIZE` after the kernel has bound the socket;
@@ -30,6 +31,10 @@ enum Failure {
 
 #[derive(Parser)]
 struct Args {
+    /// The port of 192.0.2.1 that the program sends to.
+    #[arg(long, default_value_t = REMOTE_UDP_PORT)]
+    port: u16,
+
     failure: Failure,
 }
 
@@ -43,7 +48,7 @@ pub fn main() -> anyhow::Result<()> {
     /// How long the program keeps running after it has closed the socket.
     const HOLD: Duration = Duration::from_secs(20);
 
-    let Args { failure } = Args::parse();
+    let Args { port, failure } = Args::parse();
     {
         let socket = udp_socket()?;
         let (datagram, expected) = match failure {
@@ -56,7 +61,7 @@ pub fn main() -> anyhow::Result<()> {
         let sent = sendto(
             socket.as_raw_fd(),
             &datagram,
-            &remote(REMOTE_UDP_PORT),
+            &remote(port),
             MsgFlags::empty(),
         );
         assert_eq!(sent, Err(expected), "the send should fail with {expected}");

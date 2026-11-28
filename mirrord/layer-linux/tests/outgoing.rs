@@ -733,6 +733,40 @@ async fn connection_of_a_failed_send_is_closed_without_sock_diag(
     .await;
 }
 
+/// With only `unix_streams` sending traffic through the remote, a UDP socket's datagrams to port
+/// 53 go through the remote too, and the supervisor closes the intproxy's connection of such a
+/// socket once the program has closed the socket.
+#[tokio::test]
+async fn connection_to_port_53_is_closed_with_only_unix_streams() {
+    let remote_dns = SocketAddr::new(REMOTE_IP, 53);
+    let mut config = config();
+    config.feature.network.outgoing.tcp = false;
+    config.feature.network.outgoing.udp = false;
+    config.feature.network.outgoing.unix_streams =
+        Some(VecOrSingle::Single("^/run/mirrord-test/".to_owned()));
+    config.feature.network.dns.enabled = false;
+    let dir = RunDir::new();
+    let (running, mut intproxy) = start_with(
+        &dir,
+        Flavor::Glibc,
+        "failed-send",
+        &["--port", "53", "too-big"],
+        &config,
+        |_| {},
+    )
+    .await;
+    run_then_kill(
+        running,
+        &mut intproxy,
+        Duration::from_secs(10),
+        async |intproxy| {
+            let connection = intproxy.expect_connect(Protocol::Udp, remote_dns).await;
+            intproxy.expect_close(Protocol::Udp, connection).await;
+        },
+    )
+    .await;
+}
+
 /// The connects of a Unix stream to a path that `unix_streams` selects, with a length that the
 /// kernel rejects, fail with `EINVAL` without reaching the remote, as without the layer: a request
 /// would block the program's connect, because the script answers none.
