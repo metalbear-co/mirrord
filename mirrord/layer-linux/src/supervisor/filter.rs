@@ -31,7 +31,7 @@
 //! [`super::sockdiag`]. A program that prefers MPTCP, like a Go listener, then falls back to TCP.
 //! With `feature.network.ipv6` off, `socket(AF_INET6, ...)` goes to the supervisor, which fails it
 //! with `EAFNOSUPPORT`, as in the `LD_PRELOAD` layer, unless the process is skipped, see
-//! [`build`].
+//! [`Traps::ipv6`].
 //!
 //! The checks of the syscalls are a binary search over their numbers, see [`dispatch`].
 //!
@@ -198,6 +198,27 @@ pub fn is_socket_syscall(nr: libc::c_long) -> bool {
         || nr == RECV_WITH_ADDRESS
 }
 
+/// Which syscalls the filter traps, see the module's docs.
+#[derive(Debug, Clone, Copy)]
+pub struct Traps {
+    /// The data syscalls ([`NOTIFY_DATA`]).
+    pub data: bool,
+
+    /// The socket syscalls of the outgoing traffic.
+    pub outgoing: bool,
+
+    /// The receives of the outgoing traffic ([`NOTIFY_RECV`] and [`RECV_WITH_ADDRESS`]), which
+    /// the filter traps only together with [`Traps::outgoing`].
+    pub receives: bool,
+
+    /// Whether the program may create IPv6 sockets, `feature.network.ipv6`. Without it,
+    /// `socket(AF_INET6, ...)` of a stream, a datagram or a sequenced-packet socket goes to the
+    /// supervisor, which fails it with `EAFNOSUPPORT`, as in the `LD_PRELOAD` layer. The filter
+    /// doesn't fail it itself, because a skipped process creates its sockets in the kernel, see
+    /// [`super::skip`].
+    pub ipv6: bool,
+}
+
 /// The syscalls that fail with `ENOSYS`.
 const DENY: &[libc::c_long] = &[libc::SYS_io_uring_setup];
 
@@ -227,34 +248,17 @@ fn jump(code: u32, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
     }
 }
 
-/// Builds the BPF program. The supervisor builds it before it forks the program, so that the
-/// child doesn't allocate.
-///
-/// * `trap_data` - whether to trap the data syscalls, see the module's docs.
-/// * `trap_net` - whether to trap the socket syscalls, and to deny MPTCP, see the module's docs.
-/// * `trap_receives` - whether to trap the receives too, which only matters with `trap_net`.
-/// * `ipv6` - whether the program may create IPv6 sockets, `feature.network.ipv6`. Without it,
-///   `socket(AF_INET6, ...)` of a stream, a datagram or a sequenced-packet socket goes to the
-///   supervisor, which fails it with `EAFNOSUPPORT`, as in the `LD_PRELOAD` layer. The filter
-///   doesn't fail it itself, because a skipped process creates its sockets in the kernel, see
-///   [`super::skip`].
-pub fn build(
-    trap_data: bool,
-    trap_net: bool,
-    trap_receives: bool,
-    ipv6: bool,
-) -> Vec<libc::sock_filter> {
+/// Builds the BPF program that traps the syscalls of `traps`, see the module's docs. The
+/// supervisor builds it before it forks the program, so that the child doesn't allocate.
+pub fn build(traps: Traps) -> Vec<libc::sock_filter> {
     let ret_allow = stmt(RET, libc::SECCOMP_RET_ALLOW);
     let ret_notify = stmt(RET, libc::SECCOMP_RET_USER_NOTIF);
     let ret_enosys = stmt(RET, libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32);
 
-    let data = if trap_data { NOTIFY_DATA } else { &[] };
-    let net = if trap_net { NOTIFY_NET } else { &[] };
-    let receives = if trap_net && trap_receives {
-        NOTIFY_RECV
-    } else {
-        &[]
-    };
+    let trap_receives = traps.outgoing && traps.receives;
+    let data = if traps.data { NOTIFY_DATA } else { &[] };
+    let net = if traps.outgoing { NOTIFY_NET } else { &[] };
+    let receives = if trap_receives { NOTIFY_RECV } else { &[] };
 
     // The checks of the syscalls, each of which expects the syscall number in the accumulator,
     // and ends with a return.
@@ -270,7 +274,7 @@ pub fn build(
     checks.extend(DENY.iter().map(|&nr| (nr as u32, vec![ret_enosys])));
 
     let mut socket = Vec::new();
-    if trap_net {
+    if traps.outgoing {
         // `socket(_, _, IPPROTO_MPTCP)` fails with `EPROTONOSUPPORT`.
         socket.extend([
             stmt(LOAD, data_arg_lo(2)),
@@ -278,9 +282,9 @@ pub fn build(
             stmt(RET, libc::SECCOMP_RET_ERRNO | libc::EPROTONOSUPPORT as u32),
         ]);
     }
-    if !ipv6 {
+    if !traps.ipv6 {
         // `socket(AF_INET6, type, _)` of the types of the `LD_PRELOAD` layer's sockets goes to the
-        // supervisor, see `build`. The low bits of `type` hold it, without the flags.
+        // supervisor, see `Traps::ipv6`. The low bits of `type` hold it, without the flags.
         socket.extend([
             stmt(LOAD, data_arg_lo(0)),
             jump(JEQ, libc::AF_INET6 as u32, 0, 6),
@@ -297,7 +301,7 @@ pub fn build(
         checks.push((libc::SYS_socket as u32, socket));
     }
 
-    if trap_net {
+    if traps.outgoing {
         // A call has an address when either half of the 64-bit pointer isn't 0.
         let with_address: &[libc::c_long] = if trap_receives {
             &[SEND_WITH_ADDRESS, RECV_WITH_ADDRESS]
@@ -318,7 +322,7 @@ pub fn build(
         }
     }
 
-    if trap_data {
+    if traps.data {
         // `fcntl(F_SETFL)`, which may change the `O_APPEND` of a dummy.
         let fcntl = vec![
             stmt(LOAD, data_arg_lo(1)),
@@ -331,7 +335,7 @@ pub fn build(
 
     // `mmap` of a file: `MAP_ANONYMOUS` isn't set in `args[3]`, and `args[4]`, an `int` for the
     // kernel, isn't -1.
-    if trap_data {
+    if traps.data {
         let check = vec![
             stmt(LOAD, data_arg_lo(3)),
             jump(JSET, libc::MAP_ANONYMOUS as u32, 3, 0),

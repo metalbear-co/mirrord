@@ -260,10 +260,7 @@ impl Launch {
     /// * `restore` - the attributes that the child restores before it executes the program.
     /// * `real_timer` - the wrapper's `ITIMER_REAL`, which the child arms before it executes the
     ///   program, if the wrapper's timer was armed.
-    /// * `trap_data` - whether the filter traps the data syscalls, see [`filter`].
-    /// * `trap_net` - whether the filter traps the socket syscalls, see [`filter`].
-    /// * `trap_receives` - whether the filter traps the receives too, see [`filter`].
-    /// * `ipv6` - whether the program may create IPv6 sockets, see [`filter`].
+    /// * `traps` - which syscalls the filter traps, see [`filter`].
     ///
     /// # Safety
     ///
@@ -274,20 +271,9 @@ impl Launch {
         command: &[OsString],
         restore: &Restore,
         real_timer: Option<RealTimer>,
-        trap_data: bool,
-        trap_net: bool,
-        trap_receives: bool,
-        ipv6: bool,
+        traps: filter::Traps,
     ) -> anyhow::Result<Self> {
-        let exec = Exec::new(
-            command,
-            restore,
-            real_timer,
-            trap_data,
-            trap_net,
-            trap_receives,
-            ipv6,
-        )?;
+        let exec = Exec::new(command, restore, real_timer, traps)?;
 
         // The supervisor's copies of the child's ends close at the end of the block, so that it
         // reads EOF when the child dies.
@@ -523,10 +509,7 @@ impl<'a> Exec<'a> {
         command: &[OsString],
         restore: &'a Restore,
         real_timer: Option<RealTimer>,
-        trap_data: bool,
-        trap_net: bool,
-        trap_receives: bool,
-        ipv6: bool,
+        traps: filter::Traps,
     ) -> anyhow::Result<Self> {
         let Some(program) = command.first() else {
             bail!("the command is empty");
@@ -547,7 +530,7 @@ impl<'a> Exec<'a> {
         Ok(Self {
             _args: args,
             argv,
-            filter: filter::build(trap_data, trap_net, trap_receives, ipv6),
+            filter: filter::build(traps),
             error_prefix,
             restore,
             real_timer,
