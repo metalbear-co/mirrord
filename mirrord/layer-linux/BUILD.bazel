@@ -16,6 +16,8 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/basic:cat",
         "//mirrord/layer-linux/apps/basic:exit-code",
         "//mirrord/layer-linux/apps/dns:query",
+        "//mirrord/layer-linux/apps/dns:resolv-conf",
+        "//mirrord/layer-linux/apps/dns:resolv-conf-paths",
         "//mirrord/layer-linux/apps/dns:resolve-while-listening",
         "//mirrord/layer-linux/apps/dns:stress",
         "//mirrord/layer-linux/apps/hang:open",
