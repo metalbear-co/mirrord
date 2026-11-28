@@ -17,25 +17,151 @@
 //! |---|---|---|---|
 
 use std::{
+    cell::{RefCell, RefMut},
+    collections::{HashMap, HashSet},
     io, mem,
     net::SocketAddr,
-    os::fd::{AsFd, OwnedFd, RawFd},
+    os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd},
     time::Duration,
 };
 
+use mirrord_intproxy_protocol::OutgoingConnCloseRequest;
+use mirrord_layer_lib::setup::LayerSetup;
 use nix::{
     errno::Errno,
     fcntl::{FcntlArg, OFlag, fcntl},
+    sys::stat::fstat,
 };
 use socket2::{SockAddr, SockRef, Type};
 use tokio::{io::Interest, time::Instant};
 
 use super::{
     Call,
+    proxy::ProxyClient,
+    sockdiag::SockEvent,
     wait::{Interrupted, wait_ready},
 };
 use crate::supervisor::{CallError, CallResult};
 use crate::sys;
+
+#[cfg(test)]
+mod tests;
+
+/// What the supervisor knows about a socket of the program.
+#[derive(Debug, Default)]
+struct SocketState {
+    /// The value of [`Sockets::epoch`] when the supervisor saw that the socket was bound, see
+    /// [`Sockets::mark_bound`]. A dump reports only the bound sockets, so a resync tears down the
+    /// state of a socket that its dump misses only when the socket was bound before the dump
+    /// started, see [`Sockets::resync`]. [`None`] while the socket may be unbound, such as a new
+    /// UDP socket before its first send, or a socket disconnected with `AF_UNSPEC`.
+    dumped_since: Option<u64>,
+
+    /// The socket's inode, which identifies the socket in `/proc/net`, see
+    /// [`Sockets::resync_inodes`]. The supervisor reads the inode when it creates the state,
+    /// because it may need the inode later: when the watch of `sock_diag` fails, the supervisor
+    /// reads the live sockets from `/proc/net` from then on. [`None`] when the supervisor couldn't
+    /// read the inode.
+    inode: Option<u64>,
+
+    /// The intproxy's connections, which the supervisor closes when the socket is destroyed.
+    connections: HashSet<u128>,
+}
+
+/// The inode of the socket `fd`, see [`SocketState::inode`].
+fn inode_of(fd: BorrowedFd<'_>) -> Option<u64> {
+    fstat(fd).ok().map(|stat| stat.st_ino)
+}
+
+/// The states of the sockets, by cookie.
+#[derive(Default)]
+struct Sockets {
+    by_cookie: HashMap<u64, SocketState>,
+
+    /// A counter that orders the bindings of the sockets ([`SocketState::dumped_since`]) and the
+    /// starts of the dumps ([`Self::dump_epoch`]).
+    epoch: u64,
+
+    /// [`Self::epoch`] when the current resync's dump started, see [`Self::resync`].
+    dump_epoch: Option<u64>,
+}
+
+impl Sockets {
+    /// The state of the socket with `cookie`. When the socket has no state, this creates the state
+    /// with the inode that `inode` reads, see [`SocketState::inode`].
+    fn entry(&mut self, cookie: u64, inode: impl FnOnce() -> Option<u64>) -> &mut SocketState {
+        self.by_cookie.entry(cookie).or_insert_with(|| SocketState {
+            inode: inode(),
+            ..SocketState::default()
+        })
+    }
+
+    fn next_epoch(&mut self) -> u64 {
+        self.epoch += 1;
+
+        self.epoch
+    }
+
+    /// Records that the caller has bound the socket, for example with a send, so that the dumps
+    /// that start from now on report the socket while it's alive, see
+    /// [`SocketState::dumped_since`].
+    fn mark_bound(&mut self, cookie: u64) {
+        let epoch = self.next_epoch();
+        if let Some(state) = self.by_cookie.get_mut(&cookie) {
+            state.dumped_since.get_or_insert(epoch);
+        }
+    }
+
+    /// Records that a dump starts, see [`SockEvent::DumpStarted`].
+    fn dump_started(&mut self) {
+        self.dump_epoch = Some(self.next_epoch());
+    }
+
+    /// Removes the states of the sockets that the latest dump didn't report, because those sockets
+    /// are destroyed, and returns the states, see [`SockEvent::Resync`].
+    ///
+    /// A dump also misses the live sockets that weren't bound when it started, so their states
+    /// stay. The states with work that is still running stay too, because the work updates them
+    /// when it finishes. The supervisor tears these states down when their sockets are destroyed,
+    /// unless the destroy events were lost too.
+    fn resync(&mut self, live: &HashSet<u64>) -> impl Iterator<Item = SocketState> {
+        self.remove_dead(|cookie, _| live.contains(cookie))
+    }
+
+    /// Removes and returns the states like [`Self::resync`], with `is_live` deciding which sockets
+    /// the dump reported as alive. The states are removed as the caller iterates.
+    fn remove_dead(
+        &mut self,
+        is_live: impl Fn(&u64, &SocketState) -> bool,
+    ) -> impl Iterator<Item = SocketState> {
+        let started = self.dump_epoch.take();
+
+        self.by_cookie
+            .extract_if(move |cookie, state| {
+                started
+                    .is_some_and(|started| state.dumped_since.is_some_and(|since| since < started))
+                    && !is_live(cookie, state)
+            })
+            .map(|(_, state)| state)
+    }
+
+    /// Like [`Self::resync`], but with the inodes of the live sockets, see
+    /// [`SockEvent::ResyncInodes`]. A socket whose inode the supervisor doesn't know counts as
+    /// live.
+    fn resync_inodes(&mut self, live_inodes: &HashSet<u64>) -> impl Iterator<Item = SocketState> {
+        self.remove_dead(|_, state| state.inode.is_none_or(|inode| live_inodes.contains(&inode)))
+    }
+}
+
+/// The handler of the socket syscalls, see the module's docs.
+pub struct Net {
+    sockets: RefCell<Sockets>,
+
+    /// The client of the intproxy, for the outgoing connections.
+    proxy: ProxyClient,
+
+    setup: &'static LayerSetup,
+}
 
 /// The supervisor's copy of a socket of the program.
 struct Socket {
@@ -268,6 +394,75 @@ fn is_connected_or_listening(sock: &SockRef<'_>) -> io::Result<bool> {
         Ok(..) => Ok(true),
         Err(error) if error.raw_os_error() == Some(libc::ENOTCONN) => sock.is_listener(),
         Err(error) => Err(error),
+    }
+}
+
+impl Net {
+    pub fn new(setup: &'static LayerSetup, proxy: ProxyClient) -> Self {
+        Self {
+            sockets: RefCell::default(),
+            proxy,
+            setup,
+        }
+    }
+
+    fn sockets(&self) -> RefMut<'_, Sockets> {
+        self.sockets.borrow_mut()
+    }
+
+    /// Returns a value of the socket's state, if it has one.
+    fn state<T>(&self, cookie: u64, f: impl FnOnce(&SocketState) -> Option<T>) -> Option<T> {
+        f(self.sockets().by_cookie.get(&cookie)?)
+    }
+
+    /// Updates the socket's state, and creates the state when the socket has none.
+    fn update<T>(&self, socket: &Socket, f: impl FnOnce(&mut SocketState) -> T) -> T {
+        f(self
+            .sockets()
+            .entry(socket.cookie, || inode_of(socket.fd.as_fd())))
+    }
+
+    /// Updates the socket's state only when it has one, because work that finishes in the
+    /// background must not bring back the state of a destroyed socket.
+    fn update_existing<T>(&self, cookie: u64, f: impl FnOnce(Option<&mut SocketState>) -> T) -> T {
+        f(self.sockets().by_cookie.get_mut(&cookie))
+    }
+
+    /// Records that the socket was bound, for example by a send, see [`Sockets::mark_bound`].
+    fn mark_bound(&self, cookie: u64) {
+        self.sockets().mark_bound(cookie);
+    }
+
+    /// Tears down the states of the destroyed sockets, and closes their intproxy connections.
+    pub fn on_sock_event(&self, event: SockEvent) {
+        let mut sockets = self.sockets();
+
+        match event {
+            SockEvent::Destroyed(cookie) => {
+                if let Some(state) = sockets.by_cookie.remove(&cookie) {
+                    self.tear_down(state);
+                }
+            }
+            SockEvent::DumpStarted => sockets.dump_started(),
+            SockEvent::Resync(live) => {
+                for state in sockets.resync(&live) {
+                    self.tear_down(state);
+                }
+            }
+            SockEvent::ResyncInodes(live_inodes) => {
+                for state in sockets.resync_inodes(&live_inodes) {
+                    self.tear_down(state);
+                }
+            }
+        }
+    }
+
+    /// Tears down the removed state of a destroyed socket, see [`Self::on_sock_event`].
+    fn tear_down(&self, state: SocketState) {
+        tracing::debug!(?state, "a socket was destroyed, tearing its state down");
+        for conn_id in state.connections {
+            self.proxy.notify(OutgoingConnCloseRequest { conn_id });
+        }
     }
 }
 
