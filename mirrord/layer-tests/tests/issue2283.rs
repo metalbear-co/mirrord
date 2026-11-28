@@ -1,11 +1,10 @@
 #![cfg(target_family = "unix")]
 #![warn(clippy::indexing_slicing)]
-use core::assert_matches;
+
 use std::{net::SocketAddr, path::Path, time::Duration};
 
 use mirrord_protocol::{
-    ClientMessage, DaemonMessage,
-    dns::{DnsLookup, GetAddrInfoRequestV2, GetAddrInfoResponse, LookupRecord},
+    DaemonMessage,
     outgoing::{DaemonRead, tcp::DaemonTcpOutgoing},
 };
 use rstest::rstest;
@@ -14,19 +13,24 @@ use mirrord_layer_tests::*;
 
 /// Verify that issue [#2283](https://github.com/metalbear-co/mirrord/issues/2283) is fixed.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn test_issue2283(
+    #[case] layer: Layer,
     #[values(Application::NodeIssue2283)] application: Application,
     config_dir: &Path,
 ) {
     let config_path = config_dir.join("outgoing_filter_local_not_existing_host.json");
 
+    let env = match layer {
+        Layer::Preload => vec![("MIRRORD_REMOTE_DNS", "true")],
+        // glibc would try the host's search domains for the unqualified name.
+        #[cfg(target_os = "linux")]
+        Layer::Seccomp => vec![("MIRRORD_REMOTE_DNS", "true"), ("LOCALDOMAIN", "")],
+    };
     let (mut test_process, mut intproxy) = application
-        .start_process(
-            Layer::Preload,
-            vec![("MIRRORD_REMOTE_DNS", "true")],
-            Some(&config_path),
-        )
+        .start_process(layer, env, Some(&config_path))
         .await;
 
     if cfg!(target_os = "macos") {
@@ -40,21 +44,11 @@ async fn test_issue2283(
         intproxy.expect_file_close(2136).await;
     }
 
-    let message = intproxy.recv().await;
-    assert_matches!(message, ClientMessage::GetAddrInfoRequestV2(GetAddrInfoRequestV2 { node, .. }) if node == "test-server");
-
     let address = "1.2.3.4:80".parse::<SocketAddr>().unwrap();
-
-    intproxy
-        .send(DaemonMessage::GetAddrInfoResponse(GetAddrInfoResponse(Ok(
-            DnsLookup(vec![LookupRecord {
-                name: "test-server".to_owned(),
-                ip: address.ip(),
-            }]),
-        ))))
-        .await;
+    intproxy.answer_names([("test-server", address.ip())]);
 
     let (uid, addr) = intproxy.recv_tcp_connect().await;
+    assert_eq!(intproxy.resolved_names(), ["test-server"]);
     assert_eq!(addr, address);
 
     let local_address = "2.3.4.5:9122".parse().unwrap();
