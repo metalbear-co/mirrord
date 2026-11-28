@@ -5,6 +5,7 @@
 //! process saw.
 
 pub mod failed_exec;
+pub mod fork_then_exec;
 pub mod retitle;
 
 use std::{
