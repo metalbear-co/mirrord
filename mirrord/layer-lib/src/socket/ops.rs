@@ -256,12 +256,6 @@ where
     Ok(local_address.map(connect_fn))
 }
 
-/// Helper function to check if a port should be ignored (port 0)
-#[inline]
-pub fn is_ignored_port(addr: &SocketAddr) -> bool {
-    addr.port() == 0
-}
-
 #[cfg(unix)]
 fn normalize_unix_pathname(remote_address: &mut SockAddr) {
     // PHP reports pathname socket addresses without their terminating NUL. socket2 expects that
@@ -349,13 +343,7 @@ where
             return Ok(result);
         }
 
-        if is_ignored_port(&ip_address) {
-            return Err(DetourError::Bypass(Bypass::IgnoredInIncoming(ip_address)));
-        }
-
-        // Ports 50000 and 50001 are commonly used to communicate with sidecar containers.
-        let bypass_debugger_check = ip_address.port() == 50000 || ip_address.port() == 50001;
-        if bypass_debugger_check.not() && setup().is_debugger_port(&ip_address) {
+        if setup().ignores_outgoing_port(&ip_address) {
             return Err(DetourError::Bypass(Bypass::IgnoredInIncoming(ip_address)));
         }
     } else if remote_address.is_unix() {
