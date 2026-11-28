@@ -7,5 +7,6 @@
 // A panic of a test program fails its test, like a panic of a test does.
 #![allow(clippy::indexing_slicing)]
 
+pub mod daemon;
 pub mod raise_signal;
 pub mod signal_info;

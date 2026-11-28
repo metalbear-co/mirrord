@@ -11,6 +11,11 @@ crate.library(
 )
 
 layer_test_program(
+    name = "daemon",
+    crate = crate,
+)
+
+layer_test_program(
     name = "raise-signal",
     crate = crate,
 )
