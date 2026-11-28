@@ -21,8 +21,11 @@ mod mapping;
 
 pub mod many;
 pub mod pread;
+pub mod read_access;
 pub mod read_chunks;
 pub mod read_seek;
+pub mod read_unmapped;
+pub mod read_vectors;
 pub mod release;
 
 use std::{

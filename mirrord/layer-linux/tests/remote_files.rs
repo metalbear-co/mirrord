@@ -251,6 +251,43 @@ async fn read(
         .expect_code(0);
 }
 
+/// `readv`, `preadv` and `preadv2` of a remote file get its content, and so does a read into a
+/// buffer that ends at an unmapped page, up to the page.
+#[rstest]
+#[case::vectors("read-vectors")]
+#[case::unmapped_buffer("read-unmapped")]
+#[tokio::test(flavor = "multi_thread")]
+async fn read_syscalls(
+    #[case] program: &str,
+    #[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor,
+) {
+    const SIZE: usize = 100_003;
+    let content = served_content(SIZE);
+    Scripted::program(program, flavor, &[DATA, &SIZE.to_string()])
+        .await
+        .serve(Served {
+            files: &[(DATA, &content)],
+            ..Served::default()
+        })
+        .await
+        .expect_code(0);
+}
+
+/// The reads and writes of a remote file that the access mode of its open doesn't allow fail with
+/// `EBADF`, and never reach the remote.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn access_mode(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    Scripted::program("read-access", flavor, &[DATA])
+        .await
+        .serve(Served {
+            files: &[(DATA, HELLO_CONTENT.as_bytes())],
+            ..Served::default()
+        })
+        .await
+        .expect_code(0);
+}
+
 /// A daemon that the program starts, and that the supervisor adopts, still reads remote files
 /// after the program has exited.
 #[rstest]
