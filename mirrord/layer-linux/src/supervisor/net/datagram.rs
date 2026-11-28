@@ -79,7 +79,10 @@ impl Net {
         } else {
             Traffic::SendTo
         };
-        if self.destination_now(dest.addr, traffic) == Some(Destination::Local) {
+        if self
+            .destination_now(dest.addr, traffic)
+            .is_some_and(|destination| destination.is_local())
+        {
             return Ok(None);
         }
 
@@ -103,7 +106,7 @@ impl Net {
             let destination = self
                 .destination(call, dest.addr, Traffic::SendTo, wait, libc::EAGAIN)
                 .await?;
-            if destination == Destination::Local {
+            if destination.is_local() {
                 return Ok(None);
             }
         }
@@ -135,7 +138,7 @@ impl Net {
                 libc::EAGAIN,
             )
             .await?;
-        if destination == Destination::Remote {
+        if !destination.is_local() {
             return Err(io::Error::from(Errno::EOPNOTSUPP).into());
         }
 
@@ -215,7 +218,9 @@ impl Net {
                 Ok((hdr, name)) => {
                     if maybe_remote.is_none()
                         && let Some(name) = name
-                        && self.destination_now(name.addr, traffic) != Some(Destination::Local)
+                        && self
+                            .destination_now(name.addr, traffic)
+                            .is_none_or(|destination| !destination.is_local())
                     {
                         maybe_remote = Some(name.addr);
                     }
@@ -265,7 +270,7 @@ impl Net {
                                 Destination::Remote => {
                                     self.route(call, &socket, name.addr, wait).await?
                                 }
-                                Destination::Local => name.addr,
+                                Destination::Local | Destination::LocalByName { .. } => name.addr,
                             },
                         };
                         Some(real)

@@ -19,6 +19,15 @@
 //! while the filter traps the outgoing traffic, though: with `tcp` and `udp` off, and no
 //! `unix_streams`, the filter doesn't trap the sends, see [`super::super::filter`].
 //!
+//! When `filter` keeps local a connection to an address that the remote DNS resolved, the
+//! connection goes to the address that the local resolver gives for the hostname, as the
+//! `LD_PRELOAD` layer does, because the remote's address of a name, such as a cluster IP, often
+//! means nothing on the local network, see [`Destination::LocalByName`]. The supervisor records
+//! the addresses that the remote DNS resolves, both for the program (see [`super::super::dns`])
+//! and for the filters, in the reverse mapping of `mirrord-layer-lib`
+//! (`REMOTE_DNS_REVERSE_MAPPING`). The requests of the outgoing connections also take their
+//! hostnames from this mapping.
+//!
 //! The supervisor treats an IPv4-mapped IPv6 address that the program gives on an IPv6 socket as
 //! the IPv4 address. A filter matches an IPv4 address in either form: as an IPv4 filter, or as an
 //! IPv6 filter of the mapped form, such as `[::ffff:c000:200]/120`, which is how the `LD_PRELOAD`
@@ -28,9 +37,7 @@
 //!
 //! Unlike the `LD_PRELOAD` layer, the supervisor sends the unconnected datagrams to every remote
 //! address through the remote, not only the ones to port 53, because it executes the sends itself
-//! anyway, see [`super::datagram`]. It also doesn't map a local connection to an address that the
-//! remote DNS resolved back to its hostname, because the supervisor doesn't resolve the program's
-//! hostnames yet.
+//! anyway, see [`super::datagram`].
 //!
 //! [`LayerSetup::ignores_outgoing_port`]: mirrord_layer_lib::setup::LayerSetup::ignores_outgoing_port
 //! [`OutgoingSelector::goes_remote`]: mirrord_layer_lib::socket::OutgoingSelector::goes_remote
@@ -40,7 +47,11 @@ use std::{
     net::{IpAddr, SocketAddr},
 };
 
+use itertools::Itertools;
 use mirrord_intproxy_protocol::NetProtocol;
+use mirrord_layer_lib::socket::{
+    dns::reverse_dns::update_dns_reverse_mapping_bulk, get_hostname_for_ip,
+};
 use mirrord_protocol::{
     DnsLookupError, ResolveErrorKindInternal, ResponseError,
     dns::{AddressFamily, GetAddrInfoRequestV2, GetAddrInfoResponse, SockType},
@@ -76,14 +87,29 @@ impl Traffic {
 }
 
 /// Where the traffic of a socket to an address goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Destination {
     /// The traffic goes to the address itself, through the kernel.
     Local,
 
+    /// `filter` keeps the traffic local, and the remote DNS resolved the address. A `connect` goes
+    /// to the address that the local resolver gives for the hostname (see the module's docs), and
+    /// the sends go to the address itself.
+    LocalByName {
+        /// The hostname that the remote DNS resolved the address from.
+        hostname: String,
+    },
+
     /// The traffic goes through the remote, to the local address that the intproxy gives for the
     /// address.
     Remote,
+}
+
+impl Destination {
+    /// Whether the traffic goes to the address itself.
+    pub(super) fn is_local(&self) -> bool {
+        matches!(self, Self::Local | Self::LocalByName { .. })
+    }
 }
 
 impl Net {
@@ -176,11 +202,20 @@ impl Net {
                 remote || mapped_remote
             };
         }
-        Ok(if remote {
-            Destination::Remote
-        } else {
-            Destination::Local
-        })
+        if remote {
+            return Ok(Destination::Remote);
+        }
+
+        // The `LD_PRELOAD` layer connects to a loopback address itself.
+        let name = (!ip.is_loopback())
+            .then(|| get_hostname_for_ip(ip))
+            .flatten();
+
+        Ok(
+            name.map_or(Destination::Local, |hostname| Destination::LocalByName {
+                hostname,
+            }),
+        )
     }
 
     /// Resolves a hostname of the outgoing filter, for a connection to `addr`, as the `LD_PRELOAD`
@@ -224,7 +259,15 @@ impl Net {
 
         match self.proxy.request_in_time(request).await {
             Ok(GetAddrInfoResponse(Ok(lookup))) => {
-                Ok(lookup.into_iter().map(|record| record.ip).collect())
+                // The reverse mapping gets the filter's name rather than the record's, as in the
+                // DNS server, see `dns::Resolver::lookup`. The record's name is the canonical name
+                // when the remote resolves the name through a CNAME.
+                let resolved = lookup
+                    .into_iter()
+                    .map(|record| (name.to_owned(), record.ip))
+                    .collect_vec();
+                update_dns_reverse_mapping_bulk(&resolved);
+                Ok(resolved.into_iter().map(|(_, ip)| ip).collect())
             }
             Ok(GetAddrInfoResponse(Err(ResponseError::DnsLookup(DnsLookupError {
                 kind: ResolveErrorKindInternal::NoRecordsFound(..),
