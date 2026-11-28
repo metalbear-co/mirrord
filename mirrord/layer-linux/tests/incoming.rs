@@ -8,14 +8,16 @@
 //! - subscriptions that the remote never answers, answers late, or refuses, and metadata requests
 //!   that the intproxy never answers or answers late;
 //! - the teardown of the subscriptions once the program's listeners are destroyed, including
-//!   listeners that share an address with `SO_REUSEPORT`, and when `sock_diag` is unavailable.
+//!   listeners that share an address with `SO_REUSEPORT`, and when `sock_diag` is unavailable;
+//! - the delivery of the accepted connections: invalid address lengths, the connections that wait
+//!   for the next accept, and a process without free descriptors.
 //!
 //! The tests of what both layers do are in `tests/incoming_traffic.rs` of `mirrord-layer-tests`.
 //!
 //! The tests run the programs of `apps/incoming` under the wrapper against the real intproxy, and
 //! play the agent through `TestIntProxy`: they confirm or refuse the subscriptions, and send the
 //! programs' listeners remote connections. A subscription that the remote never answers is one that
-//! the test doesn't answer. Two tests run against the fake intproxy instead (see
+//! the test doesn't answer. Three tests run against the fake intproxy instead (see
 //! `common/remote_net.rs`), because they delay or withhold the intproxy's answer to the metadata
 //! request of an accepted connection, which the intproxy answers by itself, without the agent.
 //!
@@ -46,6 +48,7 @@ use mirrord_config::{
     LayerConfig, MIRRORD_LAYER_INTPROXY_ADDR,
     feature::fs::FsModeConfig,
     target::{Target, pod::PodTarget},
+    util::VecOrSingle,
 };
 use mirrord_intproxy_protocol::PortSubscription;
 use mirrord_layer_tests::{
@@ -798,5 +801,98 @@ async fn listen_on_a_udp_socket() {
     );
     let (running, _intproxy) = start(&dir, command).await;
 
+    block_in_place(|| running.wait()).expect_code(0);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Delivery
+// ------------------------------------------------------------------------------------------------
+
+/// An accept with an address and a NULL length fails with `EFAULT`, and an accept with a negative
+/// length fails with `EINVAL`, as they do without the layer.
+#[tokio::test(flavor = "multi_thread")]
+async fn accept_with_an_invalid_length() {
+    let port = free_port().to_string();
+    let dir = RunDir::new();
+    let command = command(
+        &dir,
+        "invalid-address-length",
+        Flavor::Glibc,
+        &[&port],
+        &incoming_config(),
+    );
+    let (running, mut intproxy) = start(&dir, command).await;
+
+    intproxy.expect_subscription().await;
+    block_in_place(|| running.wait()).expect_code(0);
+}
+
+/// A remote connection whose delivery fails after its metadata request goes to the next accept,
+/// which is in a skipped process. That process gets the connection's real peer, including from
+/// `getpeername`.
+#[tokio::test(flavor = "multi_thread")]
+async fn undelivered_connection_in_a_skipped_process() {
+    let mut config = incoming_config();
+    config.skip_processes = Some(VecOrSingle::Single("skipped-acceptor".to_owned()));
+    let port = free_port().to_string();
+    let dir = RunDir::new();
+    let command = command(
+        &dir,
+        "undelivered-to-skipped-process",
+        Flavor::Glibc,
+        &[&port],
+        &config,
+    );
+    let (running, mut intproxy) = start(&dir, command).await;
+
+    let subscription = intproxy.expect_subscription().await;
+    intproxy
+        .send_remote_connection(&subscription, REMOTE_PEER, POD_IP)
+        .await;
+    block_in_place(|| running.wait()).expect_code(0);
+}
+
+/// While 3 threads are blocked in accept, a connection that wasn't delivered goes to one of them.
+/// The supervisor waits for the accepts without threads of its own.
+#[test]
+fn undelivered_connection_wakes_one_accept() {
+    let intproxy = LocalIntProxy::with_net_hooks(NetHooks {
+        slow: vec![NetRequest::IncomingMetadata],
+        slow_delay: Duration::from_millis(1000),
+        ..Default::default()
+    });
+    let dir = RunDir::new();
+    let mut command = command(
+        &dir,
+        "undelivered-wakes-one-accept",
+        Flavor::Glibc,
+        &[&free_port().to_string()],
+        &incoming_config(),
+    );
+    command.env(MIRRORD_LAYER_INTPROXY_ADDR, intproxy.address().to_string());
+    wait_for_the_supervisor_check(&dir, &mut command);
+    check_supervisor(&dir, dir.start(command)).expect_code(0);
+}
+
+/// An accept without a free descriptor fails with `EMFILE` right away, as it does without the
+/// layer, even a blocking accept before a connection has come. The failed accept of a connection
+/// leaves the listener readable for `epoll`, and the next accept returns the connection.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn listener_stays_readable_after_emfile(
+    #[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor,
+) {
+    let port = free_port().to_string();
+    let dir = RunDir::new();
+    let command = command(
+        &dir,
+        "accept-without-descriptors",
+        flavor,
+        &[&port],
+        &incoming_config(),
+    );
+    let (running, mut intproxy) = start(&dir, command).await;
+
+    intproxy.expect_subscription().await;
     block_in_place(|| running.wait()).expect_code(0);
 }
