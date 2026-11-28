@@ -6,17 +6,22 @@ use super::*;
 
 /// A resync tears down the states of the sockets that are missing from its dump, except the
 /// ones that the dump may have missed while they are alive: the sockets that weren't bound
-/// when it started.
+/// when it started, and the ones with work that is still running.
 #[test]
 fn resync_spares_the_sockets_that_a_dump_may_miss() {
-    let (destroyed, never_bound, bound_late, live) = (1, 2, 3, 4);
+    let (destroyed, never_bound, bound_late, routing, live) = (1, 2, 3, 4, 5);
     let mut sockets = Sockets::default();
-    for cookie in [destroyed, never_bound, bound_late, live] {
+    for cookie in [destroyed, never_bound, bound_late, routing, live] {
         sockets.entry(cookie, || None);
     }
-    for cookie in [destroyed, live] {
+    for cookie in [destroyed, routing, live] {
         sockets.mark_bound(cookie);
     }
+    let remote = SocketAddr::from(([192, 0, 2, 1], 53));
+    sockets
+        .entry(routing, || None)
+        .routing
+        .insert(remote, watch::channel(None).1);
 
     sockets.dump_started();
     sockets.mark_bound(bound_late);
@@ -24,7 +29,7 @@ fn resync_spares_the_sockets_that_a_dump_may_miss() {
 
     assert_eq!(removed, 1);
     let kept = sockets.by_cookie.keys().copied().sorted().collect_vec();
-    assert_eq!(kept, [never_bound, bound_late, live]);
+    assert_eq!(kept, [never_bound, bound_late, routing, live]);
 }
 
 /// With the inodes from `/proc/net`, a resync tears down the states of the sockets whose
@@ -81,4 +86,27 @@ fn states_record_their_inodes() {
         removed, 1,
         "the state of a socket that /proc/net doesn't list stayed"
     );
+}
+
+/// A socket keeps at most [`MAX_ROUTES`] routes. A new route beyond that removes the oldest route
+/// with its source, and returns the oldest route's intproxy connection for the caller to close.
+#[test]
+fn routes_are_bounded() {
+    let fake = |index: usize| SocketAddr::from(([192, 0, 2, 1], 1000 + index as u16));
+    let real = |index: usize| SocketAddr::from(([127, 0, 0, 1], 20000 + index as u16));
+    let mut state = SocketState::default();
+    for index in 0..MAX_ROUTES {
+        let dropped = state.add_route(fake(index), real(index), index as u128);
+        assert_eq!(dropped, None);
+    }
+
+    let newest = MAX_ROUTES;
+    let dropped = state.add_route(fake(newest), real(newest), newest as u128);
+
+    assert_eq!(dropped, Some(0));
+    assert_eq!(state.routes.len(), MAX_ROUTES);
+    assert_eq!(state.route_to(fake(0)), None);
+    assert!(!state.sources.contains_key(&real(0)));
+    assert!(!state.connections.contains(&0));
+    assert_eq!(state.route_to(fake(newest)), Some(real(newest)));
 }

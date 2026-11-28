@@ -18,9 +18,9 @@
 
 use std::{
     cell::{RefCell, RefMut},
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     io, mem,
-    net::SocketAddr,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd},
     time::Duration,
 };
@@ -33,7 +33,7 @@ use nix::{
     sys::stat::fstat,
 };
 use socket2::{SockAddr, SockRef, Type};
-use tokio::{io::Interest, time::Instant};
+use tokio::{io::Interest, sync::watch, time::Instant};
 
 use super::{
     Call,
@@ -46,6 +46,24 @@ use crate::sys;
 
 #[cfg(test)]
 mod tests;
+
+mod outgoing;
+
+/// The result of work for a socket that is still running, such as an intproxy request. The
+/// syscalls that wait for the work share this result. It holds [`None`] until the work is done,
+/// and then the value, or the errno that the program gets.
+type Pending<T> = watch::Receiver<Option<Result<T, i32>>>;
+
+/// Waits for the result of work that is still running, see [`Pending`].
+async fn completed<T: Clone>(mut pending: Pending<T>) -> io::Result<T> {
+    let result = match pending.wait_for(Option::is_some).await {
+        Ok(result) => result.clone().unwrap_or(Err(libc::EIO)),
+        // The work was dropped, because the runtime is shutting down.
+        Err(..) => Err(libc::EIO),
+    };
+
+    result.map_err(io::Error::from_raw_os_error)
+}
 
 /// What the supervisor knows about a socket of the program.
 #[derive(Debug, Default)]
@@ -64,8 +82,117 @@ struct SocketState {
     /// read the inode.
     inode: Option<u64>,
 
+    /// The faked peer of a socket that is connected through the remote.
+    peer: Option<Peer>,
+
+    /// Maps the local address of each remote address that the socket sends to back to the remote
+    /// address, so that the received datagrams get the remote address as their source.
+    sources: HashMap<SocketAddr, SocketAddr>,
+
+    /// The route of each remote address that the program sends datagrams to without connecting
+    /// the socket, see [`Net::route`]. The socket keeps at most [`MAX_ROUTES`] routes, see
+    /// [`Self::add_route`].
+    routes: HashMap<SocketAddr, Route>,
+
+    /// The remote addresses of [`Self::routes`], oldest first.
+    route_order: VecDeque<SocketAddr>,
+
+    /// The intproxy requests for the routes of the remote addresses, see [`Net::route`].
+    routing: HashMap<SocketAddr, Pending<SocketAddr>>,
+
     /// The intproxy's connections, which the supervisor closes when the socket is destroyed.
     connections: HashSet<u128>,
+}
+
+impl SocketState {
+    /// The local address that the datagrams to the remote address `fake` go to, if the socket has
+    /// one. When the socket is connected to `fake`, this is the faked peer's local address,
+    /// because the kernel drops the datagrams that a connected socket receives from other
+    /// addresses. Otherwise, this is the route's local address, see [`Net::route`].
+    fn route_to(&self, fake: SocketAddr) -> Option<SocketAddr> {
+        match self.peer {
+            Some(Peer {
+                remote,
+                real: Some(real),
+                ..
+            }) if remote == fake => Some(real),
+            _ => self.routes.get(&fake).map(|route| route.real),
+        }
+    }
+
+    /// Adds the route of the remote address `fake` to the local address `real`, with the
+    /// intproxy's `connection`, see [`Net::route`]. When the socket already has [`MAX_ROUTES`]
+    /// routes, this removes the oldest route and returns its intproxy connection, which the caller
+    /// closes. When the program sends to the removed route's address again, the supervisor asks
+    /// the intproxy for a new route.
+    fn add_route(&mut self, fake: SocketAddr, real: SocketAddr, connection: u128) -> Option<u128> {
+        let dropped = if self.routes.len() >= MAX_ROUTES {
+            self.route_order
+                .pop_front()
+                .and_then(|oldest| self.drop_route(oldest))
+        } else {
+            None
+        };
+
+        self.routes.insert(fake, Route { real, connection });
+        self.route_order.push_back(fake);
+        self.sources.insert(real, fake);
+        self.connections.insert(connection);
+
+        dropped
+    }
+
+    /// Removes the route of `fake`, and returns its intproxy connection, which the caller closes.
+    fn drop_route(&mut self, fake: SocketAddr) -> Option<u128> {
+        let route = self.routes.remove(&fake)?;
+        tracing::debug!(%fake, real = %route.real, "the socket has too many routes, dropping one");
+        // The faked peer may share the route's local address, see `Self::route_to`.
+        if self.peer.and_then(|peer| peer.real) != Some(route.real) {
+            self.sources.remove(&route.real);
+        }
+
+        self.connections.remove(&route.connection);
+
+        Some(route.connection)
+    }
+}
+
+/// The faked peer of a socket, see [`SocketState::peer`].
+#[derive(Debug, Clone, Copy)]
+struct Peer {
+    /// The remote address, which `getpeername` returns.
+    remote: SocketAddr,
+
+    /// The local address that the socket is really connected to in place of [`Self::remote`], where
+    /// the datagrams to the peer go, see [`SocketState::route_to`].
+    real: Option<SocketAddr>,
+
+    /// The pod's address of the connection, which `getsockname` returns: the local address of the
+    /// remote connection. [`None`] until the supervisor knows it.
+    local: Option<SocketAddr>,
+
+    /// The intproxy's id of the connection, for the request of [`Self::local`].
+    connection: Option<u128>,
+
+    /// Whether a stream `connect` to the peer completed in the background, after the program's
+    /// call has ended, for example with `EINTR`. The next `connect` to [`Self::remote`] then
+    /// reports the success, as the kernel does after a native `connect`.
+    connect_unreported: bool,
+}
+
+/// The maximum number of routes that a socket keeps, see [`SocketState::add_route`]. A program that
+/// sends datagrams to many remote addresses from one socket, like a scanner, would otherwise hold
+/// an intproxy connection for each until it closes the socket.
+const MAX_ROUTES: usize = 1024;
+
+/// Where the datagrams to a remote address go, see [`SocketState::routes`].
+#[derive(Debug, Clone, Copy)]
+struct Route {
+    /// The local address of the remote address.
+    real: SocketAddr,
+
+    /// The intproxy's connection of the route, which the supervisor closes with it.
+    connection: u128,
 }
 
 /// The inode of the socket `fd`, see [`SocketState::inode`].
@@ -141,6 +268,7 @@ impl Sockets {
                 started
                     .is_some_and(|started| state.dumped_since.is_some_and(|since| since < started))
                     && !is_live(cookie, state)
+                    && state.routing.is_empty()
             })
             .map(|(_, state)| state)
     }
@@ -183,6 +311,25 @@ impl Socket {
     /// The address that the socket is bound to.
     fn local_addr(&self) -> io::Result<SocketAddr> {
         ip_addr(&self.sock().local_addr()?)
+    }
+
+    /// Binds the socket, when it isn't bound, to the unspecified address and a port that the
+    /// kernel picks, as the kernel does for a socket's first send or connect. Returns the address
+    /// that the socket is bound to.
+    fn bind_if_unbound(&self) -> io::Result<SocketAddr> {
+        let local = self.local_addr()?;
+        if local.port() != 0 {
+            return Ok(local);
+        }
+
+        let unspecified: SocketAddr = if self.family == libc::AF_INET6 {
+            (Ipv6Addr::UNSPECIFIED, 0).into()
+        } else {
+            (Ipv4Addr::UNSPECIFIED, 0).into()
+        };
+        self.sock().bind(&unspecified.into())?;
+
+        self.local_addr()
     }
 
     /// Whether the kernel takes an address of the family of `address` on this socket: an IPv6
