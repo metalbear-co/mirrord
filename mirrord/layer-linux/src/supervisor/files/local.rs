@@ -6,6 +6,15 @@
 //! keeps local (see [`super::paths::Resolved::beneath`]). The operations run on the blocking pool,
 //! because they may block (see [`crate::supervisor::blocking`]).
 //!
+//! Like every file syscall, a local operation holds the thread until it completes, but it has no
+//! deadline. So the open of a FIFO without a peer holds the thread until the thread is killed,
+//! where without mirrord a signal would interrupt the open. An open of a FIFO waits for an open of
+//! the FIFO's other side. It waits on a thread of its own rather than on the blocking pool, so that
+//! such opens never take the pool's threads from the opens of their peers (see
+//! [`crate::supervisor::blocking`]). When the thread is killed, the supervisor ends the open that
+//! still waits, so that the open neither holds a thread nor becomes the peer of a later open of the
+//! FIFO (see [`FifoUnblocker`]).
+//!
 //! The operations run with the supervisor's mount namespace, root directory and credentials. These
 //! are the program's unless the program changed its own, for example with `unshare`, `chroot` or
 //! `setuid`. The supervisor can't switch to the program's: entering another mount namespace needs
@@ -14,11 +23,16 @@
 
 use std::{
     ffi::{CStr, CString, OsStr},
-    io,
+    io, mem,
     os::{
         fd::OwnedFd,
         unix::ffi::{OsStrExt, OsStringExt},
     },
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use nix::{
@@ -30,6 +44,7 @@ use nix::{
     },
     unistd::{Gid, Uid, fchownat, symlinkat, truncate},
 };
+use tokio::sync::oneshot;
 
 use super::decode::{Op, XATTR_SIZE_MAX, opens_for_create};
 use crate::supervisor::{Call, CallResult, blocking, filter::SYS_FCHMODAT2, notify::Response};
@@ -285,8 +300,9 @@ impl Call {
 
     /// Opens the file for the program, with the program's umask.
     ///
-    /// The open runs on the blocking pool. When the program's thread is killed meanwhile, the
-    /// thread that runs the open closes the descriptor once the open returns.
+    /// The open runs on the blocking pool, or on a thread of its own for a FIFO (see the module's
+    /// docs). When the program's thread is killed meanwhile, the thread that runs the open closes
+    /// the descriptor once the open returns.
     ///
     /// An open that creates or truncates the file first checks that the program has a free
     /// descriptor (see [`Call::ensure_free_descriptor`]).
@@ -325,9 +341,140 @@ impl Call {
             mode
         };
 
-        let fd = blocking(move || Ok(open_now(&path, flags, mode, how)?)).await?;
+        let unblocker = FifoUnblocker {
+            path: path.clone(),
+            flags,
+            state: Arc::default(),
+        };
+        let state = unblocker.state.clone();
+        let opening = blocking(move || {
+            if state.cancelled.load(Ordering::SeqCst) {
+                state.finished.store(true, Ordering::SeqCst);
+                return Err(io::Error::from(Errno::EINTR));
+            }
+
+            // An open of a FIFO for reading or for writing waits for its peer, which may be another
+            // open of the program. So the open runs on a thread of its own, because such opens
+            // could otherwise take every thread of the pool.
+            let waits_for_peer = flags & libc::O_NONBLOCK == 0
+                && matches!(flags & libc::O_ACCMODE, libc::O_RDONLY | libc::O_WRONLY)
+                && nix::sys::stat::stat(path.as_c_str())
+                    .is_ok_and(|stat| stat.st_mode & libc::S_IFMT == libc::S_IFIFO);
+            if waits_for_peer {
+                let (opened_tx, opened_rx) = oneshot::channel();
+                let opener_state = state.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("mirrord-fifo-open".to_owned())
+                    .spawn(move || {
+                        let opened = open_now(&path, flags, mode, how);
+                        opener_state.finished.store(true, Ordering::SeqCst);
+                        // The descriptor is closed on this thread when nobody waits for it anymore.
+                        let _ = opened_tx.send(opened);
+                    });
+                if let Err(error) = spawned {
+                    state.finished.store(true, Ordering::SeqCst);
+                    return Err(error);
+                }
+                return Ok(Opening::Waiting(opened_rx));
+            }
+
+            let opened = open_now(&path, flags, mode, how);
+            state.finished.store(true, Ordering::SeqCst);
+            Ok(Opening::Done(opened?))
+        })
+        .await?;
+        let fd = match opening {
+            Opening::Done(fd) => fd,
+            Opening::Waiting(opened_rx) => opened_rx.await.map_err(|_| Errno::EIO)??,
+        };
 
         Ok(Response::InjectFd { fd, cloexec })
+    }
+}
+
+/// An open of [`Call::open_locally`], once the thread of the blocking pool that started it is
+/// done.
+enum Opening {
+    /// The open returned this descriptor.
+    Done(OwnedFd),
+
+    /// The open of a FIFO waits for its peer on a thread of its own, which sends the result.
+    Waiting(oneshot::Receiver<nix::Result<OwnedFd>>),
+}
+
+/// How far the open of [`Call::open_locally`] got. The open's [`FifoUnblocker`] and the thread that
+/// opens the file share this state.
+#[derive(Default)]
+struct OpenState {
+    /// Whether the handler that waits for the open is gone. An open that hasn't started yet then
+    /// never starts.
+    cancelled: AtomicBool,
+
+    /// Whether the open returned or never started.
+    finished: AtomicBool,
+}
+
+/// Ends the open of a FIFO that waits for its peer when the handler that waits for the open is
+/// dropped, because the program's thread was killed.
+///
+/// Otherwise the open would hold its thread until a peer comes, and that peer, the next open of the
+/// other side of the FIFO, would get a reader or a writer that closes its end right away.
+///
+/// The supervisor opens the other side of the FIFO without blocking and closes it right away,
+/// which ends the open. Opening the other side also ends the opens of the same side that wait in
+/// other processes at the same time, and these opens then see a peer that closed early. The
+/// supervisor repeats this until the open returns, because the thread may not have entered the
+/// kernel's open yet. It stops after a second, because the path may no longer lead to the FIFO.
+struct FifoUnblocker {
+    path: CString,
+
+    /// The flags of the open.
+    flags: i32,
+
+    state: Arc<OpenState>,
+}
+
+impl Drop for FifoUnblocker {
+    fn drop(&mut self) {
+        /// How long the supervisor tries to end the open, see [`FifoUnblocker`].
+        const UNBLOCK_TIMEOUT: Duration = Duration::from_secs(1);
+
+        self.state.cancelled.store(true, Ordering::SeqCst);
+        if self.state.finished.load(Ordering::SeqCst) {
+            return;
+        }
+
+        // Only an open for reading or for writing waits for a peer.
+        let peer = match self.flags & libc::O_ACCMODE {
+            libc::O_RDONLY => OFlag::O_WRONLY,
+            libc::O_WRONLY => OFlag::O_RDONLY,
+            _ => return,
+        };
+
+        let path = mem::take(&mut self.path);
+        let state = self.state.clone();
+        // The other side is opened on a thread of its own, because the path may be on a
+        // filesystem that blocks, and the blocking pool may be full.
+        let unblocking = std::thread::Builder::new()
+            .name("mirrord-unblock".to_owned())
+            .spawn(move || {
+                let is_fifo = nix::sys::stat::stat(path.as_c_str())
+                    .is_ok_and(|stat| stat.st_mode & libc::S_IFMT == libc::S_IFIFO);
+                if !is_fifo {
+                    return;
+                }
+
+                let deadline = Instant::now() + UNBLOCK_TIMEOUT;
+                while !state.finished.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    let flags = peer | OFlag::O_NONBLOCK | OFlag::O_NOCTTY | OFlag::O_CLOEXEC;
+                    // The descriptor is closed right away.
+                    let _ = nix::fcntl::open(path.as_c_str(), flags, Mode::empty());
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+        if let Err(error) = unblocking {
+            tracing::warn!(%error, "failed to end the open of a FIFO that a killed thread left");
+        }
     }
 }
 
