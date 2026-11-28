@@ -31,7 +31,7 @@ unsafe fn launch_ready(command: &[&str]) -> (Launched, Starter, OwnedFd) {
     let command: Vec<OsString> = command.iter().map(OsString::from).collect();
     let restore = Restore::record().unwrap();
     // SAFETY: the caller guarantees it.
-    match unsafe { Launch::fork(&command, &restore) }.unwrap() {
+    match unsafe { Launch::fork(&command, &restore, None) }.unwrap() {
         Launch::Ready {
             launched,
             starter,

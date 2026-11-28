@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{SignalKind, signal};
 
 use self::{
-    launch::{Launch, Restore},
+    launch::{Launch, RealTimer, Restore},
     notify::{Listener, Response},
 };
 use crate::{
@@ -38,7 +38,7 @@ use crate::{
 
 mod filter;
 mod jobs;
-mod launch;
+pub(crate) mod launch;
 mod notify;
 
 /// The variable in which the wrapper hands the [`Handover`] over to the supervisor, as JSON.
@@ -57,6 +57,9 @@ pub(crate) struct Handover {
 
     /// The wrapper's process group, which the program joins.
     pub pgid: libc::pid_t,
+
+    /// The wrapper's `ITIMER_REAL`, when it was armed, see [`launch::RealTimer`].
+    pub real_timer: Option<RealTimer>,
 }
 
 /// What the supervisor takes from the [`Handover`], other than the status channel, which outlives
@@ -67,6 +70,9 @@ struct FromWrapper {
 
     /// A pidfd of the wrapper, see [`Handover::wrapper_pidfd`].
     wrapper: OwnedFd,
+
+    /// The wrapper's `ITIMER_REAL`, see [`Handover::real_timer`].
+    real_timer: Option<RealTimer>,
 }
 
 impl FromWrapper {
@@ -96,6 +102,7 @@ impl FromWrapper {
         let from_wrapper = Self {
             pgid: handover.pgid,
             wrapper,
+            real_timer: handover.real_timer,
         };
 
         Ok((status.into(), from_wrapper))
@@ -192,7 +199,9 @@ unsafe fn run(
     tracing::info!(?command, pgid, ?inherited_fds, "supervisor starting");
 
     // SAFETY: the caller guarantees it.
-    let (launched, starter, listener) = match unsafe { Launch::fork(command, restore) }? {
+    let (launched, starter, listener) = match unsafe {
+        Launch::fork(command, restore, from_wrapper.real_timer)
+    }? {
         Launch::Ready {
             launched,
             starter,

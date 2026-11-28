@@ -23,11 +23,12 @@
 use std::{
     ffi::{CString, OsString},
     io::{self, Read, Write},
-    mem::DropGuard,
+    mem::{self, DropGuard},
     os::{
         fd::{AsFd, AsRawFd, OwnedFd, RawFd},
         unix::{ffi::OsStrExt, net::UnixStream},
     },
+    time::Duration,
 };
 
 use anyhow::{Context, bail};
@@ -39,9 +40,12 @@ use nix::{
         signal::{SigSet, SigmaskHow, Signal, kill, sigprocmask},
         socket::{MsgFlags, recv, send},
     },
+    time::{ClockId, clock_gettime},
     unistd::{ForkResult, Pid, fork, setpgid, setsid},
 };
 use rustix::process::{PidfdFlags, PidfdGetfdFlags, WaitOptions, pidfd_getfd, pidfd_open, waitpid};
+
+use serde::{Deserialize, Serialize};
 
 use super::filter;
 use crate::sys;
@@ -59,6 +63,83 @@ pub struct Restore {
     /// The signal mask that the wrapper was executed with, which the wrapper passes on to the
     /// supervisor. The supervisor unblocks every signal for itself, see [`Self::record`].
     mask: SigSet,
+}
+
+/// An `ITIMER_REAL` that the wrapper was executed with, which it hands over to the program.
+///
+/// Timers survive `execve` but not `fork`, so the wrapper has the timer, and the program, which
+/// the supervisor forks, doesn't. If the wrapper kept the timer and forwarded its `SIGALRM`, the
+/// program couldn't cancel or read the timer. So the wrapper disarms its timer ([`Self::take`]),
+/// hands it over to the supervisor (see [`super::Handover`]), and the program arms it again with
+/// the same deadline right before it's executed ([`Self::arm`]). A
+/// `SIGALRM` that the timer sent before the wrapper disarmed it reaches the program like the other
+/// signals that the wrapper receives during the startup.
+///
+/// The wrapper hands over only `ITIMER_REAL`. `ITIMER_VIRTUAL` and `ITIMER_PROF`, which count the
+/// CPU time of their process, stay in the wrapper, which uses almost no CPU, so the program runs
+/// without them, while it would keep them without the seccomp layer. Programs rarely inherit them
+/// on purpose: an inherited `ITIMER_PROF` kills a program that doesn't handle `SIGPROF`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct RealTimer {
+    /// The time of the timer's next expiration, since the start of `CLOCK_MONOTONIC`.
+    deadline: Duration,
+
+    /// The timer's interval, or zero when it expires once.
+    interval: Duration,
+}
+
+impl RealTimer {
+    /// Disarms the process's `ITIMER_REAL`, and returns it, if it was armed.
+    pub(crate) fn take() -> io::Result<Option<Self>> {
+        let duration = |time: libc::timeval| {
+            Duration::from_secs(time.tv_sec as u64) + Duration::from_micros(time.tv_usec as u64)
+        };
+
+        // SAFETY: zeroed `itimerval`s are valid values, and the zeroed one disarms the timer.
+        let disarmed: libc::itimerval = unsafe { mem::zeroed() };
+        let mut timer: libc::itimerval = unsafe { mem::zeroed() };
+        Errno::result(unsafe { libc::setitimer(libc::ITIMER_REAL, &disarmed, &mut timer) })?;
+        let remaining = duration(timer.it_value);
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+
+        let now = Duration::from(clock_gettime(ClockId::CLOCK_MONOTONIC)?);
+
+        Ok(Some(Self {
+            deadline: now + remaining,
+            interval: duration(timer.it_interval),
+        }))
+    }
+
+    /// Arms the process's `ITIMER_REAL` with the timer, so that it expires at the wrapper's
+    /// deadline. A deadline that has passed expires right away, because the timer would have
+    /// expired in the wrapper by now. Async-signal-safe, like [`Restore::apply`].
+    ///
+    /// The child calls this right before it executes the program, which keeps the timer.
+    ///
+    /// # Safety
+    ///
+    /// Only the child of [`Launch::fork`] may call this, because it arms the process's timer.
+    unsafe fn arm(&self) {
+        // `clock_gettime` can't fail for `CLOCK_MONOTONIC`.
+        let now = clock_gettime(ClockId::CLOCK_MONOTONIC).map_or(Duration::ZERO, Duration::from);
+
+        let timeval = |duration: Duration| libc::timeval {
+            tv_sec: duration.as_secs() as _,
+            tv_usec: duration.subsec_micros() as _,
+        };
+        // An `it_value` of 0 would disarm the timer.
+        let timer = libc::itimerval {
+            it_interval: timeval(self.interval),
+            it_value: timeval(
+                self.deadline
+                    .saturating_sub(now)
+                    .max(Duration::from_micros(1)),
+            ),
+        };
+        unsafe { libc::setitimer(libc::ITIMER_REAL, &timer, std::ptr::null_mut()) };
+    }
 }
 
 impl Restore {
@@ -135,14 +216,20 @@ impl Launch {
     ///
     /// * `command` - the program and its arguments; `command[0]` is looked up in `PATH`.
     /// * `restore` - the attributes that the child restores before it executes the program.
+    /// * `real_timer` - the wrapper's `ITIMER_REAL`, which the child arms before it executes the
+    ///   program, if the wrapper's timer was armed.
     ///
     /// # Safety
     ///
     /// The process must have a single thread, because the child makes a few calls before `execve`
     /// that aren't async-signal-safe, like taking a lock that another thread could have held
     /// during the fork, see [`Exec::run`].
-    pub unsafe fn fork(command: &[OsString], restore: &Restore) -> anyhow::Result<Self> {
-        let exec = Exec::new(command, restore)?;
+    pub unsafe fn fork(
+        command: &[OsString],
+        restore: &Restore,
+        real_timer: Option<RealTimer>,
+    ) -> anyhow::Result<Self> {
+        let exec = Exec::new(command, restore, real_timer)?;
 
         // The supervisor's copies of the child's ends close at the end of the block, so that it
         // reads EOF when the child dies.
@@ -344,11 +431,18 @@ struct Exec<'a> {
 
     /// The attributes that the child restores before it executes the program.
     restore: &'a Restore,
+
+    /// The wrapper's `ITIMER_REAL`, which the child arms before it executes the program.
+    real_timer: Option<RealTimer>,
 }
 
 impl<'a> Exec<'a> {
     /// Prepares the execution of `command`, see [`Launch::fork`] for the parameters.
-    fn new(command: &[OsString], restore: &'a Restore) -> anyhow::Result<Self> {
+    fn new(
+        command: &[OsString],
+        restore: &'a Restore,
+        real_timer: Option<RealTimer>,
+    ) -> anyhow::Result<Self> {
         let Some(program) = command.first() else {
             bail!("the command is empty");
         };
@@ -371,6 +465,7 @@ impl<'a> Exec<'a> {
             filter: filter::build(),
             error_prefix,
             restore,
+            real_timer,
         })
     }
 
@@ -414,6 +509,10 @@ impl<'a> Exec<'a> {
             }
         }
 
+        if let Some(real_timer) = &self.real_timer {
+            // SAFETY: as above.
+            unsafe { real_timer.arm() };
+        }
         // SAFETY: the arguments that `argv` points to are NUL-terminated, and `argv` ends with a
         // null pointer; `Self::new` checked that the command isn't empty. The caller guarantees
         // that `execvp` may take locks.
