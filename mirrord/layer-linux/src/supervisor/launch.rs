@@ -19,6 +19,13 @@
 //! that it never waits for itself: when the supervisor dies or gives up before
 //! [`Starter::start`], the child reads EOF and exits. Dropping a [`Starter`] before
 //! [`Starter::start`] also kills the child.
+//!
+//! The program runs with a pid of its own, while the process that started the wrapper knows only
+//! the wrapper's pid. A service manager's socket activation (`sd_listen_fds(3)`) names the
+//! process that gets the sockets in `LISTEN_PID`, so when that's the wrapper, the child names
+//! itself there instead, see [`Exec::new`]. A service manager that takes the notifications of
+//! `sd_notify(3)` only from the process that it started, like systemd with `NotifyAccess=main`,
+//! ignores the program's notifications, and needs `NotifyAccess=all`.
 
 use std::{
     ffi::{CString, OsString},
@@ -26,7 +33,10 @@ use std::{
     mem::{self, DropGuard},
     os::{
         fd::{AsFd, AsRawFd, OwnedFd, RawFd},
-        unix::{ffi::OsStrExt, net::UnixStream},
+        unix::{
+            ffi::{OsStrExt, OsStringExt},
+            net::UnixStream,
+        },
     },
     time::Duration,
 };
@@ -43,7 +53,7 @@ use nix::{
         stat::{Mode, umask},
     },
     time::{ClockId, clock_gettime},
-    unistd::{ForkResult, Pid, fork, setpgid, setsid},
+    unistd::{ForkResult, Pid, fork, getpid, getppid, setpgid, setsid},
 };
 use rustix::process::{
     PidfdFlags, PidfdGetfdFlags, WaitId, WaitIdOptions, WaitIdStatus, WaitOptions, pidfd_getfd,
@@ -57,6 +67,13 @@ use crate::sys;
 
 #[cfg(test)]
 pub(super) mod tests;
+
+/// The variable in which a service manager's socket activation names the process that gets the
+/// sockets, see `sd_listen_fds(3)`.
+const LISTEN_PID: &str = "LISTEN_PID";
+
+/// The variable that identifies the pidfd of the process of [`LISTEN_PID`].
+const LISTEN_PIDFDID: &str = "LISTEN_PIDFDID";
 
 /// The process attributes that the supervisor changes for itself, which the program gets back
 /// before it's executed.
@@ -486,8 +503,18 @@ struct Exec<'a> {
     /// The program's arguments, which [`Self::argv`] points into.
     _args: Vec<CString>,
 
-    /// The array of the arguments that `execvp` takes, which ends with a null pointer.
+    /// The array of the arguments that `execvpe` takes, which ends with a null pointer.
     argv: Vec<*const libc::c_char>,
+
+    /// The program's environment, `NAME=value` for each variable, which [`Self::envp`] points
+    /// into.
+    _env: Vec<CString>,
+
+    /// The array of the environment that `execvpe` takes, which ends with a null pointer.
+    envp: Vec<*const libc::c_char>,
+
+    /// The index in [`Self::envp`] of `LISTEN_PID`, when it names the wrapper, see [`Self::new`].
+    listen_pid: Option<usize>,
 
     /// The seccomp filter, see [`filter::build`].
     filter: Vec<libc::sock_filter>,
@@ -505,6 +532,11 @@ struct Exec<'a> {
 
 impl<'a> Exec<'a> {
     /// Prepares the execution of `command`, see [`Launch::fork`] for the parameters.
+    ///
+    /// The program gets the supervisor's environment. When a service manager's socket activation
+    /// names the wrapper, the supervisor's parent, in `LISTEN_PID`, the child replaces the value
+    /// with its own pid, see [`Self::run`], and the program gets no `LISTEN_PIDFDID`, which
+    /// identifies the wrapper's pidfd. `sd_listen_fds(3)` then checks `LISTEN_PID` alone.
     fn new(
         command: &[OsString],
         restore: &'a Restore,
@@ -523,6 +555,31 @@ impl<'a> Exec<'a> {
         let mut argv = args.iter().map(|arg| arg.as_ptr()).collect_vec();
         argv.push(std::ptr::null());
 
+        let activates_wrapper = std::env::var_os(LISTEN_PID)
+            .is_some_and(|pid| pid.as_bytes() == getppid().to_string().as_bytes());
+        let env: Vec<CString> = std::env::vars_os()
+            .filter(|(name, _)| !(activates_wrapper && name == LISTEN_PIDFDID))
+            .map(|(name, value)| {
+                let mut variable = name.into_vec();
+                variable.push(b'=');
+                variable.extend(value.into_vec());
+                CString::new(variable)
+            })
+            .try_collect()
+            .context("a variable of the environment contains NUL")?;
+        let mut envp = env.iter().map(|variable| variable.as_ptr()).collect_vec();
+        envp.push(std::ptr::null());
+        let listen_pid = activates_wrapper
+            .then(|| {
+                env.iter().position(|variable| {
+                    variable
+                        .as_bytes()
+                        .strip_prefix(LISTEN_PID.as_bytes())
+                        .is_some_and(|rest| rest.starts_with(b"="))
+                })
+            })
+            .flatten();
+
         let mut error_prefix = b"mirrord: failed to execute ".to_vec();
         error_prefix.extend_from_slice(program.as_bytes());
         error_prefix.extend_from_slice(b": errno ");
@@ -530,6 +587,9 @@ impl<'a> Exec<'a> {
         Ok(Self {
             _args: args,
             argv,
+            _env: env,
+            envp,
+            listen_pid,
             filter: filter::build(traps),
             error_prefix,
             restore,
@@ -541,15 +601,16 @@ impl<'a> Exec<'a> {
     /// `handover`, waits for [`Starter::start`] on `go`, and executes the program. Exits with 126
     /// when a step before `execve` fails, see [`Self::exit_failed`] for `execve` itself.
     ///
-    /// The child must not allocate, so it calls the raw `execvp`: nix's allocates the array of the
-    /// arguments. It never returns, so no destructors run except the listener's.
+    /// The child must not allocate, so it calls the raw `execvpe`: nix's allocates the arrays of
+    /// the arguments and the environment. It never returns, so no destructors run except the
+    /// listener's.
     ///
     /// # Safety
     ///
     /// Only the child of [`Launch::fork`] may call this, because it changes the state of the whole
-    /// process, and the process that forked it must have had a single thread, because `execvp`
+    /// process, and the process that forked it must have had a single thread, because `execvpe`
     /// takes locks.
-    unsafe fn run(&self, handover: &UnixStream, go: &UnixStream) -> ! {
+    unsafe fn run(mut self, handover: &UnixStream, go: &UnixStream) -> ! {
         // SAFETY: `_exit` ends the child without running anything of the supervisor's, like its
         // destructors.
         let fail = || -> ! { unsafe { libc::_exit(126) } };
@@ -577,14 +638,26 @@ impl<'a> Exec<'a> {
             }
         }
 
+        // The variable lives on the stack until the exec. Formatting a number into a buffer on the
+        // stack neither allocates nor takes a lock.
+        let mut listen_pid = [0u8; 32];
+        if let Some(slot) = self.listen_pid.and_then(|index| self.envp.get_mut(index)) {
+            let mut cursor = listen_pid.as_mut_slice();
+            if write!(cursor, "{LISTEN_PID}={}\0", getpid()).is_err() {
+                fail();
+            }
+            *slot = listen_pid.as_ptr().cast();
+        }
+
         if let Some(real_timer) = &self.real_timer {
             // SAFETY: as above.
             unsafe { real_timer.arm() };
         }
-        // SAFETY: the arguments that `argv` points to are NUL-terminated, and `argv` ends with a
-        // null pointer; `Self::new` checked that the command isn't empty. The caller guarantees
-        // that `execvp` may take locks.
-        unsafe { libc::execvp(*self.argv.as_ptr(), self.argv.as_ptr()) };
+
+        // SAFETY: the arguments and the variables are NUL-terminated, and `argv` and `envp` end
+        // with a null pointer; `Self::new` checked that the command isn't empty. The caller
+        // guarantees that `execvpe` may take locks.
+        unsafe { libc::execvpe(*self.argv.as_ptr(), self.argv.as_ptr(), self.envp.as_ptr()) };
         // SAFETY: as above.
         unsafe { self.exit_failed() }
     }
