@@ -3782,6 +3782,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "incoming-traffic"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "layer-linux-apps-common",
+ "nix 0.31.3",
+]
+
+[[package]]
 name = "indexmap"
 version = "1.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
