@@ -1,8 +1,8 @@
 //! The seccomp BPF program that the program runs under.
 //!
-//! The filter sends the syscalls in [`NOTIFY`] to the supervisor, and lets every other syscall
-//! through. `io_uring_setup` fails with `ENOSYS`, because the operations of an io_uring don't go
-//! through the filter, so a program could use one to bypass it.
+//! The filter sends the path syscalls ([`NOTIFY_PATHS`] and [`LEGACY_PATHS`]) to the supervisor,
+//! and lets every other syscall through. `io_uring_setup` fails with `ENOSYS`, because the
+//! operations of an io_uring don't go through the filter, so a program could use one to bypass it.
 //!
 //! Only the native ABI of the architecture is supported, x86-64 or AArch64. The syscalls of other
 //! ABIs (i386 and x32 on x86-64, AArch32 on AArch64) fail with `ENOSYS`, because their syscall
@@ -32,10 +32,9 @@ const DATA_NR: u32 = mem::offset_of!(libc::seccomp_data, nr) as u32;
 /// doesn't name on AArch64.
 const SYS_FCHMODAT2: libc::c_long = 452;
 
-/// The path syscalls, which the supervisor lets the kernel execute.
-///
-/// AArch64 only has the `*at` variants of most of them, which x86-64 has too.
-const NOTIFY: &[libc::c_long] = &[
+/// The path syscalls of both architectures, which the supervisor lets the kernel execute, and
+/// [`LEGACY_PATHS`].
+const NOTIFY_PATHS: &[libc::c_long] = &[
     libc::SYS_openat,
     libc::SYS_openat2,
     libc::SYS_newfstatat,
@@ -63,43 +62,35 @@ const NOTIFY: &[libc::c_long] = &[
     libc::SYS_lsetxattr,
     libc::SYS_removexattr,
     libc::SYS_lremovexattr,
-    #[cfg(target_arch = "x86_64")]
+];
+
+/// The path syscalls that only x86-64 has: AArch64 only has the `*at` variants of most of them,
+/// which x86-64 has too, see [`NOTIFY_PATHS`].
+#[cfg(target_arch = "x86_64")]
+const LEGACY_PATHS: &[libc::c_long] = &[
     libc::SYS_open,
-    #[cfg(target_arch = "x86_64")]
     libc::SYS_creat,
-    #[cfg(target_arch = "x86_64")]
     libc::SYS_stat,
-    #[cfg(target_arch = "x86_64")]
     libc::SYS_lstat,
-    #[cfg(target_arch = "x86_64")]
     libc::SYS_access,
-    #[cfg(target_arch = "x86_64")]
     libc::SYS_readlink,
-    #[cfg(target_arch = "x86_64")]
     libc::SYS_mkdir,
-    #[cfg(target_arch = "x86_64")]
     libc::SYS_rmdir,
-    #[cfg(target_arch = "x86_64")]
     libc::SYS_unlink,
-    #[cfg(target_arch = "x86_64")]
     libc::SYS_rename,
-    #[cfg(target_arch = "x86_64")]
     libc::SYS_chmod,
-    #[cfg(target_arch = "x86_64")]
     libc::SYS_chown,
-    #[cfg(target_arch = "x86_64")]
     libc::SYS_lchown,
-    #[cfg(target_arch = "x86_64")]
     libc::SYS_utime,
-    #[cfg(target_arch = "x86_64")]
     libc::SYS_utimes,
-    #[cfg(target_arch = "x86_64")]
     libc::SYS_futimesat,
-    #[cfg(target_arch = "x86_64")]
     libc::SYS_symlink,
-    #[cfg(target_arch = "x86_64")]
     libc::SYS_link,
 ];
+
+/// AArch64 has no path syscalls besides [`NOTIFY_PATHS`].
+#[cfg(target_arch = "aarch64")]
+const LEGACY_PATHS: &[libc::c_long] = &[];
 
 /// The syscalls that fail with `ENOSYS`.
 const DENY: &[libc::c_long] = &[libc::SYS_io_uring_setup];
@@ -154,7 +145,7 @@ pub fn build() -> Vec<libc::sock_filter> {
 
     // Each syscall matches one check at most, so the order of the checks doesn't change the
     // result.
-    for &nr in NOTIFY {
+    for &nr in NOTIFY_PATHS.iter().chain(LEGACY_PATHS) {
         program.extend([jump(JEQ, nr as u32, 0, 1), ret_notify]);
     }
 
