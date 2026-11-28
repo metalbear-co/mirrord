@@ -71,7 +71,7 @@ fn states_record_their_inodes() {
     let intproxy = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (proxy, _connection) = ProxyClient::new(intproxy, Duration::from_secs(1));
     let (_wrapper, status) = crate::status::pair().unwrap();
-    let net = Net::new(Box::leak(Box::new(setup)), proxy, Rc::new(status));
+    let net = Net::new(Box::leak(Box::new(setup)), proxy, Rc::new(status), None);
     let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let socket = Socket {
         cookie: SockRef::from(&udp).cookie().unwrap(),
@@ -137,4 +137,27 @@ fn disconnects_that_release_the_port_drop_the_routes() {
     assert_eq!(unbound.route_to(fake), None);
     assert!(unbound.sources.is_empty());
     assert!(unbound.connections.is_empty());
+}
+
+/// The route and the faked peer of a socket that sends to a magic nameserver and connects to it
+/// share one local address, the DNS server's endpoint. A disconnect that keeps the routes keeps
+/// the magic nameserver as the source of the datagrams from that address.
+#[test]
+fn disconnects_keep_the_source_of_a_route_that_the_peer_shared() {
+    let magic = SocketAddr::from(([127, 53, 53, 53], 53));
+    let endpoint = SocketAddr::from(([127, 0, 0, 1], 20053));
+    let mut state = SocketState::default();
+    state.add_route(magic, endpoint, None);
+    state.peer = Some(Peer {
+        remote: magic,
+        real: Some(endpoint),
+        local: None,
+        connection: None,
+        connect_unreported: false,
+    });
+    state.sources.insert(endpoint, magic);
+
+    assert_eq!(state.disconnected(false), Vec::<u128>::new());
+    assert_eq!(state.route_to(magic), Some(endpoint));
+    assert_eq!(state.sources.get(&endpoint), Some(&magic));
 }

@@ -1,8 +1,11 @@
 //! Which outgoing traffic goes through the remote, by the rules of the `LD_PRELOAD` layer for
 //! `feature.network.outgoing`.
 //!
-//! A connection, or a datagram, to an address goes through the remote unless one of these keeps
-//! it local, in this order:
+//! The traffic to a magic nameserver of the mocked `resolv.conf` goes to the supervisor's DNS
+//! server, whatever the configuration says, see [`super::super::dns`].
+//!
+//! A connection, or a datagram, to another address goes through the remote unless one of these
+//! keeps it local, in this order:
 //!
 //! 1. `tcp` (streams) or `udp` (datagrams) is off;
 //! 2. the address is a loopback or unspecified one, and `ignore_localhost` is on;
@@ -59,7 +62,7 @@ use mirrord_protocol::{
 use nix::errno::Errno;
 
 use super::{
-    super::{Call, proxy::ProxyError},
+    super::{Call, dns::DnsRoute, proxy::ProxyError},
     Net, Wait,
     outgoing::deadline_errno,
 };
@@ -103,6 +106,10 @@ pub(super) enum Destination {
     /// The traffic goes through the remote, to the local address that the intproxy gives for the
     /// address.
     Remote,
+
+    /// The traffic goes to the endpoint of the supervisor's DNS server, because the address is a
+    /// magic nameserver.
+    Dns(DnsRoute),
 }
 
 impl Destination {
@@ -169,6 +176,10 @@ impl Net {
         traffic: Traffic,
         mut name_matches: impl FnMut(&str, u16) -> Result<bool, E>,
     ) -> Result<Destination, E> {
+        if let Some(route) = self.dns_route(addr) {
+            return Ok(Destination::Dns(route));
+        }
+
         let protocol = traffic.protocol();
         let outgoing = self.setup.outgoing_config();
         let enabled = match protocol {
