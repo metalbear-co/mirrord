@@ -98,6 +98,7 @@ mod memory;
 mod notify;
 mod proxy;
 mod remote;
+mod skip;
 mod wait;
 
 #[cfg(test)]
