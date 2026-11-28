@@ -1,18 +1,24 @@
 //! The socket syscalls, for the outgoing traffic that `feature.network.outgoing` sends through the
-//! remote.
+//! remote, and for the incoming traffic that `feature.network.incoming` brings from it.
 //!
 //! The supervisor takes the program's socket with `pidfd_getfd(2)`, and operates on its copy,
 //! which shares the open file description with the program's descriptor. It keeps the copy only
-//! while it works for the program: during the syscall, and while it finishes an outgoing `connect`
-//! in the background (see [`outgoing`]). A blocked native syscall keeps its socket alive too. The
-//! supervisor keys the state of a socket by its cookie (`SO_COOKIE`), and tears the state down
-//! once [`super::sockdiag`] reports the socket destroyed.
+//! while it works for the program: during the syscall, while it finishes an outgoing `connect` in
+//! the background (see [`outgoing`]), and while an emulated blocking `accept` waits (see
+//! [`incoming`]). A blocked native syscall keeps its socket alive too. The supervisor keys the
+//! state of a socket by its cookie (`SO_COOKIE`), and tears the state down once
+//! [`super::sockdiag`] reports the socket destroyed.
 //!
 //! - `connect`, `sendto`, `sendmsg` and `sendmmsg` to an address that goes through the remote (see
 //!   [`selection`]) go to the local address that the intproxy gives for it (see [`outgoing`]). The
 //!   supervisor fakes the remote peer in `getpeername`, and the pod's address in `getsockname`, as
 //!   the `LD_PRELOAD` layer does, and the remote address as the source of the datagrams that the
 //!   program receives from the remote (see [`datagram`]).
+//! - `bind` of a TCP socket to a port that the incoming configuration selects binds a similar
+//!   local address when the requested one is unavailable. `listen` subscribes the port in the
+//!   intproxy, and `accept` fakes the remote addresses of the connections (see [`incoming`]). The
+//!   supervisor fakes the requested address of a listener, and the remote addresses of an accepted
+//!   connection, in `getsockname` and `getpeername`.
 //! - The other socket syscalls continue in the kernel. The filter traps the address queries on
 //!   every socket, but while the supervisor has no state for any socket, these syscalls continue
 //!   without the supervisor even taking the socket.
@@ -40,15 +46,17 @@
 //! | Unix stream `connect` (the intproxy request) | `-ERESTARTSYS` | `-EINTR`, `EAGAIN` once expired | `-ERESTARTNOINTR` |
 //! | datagram `connect` (the intproxy request) | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` |
 //! | `getsockname` (the request of the pod's address) | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` |
+//! | `accept`, no connection yet | `-ERESTARTSYS` | `-EINTR`, `EAGAIN` once expired | `EAGAIN`, never waits |
+//! | `accept`, a connection was dequeued (the metadata request) | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` |
 //!
 //! The kernel restarts `-ERESTARTSYS` after a handler with `SA_RESTART`, and fails it with `EINTR`
 //! otherwise. It always restarts `-ERESTARTNOINTR`, which the supervisor returns for the waits of
 //! calls that wouldn't wait in the kernel, or no longer would. The restarted call finds the work
-//! done or still running (see [`outgoing`]). `recvmmsg` and `sendmmsg` return the number of
-//! messages once at least one message has been transferred. While the supervisor resolves the
-//! hostnames of the outgoing filter, the call waits like the intproxy request that follows the
-//! resolution. But a stream `connect` whose timeout expires during the resolution fails with
-//! `ETIMEDOUT`, because no connect is running yet that could continue in the background.
+//! done or still running (see [`outgoing`] and [`incoming`]). `recvmmsg` and `sendmmsg` return the
+//! number of messages once at least one message has been transferred. While the supervisor
+//! resolves the hostnames of the outgoing filter, the call waits like the intproxy request that
+//! follows the resolution. But a stream `connect` whose timeout expires during the resolution fails
+//! with `ETIMEDOUT`, because no connect is running yet that could continue in the background.
 
 use std::{
     cell::{RefCell, RefMut},
@@ -78,7 +86,7 @@ use nix::{
 use socket2::{SockAddr, SockRef, Type};
 use tokio::{io::Interest, sync::watch, time::Instant};
 
-use self::incoming::{Bound, Subscription, SubscriptionKey};
+use self::incoming::{Acceptor, Bound, Subscription, SubscriptionKey};
 use super::{
     Call,
     notify::Response,
@@ -131,7 +139,8 @@ struct SocketState {
     /// read the inode.
     inode: Option<u64>,
 
-    /// The faked peer of a socket that is connected through the remote.
+    /// The faked peer of a socket that is connected through the remote, or of an accepted
+    /// connection.
     peer: Option<Peer>,
 
     /// Maps the local address of each remote address that the socket sends to back to the remote
@@ -164,8 +173,13 @@ struct SocketState {
     /// to in its place, see [`incoming`].
     bound: Option<Bound>,
 
-    /// The port subscription that `listen` started for the socket, see [`Net::subscriptions`].
+    /// The port subscription that `listen` started for the socket, see [`Net::subscriptions`]. The
+    /// connections that the socket accepts get faked addresses only while it owns the subscription.
     subscription: Option<SubscriptionKey>,
+
+    /// The state that the emulated accepts on a listener share, created by the listener's first
+    /// `listen` that subscribed its port.
+    acceptor: Option<Rc<Acceptor>>,
 }
 
 impl SocketState {
@@ -276,14 +290,16 @@ struct Peer {
     remote: SocketAddr,
 
     /// The local address that the socket is really connected to in place of [`Self::remote`], where
-    /// the datagrams to the peer go, see [`SocketState::route_to`].
+    /// the datagrams to the peer go, see [`SocketState::route_to`]. [`None`] for an accepted
+    /// connection, which is a stream.
     real: Option<SocketAddr>,
 
     /// The pod's address of the connection, which `getsockname` returns: the local address of the
     /// remote connection. [`None`] until the supervisor knows it.
     local: Option<SocketAddr>,
 
-    /// The intproxy's id of the connection, for the request of [`Self::local`].
+    /// The intproxy's id of the connection, for the request of [`Self::local`]. [`None`] for an
+    /// accepted connection.
     connection: Option<u128>,
 
     /// Whether a stream `connect` to the peer completed in the background, after the program's
@@ -795,8 +811,8 @@ impl Net {
         }
     }
 
-    /// Tears down the states of the destroyed sockets: closes their intproxy connections, and
-    /// undoes their port subscriptions.
+    /// Tears down the states of the destroyed sockets: closes their intproxy connections, undoes
+    /// their port subscriptions, and drops the connections that their accepts dequeued.
     pub fn on_sock_event(&self, event: SockEvent) {
         let mut sockets = self.sockets();
 
@@ -835,10 +851,11 @@ impl Net {
 
     /// Handles a trapped socket syscall, see [`super::filter`].
     ///
-    /// In a skipped process (see [`super::skip`]), the sends continue in the kernel, and so do the
-    /// connects, except on a socket with state, whose faked peer the kernel's connect replaces, see
-    /// [`Self::connect_locally`]. Apart from that, the sockets that the skipped process inherited
-    /// keep their faked addresses.
+    /// In a skipped process (see [`super::skip`]), the sends, binds and listens continue in the
+    /// kernel, and so do the connects, except on a socket with state, whose faked peer the
+    /// kernel's connect replaces, see [`Self::connect_locally`]. Apart from that, the sockets that
+    /// the skipped process inherited keep their faked addresses. Its accepts on an inherited
+    /// listener return the real addresses, see [`incoming`].
     pub async fn handle(self: &Rc<Self>, call: &Call) -> Handled {
         let skipped = || call.state.skipped.is_skipped(call);
         let result = match call.notif.nr {
@@ -853,6 +870,12 @@ impl Net {
             libc::SYS_getsockname => self.getsockname(call).await,
             libc::SYS_bind if !skipped() => self.bind(call),
             libc::SYS_listen if !skipped() => self.listen(call),
+            libc::SYS_accept | libc::SYS_accept4 => {
+                return self
+                    .accept(call, skipped())
+                    .await
+                    .unwrap_or_else(|error| Response::error(error).into());
+            }
             _ => Ok(None),
         };
 
@@ -898,11 +921,11 @@ impl Net {
     }
 
     /// Returns the faked address of a socket, as the `LD_PRELOAD` layer does. For a socket that is
-    /// connected through the remote, this is the pod's address. When the response of the connect
-    /// didn't have the pod's address, the supervisor asks the intproxy for it, and the syscall
-    /// continues in the kernel when the intproxy doesn't know it. For a socket that the supervisor
-    /// bound in the program's place, this is the address that the program asked for, see
-    /// [`incoming`].
+    /// connected through the remote, and for an accepted connection, this is the pod's address.
+    /// When the response of the connect didn't have the pod's address, the supervisor asks the
+    /// intproxy for it, and the syscall continues in the kernel when the intproxy doesn't know it.
+    /// For a socket that the supervisor bound in the program's place, this is the address that the
+    /// program asked for, see [`incoming`].
     async fn getsockname(&self, call: &Call) -> CallResult<Option<Response>> {
         let Some((socket, (local, connection, requested))) = self.socket_with(call, |state| {
             if state.peer.is_none() && state.bound.is_none() {

@@ -72,11 +72,70 @@
 //! target's container doesn't declare the port, as the `LD_PRELOAD` layer does (see
 //! [`LayerSetup::port_not_in_target`]).
 //!
+//! # Accept
+//!
+//! The supervisor emulates the accepts on a listener that `listen` subscribed, so that it can fake
+//! the addresses of the connections. A `ConnMetadataRequest` asks the intproxy for the remote peer
+//! and the pod's address. When the request fails or misses its deadline, the supervisor delivers
+//! the connection with its real peer and the requested local address, where the `LD_PRELOAD` layer
+//! fails the accept. The supervisor also emulates the accepts on a listener whose subscription
+//! failed, and the accepts of a skipped process, but these accepts return the real addresses.
+//!
+//! The faked addresses take the listener's family: an IPv4 address is mapped for an IPv6 listener,
+//! and an IPv6 address that an IPv4 listener can't hold, like a peer in an IPv6 cluster, becomes
+//! `127.0.0.1`. The supervisor keeps the faked addresses for `getpeername` and `getsockname` only
+//! once it has delivered the connection, because a connection that isn't delivered goes to the
+//! next accept, which may return the real addresses.
+//!
+//! The supervisor dequeues a connection only on its runtime's thread, with a zero-timeout `poll`
+//! and then `accept4`, so its `accept4` never blocks, even when many threads accept on one
+//! listener. That holds only while the kernel never executes an accept on the listener for the
+//! program, because such an accept would take the connection between the `poll` and the
+//! `accept4`. So the supervisor keeps emulating the accepts on a listener for as long as the
+//! listener lives, even after its subscription has failed. When the supervisor can't take the
+//! socket of an accept, for example because the process isn't dumpable, it can't tell whether the
+//! socket is a listener whose accepts it emulates. So while the supervisor emulates the accepts on
+//! any listener, an accept whose socket it can't take fails with the error of `pidfd_getfd`, such
+//! as `EPERM`.
+//!
+//! An emulated accept behaves as follows:
+//!
+//! - An accept fails with `EMFILE` right away when the program's thread has no free descriptor, as
+//!   in the kernel, which reserves the descriptor before it dequeues a connection or waits.
+//! - A non-blocking accept, or a blocking one with a pending connection, dequeues the connection
+//!   right away.
+//! - A blocking accept waits on the runtime for the readiness of the listener, like a receive (see
+//!   [`super::datagram`]), or for a connection that is queued again (see below). When the
+//!   program's thread wants attention or is gone, or the socket's timeout expires, the wait ends.
+//! - A dequeued connection is never lost: the supervisor finishes its metadata request, and injects
+//!   the connection into the program. When the supervisor can't deliver the connection, because
+//!   the thread wants attention during the metadata request, or because the injection failed, for
+//!   example with `EMFILE`, it queues the connection ([`Acceptor::queue`]). The next accept on the
+//!   listener takes the queued connection first, even a blocked accept: each queued connection
+//!   wakes one blocked accept. When the thread wants attention, the supervisor ends the call with
+//!   `-ERESTARTNOINTR`, so that the kernel restarts it, because a native accept with a pending
+//!   connection doesn't wait and isn't interrupted. Otherwise, `poll` on the listener must report
+//!   the queued connection, which isn't in the kernel's queue, so the supervisor connects a socket
+//!   of its own to the listener (see [`Acceptor::keep_readable`]).
+//! - The listeners of an address share the queued connections and the supervisor's own
+//!   connections to these listeners. With `SO_REUSEPORT`, the kernel gives each new connection,
+//!   including the supervisor's own connections, to any one of the listeners of the address. So an
+//!   accept on any of these listeners takes the queued connection first, and drops the
+//!   supervisor's connection rather than return it. The supervisor drops the queued connections
+//!   once the kernel destroys the last listener of the address (see [`Net::on_sock_event`]).
+//!
+//! A process outside the supervisor's tree that shares a listener, for example through
+//! `SCM_RIGHTS`, can take a connection between the `poll` and the `accept4`, and the supervisor's
+//! `accept4` then blocks.
+//!
 //! # Differences from the `LD_PRELOAD` layer
 //!
 //! - A bind to an address that another socket of the program requested fails only when the kernel
 //!   refuses the other socket's real address, so two listeners with `SO_REUSEPORT` share the
 //!   address. The `LD_PRELOAD` layer always fails such a bind with `EADDRINUSE`.
+//! - The faked addresses of an accepted connection take the listener's family, where the
+//!   `LD_PRELOAD` layer writes them in the family of the remote address, for example a
+//!   `sockaddr_in6` for an IPv4 listener in an IPv6 cluster.
 //!
 //! [`LayerSetup::ignores_incoming_bind`]: mirrord_layer_lib::setup::LayerSetup::ignores_incoming_bind
 //! [`LayerSetup::is_debugger_port`]: mirrord_layer_lib::setup::LayerSetup::is_debugger_port
@@ -85,28 +144,44 @@
 //! [`ProxyClient::request_in_time`]: super::super::proxy::ProxyClient::request_in_time
 
 use std::{
-    collections::{HashSet, hash_map::Entry},
-    io,
+    cell::{RefCell, RefMut},
+    collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
+    fmt, io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    os::fd::AsFd,
+    os::fd::{AsFd, OwnedFd},
+    pin::pin,
     rc::Rc,
 };
 
+use futures::{
+    FutureExt,
+    future::{BoxFuture, Shared},
+};
 use itertools::{Either, Itertools};
-use mirrord_intproxy_protocol::{PortSubscribe, PortUnsubscribe};
+use mirrord_intproxy_protocol::{ConnMetadataRequest, PortSubscribe, PortUnsubscribe};
 use mirrord_protocol::ResponseError;
 use nix::errno::Errno;
-use socket2::{Protocol, Type};
+use socket2::{Domain, Protocol, SockRef, Type};
+use tokio::{io::Interest, sync::Notify};
 
 use super::{
-    super::{Call, notify::Response, proxy::ProxyError},
-    Net, inode_of,
+    super::{
+        Call, Reply,
+        notify::Response,
+        proxy::ProxyError,
+        wait::{Interrupted, poll_now, wait_ready},
+    },
+    Handled, Net, Peer, Socket, Sockets, Wait, inode_of, ip_addr,
 };
-use crate::supervisor::CallResult;
+use crate::supervisor::{CallError, CallResult};
 use crate::sys;
 
 #[cfg(test)]
 mod tests;
+
+/// The readiness of a listener for `accept4`: a pending connection, or an error that `accept4`
+/// returns immediately.
+const ACCEPTABLE: libc::c_short = libc::POLLIN | libc::POLLERR | libc::POLLHUP;
 
 /// The address that the program bound a TCP or UDP socket to, and the address that the supervisor
 /// bound the socket to in its place.
@@ -134,6 +209,16 @@ enum BoundKind {
 
     /// A UDP socket, which no incoming traffic reaches.
     Udp,
+}
+
+/// The address that the kernel connects to for `ip`: the loopback address of its family in place
+/// of an unspecified one.
+fn connected_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) if v4.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
+        IpAddr::V6(v6) if v6.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+        ip => ip,
+    }
 }
 
 /// What the intproxy knows a port subscription by.
@@ -194,6 +279,200 @@ impl Net {
                 "the last listener was destroyed, unsubscribing its port"
             );
             self.proxy.notify(key.unsubscribe());
+        }
+    }
+}
+
+impl Sockets {
+    /// Whether the supervisor emulates the accepts on any listener, see the module's docs.
+    fn emulates_accepts(&self) -> bool {
+        self.by_cookie
+            .values()
+            .any(|state| state.acceptor.is_some())
+    }
+}
+
+/// The faked addresses of an accepted connection, the peer and the local one, from its metadata
+/// request.
+type Addresses = Shared<BoxFuture<'static, (SocketAddr, SocketAddr)>>;
+
+/// A connection that the supervisor dequeued from a listener.
+struct Accepted {
+    connection: OwnedFd,
+
+    /// The real peer.
+    peer: SocketAddr,
+
+    /// The metadata request of the faked addresses. It starts when the supervisor first tries to
+    /// deliver the connection with faked addresses, and a connection that is queued again keeps
+    /// it.
+    addresses: Option<Addresses>,
+}
+
+impl Accepted {
+    /// Dequeues a pending connection from the listener, see [`Acceptor::dequeue`]. The
+    /// supervisor's copy of the connection is blocking and close-on-exec, and gets the flags of
+    /// the program's call once the connection is delivered.
+    fn accept(listener: &OwnedFd) -> io::Result<Self> {
+        let (connection, peer) = SockRef::from(listener).accept4(libc::SOCK_CLOEXEC)?;
+
+        Ok(Self {
+            connection: connection.into(),
+            peer: ip_addr(&peer)?,
+            addresses: None,
+        })
+    }
+}
+
+/// What the emulated accepts on the listeners of an address share, see the module's docs.
+#[derive(Default)]
+pub(super) struct Acceptor {
+    /// The connections that the supervisor dequeued and didn't deliver, see [`Queue`].
+    queue: RefCell<Queue>,
+
+    /// The notification that wakes a blocked accept for each connection that [`Self::requeue`]
+    /// queues.
+    queued: Notify,
+}
+
+/// The connections of the listeners of an address that the supervisor dequeued and didn't
+/// deliver, see [`Acceptor`].
+#[derive(Default)]
+struct Queue {
+    /// The connections, which the next accept takes first.
+    connections: VecDeque<Accepted>,
+
+    /// The supervisor's own connections to the listeners, by their local addresses, which keep
+    /// the listeners readable for `poll` while [`Self::connections`] isn't empty, see
+    /// [`Acceptor::keep_readable`].
+    readable_connections: HashMap<SocketAddr, OwnedFd>,
+}
+
+impl fmt::Debug for Acceptor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let queue = self.lock();
+
+        f.debug_struct("Acceptor")
+            .field("queued", &queue.connections.len())
+            .field("readable_connections", &queue.readable_connections.len())
+            .finish()
+    }
+}
+
+impl Acceptor {
+    fn lock(&self) -> RefMut<'_, Queue> {
+        self.queue.borrow_mut()
+    }
+
+    /// Takes a queued connection, or dequeues a pending one from the listener. Drops the
+    /// supervisor's own connections that it dequeues, see [`Self::keep_readable`].
+    ///
+    /// Only the runtime's thread dequeues, and it never executes two `accept4` at the same time, so
+    /// the `accept4` after the `poll` doesn't block, see the module's docs.
+    fn dequeue(&self, listener: &Socket) -> io::Result<Option<Accepted>> {
+        let mut queue = self.lock();
+        if let Some(accepted) = queue.connections.pop_front() {
+            return Ok(Some(accepted));
+        }
+
+        while poll_now(listener.fd.as_fd(), ACCEPTABLE) {
+            let accepted = Accepted::accept(&listener.fd)?;
+            if queue.readable_connections.remove(&accepted.peer).is_none() {
+                return Ok(Some(accepted));
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// Waits for a connection on the listener: for the readiness of the listener, or for a
+    /// connection that is queued again, see the module's docs.
+    async fn wait(&self, call: &Call, listener: &Socket, wait: Wait) -> CallResult<Accepted> {
+        loop {
+            let mut queued = pin!(self.queued.notified());
+            queued.as_mut().enable();
+            if let Some(accepted) = self.dequeue(listener)? {
+                return Ok(accepted);
+            }
+
+            let readable = wait_ready(listener.fd.as_fd(), Interest::READABLE);
+            // Nothing is dequeued during the wait, so it may end at any point.
+            wait.run(call, libc::EAGAIN, async {
+                tokio::select! {
+                    ready = readable => ready,
+                    () = &mut queued => Ok(()),
+                }
+            })
+            .await??;
+        }
+    }
+
+    /// Queues a connection that wasn't delivered, for the next accept.
+    fn requeue(&self, accepted: Accepted) {
+        tracing::debug!(
+            peer = %accepted.peer,
+            "an accepted connection wasn't delivered, so it's queued for the next accept"
+        );
+        // The connection was the oldest one when it was dequeued, so it goes back to the front.
+        self.lock().connections.push_front(accepted);
+
+        // The supervisor wakes one blocked accept for each queued connection, so that the other
+        // accepts go on waiting. A waiter that is dropped with the notification passes the
+        // notification on, see `Self::wait`.
+        self.queued.notify_one();
+    }
+
+    /// Makes `poll` and `epoll` report the listener readable while a connection is queued and the
+    /// kernel's queue is empty. The supervisor connects a socket of its own to the listener, and an
+    /// accept that finds no queued connection dequeues the supervisor's connection and drops it,
+    /// see [`Self::dequeue`]. A program that waits for the readiness of its listener after a failed
+    /// accept, such as an `epoll` loop after `EMFILE`, then accepts the queued connection. The
+    /// program may then find the listener readable once more because of the supervisor's
+    /// connection, with nothing to accept.
+    fn keep_readable(&self, listener: &Socket) {
+        if poll_now(listener.fd.as_fd(), ACCEPTABLE) {
+            return;
+        }
+
+        let connection = listener.local_addr().and_then(|address| {
+            let address = SocketAddr::new(connected_ip(address.ip()), address.port());
+            let connection = socket2::Socket::new(
+                Domain::for_address(address),
+                Type::STREAM.nonblocking().cloexec(),
+                None,
+            )?;
+            match connection.connect(&address.into()) {
+                Err(error) if error.raw_os_error() != Some(libc::EINPROGRESS) => {
+                    return Err(error);
+                }
+                _ => {}
+            }
+            let local = ip_addr(&connection.local_addr()?)?;
+            Ok((local, OwnedFd::from(connection)))
+        });
+
+        match connection {
+            Ok((local, connection)) => {
+                self.lock().readable_connections.insert(local, connection);
+            }
+            Err(error) => tracing::warn!(
+                %error,
+                "failed to keep a listener readable while a connection is queued"
+            ),
+        }
+    }
+}
+
+/// Drops the queued connections once the states of all the listeners of the address are torn
+/// down, and no accept on them runs anymore, see the module's docs.
+impl Drop for Acceptor {
+    fn drop(&mut self) {
+        let queued = self.queue.get_mut().connections.len();
+        if queued > 0 {
+            tracing::debug!(
+                queued,
+                "the last listener of an address was destroyed, dropping its queued connections"
+            );
         }
     }
 }
@@ -390,8 +669,16 @@ impl Net {
             listening_on: bound.actual,
         };
         let subscribe = self.update_sockets(|sockets| {
+            // The listeners of an address share their queued connections, see the module's docs.
+            let acceptor = sockets
+                .by_cookie
+                .values()
+                .filter(|state| state.subscription == Some(key))
+                .find_map(|state| state.acceptor.clone())
+                .unwrap_or_default();
             let state = sockets.entry(socket.cookie, || inode_of(socket.fd.as_fd()));
             state.subscription = Some(key);
+            state.acceptor.get_or_insert(acceptor);
             sockets.mark_bound(socket.cookie);
             match self.subscriptions().entry(key) {
                 Entry::Occupied(mut subscription) => {
@@ -418,6 +705,224 @@ impl Net {
 
         Ok(Some(Response::Return(0)))
     }
+
+    /// Whether the listener `cookie` owns its subscription `key`, and so gets faked addresses.
+    fn owns_subscription(&self, cookie: u64, key: SubscriptionKey) -> bool {
+        self.subscriptions()
+            .get(&key)
+            .is_some_and(|subscription| subscription.owners.contains(&cookie))
+    }
+
+    /// Emulates an accept on a listener that `listen` subscribed, see the module's docs. `skipped`
+    /// is whether the process is skipped, in which case the connection gets its real addresses.
+    pub(super) async fn accept(&self, call: &Call, skipped: bool) -> CallResult<Handled> {
+        if !self.tracking() {
+            return Ok(Response::Continue.into());
+        }
+
+        let listener = match call.take_socket(None) {
+            Ok(Some(listener)) => listener,
+            Ok(None) => return Ok(Response::Continue.into()),
+            // The supervisor can't take the socket, for example because the process isn't
+            // dumpable, so it can't tell whether the socket is a listener whose accepts it
+            // emulates, see the module's docs.
+            Err(error) if self.sockets().emulates_accepts() => {
+                if !matches!(error, CallError::Gone) {
+                    tracing::warn!(
+                        %error,
+                        tid = call.notif.tid,
+                        "failed to take the program's socket, failing its accept"
+                    );
+                }
+                return Err(error);
+            }
+            Err(..) => return Ok(Response::Continue.into()),
+        };
+        let Some((bound, key, acceptor)) = self.state(listener.cookie, |state| {
+            Some((state.bound?, state.subscription?, state.acceptor.clone()?))
+        }) else {
+            return Ok(Response::Continue.into());
+        };
+
+        let flags = if call.notif.nr == libc::SYS_accept4 {
+            call.arg(3) as i32
+        } else {
+            0
+        };
+        if flags & !(libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC) != 0 {
+            return Err(io::Error::from(Errno::EINVAL).into());
+        }
+        // The kernel reserves the connection's descriptor before it dequeues or waits, and so does
+        // the supervisor.
+        call.ensure_free_descriptor()?;
+
+        let wait = Wait::new(listener.is_nonblocking(), || listener.sock().read_timeout());
+        let accepted = match acceptor.dequeue(&listener)? {
+            Some(accepted) => accepted,
+            None if !wait.is_blocking() => return Err(io::Error::from(Errno::EAGAIN).into()),
+            None => acceptor.wait(call, &listener, wait).await?,
+        };
+
+        // The supervisor checks the subscription only once the connection is there, because the
+        // subscription may have failed while the accept waited.
+        let fake = (!skipped && self.owns_subscription(listener.cookie, key)).then_some(bound);
+
+        self.deliver_accepted(call, &listener, &acceptor, fake, accepted, flags)
+            .await
+    }
+
+    /// Delivers a dequeued connection: finishes its metadata request when `fake` has the
+    /// listener's addresses, and injects the connection into the program. Queues the connection
+    /// when the supervisor can't deliver it, see the module's docs.
+    async fn deliver_accepted(
+        &self,
+        call: &Call,
+        listener: &Socket,
+        acceptor: &Acceptor,
+        fake: Option<Bound>,
+        mut accepted: Accepted,
+        flags: i32,
+    ) -> CallResult<Handled> {
+        let peer = accepted.peer;
+        let addresses = match fake {
+            Some(bound) => {
+                let addresses = accepted
+                    .addresses
+                    .get_or_insert_with(|| self.request_addresses(bound, peer))
+                    .clone();
+                match call.until_interrupted(addresses).await {
+                    Ok(addresses) => Some(addresses),
+                    Err(interrupted) => {
+                        acceptor.requeue(accepted);
+                        // When the thread wants attention, the restarted call takes the connection.
+                        // When the thread is gone, another accept must take it, so the listener
+                        // must stay readable.
+                        if interrupted == Interrupted::Gone {
+                            acceptor.keep_readable(listener);
+                        }
+                        return Err(match interrupted {
+                            Interrupted::Attention => {
+                                io::Error::from_raw_os_error(sys::ERESTARTNOINTR).into()
+                            }
+                            Interrupted::Gone => CallError::Gone,
+                        });
+                    }
+                }
+            }
+            None => None,
+        };
+
+        let connection = SockRef::from(&accepted.connection);
+        if let Err(error) = connection.set_nonblocking(flags & libc::SOCK_NONBLOCK != 0) {
+            tracing::warn!(%error, %peer, "failed to prepare an accepted connection, dropping it");
+            return Err(error.into());
+        }
+
+        // The connection's cookie and inode, and the `Peer` with its faked addresses.
+        let faked = match addresses {
+            Some((fake_peer, fake_local)) => {
+                // The supervisor disables Nagle's algorithm, as the `LD_PRELOAD` layer does,
+                // because the intproxy relays the remote's requests one at a time, and Nagle's
+                // algorithm could hold back each request until a delayed ACK.
+                if let Err(error) = connection.set_nodelay(true) {
+                    tracing::debug!(
+                        %error,
+                        %peer,
+                        "failed to set TCP_NODELAY on an accepted connection"
+                    );
+                }
+                let cookie = match connection.cookie() {
+                    Ok(cookie) => cookie,
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            %peer,
+                            "failed to prepare an accepted connection, dropping it"
+                        );
+                        return Err(error.into());
+                    }
+                };
+                let inode = inode_of(accepted.connection.as_fd());
+                let fake = Peer {
+                    remote: in_family(fake_peer, listener.family),
+                    real: None,
+                    local: Some(in_family(fake_local, listener.family)),
+                    connection: None,
+                    connect_unreported: false,
+                };
+                Some((cookie, inode, fake))
+            }
+            None => None,
+        };
+        let program_peer = faked.map_or(peer, |(.., fake)| fake.remote);
+
+        let written = call.ensure_valid().and_then(|()| {
+            let addr = call.arg(1);
+            let len_addr = call.arg(2);
+            // The kernel writes the peer, and reads the length, only when the address pointer
+            // isn't null.
+            if addr == 0 {
+                return Ok(());
+            }
+            let encoded = sys::encode_sockaddr(program_peer, listener.family);
+            Ok(call.mem.write_sockaddr(addr, len_addr, &encoded)?)
+        });
+        if let Err(error) = written {
+            acceptor.requeue(accepted);
+            acceptor.keep_readable(listener);
+            return Err(error);
+        }
+
+        let reply = Reply::from(Response::InjectFd {
+            fd: accepted.connection,
+            cloexec: flags & libc::SOCK_CLOEXEC != 0,
+        });
+
+        match call.try_deliver(reply) {
+            Ok(()) => {
+                // The supervisor records the faked addresses only once the connection is delivered,
+                // see the module's docs. The supervisor handles the program's `getpeername` on the
+                // connection on this thread too, so the `getpeername` comes after this update.
+                if let Some((cookie, inode, fake)) = faked {
+                    self.update_sockets(|sockets| {
+                        sockets.entry(cookie, || inode).peer = Some(fake);
+                        // An accepted connection is bound, so the dumps report it.
+                        sockets.mark_bound(cookie);
+                    });
+                }
+                tracing::info!(%peer, %program_peer, "accepted an incoming connection");
+                Ok(Handled::Delivered)
+            }
+            Err((error, reply)) => {
+                // The reply gives the connection back.
+                if let Response::InjectFd { fd, .. } = reply.response {
+                    accepted.connection = fd;
+                    acceptor.requeue(accepted);
+                    acceptor.keep_readable(listener);
+                }
+                match error.raw_os_error() {
+                    // The thread is gone.
+                    Some(libc::ENOENT) => Ok(Handled::Delivered),
+                    // For example `EMFILE`: the connection stays queued, as it would in the
+                    // kernel's queue, and the listener stays readable.
+                    _ => Ok(Response::error(error).into()),
+                }
+            }
+        }
+    }
+}
+
+/// The faked address `addr` of a connection, in the family of its listener, `family`: unmapped,
+/// and `127.0.0.1` in place of an IPv6 address for an IPv4 listener, which never accepts an IPv6
+/// peer without the layer. [`sys::encode_sockaddr`] maps an IPv4 address for an IPv6 listener when
+/// it writes the address.
+fn in_family(addr: SocketAddr, family: libc::c_int) -> SocketAddr {
+    match sys::unmap(addr) {
+        SocketAddr::V6(v6) if family == libc::AF_INET => {
+            SocketAddr::new(Ipv4Addr::LOCALHOST.into(), v6.port())
+        }
+        addr => addr,
+    }
 }
 
 /// Why a port subscription failed, which the supervisor tells the user, see the module's docs.
@@ -430,8 +935,39 @@ enum SubscribeError {
     Proxy(ProxyError),
 }
 
-/// The intproxy requests of the subscriptions.
+/// The intproxy requests of the subscriptions and of the accepted connections.
 impl Net {
+    /// Starts the metadata request of an accepted connection, see [`Addresses`]. When the request
+    /// fails, the connection gets its real peer, and the listener's requested address.
+    fn request_addresses(&self, bound: Bound, peer: SocketAddr) -> Addresses {
+        let proxy = self.proxy.clone();
+
+        async move {
+            let request = ConnMetadataRequest {
+                listener_address: bound.actual,
+                peer_address: peer,
+            };
+
+            match proxy.request_in_time(request).await {
+                Ok(metadata) => (
+                    metadata.remote_source,
+                    SocketAddr::new(metadata.local_address, bound.requested.port()),
+                ),
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        %peer,
+                        "the metadata request of an accepted connection failed, using its real \
+                         peer and the listener's requested address"
+                    );
+                    (peer, bound.requested)
+                }
+            }
+        }
+        .boxed()
+        .shared()
+    }
+
     /// Subscribes the port of a listener in the intproxy, see the module's docs. `requested_port`
     /// is the port that the program bound the listener to.
     async fn subscribe_port(self: Rc<Self>, key: SubscriptionKey, requested_port: u16) {
