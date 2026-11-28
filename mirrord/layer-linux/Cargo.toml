@@ -52,3 +52,4 @@ regex.workspace = true
 rstest.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true

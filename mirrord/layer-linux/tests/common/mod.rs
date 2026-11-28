@@ -5,6 +5,7 @@
 
 pub mod fake_intproxy;
 pub mod remote_fs;
+pub mod remote_net;
 
 use std::{
     cell::OnceCell,
