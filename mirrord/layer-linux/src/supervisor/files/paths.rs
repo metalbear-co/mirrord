@@ -21,7 +21,10 @@ use mirrord_layer_lib::file::{
 };
 use nix::errno::Errno;
 
-use crate::supervisor::remote::Dummy;
+use crate::supervisor::{
+    dns::{MockResolvConf, RESOLV_CONF},
+    remote::Dummy,
+};
 
 #[cfg(test)]
 mod tests;
@@ -51,6 +54,10 @@ pub(super) enum Resolved {
     /// program's path to it, or it's the copy that `feature.fs.prefetch` made of the remote path
     /// (see [`Self::classify`]).
     Local(CString),
+
+    /// The supervisor executes the operation on the mocked `resolv.conf`, because the operation
+    /// reads the real one (see [`Call::resolve_path`](crate::supervisor::Call::resolve_path)).
+    Mock(Rc<MockResolvConf>),
 
     Remote(RemotePath),
 
@@ -182,6 +189,20 @@ impl Resolved {
             )),
         }
     }
+}
+
+/// Whether the path `raw` is `/etc/resolv.conf` after the lexical normalization of the remote
+/// paths ([`RemotePath`]). The [module's docs](super) say why that matters.
+pub(super) fn is_resolv_conf(raw: &[u8]) -> bool {
+    // Every path syscall comes here, so the name rules out most paths without parsing them, which
+    // allocates. A path that doesn't end with the name is a directory if it ends with a slash, `.`
+    // or `..`, and another file otherwise.
+    if !raw.starts_with(b"/") || !raw.ends_with(b"/resolv.conf") {
+        return false;
+    }
+
+    let path = RemotePath::parse(raw);
+    path.path.as_os_str().as_bytes() == RESOLV_CONF.as_bytes() && !path.must_be_dir()
 }
 
 /// A descriptor of the program that a magic link of `/proc` names.
@@ -559,7 +580,7 @@ impl RemotePath {
 ///
 /// The other ways to reach `/proc/self` (`/dev/fd`, `/dev/stdin`, `/proc/mounts`, ...) are
 /// symlinks that the kernel resolves, so they still lead to the supervisor.
-fn proc_self(
+pub(super) fn proc_self(
     path: &[u8],
     follow: bool,
     task: impl FnOnce() -> (libc::pid_t, libc::pid_t),

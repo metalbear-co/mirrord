@@ -41,6 +41,29 @@
 //! 6. When the remote leaves an operation to the local filesystem, because of an operator's policy
 //!    or because the remote doesn't support the request, the syscall continues in the kernel. The
 //!    `LD_PRELOAD` layer executes such an operation locally too (see [`CallError::LeftLocal`]).
+//! 7. `/etc/resolv.conf` is always the machine's file, whatever the fs configuration says (see the
+//!    next section).
+//!
+//! # `/etc/resolv.conf`
+//!
+//! The nameservers in `/etc/resolv.conf` decide where the program's DNS queries go (see
+//! [`super::dns`]), so the file is always the machine's, whatever the fs configuration says. When
+//! `feature.network.dns` is on, the operations that read the file and follow symlinks (`open` for
+//! reading, `stat`, `access`, `getxattr`, ...) get the mocked `resolv.conf` instead, even without
+//! the fs configuration. The operations on the path itself (`lstat`, `readlink`, `O_NOFOLLOW`,
+//! ...) see the real file, which is often a symlink, for example to
+//! `../run/systemd/resolve/stub-resolv.conf` on Ubuntu. The writes, `link` and `rename` see the
+//! real file too. The supervisor normalizes the path lexically, as it does the remote paths.
+//!
+//! The reads through other paths to the file get the mock too. These are the target of the
+//! symlink, which a program may resolve first, and `resolv.conf` relative to a descriptor of
+//! `/etc` or to the working directory `/etc`. The supervisor recognizes them with a `stat` of the
+//! file that they lead to. Every path syscall goes through this check, so the supervisor runs the
+//! `stat` only for names that end with `resolv.conf`, as the targets of the symlink do. So a
+//! program reads the real file through a hard link, or through a symlink with another name. A
+//! non-dumpable program also reads the real file through a relative path, because the supervisor
+//! can't see its working directory and descriptors. An `O_PATH` open, which reads nothing, gets
+//! the real file too, because the supervisor can't inject an `O_PATH` descriptor (see [`local`]).
 //!
 //! # The program's memory
 //!
@@ -91,9 +114,12 @@
 //!   and [`Call::one_path`]).
 
 use std::{
-    ffi::CString,
+    ffi::{CStr, OsStr},
     io,
-    os::fd::{AsRawFd, RawFd},
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::{ffi::OsStrExt, fs::MetadataExt},
+    },
     path::Path,
     rc::Rc,
 };
@@ -106,7 +132,7 @@ use self::{
     local::Side,
     paths::{Access, Resolved},
 };
-use super::{Call, CallError, notify::Response};
+use super::{Call, CallError, blocking, dns::RESOLV_CONF, notify::Response};
 use crate::sys::{self, task_tgid};
 
 mod decode;
@@ -252,20 +278,38 @@ impl Call {
     /// Callers must check [`Call::ensure_valid`] afterwards, because the memory and the descriptor
     /// table that this function looked at belong to the trapped thread only if the notification is
     /// still valid.
-    fn resolve_path(
+    async fn resolve_path(
         &self,
         dirfd: Option<RawFd>,
-        raw: &CString,
+        raw: &CStr,
         access: Access,
         empty_path: bool,
     ) -> io::Result<Resolved> {
         let tid = self.notif.tid;
         let setup = self.state.setup;
-        let raw = raw.as_bytes();
+        let raw = raw.to_bytes();
 
         // A skipped process reaches here only for an empty path on a dummy (see `Call::triage`),
         // but its memory may have changed since, and its other paths stay local.
         if !raw.is_empty() && self.state.skipped.is_skipped(self) {
+            return Ok(Resolved::Kernel);
+        }
+
+        if !access.write
+            && access.follow
+            && let Some(resolv_conf) = &self.state.resolv_conf
+            && self.leads_to_resolv_conf(dirfd, raw).await
+            && let Some(mock) = resolv_conf.current().mock.clone()
+        {
+            return Ok(Resolved::Mock(mock));
+        }
+
+        if paths::is_resolv_conf(raw) {
+            return Ok(Resolved::Kernel);
+        }
+
+        // Without the fs configuration, the supervisor redirects only `resolv.conf`.
+        if !setup.fs_hooks_enabled() {
             return Ok(Resolved::Kernel);
         }
 
@@ -339,6 +383,50 @@ impl Call {
         )
     }
 
+    /// Whether an operation that follows symlinks on `raw`, relative to `dirfd` (see
+    /// [`Self::resolve_path`]), reads the real `/etc/resolv.conf` (see the module's docs).
+    ///
+    /// The operation can reach the file through the path itself, or through another path to the
+    /// file: the target of its symlink, or `resolv.conf` relative to a descriptor of `/etc` or to
+    /// the working directory `/etc`.
+    async fn leads_to_resolv_conf(&self, dirfd: Option<RawFd>, raw: &[u8]) -> bool {
+        if paths::is_resolv_conf(raw) {
+            return true;
+        }
+        // Every path syscall comes here, so the name rules out most paths without a `stat`. The
+        // files that `/etc/resolv.conf` links to have similar names, like
+        // `/run/systemd/resolve/stub-resolv.conf`.
+        if !raw.ends_with(b"resolv.conf") {
+            return false;
+        }
+
+        // The path as the trapped thread sees it.
+        let tid = self.notif.tid;
+        let path = if raw.starts_with(b"/") {
+            paths::proc_self(raw, true, || (task_tgid(tid), tid)).unwrap_or_else(|| raw.to_vec())
+        } else {
+            let dir = match dirfd.filter(|&dirfd| dirfd != libc::AT_FDCWD) {
+                Some(dirfd) => format!("/proc/{tid}/fd/{dirfd}/"),
+                None => format!("/proc/{tid}/cwd/"),
+            };
+            [dir.as_bytes(), raw].concat()
+        };
+
+        // The path may lead anywhere, even to a filesystem that the program serves itself, so the
+        // `stat`s run on the blocking pool (see `blocking`).
+        let same_file = blocking(move || {
+            let file = |path: &Path| {
+                std::fs::metadata(path)
+                    .ok()
+                    .map(|metadata| (metadata.dev(), metadata.ino()))
+            };
+            let real = file(Path::new(RESOLV_CONF));
+            Ok(real.is_some() && file(Path::new(OsStr::from_bytes(&path))) == real)
+        });
+
+        same_file.await.unwrap_or(false)
+    }
+
     /// Executes an operation on one path when the path is remote, or when the supervisor must
     /// execute the operation locally.
     async fn one_path(&self, arg: PathArg, op: Op) -> Outcome<Response> {
@@ -388,7 +476,9 @@ impl Call {
             });
         }
 
-        let resolved = self.resolve_path(dirfd, &raw, op.access(), op.empty_path());
+        let resolved = self
+            .resolve_path(dirfd, &raw, op.access(), op.empty_path())
+            .await;
         // The memory that `Self::resolve_path` read belonged to the trapped thread only if the
         // notification is still valid.
         self.ensure_valid()?;
@@ -404,6 +494,23 @@ impl Call {
                     "executing a path syscall locally"
                 );
                 self.execute_locally(path, op).await?
+            }
+            // The supervisor can't inject an `O_PATH` descriptor (see `local`), and such a
+            // descriptor reads nothing, so the program gets the real file's descriptor.
+            Resolved::Mock(..) if matches!(op, Op::Open { flags, .. } if flags & libc::O_PATH != 0) =>
+            {
+                return Err(Bail::Continue);
+            }
+            // The mock stays open until the operation is done, even when `resolv.conf` changes
+            // meanwhile.
+            Resolved::Mock(mock) => {
+                tracing::debug!(
+                    tid,
+                    nr = self.notif.nr,
+                    path = %raw.to_string_lossy(),
+                    "reading the mocked resolv.conf"
+                );
+                self.execute_locally(mock.path().clone(), op).await?
             }
             Resolved::Remote(path) => {
                 tracing::debug!(
@@ -465,8 +572,12 @@ impl Call {
         let link_empty_path =
             matches!(op, TwoPathOp::Link { flags } if flags & libc::AT_EMPTY_PATH != 0);
 
-        let old = self.resolve_path(dirfd(old_arg), &old_raw, access, link_empty_path);
-        let new = self.resolve_path(dirfd(new_arg), &new_raw, access, false);
+        let old = self
+            .resolve_path(dirfd(old_arg), &old_raw, access, link_empty_path)
+            .await;
+        let new = self
+            .resolve_path(dirfd(new_arg), &new_raw, access, false)
+            .await;
         // The memory that `Self::resolve_path` read belonged to the trapped thread only if the
         // notification is still valid.
         self.ensure_valid()?;

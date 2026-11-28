@@ -241,7 +241,9 @@ impl Leads {
             Ok(Resolved::Kernel) => Self::Kernel,
             Ok(Resolved::Local(path)) => Self::Local(path.into_string().unwrap()),
             Ok(Resolved::Remote(path)) => Self::Remote(remote(&path).display().to_string()),
-            Ok(Resolved::Dummy(..)) => unreachable!("the configuration never leads to a dummy"),
+            Ok(Resolved::Dummy(..) | Resolved::Mock(..)) => {
+                unreachable!("the configuration never leads to a dummy or the mock")
+            }
             Err(error) if error.raw_os_error() == Some(libc::ENOENT) => Self::NotFound,
             Err(error) => panic!("unexpected error: {error}"),
         }

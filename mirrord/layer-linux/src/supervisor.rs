@@ -87,6 +87,7 @@ use tokio::{
 };
 
 use self::{
+    dns::RealResolvConf,
     launch::{Launch, Launched, RealTimer, Restore, Starter},
     memory::Memory,
     net::{Handled, Net},
@@ -604,6 +605,10 @@ pub struct State {
 
     net: Rc<Net>,
 
+    /// The real `resolv.conf`, whose mock the program reads, when `feature.network.dns` is on, see
+    /// [`files`] and [`dns`].
+    resolv_conf: Option<Rc<RealResolvConf>>,
+
     /// The supervisor's end of the status channel, for the warnings of the handlers.
     status: Rc<SupervisorEnd>,
 }
@@ -840,13 +845,14 @@ impl Call {
             return Some(Handling::Socket);
         }
 
-        // When the fs configuration keeps every file local, the path syscalls continue too. The
-        // path syscalls of a skipped process continue as well. The dummies that the process
-        // inherited, which hold its remote files, still work: the supervisor handles their data
-        // syscalls (see `remote::Remote::classify`), and the path syscalls with an empty path on
-        // them, which `files` applies to the dummy.
+        // When the fs configuration keeps every file local, the path syscalls continue too, unless
+        // the program may read the mocked `resolv.conf`, see `files`. The path syscalls of a
+        // skipped process continue as well. The dummies that the process inherited, which hold its
+        // remote files, still work: the supervisor handles their data syscalls (see
+        // `remote::Remote::classify`), and the path syscalls with an empty path on them, which
+        // `files` applies to the dummy.
         if filter::is_path_syscall(notif.nr)
-            && self.state.setup.fs_hooks_enabled()
+            && (self.state.setup.fs_hooks_enabled() || self.state.resolv_conf.is_some())
             && (!self.state.skipped.is_skipped(self)
                 || self.state.remote.is_empty_path_on_dummy(self))
         {
