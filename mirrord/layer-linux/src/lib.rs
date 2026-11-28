@@ -46,6 +46,14 @@
 //! listener itself, to fake the remote addresses of the connections, and undoes the subscription
 //! once `sock_diag` reports the listener destroyed.
 //!
+//! A static binary resolves names without the libc functions that the `LD_PRELOAD` layer hooks, so
+//! the supervisor runs a DNS server, which resolves the names that `feature.network.dns` selects
+//! with the remote, and forwards the other queries to the machine's nameservers. The program reads
+//! a mocked `/etc/resolv.conf`, whose magic nameservers stand for the real ones. When the program
+//! sends to a magic nameserver, the supervisor redirects the traffic to the DNS server. glibc's
+//! `resolve` module of NSS asks systemd-resolved over varlink instead, so the supervisor connects
+//! the program to a varlink endpoint of the DNS server in place of systemd-resolved's socket.
+//!
 //! The seccomp layer supports Linux 6.9 and newer, the first version with `PIDFD_THREAD` (see
 //! [`pidfd_open(2)`]). The supervisor needs it to read a thread's descriptors without races. The
 //! seccomp layer needs no privileges.

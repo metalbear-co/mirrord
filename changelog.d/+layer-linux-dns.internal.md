@@ -1,0 +1,1 @@
+The seccomp layer has the remote resolve the names that `feature.network.dns` selects. This works even for programs that read `/etc/resolv.conf` and query the nameservers themselves, like Go programs without cgo, and for programs whose glibc asks systemd-resolved.

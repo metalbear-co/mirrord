@@ -767,6 +767,49 @@ async fn connection_to_port_53_is_closed_with_only_unix_streams() {
     .await;
 }
 
+/// With only `unix_streams` sending traffic through the remote, a UDP socket's datagrams to port
+/// 53 of a real nameserver stay local, because the real nameservers are the machine's own DNS. The
+/// test's `resolv.conf` names the remote's address as the real nameserver, so the datagram would
+/// otherwise go through the remote, as in `connection_to_port_53_is_closed_with_only_unix_streams`.
+#[tokio::test]
+async fn datagram_to_a_real_nameserver_stays_local_with_only_unix_streams() {
+    const RESOLV_CONF_ENV: &str = "MIRRORD_LAYER_LINUX_RESOLV_CONF";
+
+    let resolv_conf = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(resolv_conf.path(), format!("nameserver {REMOTE_IP}\n")).unwrap();
+    let mut config = config();
+    config.feature.network.outgoing.tcp = false;
+    config.feature.network.outgoing.udp = false;
+    config.feature.network.outgoing.unix_streams =
+        Some(VecOrSingle::Single("^/run/mirrord-test/".to_owned()));
+    config.feature.network.dns.enabled = false;
+    let dir = RunDir::new();
+    let (running, mut intproxy) = start_with(
+        &dir,
+        Flavor::Glibc,
+        "failed-send",
+        &["--port", "53", "too-big"],
+        &config,
+        |command| {
+            command.env(RESOLV_CONF_ENV, resolv_conf.path());
+        },
+    )
+    .await;
+    // A datagram that went through the remote would reach the intproxy as a connect request at
+    // once, and its send would wait for the answer, so the program wouldn't print `CLOSED`.
+    run_then_kill(
+        running,
+        &mut intproxy,
+        Duration::from_secs(10),
+        async |intproxy| {
+            if let Ok(message) = time::timeout(Duration::from_secs(3), intproxy.try_recv()).await {
+                panic!("the datagram to the real nameserver reached the intproxy: {message:?}");
+            }
+        },
+    )
+    .await;
+}
+
 /// The connects of a Unix stream to a path that `unix_streams` selects, with a length that the
 /// kernel rejects, fail with `EINVAL` without reaching the remote, as without the layer: a request
 /// would block the program's connect, because the script answers none.
