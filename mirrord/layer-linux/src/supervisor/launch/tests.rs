@@ -221,3 +221,45 @@ fn starting_a_killed_program_succeeds() {
         WaitStatus::Signaled(pid, Signal::SIGTERM, false)
     );
 }
+
+/// A program that a service manager's socket activation started through the wrapper finds itself
+/// named in `LISTEN_PID`, rather than the wrapper, and gets no `LISTEN_PIDFDID`, which would
+/// identify the wrapper's pidfd. The wrapper is the supervisor's parent, which is the test's
+/// parent here.
+#[test]
+fn socket_activation_names_the_program() {
+    // SAFETY: nextest runs each test in a process of its own, whose other thread, libtest's main
+    // thread, doesn't read the environment.
+    unsafe {
+        std::env::set_var(LISTEN_PID, getppid().to_string());
+        std::env::set_var(LISTEN_PIDFDID, "1");
+    }
+    // SAFETY: the test hasn't started any thread.
+    let (launched, starter, listener) = unsafe {
+        launch_ready(&[
+            "sh",
+            "-c",
+            r#"[ "$LISTEN_PID" = $$ ] && [ -z "${LISTEN_PIDFDID+set}" ]"#,
+        ])
+    };
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let listener = Listener::new(listener).unwrap();
+        starter.start().unwrap();
+        while let Some(notif) = listener.recv().await.unwrap() {
+            // The task may be gone already.
+            let _ = listener.respond(notif.id, Response::Continue);
+        }
+    });
+
+    let pid = Pid::from_raw(launched.pid);
+    assert_eq!(
+        waitpid(pid, None).unwrap(),
+        WaitStatus::Exited(pid, 0),
+        "the program should find its own pid in LISTEN_PID, and no LISTEN_PIDFDID"
+    );
+}
