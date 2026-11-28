@@ -24,7 +24,9 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/lifecycle:signal-info",
         "//mirrord/layer-linux/apps/lifecycle:terminal-job",
         "//mirrord/layer-linux/apps/outgoing:faked-address-lengths",
+        "//mirrord/layer-linux/apps/outgoing:interrupted-receive",
         "//mirrord/layer-linux/apps/outgoing:mmsg-read-only-entry",
+        "//mirrord/layer-linux/apps/outgoing:receive-timeout",
         "//mirrord/layer-linux/apps/outgoing:recvmmsg-wait",
         "//mirrord/layer-linux/apps/outgoing:sendmmsg-local-and-remote",
         "//mirrord/layer-linux/apps/remote_files:append-write",
@@ -61,6 +63,9 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/remote_files:xattr-sizes",
     ],
     tests = {
+        # The tests run 4 at a time, because there are many of them. More at a time would upset the
+        # timing that their signals and stops depend on.
+        "outgoing": {"test_threads": 4},
         # The tests run 4 at a time, because many of them wait a few seconds for a remote timeout.
         "remote_files": {"test_threads": 4},
     },

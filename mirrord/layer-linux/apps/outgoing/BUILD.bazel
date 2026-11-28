@@ -22,7 +22,19 @@ layer_test_program(
 )
 
 layer_test_program(
+    name = "interrupted-receive",
+    crate = crate,
+    flavors = GLIBC_AND_MUSL,
+)
+
+layer_test_program(
     name = "mmsg-read-only-entry",
+    crate = crate,
+    flavors = GLIBC_AND_MUSL,
+)
+
+layer_test_program(
+    name = "receive-timeout",
     crate = crate,
     flavors = GLIBC_AND_MUSL,
 )
