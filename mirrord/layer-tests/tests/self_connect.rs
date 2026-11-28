@@ -8,11 +8,13 @@ use mirrord_protocol::tcp::LayerTcp;
 /// Verify that if mirrord application connects to its own listening port it
 /// doesn't go through the layer unnecessarily.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn self_connect() {
+async fn self_connect(#[case] layer: Layer) {
     let application = Application::PythonSelfConnect;
     let (mut test_process, mut intproxy) = application
-        .start_process_with_port(Layer::Preload, vec![("MIRRORD_FILE_MODE", "local")], None)
+        .start_process_with_port(layer, vec![("MIRRORD_FILE_MODE", "local")], None)
         .await;
     match intproxy.try_recv().await {
         // Accepting both a PortUnsubscribe and a hangup without it, so that this test does not

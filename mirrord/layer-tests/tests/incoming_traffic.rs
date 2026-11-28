@@ -1,8 +1,9 @@
 #![cfg(target_os = "linux")]
 //! Tests of the incoming traffic under both layers, with the programs of `apps/incoming-traffic`:
-//! the subscriptions of the program's listeners and the remote connections that reach them, and
-//! the listeners that the configuration keeps local. The test plays the agent with the helpers of
-//! `TestIntProxy` in `src/intproxy/incoming.rs`, and the programs check what they see.
+//! the subscriptions of the program's listeners and the remote connections that reach them, the
+//! listeners that the configuration keeps local, and the program's connections to its own
+//! listeners. The test plays the agent with the helpers of `TestIntProxy` in
+//! `src/intproxy/incoming.rs`, and the programs check what they see.
 
 use core::assert_matches;
 use std::{
@@ -243,6 +244,64 @@ async fn port_not_in_target(
     }
 }
 
+/// A bind to the address of another listener of the program fails with `EADDRINUSE`, as it does
+/// without the layer, and succeeds once the program has closed that listener. The layer subscribes
+/// the new listener, so the program's connection to it doesn't go through the remote. The same
+/// holds when another process listens on the requested port, so that the layer has bound the
+/// program's listener to another port.
+///
+/// The test runs only under the seccomp layer. When the `LD_PRELOAD` layer fails a bind, it drops
+/// its state of the socket, so the kernel binds the new listener without the layer, which gives it
+/// no subscription, and the program's connection to it goes through the remote.
+#[rstest]
+#[tokio::test]
+async fn bind_to_the_address_of_an_own_listener(#[values(false, true)] in_use: bool) {
+    let occupied = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    let port = if in_use {
+        occupied.local_addr().unwrap().port()
+    } else {
+        free_port()
+    };
+    let config = config(json!({"mode": "mirror"}));
+    let (mut process, mut intproxy, _config) = start(
+        Layer::Seccomp,
+        "bind-to-own-listener-address",
+        Flavor::Glibc,
+        &[&port.to_string()],
+        &config,
+        vec![],
+    )
+    .await;
+
+    let status = intproxy.serve_subscriptions(process.wait()).await;
+    assert!(status.success(), "the program failed: {status}");
+}
+
+/// The program's connection to its subscribed listener keeps its real peer, because the intproxy
+/// knows the remote addresses only of the connections that it made.
+#[rstest]
+#[tokio::test]
+async fn own_connection_keeps_its_peer(#[values(Layer::Preload, Layer::Seccomp)] layer: Layer) {
+    let port = free_port();
+    let (mut process, mut intproxy, _config) = start(
+        layer,
+        "accept-own-connection",
+        Flavor::Glibc,
+        &[&port.to_string()],
+        &config(json!({"mode": "mirror"})),
+        vec![],
+    )
+    .await;
+
+    assert_eq!(
+        intproxy.expect_subscription().await,
+        PortSubscription::Mirror(MirrorType::All(port))
+    );
+
+    let status = intproxy.serve_subscriptions(process.wait()).await;
+    assert!(status.success(), "the program failed: {status}");
+}
+
 /// The setting that keeps the listener local in [`stays_local`].
 #[derive(Debug, Clone, Copy)]
 enum Local {
@@ -318,4 +377,93 @@ async fn stays_local(
 
     process.wait_assert_success().await;
     assert_eq!(intproxy.try_recv().await, None);
+}
+
+/// The other process's listener and the program's listeners of a case of
+/// [`connection_to_an_own_listener`].
+#[derive(Debug, Clone, Copy)]
+enum OwnListener {
+    /// A listener on 0.0.0.0, whose port is free.
+    FreePort,
+
+    /// A listener on 0.0.0.0, whose port another process listens on, so that the layer binds
+    /// another port.
+    PortInUse,
+
+    /// A listener on `127.0.0.2`, whose port another process listens on at `127.0.0.1`. The
+    /// connection to `127.0.0.1` goes to the program's listener.
+    AnotherAddress,
+
+    /// An IPv4 listener, whose port another process listens on, and an IPv6 listener with
+    /// `IPV6_V6ONLY` on the same port. A connection to `127.0.0.1` goes to the IPv4 listener, and
+    /// a connection to `::1` goes to the IPv6 listener.
+    Families,
+}
+
+/// With the outgoing `ignore_localhost` off, a connection to loopback goes through the remote,
+/// except for a connection to the port of a subscribed listener of the program, which goes to that
+/// listener, and never to the other process that listens on the port.
+#[rstest]
+#[case::preload_free_port(Layer::Preload, OwnListener::FreePort)]
+#[case::seccomp_free_port(Layer::Seccomp, OwnListener::FreePort)]
+#[case::preload_port_in_use(Layer::Preload, OwnListener::PortInUse)]
+#[case::seccomp_port_in_use(Layer::Seccomp, OwnListener::PortInUse)]
+#[case::preload_another_address(Layer::Preload, OwnListener::AnotherAddress)]
+#[case::seccomp_another_address(Layer::Seccomp, OwnListener::AnotherAddress)]
+// The `LD_PRELOAD` layer picks a listener of the port without looking at its family, so it may
+// connect `127.0.0.1` to the IPv6 listener, which doesn't take IPv4 connections.
+#[case::seccomp_families(Layer::Seccomp, OwnListener::Families)]
+#[tokio::test]
+async fn connection_to_an_own_listener(#[case] layer: Layer, #[case] listeners: OwnListener) {
+    let occupy = |ip: Ipv4Addr| {
+        let occupied = TcpListener::bind((ip, 0)).unwrap();
+        occupied.set_nonblocking(true).unwrap();
+        let port = occupied.local_addr().unwrap().port();
+        (Some(occupied), port)
+    };
+    let ((occupied, port), pairs) = match listeners {
+        OwnListener::FreePort => ((None, free_port()), vec![]),
+        OwnListener::PortInUse => (occupy(Ipv4Addr::UNSPECIFIED), vec![]),
+        OwnListener::AnotherAddress => (occupy(Ipv4Addr::LOCALHOST), vec!["127.0.0.2,127.0.0.1"]),
+        OwnListener::Families => {
+            if TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_err() {
+                println!("no IPv6 loopback, skipping the test");
+                return;
+            }
+            (
+                occupy(Ipv4Addr::UNSPECIFIED),
+                vec!["0.0.0.0,127.0.0.1", "::,::1"],
+            )
+        }
+    };
+    let config = json!({
+        "feature": {
+            "fs": "local",
+            "network": {
+                "incoming": {"mode": "mirror"},
+                "outgoing": {"ignore_localhost": false}
+            }
+        }
+    });
+    let port_arg = port.to_string();
+    let args = [&[port_arg.as_str()], pairs.as_slice()].concat();
+    let (mut process, mut intproxy, _config) = start(
+        layer,
+        "connect-to-own-listener",
+        Flavor::Glibc,
+        &args,
+        &config,
+        vec![],
+    )
+    .await;
+
+    // A connection through the remote fails the test, see `serve_subscriptions`.
+    let status = intproxy.serve_subscriptions(process.wait()).await;
+    assert!(status.success(), "the program failed: {status}");
+    if let Some(occupied) = occupied {
+        assert!(
+            occupied.accept().is_err(),
+            "the connection went to the other process's listener"
+        );
+    }
 }

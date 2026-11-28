@@ -152,6 +152,8 @@ TESTS = {
         "apps": [
             "incoming-traffic:accept-own-connection",
             "incoming-traffic:accept-remote-connection",
+            "incoming-traffic:bind-to-own-listener-address",
+            "incoming-traffic:connect-to-own-listener",
         ],
         "target_compatible_with": LINUX_ONLY,
         # Many cases, some of which wait a few seconds for the intproxy to exit.

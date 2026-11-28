@@ -7,7 +7,10 @@
 //! listener of the port, and answers the layer's request for the connection's remote addresses
 //! with the addresses that the agent sent.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::{
+    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
+    pin::pin,
+};
 
 use mirrord_intproxy_protocol::PortSubscription;
 use mirrord_protocol::{
@@ -106,6 +109,37 @@ impl TestIntProxy {
                     LayerTcpSteal::ConnectionUnsubscribe(..) | LayerTcpSteal::Data(..),
                 ) => {}
                 other => panic!("expected the unsubscription of the port {port}, got {other:?}"),
+            }
+        }
+    }
+
+    /// Confirms each subscription of the app, and accepts the unsubscriptions, until `until`
+    /// completes, and returns its output. Any other message for the agent fails the test.
+    ///
+    /// The tests use it when their app subscribes and unsubscribes ports while it runs, and sends
+    /// the agent nothing else, for example when the app connects only to its own listeners.
+    pub async fn serve_subscriptions<T>(&mut self, until: impl Future<Output = T>) -> T {
+        let mut until = pin!(until);
+        let mut connected = true;
+
+        loop {
+            tokio::select! {
+                output = &mut until => break output,
+
+                message = self.try_recv(), if connected => match message {
+                    Some(
+                        ClientMessage::Tcp(LayerTcp::PortUnsubscribe(..))
+                        | ClientMessage::TcpSteal(LayerTcpSteal::PortUnsubscribe(..)),
+                    ) => {}
+                    Some(message) => {
+                        let subscription = subscription_of(&message).unwrap_or_else(|| {
+                            panic!("expected only subscriptions, got {message:?}")
+                        });
+                        self.answer_subscription(&subscription, Ok(port_of(&subscription)))
+                            .await;
+                    }
+                    None => connected = false,
+                },
             }
         }
     }

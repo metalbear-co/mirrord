@@ -20,3 +20,15 @@ layer_test_program(
     name = "accept-remote-connection",
     crate = crate,
 )
+
+layer_test_program(
+    name = "bind-to-own-listener-address",
+    crate = crate,
+    flavors = ["glibc"],
+)
+
+layer_test_program(
+    name = "connect-to-own-listener",
+    crate = crate,
+    flavors = ["glibc"],
+)
