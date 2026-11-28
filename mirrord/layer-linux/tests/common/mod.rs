@@ -3,6 +3,7 @@
 //! deadlines, and reads the state of processes from `/proc`.
 #![allow(dead_code, reason = "each test uses a part of the harness")]
 
+pub mod fake_intproxy;
 pub mod remote_fs;
 
 use std::{
@@ -83,6 +84,18 @@ where
     S: AsRef<OsStr>,
 {
     wrapper_with(&config(), command)
+}
+
+/// `mirrord layer-linux wrapper -- <command>`, which connects to the intproxy at `intproxy`, with
+/// `config`.
+pub fn wrapper_for<I, S>(intproxy: SocketAddr, config: &LayerConfig, command: I) -> Command
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut wrapper = wrapper_with(config, command);
+    wrapper.env(MIRRORD_LAYER_INTPROXY_ADDR, intproxy.to_string());
+    wrapper
 }
 
 /// `mirrord layer-linux wrapper -- <command>`, with `config` and without an intproxy address.
@@ -225,7 +238,25 @@ impl RunDir {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let mut wrapper = wrapper(command);
+        self.in_dir(wrapper(command))
+    }
+
+    /// Like [`Self::command`], but against the intproxy at `intproxy`, with `config`.
+    pub fn command_for<I, S>(
+        &self,
+        intproxy: SocketAddr,
+        config: &LayerConfig,
+        command: I,
+    ) -> Command
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.in_dir(wrapper_for(intproxy, config, command))
+    }
+
+    /// Sets up `wrapper` to run in this directory, as [`Self::command`] describes.
+    fn in_dir(&self, mut wrapper: Command) -> Command {
         wrapper
             .current_dir(self.path())
             .stdin(Stdio::null())
