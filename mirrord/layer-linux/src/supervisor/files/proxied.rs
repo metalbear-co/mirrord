@@ -1,10 +1,10 @@
 //! The path operations on remote paths, which the supervisor executes with `mirrord-protocol`'s
 //! file requests to the intproxy.
 //!
-//! The protocol has fewer operations than the kernel, so the supervisor emulates the missing ones,
-//! like `O_NOFOLLOW` (see [`RemotePath::open`]). `symlink` fails with `EPERM`, the xattr calls with
-//! `ENOTSUP`, and `O_TMPFILE` and `O_PATH` with `EOPNOTSUPP`. A remote error becomes the errno that
-//! the remote reports ([`crate::supervisor::proxy::FileTarget::errno`]).
+//! The protocol has fewer operations than the kernel, so the supervisor emulates the missing ones:
+//! the mode of `open`, and `O_NOFOLLOW` (see [`RemotePath::open`]). `symlink` fails with `EPERM`,
+//! the xattr calls with `ENOTSUP`, and `O_TMPFILE` and `O_PATH` with `EOPNOTSUPP`. A remote error
+//! becomes the errno that the remote reports ([`crate::supervisor::proxy::FileTarget::errno`]).
 //!
 //! A path relative to the dummy of a remote directory goes with the directory's remote descriptor
 //! in the requests that take one (`OpenRelative` and `Xstat`), so the remote resolves it from the
@@ -18,9 +18,9 @@ use std::os::unix::ffi::OsStringExt;
 use mirrord_protocol::{
     ResponseError,
     file::{
-        AccessFileRequest, FdOpenDirRequest, FtruncateRequest, MetadataInternal, OpenFileRequest,
-        OpenOptionsInternal, OpenRelativeFileRequest, ReadLinkFileRequest, StatFsRequestV2,
-        XstatRequest,
+        AccessFileRequest, FchmodRequest, FdOpenDirRequest, FtruncateRequest, MetadataInternal,
+        OpenFileRequest, OpenOptionsInternal, OpenRelativeFileRequest, ReadLinkFileRequest,
+        StatFsRequestV2, UnlinkAtRequest, UnlinkRequest, XstatRequest,
     },
 };
 use nix::errno::Errno;
@@ -66,7 +66,7 @@ fn is_special(kind: libc::mode_t) -> bool {
     !matches!(kind, libc::S_IFREG | libc::S_IFDIR | libc::S_IFLNK)
 }
 
-/// Translates the flags of `open(2)`.
+/// Translates the flags of `open(2)`. [`RemotePath::open`] emulates `O_CREAT` and `O_EXCL`.
 ///
 /// Linux truncates the file for `O_TRUNC` even with `O_RDONLY`, which then needs write access to
 /// the file too. So the remote file is opened writable for `O_TRUNC`, and the dummy keeps the
@@ -93,8 +93,8 @@ fn open_options(flags: i32) -> OpenOptionsInternal {
 }
 
 impl CallError {
-    /// Whether a request failed because the remote doesn't support it, like the `Ftruncate` of an
-    /// agent older than `COPYFILE_VERSION`.
+    /// Whether a request failed because the remote doesn't support it, like the `Fchmod` and the
+    /// `Ftruncate` of an agent older than `COPYFILE_VERSION`.
     fn is_unsupported(&self) -> bool {
         matches!(self, Self::LeftLocal(error) if matches!(**error, ResponseError::NotImplemented))
     }
@@ -215,6 +215,19 @@ impl Call {
     }
 }
 
+/// Whether [`RemotePath::open`] created the remote file, and where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Created {
+    /// The file existed.
+    No,
+
+    /// The open created the file at the path, where nothing was.
+    AtPath,
+
+    /// The open created the file at the target of the symlink at the path, which didn't exist.
+    AtSymlinkTarget,
+}
+
 /// The remote operations on a path as a request gets it.
 impl At {
     async fn xstat(self, proxy: &ProxyClient, follow: bool) -> CallResult<MetadataInternal> {
@@ -291,6 +304,45 @@ impl At {
 
         Ok((self.open(proxy, options).await?, kind))
     }
+
+    /// Opens the remote file of an open with `O_CREAT` but without `O_EXCL`, after the
+    /// supervisor's own `O_EXCL` open failed because something exists at the path (see
+    /// [`RemotePath::open`]). Returns the file with its file type, if known, and whether the open
+    /// created the file.
+    ///
+    /// The `O_EXCL` open doesn't follow a symlink at the path, so the path may be a symlink to a
+    /// file that doesn't exist. The kernel then creates the file at the symlink's target. So a
+    /// stat that follows the symlink comes first, and when the target doesn't exist, the open
+    /// creates it, writable as at the path. The stat races with remote changes.
+    async fn open_existing_for_create(
+        self,
+        proxy: &ProxyClient,
+        options: OpenOptionsInternal,
+    ) -> CallResult<(OwnedRemoteFile, Option<libc::mode_t>, Created)> {
+        match self.clone().xstat(proxy, true).await {
+            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {
+                let create = OpenOptionsInternal {
+                    write: true,
+                    truncate: false,
+                    create: true,
+                    ..options
+                };
+                let opened = self.open(proxy, create).await?;
+                Ok((opened, None, Created::AtSymlinkTarget))
+            }
+            stat => {
+                // The file may be gone again meanwhile, and the open then creates it, like the
+                // kernel, as far as the remote can create it.
+                let options = OpenOptionsInternal {
+                    create: options.write || options.append,
+                    ..options
+                };
+                let kind = stat.ok().map(|metadata| metadata.mode & libc::S_IFMT);
+                let (opened, kind) = self.open_existing(proxy, options, kind).await?;
+                Ok((opened, kind, Created::No))
+            }
+        }
+    }
 }
 
 /// The remote operations on a path.
@@ -357,6 +409,24 @@ impl RemotePath {
     /// The protocol's open has only the access mode, `O_APPEND`, `O_TRUNC`, `O_CREAT` and
     /// `O_EXCL`. The supervisor emulates the rest:
     ///
+    /// - The mode of a created file. The remote applies its own umask, so the supervisor sets the
+    ///   mode with `Fchmod`, but only when the supervisor created the file. To know that, an open
+    ///   with `O_CREAT` but without `O_EXCL` tries `O_EXCL` first. When something exists at the
+    ///   path, it opens without `O_EXCL`, and creates the file only at the target of a dangling
+    ///   symlink (see [`At::open_existing_for_create`]).
+    ///
+    ///   The remote rejects creating a file without write access, so a created file is always
+    ///   open writable remotely, and the dummy has the program's access mode. Until the `Fchmod`,
+    ///   the file has the mode that the remote's umask gives it, which may grant more.
+    ///
+    ///   When the `Fchmod` fails, so does the open, and the supervisor removes the file that it
+    ///   created at the path, by its path, because the protocol can't create a file with a mode.
+    ///   So when another process replaced the file at the path meanwhile, the removal removes the
+    ///   other file. The creation, the `Fchmod` and the removal finish even when the program's
+    ///   thread is killed meanwhile (see [`Self::create`]).
+    ///
+    ///   An agent older than `COPYFILE_VERSION` has no `Fchmod`, so the file then keeps the mode
+    ///   that the remote gave it, as with the `LD_PRELOAD` layer, which never sets the mode.
     /// - `O_TRUNC` with `O_APPEND`, which the remote rejects: the supervisor sends an `Ftruncate`
     ///   after the open. An agent older than `COPYFILE_VERSION` has no `Ftruncate`, so the open
     ///   then fails with the `EINVAL` of the remote's open, as with the `LD_PRELOAD` layer.
@@ -411,11 +481,9 @@ impl RemotePath {
         if is_tmpfile(flags) || flags & libc::O_PATH != 0 {
             return Err(Errno::EOPNOTSUPP.into());
         }
-        // The supervisor doesn't create remote files.
-        if flags & libc::O_CREAT != 0 {
-            return Err(Errno::ENOSYS.into());
-        }
 
+        let create = flags & libc::O_CREAT != 0;
+        let excl = create && flags & libc::O_EXCL != 0;
         let mut nofollow = flags & libc::O_NOFOLLOW != 0;
         let mut no_symlinks = false;
         if let Some(how) = &how {
@@ -425,11 +493,18 @@ impl RemotePath {
             if how.resolve & libc::RESOLVE_CACHED != 0 {
                 return Err(Errno::EAGAIN.into());
             }
-            if how.mode != 0 {
+            if how.mode & !0o7777 != 0 || (how.mode != 0 && !create) {
                 return Err(Errno::EINVAL.into());
             }
             no_symlinks = how.resolve & libc::RESOLVE_NO_SYMLINKS != 0;
             nofollow |= no_symlinks;
+        }
+
+        if create && flags & libc::O_DIRECTORY != 0 {
+            return Err(Errno::EINVAL.into());
+        }
+        if create && (self.must_be_dir() || self.is_root()) {
+            return Err(Errno::EISDIR.into());
         }
 
         let want_dir = flags & libc::O_DIRECTORY != 0 || self.must_be_dir();
@@ -440,7 +515,8 @@ impl RemotePath {
         self.check_walk(call, false).await?;
 
         let mut kind = None;
-        if nofollow {
+        // `O_EXCL` never follows a symlink, and the remote fails with `EEXIST`.
+        if nofollow && !excl {
             match self.at().xstat(proxy, false).await {
                 Ok(metadata) if metadata.mode & libc::S_IFMT == libc::S_IFLNK => {
                     return Err(Errno::ELOOP.into());
@@ -449,6 +525,7 @@ impl RemotePath {
                     return Err(Errno::ENXIO.into());
                 }
                 Ok(metadata) => kind = Some(metadata.mode & libc::S_IFMT),
+                Err(error) if create && error.raw_os_error() == Some(libc::ENOENT) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -465,20 +542,37 @@ impl RemotePath {
             return Err(Errno::ENOTDIR.into());
         }
 
-        if truncate {
+        let umask = if create || truncate {
             call.ensure_free_descriptor()?;
-            // The descriptor table belonged to the trapped thread only if the notification is
-            // still valid.
+            // Only a created file gets the umask.
+            let umask = if create { call.thread_umask()? } else { 0 };
+            // The descriptor table and the umask belonged to the trapped thread only if the
+            // notification is still valid.
             call.ensure_valid()?;
-        }
+            umask
+        } else {
+            0
+        };
 
-        let (opened, opened_kind) = self.at().open_existing(proxy, options, kind).await?;
-        kind = opened_kind;
+        let (opened, created) = if create {
+            let mode = mode & !umask & 0o7777;
+            let creation =
+                tokio::task::spawn_local(self.clone().create(proxy.clone(), options, excl, mode));
+            let (opened, opened_kind, created) =
+                creation.await.unwrap_or_else(|_| Err(Errno::EIO.into()))?;
+            kind = opened_kind;
+            (opened, created)
+        } else {
+            let (opened, opened_kind) = self.at().open_existing(proxy, options, kind).await?;
+            kind = opened_kind;
+            (opened, Created::No)
+        };
 
         // From here on, the open happened: a failure, or a killed thread, drops `opened` and
         // `dir`, which closes the remote file and its directory stream again.
         let remote_fd = opened.fd;
         let is_dir = match kind {
+            _ if created != Created::No => false,
             Some(kind) => kind == libc::S_IFDIR,
             // `FdOpenDirRequest` fails with `ENOTDIR` if the file isn't a directory.
             None if want_dir => true,
@@ -499,6 +593,9 @@ impl RemotePath {
         }
 
         let dir = if is_dir {
+            if create {
+                return Err(Errno::EISDIR.into());
+            }
             let response = proxy
                 .file_request(FdOpenDirRequest { remote_fd }, FileTarget::Path)
                 .await?;
@@ -508,7 +605,7 @@ impl RemotePath {
         };
 
         // The remote didn't truncate the appending file at the open, see `open_options`.
-        if truncate && options.append {
+        if truncate && options.append && created == Created::No {
             let ftruncate_request = FtruncateRequest {
                 fd: remote_fd,
                 length: 0,
@@ -536,6 +633,7 @@ impl RemotePath {
             path = %self.path.display(),
             remote_fd,
             ?dir_fd,
+            ?created,
             "remote file opened"
         );
 
@@ -543,5 +641,98 @@ impl RemotePath {
             fd,
             cloexec: flags & libc::O_CLOEXEC != 0,
         })
+    }
+
+    /// Opens the remote file of an open with `O_CREAT` for [`Self::open`]. Gives a file that the
+    /// open created the program's `mode`, or removes the file again when the remote fails to set
+    /// the mode. Returns the file with its file type, if known, and whether the open created the
+    /// file.
+    ///
+    /// [`Self::open`] runs this function in a task of its own, which finishes even when the
+    /// handler is dropped because the program's thread was killed. A created file then still gets
+    /// its mode, or is removed, and is closed afterwards. Otherwise the file would keep the mode
+    /// that the remote's umask gave it.
+    async fn create(
+        self,
+        proxy: ProxyClient,
+        options: OpenOptionsInternal,
+        excl: bool,
+        mode: libc::mode_t,
+    ) -> CallResult<(OwnedRemoteFile, Option<libc::mode_t>, Created)> {
+        let create_new = OpenOptionsInternal {
+            write: true,
+            truncate: false,
+            create_new: true,
+            ..options
+        };
+        let (opened, kind, created) = match self.at().open(&proxy, create_new).await {
+            Ok(opened) => (opened, None, Created::AtPath),
+            Err(error) if !excl && error.raw_os_error() == Some(libc::EEXIST) => {
+                self.at().open_existing_for_create(&proxy, options).await?
+            }
+            Err(error) => return Err(error),
+        };
+
+        if created == Created::No {
+            return Ok((opened, kind, created));
+        }
+
+        let chmod_request = FchmodRequest {
+            fd: opened.fd,
+            mode,
+        };
+        match proxy.file_request(chmod_request, FileTarget::Path).await {
+            Ok(()) => {}
+            Err(error) if error.is_unsupported() => {
+                tracing::debug!(
+                    path = %self.path.display(),
+                    "the remote can't set the mode of a created file, which keeps the mode \
+                     that the remote gave it"
+                );
+            }
+            // The file keeps the mode that the remote's umask gave it, which may grant more than
+            // the program asked for, so the open fails rather than handing the file to the program.
+            Err(error) => {
+                if created == Created::AtPath {
+                    self.remove_created(&proxy).await;
+                }
+                return Err(error);
+            }
+        }
+
+        Ok((opened, kind, created))
+    }
+
+    /// Removes the file that [`Self::create`] created at the path, but couldn't give the program's
+    /// mode. The open fails anyway, so a failure here only leaves the file behind, and the
+    /// supervisor logs it.
+    async fn remove_created(&self, proxy: &ProxyClient) {
+        let At {
+            dir,
+            path: pathname,
+        } = self.at();
+        let removed = match dir {
+            Some(dirfd) => {
+                let unlink_request = UnlinkAtRequest {
+                    dirfd: Some(dirfd),
+                    pathname,
+                    flags: 0,
+                };
+                proxy.file_request(unlink_request, FileTarget::Path).await
+            }
+            None => {
+                proxy
+                    .file_request(UnlinkRequest { pathname }, FileTarget::Path)
+                    .await
+            }
+        };
+
+        if let Err(error) = removed {
+            tracing::warn!(
+                path = %self.path.display(),
+                %error,
+                "failed to remove a created file whose mode couldn't be set"
+            );
+        }
     }
 }
