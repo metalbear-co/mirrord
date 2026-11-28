@@ -4576,8 +4576,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "itertools 0.14.0",
  "libc",
  "nix 0.31.3",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
