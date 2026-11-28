@@ -18,11 +18,11 @@ use nix::{
     errno::Errno,
     sys::socket::{
         AddressFamily, MsgFlags, SockFlag, SockType, SockaddrLike, SockaddrStorage, bind, connect,
-        send, setsockopt, socket, sockopt::ReuseAddr,
+        recv, send, setsockopt, socket, sockopt::ReuseAddr,
     },
 };
 
-use crate::net::{Address, tcp_socket};
+use crate::net::{Address, tcp_socket, wait_readable};
 
 /// The peer of the remote connections that the tests send, which the programs check.
 pub const REMOTE_PEER_IP: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
@@ -35,6 +35,9 @@ pub const READY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The backlog of the listeners whose backlog doesn't matter to their program.
 pub const BACKLOG: i32 = 16;
+
+/// The `SO_RCVTIMEO` of the accepts that must time out, or fail before they would.
+pub const RECEIVE_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// The syscalls of an accept, because each libc makes one of `accept` and `accept4`.
 pub const ACCEPT: [libc::c_long; 2] = [libc::SYS_accept, libc::SYS_accept4];
@@ -113,4 +116,27 @@ pub fn accept(listener: &impl AsFd) -> nix::Result<(OwnedFd, Address)> {
     let peer = unsafe { Address::from_raw(&address, len) };
 
     Ok((connection, peer))
+}
+
+/// A connection that [`accept_token`] accepted and closed.
+pub struct Accepted {
+    /// What the client sent, empty for a remote connection, which sends nothing.
+    pub token: String,
+
+    /// The peer that `accept` returned.
+    pub peer: Address,
+}
+
+/// Accepts a connection on `listener`, reads its token, and closes it.
+pub fn accept_token(listener: &impl AsFd) -> nix::Result<Accepted> {
+    let (connection, peer) = accept(listener)?;
+    let mut token = [0; 63];
+    let len = if wait_readable(&connection, READY_TIMEOUT) {
+        recv(connection.as_raw_fd(), &mut token, MsgFlags::empty()).unwrap_or(0)
+    } else {
+        0
+    };
+    let token = String::from_utf8_lossy(token.get(..len).unwrap_or_default()).into_owned();
+
+    Ok(Accepted { token, peer })
 }

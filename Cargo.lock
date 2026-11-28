@@ -4509,6 +4509,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "layer-linux-app-incoming"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "layer-linux-apps-common",
+ "libc",
+ "nix 0.31.3",
+]
+
+[[package]]
 name = "layer-linux-app-lifecycle"
 version = "0.1.0"
 dependencies = [
