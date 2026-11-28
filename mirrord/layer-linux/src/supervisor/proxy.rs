@@ -240,9 +240,6 @@ pub struct ProxyClient {
     timeout: Duration,
 }
 
-// Only the tests send requests to the intproxy, because the supervisor doesn't send any syscall to
-// the remote yet.
-#[cfg_attr(not(test), allow(dead_code))]
 impl ProxyClient {
     /// Creates the client and its connection. The connection sends the queued requests once it
     /// runs, see [`ProxyConnection::spawn`].
