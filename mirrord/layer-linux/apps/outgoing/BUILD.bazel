@@ -16,6 +16,12 @@ GLIBC_AND_MUSL = [
 ]
 
 layer_test_program(
+    name = "epoll-receive",
+    crate = crate,
+    flavors = GLIBC_AND_MUSL,
+)
+
+layer_test_program(
     name = "faked-address-lengths",
     crate = crate,
     flavors = GLIBC_AND_MUSL,
@@ -29,6 +35,18 @@ layer_test_program(
 
 layer_test_program(
     name = "mmsg-read-only-entry",
+    crate = crate,
+    flavors = GLIBC_AND_MUSL,
+)
+
+layer_test_program(
+    name = "non-blocking-receive",
+    crate = crate,
+    flavors = GLIBC_AND_MUSL,
+)
+
+layer_test_program(
+    name = "receive-during-a-new-route",
     crate = crate,
     flavors = GLIBC_AND_MUSL,
 )

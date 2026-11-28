@@ -1,7 +1,11 @@
 #![cfg(target_os = "linux")]
 //! Tests of the seccomp layer's outgoing traffic through the remote, which only the seccomp layer
 //! does this way, with the programs of `apps/outgoing`. The tests of the outgoing traffic that
-//! both layers share are in `mirrord/layer-tests/tests/outgoing_traffic.rs`.
+//! both layers share are in `mirrord/layer-tests/tests/outgoing_traffic.rs`. These cover:
+//!
+//! - the receives that the supervisor executes: how signals interrupt them, as they interrupt the
+//!   calls without the layer (`EINTR`, `SA_RESTART`, `SO_RCVTIMEO`, the default action), their
+//!   non-blocking variants, and the details of `sendmmsg` and `recvmmsg`;
 //!
 //! Each test plays the agent through a [`TestIntProxy`], with the real intproxy between it and the
 //! supervisor: it answers the connect requests to 192.0.2.1, serves HTTP on port 80, and echoes
@@ -33,6 +37,9 @@ const REMOTE_HTTP: SocketAddr = SocketAddr::new(REMOTE_IP, 80);
 
 /// The remote's UDP echo server.
 const REMOTE_UDP: SocketAddr = SocketAddr::new(REMOTE_IP, 9191);
+
+/// The remote's other UDP echo server, for a socket that talks to two remote addresses.
+const REMOTE_OTHER_UDP: SocketAddr = SocketAddr::new(REMOTE_IP, 9192);
 
 /// Starts the program `name` of `apps/outgoing`, in its `flavor` build, with `args`, under the
 /// wrapper in `dir`, with the [default configuration](config), against a new [`TestIntProxy`].
@@ -233,6 +240,59 @@ async fn receive_timeout(
     let (running, mut intproxy) = start(&dir, flavor, "receive-timeout", &[call]).await;
     run(running, &mut intproxy, async |intproxy| {
         echo_on_one_connection(intproxy, 1).await;
+    })
+    .await
+    .expect_code(0);
+}
+
+/// With `O_NONBLOCK` or `MSG_DONTWAIT`, a receive fails with `EAGAIN` immediately when nothing is
+/// queued, and returns the datagram once `poll` reports the socket readable.
+#[rstest]
+#[tokio::test]
+async fn non_blocking_receive(
+    #[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor,
+    #[values("recvfrom", "recvmsg", "recvmmsg")] call: &str,
+    #[values("o_nonblock", "dontwait")] how: &str,
+) {
+    let dir = RunDir::new();
+    let (running, mut intproxy) = start(&dir, flavor, "non-blocking-receive", &[call, how]).await;
+    run(running, &mut intproxy, async |intproxy| {
+        echo_on_one_connection(intproxy, 2).await;
+    })
+    .await
+    .expect_code(0);
+}
+
+/// `epoll` reports a queued datagram, and the receive returns it with the remote source.
+#[rstest]
+#[tokio::test]
+async fn epoll_receive(
+    #[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor,
+    #[values("recvfrom", "recvmsg", "recvmmsg")] call: &str,
+) {
+    let dir = RunDir::new();
+    let (running, mut intproxy) = start(&dir, flavor, "epoll-receive", &[call]).await;
+    run(running, &mut intproxy, async |intproxy| {
+        echo_on_one_connection(intproxy, 2).await;
+    })
+    .await
+    .expect_code(0);
+}
+
+/// A receive waits on an unconnected UDP socket while another thread's `sendto` creates a route,
+/// either the socket's first route or another one. The receive returns the echo with the remote
+/// source.
+#[rstest]
+#[tokio::test]
+async fn receive_during_a_new_route(
+    #[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor,
+    #[values("recvfrom", "recvmsg", "recvmmsg")] call: &str,
+) {
+    let dir = RunDir::new();
+    let (running, mut intproxy) = start(&dir, flavor, "receive-during-a-new-route", &[call]).await;
+    run(running, &mut intproxy, async |intproxy| {
+        intproxy.echo_datagrams(REMOTE_UDP, 1).await;
+        intproxy.echo_datagrams(REMOTE_OTHER_UDP, 1).await;
     })
     .await
     .expect_code(0);

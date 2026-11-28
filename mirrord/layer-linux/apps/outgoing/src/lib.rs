@@ -6,10 +6,13 @@
 //! every platform, so on the others the library is empty, and each program is an empty program.
 #![cfg(target_os = "linux")]
 
+pub mod epoll_receive;
 pub mod faked_address_lengths;
 pub mod interrupted_receive;
 pub mod mmsg_read_only_entry;
 mod net;
+pub mod non_blocking_receive;
+pub mod receive_during_a_new_route;
 pub mod receive_timeout;
 pub mod recvmmsg_wait;
 pub mod sendmmsg_local_and_remote;
