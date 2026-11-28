@@ -54,6 +54,7 @@ use std::{
     time::Duration,
 };
 
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use procfs::process::ProcState;
 use tokio::{
     io::{Interest, unix::AsyncFd},
@@ -203,4 +204,16 @@ pub async fn wait_ready(fd: BorrowedFd<'_>, interest: Interest) -> io::Result<()
     registered.ready(interest).await?.clear_ready();
 
     Ok(())
+}
+
+/// Whether the descriptor is ready for any of `events` right now.
+pub fn poll_now(fd: BorrowedFd<'_>, events: libc::c_short) -> bool {
+    let events = PollFlags::from_bits_retain(events);
+    let mut pollfds = [PollFd::new(fd, events)];
+    let polled = poll(&mut pollfds, PollTimeout::ZERO);
+    let [pollfd] = pollfds;
+    polled.is_ok_and(|ready| ready > 0)
+        && pollfd
+            .revents()
+            .is_some_and(|revents| revents.intersects(events))
 }
