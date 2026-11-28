@@ -5594,6 +5594,7 @@ dependencies = [
  "clap",
  "derive_more",
  "futures",
+ "hickory-proto",
  "itertools 0.14.0",
  "libc",
  "mirrord-command",
