@@ -1,4 +1,4 @@
-//! A remote filesystem for the tests. It's a local directory, and
+//! The remote filesystem of the [fake intproxy](super::fake_intproxy). It's a local directory, and
 //! the supervisor's file requests read and write its files with real filesystem operations.
 //!
 //! The remote path `/x/y` is `<root>/x/y`, and a path that escapes the root fails with `ENOENT`.
