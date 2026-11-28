@@ -114,6 +114,13 @@ impl SameFile {
 // A process whose exec fails keeps the decision for its program, even when the program has changed
 // its `argv[0]` since the decision, just as the `LD_PRELOAD` layer stays loaded in the process.
 #[case::failed_exec_keeps_the_decision("failed-exec", "skipme", "MAIN local\nAFTER local\n")]
+// A process keeps the decision for the program that its parent forked it with, even when the
+// parent executes a skipped program before the process makes its first trapped syscall.
+#[case::fork_keeps_its_decision_when_the_parent_executes(
+    "fork-then-exec",
+    "sh",
+    "PARENT local\nCHILD remote\n"
+)]
 #[tokio::test(flavor = "multi_thread")]
 async fn decisions(#[case] program: &str, #[case] skipped: &str, #[case] expected: &str) {
     let output = SameFile::new().run(program, skipped).await;
