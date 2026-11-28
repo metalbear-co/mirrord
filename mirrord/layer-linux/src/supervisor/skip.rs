@@ -10,6 +10,9 @@ use std::{
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use procfs::{FromRead, process::Stat};
 
+#[cfg(test)]
+mod tests;
+
 /// A thread that executes another program, see [`Skipped::on_exec`].
 struct Exec {
     tid: libc::pid_t,
