@@ -238,7 +238,8 @@ impl Call {
     /// A relative path is remote when `dirfd` is the dummy of a remote directory (see
     /// [`super::remote::Remote::lookup`]). The supervisor then resolves the path from the remote
     /// directory, unless the configuration keeps the write local (see [`Resolved::beneath`]). A
-    /// path relative to the dummy of a file fails with `ENOTDIR`, as in the kernel.
+    /// path relative to the dummy of a file fails with `ENOTDIR`, as in the kernel. In a process
+    /// that the configuration skips, the supervisor redirects only an empty path on a dummy.
     ///
     /// Callers must check [`Call::ensure_valid`] afterwards, because the memory and the descriptor
     /// table that this function looked at belong to the trapped thread only if the notification is
@@ -253,6 +254,13 @@ impl Call {
         let tid = self.notif.tid;
         let setup = self.state.setup;
         let raw = raw.as_bytes();
+
+        // A skipped process reaches here only for an empty path on a dummy (see `Call::triage`),
+        // but its memory may have changed since, and its other paths stay local.
+        if !raw.is_empty() && self.state.skipped.is_skipped(self) {
+            return Ok(Resolved::Kernel);
+        }
+
         if raw.starts_with(b"/") {
             // An operation that follows the magic link of a dummy reaches the remote file, not the
             // dummy's memfd. So an open opens the remote file again, with its own offset and access
@@ -348,7 +356,8 @@ impl Call {
         //
         // The protocol can't confine the resolution to a remote directory, so an open from the
         // dummy of a remote directory fails with `EINVAL`, which the kernel returns for a flag
-        // that it doesn't support.
+        // that it doesn't support. A process that the configuration skips is the exception (see
+        // `Self::resolve_path`).
         if let Op::Open { how: Some(how), .. } = &op
             && how.resolve & (libc::RESOLVE_BENEATH | libc::RESOLVE_IN_ROOT) != 0
         {
@@ -359,7 +368,8 @@ impl Call {
                 && dirfd
                     .filter(|&dirfd| dirfd != libc::AT_FDCWD)
                     .and_then(|dirfd| self.state.remote.lookup(tid, dirfd))
-                    .is_some_and(|dummy| dummy.is_dir());
+                    .is_some_and(|dummy| dummy.is_dir())
+                && !self.state.skipped.is_skipped(self);
             // The descriptor table that `lookup` looked at belonged to the trapped thread only if
             // the notification is still valid.
             self.ensure_valid()?;

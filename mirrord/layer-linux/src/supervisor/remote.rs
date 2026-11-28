@@ -193,6 +193,7 @@ use self::{dir::DirState, registry::Registry};
 use super::{
     Call, CallError, CallResult, Reply,
     convert::{check_timespec, to_protocol_times, to_statfs},
+    filter::SYS_FCHMODAT2,
     notify::Response,
     proxy::{FileTarget, ProxyClient},
 };
@@ -522,6 +523,24 @@ impl Remote {
             Some(dummy) => Classified::Dummy(DummyOp::One(dummy)),
             None => Classified::Continue,
         }
+    }
+
+    /// Whether a path syscall operates on a dummy with `AT_EMPTY_PATH` and an empty path. These
+    /// syscalls are `faccessat2`, `fchmodat2` and `fchownat`, which [`super::files`] emulates
+    /// through [`Self::lookup`]. The other descriptor variants of path syscalls are
+    /// [classified](Self::classify) like data syscalls.
+    ///
+    /// The result is only a hint for [`Call::triage`], because the handler reads the path again.
+    pub fn is_empty_path_on_dummy(&self, call: &Call) -> bool {
+        let flags_arg = match call.notif.nr {
+            libc::SYS_faccessat2 | SYS_FCHMODAT2 => 3,
+            libc::SYS_fchownat => 4,
+            _ => return false,
+        };
+
+        self.has_dummies()
+            && call.has_empty_path(flags_arg)
+            && self.lookup(call.notif.tid, call.arg(0) as RawFd).is_some()
     }
 
     /// Emulates a data syscall on a dummy. The reply holds the results to write into the program's

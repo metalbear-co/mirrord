@@ -38,6 +38,9 @@
 //!   supervisor every trapped syscall of the program would fail with `ENOSYS`, see [`serve`]. When
 //!   the supervisor dies, the wrapper kills the program, see [`crate::wrapper`].
 //!
+//! The supervisor tells the kernel to execute the syscalls of the processes that the configuration
+//! skips, like build tools, see [`skip`].
+//!
 //! The program gets back the attributes that the supervisor changes for itself, see [`Restore`],
 //! and the wrapper's `ITIMER_REAL`, see [`launch::RealTimer`].
 
@@ -84,6 +87,7 @@ use self::{
     memory::Memory,
     notify::{Listener, Notification, Response},
     proxy::ProxyClient,
+    skip::Skipped,
 };
 use crate::{
     status::{Answer, Status, SupervisorEnd},
@@ -472,6 +476,8 @@ fn serve(
             proxy,
             setup,
             remote: remote.clone(),
+            skipped: Skipped::new(setup.layer_config())
+                .context("failed to watch the exits of the program's threads")?,
             status: status.clone(),
         });
         // Created before the program runs, so that no `SIGCHLD` is missed.
@@ -482,6 +488,7 @@ fn serve(
             program: &launched,
             status,
             wrapper,
+            skipped: &state.skipped,
         };
         // The supervisor polls this only once the program has started, because the program
         // makes no trapped syscall before.
@@ -547,6 +554,8 @@ pub struct State {
     setup: &'static LayerSetup,
 
     remote: Rc<remote::Remote>,
+
+    skipped: Skipped,
 
     /// The supervisor's end of the status channel, for the warnings of the handlers.
     status: Rc<SupervisorEnd>,
@@ -688,8 +697,22 @@ impl Call {
             remote::Classified::Other => {}
         }
 
-        // When the fs configuration keeps every file local, the path syscalls continue too.
-        if filter::is_path_syscall(notif.nr) && self.state.setup.fs_hooks_enabled() {
+        if filter::NOTIFY_EXEC.contains(&notif.nr) {
+            self.state.skipped.on_exec(notif.tid);
+            self.respond(Response::Continue);
+            return None;
+        }
+
+        // When the fs configuration keeps every file local, the path syscalls continue too. The
+        // path syscalls of a skipped process continue as well. The dummies that the process
+        // inherited, which hold its remote files, still work: the supervisor handles their data
+        // syscalls (see `remote::Remote::classify`), and the path syscalls with an empty path on
+        // them, which `files` applies to the dummy.
+        if filter::is_path_syscall(notif.nr)
+            && self.state.setup.fs_hooks_enabled()
+            && (!self.state.skipped.is_skipped(self)
+                || self.state.remote.is_empty_path_on_dummy(self))
+        {
             Some(None)
         } else {
             self.respond(Response::Continue);
@@ -959,6 +982,9 @@ struct Reaper<'a> {
 
     /// A pidfd of the wrapper.
     wrapper: BorrowedFd<'a>,
+
+    /// The skipped processes, which the reaper removes the reaped ones from, see [`skip`].
+    skipped: &'a Skipped,
 }
 
 impl Reaper<'_> {
@@ -1020,6 +1046,7 @@ impl Reaper<'_> {
                         },
                     };
                     tracing::info!(pid = program, ?exit, "the program exited");
+                    self.skipped.on_exit(program);
                     self.report(&exit);
                     // A program that dies while it's stopped, for example from `SIGKILL`, never
                     // continues, so the stopped wrapper would never read its exit status.
@@ -1063,6 +1090,7 @@ impl Reaper<'_> {
                     };
                     if let Ok(Some((_, status))) = waitpid(Some(child), WaitOptions::NOHANG) {
                         tracing::info!(pid, wstatus = status.as_raw(), "reaped");
+                        self.skipped.on_exit(pid);
                         reaped = true;
                     }
                 }
