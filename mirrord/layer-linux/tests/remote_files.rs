@@ -43,17 +43,17 @@ use std::{
 use common::{fake_intproxy::LocalIntProxy, remote_fs::HELLO_CONTENT, *};
 use core::assert_matches;
 use itertools::Itertools;
-use mirrord_config::MIRRORD_LAYER_INTPROXY_ADDR;
+use mirrord_config::{MIRRORD_FS_PREFETCH_DIR, MIRRORD_LAYER_INTPROXY_ADDR, util::VecOrSingle};
 use mirrord_layer_tests::{Layer, Served, TestIntProxy};
 use mirrord_protocol::{
     ClientMessage, DaemonMessage, FileRequest, FileResponse, RemoteResult, ResponseError,
     file::{
         CloseFileRequest, FchmodRequest, FchownRequest, FdOpenDirRequest, FsMetadataInternalV2,
         FtruncateRequest, FutimensRequest, MetadataInternal, OpenDirResponse, OpenFileRequest,
-        OpenFileResponse, OpenOptionsInternal, ReadFileRequest, ReadFileResponse,
-        ReadLimitedFileRequest, SeekFileRequest, SeekFileResponse, SeekFromInternal, Timespec,
-        UnlinkRequest, WriteFileRequest, WriteFileResponse, XstatFsResponseV2, XstatRequest,
-        XstatResponse,
+        OpenFileResponse, OpenOptionsInternal, OpenRelativeFileRequest, ReadFileRequest,
+        ReadFileResponse, ReadLimitedFileRequest, SeekFileRequest, SeekFileResponse,
+        SeekFromInternal, Timespec, UnlinkRequest, WriteFileRequest, WriteFileResponse,
+        XstatFsResponseV2, XstatRequest, XstatResponse,
     },
 };
 use nix::{
@@ -1897,4 +1897,203 @@ touch -c -d @1100000000 - 1</remote/data; echo "futimens=$?"
     } else {
         outcome.expect_stdout("chmod=0\nchown=0\ntouch=0\nfutimens=0\nCHMOD OK\nchmod-fd=0\n");
     }
+}
+
+/// When the configuration keeps a write local, a write relative to a remote directory's descriptor
+/// acts on the local path, so that it never reaches the remote. Here a `read_only` pattern keeps
+/// the writes local, as the `read` mode would.
+#[tokio::test(flavor = "multi_thread")]
+async fn writes_relative_to_a_read_only_remote_directory_stay_local() {
+    const FD: u64 = 0x54;
+    const STREAM_FD: u64 = 0x56;
+    let dir = RunDir::new();
+    let mut config = config();
+    config.feature.fs.read_write = None;
+    config.feature.fs.read_only = Some(VecOrSingle::Single("^/remote(/|$)".to_owned()));
+    let mut command = dir.command([
+        app("remote_files", "dir-writes", Flavor::Glibc).as_os_str(),
+        OsStr::new("/remote/data"),
+    ]);
+    set_config(&mut command, &config);
+    let mut scripted = Scripted::start(dir, command, RUN_TIMEOUT).await;
+    scripted.expect_open("/remote/data", libc::S_IFDIR).await;
+    scripted.answer_open(FD).await;
+
+    // The supervisor opens a stream of each remote directory that the program opens.
+    let message = scripted.intproxy.consume_xstats().await;
+    assert_matches!(
+        message,
+        ClientMessage::FileRequest(FileRequest::FdOpenDir(FdOpenDirRequest { remote_fd: FD })),
+        "expected the directory stream of the directory"
+    );
+    scripted
+        .intproxy
+        .send(DaemonMessage::File(FileResponse::OpenDir(Ok(
+            OpenDirResponse { fd: STREAM_FD },
+        ))))
+        .await;
+
+    // A write that reaches the remote fails the test.
+    scripted.intproxy.answer_dir_end(FD, STREAM_FD).await;
+    let outcome = scripted.running.wait();
+    // There is no local `/remote/data`.
+    outcome.expect_code(0).expect_stdout(
+        "RENAME ERR ENOENT\nMKDIR ERR ENOENT\nUNLINK ERR ENOENT\nCREATE ERR ENOENT\n",
+    );
+}
+
+/// An `openat` relative to a remote directory's descriptor still opens the file when another
+/// thread closes the descriptor while the `openat` waits for the remote, because the remote
+/// directory stays open until the `openat` is done. The test holds the first request about the
+/// file for a second, while the program closes the descriptor after 300 ms, and fails when the
+/// directory's close comes before the open of the file.
+#[tokio::test(flavor = "multi_thread")]
+async fn openat_outlives_the_close_of_its_directory() {
+    const DIR_FD: u64 = 0x5c;
+    const STREAM_FD: u64 = 0x5d;
+    const FILE_FD: u64 = 0x5e;
+    let dir = RunDir::new();
+    let command = dir.command([
+        app("remote_files", "openat-during-close", Flavor::Glibc).as_os_str(),
+        OsStr::new("/remote/dir"),
+        OsStr::new("file.txt"),
+    ]);
+    let mut scripted = Scripted::start(dir, command, RUN_TIMEOUT).await;
+    scripted.expect_open("/remote/dir", libc::S_IFDIR).await;
+    scripted.answer_open(DIR_FD).await;
+    let message = scripted.intproxy.consume_xstats().await;
+    assert_matches!(
+        message,
+        ClientMessage::FileRequest(FileRequest::FdOpenDir(FdOpenDirRequest {
+            remote_fd: DIR_FD
+        })),
+        "expected the directory stream of the directory"
+    );
+    scripted
+        .intproxy
+        .send(DaemonMessage::File(FileResponse::OpenDir(Ok(
+            OpenDirResponse { fd: STREAM_FD },
+        ))))
+        .await;
+
+    let mut held = false;
+    loop {
+        let message = scripted.intproxy.recv().await;
+        let ClientMessage::FileRequest(request) = message else {
+            panic!("expected the open of the file, got {message:?}");
+        };
+        if !held {
+            held = true;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let response = match request {
+            FileRequest::Xstat(XstatRequest {
+                path: Some(path), ..
+            }) if path.ends_with("file.txt") => {
+                let metadata = MetadataInternal {
+                    mode: libc::S_IFREG | 0o644,
+                    ..Default::default()
+                };
+                FileResponse::Xstat(Ok(XstatResponse { metadata }))
+            }
+            FileRequest::OpenRelative(OpenRelativeFileRequest {
+                relative_fd: DIR_FD,
+                path,
+                ..
+            }) if path == Path::new("file.txt") => {
+                FileResponse::Open(Ok(OpenFileResponse { fd: FILE_FD }))
+            }
+            other => panic!("expected the open of the file, got {other:?}"),
+        };
+        let opened = matches!(response, FileResponse::Open(..));
+        scripted.intproxy.send(DaemonMessage::File(response)).await;
+        if opened {
+            break;
+        }
+    }
+
+    // The closes of the directory, its stream and the file come now.
+    let Scripted {
+        mut intproxy,
+        running,
+        _dir,
+    } = scripted;
+    let outcome = intproxy
+        .serve_files(&[], tokio::task::spawn_blocking(move || running.wait()))
+        .await
+        .unwrap();
+    outcome.expect_code(0).expect_stdout("OPENAT OK\n");
+}
+
+/// A write to a remote file opened with `O_APPEND` sends at most one request, and returns a short
+/// count for the rest of the data. So the appends through other remote descriptors of the file
+/// never land in the middle of the write's data.
+#[tokio::test(flavor = "multi_thread")]
+async fn appending_write_is_short_after_one_request() {
+    const CHUNK: usize = 1024 * 1024;
+    const FD: u64 = 0x55;
+
+    let dir = RunDir::new();
+    let command = dir.command([
+        app("remote_files", "append-write", Flavor::Glibc).as_os_str(),
+        OsStr::new(HELLO),
+        OsStr::new(&(2 * CHUNK).to_string()),
+    ]);
+    let Scripted {
+        mut intproxy,
+        running,
+        _dir,
+    } = Scripted::start(dir, command, RUN_TIMEOUT).await;
+    intproxy
+        .expect_file_open_with_whatever_options(HELLO, FD)
+        .await;
+    let message = intproxy.consume_xstats().await;
+    let ClientMessage::FileRequest(FileRequest::Write(WriteFileRequest {
+        fd: FD,
+        write_bytes,
+    })) = message
+    else {
+        panic!("expected the write, got {message:?}");
+    };
+    assert_eq!(write_bytes.len(), CHUNK, "the size of the write's request");
+    intproxy
+        .send(DaemonMessage::File(FileResponse::Write(Ok(
+            WriteFileResponse {
+                written_amount: CHUNK as u64,
+            },
+        ))))
+        .await;
+
+    // A second write fails the test.
+    let outcome = intproxy
+        .serve_files(&[], tokio::task::spawn_blocking(move || running.wait()))
+        .await
+        .unwrap();
+    outcome
+        .expect_code(0)
+        .expect_stdout(&format!("WROTE {CHUNK}\n"));
+}
+
+/// The operations on a remote file that `feature.fs.prefetch` copied go to the copy, so the reads
+/// and writes never reach the remote, where the test serves only `/remote/hello.txt`.
+#[tokio::test(flavor = "multi_thread")]
+async fn prefetched_files_are_served_from_their_copy() {
+    let dir = RunDir::new();
+    let prefetched = dir.path().join("prefetched");
+    let copy = prefetched.join("remote/config/app.json");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::write(&copy, "copy\n").unwrap();
+
+    let mut config = config();
+    config.feature.fs.prefetch = Some(vec!["/remote/config".to_owned()]);
+    let script = "cat /remote/config/app.json; echo changed > /remote/config/app.json; \
+                  cat /remote/config/app.json; cat /remote/hello.txt";
+    let mut command = dir.command(["sh", "-c", script]);
+    command.env(MIRRORD_FS_PREFETCH_DIR, &prefetched);
+    set_config(&mut command, &config);
+    let scripted = Scripted::start(dir, command, RUN_TIMEOUT).await;
+    let outcome = scripted.serve_hello().await;
+    outcome
+        .expect_code(0)
+        .expect_stdout(&format!("copy\nchanged\n{HELLO_CONTENT}"));
 }
