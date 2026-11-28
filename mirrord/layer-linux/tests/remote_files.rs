@@ -2,6 +2,10 @@
 #![allow(clippy::indexing_slicing)]
 //! The tests of remote files that only the seccomp layer has. They cover:
 //!
+//! - the data syscalls that the supervisor emulates on the dummy descriptors of remote files:
+//!   reads, writes, offsets that dup and fork share, stat, directories, copies, mmap, metadata and
+//!   unsupported opens;
+//! - changes made on the remote side;
 //! - the release of remote files in the intproxy once the program has closed them;
 //!
 //! The behavior that both layers share, like what a program reads from a remote file, is tested in
@@ -32,7 +36,9 @@ use mirrord_protocol::{
     file::{
         CloseFileRequest, FchmodRequest, FchownRequest, FdOpenDirRequest, FsMetadataInternalV2,
         FutimensRequest, MetadataInternal, OpenDirResponse, OpenFileRequest, OpenFileResponse,
-        Timespec, XstatFsResponseV2, XstatRequest, XstatResponse,
+        ReadFileResponse, ReadLimitedFileRequest, SeekFileRequest, SeekFileResponse,
+        SeekFromInternal, Timespec, WriteFileRequest, WriteFileResponse, XstatFsResponseV2,
+        XstatRequest, XstatResponse,
     },
 };
 use nix::unistd::{Gid, Uid};
@@ -512,6 +518,189 @@ async fn metadata(#[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Fla
         expected
     };
     assert_eq!(changes, expected, "the changes of the file's metadata");
+}
+
+/// The descriptors that dup, fork and exec give share the offset of a remote file, for reads and
+/// lseek, and separate opens don't.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_offset(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    Scripted::program("share", flavor, &[DATA])
+        .await
+        .serve(Served {
+            files: &[(DATA, b"0123456789")],
+            ..Served::default()
+        })
+        .await
+        .expect_code(0);
+}
+
+/// The writes of a forked child to a remote descriptor that it shares with its parent go to the
+/// file's offset, between the parent's writes, rather than to an offset of each process.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_offset_writes(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    const FD: u64 = 0x63;
+    let Scripted {
+        mut intproxy,
+        running,
+        _dir,
+    } = Scripted::program("share-write", flavor, &[DATA]).await;
+    intproxy
+        .expect_file_open_with_whatever_options(DATA, FD)
+        .await;
+
+    let mut done = std::pin::pin!(tokio::task::spawn_blocking(move || running.wait()));
+    let mut writes = Vec::new();
+    let outcome = loop {
+        let message = tokio::select! {
+            outcome = &mut done => break outcome.unwrap(),
+            message = intproxy.consume_xstats() => message,
+        };
+        match message {
+            ClientMessage::FileRequest(FileRequest::Write(WriteFileRequest {
+                fd: FD,
+                write_bytes,
+            })) => {
+                writes.push(String::from_utf8_lossy(&write_bytes).into_owned());
+                let written_amount = write_bytes.len() as u64;
+                intproxy
+                    .send(DaemonMessage::File(FileResponse::Write(Ok(
+                        WriteFileResponse { written_amount },
+                    ))))
+                    .await;
+            }
+            ClientMessage::FileRequest(FileRequest::Close(CloseFileRequest { fd: FD })) => {}
+            other => panic!("expected a write at the file's offset, got {other:?}"),
+        }
+    };
+    outcome.expect_code(0);
+    assert_eq!(
+        writes,
+        ["AA", "BB", "CC"],
+        "the writes at the file's offset"
+    );
+}
+
+/// The program sees the changes that the remote makes right away, even through a descriptor that
+/// was open before them: the supervisor asks the remote for each `pread`, `fstat` and
+/// `lseek(SEEK_END)` rather than keeping the file's content or size. The test answers each `pread`
+/// with the next version of the content.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_changes(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    const PATH: &str = "/remote/changes.txt";
+    const FD: u64 = 0x61;
+    const VERSIONS: [&str; 3] = ["version 1", "version 2, longer", "v3"];
+    let dir = RunDir::new();
+    let command = dir.command(
+        [
+            app("remote_files", "changes", flavor).as_os_str(),
+            OsStr::new(PATH),
+        ]
+        .into_iter()
+        .chain(VERSIONS.map(OsStr::new)),
+    );
+    let Scripted {
+        mut intproxy,
+        running,
+        _dir,
+    } = Scripted::start(dir, command, RUN_TIMEOUT).await;
+    intproxy.expect_file_open_for_reading(PATH, FD).await;
+
+    let mut done = std::pin::pin!(tokio::task::spawn_blocking(move || running.wait()));
+    let mut versions = VERSIONS.iter();
+    let mut current = "";
+    let outcome = loop {
+        let message = tokio::select! {
+            outcome = &mut done => break outcome.unwrap(),
+            message = intproxy.recv() => message,
+        };
+        let response = match message {
+            ClientMessage::FileRequest(FileRequest::ReadLimited(ReadLimitedFileRequest {
+                remote_fd: FD,
+                start_from: 0,
+                ..
+            })) => {
+                current = versions.next().expect("one pread for each version");
+                FileResponse::ReadLimited(Ok(ReadFileResponse {
+                    bytes: current.as_bytes().to_vec().into(),
+                    read_amount: current.len() as u64,
+                }))
+            }
+            ClientMessage::FileRequest(FileRequest::Xstat(XstatRequest {
+                path: None,
+                fd: Some(FD),
+                ..
+            })) => {
+                let metadata = MetadataInternal {
+                    mode: libc::S_IFREG | 0o644,
+                    size: current.len() as u64,
+                    ..Default::default()
+                };
+                FileResponse::Xstat(Ok(XstatResponse { metadata }))
+            }
+            ClientMessage::FileRequest(FileRequest::Seek(SeekFileRequest {
+                fd: FD,
+                seek_from: SeekFromInternal::End(0),
+            })) => FileResponse::Seek(Ok(SeekFileResponse {
+                result_offset: current.len() as u64,
+            })),
+            ClientMessage::FileRequest(FileRequest::Close(CloseFileRequest { fd: FD })) => continue,
+            other => panic!("expected a request about the file, got {other:?}"),
+        };
+        intproxy.send(DaemonMessage::File(response)).await;
+    };
+    outcome.expect_code(0);
+    assert_eq!(
+        versions.next(),
+        None,
+        "the program should read every version"
+    );
+}
+
+/// Opens with `O_TMPFILE` and `O_PATH` fail with `EOPNOTSUPP`, and the open of a remote FIFO or
+/// socket fails with `ENXIO`. The supervisor doesn't open the FIFO in the remote, because that
+/// open would block the agent, so the test answers only the stats that tell the file types.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn unsupported_opens(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    let dir = RunDir::new();
+    let command = dir.command([app("remote_files", "special", flavor)]);
+    let Scripted {
+        mut intproxy,
+        running,
+        _dir,
+    } = Scripted::start(dir, command, RUN_TIMEOUT).await;
+
+    let mut done = std::pin::pin!(tokio::task::spawn_blocking(move || running.wait()));
+    let outcome = loop {
+        let message = tokio::select! {
+            outcome = &mut done => break outcome.unwrap(),
+            message = intproxy.recv() => message,
+        };
+        let kind = match &message {
+            ClientMessage::FileRequest(FileRequest::Xstat(XstatRequest {
+                path: Some(path),
+                ..
+            })) if path == Path::new("/remote/fifo") => libc::S_IFIFO,
+            ClientMessage::FileRequest(FileRequest::Xstat(XstatRequest {
+                path: Some(path),
+                ..
+            })) if path == Path::new("/remote/socket") => libc::S_IFSOCK,
+            other => panic!("expected a stat of the FIFO or the socket, got {other:?}"),
+        };
+        let metadata = MetadataInternal {
+            mode: kind | 0o644,
+            ..Default::default()
+        };
+        intproxy
+            .send(DaemonMessage::File(FileResponse::Xstat(Ok(
+                XstatResponse { metadata },
+            ))))
+            .await;
+    };
+    outcome.expect_code(0);
 }
 
 /// A daemon that the program starts, and that the supervisor adopts, still reads remote files
