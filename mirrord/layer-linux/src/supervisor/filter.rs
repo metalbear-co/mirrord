@@ -29,8 +29,8 @@ compile_error!("the seccomp layer only supports x86-64 and AArch64");
 const DATA_NR: u32 = mem::offset_of!(libc::seccomp_data, nr) as u32;
 
 /// `fchmodat2(2)`, which has the same number on every architecture, and which the libc crate
-/// doesn't name on AArch64.
-const SYS_FCHMODAT2: libc::c_long = 452;
+/// doesn't name.
+pub const SYS_FCHMODAT2: libc::c_long = 452;
 
 /// The path syscalls of both architectures, which the supervisor lets the kernel execute, and
 /// [`LEGACY_PATHS`].

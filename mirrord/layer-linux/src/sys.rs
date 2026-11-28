@@ -1,7 +1,7 @@
 //! Thin wrappers over the Linux APIs that std, nix and rustix don't wrap the way the roles need.
 
 use std::{
-    io, mem,
+    fs, io, mem,
     os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd},
     sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
@@ -12,6 +12,10 @@ use nix::{
     sys::{signal::SigSet, stat::Mode},
     unistd::{dup2_stderr, dup2_stdin, dup2_stdout},
 };
+use procfs::{FromBufRead, ProcResult, process::Status};
+
+#[cfg(test)]
+mod tests;
 
 /// The ioctls of a seccomp listener, see `seccomp_unotify(2)`, with libc's request numbers.
 mod seccomp_ioctl {
@@ -305,6 +309,23 @@ pub fn replace_with_null(fds: &[RawFd]) -> io::Result<()> {
     }
 
     Ok(())
+}
+
+/// The `/proc/<tid>/status` of the thread `tid`.
+///
+/// procfs reads the file as lines of UTF-8, and would fail on the name of a thread that isn't
+/// UTF-8, like one that the kernel cut in the middle of a character at 15 bytes, so the name is
+/// converted lossily.
+pub fn task_status(tid: libc::pid_t) -> ProcResult<Status> {
+    let status = fs::read(format!("/proc/{tid}/status"))?;
+
+    Status::from_buf_read(String::from_utf8_lossy(&status).as_bytes())
+}
+
+/// The thread group id, the pid, of the thread `tid`, or `tid` when the supervisor can't read it,
+/// for example because the thread is gone.
+pub fn task_tgid(tid: libc::pid_t) -> libc::pid_t {
+    task_status(tid).map_or(tid, |status| status.tgid)
 }
 
 /// The bytes of a plain-old-data value, such as a libc struct.
