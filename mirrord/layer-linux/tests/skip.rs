@@ -13,13 +13,21 @@ mod common;
 use std::{
     ffi::OsStr,
     fs,
+    os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Command, Output, Stdio},
+    time::Duration,
 };
 
 use common::*;
+use core::assert_matches;
 use mirrord_config::{MIRRORD_LAYER_INTPROXY_ADDR, util::VecOrSingle};
 use mirrord_layer_tests::{Layer, TestIntProxy};
+use mirrord_protocol::{
+    ClientMessage, DaemonMessage, FileRequest, FileResponse,
+    file::{FchmodRequest, OpenFileRequest, OpenFileResponse},
+};
+use procfs::process::{FDTarget, Process};
 use rstest::rstest;
 use tempfile::TempDir;
 use tokio::{net::TcpListener, task::JoinHandle};
@@ -100,6 +108,66 @@ impl SameFile {
     }
 }
 
+/// When a skipped process calls `fchmodat2(fd, "", mode, AT_EMPTY_PATH)`, as `fchmod(fd)` does, on
+/// the dummy of a remote file that it inherited, the call changes the remote file rather than the
+/// dummy's memfd.
+#[tokio::test(flavor = "multi_thread")]
+async fn skipped_processes_change_inherited_remote_files() {
+    const FD: u64 = 0x5a;
+
+    let same = SameFile::new();
+    let local_mode = fs::metadata(same.path()).unwrap().permissions().mode() & 0o7777;
+    let program = app("remote_files", "chmod-fd", Flavor::Glibc);
+    let path = same.path();
+    let (mut intproxy, output) = same
+        .start(
+            [
+                OsStr::new("sh"),
+                OsStr::new("-c"),
+                OsStr::new(r#"exec 3< "$1" && exec "$2" 3 600"#),
+                OsStr::new("sh"),
+                path.as_os_str(),
+                program.as_os_str(),
+            ],
+            &program.file_name().unwrap().to_string_lossy(),
+        )
+        .await;
+
+    let message = intproxy.consume_xstats().await;
+    assert_matches!(
+        &message,
+        ClientMessage::FileRequest(FileRequest::Open(OpenFileRequest { path: opened, .. }))
+            if *opened == path,
+        "the shell should open the file"
+    );
+    intproxy
+        .send(DaemonMessage::File(FileResponse::Open(Ok(
+            OpenFileResponse { fd: FD },
+        ))))
+        .await;
+    let message = intproxy.consume_xstats().await;
+    assert_eq!(
+        message,
+        ClientMessage::FileRequest(FileRequest::Fchmod(FchmodRequest {
+            fd: FD,
+            mode: 0o600
+        })),
+        "the skipped program's fchmod should change the remote file"
+    );
+    intproxy
+        .send(DaemonMessage::File(FileResponse::Fchmod(Ok(()))))
+        .await;
+
+    let output = intproxy.serve_files(&[], output).await.unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "CHMOD OK\n");
+    let mode = fs::metadata(same.path()).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(
+        mode, local_mode,
+        "the mode of the local file shouldn't change"
+    );
+}
+
 /// A process that executes another program from a thread other than its main thread gets the
 /// decision for the new program, even when the main thread keeps making syscalls until
 /// the exec ends it, so that the supervisor sees these syscalls before the exec completes. The
@@ -156,4 +224,44 @@ async fn decisions(#[case] program: &str, #[case] skipped: &str, #[case] expecte
     let output = SameFile::new().run(program, skipped).await;
     assert!(output.status.success(), "{output:?}");
     assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+}
+
+/// The supervisor forgets a process that fails to execute a program and that its parent reaps
+/// without another trapped syscall, rather than keeping a pidfd of the process until the program
+/// exits.
+#[test]
+fn failed_execs_of_reaped_children_are_forgotten() {
+    const EXECS: usize = 100;
+
+    let dir = RunDir::new();
+    let script = format!(
+        "for i in $(seq {EXECS}); do env /nonexistent/mirrord-test 2> /dev/null; done; \
+         echo done > done; sleep 10"
+    );
+    let running = dir.start(dir.command(["sh", "-c", &script]));
+    let done = wait_until(Duration::from_secs(20), || {
+        dir.path().join("done").exists().then_some(())
+    });
+    let pidfds = running
+        .supervisor()
+        .and_then(|supervisor| {
+            Process::new(supervisor.as_raw())
+                .and_then(|supervisor| supervisor.fd())
+                .ok()
+        })
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|fd| matches!(&fd.target, FDTarget::AnonInode(inode) if inode == "[pidfd]"))
+        .count();
+    let outcome = running.kill();
+
+    assert!(
+        done.is_some(),
+        "the program didn't finish its execs\n{outcome}"
+    );
+    assert!(
+        pidfds < EXECS / 2,
+        "the supervisor should forget the failed execs, and holds {pidfds} pidfds"
+    );
 }
