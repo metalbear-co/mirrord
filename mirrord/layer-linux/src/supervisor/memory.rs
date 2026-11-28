@@ -4,9 +4,9 @@
 //! These take a pid, not a pidfd (there is no pidfd variant as of Linux 7.0), so the thread's tid
 //! could be reused between the trap and the access. Callers must check
 //! [`Listener::is_valid`](super::notify::Listener::is_valid) after a read and right before a
-//! write, which proves that the tid still belongs to the trapped thread. The trapped thread
-//! itself doesn't run until the supervisor replies, so only the program's other threads may
-//! change the memory meanwhile.
+//! write, which proves that the tid still belongs to the trapped thread (see
+//! [`Call::ensure_valid`](super::Call::ensure_valid)). The trapped thread itself doesn't run until
+//! the supervisor replies, so only the program's other threads may change the memory meanwhile.
 //! Yama (`ptrace_scope=1`) allows the access because the supervisor is an ancestor of every
 //! process of the program.
 //!
