@@ -86,6 +86,9 @@ pub(crate) struct Handover {
     /// The number of the descriptor of a pidfd of the wrapper, see [`jobs`].
     pub wrapper_pidfd: RawFd,
 
+    /// The number of the descriptor of the wrapper's connection to the intproxy, see [`proxy`].
+    pub intproxy: RawFd,
+
     /// The wrapper's process group, which the program joins.
     pub pgid: libc::pid_t,
 
@@ -101,6 +104,9 @@ struct FromWrapper {
 
     /// A pidfd of the wrapper, see [`Handover::wrapper_pidfd`].
     wrapper: OwnedFd,
+
+    /// The wrapper's connection to the intproxy, see [`Handover::intproxy`].
+    intproxy: OwnedFd,
 
     /// The wrapper's `ITIMER_REAL`, see [`Handover::real_timer`].
     real_timer: Option<RealTimer>,
@@ -126,6 +132,7 @@ impl FromWrapper {
         };
         let status = take(handover.status, "status channel")?;
         let wrapper = take(handover.wrapper_pidfd, "wrapper's pidfd")?;
+        let intproxy = take(handover.intproxy, "intproxy connection")?;
 
         // SAFETY: the caller guarantees that no other thread reads the environment.
         unsafe { std::env::remove_var(HANDOVER_ENV) };
@@ -133,6 +140,7 @@ impl FromWrapper {
         let from_wrapper = Self {
             pgid: handover.pgid,
             wrapper,
+            intproxy,
             real_timer: handover.real_timer,
         };
 

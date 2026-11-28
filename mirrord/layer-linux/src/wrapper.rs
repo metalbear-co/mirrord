@@ -2,6 +2,9 @@
 //!
 //! The wrapper:
 //!
+//! - connects to the intproxy at `MIRRORD_LAYER_INTPROXY_ADDR`, the variable that the CLI sets for
+//!   the `LD_PRELOAD` layer too, so that the user sees right away when the intproxy can't be
+//!   reached;
 //! - runs the supervisor as its child, with the same executable, in a process group of its own,
 //!   see [`Supervisor::spawn`]. The supervisor later leaves the group for a session of its own,
 //!   see `supervisor::jobs`;
@@ -90,6 +93,7 @@
 use std::{
     ffi::OsString,
     io, mem,
+    net::{SocketAddr, TcpStream},
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
         unix::process::CommandExt,
@@ -98,8 +102,9 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use mirrord_command::resolve_command;
+use mirrord_config::MIRRORD_LAYER_INTPROXY_ADDR;
 use nix::{
     errno::Errno,
     poll::{PollFd, PollFlags, PollTimeout, poll},
@@ -190,6 +195,7 @@ fn run(
 ) -> anyhow::Result<i32> {
     tracing::info!(?command, "wrapper starting");
 
+    let intproxy = connect_intproxy().context("failed to connect to the intproxy")?;
     let (status, supervisor_status) =
         status::pair().context("failed to create the status channel")?;
     let own_pidfd = pidfd_open(rustix::process::getpid(), PidfdFlags::empty())
@@ -201,6 +207,7 @@ fn run(
         sys::original_sigmask(),
         Inherited {
             status: supervisor_status,
+            intproxy: intproxy.into(),
             wrapper_pidfd: own_pidfd,
             real_timer,
         },
@@ -259,10 +266,33 @@ fn run(
     }
 }
 
+/// Connects to the intproxy at the address in `MIRRORD_LAYER_INTPROXY_ADDR`.
+fn connect_intproxy() -> anyhow::Result<TcpStream> {
+    /// How long the wrapper waits for the intproxy to accept its connection.
+    const INTPROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+    let address = std::env::var(MIRRORD_LAYER_INTPROXY_ADDR).map_err(|_| {
+        anyhow!("{MIRRORD_LAYER_INTPROXY_ADDR} isn't set, run the program with mirrord")
+    })?;
+    let address: SocketAddr = address
+        .parse()
+        .with_context(|| format!("invalid {MIRRORD_LAYER_INTPROXY_ADDR} {address:?}"))?;
+
+    let stream = TcpStream::connect_timeout(&address, INTPROXY_CONNECT_TIMEOUT)?;
+    // The supervisor's requests are small and wait for their responses, as the `LD_PRELOAD`
+    // layer's do.
+    stream.set_nodelay(true)?;
+
+    Ok(stream)
+}
+
 /// What the wrapper passes to the supervisor alone, see [`Supervisor::spawn`].
 struct Inherited {
     /// The supervisor's end of the status channel.
     status: SupervisorEnd,
+
+    /// The connection to the intproxy.
+    intproxy: OwnedFd,
 
     /// A pidfd of the wrapper, which the supervisor watches, so that it kills the program when the
     /// wrapper dies first, see `supervisor::jobs`.
@@ -312,10 +342,12 @@ impl Supervisor {
         let forwarded = sigset_of(forwarded_signals());
 
         let status = inherited.status.as_fd().as_raw_fd();
+        let intproxy = inherited.intproxy.as_raw_fd();
         let wrapper_pidfd = inherited.wrapper_pidfd.as_raw_fd();
         let handover = Handover {
             status,
             wrapper_pidfd,
+            intproxy,
             pgid: pgid.as_raw(),
             real_timer: inherited.real_timer,
         };
@@ -347,7 +379,7 @@ impl Supervisor {
                     return Err(io::Error::last_os_error());
                 }
 
-                for fd in [status, wrapper_pidfd] {
+                for fd in [status, intproxy, wrapper_pidfd] {
                     Errno::result(libc::fcntl(fd, libc::F_SETFD, 0))?;
                 }
                 Ok(())

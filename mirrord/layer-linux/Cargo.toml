@@ -18,6 +18,7 @@ workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 mirrord-command.workspace = true
+mirrord-config.workspace = true
 mirrord-intproxy-protocol.workspace = true
 mirrord-layer-lib.workspace = true
 mirrord-protocol.workspace = true
