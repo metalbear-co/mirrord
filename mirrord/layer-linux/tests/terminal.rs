@@ -30,8 +30,11 @@ use mirrord_command::resolve_command;
 use nix::{
     fcntl::{OFlag, open},
     pty::{grantpt, posix_openpt, ptsname_r, unlockpt},
-    sys::stat::Mode,
-    unistd::{Pid, setsid},
+    sys::{
+        signal::{Signal, kill},
+        stat::Mode,
+    },
+    unistd::{Pid, getpgid, setsid},
 };
 use procfs::process::Process;
 
@@ -375,4 +378,157 @@ fn ctrl_c_ctrl_z_fg() {
     let status = terminal.last_status();
     assert_eq!(status, 0, "the $? after quit\n{terminal}");
     terminal.finish();
+}
+
+/// `^\` kills the program with `SIGQUIT`, and bash reports it as it does without the layer. The
+/// program disables its core dumps, so that bash reports `Quit` with and without the layer. The
+/// wrapper kills itself without dumping core, so with the layer bash never reports
+/// `Quit (core dumped)`.
+#[test]
+fn ctrl_backslash_reports_as_without_layer() {
+    let mut terminal = Terminal::start();
+    let mut quit = |with_layer| {
+        let command = job_command(with_layer, "--no-core");
+        terminal.send_line(&command);
+        terminal.expect_ready();
+        terminal.send("\x1c");
+        let output = terminal.expect_prompt();
+        // The report leaves out the command line, which bash repeats after the reason.
+        let report = output
+            .lines()
+            .find(|line| line.contains("Quit"))
+            .unwrap_or_else(|| {
+                panic!("bash didn't report the SIGQUIT, its output: {output:?}\n{terminal}")
+            })
+            .replace(&command, "")
+            .trim()
+            .to_owned();
+        (report, terminal.last_status())
+    };
+    let without_layer = quit(false);
+    let with_layer = quit(true);
+    assert_eq!(
+        with_layer, without_layer,
+        "bash should report the program's death with the layer as without it\n{terminal}"
+    );
+    assert_eq!(
+        with_layer.1,
+        128 + libc::SIGQUIT,
+        "the $? of the program that SIGQUIT killed\n{terminal}"
+    );
+    terminal.finish();
+}
+
+/// A program under the layer reads what the user types in the terminal.
+#[test]
+fn reads_from_terminal() {
+    let mut terminal = Terminal::start();
+    terminal.send_line(&format!(
+        "{} layer-linux wrapper -- head -n1",
+        shell_quote(&cli())
+    ));
+
+    // The test types only once `head` waits for input, so that bash doesn't read the line.
+    let head = wait_until(TERMINAL_TIMEOUT, || {
+        descendants(terminal.shell_pid()).into_iter().find(|&pid| {
+            Process::new(pid.as_raw())
+                .and_then(|process| process.stat())
+                .is_ok_and(|stat| stat.comm == "head" && stat.state == 'S')
+        })
+    });
+    assert!(
+        head.is_some(),
+        "`head` didn't start and wait for the terminal\n{terminal}"
+    );
+
+    terminal.send_line("typed-input-42");
+    // The terminal echoes the line, and then `head` prints it.
+    terminal.expect("typed-input-42");
+    terminal.expect("typed-input-42");
+    terminal.expect_prompt();
+    let status = terminal.last_status();
+    assert_eq!(status, 0, "the $? after head\n{terminal}");
+    terminal.finish();
+}
+
+/// `kill -TERM <wrapper>` from outside the job reaches the program once.
+#[test]
+fn sigterm_to_wrapper_reaches_program_once() {
+    let mut terminal = Terminal::start();
+    terminal.send_line(&job_command(true, ""));
+    let (program, _) = terminal.expect_ready();
+    let (wrapper, _) = terminal.layer_pids(program);
+
+    if let Err(error) = kill(wrapper, Signal::SIGTERM) {
+        panic!("kill: {error}\n{terminal}");
+    }
+    terminal.expect("SIGNAL int=0 term=1");
+    terminal.send_line("stat");
+    terminal.expect("STAT ok");
+    terminal.send_line("count");
+    terminal.expect("COUNT int=0 term=1");
+
+    terminal.send_line("quit");
+    terminal.expect_prompt();
+    let status = terminal.last_status();
+    assert_eq!(status, 0, "the $? after quit\n{terminal}");
+    terminal.finish();
+}
+
+/// A `^C` that the terminal sends while the program starts reaches the program. This holds even
+/// when the `^C` comes before the program has joined the job, and the wrapper reads the `^C` only
+/// after the supervisor has reported the program's start.
+///
+/// The wrapper runs in a session of its own, with the pseudo-terminal as its controlling terminal.
+/// The test stops the wrapper as soon as the wrapper has started the supervisor, and types `^C`,
+/// which then reaches only the wrapper. Once the program has joined the job, the test continues the
+/// wrapper, so that the wrapper reads the start and the `^C` together.
+#[test]
+fn ctrl_c_during_startup_reaches_the_program() {
+    let (master, slave) = open_pty();
+    let dir = RunDir::new();
+    let mut command = wrapper(["sleep", "30"]);
+    command
+        .current_dir(dir.path())
+        .stdin(Stdio::null())
+        .stdout(File::create(dir.path().join("stdout")).unwrap())
+        .stderr(File::create(dir.path().join("stderr")).unwrap());
+    // The test keeps the slave open: the kernel disassociates a terminal whose slave is closed
+    // from its session.
+    let slave_fd = slave.as_raw_fd();
+    // SAFETY: the hook only makes async-signal-safe calls.
+    unsafe {
+        command.pre_exec(move || {
+            setsid()?;
+            set_controlling_terminal(slave_fd, 0)?;
+            Ok(())
+        });
+    }
+    let running = dir.start(command);
+    let wrapper = running.pid;
+
+    // The loop spins rather than polling with `wait_until`, whose interval would often miss the
+    // startup.
+    let deadline = Instant::now() + TERMINAL_TIMEOUT;
+    while children(wrapper).next().is_none() && Instant::now() < deadline {
+        thread::yield_now();
+    }
+    kill(wrapper, Signal::SIGSTOP).expect("stop the wrapper");
+    unsafe { send_terminal_signal(master.as_raw_fd(), libc::SIGINT) }.expect("type ^C");
+    wait_until(TERMINAL_TIMEOUT, || {
+        descendants(wrapper)
+            .into_iter()
+            .any(|pid| getpgid(Some(pid)) == Ok(wrapper))
+            .then_some(())
+    })
+    .expect("the program didn't join the job");
+    // The supervisor reports the start right after the program has joined the job. Nothing shows
+    // that it did, and when the wrapper reads the start alone, the test passes anyway.
+    thread::sleep(Duration::from_millis(100));
+    kill(wrapper, Signal::SIGCONT).expect("continue the wrapper");
+
+    running
+        .timeout(TERMINAL_TIMEOUT)
+        .wait()
+        .expect_signal(Signal::SIGINT);
 }
