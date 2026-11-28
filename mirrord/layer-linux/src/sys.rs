@@ -65,6 +65,73 @@ pub fn pidfd_send_signal(pidfd: BorrowedFd<'_>, signal: libc::c_int) -> io::Resu
     Ok(())
 }
 
+/// The sender and the value of a signal that a process queued with `sigqueue(3)`.
+#[derive(Debug, Clone, Copy)]
+pub struct Queued {
+    pub pid: libc::pid_t,
+    pub uid: libc::uid_t,
+
+    /// The `sigval`, as its pointer, which holds all its bits.
+    pub value: u64,
+}
+
+/// `pidfd_send_signal(2)` of a signal with the `siginfo_t` of `sigqueue(3)`: the receiver gets the
+/// signal as if `queued.pid` had queued it itself.
+///
+/// The kernel takes the sender from a `siginfo_t` whose code is `SI_QUEUE`, as it does for
+/// `rt_sigqueueinfo(2)`, which `sigqueue` makes.
+pub fn pidfd_send_queued_signal(
+    pidfd: BorrowedFd<'_>,
+    signal: libc::c_int,
+    queued: Queued,
+) -> io::Result<()> {
+    /// The start of the kernel's `siginfo_t` for `SI_QUEUE`.
+    #[repr(C)]
+    struct QueuedSiginfo {
+        signo: libc::c_int,
+        errno: libc::c_int,
+        code: libc::c_int,
+
+        /// The member `_rt` of the union `_sifields`, after a gap, because the union holds pointers.
+        rt: Rt,
+    }
+
+    #[repr(C)]
+    struct Rt {
+        pid: libc::pid_t,
+        uid: libc::uid_t,
+        value: *mut libc::c_void,
+    }
+
+    // SAFETY: a zeroed `siginfo_t` is a valid value.
+    let mut info: libc::siginfo_t = unsafe { mem::zeroed() };
+    let start = QueuedSiginfo {
+        signo: signal,
+        errno: 0,
+        code: libc::SI_QUEUE,
+        rt: Rt {
+            pid: queued.pid,
+            uid: queued.uid,
+            value: queued.value as *mut libc::c_void,
+        },
+    };
+    const { assert!(mem::size_of::<QueuedSiginfo>() <= mem::size_of::<libc::siginfo_t>()) };
+    // SAFETY: the start fits in `info`, which is aligned for a pointer like the start.
+    unsafe { std::ptr::write((&raw mut info).cast::<QueuedSiginfo>(), start) };
+
+    Errno::result(unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            pidfd.as_raw_fd(),
+            signal,
+            &raw const info,
+            0,
+        )
+    })?;
+
+    Ok(())
+}
+
 /// The disposition of `SIGPIPE` that this process was executed with, see [`original_sigpipe`].
 static ORIGINAL_SIGPIPE: AtomicUsize = AtomicUsize::new(libc::SIG_DFL);
 
