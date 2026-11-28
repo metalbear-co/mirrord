@@ -111,6 +111,26 @@ impl RuntimeCommandBuilder {
         }
     }
 
+    /// Replaces the image's entrypoint.
+    pub fn add_entrypoint(&mut self, entrypoint: &str) {
+        match self.runtime {
+            ContainerRuntime::Podman | ContainerRuntime::Docker | ContainerRuntime::Nerdctl => {
+                self.push_arg("--entrypoint");
+                self.push_arg(entrypoint);
+            }
+        }
+    }
+
+    /// Adds the Linux capability `capability`, like `SYS_PTRACE`, to the container.
+    pub fn add_capability(&mut self, capability: &str) {
+        match self.runtime {
+            ContainerRuntime::Podman | ContainerRuntime::Docker | ContainerRuntime::Nerdctl => {
+                self.push_arg("--cap-add");
+                self.push_arg(capability);
+            }
+        }
+    }
+
     pub fn add_platform<P>(&mut self, platform: P)
     where
         P: Into<String>,
