@@ -45,6 +45,10 @@
 //!   remote paths local, as in the `LD_PRELOAD` layer. The kernel allows them on a descriptor that
 //!   is open only for reading, and the dummy doesn't record whether the configuration keeps a
 //!   write to its path local.
+//! - `getdents64` and `getdents` on the dummies of directories (`ReadDirRequest`, after `.` and
+//!   `..`, which the supervisor makes up). The `d_off` of an entry is the index of the next entry.
+//!   `lseek` on these dummies, with `SEEK_SET` or `SEEK_CUR`, starts the stream again
+//!   (`FdOpenDirRequest`) and skips to the offset, for `rewinddir` and `seekdir`.
 //! - `mmap` of a dummy, private, or shared and read-only: the supervisor fills the mapped range of
 //!   the memfd with the file's content through the anchor, and the syscall then continues. A
 //!   shared mapping of a dummy that the program opened writable fails with `ENODEV`, even without
@@ -82,9 +86,10 @@
 //! read is short. Signals don't interrupt reads and writes: the supervisor holds the thread until
 //! the syscall completes, and the thread gets its signals right after the reply (see
 //! [`Call::handle_file`]). The supervisor writes the results into the program's memory when it
-//! delivers the reply (see [`super::Reply`]), except for the data of the reads. It writes those
-//! while it still holds the cursor, so that the bytes that a partly unmapped buffer doesn't take
-//! stay to be read again, as in the kernel.
+//! delivers the reply (see [`super::Reply`]), except for the data of the reads and the entries of
+//! `getdents`. It writes those while it still holds the cursor or the directory stream, so that
+//! the bytes or entries that a partly unmapped buffer doesn't take stay to be read again, as in
+//! the kernel.
 //!
 //! An error of the intproxy becomes the errno that the intproxy reports. Every request has a
 //! deadline ([`ProxyClient::request_in_time`]), after which the syscall fails with `EIO`.
@@ -462,7 +467,10 @@ impl Remote {
             | libc::SYS_fgetxattr
             | libc::SYS_fsetxattr
             | libc::SYS_flistxattr
-            | libc::SYS_fremovexattr => 0,
+            | libc::SYS_fremovexattr
+            | libc::SYS_getdents64 => 0,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_getdents => 0,
             libc::SYS_fcntl if call.arg(1) as i32 == libc::F_SETFL => 0,
             libc::SYS_mmap => {
                 if call.arg(3) as i32 & libc::MAP_ANONYMOUS != 0 {
@@ -596,6 +604,15 @@ impl Remote {
                     ])
                 };
                 futimens(times).await?
+            }
+            libc::SYS_getdents64 => {
+                self.getdents(call, dummy, arg(1), arg(2) as u32 as usize, false)
+                    .await?
+            }
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_getdents => {
+                self.getdents(call, dummy, arg(1), arg(2) as u32 as usize, true)
+                    .await?
             }
             libc::SYS_mmap => self.mmap(call, dummy).await?,
             libc::SYS_fcntl => dummy.set_status(call).into(),

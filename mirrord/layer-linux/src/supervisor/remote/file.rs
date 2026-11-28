@@ -349,6 +349,10 @@ impl Remote {
     }
 
     pub(super) async fn lseek(&self, dummy: &Dummy, offset: i64, whence: i32) -> CallResult<i64> {
+        if let Some(dir) = &dummy.dir {
+            return self.lseek_dir(dummy, dir, offset, whence).await;
+        }
+
         let _cursor = dummy.cursor.lock().await;
         let seek_from = match whence {
             libc::SEEK_SET if offset < 0 => return Err(Errno::EINVAL.into()),
