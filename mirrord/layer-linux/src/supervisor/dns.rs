@@ -19,6 +19,15 @@
 //! logic stays intact: its timeouts, its attempts, `rotate`, and the failover to the next
 //! nameserver on errors or silence.
 //!
+//! The resolvers talk to the nameservers in different ways, and the redirection covers them all:
+//!
+//! - glibc and Go connect a UDP socket to the nameserver.
+//! - musl sends with `sendto` on an unconnected socket, and drops the replies whose source isn't
+//!   the nameserver. So the supervisor puts the magic nameserver in place of the server's address
+//!   as the source of the replies (see [`super::net`]).
+//! - glibc and Go use TCP with `options use-vc`, and the resolvers fall back to TCP when a reply
+//!   is truncated.
+//!
 //! # The real `resolv.conf`
 //!
 //! The supervisor reads the real `resolv.conf` again when it changes, because a VPN, for example,

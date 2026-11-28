@@ -82,10 +82,11 @@ pub(super) fn deadline_errno(protocol: NetProtocol) -> i32 {
     }
 }
 
-/// Where the traffic to a remote address really goes, from the intproxy.
+/// Where the traffic to a remote address or to a magic nameserver really goes: to the local
+/// address that the intproxy gave, or to the DNS server.
 #[derive(Debug, Clone, Copy)]
 struct Resolved {
-    /// The local address of the remote address.
+    /// The local address of the remote address, or the endpoint of the DNS server.
     real: SocketAddr,
 
     /// The intproxy's id of the connection, which the supervisor closes with the socket. [`None`]
@@ -205,7 +206,8 @@ impl Net {
 
     /// Returns the local address that the datagrams of `socket` to the remote address `fake` go
     /// to, and asks the intproxy for it the first time, see the module's docs and
-    /// [`SocketState::route_to`]. `wait` is how the send waits.
+    /// [`SocketState::route_to`]. `wait` is how the send waits. The datagrams to a magic
+    /// nameserver go to the DNS server.
     ///
     /// [`SocketState::route_to`]: super::SocketState::route_to
     pub(super) async fn route(
@@ -215,8 +217,17 @@ impl Net {
         fake: SocketAddr,
         wait: Wait,
     ) -> CallResult<SocketAddr> {
+        let dns = self
+            .dns_route(fake)
+            .map(|route| route.endpoint(NetProtocol::Datagrams));
         let known = self.update(socket, |state| {
             if let Some(real) = state.route_to(fake) {
+                return Some(Ok(real));
+            }
+            if let Some(real) = dns {
+                if let Some(conn_id) = state.add_route(fake, real, None) {
+                    self.proxy.notify(OutgoingConnCloseRequest { conn_id });
+                }
                 return Some(Ok(real));
             }
             state.routing.get(&fake).cloned().map(Err)
@@ -237,10 +248,31 @@ impl Net {
             }
         };
 
+        if dns.is_some() {
+            self.admit_dns_client(socket, NetProtocol::Datagrams)?;
+        }
+
         match pending {
             Ok(real) => Ok(real),
             Err(pending) => Ok(wait.run(call, libc::EAGAIN, completed(pending)).await??),
         }
+    }
+
+    /// Lets the DNS server answer the queries of `socket`, of `protocol`, see [`DnsClients`].
+    /// Binds the socket first when it isn't bound, as the kernel binds it for its first send or
+    /// connect, so that the server knows the socket's port before the first query arrives.
+    ///
+    /// [`DnsClients`]: super::super::dns::DnsClients
+    fn admit_dns_client(&self, socket: &Socket, protocol: NetProtocol) -> io::Result<()> {
+        let Some(dns) = &self.dns else {
+            return Ok(());
+        };
+
+        let local = socket.bind_if_unbound()?;
+        self.mark_bound(socket.cookie);
+        dns.clients.admit(socket.cookie, protocol, local);
+
+        Ok(())
     }
 
     /// Starts the request of the route of the datagrams of the socket with `cookie` to `fake`, see
@@ -414,7 +446,10 @@ impl Net {
         // With `tcp_ping4_mock`, the supervisor answers the connects to port 7 itself, without
         // connecting, for the health checks of `ping4` over TCP, as the `LD_PRELOAD` layer does.
         let ping = self.setup.experimental().tcp_ping4_mock && fake.addr.port() == 7;
+        // A magic nameserver is a loopback address, but its traffic goes to the DNS server, even
+        // when the program listens on the nameservers' port itself.
         if !ping
+            && self.dns_route(fake.addr).is_none()
             && let Some(listener) = self.own_listener(fake.addr)
             && let Some(socket) = call.take_socket_or_continue(Some(Type::STREAM))
             && socket.accepts(&fake)
@@ -498,6 +533,37 @@ impl Net {
             Destination::Local => return self.connect_locally(call, &socket, &address).await,
             Destination::LocalByName { hostname: name } => {
                 let result = self.connect_by_name(call, &socket, fake, &name, wait).await;
+                return Ok(Some(Response::from_result(result)));
+            }
+            // The DNS server needs no intproxy request, so the supervisor connects the socket to
+            // the server's endpoint right away, and a blocking call waits for the connection as a
+            // native `connect` does.
+            Destination::Dns(route) => {
+                self.update(&socket, |state| match &state.connecting {
+                    Some(connecting) if stream && connecting.is_running() => {
+                        Err(io::Error::from(Errno::EALREADY))
+                    }
+                    _ => Ok(()),
+                })?;
+                self.admit_dns_client(&socket, protocol)?;
+
+                let resolved = Resolved {
+                    real: route.endpoint(protocol),
+                    connection: None,
+                    local: None,
+                };
+                let result = self.connect_resolved(&socket, fake, None, Ok(resolved), false);
+
+                let result = match result {
+                    Err(libc::EINPROGRESS) if wait.is_blocking() => {
+                        let to = sys::sockaddr_for(route.endpoint(protocol), socket.family);
+                        socket
+                            .connect_waiting(call, &to, wait, || {})
+                            .await
+                            .map(|()| 0)
+                    }
+                    result => result.map_err(|error| io::Error::from_raw_os_error(error).into()),
+                };
                 return Ok(Some(Response::from_result(result)));
             }
         }
@@ -686,10 +752,10 @@ impl Net {
     /// later connect on the socket superseded the connect `id`. Returns the result of the kernel's
     /// `connect`, which doesn't block, see [`Socket::connect_nonblocking`].
     ///
-    /// A stream connect may return `EINPROGRESS`, for example when the intproxy's listener has a
-    /// full backlog, and a blocking call then waits for the connect. When `blocking` is set, the
-    /// connect runs in the background for a blocking call, and stays in
-    /// [`super::SocketState::connecting`] until [`Self::await_connected`] is done.
+    /// A stream connect may return `EINPROGRESS`, for example when the listener of the intproxy
+    /// or of the DNS server has a full backlog, and a blocking call then waits for the connect.
+    /// When `blocking` is set, the connect runs in the background for a blocking call, and stays
+    /// in [`super::SocketState::connecting`] until [`Self::await_connected`] is done.
     ///
     /// `id` is [`None`] for a connect that the program's call runs itself rather than in the
     /// background. Such a connect replaces the connect that is still running, and its call

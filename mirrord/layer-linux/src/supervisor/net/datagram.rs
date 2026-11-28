@@ -5,7 +5,9 @@
 //! `recvmsg` and `recvmmsg` that ask for the source on the datagram sockets that may receive from
 //! the remote (see [`Net::receiving_socket`]), to put the remote address in place of the
 //! intproxy's as the source of the datagrams. Both the sends and the receives wait like the native
-//! calls, see [`super::Wait`].
+//! calls, see [`super::Wait`]. The supervisor treats the datagrams to a magic nameserver the same
+//! way: they go to the DNS server, and their replies come from the magic nameserver, see
+//! [`super::super::dns`].
 
 use std::{
     io::{self, IoSlice},
@@ -114,9 +116,10 @@ impl Net {
         Ok(Some((socket, dest.addr, wait)))
     }
 
-    /// Fails a send on a stream socket with `MSG_FASTOPEN` to a remote address `dest`, because the
-    /// kernel would connect the socket to the address directly, without the intproxy. Without
-    /// `MSG_FASTOPEN`, a stream send ignores its address.
+    /// Fails a send on a stream socket with `MSG_FASTOPEN` to a remote address or to a magic
+    /// nameserver `dest`, because the kernel would connect the socket to the address directly,
+    /// without the intproxy or the DNS server. Without `MSG_FASTOPEN`, a stream send ignores its
+    /// address.
     async fn reject_remote_fastopen(
         &self,
         call: &Call,
@@ -145,7 +148,7 @@ impl Net {
         Ok(())
     }
 
-    /// Executes a `sendto` to a remote address, see the module's docs.
+    /// Executes a `sendto` to a remote address or to a magic nameserver, see the module's docs.
     /// Returns [`None`] for the other sends, which the kernel then executes, see [`Net::handle`].
     pub(super) async fn sendto(self: &Rc<Self>, call: &Call) -> CallResult<Option<Response>> {
         let flags = call.arg(3) as i32;
@@ -169,7 +172,7 @@ impl Net {
         Ok(Some(Response::from_result(result)))
     }
 
-    /// Executes a `sendmsg` to a remote address, see the module's docs.
+    /// Executes a `sendmsg` to a remote address or to a magic nameserver, see the module's docs.
     /// Returns [`None`] for the other sends, which the kernel then executes, see [`Net::handle`].
     pub(super) async fn sendmsg(self: &Rc<Self>, call: &Call) -> CallResult<Option<Response>> {
         let flags = call.arg(2) as i32;
@@ -193,8 +196,8 @@ impl Net {
     }
 
     /// Executes a `sendmmsg` on a datagram socket when one of its messages may go to a remote
-    /// address, see the module's docs. Returns [`None`] for the other calls, which the kernel then
-    /// executes, see [`Net::handle`].
+    /// address or to a magic nameserver, see the module's docs. Returns [`None`] for the other
+    /// calls, which the kernel then executes, see [`Net::handle`].
     pub(super) async fn sendmmsg(self: &Rc<Self>, call: &Call) -> CallResult<Option<Response>> {
         let base = call.arg(1);
         let count = (call.arg(2) as usize).min(UIO_MAXIOV);
@@ -267,7 +270,7 @@ impl Net {
                                 .destination(call, name.addr, Traffic::SendTo, wait, libc::EAGAIN)
                                 .await?
                             {
-                                Destination::Remote => {
+                                Destination::Remote | Destination::Dns(..) => {
                                     self.route(call, &socket, name.addr, wait).await?
                                 }
                                 Destination::Local | Destination::LocalByName { .. } => name.addr,

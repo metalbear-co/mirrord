@@ -14,6 +14,11 @@
 //!   supervisor fakes the remote peer in `getpeername`, and the pod's address in `getsockname`, as
 //!   the `LD_PRELOAD` layer does, and the remote address as the source of the datagrams that the
 //!   program receives from the remote (see [`datagram`]).
+//! - The same syscalls to a magic nameserver of the mocked `resolv.conf` go to the supervisor's DNS
+//!   server, without an intproxy request, and the supervisor fakes the magic nameserver as the
+//!   peer and as the source of the replies (see [`super::dns`]). The server answers only the
+//!   program's sockets, so it must know the port of each socket that sends it a query, and the
+//!   supervisor binds a socket that isn't bound yet before the socket's first query.
 //! - `bind` of a TCP socket to a port that the incoming configuration selects binds a similar
 //!   local address when the requested one is unavailable. `listen` subscribes the port in the
 //!   intproxy, and `accept` fakes the remote addresses of the connections (see [`incoming`]). The
@@ -96,6 +101,7 @@ use tokio::{io::Interest, sync::watch, time::Instant};
 use self::incoming::{Acceptor, Bound, Subscription, SubscriptionKey};
 use super::{
     Call,
+    dns::{DnsRoute, Redirection},
     notify::Response,
     proxy::ProxyClient,
     sockdiag::SockEvent,
@@ -211,7 +217,10 @@ impl SocketState {
     fn take_peer(&mut self) -> Option<u128> {
         let peer = self.peer.take()?;
         tracing::debug!(peer = %peer.remote, "dropping the socket's faked peer");
-        if let Some(real) = peer.real {
+        // A route to the DNS server may share the peer's local address, see `Self::route_to`.
+        if let Some(real) = peer.real
+            && !self.routes.values().any(|route| route.real == real)
+        {
             self.sources.remove(&real);
         }
 
@@ -469,6 +478,10 @@ pub struct Net {
     /// The supervisor's end of the status channel, for the user's warnings about the port
     /// subscriptions, see [`incoming`].
     status: Rc<SupervisorEnd>,
+
+    /// The redirection of the traffic to the magic nameservers of the mocked `resolv.conf` to the
+    /// DNS server, see [`super::dns`]. [`None`] when `feature.network.dns` is off.
+    dns: Option<Redirection>,
 }
 
 /// How a socket syscall completes, see [`Net::handle`].
@@ -765,14 +778,31 @@ fn is_connected_or_listening(sock: &SockRef<'_>) -> io::Result<bool> {
 
 impl Net {
     /// * `status` - see [`Self::status`].
-    pub fn new(setup: &'static LayerSetup, proxy: ProxyClient, status: Rc<SupervisorEnd>) -> Self {
+    /// * `dns` - see [`Self::dns`].
+    pub fn new(
+        setup: &'static LayerSetup,
+        proxy: ProxyClient,
+        status: Rc<SupervisorEnd>,
+        dns: Option<Redirection>,
+    ) -> Self {
         Self {
             sockets: RefCell::default(),
             subscriptions: RefCell::default(),
             proxy,
             setup,
             status,
+            dns,
         }
+    }
+
+    /// The route of the magic nameserver `magic`. [`None`] when `magic` isn't a magic nameserver.
+    fn dns_route(&self, magic: SocketAddr) -> Option<DnsRoute> {
+        self.dns
+            .as_ref()?
+            .routes
+            .iter()
+            .find(|route| route.magic == magic)
+            .copied()
     }
 
     fn sockets(&self) -> RefMut<'_, Sockets> {
@@ -846,7 +876,8 @@ impl Net {
     }
 
     /// Tears down the states of the destroyed sockets: closes their intproxy connections, undoes
-    /// their port subscriptions, and drops the connections that their accepts dequeued.
+    /// their port subscriptions, drops the connections that their accepts dequeued, and keeps the
+    /// DNS server from answering them, see [`super::dns::DnsClients`].
     pub fn on_sock_event(&self, event: SockEvent) {
         let mut sockets = self.sockets();
 
@@ -880,6 +911,9 @@ impl Net {
         // same address is sent after the release, see `incoming`.
         if let Some(key) = state.subscription {
             self.release_subscription(cookie, key);
+        }
+        if let Some(dns) = &self.dns {
+            dns.clients.forget(cookie);
         }
     }
 
