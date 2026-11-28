@@ -1,0 +1,11 @@
+{
+    "feature": {
+        "network": {
+            "outgoing": {
+                "filter": {
+                    "remote": ["[::ffff:c000:200]/120"]
+                }
+            }
+        }
+    }
+}

@@ -274,6 +274,25 @@ TESTS = {
             "outgoing_filter_remote_incomplete.json",
         ],
     },
+    "outgoing_traffic": {
+        "apps": [
+            "outgoing-traffic:connect",
+            "outgoing-traffic:http",
+            "outgoing-traffic:ipv6-socket",
+            "outgoing-traffic:udp-connected",
+            "outgoing-traffic:udp-unconnected",
+            "outgoing-traffic:unix-stream",
+        ],
+        "configs": [
+            "outgoing_filter_local.json",
+            "outgoing_filter_local_hostname.json",
+            "outgoing_filter_remote_hostname.json",
+            "outgoing_filter_remote_ipv4_mapped.json",
+            "outgoing_ignore_localhost.json",
+            "unix_streams.json",
+        ],
+        "target_compatible_with": LINUX_ONLY,
+    },
     "port_mapping": {
         "apps": ["issue2058"],
         "configs": ["port_mapping.json"],
