@@ -13,6 +13,9 @@
 //! - that the names that stay local go to the machine's nameserver, over UDP, over TCP with
 //!   `options use-vc`, and after the failover from a silent nameserver to the next one, and that
 //!   the remote's names don't;
+//! - which `resolv.conf` the program reads: the mocked one, even through other paths to the file
+//!   and after the real one has changed, and the real one when the DNS is off or the process is
+//!   skipped, even when the supervisor can't read the real one;
 //! - that a raw query to a magic nameserver gets its response from that nameserver, and that a raw
 //!   query to the real nameserver stays local, even with `ignore_localhost` off;
 //! - many threads that resolve names at the same time;
@@ -26,9 +29,10 @@ mod common;
 #[path = "dns/nameserver.rs"]
 mod nameserver;
 
-use std::{ffi::OsStr, net::Ipv4Addr, path::PathBuf, process::Stdio};
+use std::{ffi::OsStr, net::Ipv4Addr, path::PathBuf, process::Stdio, time::Duration};
 
 use common::{app, cli, config};
+use itertools::Itertools;
 use mirrord_command::resolve_command;
 use mirrord_config::{
     LayerConfig, MIRRORD_LAYER_INTPROXY_ADDR,
@@ -41,7 +45,9 @@ use mirrord_protocol::{
     ClientMessage, DaemonMessage,
     tcp::{DaemonTcp, LayerTcp},
 };
-use nameserver::{LOCAL_HOSTNAME, LOCAL_IP, Nameserver, RESOLV_CONF_ENV};
+use nameserver::{
+    FIRST_IP, LOCAL_HOSTNAME, LOCAL_IP, Nameserver, RESOLV_CONF_ENV, SEARCH_DOMAIN, SECOND_IP,
+};
 use rstest::rstest;
 use tokio::net::TcpListener;
 
@@ -285,6 +291,202 @@ async fn query_magic_nameserver(#[values(Flavor::Glibc, Flavor::Musl)] flavor: F
     process
         .assert_stdout_contains(&format!("ANSWER {REMOTE_IP}\n"))
         .await;
+}
+
+// ------------------------------------------------------------------------------------------------
+// resolv.conf
+// ------------------------------------------------------------------------------------------------
+
+/// The `LINE` lines of the program `resolv-conf`, and its `LSTAT` and `READLINK` lines.
+async fn resolv_conf_lines(process: &TestProcess) -> (Vec<String>, Vec<String>) {
+    let stdout = process.get_stdout().await;
+    let lines = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("LINE "))
+        .map(str::to_owned)
+        .collect();
+    let link = stdout
+        .lines()
+        .filter(|line| line.starts_with("LSTAT ") || line.starts_with("READLINK "))
+        .map(str::to_owned)
+        .collect();
+
+    (lines, link)
+}
+
+/// The `LSTAT` and `READLINK` lines that the machine's `/etc/resolv.conf` gives.
+fn real_link() -> Vec<String> {
+    match std::fs::read_link("/etc/resolv.conf") {
+        Ok(target) => vec![
+            "LSTAT symlink".to_owned(),
+            format!("READLINK {}", target.display()),
+        ],
+        Err(..) => vec!["LSTAT file".to_owned()],
+    }
+}
+
+/// The program reads the mocked `resolv.conf`, with the settings of the real one, which the
+/// `resolv-conf` crate writes one option per line, and a magic nameserver, but `lstat`, `readlink`
+/// and an `O_PATH` open see the real file.
+#[rstest]
+#[tokio::test]
+async fn mocked_resolv_conf(#[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor) {
+    let setup = Setup::new();
+    let program = app("dns", "resolv-conf", flavor);
+    let (process, _) = setup.run_ok([program]).await;
+
+    let (lines, link) = resolv_conf_lines(&process).await;
+    assert_eq!(
+        lines,
+        [
+            "# The resolv.conf of the mirrord seccomp layer.".to_owned(),
+            "nameserver 127.53.53.53".to_owned(),
+            format!("search {SEARCH_DOMAIN}"),
+            "options timeout:2".to_owned(),
+            "options attempts:1".to_owned(),
+        ]
+    );
+    assert_eq!(link, real_link());
+}
+
+/// The program reads the machine's real `resolv.conf` when the DNS is off, even when the fs
+/// configuration sends the file to the remote, and when the process is skipped.
+#[rstest]
+#[tokio::test]
+async fn real_resolv_conf(#[values("dns-off", "dns-off-remote-file", "skipped")] case: &str) {
+    let mut setup = Setup::new();
+    match case {
+        "dns-off" => setup.config.feature.network.dns.enabled = false,
+        "dns-off-remote-file" => {
+            setup.config.feature.network.dns.enabled = false;
+            setup.config.feature.fs.read_only =
+                Some(VecOrSingle::Single("^/etc/resolv.conf$".to_owned()));
+        }
+        _ => {
+            setup.config.skip_processes = Some(VecOrSingle::Single("resolv-conf-glibc".to_owned()))
+        }
+    }
+    let program = app("dns", "resolv-conf", Flavor::Glibc);
+    let (process, _) = setup.run_ok([program]).await;
+
+    let (lines, link) = resolv_conf_lines(&process).await;
+    let real = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+    assert_eq!(lines, real.lines().collect_vec());
+    assert_eq!(link, real_link());
+}
+
+/// When the DNS is off, the program runs even if the supervisor can't read the real `resolv.conf`.
+/// The supervisor then reads the file only for the outgoing traffic (see
+/// `real_nameserver_stays_local`).
+#[rstest]
+#[tokio::test]
+async fn unreadable_resolv_conf(#[values(true, false)] outgoing: bool) {
+    let mut setup = Setup::new();
+    setup.config.feature.network.dns.enabled = false;
+    setup.config.feature.network.outgoing.tcp = outgoing;
+    setup.config.feature.network.outgoing.udp = outgoing;
+    // A directory stands for the real `resolv.conf`, because a read of it fails.
+    let unreadable = tempfile::tempdir().unwrap();
+    setup.resolv_conf = Some(unreadable.path().to_owned());
+
+    let program = app("dns", "resolv-conf", Flavor::Glibc);
+    setup.run_ok([program]).await;
+}
+
+/// The program reads the mocked `resolv.conf` even through other paths to the file: relative to
+/// a descriptor of `/etc`, the target of its symlinks, through `/proc/self/root`, and relative to
+/// the working directory `/etc`.
+#[rstest]
+#[tokio::test]
+async fn mocked_resolv_conf_paths(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    let setup = Setup::new();
+    let program = app("dns", "resolv-conf-paths", flavor);
+    let (process, _) = setup.run_ok([program]).await;
+
+    let stdout = process.get_stdout().await;
+    let nameservers = stdout
+        .lines()
+        .filter(|line| line.starts_with("NAMESERVER "))
+        .collect_vec();
+    assert_eq!(
+        nameservers,
+        ["dirfd", "target", "proc", "cwd"].map(|route| format!("NAMESERVER {route} 127.53.53.53"))
+    );
+}
+
+/// When the real `resolv.conf` changes during the run, as it does with a VPN, the supervisor reads
+/// it again. The cases check that:
+///
+/// - `forward`: the program's queries go to the new nameserver;
+/// - `mock`: the mocked `resolv.conf` has the new search domain;
+/// - `dns-off`: when the DNS is off, the queries to the new nameserver stay local, even with
+///   `ignore_localhost` off.
+///
+/// A shell runs the program once the test writes a line to its stdin, after the change.
+#[rstest]
+#[tokio::test]
+async fn resolv_conf_changes(#[values("forward", "mock", "dns-off")] case: &str) {
+    let mut setup =
+        Setup::with_nameserver(Nameserver::start_with_spare(OPTIONS)).local_dns_filter();
+    let port = setup.nameserver.address().port().to_string();
+    let local = format!("{LOCAL_HOSTNAME}={LOCAL_IP}");
+    let command = match case {
+        "forward" => vec![resolve(Flavor::Glibc).into_os_string(), local.into()],
+        "mock" => vec![app("dns", "resolv-conf", Flavor::Glibc).into_os_string()],
+        _ => {
+            setup.config.feature.network.dns.enabled = false;
+            setup.config.feature.network.outgoing.ignore_localhost = false;
+            vec![
+                app("dns", "query", Flavor::Glibc).into_os_string(),
+                SECOND_IP.to_string().into(),
+                port.into(),
+                LOCAL_HOSTNAME.into(),
+            ]
+        }
+    };
+
+    let shell = ["/bin/sh", "-c", "echo WAITING; read go; exec \"$@\"", "sh"];
+    let (mut process, mut intproxy) = setup
+        .start(shell.iter().map(Into::into).chain(command))
+        .await;
+    // The test intproxy answers the requests that the supervisor makes while the shell starts.
+    // The shell makes none once it waits for its stdin.
+    tokio::select! {
+        () = process.wait_for_line_stdout(Duration::from_secs(10), "WAITING") => {}
+        message = intproxy.try_recv() => panic!("unexpected message {message:?}"),
+    }
+    setup.nameserver.write_resolv_conf(&format!(
+        "search changed.test\noptions {OPTIONS}\nnameserver {SECOND_IP}\n"
+    ));
+    process.write_to_stdin(b"go\n").await;
+    assert_eq!(intproxy.try_recv().await, None);
+    process.wait_assert_success().await;
+
+    match case {
+        "forward" => {
+            assert_eq!(setup.nameserver.queries_to(FIRST_IP), [] as [String; 0]);
+            assert!(
+                setup
+                    .nameserver
+                    .queries_to(SECOND_IP)
+                    .contains(&LOCAL_HOSTNAME.to_owned()),
+                "the second nameserver should get the query"
+            );
+        }
+        "mock" => {
+            let (lines, _) = resolv_conf_lines(&process).await;
+            assert!(
+                lines.contains(&"search changed.test".to_owned()),
+                "the mocked resolv.conf should have the new search domain, and has {lines:?}"
+            );
+        }
+        _ => {
+            process
+                .assert_stdout_contains(&format!("ANSWER {LOCAL_IP}\n"))
+                .await;
+            assert_eq!(intproxy.resolved_names(), [] as [String; 0]);
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------------------------
