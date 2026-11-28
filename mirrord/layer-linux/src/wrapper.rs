@@ -1,9 +1,40 @@
 //! The wrapper role: what the user runs in place of the program.
 //!
-//! The wrapper executes the supervisor as its child, with the same executable, and exits with the
-//! supervisor's exit code, which is the program's.
+//! The wrapper:
+//!
+//! - runs the supervisor as its child, with the same executable, in a process group of its own,
+//!   see [`Supervisor::spawn`]. The supervisor later leaves the group for a session of its own,
+//!   see `supervisor::jobs`;
+//! - hands its `ITIMER_REAL` over to the program, see [`RealTimer`];
+//! - forwards the signals of [`forwarded_signals`] to the program, through the pidfd from
+//!   [`Status::Started`]. It doesn't forward three kinds of signals: the signals that the terminal
+//!   generated, because the program receives those directly as a member of the same process
+//!   group; the signals that the supervisor sent; and the signals that the kernel sent for the
+//!   wrapper's own syscalls, see [`Forwarder::handle`];
+//! - mirrors the program's stops ([`Status::Stopped`]) for the shell's job control, see below;
+//! - prints the errors and warnings that the supervisor reports ([`Status::Message`]);
+//! - exits as soon as the supervisor reports the program's exit, with the program's exit code. When
+//!   a signal killed the program, the wrapper kills itself with the same signal, without dumping
+//!   core, so that the shell reports the same death. When the signal doesn't kill the wrapper, it
+//!   exits with `128 + signal`, like the init process of a container does;
+//! - kills the program when the supervisor dies before it, because the program's trapped syscalls
+//!   would then fail with `ENOSYS`. The program's other processes, like daemons, keep running,
+//!   because only the supervisor knows them.
+//!
+//! The wrapper doesn't wait for the supervisor, which runs as long as any of the program's
+//! processes lives, daemons included.
 //!
 //! # Signals
+//!
+//! The wrapper has a single thread and doesn't use Tokio. It blocks the forwarded signals before it
+//! does anything else, so that none is lost, and reads them from a `signalfd`, which it polls
+//! together with the status channel. Threads inherit the signal mask, so a thread that the logger
+//! starts can't receive the signals either. The supervisor gets the signal mask that the wrapper
+//! was executed with, rather than the wrapper's, and passes it on to the program.
+//!
+//! The supervisor also inherits the dispositions that the wrapper was executed with, see
+//! [`Supervisor::spawn`]. So the wrapper restores the original dispositions of `SIGPIPE` (see
+//! [`sys::original_sigpipe`]), and of `SIGCHLD`, which the wrapper sets to its default action.
 //!
 //! A signal that a process queued with `sigqueue(3)` reaches the program with its value and its
 //! sender, as if the sender had queued it to the program itself. Every other signal that the
@@ -60,9 +91,11 @@ use std::{
     ffi::OsString,
     io, mem,
     os::{
-        fd::{AsFd, BorrowedFd, OwnedFd},
-        unix::process::{CommandExt, ExitStatusExt},
+        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+        unix::process::CommandExt,
     },
+    process::{Child, ExitStatus},
+    time::Duration,
 };
 
 use anyhow::Context;
@@ -73,14 +106,18 @@ use nix::{
     sys::{
         prctl,
         resource::{Resource, setrlimit},
-        signal::{SigSet, SigmaskHow, sigprocmask},
+        signal::{
+            SaFlags, SigAction, SigHandler, SigSet, SigmaskHow, Signal, sigaction, sigprocmask,
+        },
         signalfd::{self, SfdFlags},
     },
+    unistd::getpgrp,
 };
+use rustix::process::{PidfdFlags, pidfd_open};
 
 use crate::{
-    status::{Answer, ChannelError, Status, WrapperEnd},
-    supervisor::launch::RealTimer,
+    status::{self, Answer, ChannelError, Status, SupervisorEnd, WrapperEnd},
+    supervisor::{HANDOVER_ENV, Handover, launch::RealTimer},
     sys,
 };
 
@@ -113,9 +150,20 @@ fn forwarded_signals() -> impl Iterator<Item = libc::c_int> {
 ///   [`crate::Role::run`].
 /// * `command` - the program and its arguments.
 pub fn main(prefix: &[&str], command: Vec<OsString>) -> ! {
+    // This must run before the wrapper opens anything, see `ensure_stdio_open`. The signals are
+    // blocked before the logger can start a thread, see the module docs.
+    let started = sys::ensure_stdio_open().and_then(|()| {
+        let signals = SignalFd::new(forwarded_signals())?;
+        Ok((signals, RealTimer::take()?))
+    });
+
     mirrord_layer_lib::logging::init_tracing();
 
-    let code = match run(prefix, command) {
+    let result = match started {
+        Ok((signals, real_timer)) => run(prefix, command, &signals, real_timer),
+        Err(error) => Err(error.into()),
+    };
+    let code = match result {
         Ok(code) => code,
         Err(error) => {
             tracing::error!(
@@ -130,39 +178,205 @@ pub fn main(prefix: &[&str], command: Vec<OsString>) -> ! {
     std::process::exit(code)
 }
 
-fn run(prefix: &[&str], command: Vec<OsString>) -> anyhow::Result<i32> {
+/// Runs the supervisor, and then forwards signals until the program exits. Returns the wrapper's
+/// exit code.
+///
+/// * `real_timer` - the wrapper's `ITIMER_REAL`, which the program gets, if it was armed.
+fn run(
+    prefix: &[&str],
+    command: Vec<OsString>,
+    signals: &SignalFd,
+    real_timer: Option<RealTimer>,
+) -> anyhow::Result<i32> {
     tracing::info!(?command, "wrapper starting");
 
-    let sigpipe = sys::original_sigpipe();
-    // The supervisor is the same executable as the wrapper.
-    let mut supervisor = resolve_command(std::env::current_exe()?);
-    supervisor
-        .args(prefix)
-        .args(["supervisor", "--"])
-        .args(command);
+    let (status, supervisor_status) =
+        status::pair().context("failed to create the status channel")?;
+    let own_pidfd = pidfd_open(rustix::process::getpid(), PidfdFlags::empty())
+        .context("failed to open a pidfd of the wrapper")?;
 
-    // SAFETY: the hook only makes an async-signal-safe call.
-    unsafe {
-        // `Command` sets `SIGPIPE` to `SIG_DFL` in the child, and the supervisor must know the
-        // disposition that the user's program should start with.
-        supervisor.pre_exec(move || {
-            if libc::signal(libc::SIGPIPE, sigpipe) == libc::SIG_ERR {
-                return Err(io::Error::last_os_error());
+    let mut supervisor = Supervisor::spawn(
+        prefix,
+        command,
+        sys::original_sigmask(),
+        Inherited {
+            status: supervisor_status,
+            wrapper_pidfd: own_pidfd,
+            real_timer,
+        },
+    )
+    .context("failed to run the supervisor")?;
+
+    // Only the program needs these, and the wrapper lives as long as the program. A peer of the
+    // program waits for EOF until every copy of a pipe's end is closed, so it would wait for the
+    // wrapper too, for example after a program closes its stdout to end its output. The wrapper
+    // keeps its stderr, for the errors that it prints.
+    for fd in sys::inherited_fds() {
+        let _ = nix::unistd::close(fd);
+    }
+    sys::replace_with_null(&[libc::STDIN_FILENO, libc::STDOUT_FILENO])
+        .context("failed to release the program's stdio")?;
+
+    let mut event_loop = EventLoop {
+        signals,
+        status: &status,
+        forwarder: Forwarder::new(supervisor.pid()),
+        stop: None,
+        message_reported: false,
+    };
+    match event_loop.run()? {
+        Outcome::Exited { code } => {
+            tracing::info!(code, "the program exited");
+            Ok(code)
+        }
+        Outcome::Signaled { signal } => {
+            tracing::info!(signal, "the program was killed by a signal");
+            Ok(die_by_signal(signal))
+        }
+        Outcome::SupervisorLost => {
+            event_loop.forwarder.kill_program();
+            let supervisor_status = supervisor.reap();
+            tracing::error!(
+                ?supervisor_status,
+                "the status channel closed without the program's exit status"
+            );
+            // The supervisor's own report says more than this.
+            if !event_loop.message_reported {
+                match supervisor_status {
+                    Some(status) => {
+                        eprintln!(
+                            "mirrord: the seccomp layer's supervisor died unexpectedly ({status})"
+                        )
+                    }
+                    None => eprintln!(
+                        "mirrord: the seccomp layer's supervisor closed the status channel \
+                         unexpectedly"
+                    ),
+                }
             }
-            Ok(())
-        });
+            Ok(1)
+        }
+    }
+}
+
+/// What the wrapper passes to the supervisor alone, see [`Supervisor::spawn`].
+struct Inherited {
+    /// The supervisor's end of the status channel.
+    status: SupervisorEnd,
+
+    /// A pidfd of the wrapper, which the supervisor watches, so that it kills the program when the
+    /// wrapper dies first, see `supervisor::jobs`.
+    wrapper_pidfd: OwnedFd,
+
+    /// The wrapper's `ITIMER_REAL`, if it was armed.
+    real_timer: Option<RealTimer>,
+}
+
+/// The supervisor, the wrapper's child.
+struct Supervisor {
+    child: Child,
+}
+
+impl Supervisor {
+    /// Runs the supervisor as the wrapper's child, in a new process group.
+    ///
+    /// The supervisor inherits the `inherited` descriptors, whose numbers it finds in the
+    /// [`Handover`], and every descriptor without `FD_CLOEXEC`, for the program. The wrapper's
+    /// copies of `inherited` close when this returns, so that only the supervisor holds them, and
+    /// the wrapper sees the end of the status channel when the supervisor dies. The handover also
+    /// holds the wrapper's process group, which the program joins, and the wrapper's `ITIMER_REAL`
+    /// (see [`RealTimer`]). It replaces an inherited handover, for example one from a container
+    /// image.
+    ///
+    /// The supervisor gets `mask`, the signal mask that the wrapper was executed with (see
+    /// [`sys::original_sigmask`]), rather than the wrapper's, which blocks the forwarded signals.
+    /// It also gets the original dispositions of `SIGPIPE` (see [`sys::original_sigpipe`]) and of
+    /// `SIGCHLD`, which the wrapper sets to `SIG_DFL` for itself. With `SIGCHLD` ignored, the
+    /// kernel would reap the supervisor itself, and the wrapper couldn't tell how the supervisor
+    /// died, see [`Self::reap`].
+    ///
+    /// * `prefix` - the arguments before the role's name with which this executable runs a role,
+    ///   see [`crate::Role::run`].
+    fn spawn(
+        prefix: &[&str],
+        command: Vec<OsString>,
+        mask: SigSet,
+        inherited: Inherited,
+    ) -> anyhow::Result<Self> {
+        let pgid = getpgrp();
+
+        let sigpipe = sys::original_sigpipe();
+        let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
+        // SAFETY: `SIG_DFL` runs no code in the wrapper.
+        let sigchld = unsafe { sigaction(Signal::SIGCHLD, &default) }?;
+        let forwarded = sigset_of(forwarded_signals());
+
+        let status = inherited.status.as_fd().as_raw_fd();
+        let wrapper_pidfd = inherited.wrapper_pidfd.as_raw_fd();
+        let handover = Handover {
+            status,
+            wrapper_pidfd,
+            pgid: pgid.as_raw(),
+            real_timer: inherited.real_timer,
+        };
+
+        // The supervisor is the same executable as the wrapper.
+        let mut supervisor = resolve_command(std::env::current_exe()?);
+        supervisor
+            .args(prefix)
+            .args(["supervisor", "--"])
+            .args(command)
+            .env(
+                HANDOVER_ENV,
+                serde_json::to_string(&handover).context("failed to encode the handover")?,
+            )
+            .process_group(0);
+
+        // SAFETY: each call in the hook is async-signal-safe, because it makes only its syscall.
+        unsafe {
+            supervisor.pre_exec(move || {
+                // The child is in the job until `process_group` moves it out, so it may get the
+                // terminal's signals, like a `^C`. They stay pending, because the child inherits
+                // the wrapper's signal mask, and would kill the supervisor once it unblocks them.
+                // The wrapper gets them too.
+                discard_pending(&forwarded);
+                sigprocmask(SigmaskHow::SIG_SETMASK, Some(&mask), None)?;
+
+                sigaction(Signal::SIGCHLD, &sigchld)?;
+                if libc::signal(libc::SIGPIPE, sigpipe) == libc::SIG_ERR {
+                    return Err(io::Error::last_os_error());
+                }
+
+                for fd in [status, wrapper_pidfd] {
+                    Errno::result(libc::fcntl(fd, libc::F_SETFD, 0))?;
+                }
+                Ok(())
+            });
+        }
+
+        let child = supervisor.spawn()?;
+        tracing::info!(pid = child.id(), %pgid, "supervisor spawned");
+
+        Ok(Self { child })
     }
 
-    let status = supervisor
-        .status()
-        .context("failed to run the supervisor")?;
-    tracing::info!(%status, "supervisor exited");
+    fn pid(&self) -> libc::pid_t {
+        self.child.id() as libc::pid_t
+    }
 
-    Ok(match (status.code(), status.signal()) {
-        (Some(code), _) => code,
-        (None, Some(signal)) => 128 + signal,
-        (None, None) => 1,
-    })
+    /// Returns the supervisor's exit status, if it exits within a short time.
+    ///
+    /// The supervisor closes the status channel slightly before it can be reaped.
+    fn reap(&mut self) -> Option<ExitStatus> {
+        for _ in 0..10 {
+            if let Some(status) = self.child.try_wait().ok().flatten() {
+                return Some(status);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        None
+    }
 }
 
 /// The set of the given signals. Async-signal-safe.
@@ -346,6 +560,20 @@ impl Forwarder {
         }
 
         self.program = Program::Started { pidfd };
+    }
+
+    /// Kills the program with `SIGKILL`, once the supervisor is gone. Before [`Status::Started`],
+    /// the wrapper has no pidfd of the program, and the supervisor's child exits by itself when the
+    /// supervisor dies, see `supervisor::launch`.
+    fn kill_program(&self) {
+        let Program::Started { pidfd } = &self.program else {
+            return;
+        };
+        match sys::pidfd_send_signal(pidfd.as_fd(), libc::SIGKILL) {
+            Ok(()) => tracing::info!("killed the program, which can't run without the supervisor"),
+            // `ESRCH` when the program is already reaped.
+            Err(error) => tracing::debug!(%error, "failed to kill the program"),
+        }
     }
 }
 

@@ -28,7 +28,8 @@
 //! - the supervisor kills the program when the wrapper dies before it, see
 //!   [`jobs::kill_program_with_wrapper`];
 //! - the supervisor terminates the program when the supervisor itself fails, because without the
-//!   supervisor every trapped syscall of the program would fail with `ENOSYS`, see [`serve`].
+//!   supervisor every trapped syscall of the program would fail with `ENOSYS`, see [`serve`]. When
+//!   the supervisor dies, the wrapper kills the program, see [`crate::wrapper`].
 //!
 //! The program gets back the attributes that the supervisor changes for itself, see [`Restore`],
 //! and the wrapper's `ITIMER_REAL`, see [`launch::RealTimer`].
