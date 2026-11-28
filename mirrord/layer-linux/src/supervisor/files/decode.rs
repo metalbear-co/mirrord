@@ -1,15 +1,12 @@
 //! Decodes the trapped path syscalls into operations, and reads their arguments from the
 //! program's memory.
 
-use std::{ffi::CString, io, mem, sync::Mutex};
+use std::{ffi::CString, io, mem};
 
 use mirrord_layer_lib::file::filter::PathUse;
 use nix::errno::Errno;
 
-use crate::{
-    supervisor::{Call, convert::check_timespec, filter::SYS_FCHMODAT2},
-    sys::task_tgid,
-};
+use crate::supervisor::{Call, convert::check_timespec, filter::SYS_FCHMODAT2};
 
 use super::{Bail, Outcome, paths::Access};
 
@@ -592,27 +589,15 @@ impl Call {
     /// non-dumpable process (`prctl(PR_SET_DUMPABLE, 0)`, set-user-ID binaries, ...), even to an
     /// ancestor. So the supervisor never redirects the path syscalls of such a process, and its
     /// remote paths fail as they would without mirrord, with `ENOENT`. The supervisor warns once
-    /// per process.
+    /// for each program (see [`crate::supervisor::skip::Skipped::first_unreadable`]).
     fn unreadable(&self, error: io::Error) -> Bail {
-        /// The tgids of the non-dumpable processes that the supervisor already warned about.
-        static WARNED_UNREADABLE: Mutex<Vec<libc::pid_t>> = Mutex::new(Vec::new());
-
         let tid = self.notif.tid;
         if error.raw_os_error() == Some(libc::EPERM) {
-            let tgid = task_tgid(tid);
-            let mut warned = WARNED_UNREADABLE
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if !warned.contains(&tgid) {
-                if warned.len() >= 1024 {
-                    warned.clear();
-                }
-                warned.push(tgid);
+            if self.state.skipped.first_unreadable(self) {
                 tracing::warn!(
                     tid,
-                    tgid,
-                    "cannot read the memory of a non-dumpable process, \
-                     its path syscalls are left to the kernel (remote paths will not be found)"
+                    "cannot read the memory of a non-dumpable process, so mirrord can't redirect \
+                     its file operations, and it won't see remote files"
                 );
             }
         } else {
