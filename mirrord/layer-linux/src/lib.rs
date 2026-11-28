@@ -36,6 +36,7 @@
 
 use std::ffi::OsString;
 
+mod status;
 mod supervisor;
 mod sys;
 mod wrapper;

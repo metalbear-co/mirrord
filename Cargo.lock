@@ -5499,6 +5499,7 @@ name = "mirrord-layer-linux"
 version = "3.293.0"
 dependencies = [
  "anyhow",
+ "bincode",
  "clap",
  "itertools 0.14.0",
  "libc",
@@ -5509,7 +5510,9 @@ dependencies = [
  "nix 0.31.3",
  "rstest",
  "rustix 1.1.6",
+ "serde",
  "tempfile",
+ "thiserror 2.0.20",
  "tokio",
  "tracing",
 ]
