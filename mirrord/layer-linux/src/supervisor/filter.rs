@@ -32,8 +32,7 @@ const DATA_NR: u32 = mem::offset_of!(libc::seccomp_data, nr) as u32;
 /// doesn't name.
 pub const SYS_FCHMODAT2: libc::c_long = 452;
 
-/// The path syscalls of both architectures, which the supervisor lets the kernel execute, and
-/// [`LEGACY_PATHS`].
+/// The path syscalls of both architectures, see [`super::files`], and [`LEGACY_PATHS`].
 const NOTIFY_PATHS: &[libc::c_long] = &[
     libc::SYS_openat,
     libc::SYS_openat2,
@@ -91,6 +90,11 @@ const LEGACY_PATHS: &[libc::c_long] = &[
 /// AArch64 has no path syscalls besides [`NOTIFY_PATHS`].
 #[cfg(target_arch = "aarch64")]
 const LEGACY_PATHS: &[libc::c_long] = &[];
+
+/// Whether the syscall is a trapped path syscall, see [`super::files`].
+pub fn is_path_syscall(nr: libc::c_long) -> bool {
+    NOTIFY_PATHS.contains(&nr) || LEGACY_PATHS.contains(&nr)
+}
 
 /// The syscalls that fail with `ENOSYS`.
 const DENY: &[libc::c_long] = &[libc::SYS_io_uring_setup];

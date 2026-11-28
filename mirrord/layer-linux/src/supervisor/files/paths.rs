@@ -42,7 +42,7 @@ pub(super) struct Access {
     pub(super) prefetchable: bool,
 }
 
-/// Where a path leads.
+/// Where a path leads (see [`Call::resolve_path`](crate::supervisor::Call::resolve_path)).
 pub(super) enum Resolved {
     /// The kernel executes the syscall.
     Kernel,

@@ -4,7 +4,8 @@
 //! [`super::filter::install`]): once the supervisor has received a notification, only a fatal
 //! signal aborts the syscall, and the supervisor's reply always reaches the thread. While the
 //! supervisor holds a syscall, the signals for the thread wait, and so does a stop (`^Z`) or a
-//! debugger that attaches to it: they reach the thread right after the reply.
+//! debugger that attaches to it: they reach the thread right after the reply. That is what file
+//! syscalls get, see [`Call::handle_file`].
 //!
 //! # The D rule
 //!

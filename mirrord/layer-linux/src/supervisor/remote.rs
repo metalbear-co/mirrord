@@ -77,6 +77,10 @@ pub const DUMMY_NAME_PREFIX: &str = "mirrord-remote-";
 pub const UNWATCHED_PROBE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// A remote file that the supervisor opened. Dropping it closes the file.
+///
+/// The handler that opens the file owns it, until it moves the file of a dummy into
+/// [`Remote::register`]. So the file is also closed when the handler is dropped while it waits for
+/// a later request, because the thread was killed (see [`Call::handle_file`]).
 pub struct OwnedRemoteFile {
     proxy: ProxyClient,
 
