@@ -915,12 +915,23 @@ impl LayerConfig {
     }
 
     /// Applies enabled fixes to environment variables fetched from the target.
-    pub fn sanitize_remote_env(&self, env: &mut HashMap<String, String>) {
+    ///
+    /// When the program runs under the seccomp layer (`seccomp_layer`), this also removes the
+    /// target's `LD_PRELOAD`, so that the program keeps the libraries of its local `LD_PRELOAD`. On
+    /// Linux, a program under the `LD_PRELOAD` layer doesn't get the target's value either, because
+    /// the CLI sets the variable to the local value followed by the layer's library.
+    /// `experimental.seccomp_layer` alone doesn't decide this, because the programs of `mirrord
+    /// exec` on macOS and of the IDE extensions get the `LD_PRELOAD` layer even when it's on.
+    pub fn sanitize_remote_env(&self, env: &mut HashMap<String, String>, seccomp_layer: bool) {
         if self.feature.magic.java_agents
             && let Some(options) = env.get_mut(JAVA_OPTIONS_ENV)
             && let Some(sanitized) = without_java_agents(options)
         {
             *options = sanitized;
+        }
+
+        if seccomp_layer {
+            env.remove("LD_PRELOAD");
         }
     }
 
@@ -3888,9 +3899,30 @@ mod tests {
         let options = "-javaagent:/agent.jar";
         let mut env = HashMap::from([(JAVA_OPTIONS_ENV.to_owned(), options.to_owned())]);
 
-        config.sanitize_remote_env(&mut env);
+        config.sanitize_remote_env(&mut env, false);
 
         assert_eq!(env.get(JAVA_OPTIONS_ENV).map(String::as_str), Some(options));
+    }
+
+    /// `sanitize_remote_env` removes the target's `LD_PRELOAD` under the seccomp layer, and leaves
+    /// it under the `LD_PRELOAD` layer, where the CLI replaces it with the local value and the
+    /// layer on Linux. The program of `mirrord exec` on macOS and of the IDE extensions gets the
+    /// `LD_PRELOAD` layer even with `experimental.seccomp_layer` on, so the option alone doesn't
+    /// remove the variable.
+    #[rstest]
+    #[case::seccomp_layer(true, None)]
+    #[case::ld_preload_layer(false, Some("/remote.so"))]
+    fn remote_ld_preload_under_the_seccomp_layer(
+        #[case] seccomp_layer: bool,
+        #[case] expected: Option<&str>,
+    ) {
+        let mut config = default_config();
+        config.experimental.seccomp_layer = true;
+        let mut env = HashMap::from([("LD_PRELOAD".to_owned(), "/remote.so".to_owned())]);
+
+        config.sanitize_remote_env(&mut env, seccomp_layer);
+
+        assert_eq!(env.get("LD_PRELOAD").map(String::as_str), expected);
     }
 
     /// Names that aren't one of the agent's capabilities are ignored, so the user gets a warning.

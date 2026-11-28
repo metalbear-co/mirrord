@@ -506,6 +506,7 @@ async fn exec_process(
 
     let execution_info = MirrordExecution::start_internal(
         &mut config,
+        seccomp_layer,
         #[cfg(target_os = "macos")]
         Some(&args.binary),
         #[cfg(target_os = "macos")]
@@ -552,6 +553,7 @@ async fn exec_process(
         process_env::inherited(),
         &execution_info.environment,
         &execution_info.env_to_unset,
+        execution_info.layer_path.as_deref(),
     );
     debug_hold.hand_to_program(&mut env_vars);
 
@@ -659,14 +661,21 @@ async fn exec_process(
 /// override of `PATH` also applies to an inherited `Path`. Unsets ignore the case of names on every
 /// platform, as the layers do.
 ///
-/// `MirrordExecution::start_internal` appends the layer to an inherited `LD_PRELOAD` (or
-/// `DYLD_INSERT_LIBRARIES`) only when its value is UTF-8, because the overrides are strings, and
-/// otherwise sets the variable to the layer alone. The program must keep the libraries of an
-/// inherited value that isn't UTF-8 too, so this function appends the layer to that value.
+/// `layer_path` is [`None`] under the seccomp layer, which loads no library into the program.
+/// Otherwise it's the library of the layer that `MirrordExecution::start_internal` injects into the
+/// program with `LD_PRELOAD` (or `DYLD_INSERT_LIBRARIES`). `start_internal` appends the library to
+/// an inherited value only when the value is UTF-8, because the overrides are strings, and
+/// otherwise sets the variable to the library alone. The program must keep the libraries of an
+/// inherited value that isn't UTF-8 too, so this function appends the library to that value.
+///
+/// Under the seccomp layer, `overrides` has an `LD_PRELOAD` only when the configuration sets one,
+/// because `LayerConfig::sanitize_remote_env` removes the target's. That value replaces the
+/// inherited value like any other override.
 fn compose_exec_environment(
     mut env: process_env::ProcessEnv,
     overrides: &HashMap<String, String>,
     unset: &[String],
+    #[cfg_attr(windows, allow(unused_variables))] layer_path: Option<&str>,
 ) -> process_env::ProcessEnv {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let inherited_preload = env
@@ -679,10 +688,7 @@ fn compose_exec_environment(
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if let (Some(mut preload), Some(layer)) = (
-        inherited_preload,
-        overrides.get(execution::INJECTION_ENV_VAR),
-    ) {
+    if let (Some(mut preload), Some(layer)) = (inherited_preload, layer_path) {
         preload.push(":");
         preload.push(layer);
         env.insert(execution::INJECTION_ENV_VAR.into(), preload);
@@ -1615,6 +1621,7 @@ mod tests {
             ]),
             &HashMap::new(),
             &["AWS_PROFILE".to_owned()],
+            None,
         );
         assert_eq!(process_env::get(&env, "aws_profile"), None);
         assert_eq!(process_env::get(&env, "Aws_Profile"), None);
@@ -1633,17 +1640,26 @@ mod tests {
             process_env::ProcessEnv::from([(name.clone(), value.clone())]),
             &HashMap::new(),
             &["OTHER".to_owned()],
+            None,
         );
         assert_eq!(env.get(&name), Some(&value));
     }
 
     /// The program keeps the libraries of an inherited `LD_PRELOAD` (or `DYLD_INSERT_LIBRARIES`)
-    /// whose value isn't UTF-8, and gets the layer after them. The overrides then set the
-    /// variable to the layer alone, because `MirrordExecution::start_internal` can't read the
-    /// inherited value as a string.
+    /// whose value isn't UTF-8, and gets the layer after them, when the CLI injects the layer. The
+    /// overrides then set the variable to the layer alone, because
+    /// `MirrordExecution::start_internal` can't read the inherited value as a string. Without the
+    /// layer, as under the seccomp layer, an override of the variable from the configuration
+    /// replaces the inherited value.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn exec_environment_appends_the_layer_to_a_preload_that_isnt_utf8() {
+    #[rstest]
+    #[case::injected_layer(Some("/layer.so"), "/layer.so", b"/lib\xff.so:/layer.so")]
+    #[case::no_layer(None, "/override.so", b"/override.so")]
+    fn exec_environment_with_a_preload_that_isnt_utf8(
+        #[case] layer_path: Option<&str>,
+        #[case] overridden: &str,
+        #[case] expected: &[u8],
+    ) {
         let name = OsString::from(crate::execution::INJECTION_ENV_VAR);
         let env = compose_exec_environment(
             process_env::ProcessEnv::from([(
@@ -1652,14 +1668,12 @@ mod tests {
             )]),
             &HashMap::from([(
                 crate::execution::INJECTION_ENV_VAR.to_owned(),
-                "/layer.so".to_owned(),
+                overridden.to_owned(),
             )]),
             &[],
+            layer_path,
         );
-        assert_eq!(
-            env.get(&name),
-            Some(&OsString::from_vec(b"/lib\xff.so:/layer.so".to_vec()))
-        );
+        assert_eq!(env.get(&name), Some(&OsString::from_vec(expected.to_vec())));
     }
 
     /// On Windows an override or unset reaches an inherited variable spelled in another casing,
@@ -1674,6 +1688,7 @@ mod tests {
             ]),
             &HashMap::from([("PATH".to_owned(), "C:\\override".to_owned())]),
             &["TEMP".to_owned()],
+            None,
         );
         assert_eq!(
             env.iter().collect::<Vec<_>>(),
