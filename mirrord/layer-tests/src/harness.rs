@@ -21,6 +21,7 @@ use tokio::net::TcpListener;
 use tracing::subscriber::DefaultGuard;
 use tracing_subscriber::{EnvFilter, fmt::format::FmtSpan};
 
+use crate::Layer;
 pub use crate::intproxy::TestIntProxy;
 
 /// Returns the absolute path of the file at `path` in this package, like `configs/fs.json`,
@@ -581,65 +582,76 @@ impl Application {
         }
     }
 
+    /// Starts the app under `layer`, with `env`, which [`get_env`] makes, and the configuration
+    /// file at `config_path`.
     pub async fn get_test_process(
         &self,
+        layer: Layer,
         env: HashMap<String, String>,
         config_path: Option<&Path>,
     ) -> TestProcess {
         let executable = self.get_executable();
         println!("Using executable: {executable}");
         println!("Using args: {:?}", self.get_args());
-
-        let cli_args_owned: Option<Vec<String>> = config_path.map(|path| {
-            vec![
-                "--config-file".to_owned(),
-                path.to_string_lossy().to_string(),
-            ]
-        });
-        let cli_args = cli_args_owned
-            .as_ref()
-            .map(|args| args.iter().map(|s| s.as_str()).collect());
-        let env_pairs: Vec<(String, String)> = env.into_iter().collect();
-        let env_refs: Vec<(&str, &str)> = env_pairs
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .collect();
+        println!("Using layer: {layer:?}");
 
         let cmdline: Vec<String> = [executable].into_iter().chain(self.get_args()).collect();
-        run_exec(cmdline, None, None, cli_args, Some(env_refs), None).await
+
+        match layer {
+            Layer::Preload => {
+                let cli_args =
+                    config_path.map(|path| vec!["--config-file", path.to_str().unwrap()]);
+                let env = env
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_str()))
+                    .collect();
+
+                run_exec(cmdline, None, None, cli_args, Some(env), None).await
+            }
+
+            #[cfg(target_os = "linux")]
+            Layer::Seccomp => crate::wrapper::run_wrapper(cmdline, env, config_path).await,
+        }
     }
 
     pub async fn start_process(
         &self,
+        layer: Layer,
         extra_env_vars: Vec<(&str, &str)>,
         configuration_file: Option<&Path>,
     ) -> (TestProcess, TestIntProxy) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let env = get_env(address, extra_env_vars);
-        let test_process = self.get_test_process(env, configuration_file).await;
+        let test_process = self.get_test_process(layer, env, configuration_file).await;
 
         (
             test_process,
-            TestIntProxy::new(listener, configuration_file).await,
+            TestIntProxy::for_layer(listener, configuration_file, layer).await,
         )
     }
 
     /// Like `start_process`, but also verify a port subscribe.
     pub async fn start_process_with_port(
         &self,
+        layer: Layer,
         extra_env_vars: Vec<(&str, &str)>,
         configuration_file: Option<&Path>,
     ) -> (TestProcess, TestIntProxy) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let env = get_env(address, extra_env_vars);
-        let test_process = self.get_test_process(env, configuration_file).await;
+        let test_process = self.get_test_process(layer, env, configuration_file).await;
 
         (
             test_process,
-            TestIntProxy::new_with_app_port(listener, self.get_app_port(), configuration_file)
-                .await,
+            TestIntProxy::new_with_app_port(
+                listener,
+                self.get_app_port(),
+                configuration_file,
+                layer,
+            )
+            .await,
         )
     }
 }
