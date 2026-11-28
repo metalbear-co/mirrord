@@ -1,5 +1,7 @@
 use std::{
+    cell::Cell,
     collections::HashSet,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -14,7 +16,7 @@ use nix::{
         wait::{Id, WaitPidFlag, WaitStatus, waitid, waitpid},
     },
     time::ClockId,
-    unistd::{Pid, gettid},
+    unistd::gettid,
 };
 
 use super::*;
@@ -73,7 +75,8 @@ fn trapped_syscalls_are_delivered() {
 
 /// A signal that interrupts the listener's check for a pending notification doesn't make the
 /// listener wait for a notification, which would block the runtime's thread, and with it the
-/// reply that the program waits for.
+/// reply that the program waits for, and doesn't make a notification look invalid, which
+/// would leave its thread without a reply.
 ///
 /// A timer signals the listener's thread every 20 µs, so that some of the checks, of the
 /// thousands of notifications, are interrupted. Other threads take the listener's lock all the
@@ -102,13 +105,7 @@ fn signals_do_not_block_the_listener() {
             // No notification has the id 0, so the kernel only takes the lock.
             let id = 0u64;
             while contending.load(Ordering::Relaxed) {
-                unsafe {
-                    libc::ioctl(
-                        listener.as_raw_fd(),
-                        libc::SECCOMP_IOCTL_NOTIF_ID_VALID,
-                        &id,
-                    )
-                };
+                let _ = sys::seccomp_notif_id_valid(listener.as_fd(), id);
             }
         });
     }
@@ -145,13 +142,20 @@ fn signals_do_not_block_the_listener() {
             .enable_all()
             .build()
             .unwrap();
+        // Nothing kills the program's threads, so every notification stays valid.
+        let invalid = Rc::new(Cell::new(0));
         tokio::task::LocalSet::new().block_on(&runtime, async {
             let listener = Listener::new(listener).unwrap();
             starter.start().unwrap();
             while let Some(notif) = listener.recv().await.unwrap() {
                 // The checks run in another task, like the supervisor's handlers.
                 let listener = listener.clone();
+                let invalid = invalid.clone();
                 tokio::task::spawn_local(async move {
+                    // The task checks the notification many times, like the samples of a
+                    // notification that the supervisor holds, see `super::wait`.
+                    let invalid_checks = (0..50).filter(|_| !listener.is_valid(notif.id)).count();
+                    invalid.set(invalid.get() + invalid_checks);
                     let _ = listener.respond(notif.id, Response::Continue);
                 });
             }
@@ -164,13 +168,15 @@ fn signals_do_not_block_the_listener() {
                 status => break status,
             }
         };
-        let _ = status_tx.send(status);
+        let _ = status_tx.send((status, invalid.get()));
     });
 
     let status = status_rx.recv_timeout(Duration::from_secs(20));
     contending.store(false, Ordering::Relaxed);
 
-    let status = status.expect("the listener blocked its thread, or missed a notification");
+    let (status, invalid) =
+        status.expect("the listener blocked its thread, or missed a notification");
+    assert_eq!(invalid, 0, "valid notifications were reported invalid");
     assert_eq!(status, Ok(WaitStatus::Exited(pid, 0)));
 }
 
