@@ -767,6 +767,7 @@ async fn run_process_with_mirrord<P: Progress>(
                     &binary_args,
                     &env_vars,
                     &config.ci,
+                    wrapper_args,
                 )
                 .await
                 .map_err(From::from)
