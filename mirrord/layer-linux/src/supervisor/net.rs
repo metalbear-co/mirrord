@@ -48,6 +48,7 @@ use crate::sys;
 mod tests;
 
 mod outgoing;
+mod selection;
 
 /// The result of work for a socket that is still running, such as an intproxy request. The
 /// syscalls that wait for the work share this result. It holds [`None`] until the work is done,
@@ -288,6 +289,8 @@ pub struct Net {
     /// The client of the intproxy, for the outgoing connections.
     proxy: ProxyClient,
 
+    /// The configuration, whose `feature.network.outgoing` decides where the traffic goes, see
+    /// [`selection`].
     setup: &'static LayerSetup,
 }
 
