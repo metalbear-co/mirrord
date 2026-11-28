@@ -81,6 +81,7 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/remote_files:stat",
         "//mirrord/layer-linux/apps/remote_files:write",
         "//mirrord/layer-linux/apps/remote_files:xattr-sizes",
+        "//mirrord/layer-tests/apps/incoming-traffic:accept-own-connection",
     ],
     tests = {
         # The tests run 4 at a time, because there are many of them. More at a time would upset the

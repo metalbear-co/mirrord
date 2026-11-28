@@ -4,15 +4,18 @@
 //!
 //! - the accepts that the supervisor emulates: how signals and stops interrupt them, as they
 //!   interrupt the accepts without the layer (`EINTR`, `SA_RESTART`, `SO_RCVTIMEO`, the default
-//!   action), many threads that accept on one listener, and non-blocking accepts.
+//!   action), many threads that accept on one listener, and non-blocking accepts;
+//! - subscriptions that the remote never answers, answers late, or refuses, and metadata requests
+//!   that the intproxy never answers or answers late.
 //!
 //! The tests of what both layers do are in `tests/incoming_traffic.rs` of `mirrord-layer-tests`.
 //!
 //! The tests run the programs of `apps/incoming` under the wrapper against the real intproxy, and
-//! play the agent through `TestIntProxy`: they confirm the subscriptions, and send the programs'
-//! listeners remote connections. One test runs against the fake intproxy instead (see
-//! `common/remote_net.rs`), because it delays the intproxy's answer to the metadata request of an
-//! accepted connection, which the intproxy answers by itself, without the agent.
+//! play the agent through `TestIntProxy`: they confirm or refuse the subscriptions, and send the
+//! programs' listeners remote connections. A subscription that the remote never answers is one that
+//! the test doesn't answer. Two tests run against the fake intproxy instead (see
+//! `common/remote_net.rs`), because they delay or withhold the intproxy's answer to the metadata
+//! request of an accepted connection, which the intproxy answers by itself, without the agent.
 //!
 //! The programs check what they see themselves, and a failed check ends a program with the check's
 //! message on stderr.
@@ -35,6 +38,7 @@ use common::{
     remote_net::{NetHooks, NetRequest},
     *,
 };
+use core::assert_matches;
 use itertools::Itertools;
 use mirrord_config::{
     LayerConfig, MIRRORD_LAYER_INTPROXY_ADDR,
@@ -45,16 +49,23 @@ use mirrord_layer_tests::{
     Layer, TestIntProxy,
     intproxy::{POD_IP, incoming::REMOTE_PEER},
 };
+use mirrord_protocol::ResponseError;
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
 };
 use procfs::process::Process;
 use rstest::rstest;
-use tokio::{net::TcpListener, task::block_in_place};
+use tokio::{net::TcpListener, task::block_in_place, time::timeout};
 
 /// How soon a stop must reach a program that is blocked in an emulated accept.
 const PROMPTLY: Duration = Duration::from_millis(500);
+
+/// The remote timeout in the tests of a remote that doesn't answer.
+const REMOTE_TIMEOUT: Duration = Duration::from_millis(1000);
+
+/// How long the supervisor may take to undo the subscription of a destroyed listener.
+const UNSUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A port that is free on every local address at the time of the call.
 fn free_port() -> u16 {
@@ -94,6 +105,24 @@ fn command(
             .chain(args.iter().map(OsStr::new)),
     );
     set_config(&mut command, config);
+    command
+}
+
+/// The command that runs `accept-own-connection` of `mirrord-layer-tests` with `args` under the
+/// wrapper in `dir`, with the [incoming configuration](incoming_config).
+fn accept_own_connection(dir: &RunDir, args: &[&str]) -> Command {
+    let program = program(
+        "layer-tests/apps/incoming-traffic",
+        "accept-own-connection",
+        Flavor::Glibc,
+    );
+    let mut command = dir.command(
+        [program.as_os_str()]
+            .into_iter()
+            .chain(args.iter().map(OsStr::new)),
+    );
+    set_config(&mut command, &incoming_config());
+
     command
 }
 
@@ -407,5 +436,116 @@ fn many_threads_accept_with_slow_metadata(#[values(Flavor::Glibc, Flavor::Musl)]
     assert_ne!(
         queued, 0,
         "no connection was queued for a restarted accept, so the test checked nothing\n{outcome}"
+    );
+}
+
+// ------------------------------------------------------------------------------------------------
+// A remote that doesn't answer
+// ------------------------------------------------------------------------------------------------
+
+/// For a subscription that the remote never answers or answers after the deadline, `listen`
+/// returns immediately. Until the deadline, the listener counts as subscribed, and after it, the
+/// listener is local and the user gets an error. Either way, the program's connections keep their
+/// real peer. After the deadline, the supervisor undoes the subscription, because the intproxy may
+/// still execute it. The intproxy sends the agent the unsubscription once the agent answers, so
+/// only a late answer shows it, while the program still runs.
+#[rstest]
+#[case::never(false)]
+#[case::late(true)]
+#[tokio::test(flavor = "multi_thread")]
+async fn subscription_past_the_deadline(#[case] late: bool) {
+    let port = free_port();
+    let dir = RunDir::new();
+    let mut command = accept_own_connection(
+        &dir,
+        &[&port.to_string(), "--rounds", "2", "--pause", "1500"],
+    );
+    command.env(REMOTE_TIMEOUT_ENV, REMOTE_TIMEOUT.as_millis().to_string());
+    let (mut running, mut intproxy) = start(&dir, command).await;
+
+    let subscription = intproxy.recv_subscription().await;
+    if late {
+        tokio::time::sleep(REMOTE_TIMEOUT * 2).await;
+        intproxy.answer_subscription(&subscription, Ok(port)).await;
+        let undone = timeout(
+            UNSUBSCRIBE_TIMEOUT,
+            intproxy.expect_unsubscription(&subscription),
+        )
+        .await;
+        if undone.is_err() || !block_in_place(|| running.is_running()) {
+            panic!(
+                "the subscription should be undone while the program runs\n{}",
+                block_in_place(|| running.kill())
+            );
+        }
+    }
+    let outcome = block_in_place(|| running.wait());
+    outcome.expect_code(0);
+
+    let listen_ms = outcome
+        .lines_after("LISTEN OK ")
+        .exactly_one()
+        .ok()
+        .and_then(|listen_ms| listen_ms.parse::<u64>().ok());
+    assert_matches!(
+        listen_ms,
+        Some(0..=100),
+        "listen should return immediately\n{outcome}"
+    );
+    assert!(
+        outcome
+            .stderr()
+            .contains(&format!("mirrord: failed to subscribe to port {port}")),
+        "the user should get an error about the failed subscription\n{outcome}"
+    );
+}
+
+/// When the intproxy never answers a metadata request, the dequeued connection is delivered at the
+/// deadline with its real peer.
+#[test]
+fn metadata_past_the_deadline() {
+    let intproxy = LocalIntProxy::with_net_hooks(NetHooks {
+        hang: vec![NetRequest::IncomingMetadata],
+        ..Default::default()
+    });
+    let dir = RunDir::new();
+    let mut command = accept_own_connection(&dir, &[&free_port().to_string()]);
+    command
+        .env(MIRRORD_LAYER_INTPROXY_ADDR, intproxy.address().to_string())
+        .env(REMOTE_TIMEOUT_ENV, REMOTE_TIMEOUT.as_millis().to_string());
+    let outcome = dir.run(command);
+    outcome.expect_code(0);
+
+    let Ok(accepted_ms) = outcome.lines_after("ACCEPT OK ").exactly_one() else {
+        panic!("the program should accept once\n{outcome}");
+    };
+    let elapsed = Duration::from_millis(accepted_ms.parse().unwrap());
+    assert!(
+        (REMOTE_TIMEOUT..=REMOTE_TIMEOUT + Duration::from_secs(2)).contains(&elapsed),
+        "the accept should return after the remote timeout of {REMOTE_TIMEOUT:?}, but returned \
+         after {elapsed:?}\n{outcome}"
+    );
+}
+
+/// When the remote refuses a subscription, the listener is local, and the user gets an error,
+/// because `listen` already succeeded. The program's connection keeps its real peer.
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_subscription() {
+    let port = free_port();
+    let dir = RunDir::new();
+    let command = accept_own_connection(&dir, &[&port.to_string(), "--pause", "500"]);
+    let (running, mut intproxy) = start(&dir, command).await;
+
+    let subscription = intproxy.recv_subscription().await;
+    intproxy
+        .answer_subscription(&subscription, Err(ResponseError::PortAlreadyStolen(port)))
+        .await;
+    let outcome = block_in_place(|| running.wait());
+    outcome.expect_code(0);
+
+    let expected = format!("mirrord: failed to subscribe to port {port} (the intproxy refused it");
+    assert!(
+        outcome.stderr().contains(&expected),
+        "the user should get the error {expected:?}\n{outcome}"
     );
 }
