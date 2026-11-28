@@ -66,7 +66,13 @@ pub fn generate_not_found_set() -> RegexSet {
         tracing::warn!("Unable to resolve home directory, generating empty not-found set");
         return Default::default();
     };
-    let home_clean = regex::escape(&home);
+    generate_not_found_set_for(&home)
+}
+
+/// Builds the [`generate_not_found_set`] of a process whose home directory is `home`, without a
+/// trailing `/`. The process doesn't have to be the current process.
+fn generate_not_found_set_for(home: &str) -> RegexSet {
+    let home_clean = regex::escape(home);
 
     let patterns = not_found_by_default::PATHS
         .into_iter()
@@ -273,6 +279,51 @@ impl FileFilter {
             Some(FileMode::NotFound(_))
         )
     }
+
+    /// The filter of a process whose working directory is `cwd`, whose executable is
+    /// `executable`, whose `HOME` is `home` and whose temporary directory is `temp_dir`. The
+    /// process doesn't have to be the current process.
+    ///
+    /// The default local and not found sets of the returned filter keep that process's working
+    /// directory, executable, temporary directory and home directory local or not found, instead
+    /// of those of the current process. The rest of the returned filter is the same as this one.
+    ///
+    /// The seccomp layer needs this, because its supervisor decides where the operations of every
+    /// process of the program go, while the `LD_PRELOAD` layer builds the filter in each process.
+    #[cfg(unix)]
+    pub fn for_process(
+        &self,
+        cwd: Option<&Path>,
+        executable: Option<&Path>,
+        home: Option<&str>,
+        temp_dir: &Path,
+    ) -> Self {
+        // The patterns of a path are escaped, so they always compile.
+        let default_local =
+            read_local_by_default::regex_set_builder_for(cwd, executable, home, temp_dir)
+                .case_insensitive(true)
+                .build()
+                .expect("the default local patterns of a process are valid regexes");
+        let default_not_found = home
+            .map(|home| generate_not_found_set_for(home.trim_end_matches('/')))
+            .unwrap_or_default();
+        let default_local_entries = read_local_by_default::entry_regex_set_builder_for(cwd)
+            .case_insensitive(true)
+            .build()
+            .expect("the default local entry patterns of a process are valid regexes");
+
+        Self {
+            read_only: self.read_only.clone(),
+            read_write: self.read_write.clone(),
+            local: self.local.clone(),
+            not_found: self.not_found.clone(),
+            default_local,
+            default_local_entries,
+            default_remote_ro: self.default_remote_ro.clone(),
+            default_not_found,
+            mode: self.mode,
+        }
+    }
 }
 
 impl Default for FileFilter {
@@ -290,6 +341,8 @@ mod tests {
     use rstest::rstest;
 
     use super::{FileFilter, FileMode};
+    #[cfg(unix)]
+    use super::{PathUse, Route};
     use crate::file::pattern_path::PatternPath;
 
     /// A filter in `read` mode whose only user list is `read_only`.
@@ -538,6 +591,47 @@ mod tests {
         assert!(
             !ancestor_set().is_match("/"),
             "root is the one ancestor without a parent, so it must not get an ancestor pattern"
+        );
+    }
+
+    /// The filter of another process keeps that process's working directory, executable, temporary
+    /// directory and the hidden files in its home directory local, and keeps the cloud credentials
+    /// in its home directory not found. The filter that the `LD_PRELOAD` layer builds in that
+    /// process does the same.
+    #[cfg(unix)]
+    #[test]
+    fn another_process_keeps_its_own_paths_local() {
+        let filter = FileFilter::try_new(FsConfig {
+            mode: FsModeConfig::Read,
+            ..Default::default()
+        })
+        .expect("the default configuration has no patterns");
+        let process = filter.for_process(
+            Some(std::path::Path::new(CWD)),
+            Some(std::path::Path::new("/srv/app/server")),
+            Some("/srv/build/"),
+            std::path::Path::new("/scratch/tmp"),
+        );
+
+        let route = |path, path_use| process.route(path, false, path_use);
+        assert_eq!(route("/srv/app/server", PathUse::Other), Route::Local);
+        assert_eq!(route("/srv/app/data", PathUse::Other), Route::Remote);
+        assert_eq!(
+            route("/workspace/demo/svc/app.mjs", PathUse::Other),
+            Route::Local
+        );
+        assert_eq!(route("/workspace/demo", PathUse::Describe), Route::Local);
+        assert_eq!(route("/workspace/demo", PathUse::Other), Route::Remote);
+        assert_eq!(route("/srv/build/.npmrc", PathUse::Other), Route::Local);
+        assert_eq!(
+            route("/srv/build/.kube/config", PathUse::Other),
+            Route::NotFound
+        );
+        assert_eq!(route("/srv/build/settings", PathUse::Other), Route::Remote);
+        assert_eq!(route("/scratch/tmp/object", PathUse::Other), Route::Local);
+        assert_eq!(
+            filter.route("/srv/app/server", false, PathUse::Other),
+            Route::Remote
         );
     }
 
