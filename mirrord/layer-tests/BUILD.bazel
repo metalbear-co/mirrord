@@ -44,6 +44,9 @@ TESTS = {
         "apps": ["cor-1734-file-mode"],
         "target_compatible_with": UNIX_ONLY,
     },
+    "dir_listing": {
+        "target_compatible_with": LINUX_ONLY,
+    },
     "dlopen_cgo": {
         "apps": ["dlopen-cgo"],
         "target_compatible_with": LINUX_ONLY,
