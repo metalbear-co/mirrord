@@ -42,6 +42,7 @@
 //! and the wrapper's `ITIMER_REAL`, see [`launch::RealTimer`].
 
 use std::{
+    cell::OnceCell,
     convert::Infallible,
     ffi::OsString,
     io,
@@ -619,6 +620,9 @@ pub struct Call {
 
     /// The time at which the supervisor received the notification, see [`wait`].
     trapped_at: Instant,
+
+    /// The image of the thread, which [`Skipped`] looks up once for the syscall, see [`skip`].
+    image: OnceCell<Rc<skip::Image>>,
 }
 
 impl Call {
@@ -629,6 +633,7 @@ impl Call {
             mem: Memory::new(notif.tid),
             notif,
             trapped_at: Instant::now(),
+            image: OnceCell::new(),
         }
     }
 

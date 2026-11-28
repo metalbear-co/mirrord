@@ -9,6 +9,7 @@ use std::{
 };
 
 use mirrord_command::resolve_command;
+use mirrord_config::config::ConfigContext;
 use nix::{
     errno::Errno,
     sys::{
@@ -65,6 +66,8 @@ fn exec_succeeds_into_a_program_with_the_same_layout() {
     let exec = Exec {
         tid: 1,
         pidfd: None,
+        process: None,
+        previous: None,
         marks: before,
     };
     assert_eq!(
@@ -90,6 +93,8 @@ fn exec_without_a_pidfd_ends_when_its_thread_exits() {
     let exec = Exec {
         tid: tid_rx.recv().unwrap(),
         pidfd: None,
+        process: None,
+        previous: None,
         marks: ExecMarks::default(),
     };
 
@@ -119,6 +124,8 @@ fn exec_of_the_main_thread_ends_when_the_new_program_runs() {
     let exec = Exec {
         tid: pid,
         pidfd: None,
+        process: None,
+        previous: None,
         marks: ExecMarks::read(pid, pid),
     };
     // The tid of another thread of the process, which the supervisor doesn't know.
@@ -137,6 +144,101 @@ fn exec_of_the_main_thread_ends_when_the_new_program_runs() {
     let _ = sh.kill();
     let _ = sh.wait();
     assert_eq!(outcome, Some(ExecEnd::Succeeded));
+}
+
+/// A failed exec of a thread that then exits keeps the process's image, even when the thread that
+/// traps next has another name than the exec's thread, like the threads of a pool.
+#[test]
+fn failed_exec_of_a_thread_that_exited_keeps_the_image() {
+    let tgid = std::process::id() as libc::pid_t;
+    let spawn_named = |name: &str| {
+        let (tid_tx, tid_rx) = mpsc::channel();
+        let (exit_tx, exit_rx) = mpsc::channel::<()>();
+        let thread = thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(move || {
+                tid_tx.send(nix::unistd::gettid().as_raw()).unwrap();
+                let _ = exit_rx.recv();
+            })
+            .unwrap();
+        (tid_rx.recv().unwrap(), exit_tx, thread)
+    };
+    let (exec_tid, exec_exit, exec_thread) = spawn_named("worker-1");
+    let exec = Exec {
+        tid: exec_tid,
+        pidfd: Some(
+            pidfd_open(
+                rustix::process::Pid::from_raw(exec_tid).unwrap(),
+                PidfdFlags::from_bits_retain(libc::PIDFD_THREAD),
+            )
+            .unwrap(),
+        ),
+        process: None,
+        previous: None,
+        marks: ExecMarks::read(tgid, tgid),
+    };
+
+    exec_exit.send(()).unwrap();
+    exec_thread.join().unwrap();
+    let (other_tid, _other_exit, _other_thread) = spawn_named("worker-2");
+    wait_until("the exec ends after its thread exited", || {
+        exec.outcome(tgid, other_tid).is_some()
+    });
+    assert_eq!(exec.outcome(tgid, other_tid), Some(ExecEnd::Failed));
+}
+
+/// An exec doesn't give the process the image of a thread that exited before the exec, whose tid
+/// the kernel may have given to the process meanwhile.
+#[test]
+fn exec_forgets_the_threads_that_exited() {
+    let config = LayerConfig::resolve(&mut ConfigContext::default()).unwrap();
+    let skipped = Skipped::new(Box::leak(Box::new(config))).unwrap();
+    let (tid_tx, tid_rx) = mpsc::channel();
+    let (exit_tx, exit_rx) = mpsc::channel::<()>();
+    let thread = thread::spawn(move || {
+        tid_tx.send(nix::unistd::gettid().as_raw()).unwrap();
+        let _ = exit_rx.recv();
+    });
+    let tid = tid_rx.recv().unwrap();
+
+    // A skipped thread, as the supervisor keeps it after the thread's first trapped syscall.
+    let pidfd = Rc::new(
+        pidfd_open(
+            rustix::process::Pid::from_raw(tid).unwrap(),
+            PidfdFlags::from_bits_retain(libc::PIDFD_THREAD),
+        )
+        .unwrap(),
+    );
+    let event = EpollEvent::new(EpollFlags::EPOLLIN, tid as u64);
+    skipped.exits.add(pidfd.as_fd(), event).unwrap();
+    let image = Image {
+        skipped: true,
+        executable: None,
+    };
+    let thread_state = Thread {
+        pidfd: pidfd.clone(),
+        tgid: tid,
+        image: Rc::new(image),
+    };
+    skipped.state.borrow_mut().threads.insert(tid, thread_state);
+
+    exit_tx.send(()).unwrap();
+    thread.join().unwrap();
+    wait_until("the thread's pidfd reports its exit", || {
+        has_exited(pidfd.as_fd())
+    });
+    skipped.on_exec(tid);
+
+    // The supervisor can't read the process of the tid, which is gone, so it records the exec
+    // only if it still knows the thread.
+    let state = skipped.state.borrow();
+    assert!(
+        state
+            .execs
+            .get(&tid)
+            .is_none_or(|exec| exec.previous.is_none()),
+        "the exec got the image of the thread that exited"
+    );
 }
 
 /// The marks of a process whose main thread has exited, while another thread keeps running, hold
