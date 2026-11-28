@@ -27,6 +27,7 @@ use std::{
 use common::*;
 use core::assert_matches;
 use mirrord_command::resolve_command;
+use mirrord_config::MIRRORD_LAYER_INTPROXY_ADDR;
 use nix::{
     fcntl::{OFlag, open},
     pty::{grantpt, posix_openpt, ptsname_r, unlockpt},
@@ -84,6 +85,9 @@ struct Terminal {
 
     /// The position in the output up to which the expectations have matched.
     matched: usize,
+
+    /// The intproxy of the wrappers that the shell runs.
+    _intproxy: SessionIntproxy,
 }
 
 /// Opens a pseudo-terminal and returns its master and slave ends.
@@ -113,6 +117,7 @@ impl Terminal {
     fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (master, slave) = open_pty();
+        let intproxy = SessionIntproxy::start();
 
         let mut bash = resolve_command("bash");
         bash.args(["--norc", "--noprofile", "--noediting", "-i"])
@@ -124,6 +129,7 @@ impl Terminal {
             .env("TERM", "dumb")
             .env("LC_ALL", "C")
             .env("HISTFILE", "/dev/null")
+            .env(MIRRORD_LAYER_INTPROXY_ADDR, intproxy.address().to_string())
             .env_remove("PROMPT_COMMAND")
             .env_remove("BASH_ENV")
             .env_remove("ENV");
@@ -159,6 +165,7 @@ impl Terminal {
             output_rx,
             output: Vec::new(),
             matched: 0,
+            _intproxy: intproxy,
         };
         terminal.expect_prompt();
 
