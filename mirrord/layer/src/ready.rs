@@ -10,21 +10,14 @@
 //! When `mirrord up --debug` asked for it, the layer then holds the program here for a debugger,
 //! before `main` and the executable's own initializers run (see [`MIRRORD_LAYER_DEBUG_HOLD`]).
 
-use std::{
-    ffi::OsStr,
-    io::{self, Write},
-    ops::Not,
-};
+use std::io::Write;
 
 use mirrord_config::{MIRRORD_LAYER_DEBUG_HOLD, MIRRORD_LAYER_READY, debug_hold};
 use mirrord_layer_lib::{
     detour::DetourGuard,
     error::LayerError,
     process::hold::{Gate, HoldError, hold},
-};
-use mirrord_progress::{
-    LineMode, finished_task_line,
-    messages::{EXEC_RUNNING_TASK, SESSION_READY_MESSAGE},
+    ready::ReadyRequest,
 };
 
 use crate::program_stdout::ProgramStdout;
@@ -44,19 +37,13 @@ pub(crate) fn layer_ready() -> Result<(), LayerError> {
         // mutation cannot race another thread.
         unsafe { std::env::remove_var(MIRRORD_LAYER_READY) };
 
-        let pid = std::process::id();
-        match parse_ready_request(&request) {
-            Some((mode, bound_to)) if bound_to == pid => {
-                if let Err(error) = print_ready(mode) {
-                    tracing::warn!(%error, "failed to print Ready!");
-                }
+        // A child that an earlier library constructor started inherits the variable under another
+        // pid, so it gets no request.
+        if let Some(request) = ReadyRequest::for_this_process(&request) {
+            // `exec`'s progress would have printed the line on the program's stdout.
+            if let Err(error) = ProgramStdout.write_all(request.line().as_bytes()) {
+                tracing::warn!(%error, "failed to print Ready!");
             }
-            // A child an earlier library constructor started inherits the variable, under
-            // another pid.
-            Some((_, bound_to)) => {
-                tracing::debug!(bound_to, pid, "Ready! is bound to another process");
-            }
-            None => tracing::warn!(?request, "ignoring a malformed {MIRRORD_LAYER_READY}"),
         }
     }
 
@@ -113,34 +100,10 @@ fn allow_any_tracer() {
         )
     };
     if result != 0 {
-        let error = io::Error::last_os_error();
+        let error = std::io::Error::last_os_error();
         // `EINVAL`: the kernel has no Yama, so nothing restricts the attach.
         if error.raw_os_error() != Some(libc::EINVAL) {
             tracing::warn!(%error, "failed to let a debugger attach; the IDE's attach may be refused");
         }
     }
-}
-
-/// Parses [`MIRRORD_LAYER_READY`]'s `<mode>:<pid>`: how to print `Ready!`, and the only process
-/// that prints it. Anything else is `None`.
-///
-/// `mirrord exec` sets the pid to its own, then replaces itself with the program through `execve`,
-/// which keeps the pid. So the pid names the program.
-///
-/// Only the modes machines read: in a terminal's `std` mode, `exec` prints `Ready!` in its own
-/// spinner tree before `execve`, and never asks the layer.
-fn parse_ready_request(request: &OsStr) -> Option<(LineMode, u32)> {
-    let (mode, pid) = request.to_str()?.split_once(':')?;
-    let mode = LineMode::from_name(mode)?;
-    // Digits only: `u32::from_str` also takes a leading `+`.
-    if pid.is_empty() || pid.bytes().all(|byte| byte.is_ascii_digit()).not() {
-        return None;
-    }
-    Some((mode, pid.parse().ok()?))
-}
-
-/// Prints `Ready!` on the program's stdout, as `exec`'s progress would have in `mode`.
-fn print_ready(mode: LineMode) -> io::Result<()> {
-    let line = finished_task_line(mode, EXEC_RUNNING_TASK, SESSION_READY_MESSAGE);
-    ProgramStdout.write_all(line.as_bytes())
 }
