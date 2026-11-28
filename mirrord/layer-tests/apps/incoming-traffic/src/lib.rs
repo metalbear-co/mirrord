@@ -8,6 +8,8 @@
 
 pub mod accept_own_connection;
 pub mod accept_remote_connection;
+pub mod bind_to_own_listener_address;
+pub mod connect_to_own_listener;
 
 /// How long a program may run before its watchdog fails it.
 const WATCHDOG_SECONDS: u32 = 25;
