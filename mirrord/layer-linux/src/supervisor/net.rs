@@ -28,6 +28,7 @@ use std::{
     time::Duration,
 };
 
+use itertools::Itertools;
 use mirrord_intproxy_protocol::OutgoingConnCloseRequest;
 use mirrord_layer_lib::setup::LayerSetup;
 use netlink_packet_sock_diag::TCP_SYN_SENT;
@@ -195,6 +196,27 @@ impl SocketState {
         self.route_order.retain(|&remote| remote != fake);
 
         Some(route)
+    }
+
+    /// Updates the state after an `AF_UNSPEC` disconnect. Forgets the faked peer, and also the
+    /// routes when the disconnect released the socket's port (`unbound`), because the intproxy's
+    /// connection of a route sends its replies to the old port, and the kernel binds the socket to
+    /// a new port for its next send. When the program sends to the address of a forgotten route
+    /// again, the supervisor asks the intproxy for a new route. Returns the intproxy's
+    /// connections, which the caller closes.
+    fn disconnected(&mut self, unbound: bool) -> Vec<u128> {
+        self.dumped_since = None;
+        let mut released = self.take_peer().into_iter().collect_vec();
+        if unbound {
+            self.route_order.clear();
+            for (_, route) in self.routes.drain() {
+                self.sources.remove(&route.real);
+                self.connections.remove(&route.connection);
+                released.push(route.connection);
+            }
+        }
+
+        released
     }
 }
 
@@ -642,6 +664,12 @@ impl Net {
         self.sockets.borrow_mut()
     }
 
+    /// Whether the supervisor has state for any socket. While it has none, the address queries and
+    /// the connects to local addresses continue in the kernel.
+    pub fn tracking(&self) -> bool {
+        !self.sockets().by_cookie.is_empty()
+    }
+
     /// Returns a value of the socket's state, if it has one.
     fn state<T>(&self, cookie: u64, f: impl FnOnce(&SocketState) -> Option<T>) -> Option<T> {
         f(self.sockets().by_cookie.get(&cookie)?)
@@ -663,6 +691,18 @@ impl Net {
     /// Records that the socket was bound, for example by a send, see [`Sockets::mark_bound`].
     fn mark_bound(&self, cookie: u64) {
         self.sockets().mark_bound(cookie);
+    }
+
+    /// Updates the state of a socket that the kernel has connected, or started to connect, to a
+    /// local address: forgets the faked peer, and closes the intproxy's connection to the peer.
+    fn on_local_connect(&self, cookie: u64) {
+        let released = self.update_existing(cookie, |state| state.and_then(SocketState::take_peer));
+        // The kernel binds a socket that it connects, or starts to connect.
+        self.mark_bound(cookie);
+
+        if let Some(conn_id) = released {
+            self.proxy.notify(OutgoingConnCloseRequest { conn_id });
+        }
     }
 
     /// Tears down the states of the destroyed sockets, and closes their intproxy connections.
@@ -829,6 +869,15 @@ impl ConnectAddress {
     /// The address, when it's an IP one.
     fn ip(&self) -> Option<RawSockaddr> {
         RawSockaddr::parse(self.bytes()?)
+    }
+
+    /// Whether the address is an `AF_UNSPEC` one, which disconnects the socket.
+    fn is_unspec(&self) -> bool {
+        self.bytes()
+            .and_then(<[u8]>::first_chunk)
+            .is_some_and(|family| {
+                libc::sa_family_t::from_ne_bytes(*family) == libc::AF_UNSPEC as libc::sa_family_t
+            })
     }
 
     /// The address for a connect of the supervisor's copy of the socket. [`None`] when the kernel

@@ -110,3 +110,27 @@ fn routes_are_bounded() {
     assert!(!state.connections.contains(&0));
     assert_eq!(state.route_to(fake(newest)), Some(real(newest)));
 }
+
+/// An `AF_UNSPEC` disconnect that releases the socket's port drops the socket's routes, with their
+/// sources and their intproxy connections, which the caller closes, because the intproxy replies
+/// to the old port. A disconnect that keeps the port, which the program bound, keeps the routes.
+#[test]
+fn disconnects_that_release_the_port_drop_the_routes() {
+    let fake = SocketAddr::from(([192, 0, 2, 1], 9191));
+    let real = SocketAddr::from(([127, 0, 0, 1], 20000));
+    let route = |state: &mut SocketState| {
+        state.add_route(fake, real, 7);
+    };
+
+    let mut bound = SocketState::default();
+    route(&mut bound);
+    assert_eq!(bound.disconnected(false), Vec::<u128>::new());
+    assert_eq!(bound.route_to(fake), Some(real));
+
+    let mut unbound = SocketState::default();
+    route(&mut unbound);
+    assert_eq!(unbound.disconnected(true), [7]);
+    assert_eq!(unbound.route_to(fake), None);
+    assert!(unbound.sources.is_empty());
+    assert!(unbound.connections.is_empty());
+}
