@@ -35,6 +35,7 @@ members = [
     "mirrord/layer-tests/apps/double-listen",
     "mirrord/layer-tests/apps/dup-listen",
     "mirrord/layer-tests/apps/fileops/rust",
+    "mirrord/layer-tests/apps/files",
     "mirrord/layer-tests/apps/issue1054",
     "mirrord/layer-tests/apps/issue1123",
     "mirrord/layer-tests/apps/issue1458",
