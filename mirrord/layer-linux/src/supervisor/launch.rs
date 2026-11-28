@@ -5,6 +5,10 @@
 //! `pidfd_getfd(2)`. The child then waits until the supervisor serves the notifications, closes its
 //! copy of the listener, and executes the program.
 //!
+//! The supervisor moves the child into the wrapper's process group, the job, once it has taken the
+//! listener, see [`Launched::join_job`]. Before that, a `^Z` from the terminal would stop the
+//! child while the supervisor waits for it, and nobody would report the stop to the wrapper.
+//!
 //! Until it closes its copy of the listener, the child must not make a trapped syscall, because
 //! nobody answers its notification before the supervisor serves the notifications. If the
 //! supervisor had died, the child would wait for the reply on its own listener forever. So the
@@ -35,7 +39,7 @@ use nix::{
         signal::{SigSet, SigmaskHow, Signal, kill, sigprocmask},
         socket::{MsgFlags, recv, send},
     },
-    unistd::{ForkResult, Pid, fork},
+    unistd::{ForkResult, Pid, fork, setpgid, setsid},
 };
 use rustix::process::{PidfdFlags, PidfdGetfdFlags, WaitOptions, pidfd_getfd, pidfd_open, waitpid};
 
@@ -212,6 +216,24 @@ impl Launched {
             Err(rustix::io::Errno::SRCH) => Ok(None),
             Err(errno) => Err(errno.into()),
         }
+    }
+
+    /// Moves the child into the job, the process group `pgid`, and the supervisor into a session of
+    /// its own, see [`super::jobs`]. When it fails, the caller drops the [`Starter`], which kills
+    /// the child.
+    ///
+    /// `setsid` fails in the leader of a process group, which the supervisor is, so the supervisor
+    /// first moves into a group that the child leads for a moment. The child must join the job
+    /// before the supervisor leaves the session, because `setpgid` only moves a process into a
+    /// group of the caller's session.
+    pub fn join_job(&self, pgid: libc::pid_t) -> Result<(), Errno> {
+        let child = Pid::from_raw(self.pid);
+        setpgid(child, child)?;
+        setpgid(Pid::from_raw(0), child)?;
+        setpgid(child, Pid::from_raw(pgid))?;
+        setsid()?;
+
+        Ok(())
     }
 }
 

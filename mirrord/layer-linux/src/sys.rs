@@ -1,10 +1,12 @@
 //! Thin wrappers over the Linux APIs that std, nix and rustix don't wrap the way the roles need.
 
 use std::{
-    mem,
+    io, mem,
     os::fd::{AsRawFd, BorrowedFd},
     sync::atomic::{AtomicUsize, Ordering},
 };
+
+use nix::errno::Errno;
 
 /// The ioctls of a seccomp listener, see `seccomp_unotify(2)`, with libc's request numbers.
 mod seccomp_ioctl {
@@ -39,6 +41,21 @@ pub fn seccomp_notif_send(
 ) -> nix::Result<()> {
     // SAFETY: `response` is a valid `seccomp_notif_resp`, which the kernel only reads.
     unsafe { seccomp_ioctl::send(listener.as_raw_fd(), response) }?;
+
+    Ok(())
+}
+
+/// `pidfd_send_signal(2)`, without a `siginfo_t`.
+pub fn pidfd_send_signal(pidfd: BorrowedFd<'_>, signal: libc::c_int) -> io::Result<()> {
+    Errno::result(unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            pidfd.as_raw_fd(),
+            signal,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        )
+    })?;
 
     Ok(())
 }
