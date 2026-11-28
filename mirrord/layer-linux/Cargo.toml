@@ -30,6 +30,7 @@ futures.workspace = true
 itertools.workspace = true
 libc.workspace = true
 nix.workspace = true
+procfs.workspace = true
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -42,7 +43,6 @@ mirrord-layer-tests.workspace = true
 mirrord-runfiles.workspace = true
 
 nix.workspace = true
-procfs.workspace = true
 rstest.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
