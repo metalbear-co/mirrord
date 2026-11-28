@@ -27,6 +27,8 @@
 //!   the FIN exchange, when it turns into a `TIME_WAIT` mini socket, which isn't reported, so the
 //!   event may come long after the `close` when the peer is slow or doesn't answer.
 //! - A dump reports every socket of the network namespace, not only the program's.
+//! - The destroy events only cover TCP and UDP, so the filter makes MPTCP sockets fail, see
+//!   [`super::filter`].
 
 use std::{collections::HashSet, convert::Infallible, io, time::Duration};
 

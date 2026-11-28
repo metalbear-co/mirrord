@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fs::File,
     mem::DropGuard,
     os::{
@@ -39,11 +40,201 @@ fn checks_are_disjoint() {
         NOTIFY_PATHS,
         LEGACY_PATHS,
         NOTIFY_EXEC,
+        NOTIFY_NET,
+        NOTIFY_RECV,
+        &[SEND_WITH_ADDRESS, RECV_WITH_ADDRESS],
         DENY,
-        &[libc::SYS_mmap],
+        &[libc::SYS_mmap, libc::SYS_socket],
     ]
     .concat();
     assert!(all.iter().all_unique());
+}
+
+/// Runs `program` like the kernel, on the syscall `nr` of the native ABI with `args`, and
+/// returns its action.
+fn run(program: &[libc::sock_filter], nr: libc::c_long, args: [u64; 6]) -> u32 {
+    run_counted(program, nr, args).0
+}
+
+/// [`run`], which also returns how many instructions the program ran.
+fn run_counted(program: &[libc::sock_filter], nr: libc::c_long, args: [u64; 6]) -> (u32, usize) {
+    let data = libc::seccomp_data {
+        nr: nr as i32,
+        arch: AUDIT_ARCH,
+        instruction_pointer: 0,
+        args,
+    };
+    let data = sys::as_bytes(&data);
+    let mut accumulator = 0;
+    let mut pc = 0;
+    let mut ran = 0;
+    loop {
+        let insn = program
+            .get(pc)
+            .expect("the program should end with a return");
+        pc += 1;
+        ran += 1;
+        let taken = match u32::from(insn.code) {
+            LOAD => {
+                let at = insn.k as usize;
+                let word = data
+                    .get(at..at + 4)
+                    .expect("a load should stay within `seccomp_data`");
+                accumulator = u32::from_ne_bytes(word.try_into().unwrap());
+                continue;
+            }
+            AND => {
+                accumulator &= insn.k;
+                continue;
+            }
+            JA => {
+                pc += insn.k as usize;
+                continue;
+            }
+            RET => return (insn.k, ran),
+            JEQ => accumulator == insn.k,
+            JGE => accumulator >= insn.k,
+            JSET => accumulator & insn.k != 0,
+            code => panic!("unexpected instruction {code:#x}"),
+        };
+        pc += usize::from(if taken { insn.jt } else { insn.jf });
+    }
+}
+
+/// Each syscall gets the action of its check, and the others are allowed.
+#[test]
+fn every_syscall_gets_its_action() {
+    let program = build(true, true, true, true);
+    let notified: HashSet<libc::c_long> = [
+        NOTIFY_DATA,
+        NOTIFY_PATHS,
+        LEGACY_PATHS,
+        NOTIFY_EXEC,
+        NOTIFY_NET,
+        NOTIFY_RECV,
+    ]
+    .into_iter()
+    .flatten()
+    .copied()
+    .collect();
+    // The arguments let the syscalls whose checks look at them continue: no address, an anonymous
+    // mapping, and a socket that is neither IPv6 nor MPTCP.
+    let args = [0, 0, 0, libc::MAP_ANONYMOUS as u64, 0, 0];
+    for nr in 0..512 {
+        let expected = if notified.contains(&nr) {
+            libc::SECCOMP_RET_USER_NOTIF
+        } else if DENY.contains(&nr) {
+            libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32
+        } else {
+            libc::SECCOMP_RET_ALLOW
+        };
+        assert_eq!(run(&program, nr, args), expected, "syscall {nr}");
+    }
+}
+
+/// A syscall takes a few comparisons to its check, even one that the kernel runs the program
+/// for on every call, because the check looks at its arguments.
+#[test]
+fn checks_are_found_quickly() {
+    let program = build(true, true, true, true);
+    let no_address = [3, 0, 0, 0, 0, 0];
+    for nr in [
+        libc::SYS_sendto,
+        libc::SYS_recvfrom,
+        libc::SYS_socket,
+        libc::SYS_mmap,
+        libc::SYS_read,
+        libc::SYS_getpid,
+    ] {
+        let (_, ran) = run_counted(&program, nr, no_address);
+        assert!(ran <= 24, "syscall {nr} ran {ran} instructions");
+    }
+}
+
+/// With `ipv6` off, the IPv6 sockets of the types that the `LD_PRELOAD` layer handles go to the
+/// supervisor, and the other sockets are allowed.
+#[test]
+fn ipv6_sockets_are_trapped_without_ipv6() {
+    let without_ipv6 = build(true, true, true, false);
+    let with_ipv6 = build(true, true, true, true);
+    let socket = |domain: libc::c_int, ty: libc::c_int| [domain as u64, ty as u64, 0, 0, 0, 0];
+
+    for ty in [
+        libc::SOCK_STREAM,
+        libc::SOCK_DGRAM | libc::SOCK_CLOEXEC,
+        libc::SOCK_SEQPACKET | libc::SOCK_NONBLOCK,
+    ] {
+        let args = socket(libc::AF_INET6, ty);
+        assert_eq!(
+            run(&without_ipv6, libc::SYS_socket, args),
+            libc::SECCOMP_RET_USER_NOTIF
+        );
+        assert_eq!(
+            run(&with_ipv6, libc::SYS_socket, args),
+            libc::SECCOMP_RET_ALLOW
+        );
+    }
+    for args in [
+        socket(libc::AF_INET6, libc::SOCK_RAW),
+        socket(libc::AF_INET, libc::SOCK_STREAM),
+        socket(libc::AF_UNIX, libc::SOCK_STREAM),
+    ] {
+        assert_eq!(
+            run(&without_ipv6, libc::SYS_socket, args),
+            libc::SECCOMP_RET_ALLOW
+        );
+    }
+    let mptcp = [
+        libc::AF_INET6 as u64,
+        libc::SOCK_STREAM as u64,
+        262,
+        0,
+        0,
+        0,
+    ];
+    assert_eq!(
+        run(&with_ipv6, libc::SYS_socket, mptcp),
+        libc::SECCOMP_RET_ERRNO | libc::EPROTONOSUPPORT as u32
+    );
+}
+
+/// The receives go to the supervisor only when it fakes the sources of datagrams, and
+/// `recvfrom` only with an address. The other socket syscalls go to it for the streams too.
+#[test]
+fn receives_are_trapped_only_for_datagrams() {
+    let notify = libc::SECCOMP_RET_USER_NOTIF;
+    let allow = libc::SECCOMP_RET_ALLOW;
+    let with_address = [3, 0, 0, 0, 0x1000, 16];
+    let streams_only = build(false, true, false, true);
+    let datagrams = build(false, true, true, true);
+
+    for nr in [
+        libc::SYS_connect,
+        libc::SYS_getsockname,
+        libc::SYS_getpeername,
+        libc::SYS_sendmsg,
+        libc::SYS_sendmmsg,
+        libc::SYS_sendto,
+    ] {
+        assert_eq!(run(&streams_only, nr, with_address), notify, "{nr}");
+        assert_eq!(run(&datagrams, nr, with_address), notify, "{nr}");
+    }
+    for nr in [libc::SYS_recvmsg, libc::SYS_recvmmsg, libc::SYS_recvfrom] {
+        assert_eq!(run(&streams_only, nr, with_address), allow, "{nr}");
+        assert_eq!(run(&datagrams, nr, with_address), notify, "{nr}");
+    }
+    assert_eq!(
+        run(&datagrams, libc::SYS_recvfrom, [3, 0, 0, 0, 0, 0]),
+        allow
+    );
+    assert_eq!(
+        run(
+            &build(false, false, true, true),
+            libc::SYS_recvmsg,
+            with_address
+        ),
+        allow
+    );
 }
 
 /// The calls of the signal handler of [`held_thread_wants_attention`]'s child.
