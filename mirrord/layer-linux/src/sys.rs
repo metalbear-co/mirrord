@@ -2,11 +2,16 @@
 
 use std::{
     io, mem,
-    os::fd::{AsRawFd, BorrowedFd},
+    os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd},
     sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
-use nix::{errno::Errno, sys::signal::SigSet};
+use nix::{
+    errno::Errno,
+    fcntl::{FcntlArg, FdFlag, OFlag, fcntl},
+    sys::{signal::SigSet, stat::Mode},
+    unistd::{dup2_stderr, dup2_stdin, dup2_stdout},
+};
 
 /// The ioctls of a seccomp listener, see `seccomp_unotify(2)`, with libc's request numbers.
 mod seccomp_ioctl {
@@ -137,4 +142,74 @@ pub fn original_sigmask() -> SigSet {
     };
     // SAFETY: the set is initialized.
     unsafe { SigSet::from_sigset_t_unchecked(set) }
+}
+
+/// Opens `/dev/null` in place of the closed stdio descriptors.
+///
+/// Must be called before the process opens anything. Otherwise a descriptor that it opens could
+/// get a stdio number, and the supervisor would replace it with `/dev/null` when it detaches from
+/// its stdio.
+pub fn ensure_stdio_open() -> io::Result<()> {
+    for fd in [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+        if unsafe { libc::fcntl(fd, libc::F_GETFD) } != -1 {
+            continue;
+        }
+
+        // The descriptor has no `O_CLOEXEC`, so that the processes that this one executes have it
+        // too. The lowest free descriptor is `fd`, because the lower ones are open.
+        let null = nix::fcntl::open(c"/dev/null", OFlag::O_RDWR, Mode::empty())?;
+        // The descriptor stays open as stdio for the rest of the process.
+        let _ = null.into_raw_fd();
+    }
+
+    Ok(())
+}
+
+/// Returns the descriptors that a program that this process executes would inherit, other than
+/// stdio: the ones without `FD_CLOEXEC`, like the ones that the wrapper inherited from its parent.
+pub fn inherited_fds() -> impl Iterator<Item = RawFd> {
+    // The iterator's own descriptor is listed too, but it has `FD_CLOEXEC`.
+    std::fs::read_dir("/proc/self/fd")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .filter(|&fd| {
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            fd > libc::STDERR_FILENO && flags >= 0 && flags & libc::FD_CLOEXEC == 0
+        })
+}
+
+/// Takes the inherited descriptor `fd`, and sets `FD_CLOEXEC` on it, so that the programs that this
+/// process executes don't inherit it. Fails when `fd` isn't open.
+///
+/// # Safety
+///
+/// This process inherited `fd` for itself alone, and nothing else in it owns `fd`.
+pub unsafe fn take_inherited_fd(fd: RawFd) -> nix::Result<OwnedFd> {
+    // SAFETY: nothing else owns `fd`, and `fcntl` fails when it isn't open.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+    fcntl(borrowed, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))?;
+
+    // SAFETY: the caller guarantees that nothing else owns `fd`, which is open.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Replaces the given descriptors of stdio with `/dev/null`.
+pub fn replace_with_null(fds: &[RawFd]) -> io::Result<()> {
+    let null = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open("/dev/null")?;
+
+    for &fd in fds {
+        match fd {
+            libc::STDIN_FILENO => dup2_stdin(&null)?,
+            libc::STDOUT_FILENO => dup2_stdout(&null)?,
+            libc::STDERR_FILENO => dup2_stderr(&null)?,
+            _ => return Err(Errno::EBADF.into()),
+        }
+    }
+
+    Ok(())
 }
