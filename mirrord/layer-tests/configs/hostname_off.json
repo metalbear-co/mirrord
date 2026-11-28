@@ -1,0 +1,6 @@
+{
+    "feature": {
+        "fs": "local",
+        "hostname": false
+    }
+}

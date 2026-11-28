@@ -144,6 +144,11 @@ TESTS = {
         "apps": ["issue2903"],
         "target_compatible_with": MACOS_ONLY,
     },
+    "hostname": {
+        "configs": ["hostname_off.json"],
+        "data": ["//mirrord/test-utils:python_env"],
+        "target_compatible_with": UNIX_ONLY,
+    },
     "http_mirroring": {
         "apps": [
             "app-fastapi",
