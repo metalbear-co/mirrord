@@ -2,8 +2,8 @@
 
 use std::{
     io,
-    os::fd::{AsFd, BorrowedFd, OwnedFd},
-    sync::Arc,
+    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+    rc::Rc,
 };
 
 use nix::{
@@ -31,19 +31,33 @@ pub struct Notification {
 pub enum Response {
     /// The kernel executes the syscall as if the filter had let it through.
     Continue,
+
+    /// The syscall returns this value when it's not negative, and fails with the negated errno
+    /// otherwise.
+    Return(i64),
+
+    /// The descriptor is installed in the program, and the syscall returns its number, in one
+    /// step.
+    InjectFd {
+        /// The supervisor's copy of the descriptor that the program gets.
+        fd: OwnedFd,
+
+        /// Whether the program's descriptor gets `O_CLOEXEC`.
+        cloexec: bool,
+    },
 }
 
 /// A handle to the listener, shared by the tasks that handle the notifications.
 #[derive(Clone)]
 pub struct Listener {
-    fd: Arc<AsyncFd<OwnedFd>>,
+    fd: Rc<AsyncFd<OwnedFd>>,
 }
 
 impl Listener {
     pub fn new(fd: OwnedFd) -> io::Result<Self> {
         Ok(Self {
             // SAFETY: the `AsyncFd` owns the descriptor, so it stays open while it's registered.
-            fd: Arc::new(unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE)? }),
+            fd: Rc::new(unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE)? }),
         })
     }
 
@@ -116,28 +130,68 @@ impl Listener {
         }
     }
 
+    /// Whether the notification still waits for its reply, which means that its thread wasn't
+    /// killed, because only a fatal signal aborts a received notification (see
+    /// [`super::filter::install`]).
+    ///
+    /// Proves that the thread's tid wasn't reused, so it must be checked after reading the thread's
+    /// memory or descriptors.
+    ///
+    /// The kernel fails with `ENOENT` when the notification is no longer valid, and with `EINTR`
+    /// when a signal comes while it waits for the listener's lock, which says nothing about the
+    /// notification, so the check is then repeated.
+    pub fn is_valid(&self, id: u64) -> bool {
+        loop {
+            match sys::seccomp_notif_id_valid(self.raw(), id) {
+                Ok(()) => return true,
+                Err(Errno::EINTR) => {}
+                Err(_) => return false,
+            }
+        }
+    }
+
     /// Completes the trapped syscall.
     ///
-    /// Fails with `ENOENT` when the notification is no longer valid, because the task was killed.
-    pub fn respond(&self, id: u64, response: Response) -> io::Result<()> {
-        let (val, error, flags) = match response {
-            Response::Continue => (0, 0, libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32),
-        };
-        let resp = libc::seccomp_notif_resp {
-            id,
-            val,
-            error,
-            flags,
+    /// Fails with `ENOENT` when the notification is no longer valid, because the task was killed,
+    /// and then gives the response back, so that the caller can release what it holds. A
+    /// [`Response::InjectFd`] also fails when the kernel can't install the descriptor, for example
+    /// with `EMFILE`, and the notification then still waits for its reply.
+    pub fn respond(&self, id: u64, response: Response) -> Result<(), (io::Error, Response)> {
+        let send = |val, error, flags| {
+            let resp = libc::seccomp_notif_resp {
+                id,
+                val,
+                error,
+                flags,
+            };
+            sys::seccomp_notif_send(self.raw(), &resp)
         };
 
         loop {
-            match sys::seccomp_notif_send(self.raw(), &resp) {
+            let result = match response {
+                // `SECCOMP_ADDFD_FLAG_SEND` installs the descriptor and replies in one step.
+                // Without it, the thread would wake up and see a signal pending.
+                Response::InjectFd { ref fd, cloexec } => {
+                    let addfd = libc::seccomp_notif_addfd {
+                        id,
+                        flags: libc::SECCOMP_ADDFD_FLAG_SEND as u32,
+                        srcfd: fd.as_raw_fd() as u32,
+                        newfd: 0,
+                        newfd_flags: if cloexec { libc::O_CLOEXEC as u32 } else { 0 },
+                    };
+                    sys::seccomp_notif_addfd(self.raw(), &addfd).map(|_| ())
+                }
+                Response::Continue => send(0, 0, libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32),
+                Response::Return(value) if value < 0 => send(0, value as i32, 0),
+                Response::Return(value) => send(value, 0, 0),
+            };
+            match result {
                 Ok(()) => return Ok(()),
                 // The kernel fails with `EINTR`, which `SA_RESTART` doesn't restart, when a signal
                 // comes while it waits for the listener's lock. The notification then still waits
                 // for its reply, and no other ioctl can receive it again.
                 Err(Errno::EINTR) => {}
-                Err(errno) => return Err(errno.into()),
+                Err(errno) => return Err((errno.into(), response)),
             }
         }
     }

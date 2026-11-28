@@ -21,6 +21,12 @@ mod seccomp_ioctl {
         libc::SECCOMP_IOCTL_NOTIF_SEND,
         libc::seccomp_notif_resp
     );
+    nix::ioctl_write_ptr_bad!(
+        addfd,
+        libc::SECCOMP_IOCTL_NOTIF_ADDFD,
+        libc::seccomp_notif_addfd
+    );
+    nix::ioctl_write_ptr_bad!(id_valid, libc::SECCOMP_IOCTL_NOTIF_ID_VALID, u64);
 }
 
 /// `SECCOMP_IOCTL_NOTIF_RECV`: receives a notification of the seccomp listener, and waits until
@@ -46,6 +52,26 @@ pub fn seccomp_notif_send(
 ) -> nix::Result<()> {
     // SAFETY: `response` is a valid `seccomp_notif_resp`, which the kernel only reads.
     unsafe { seccomp_ioctl::send(listener.as_raw_fd(), response) }?;
+
+    Ok(())
+}
+
+/// `SECCOMP_IOCTL_NOTIF_ADDFD`: installs a descriptor in the thread of a notification, and with
+/// `SECCOMP_ADDFD_FLAG_SEND` completes the syscall with its number too. Returns the number that the
+/// descriptor gets in the thread.
+pub fn seccomp_notif_addfd(
+    listener: BorrowedFd<'_>,
+    addfd: &libc::seccomp_notif_addfd,
+) -> nix::Result<RawFd> {
+    // SAFETY: `addfd` is a valid `seccomp_notif_addfd`, which the kernel only reads.
+    unsafe { seccomp_ioctl::addfd(listener.as_raw_fd(), addfd) }
+}
+
+/// `SECCOMP_IOCTL_NOTIF_ID_VALID`: checks that the notification `id` still waits for its
+/// response, and fails with `ENOENT` when it doesn't.
+pub fn seccomp_notif_id_valid(listener: BorrowedFd<'_>, id: u64) -> nix::Result<()> {
+    // SAFETY: `id` is a valid `u64`, which the kernel only reads.
+    unsafe { seccomp_ioctl::id_valid(listener.as_raw_fd(), &id) }?;
 
     Ok(())
 }
