@@ -54,6 +54,7 @@ use anyhow::{Context, anyhow, bail};
 use itertools::Itertools;
 use mirrord_intproxy_protocol::ProcessInfo;
 use mirrord_layer_lib::setup::LayerSetup;
+use mirrord_protocol::ResponseError;
 use nix::{
     errno::Errno,
     sys::{
@@ -699,6 +700,13 @@ pub enum CallError {
     #[error("the thread no longer waits for the syscall")]
     Gone,
 
+    /// The remote leaves a path request to the local filesystem: the operator's policy made the
+    /// path local (`ResponseError::OpenLocal`), or the remote doesn't support the request
+    /// (`ResponseError::NotImplemented`). The `LD_PRELOAD` layer then executes the operation
+    /// locally, and so does the supervisor, see [`proxy::ProxyClient::file_request`].
+    #[error("the remote left the operation to the local filesystem: {0}")]
+    LeftLocal(Box<ResponseError>),
+
     /// The syscall fails, with the error's errno, or with `EIO` when it has none.
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -712,7 +720,7 @@ impl CallError {
     pub fn raw_os_error(&self) -> Option<i32> {
         match self {
             Self::Io(error) => error.raw_os_error(),
-            Self::Gone => None,
+            Self::Gone | Self::LeftLocal(..) => None,
         }
     }
 }

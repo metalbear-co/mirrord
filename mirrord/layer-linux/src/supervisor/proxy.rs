@@ -18,7 +18,7 @@
 
 use std::{
     collections::HashMap,
-    io,
+    fmt, io,
     net::TcpStream as StdTcpStream,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -37,9 +37,10 @@ use mirrord_intproxy_protocol::{
     codec::{AsyncDecoder, AsyncEncoder},
 };
 use mirrord_protocol::{
-    FileResponse,
+    FileResponse, RemoteIOError, RemoteResult, ResponseError,
     file::{CloseDirRequest, CloseFileRequest, OpenDirResponse, OpenFileResponse},
 };
+use nix::errno::Errno;
 use tokio::{
     net::{
         TcpStream,
@@ -47,6 +48,8 @@ use tokio::{
     },
     sync::{mpsc, oneshot},
 };
+
+use super::{CallError, CallResult};
 
 #[cfg(test)]
 mod tests;
@@ -70,6 +73,41 @@ pub enum ProxyError {
 /// The default deadline of the intproxy requests that the supervisor makes for the program, see
 /// [`ProxyClient::request_in_time`].
 pub const DEFAULT_REMOTE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// What a file request operates on, which decides the errno of a `NotFound` error, see
+/// [`Self::errno`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileTarget {
+    /// Paths, for [`super::files`], including the remote files that `files` opens itself. A
+    /// `NotFound` error becomes `ENOENT`.
+    Path,
+
+    /// The remote files of dummies, for [`super::remote`]. A `NotFound` error becomes `EBADF`.
+    Descriptor,
+}
+
+impl FileTarget {
+    /// Maps a remote file error to the errno that the program gets.
+    pub fn errno(self, error: &ResponseError) -> i32 {
+        match error {
+            ResponseError::RemoteIO(RemoteIOError {
+                raw_os_error: Some(errno),
+                ..
+            }) => *errno,
+            ResponseError::NotFound(..) => match self {
+                Self::Path => libc::ENOENT,
+                Self::Descriptor => libc::EBADF,
+            },
+            ResponseError::NotDirectory(..) => libc::ENOTDIR,
+            ResponseError::NotFile(..) => libc::EISDIR,
+            ResponseError::NotImplemented => libc::ENOSYS,
+            ResponseError::Forbidden { .. } | ResponseError::ForbiddenWithReason { .. } => {
+                libc::EACCES
+            }
+            _ => libc::EIO,
+        }
+    }
+}
 
 /// Where the response to a request goes, see [`ProxyClient::request`].
 type Responder = oneshot::Sender<ProxyToLayerMessage>;
@@ -291,6 +329,38 @@ impl ProxyClient {
         let deadline = tokio::time::Instant::now() + self.timeout;
 
         self.request_with_deadline(request, deadline).await
+    }
+
+    /// Sends a file request for the program, see [`Self::request_in_time`]. A remote error becomes
+    /// the errno that the program gets ([`FileTarget::errno`]), and a timeout or a lost connection
+    /// becomes `EIO`, as on a hard NFS mount whose server is gone. When the connection is lost,
+    /// the supervisor terminates the program anyway.
+    ///
+    /// A path request that the remote leaves to the local filesystem fails with
+    /// [`CallError::LeftLocal`].
+    pub async fn file_request<R, T>(&self, request: R, target: FileTarget) -> CallResult<T>
+    where
+        R: IsLayerRequestWithResponse<Response = RemoteResult<T>> + fmt::Debug,
+    {
+        tracing::trace!(?request, "remote file request");
+
+        match self.request_in_time(request).await {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(error @ (ResponseError::OpenLocal | ResponseError::NotImplemented)))
+                if target == FileTarget::Path =>
+            {
+                tracing::debug!(%error, "the remote left a file request to the local filesystem");
+                Err(CallError::LeftLocal(Box::new(error)))
+            }
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "remote file request failed");
+                Err(io::Error::from_raw_os_error(target.errno(&error)).into())
+            }
+            Err(error) => {
+                tracing::warn!(%error, "intproxy file request failed");
+                Err(Errno::EIO.into())
+            }
+        }
     }
 
     /// Sends a request that has no response.

@@ -50,7 +50,8 @@ pub enum Response {
 
 impl Response {
     /// A response that fails with the error's errno, or with `EIO` for an error without one. A
-    /// thread that is gone never gets the reply.
+    /// thread that is gone never gets the reply, and a path request that the remote left local
+    /// continues in [`super::files`] before it gets here.
     pub fn error(error: impl Into<CallError>) -> Self {
         let errno = error.into().raw_os_error().unwrap_or(libc::EIO);
 
