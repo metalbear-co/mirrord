@@ -234,7 +234,8 @@ image_layer(
         # The seccomp layer's roles, which `mirrord container` makes the entrypoint of the user's
         # container under `experimental.seccomp_layer` (see `SECCOMP_LAYER_ENTRYPOINT`). The image
         # that the container runtime pulls has them built for the CPU of the machine that runs the
-        # containers.
+        # containers. The program must run on the same CPU, so the seccomp layer rejects
+        # `container.platform`.
         "/opt/mirrord/bin/mirrord-layer-linux": "//mirrord/layer-linux:mirrord-layer-linux-musl",
         "/opt/mirrord/lib": "//bazel:empty_directory",
         # `mirrord container` mounts the certificate of the external proxy in this directory, at
