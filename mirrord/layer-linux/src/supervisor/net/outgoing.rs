@@ -8,6 +8,26 @@
 //! the same request rather than send another one. In the kernel, an interrupted blocking `connect`
 //! goes on in the background as well, and the next `connect` waits for it.
 //!
+//! The task of a `connect` also connects the socket to the local address, and keeps a copy of the
+//! socket until then. The supervisor's own connects never block its runtime's thread, which
+//! answers every trapped syscall (see [`Socket::connect_nonblocking`]). So the task of a blocking
+//! call waits until the kernel has connected the socket, which happens right away unless the
+//! intproxy's listener has a full backlog ([`Net::await_connected`]). When the program's call has
+//! ended meanwhile, with `EINTR`, or with `EINPROGRESS` once `SO_SNDTIMEO` has expired, the task
+//! connects the socket in the background. The next `connect` to the same address then returns 0,
+//! and the `connect` after it returns `EISCONN`, as after a native `connect`. Until the task
+//! connects the socket, the socket isn't connecting in the kernel, so `poll` reports it closed
+//! (`POLLHUP`).
+//!
+//! A connect of a datagram socket to the remote address of one of its routes makes the route the
+//! faked peer, with the route's intproxy connection, so that the remote keeps seeing the same
+//! source, and the socket receives the replies to the datagrams that it sent before the connect.
+//!
+//! The kernel executes the connect of a stream that is connected or listening, as in the
+//! `LD_PRELOAD` layer, and of a stream that is still connecting after a connect that the kernel
+//! executed. So nothing reaches the remote: the kernel fails the connect, for example with
+//! `EISCONN`, or with `EALREADY` for a non-blocking stream that is still connecting.
+//!
 //! When an intproxy request misses its deadline, the call fails like a native one whose peer is
 //! silent. A stream fails with `ETIMEDOUT`, like after an unanswered SYN, and a datagram socket
 //! fails with `ENETUNREACH`, like for a destination without a route, which datagram programs
@@ -15,7 +35,9 @@
 //! after the deadline (see [`super::super::proxy`]).
 
 use std::{
+    io, mem,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    os::fd::AsFd,
     rc::Rc,
 };
 
@@ -24,13 +46,17 @@ use mirrord_intproxy_protocol::{
     OutgoingConnectResponse,
 };
 use mirrord_protocol::{ResponseError, outgoing::SocketAddress};
-use tokio::sync::watch;
+use nix::errno::Errno;
+use socket2::Type;
+use tokio::{io::Interest, sync::watch};
 
 use super::{
-    super::{Call, proxy::ProxyError},
-    Net, Pending, Socket, Wait, completed,
+    super::{Call, notify::Response, proxy::ProxyError, wait::wait_ready},
+    Connecting, Net, Peer, Pending, Socket, Wait, completed, is_connected_or_listening,
+    selection::{Destination, Traffic},
 };
-use crate::supervisor::CallResult;
+use crate::supervisor::{CallError, CallResult};
+use crate::sys;
 
 /// The errno of an outgoing request past its deadline, see the module's docs.
 pub(super) fn deadline_errno(protocol: NetProtocol) -> i32 {
@@ -51,6 +77,27 @@ struct Resolved {
 
     /// The pod's address of the connection, when the intproxy knows it.
     local: Option<SocketAddr>,
+}
+
+/// What a `connect` does, see [`Net::connect`].
+enum Connect {
+    /// Returns the success of a connect that completed in the background, see
+    /// [`super::Peer::connect_unreported`].
+    Done,
+
+    /// Connects again to the local address of the faked peer. The kernel answers, for example
+    /// with `EISCONN` or `EALREADY`, or with the result of a connect in progress.
+    Again {
+        /// The local address of the faked peer.
+        real: SocketAddr,
+    },
+
+    /// Connects to the local address of the route of a datagram socket to the same remote address,
+    /// which the faked peer takes over, see [`super::SocketState::take_route`].
+    Route(Resolved),
+
+    /// Waits for the connect that is still running.
+    Wait(Pending<i64>),
 }
 
 impl Net {
@@ -214,5 +261,370 @@ impl Net {
             }
             Ok(resolved.real)
         })
+    }
+
+    /// Executes a `connect` through the remote, see the module's docs. Returns [`None`] for the
+    /// other connects, which the kernel then executes, see [`Net::handle`].
+    ///
+    /// The connects of a `skipped` process stay local, see [`Net::handle`].
+    pub(super) async fn connect(
+        self: &Rc<Self>,
+        call: &Call,
+        skipped: bool,
+    ) -> CallResult<Option<Response>> {
+        let address = call.read_connect_address()?;
+        if skipped {
+            return Ok(None);
+        }
+
+        let Some(fake) = address.ip() else {
+            return Ok(None);
+        };
+
+        // With `tcp_ping4_mock`, the supervisor answers the connects to port 7 itself, without
+        // connecting, for the health checks of `ping4` over TCP, as the `LD_PRELOAD` layer does.
+        let ping = self.setup.experimental().tcp_ping4_mock && fake.addr.port() == 7;
+        // Most connects stay local for both socket types, and the supervisor then doesn't take
+        // the socket to learn its type.
+        let maybe_remote = [NetProtocol::Stream, NetProtocol::Datagrams]
+            .into_iter()
+            .any(|protocol| {
+                self.destination_now(fake.addr, Traffic::Connect(protocol))
+                    != Some(Destination::Local)
+            });
+        if !ping && !maybe_remote {
+            return Ok(None);
+        }
+
+        let Some(socket) = call.take_socket(None)? else {
+            return Ok(None);
+        };
+        let protocol = if socket.ty == Type::STREAM {
+            NetProtocol::Stream
+        } else if socket.ty == Type::DGRAM {
+            NetProtocol::Datagrams
+        } else {
+            return Ok(None);
+        };
+
+        if ping {
+            return Ok(Some(Response::Return(0)));
+        }
+        if !socket.accepts(&fake) {
+            return Ok(None);
+        }
+
+        let fake = fake.addr;
+        let stream = protocol == NetProtocol::Stream;
+        // The supervisor's own connects decide the result of a connect to the faked peer, which may
+        // report a connect that completed in the background (see `Connect::Done`), and of a connect
+        // while one of them still runs.
+        let supervised = self
+            .state(socket.cookie, |state| {
+                let to_peer = state.peer.is_some_and(|peer| peer.remote == fake);
+                let running = state.connecting.is_some();
+                Some(to_peer || running)
+            })
+            .unwrap_or(false);
+        if stream
+            && !supervised
+            && (is_connected_or_listening(&socket.sock())? || socket.is_connecting()?)
+        {
+            return Ok(None);
+        }
+
+        // In the kernel, only a blocking stream connect waits, until `SO_SNDTIMEO` expires.
+        let wait = Wait::new(!stream || socket.is_nonblocking(), || {
+            socket.sock().write_timeout()
+        });
+
+        // No connect runs while the hostnames of the filter resolve, so a timeout that expires
+        // meanwhile fails the connect with `ETIMEDOUT`, like an unanswered SYN, rather than with
+        // the `EINPROGRESS` of a connect that goes on in the background.
+        let destination = self
+            .destination(
+                call,
+                fake,
+                Traffic::Connect(protocol),
+                wait,
+                libc::ETIMEDOUT,
+            )
+            .await?;
+        if destination == Destination::Local {
+            return Ok(None);
+        }
+
+        let next = self.update(&socket, |state| {
+            match &state.connecting {
+                Some(connecting) if connecting.to == fake => {
+                    return Ok(Connect::Wait(connecting.pending.clone()));
+                }
+                Some(..) if stream => return Err(io::Error::from(Errno::EALREADY)),
+                _ => {}
+            }
+
+            if let Some(peer) = &mut state.peer
+                && peer.remote == fake
+                && let Some(real) = peer.real
+            {
+                if mem::take(&mut peer.connect_unreported) {
+                    return Ok(Connect::Done);
+                }
+                // This connect replaces the one that is still running, see
+                // `Self::connect_resolved`.
+                state.connecting = None;
+                return Ok(Connect::Again { real });
+            }
+
+            if let Some(route) = state.take_route(fake) {
+                return Ok(Connect::Route(Resolved {
+                    real: route.real,
+                    connection: route.connection,
+                    local: None,
+                }));
+            }
+
+            state.connects += 1;
+            let id = state.connects;
+            let blocking = stream && wait.is_blocking();
+            let pending = self.spawn_connect(&socket, fake, protocol, id, blocking)?;
+            state.connecting = Some(Connecting {
+                to: fake,
+                id,
+                pending: pending.clone(),
+            });
+            Ok(Connect::Wait(pending))
+        });
+
+        let result = match next? {
+            Connect::Done => Ok(0),
+            Connect::Again { real } => {
+                let to = sys::sockaddr_for(real, socket.family);
+                socket
+                    .connect_waiting(call, &to, wait, || {})
+                    .await
+                    .map(|()| 0)
+            }
+            Connect::Route(resolved) => self
+                .connect_resolved(&socket, fake, None, Ok(resolved), false)
+                .map_err(|errno| io::Error::from_raw_os_error(errno).into()),
+            Connect::Wait(pending) => {
+                let result = wait
+                    .run(call, libc::EINPROGRESS, completed(pending))
+                    .await?;
+                self.update(&socket, |state| {
+                    if let Some(peer) = &mut state.peer {
+                        peer.connect_unreported = false;
+                    }
+                });
+
+                result.map_err(CallError::from)
+            }
+        };
+
+        Ok(Some(Response::from_result(result)))
+    }
+
+    /// Starts the connect `id` of `socket` to `fake` in the background, see [`Self::connect`].
+    /// When `blocking` is set, the task waits until the kernel has connected the socket, see
+    /// [`Self::finish_connect`]. The task keeps a copy of the socket until it ends.
+    fn spawn_connect(
+        self: &Rc<Self>,
+        socket: &Socket,
+        fake: SocketAddr,
+        protocol: NetProtocol,
+        id: u64,
+        blocking: bool,
+    ) -> io::Result<Pending<i64>> {
+        let socket = socket.try_clone()?;
+        let (tx, rx) = watch::channel(None);
+        let net = self.clone();
+        tokio::task::spawn_local(async move {
+            let result = net
+                .finish_connect(&socket, fake, protocol, id, blocking)
+                .await;
+            let _ = tx.send(Some(result));
+        });
+
+        Ok(rx)
+    }
+
+    /// The task of [`Self::spawn_connect`]: asks the intproxy, and connects the socket, see
+    /// [`Self::connect_resolved`]. When `blocking` is set, waits until the kernel has connected
+    /// the socket, for the program's blocking call, see [`Self::await_connected`].
+    async fn finish_connect(
+        &self,
+        socket: &Socket,
+        fake: SocketAddr,
+        protocol: NetProtocol,
+        id: u64,
+        blocking: bool,
+    ) -> Result<i64, i32> {
+        let resolved = self.resolve_remotely(fake, protocol).await;
+        let real = resolved.as_ref().ok().map(|resolved| resolved.real);
+        let result = self.connect_resolved(socket, fake, Some(id), resolved, blocking);
+
+        match (result, real) {
+            (Err(libc::EINPROGRESS), Some(real)) if blocking => {
+                self.await_connected(socket, real, id).await
+            }
+            (result, _) => result,
+        }
+    }
+
+    /// Waits until the kernel has connected the stream `socket` to `real`, for the connect `id`
+    /// that runs in the background for a blocking call, see [`Self::connect_resolved`]. Returns the
+    /// result of the connect, which the kernel gives to a `connect` once the socket is writable.
+    async fn await_connected(
+        &self,
+        socket: &Socket,
+        real: SocketAddr,
+        id: u64,
+    ) -> Result<i64, i32> {
+        let to = sys::sockaddr_for(real, socket.family);
+
+        loop {
+            if let Err(error) = wait_ready(socket.fd.as_fd(), Interest::WRITABLE).await {
+                return Err(error.raw_os_error().unwrap_or(libc::EIO));
+            }
+
+            let (result, released) = {
+                let mut sockets = self.sockets();
+                let state = sockets
+                    .by_cookie
+                    .get_mut(&socket.cookie)
+                    .filter(|state| state.connecting.as_ref().is_some_and(|c| c.id == id));
+                // An `AF_UNSPEC` disconnect reset the connect, see `Self::connect_resolved`.
+                let Some(state) = state else {
+                    return Err(libc::ECONNRESET);
+                };
+                let result = socket.connect_nonblocking(&to);
+                if let Err(error) = &result
+                    && matches!(
+                        error.raw_os_error(),
+                        Some(libc::EINPROGRESS | libc::EALREADY)
+                    )
+                {
+                    continue;
+                }
+
+                state.connecting = None;
+                let released = match result {
+                    Ok(()) => {
+                        if let Some(peer) = &mut state.peer {
+                            peer.connect_unreported = true;
+                        }
+                        None
+                    }
+                    // The socket isn't connected, so it has no peer.
+                    Err(..) => state.take_peer(),
+                };
+                (result, released)
+            };
+
+            if let Some(conn_id) = released {
+                self.proxy.notify(OutgoingConnCloseRequest { conn_id });
+            }
+
+            return result
+                .map(|()| 0)
+                .map_err(|error| error.raw_os_error().unwrap_or(libc::EIO));
+        }
+    }
+
+    /// Connects `socket` to the local address of `fake`, and updates the socket's state, unless a
+    /// later connect on the socket superseded the connect `id`. Returns the result of the kernel's
+    /// `connect`, which doesn't block, see [`Socket::connect_nonblocking`].
+    ///
+    /// A stream connect may return `EINPROGRESS`, for example when the intproxy's listener has a
+    /// full backlog, and a blocking call then waits for the connect. When `blocking` is set, the
+    /// connect runs in the background for a blocking call, and stays in
+    /// [`super::SocketState::connecting`] until [`Self::await_connected`] is done.
+    ///
+    /// `id` is [`None`] for a connect that the program's call runs itself rather than in the
+    /// background. Such a connect replaces the connect that is still running, and its call
+    /// returns the result, see [`super::Peer::connect_unreported`].
+    ///
+    /// A superseded datagram connect returns 0 and changes nothing, because in the kernel it
+    /// would have completed before the later connect, and the later connect decides where the
+    /// socket is connected. Only an `AF_UNSPEC` disconnect supersedes a stream connect, and the
+    /// superseded stream connect fails with `ECONNRESET`, because the disconnect resets the
+    /// kernel's connect in progress.
+    fn connect_resolved(
+        &self,
+        socket: &Socket,
+        fake: SocketAddr,
+        id: Option<u64>,
+        resolved: Result<Resolved, i32>,
+        blocking: bool,
+    ) -> Result<i64, i32> {
+        let stream = socket.ty == Type::STREAM;
+        let close = |resolved: &Resolved| {
+            self.proxy.notify(OutgoingConnCloseRequest {
+                conn_id: resolved.connection,
+            });
+        };
+
+        let (done, released) = {
+            // The kernel's connect follows the check of `connecting` with no await in between, so
+            // that a later connect on the socket can't happen between the two.
+            let mut sockets = self.sockets();
+            let state = sockets.by_cookie.get_mut(&socket.cookie).filter(|state| {
+                id.is_none_or(|id| state.connecting.as_ref().is_some_and(|c| c.id == id))
+            });
+            let Some(state) = state else {
+                if let Ok(resolved) = &resolved {
+                    close(resolved);
+                }
+                return if stream { Err(libc::ECONNRESET) } else { Ok(0) };
+            };
+
+            let connecting = state.connecting.take();
+            let resolved = resolved?;
+            let to = sys::sockaddr_for(resolved.real, socket.family);
+            let done = match socket.connect_nonblocking(&to) {
+                Ok(()) => true,
+                // The kernel returns `EALREADY` when the call is restarted after it has ended
+                // because the thread wanted attention.
+                Err(error)
+                    if matches!(
+                        error.raw_os_error(),
+                        Some(libc::EINPROGRESS | libc::EALREADY)
+                    ) =>
+                {
+                    false
+                }
+                Err(error) => {
+                    close(&resolved);
+                    return Err(error.raw_os_error().unwrap_or(libc::EIO));
+                }
+            };
+            if !done && blocking && id.is_some() {
+                state.connecting = connecting;
+            }
+
+            let released = state.take_peer();
+            state.peer = Some(Peer {
+                remote: fake,
+                real: Some(resolved.real),
+                local: resolved.local,
+                connection: Some(resolved.connection),
+                // The supervisor knows whether the program's call returns the result of a connect
+                // in the background only once the call has waited, so `Net::connect` clears this
+                // flag after the wait.
+                connect_unreported: done && id.is_some() && stream,
+            });
+            state.sources.insert(resolved.real, fake);
+            state.connections.insert(resolved.connection);
+            // The kernel binds a socket that it connects, or starts to connect.
+            sockets.mark_bound(socket.cookie);
+            (done, released)
+        };
+
+        if let Some(conn_id) = released {
+            self.proxy.notify(OutgoingConnCloseRequest { conn_id });
+        }
+
+        if done { Ok(0) } else { Err(libc::EINPROGRESS) }
     }
 }
