@@ -6,5 +6,8 @@ crate = crate_package(crate_data = crate_data())
 
 crate.library(
     target_compatible_with = LINUX_ONLY,
-    visibility = ["//mirrord/layer-linux:__subpackages__"],
+    visibility = [
+        "//mirrord/layer-linux:__subpackages__",
+        "//mirrord/layer-tests/apps:__subpackages__",
+    ],
 )
