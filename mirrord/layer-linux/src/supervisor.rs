@@ -60,6 +60,7 @@ use nix::{
     sys::{
         prctl,
         signal::{SigHandler, Signal as NixSignal},
+        stat::{Mode, umask},
     },
 };
 use rustix::process::{WaitIdOptions, WaitOptions, waitpid};
@@ -216,7 +217,8 @@ pub fn main(command: Vec<OsString>) -> ! {
     // This must come before the supervisor changes any attribute. It opens nothing, so it can come
     // before `prepare`, but its failure is reported through the status channel, which `prepare`
     // takes.
-    let restore = Restore::record();
+    // SAFETY: the CLI runs the roles before it starts any thread.
+    let restore = unsafe { Restore::record() };
 
     let code = match prepare() {
         Ok((status, from_wrapper)) => {
@@ -225,8 +227,7 @@ pub fn main(command: Vec<OsString>) -> ! {
             mirrord_layer_lib::logging::init_tracing_sinks();
             let status = Rc::new(status);
 
-            // SAFETY: the CLI runs the roles before it starts any thread, and the supervisor has
-            // started no thread since.
+            // SAFETY: as above, and the supervisor has started no thread since.
             match restore
                 .and_then(|restore| unsafe { run(&command, from_wrapper, &status, &restore) })
             {
@@ -301,6 +302,9 @@ unsafe fn run(
     let setup = unsafe { read_config() }?;
 
     prctl::set_child_subreaper(true).context("failed to become a child subreaper")?;
+    restore.raise_nofile();
+    // The supervisor creates files for the program with the program's umask, see `files`.
+    umask(Mode::empty());
 
     // SAFETY: the caller guarantees it.
     let (launched, starter, listener) = match unsafe {

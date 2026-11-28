@@ -37,8 +37,10 @@ use nix::{
     errno::Errno,
     sys::{
         prctl,
+        resource::{Resource, getrlimit, setrlimit},
         signal::{SigSet, SigmaskHow, Signal, kill, sigprocmask},
         socket::{MsgFlags, recv, send},
+        stat::{Mode, umask},
     },
     time::{ClockId, clock_gettime},
     unistd::{ForkResult, Pid, fork, setpgid, setsid},
@@ -62,6 +64,13 @@ pub struct Restore {
     /// The signal dispositions. The Rust runtime ignores `SIGPIPE`, the supervisor ignores
     /// `SIGTTIN` and `SIGTTOU`, and the supervisor sets `SIGCHLD` to its default action.
     signals: Vec<(libc::c_int, libc::sigaction)>,
+
+    /// The umask. The supervisor runs with umask 0, because it creates files for the program with
+    /// the program's umask, see [`super::files`].
+    umask: Mode,
+
+    /// `RLIMIT_NOFILE`, whose soft limit the supervisor raises, see [`Self::raise_nofile`].
+    nofile: libc::rlimit,
 
     /// The signal mask that the wrapper was executed with, which the wrapper passes on to the
     /// supervisor. The supervisor unblocks every signal for itself, see [`Self::record`].
@@ -153,7 +162,12 @@ impl Restore {
     ///
     /// `SIGPIPE` and the signal mask are recorded as they were before the Rust runtime changed them,
     /// see [`sys::original_sigpipe`] and [`sys::original_sigmask`].
-    pub fn record() -> anyhow::Result<Self> {
+    ///
+    /// # Safety
+    ///
+    /// The process must have a single thread, because this changes the umask for a moment to read
+    /// it.
+    pub unsafe fn record() -> anyhow::Result<Self> {
         /// The signals whose dispositions the child restores.
         const SIGNALS: [libc::c_int; 4] =
             [libc::SIGPIPE, libc::SIGTTIN, libc::SIGTTOU, libc::SIGCHLD];
@@ -170,13 +184,32 @@ impl Restore {
             signals.push((signal, action));
         }
 
+        let current_umask = umask(Mode::empty());
+        umask(current_umask);
+
+        let (rlim_cur, rlim_max) =
+            getrlimit(Resource::RLIMIT_NOFILE).context("failed to read RLIMIT_NOFILE")?;
+        let nofile = libc::rlimit { rlim_cur, rlim_max };
+
         sigprocmask(SigmaskHow::SIG_SETMASK, Some(&SigSet::empty()), None)
             .context("failed to unblock the signals")?;
 
         Ok(Self {
             signals,
+            umask: current_umask,
+            nofile,
             mask: sys::original_sigmask(),
         })
+    }
+
+    /// Raises the supervisor's soft `RLIMIT_NOFILE` to the hard limit, because it holds
+    /// descriptors for the program, such as the dummies of remote files until the program has
+    /// received them.
+    pub fn raise_nofile(&self) {
+        let hard = self.nofile.rlim_max;
+        if let Err(error) = setrlimit(Resource::RLIMIT_NOFILE, hard, hard) {
+            tracing::warn!(%error, "failed to raise RLIMIT_NOFILE");
+        }
     }
 
     /// Restores the attributes. Async-signal-safe, because each call makes only its syscall.
@@ -189,6 +222,12 @@ impl Restore {
         for (signal, action) in &self.signals {
             unsafe { libc::sigaction(*signal, action, std::ptr::null_mut()) };
         }
+        umask(self.umask);
+        let _ = setrlimit(
+            Resource::RLIMIT_NOFILE,
+            self.nofile.rlim_cur,
+            self.nofile.rlim_max,
+        );
         let _ = sigprocmask(SigmaskHow::SIG_SETMASK, Some(&self.mask), None);
     }
 }

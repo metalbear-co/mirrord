@@ -29,7 +29,8 @@ fn reaper_retries_a_failed_list() {
 
         let (soft, hard) = getrlimit(Resource::RLIMIT_NOFILE).unwrap();
         // Every new descriptor fails with `EMFILE` until the limit is restored, while `poll`,
-        // which fails when it gets more descriptors than the limit, still works.
+        // which fails when it gets more descriptors than the limit, still works. The program
+        // restores the limit that it inherited, see `Restore`.
         let lowest_free = File::open("/dev/null").unwrap().as_raw_fd();
         setrlimit(Resource::RLIMIT_NOFILE, lowest_free as libc::rlim_t, hard).unwrap();
         starter.start().unwrap();
