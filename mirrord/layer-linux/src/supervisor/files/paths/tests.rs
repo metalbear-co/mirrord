@@ -490,3 +490,24 @@ fn read_mode_writes_locally(#[case] write: bool, #[case] expected: Leads) {
         expected
     );
 }
+
+/// Only the paths that lead to `/etc/resolv.conf` itself are it, even with empty components,
+/// `.` and `..`, which are normalized lexically.
+#[rstest]
+#[case::plain("/etc/resolv.conf", true)]
+#[case::empty_components("//etc//resolv.conf", true)]
+#[case::dot("/etc/./resolv.conf", true)]
+#[case::dot_dot("/etc/../etc/resolv.conf", true)]
+#[case::dot_dot_from_elsewhere("/remote/../etc/resolv.conf", true)]
+#[case::relative("etc/resolv.conf", false)]
+#[case::name_only("resolv.conf", false)]
+#[case::trailing_slash("/etc/resolv.conf/", false)]
+#[case::final_dot("/etc/resolv.conf/.", false)]
+#[case::final_dot_dot("/etc/resolv.conf/..", false)]
+#[case::beneath("/etc/resolv.conf/x/..", false)]
+#[case::longer_name("/etc/resolv.conf.d", false)]
+#[case::name_prefix("/etc/resolv.confx", false)]
+#[case::symlink_target("/run/systemd/resolve/stub-resolv.conf", false)]
+fn recognizes_paths_to_resolv_conf(#[case] raw: &str, #[case] expected: bool) {
+    assert_eq!(is_resolv_conf(raw.as_bytes()), expected);
+}
