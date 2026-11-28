@@ -15,6 +15,7 @@ fn statuses_round_trip() {
         supervisor
             .send(&Status::Started { pid: 42 }, Some(pidfd.as_fd()))
             .unwrap();
+        supervisor.send(&Status::SessionStarted, None).unwrap();
         supervisor
             .send(
                 &Status::Stopped {
@@ -43,6 +44,10 @@ fn statuses_round_trip() {
     assert_matches!(
         wrapper.recv().unwrap(),
         Some((Status::Started { pid: 42 }, Some(_)))
+    );
+    assert_matches!(
+        wrapper.recv().unwrap(),
+        Some((Status::SessionStarted, None))
     );
     assert_matches!(
         wrapper.try_recv().unwrap(),
