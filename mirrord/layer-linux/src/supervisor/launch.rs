@@ -42,6 +42,9 @@ use rustix::process::{PidfdFlags, PidfdGetfdFlags, WaitOptions, pidfd_getfd, pid
 use super::filter;
 use crate::sys;
 
+#[cfg(test)]
+mod tests;
+
 /// The process attributes that the supervisor changes for itself, which the program gets back
 /// before it's executed.
 pub struct Restore {
