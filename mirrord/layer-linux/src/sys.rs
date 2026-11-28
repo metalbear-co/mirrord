@@ -84,7 +84,8 @@ pub fn seccomp_notif_id_valid(listener: BorrowedFd<'_>, id: u64) -> nix::Result<
     Ok(())
 }
 
-/// `pidfd_send_signal(2)`, without a `siginfo_t`.
+/// `pidfd_send_signal(2)` of any signal number, without a `siginfo_t`. The number may be 0, with
+/// which the probe checks that it may signal a process, see [`mod@crate::probe`].
 pub fn pidfd_send_signal(pidfd: BorrowedFd<'_>, signal: libc::c_int) -> io::Result<()> {
     Errno::result(unsafe {
         libc::syscall(

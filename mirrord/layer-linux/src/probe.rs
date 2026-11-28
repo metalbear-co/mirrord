@@ -1,25 +1,33 @@
 use std::{
-    io,
+    io::{self, IoSlice, IoSliceMut},
+    mem::DropGuard,
     os::{
-        fd::{AsRawFd, RawFd},
+        fd::{AsFd, AsRawFd, BorrowedFd, RawFd},
         unix::net::UnixStream,
     },
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 use nix::{
     errno::Errno,
+    poll::{PollFd, PollFlags, PollTimeout, poll},
     sys::{
         prctl,
-        signal::Signal,
-        socket::{MsgFlags, send},
-        wait::WaitStatus,
+        signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, kill, sigaction},
+        socket::{MsgFlags, recv, send},
+        uio::{RemoteIoVec, process_vm_readv, process_vm_writev},
+        wait::{Id, WaitPidFlag, WaitStatus, waitid, waitpid},
     },
-    unistd::{Pid, getpgrp, getppid, setpgid, setsid},
+    unistd::{ForkResult, Pid, fork, getpgrp, getpid, getppid, setpgid, setsid},
 };
+use rustix::process::{PidfdFlags, PidfdGetfdFlags, pidfd_getfd, pidfd_open};
 use serde::{Deserialize, Serialize};
 
-use crate::supervisor::filter;
+use crate::{
+    supervisor::{filter, jobs},
+    sys,
+};
 
 /// A step of the probe that failed.
 #[derive(Debug, thiserror::Error)]
@@ -139,6 +147,98 @@ impl Cause {
 
 /// How long the probe waits for each message from the child.
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Runs the probe, and returns the step that failed.
+fn probe() -> Result<(), ProbeError> {
+    // The filter traps `getppid`, which the child calls only once after it installs the filter.
+    let program = [
+        filter::stmt(filter::LOAD, filter::DATA_NR),
+        filter::jump(filter::JEQ, libc::SYS_getppid as u32, 0, 1),
+        filter::stmt(filter::RET, libc::SECCOMP_RET_USER_NOTIF),
+        filter::stmt(filter::RET, libc::SECCOMP_RET_ALLOW),
+    ];
+    let parent = getpid();
+
+    // With `SIGCHLD` ignored, the kernel would reap the child itself, and the probe couldn't wait
+    // for it, so the probe sets `SIGCHLD` to its default action, like the supervisor does for its
+    // own waits. The guard restores the disposition, which a role that runs after the probe in
+    // this process passes on to the program.
+    let _default_sigchld = default_sigchld().map_err(ProbeError::step(
+        "set `SIGCHLD` to its default action",
+        Hints::default(),
+    ))?;
+
+    // The probe's copy of the child's end closes at the end of the block, so that the probe reads
+    // EOF when the child dies.
+    let (parent_socket, pid) = {
+        let (parent_socket, child_socket) = UnixStream::pair()
+            .map_err(ProbeError::step("create a socket pair", Hints::default()))?;
+
+        // SAFETY: the child makes only async-signal-safe calls, see `child`, so it can't wait for a
+        // lock that another thread of this process held during the fork.
+        let forked = unsafe { fork() }.map_err(ProbeError::step("fork", Hints::default()))?;
+        let pid = match forked {
+            ForkResult::Parent { child } => child,
+            // SAFETY: this is the child of the fork.
+            ForkResult::Child => unsafe { child(&program, &child_socket, parent) },
+        };
+        (parent_socket, pid)
+    };
+
+    if let Err(error) = handle_child(pid, &parent_socket) {
+        /// How long the probe waits for the child to exit after it has killed the child.
+        const KILL_TIMEOUT: Duration = Duration::from_secs(1);
+
+        // A child that waits in its trapped syscall keeps waiting until it's killed, and a machine
+        // that denies a step can deny `kill` too. So the probe waits for a bounded time, and
+        // reports the failed step either way. A child that's still alive dies with this process,
+        // because it set its parent-death signal. The wait polls, because the failed step may be
+        // the one that opens a pidfd of the child.
+        //
+        // `pid` is the child, which this process hasn't reaped yet.
+        let _ = kill(pid, Signal::SIGKILL);
+        let deadline = Instant::now() + KILL_TIMEOUT;
+        while matches!(
+            waitpid(pid, Some(WaitPidFlag::WNOHANG)),
+            Ok(WaitStatus::StillAlive)
+        ) && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
+        return Err(error);
+    }
+
+    let status = loop {
+        match waitpid(pid, None) {
+            Err(Errno::EINTR) => {}
+            status => break status,
+        }
+    };
+    match status {
+        Ok(WaitStatus::Exited(_, 0)) => Ok(()),
+        Ok(status) => Err(Cause::ChildEnded(status)),
+        Err(errno) => Err(errno.into()),
+    }
+    .map_err(ProbeError::step(
+        "complete the probe's trapped syscall",
+        Hints::default(),
+    ))
+}
+
+/// Sets `SIGCHLD` to its default action, so that this process can wait for its children, and
+/// returns a guard that restores the previous disposition when it's dropped.
+pub fn default_sigchld() -> nix::Result<DropGuard<SigAction, impl FnOnce(SigAction)>> {
+    let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
+
+    // SAFETY: `SIG_DFL` runs no code in this process.
+    let previous = unsafe { sigaction(Signal::SIGCHLD, &default) }?;
+    Ok(DropGuard::new(previous, |previous| {
+        // SAFETY: the disposition is the one that this process had before.
+        if let Err(error) = unsafe { sigaction(Signal::SIGCHLD, &previous) } {
+            tracing::warn!(%error, "failed to restore the disposition of SIGCHLD");
+        }
+    }))
+}
 
 /// A step of the probe's child before its trapped syscall, which the child names when the step
 /// fails, see [`ChildReport`].
@@ -307,4 +407,206 @@ unsafe fn child(program: &[libc::sock_filter], socket: &UnixStream, parent: Pid)
     let open = injected >= 0 && unsafe { libc::fcntl(injected as i32, libc::F_GETFD) } >= 0;
 
     exit(if open && written == 1 { 0 } else { 1 })
+}
+
+/// The parent's side of the probe: the steps of [`probe`] that can fail on some machines.
+fn handle_child(pid: Pid, socket: &UnixStream) -> Result<(), ProbeError> {
+    const PTRACE_DENIED: &str = "The seccomp layer needs to read the program's memory and \
+        descriptors, which a container's seccomp profile denies without the `SYS_PTRACE` \
+        capability (for Docker, `--cap-add SYS_PTRACE`), and which Yama's \
+        `kernel.yama.ptrace_scope` 2 or 3 denies even to the program's ancestors.";
+    const NO_CHILDREN: &str = "The seccomp layer needs the lists of a process's children in \
+        `/proc/<pid>/task/<tid>/children`, which a kernel built without `CONFIG_PROC_CHILDREN` \
+        lacks.";
+    const WAIT_DENIED: &str = "The seccomp layer needs to wait for the program with `waitid`, \
+        which a container's seccomp profile may deny.";
+    const SIGNAL_DENIED: &str = "The seccomp layer needs to forward signals to the program with \
+        `pidfd_send_signal`, which a container's seccomp profile may deny.";
+
+    /// The step of the probe that reads the list of its children.
+    const LIST_CHILDREN: &str = "list the probe's children in `/proc/self/task/<tid>/children`";
+
+    let new_kernel = Hints {
+        new_kernel: true,
+        ..Hints::default()
+    };
+    let ptrace = Hints {
+        denied: Some(PTRACE_DENIED),
+        ..Hints::default()
+    };
+
+    // The child has sent its report once the socket is readable, or has closed its end.
+    let mut buffer = [0u8; MAX_CHILD_REPORT];
+    let report: ChildReport = wait_readable(socket.as_fd())
+        .and_then(
+            |()| match recv(socket.as_raw_fd(), &mut buffer, MsgFlags::MSG_DONTWAIT) {
+                Ok(0) => Err(Cause::ChildDied),
+                Ok(read) => {
+                    let encoded = buffer.get(..read).unwrap_or_default();
+                    bincode::serde::decode_from_slice(encoded, bincode::config::standard())
+                        .map(|(report, _)| report)
+                        .map_err(Cause::InvalidReport)
+                }
+                Err(errno) => Err(errno.into()),
+            },
+        )
+        .map_err(ProbeError::step(
+            "receive the child's report",
+            Hints::default(),
+        ))?;
+    let listener_fd = report.map_err(|(step, errno)| step.failed(Errno::from_raw(errno)))?;
+
+    let pidfd = rustix::process::Pid::from_raw(pid.as_raw())
+        .ok_or(rustix::io::Errno::SRCH)
+        .and_then(|pid| pidfd_open(pid, PidfdFlags::empty()))
+        .map_err(ProbeError::step("open a pidfd of the child", new_kernel))?;
+    let listener = pidfd_getfd(pidfd.as_fd(), listener_fd, PidfdGetfdFlags::empty()).map_err(
+        ProbeError::step(
+            "take the listener with `pidfd_getfd`",
+            Hints {
+                new_kernel: true,
+                ..ptrace
+            },
+        ),
+    )?;
+
+    // The wrapper forwards signals to the program with `pidfd_send_signal`. Signal 0 checks that
+    // the probe may signal the child, without sending a signal.
+    let signal = Hints {
+        new_kernel: true,
+        denied: Some(SIGNAL_DENIED),
+        ..Hints::default()
+    };
+    sys::pidfd_send_signal(pidfd.as_fd(), 0).map_err(ProbeError::step(
+        "signal the child with `pidfd_send_signal`",
+        signal,
+    ))?;
+
+    let notif = receive(listener.as_fd()).map_err(ProbeError::step(
+        "receive the child's trapped syscall",
+        Hints::default(),
+    ))?;
+    rustix::process::Pid::from_raw(notif.pid as libc::pid_t)
+        .ok_or(rustix::io::Errno::SRCH)
+        .and_then(|tid| pidfd_open(tid, PidfdFlags::from_bits_retain(libc::PIDFD_THREAD)))
+        .map_err(ProbeError::step(
+            "open a pidfd of a thread with `PIDFD_THREAD`",
+            new_kernel,
+        ))?;
+
+    // The supervisor learns the program's state with `waitid(P_PIDFD)`, see `supervisor::Reaper`.
+    // The child waits in its trapped syscall, so it has no state to report.
+    let wait = Hints {
+        new_kernel: true,
+        denied: Some(WAIT_DENIED),
+        ..Hints::default()
+    };
+    waitid(
+        Id::PIDFd(pidfd.as_fd()),
+        WaitPidFlag::WEXITED
+            | WaitPidFlag::WSTOPPED
+            | WaitPidFlag::WCONTINUED
+            | WaitPidFlag::WNOWAIT
+            | WaitPidFlag::WNOHANG,
+    )
+    .map_err(ProbeError::step(
+        "wait for the child with `waitid(P_PIDFD)`",
+        wait,
+    ))?;
+
+    // The supervisor learns from the lists of its children when the program's processes are gone,
+    // see `supervisor::jobs`. The child waits in its trapped syscall, so it's listed.
+    let list = Hints {
+        missing: Some(NO_CHILDREN),
+        ..Hints::default()
+    };
+    let children = jobs::children().map_err(ProbeError::step(LIST_CHILDREN, list))?;
+    if !children.contains(&pid.as_raw()) {
+        return Err(ProbeError {
+            step: LIST_CHILDREN,
+            cause: Cause::NotListed {
+                child: pid,
+                children,
+            },
+            hint: None,
+        });
+    }
+
+    // The instruction that made the syscall is in the child's memory.
+    let thread = Pid::from_raw(notif.pid as libc::pid_t);
+    let mut byte = [0u8];
+    let instruction = RemoteIoVec {
+        base: notif.data.instruction_pointer as usize,
+        len: 1,
+    };
+    process_vm_readv(thread, &mut [IoSliceMut::new(&mut byte)], &[instruction]).map_err(
+        ProbeError::step("read the child's memory with `process_vm_readv`", ptrace),
+    )?;
+
+    // The supervisor writes the results of the syscalls that it emulates into the program's
+    // memory, as the probe writes the child's byte here.
+    let written = RemoteIoVec {
+        base: notif.data.args[0] as usize,
+        len: 1,
+    };
+    process_vm_writev(thread, &[IoSlice::new(&[1])], &[written]).map_err(ProbeError::step(
+        "write the child's memory with `process_vm_writev`",
+        ptrace,
+    ))?;
+
+    let null = std::fs::File::open("/dev/null")
+        .map_err(ProbeError::step("open /dev/null", Hints::default()))?;
+    let addfd = libc::seccomp_notif_addfd {
+        id: notif.id,
+        flags: libc::SECCOMP_ADDFD_FLAG_SEND as u32,
+        srcfd: null.as_raw_fd() as u32,
+        newfd: 0,
+        newfd_flags: libc::O_CLOEXEC as u32,
+    };
+    // The kernel waits for the listener's lock interruptibly.
+    loop {
+        match sys::seccomp_notif_addfd(listener.as_fd(), &addfd) {
+            Err(Errno::EINTR) => {}
+            result => {
+                result.map_err(ProbeError::step(
+                    "reply with a descriptor with `SECCOMP_IOCTL_NOTIF_ADDFD`",
+                    new_kernel,
+                ))?;
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Receives the child's notification, waiting for at most [`TIMEOUT`].
+fn receive(listener: BorrowedFd<'_>) -> Result<libc::seccomp_notif, Cause> {
+    wait_readable(listener)?;
+
+    loop {
+        match sys::seccomp_notif_recv(listener) {
+            Ok(notif) => return Ok(notif),
+            Err(Errno::EINTR) => {}
+            Err(errno) => return Err(errno.into()),
+        }
+    }
+}
+
+/// Waits until `fd` is readable, for at most [`TIMEOUT`].
+///
+/// The wait continues when a signal interrupts it, which happens even without a handler, for
+/// example when the process is stopped and continued, see `signal(7)`.
+fn wait_readable(fd: BorrowedFd<'_>) -> Result<(), Cause> {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let mut pollfds = [PollFd::new(fd, PollFlags::POLLIN)];
+        // What's left of `TIMEOUT`, a few seconds, fits in the milliseconds of an `i32`.
+        let timeout = PollTimeout::try_from(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or(PollTimeout::MAX);
+        match poll(&mut pollfds, timeout) {
+            Ok(0) => return Err(Cause::TimedOut),
+            Ok(_) => return Ok(()),
+            Err(Errno::EINTR) => {}
+            Err(errno) => return Err(errno.into()),
+        }
+    }
 }
