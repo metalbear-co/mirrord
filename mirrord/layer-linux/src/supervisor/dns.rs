@@ -1,3 +1,7 @@
+//! The program's DNS: the supervisor's DNS server, which resolves the names that
+//! `feature.network.dns` sends to the remote with the intproxy, and forwards the other queries to
+//! the machine's nameservers.
+//!
 //! The `LD_PRELOAD` layer resolves the names of `getaddrinfo` with the remote. A program that
 //! resolves names without the libc functions that the `LD_PRELOAD` layer hooks, like a Go program
 //! without cgo, or a program linked statically against musl, sends its DNS queries to the
@@ -17,6 +21,30 @@
 //! (see [`RealResolvConf`]).
 //!
 //! # Answers
+//!
+//! The server answers a query of an address (A or AAAA) with the remote when the DNS
+//! configuration sends its name there (see [`Resolver::goes_remote`]). It sends a
+//! `GetAddrInfoRequestV2`, and answers `SERVFAIL` when the lookup fails or misses its deadline. It
+//! keeps the remote's answer for [`REMOTE_TTL`], the TTL of its records, including the answer that
+//! a name doesn't exist, but not a failure. glibc, musl and Go don't cache answers, so otherwise
+//! each of their lookups would be a remote request of its own. The queries of the same question
+//! share the lookup while it runs, so that the resolver's retries of a slow lookup send no further
+//! requests. The server records the addresses with the name of the question in the reverse
+//! mapping that the `LD_PRELOAD` layer keeps (`REMOTE_DNS_REVERSE_MAPPING`), so that the
+//! supervisor knows the name of an address that the program connects to (see the `selection`
+//! module of [`super::net`]).
+//!
+//! The server answers `BADVERS` (RFC 6891 6.1.3) to a query of a name that goes remote when the
+//! query has an EDNS version that the server doesn't support. Over UDP, an answer from the remote
+//! that doesn't fit in the client's payload size keeps the records that fit, and gets the `TC`
+//! flag, so that the resolver asks again over TCP (see [`Transport::max_response_len`]).
+//!
+//! The server forwards every other query verbatim to the real nameserver, including the queries of
+//! other types for the names that go remote, because the remote only resolves addresses. The
+//! `LD_PRELOAD` layer likewise leaves `res_query` and `getnameinfo` to the local resolver. The
+//! server doesn't answer a UDP query whose forward fails, so that the resolver fails over as with
+//! a dead nameserver. A standard query with more than one question gets `FORMERR`, because its
+//! forward could send a name that goes remote to the real nameserver.
 //!
 //! The name of a question is always fully qualified, because the resolver has already appended
 //! the program's search domains: `db` arrives as `db.example.internal.`, and then as `db.`, which
@@ -40,7 +68,8 @@
 //! a filter of `feature.network.dns` with a port, like `db:5432`, never matches.
 
 use std::{
-    cell::RefCell,
+    cell::{RefCell, RefMut},
+    collections::HashMap,
     ffi::CString,
     fs::File,
     io::{self, Write},
@@ -51,15 +80,18 @@ use std::{
     },
     path::{Path, PathBuf},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::Context;
 use bytes::Bytes;
-use futures::{SinkExt, StreamExt};
+use futures::{
+    FutureExt, SinkExt, StreamExt,
+    future::{LocalBoxFuture, Shared},
+};
 use hickory_proto::{
-    op::{Header, Message, MessageType, OpCode, Query},
-    rr::{DNSClass, RecordType},
+    op::{Edns, Header, Message, MessageType, OpCode, Query, ResponseCode},
+    rr::{DNSClass, RData, Record, RecordType, rdata},
     serialize::binary::BinDecodable,
 };
 use itertools::Itertools;
@@ -72,7 +104,11 @@ use mirrord_config::{
 };
 use mirrord_layer_lib::{
     setup::{LayerSetup, SetupError},
-    socket::dns_selector::DnsSelector,
+    socket::{dns::reverse_dns::update_dns_reverse_mapping_bulk, dns_selector::DnsSelector},
+};
+use mirrord_protocol::{
+    DnsLookupError, ResolveErrorKindInternal, ResponseError,
+    dns::{AddressFamily, GetAddrInfoRequestV2, GetAddrInfoResponse, SockType},
 };
 use nix::{
     fcntl::{FcntlArg, SealFlag, fcntl},
@@ -86,6 +122,8 @@ use tokio::{
 };
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
+use super::proxy::ProxyClient;
+
 #[cfg(test)]
 mod tests;
 
@@ -95,9 +133,23 @@ pub const RESOLV_CONF: &str = "/etc/resolv.conf";
 /// The port of the nameservers.
 pub const NAMESERVER_PORT: u16 = 53;
 
+/// The TTL of the records that the remote resolved, and how long the server keeps the remote's
+/// answers. It's short, because the remote may resolve the name to other addresses later.
+const REMOTE_TTL: Duration = Duration::from_secs(5);
+
+/// The maximum number of remote lookups that the server keeps, see [`ServerState::lookups`]. Once
+/// the server keeps this many, it drops the expired ones before it keeps a new one. When none of
+/// them has expired, the server doesn't keep the new lookup, which then serves only its own query.
+/// Without the limit, a program that looks up many names within [`REMOTE_TTL`] would make the map
+/// grow without a bound, and with it the sweep of the expired lookups for each new one.
+const MAX_LOOKUPS: usize = 1024;
+
 /// The maximum number of nameservers that the supervisor takes from `resolv.conf`. glibc's and
 /// musl's `MAXNS` is the same, so the resolvers ignore any further nameserver.
 const MAX_NAMESERVERS: usize = 3;
+
+/// The UDP payload size that the server's own responses advertise with EDNS.
+const EDNS_PAYLOAD: u16 = 1232;
 
 /// The magic nameserver that stands for the real nameserver `index` in the mocked `resolv.conf`.
 ///
@@ -501,8 +553,68 @@ enum Transport {
     Tcp,
 }
 
+impl Transport {
+    /// The maximum length in bytes of a response to `query` over the transport
+    /// (RFC 1035 4.2, RFC 6891 6.2.5).
+    ///
+    /// Over UDP, that is the payload size that the client advertises with EDNS, at least 512 and
+    /// at most the server's own [`EDNS_PAYLOAD`], or 512 without EDNS. Over TCP, it's what the
+    /// length prefix allows.
+    fn max_response_len(self, query: &Message) -> usize {
+        match (self, &query.edns) {
+            (Self::Tcp, _) => u16::MAX.into(),
+            (Self::Udp, None) => 512,
+            (Self::Udp, Some(edns)) => edns.max_payload().clamp(512, EDNS_PAYLOAD).into(),
+        }
+    }
+}
+
+/// How the server answered a query, for the logs.
+#[derive(derive_more::Display)]
+enum Outcome {
+    /// The server answered with the remote, with this response code.
+    #[display("resolved remotely, {_0}")]
+    Remote(ResponseCode),
+
+    /// The server forwarded the query to this nameserver.
+    #[display("forwarded to {_0}")]
+    Forwarded(SocketAddr),
+
+    /// The forward of the query failed.
+    #[display("the forward failed")]
+    ForwardFailed,
+}
+
+/// The result of a remote lookup: the addresses, or the response code of the failure.
+type LookupResult = Result<Vec<IpAddr>, ResponseCode>;
+
+/// A remote lookup, which the queries of the same question share.
+type SharedLookup = Shared<LocalBoxFuture<'static, LookupResult>>;
+
+/// A remote lookup of a question, in progress or done, see [`ServerState::lookups`].
+struct Lookup {
+    result: SharedLookup,
+
+    /// The time at which the server stops using the result of the lookup. [`None`] while the lookup
+    /// runs.
+    expires: Option<Instant>,
+}
+
+impl Lookup {
+    fn is_expired(&self, now: Instant) -> bool {
+        self.expires.is_some_and(|expires| expires <= now)
+    }
+}
+
 /// What the endpoints of the server share.
 struct ServerState {
+    /// The remote lookups, by the name that the server sends to the remote (see [`remote_node`]),
+    /// in lowercase, and the type of the question. A lookup serves the queries of the same
+    /// question while it runs, and its result serves them for [`Self::remote_ttl`]. The server
+    /// doesn't keep a failure (`SERVFAIL`), so the next query of the question looks the name up
+    /// again.
+    lookups: RefCell<HashMap<(String, RecordType), Lookup>>,
+
     /// The selector of `feature.network.dns`, see [`normalized_selector`].
     selector: DnsSelector,
 
@@ -512,9 +624,17 @@ struct ServerState {
 
     /// The search domains of the program's `LOCALDOMAIN`, see the module's docs.
     local_domain: Vec<String>,
+
+    /// How long the server keeps the remote's answers, and the TTL of their records, see
+    /// [`REMOTE_TTL`].
+    remote_ttl: Duration,
 }
 
 impl ServerState {
+    fn lookups(&self) -> RefMut<'_, HashMap<(String, RecordType), Lookup>> {
+        self.lookups.borrow_mut()
+    }
+
     /// The program's search domains with the configuration `conf`, in lowercase and without the
     /// final dot, see the module's docs.
     fn search_domains(&self, conf: &ResolvConf) -> Vec<String> {
@@ -525,10 +645,73 @@ impl ServerState {
             .filter(|domain| !domain.is_empty())
             .collect()
     }
+
+    /// Looks up `node`, the name of the question `key`, with the remote, and returns the addresses
+    /// of the question's type. Keeps the result in [`Self::lookups`] for [`Self::remote_ttl`], or
+    /// removes the lookup when it failed.
+    async fn lookup_remotely(
+        self: Rc<Self>,
+        proxy: ProxyClient,
+        key: (String, RecordType),
+        node: String,
+    ) -> LookupResult {
+        let family = match key.1 {
+            RecordType::A => AddressFamily::Ipv4Only,
+            _ => AddressFamily::Ipv6Only,
+        };
+        let request = GetAddrInfoRequestV2 {
+            node: node.clone(),
+            service_port: 0,
+            family,
+            socktype: SockType::Any,
+            flags: 0,
+            protocol: 0,
+        };
+
+        let result = match proxy.request_in_time(request).await {
+            Ok(GetAddrInfoResponse(Ok(lookup))) => Ok(lookup
+                .0
+                .into_iter()
+                .map(|record| record.ip)
+                .filter(|ip| ip.is_ipv4() == (family == AddressFamily::Ipv4Only))
+                .collect()),
+            Ok(GetAddrInfoResponse(Err(error))) => {
+                tracing::debug!(node, %error, "the remote failed to resolve a name");
+                // The agent passes the code of the remote nameserver's response. `NOERROR` means
+                // that the name exists, but has no records of the type. Codes other than
+                // `NXDOMAIN`, like `SERVFAIL` or `REFUSED`, don't say that the name doesn't exist,
+                // so the server answers them with `SERVFAIL`.
+                Err(match error {
+                    ResponseError::DnsLookup(DnsLookupError {
+                        kind: ResolveErrorKindInternal::NoRecordsFound(0),
+                    }) => ResponseCode::NoError,
+                    ResponseError::DnsLookup(DnsLookupError {
+                        kind: ResolveErrorKindInternal::NoRecordsFound(3),
+                    }) => ResponseCode::NXDomain,
+                    _ => ResponseCode::ServFail,
+                })
+            }
+            Err(error) => {
+                tracing::warn!(node, %error, "the remote lookup of a name failed");
+                Err(ResponseCode::ServFail)
+            }
+        };
+
+        let mut lookups = self.lookups();
+        if result == Err(ResponseCode::ServFail) {
+            lookups.remove(&key);
+        } else if let Some(lookup) = lookups.get_mut(&key) {
+            lookup.expires = Some(Instant::now() + self.remote_ttl);
+        }
+
+        result
+    }
 }
 
 /// Answers the queries to the magic nameservers.
 struct Resolver {
+    proxy: ProxyClient,
+
     /// The configuration, whose `feature.network.dns` decides which names go to the remote.
     setup: &'static LayerSetup,
 
@@ -536,6 +719,86 @@ struct Resolver {
 }
 
 impl Resolver {
+    /// Returns the response to the raw query to the magic nameserver `index`, or [`None`] when
+    /// the query gets no response.
+    async fn handle(&self, raw: &[u8], transport: Transport, index: usize) -> Option<Vec<u8>> {
+        let query = match Message::from_vec(raw) {
+            Ok(query) => query,
+            Err(error) => {
+                // The server answers only what looks like a query, because an answer to a
+                // response could start a loop.
+                let (Some(&[id_high, id_low]), Some(&flags)) = (raw.first_chunk(), raw.get(2))
+                else {
+                    tracing::debug!(%error, "dropping a short DNS message");
+                    return None;
+                };
+                if flags & 0x80 != 0 {
+                    tracing::debug!(%error, "dropping a DNS response that doesn't parse");
+                    return None;
+                }
+                tracing::debug!(%error, "a DNS query doesn't parse, answering FORMERR");
+                let id = u16::from_be_bytes([id_high, id_low]);
+                let op_code = OpCode::from_u8((flags >> 3) & 0x0f);
+                return encode(&Message::error_msg(id, op_code, ResponseCode::FormErr));
+            }
+        };
+        if query.metadata.message_type != MessageType::Query {
+            tracing::debug!(id = query.metadata.id, "dropping a DNS response");
+            return None;
+        }
+        // Nameservers answer a standard query with one question only, and the forward of one with
+        // more could disclose a name that goes remote to the real nameserver.
+        if query.metadata.op_code == OpCode::Query && query.queries.len() != 1 {
+            tracing::debug!(
+                id = query.metadata.id,
+                questions = query.queries.len(),
+                "a DNS query doesn't have one question, answering FORMERR"
+            );
+            return encode(&response_to(&query, ResponseCode::FormErr));
+        }
+
+        let snapshot = self.state.resolv_conf.current();
+        let search = self.state.search_domains(&snapshot.conf);
+        let (response, outcome) = match self.remote_question(&query, &search) {
+            // The server's responses have the EDNS version 0, the only one that it supports.
+            Some(..) if query.edns.as_ref().is_some_and(|edns| edns.version() > 0) => {
+                let code = ResponseCode::BADVERS;
+                (encode(&response_to(&query, code)), Outcome::Remote(code))
+            }
+            Some(question) => {
+                let response = self.resolve_remotely(&query, question, &search).await;
+                let code = response.metadata.response_code;
+                let max_len = transport.max_response_len(&query);
+                (encode_within(response, max_len), Outcome::Remote(code))
+            }
+            None => match snapshot
+                .conf
+                .forward(index, raw, query.metadata.id, transport)
+                .await
+            {
+                Some((response, server)) => (Some(response), Outcome::Forwarded(server)),
+                // The server doesn't answer, like a dead nameserver, so that the resolver fails
+                // over to the next one.
+                None if transport == Transport::Udp => (None, Outcome::ForwardFailed),
+                None => (
+                    encode(&response_to(&query, ResponseCode::ServFail)),
+                    Outcome::ForwardFailed,
+                ),
+            },
+        };
+
+        let question = query.queries.first();
+        tracing::debug!(
+            name = %question.map(|question| question.name().to_ascii()).unwrap_or_default(),
+            qtype = %question.map(|question| question.query_type().to_string()).unwrap_or_default(),
+            ?transport,
+            id = query.metadata.id,
+            "DNS query: {outcome}",
+        );
+
+        response
+    }
+
     /// Returns the question of the query when the remote answers it: a single question of an
     /// address whose name goes to the remote, see [`Self::goes_remote`]. `search` holds the
     /// program's search domains, see [`ServerState::search_domains`].
@@ -595,6 +858,102 @@ impl Resolver {
             _ => remote.all(|remote| remote),
         }
     }
+
+    /// Resolves an address query with the remote, see [`Self::lookup`]. `search` holds the
+    /// program's search domains, see [`ServerState::search_domains`].
+    async fn resolve_remotely(
+        &self,
+        query: &Message,
+        question: &Query,
+        search: &[String],
+    ) -> Message {
+        let name = question.name().to_ascii();
+        let name = name.strip_suffix('.').unwrap_or(&name);
+        let node = remote_node(name, search);
+        let (ips, ttl) = match self.lookup(name, node, question.query_type()).await {
+            Ok(answer) => answer,
+            Err(code) => return response_to(query, code),
+        };
+
+        // The TTL is rounded up, so that a resolver that caches the answer doesn't keep it longer
+        // than the server.
+        let ttl =
+            u32::try_from(ttl.as_secs() + u64::from(ttl.subsec_nanos() > 0)).unwrap_or(u32::MAX);
+        let mut response = response_to(query, ResponseCode::NoError);
+        for ip in ips {
+            let rdata = match ip {
+                IpAddr::V4(ip) => RData::A(rdata::A(ip)),
+                IpAddr::V6(ip) => RData::AAAA(rdata::AAAA(ip)),
+            };
+            // The records answer the question, whatever name the remote resolved it through,
+            // because the resolvers drop the records of other names.
+            response.add_answer(Record::from_rdata(question.name().clone(), ttl, rdata));
+        }
+
+        response
+    }
+
+    /// Looks up the addresses of `record_type` (A or AAAA) of the program's `name`, which has no
+    /// final dot, by sending `node` to the remote (see [`remote_node`]). Shares the lookup of the
+    /// same question that is in progress or done, if any, see [`ServerState::lookups`]. Returns
+    /// the addresses and what's left of the time that the server keeps them, or the response code
+    /// of the failure.
+    ///
+    /// Records the addresses with `name` in the reverse mapping, because the program connects to
+    /// the addresses of the name that it asked for: when the remote resolves it through a CNAME,
+    /// the record's name is the canonical one, which may mean nothing outside the cluster, like
+    /// `backend.svc.cluster.local` for `api.example`. As in the `LD_PRELOAD` layer, the latest
+    /// lookup of an address decides its name, even when the server answers the query with the
+    /// result of a previous lookup.
+    async fn lookup(
+        &self,
+        name: &str,
+        node: String,
+        record_type: RecordType,
+    ) -> Result<(Vec<IpAddr>, Duration), ResponseCode> {
+        let key = (node.to_ascii_lowercase(), record_type);
+        let now = Instant::now();
+        let (lookup, expires) = {
+            let mut lookups = self.state.lookups();
+            match lookups.get(&key) {
+                Some(lookup) if !lookup.is_expired(now) => (lookup.result.clone(), lookup.expires),
+                _ => {
+                    if lookups.len() >= MAX_LOOKUPS {
+                        lookups.retain(|_, lookup| !lookup.is_expired(now));
+                    }
+                    // The lookup runs in a task of its own, which keeps the result once it's done,
+                    // even when the queries that wait for it are gone, like with a closed TCP
+                    // connection.
+                    let task = tokio::task::spawn_local(self.state.clone().lookup_remotely(
+                        self.proxy.clone(),
+                        key.clone(),
+                        node,
+                    ));
+                    let result = task
+                        .map(|result| result.unwrap_or(Err(ResponseCode::ServFail)))
+                        .boxed_local()
+                        .shared();
+                    let lookup = Lookup {
+                        result: result.clone(),
+                        expires: None,
+                    };
+                    if lookups.len() < MAX_LOOKUPS || lookups.contains_key(&key) {
+                        lookups.insert(key, lookup);
+                    }
+                    (result, None)
+                }
+            }
+        };
+        let ips = lookup.await?;
+        let resolved = ips.iter().map(|&ip| (name.to_owned(), ip)).collect();
+        update_dns_reverse_mapping_bulk(&resolved);
+
+        let ttl = expires.map_or(self.state.remote_ttl, |expires| {
+            expires.saturating_duration_since(Instant::now())
+        });
+
+        Ok((ips, ttl))
+    }
 }
 
 /// The name that the server sends to the remote for the program's `name`, which has no final dot:
@@ -614,6 +973,53 @@ fn remote_node(name: &str, search: &[String]) -> String {
     } else {
         name.to_owned()
     }
+}
+
+/// Encodes `response` in at most `max_len` bytes. When the encoded response is longer, the
+/// response keeps only the answers that fit and gets the `TC` flag, as from a real nameserver. The
+/// resolver then asks again over TCP, or takes the answers that fit.
+fn encode_within(mut response: Message, max_len: usize) -> Option<Vec<u8>> {
+    let encoded = encode(&response)?;
+    if encoded.len() <= max_len {
+        return Some(encoded);
+    }
+
+    response.metadata.truncation = true;
+    // The answers have about the same size, so this truncation drops most of the answers that
+    // don't fit in one step, and the loop drops the rest one by one.
+    let fitting = response.answers.len() * max_len / encoded.len();
+    response.answers.truncate(fitting);
+
+    loop {
+        let encoded = encode(&response)?;
+        if encoded.len() <= max_len || response.answers.pop().is_none() {
+            return Some(encoded);
+        }
+    }
+}
+
+/// Creates a response without records to the query, with its id, its question and its flags.
+fn response_to(query: &Message, code: ResponseCode) -> Message {
+    let mut response = Message::response(query.metadata.id, query.metadata.op_code);
+    response.metadata.response_code = code;
+    response.metadata.recursion_desired = query.metadata.recursion_desired;
+    response.metadata.recursion_available = true;
+    response.metadata.checking_disabled = query.metadata.checking_disabled;
+    response.queries = query.queries.clone();
+    if query.edns.is_some() {
+        let mut edns = Edns::new();
+        edns.set_max_payload(EDNS_PAYLOAD).set_version(0);
+        response.edns = Some(edns);
+    }
+
+    response
+}
+
+fn encode(message: &Message) -> Option<Vec<u8>> {
+    message
+        .to_vec()
+        .inspect_err(|error| tracing::error!(%error, "failed to encode a DNS response"))
+        .ok()
 }
 
 /// Whether the raw message is a response with the given id.
