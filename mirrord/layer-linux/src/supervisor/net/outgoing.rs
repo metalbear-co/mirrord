@@ -404,6 +404,16 @@ impl Net {
         // With `tcp_ping4_mock`, the supervisor answers the connects to port 7 itself, without
         // connecting, for the health checks of `ping4` over TCP, as the `LD_PRELOAD` layer does.
         let ping = self.setup.experimental().tcp_ping4_mock && fake.addr.port() == 7;
+        if !ping
+            && let Some(listener) = self.own_listener(fake.addr)
+            && let Some(socket) = call.take_socket_or_continue(Some(Type::STREAM))
+            && socket.accepts(&fake)
+        {
+            return self
+                .connect_own_listener(call, socket, &address, fake.addr, listener)
+                .await;
+        }
+
         // Most connects stay local for both socket types, and the supervisor then doesn't take
         // the socket to learn its type.
         let maybe_remote = [NetProtocol::Stream, NetProtocol::Datagrams]

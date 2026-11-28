@@ -133,6 +133,21 @@
 //! `SCM_RIGHTS`, can take a connection between the `poll` and the `accept4`, and the supervisor's
 //! `accept4` then blocks.
 //!
+//! # The program's own listeners
+//!
+//! A stream `connect` to a loopback or unspecified address goes to a subscribed listener of the
+//! program, rather than through the remote, when the connect's port is the listener's requested
+//! port and the outgoing `ignore_localhost` is off, as in the `LD_PRELOAD` layer (see
+//! [`Net::own_listener`]). The listeners of all the program's processes count, where the
+//! `LD_PRELOAD` layer knows only the listeners of the process that connects.
+//!
+//! Like the `LD_PRELOAD` layer, the supervisor connects the socket to the listener's real address,
+//! which may differ from the requested one, or from the address that the program connects to, for
+//! example when the program connects to `127.0.0.1` and the listener is on `127.0.0.2`. Unlike the
+//! `LD_PRELOAD` layer, the supervisor only picks a listener that takes the connections of the
+//! address's family. For `127.0.0.1`, for example, it picks an IPv4 listener rather than an IPv6
+//! one with `IPV6_V6ONLY`.
+//!
 //! # Differences from the `LD_PRELOAD` layer
 //!
 //! - A bind to an address that another socket of the program requested fails only when the kernel
@@ -179,7 +194,7 @@ use super::{
         proxy::ProxyError,
         wait::{Interrupted, poll_now, wait_ready},
     },
-    Handled, Net, Peer, Socket, Sockets, Wait, inode_of, ip_addr,
+    ConnectAddress, Connecting, Handled, Net, Peer, Socket, Sockets, Wait, inode_of, ip_addr,
 };
 use crate::supervisor::{CallError, CallResult};
 use crate::sys;
@@ -202,6 +217,10 @@ pub(super) struct Bound {
     actual: SocketAddr,
 
     kind: BoundKind,
+
+    /// Whether the socket is an IPv6 one without `IPV6_V6ONLY`, which also takes the IPv4
+    /// connections when it's bound to `::`.
+    dual_stack: bool,
 }
 
 /// The kind of a socket that the supervisor bound, which decides what its `listen` does, see the
@@ -217,6 +236,20 @@ enum BoundKind {
 
     /// A UDP socket, which no incoming traffic reaches.
     Udp,
+}
+
+impl Bound {
+    /// Whether the listener takes the connections to an address of the family of `ip`: an IPv4
+    /// listener, or a dual-stack one on `::`, takes the IPv4 ones, and an IPv6 listener takes the
+    /// IPv6 ones. [`ip_addr`] unmaps the address of a listener bound to an IPv4-mapped address.
+    fn takes_family_of(&self, ip: IpAddr) -> bool {
+        match ip {
+            IpAddr::V4(..) => {
+                self.actual.is_ipv4() || (self.dual_stack && self.actual.ip().is_unspecified())
+            }
+            IpAddr::V6(..) => self.actual.is_ipv6(),
+        }
+    }
 }
 
 /// The address that the kernel connects to for `ip`: the loopback address of its family in place
@@ -603,7 +636,10 @@ impl Net {
         if requested.port() == 0 {
             requested.set_port(actual.port());
         }
-        tracing::info!(%requested, %actual, "bound an incoming socket");
+        // `IPV6_V6ONLY` can't change once the socket is bound.
+        let dual_stack =
+            socket.family == libc::AF_INET6 && !socket.sock().only_v6().unwrap_or(false);
+        tracing::info!(%requested, %actual, dual_stack, "bound an incoming socket");
 
         // The supervisor marks a UDP socket bound right away, because the dumps list a UDP socket
         // once it's bound. It marks a TCP socket only in `Self::listen`, because the dumps of
@@ -620,6 +656,7 @@ impl Net {
                 } else {
                     BoundKind::Subscribing
                 },
+                dual_stack,
             });
         });
         if udp {
@@ -917,6 +954,91 @@ impl Net {
                 }
             }
         }
+    }
+
+    /// The address of the program's own listener that a stream `connect` to `dest` goes to, as in
+    /// the `LD_PRELOAD` layer, when `dest` is a loopback or unspecified address, and the outgoing
+    /// `ignore_localhost` is off. With `ignore_localhost` on, the `LD_PRELOAD` layer doesn't look
+    /// for a listener either, and the kernel executes the `connect`.
+    ///
+    /// The listener is one of the subscribed listeners whose requested port is the port of
+    /// `dest`, and that takes the connections of the family of `dest`, see
+    /// [`Bound::takes_family_of`]. A listener whose requested address `dest` reaches comes first.
+    /// The address is the listener's real one, with the IP that the kernel connects to for `dest`
+    /// when the listener's IP is unspecified, see [`connected_ip`].
+    pub(super) fn own_listener(&self, dest: SocketAddr) -> Option<SocketAddr> {
+        let ip = dest.ip();
+        if self.setup.outgoing_config().ignore_localhost
+            || !(ip.is_loopback() || ip.is_unspecified())
+        {
+            return None;
+        }
+
+        let ip = connected_ip(ip);
+        let sockets = self.sockets();
+        let bound = self
+            .subscriptions()
+            .values()
+            .flat_map(|subscription| &subscription.owners)
+            .filter_map(|cookie| sockets.by_cookie.get(cookie)?.bound)
+            .filter(|bound| bound.requested.port() == dest.port() && bound.takes_family_of(ip))
+            // `false` sorts first, so a listener whose requested address `dest` reaches is picked.
+            .min_by_key(|bound| {
+                let requested = bound.requested.ip();
+                !(requested.is_unspecified() || requested == ip)
+            })?;
+        let actual = bound.actual;
+        let listener_ip = if actual.ip().is_unspecified() {
+            ip
+        } else {
+            actual.ip()
+        };
+
+        Some(SocketAddr::new(listener_ip, actual.port()))
+    }
+
+    /// Connects the stream `socket` to the program's own listener at `listener` in place of
+    /// `dest`, the IP address and port of the connect's `address`, see [`Self::own_listener`].
+    /// Leaves the connect to [`Self::connect_locally`] when `dest` already reaches the listener.
+    ///
+    /// The connect waits like the native one, without blocking the runtime's thread, see
+    /// [`Socket::connect_waiting`]: a blocking connect waits until the listener's backlog has
+    /// room.
+    pub(super) async fn connect_own_listener(
+        &self,
+        call: &Call,
+        socket: Socket,
+        address: &ConnectAddress,
+        dest: SocketAddr,
+        listener: SocketAddr,
+    ) -> CallResult<Option<Response>> {
+        if listener.ip() == connected_ip(dest.ip()) && listener.port() == dest.port() {
+            // The kernel's connect to `dest` already reaches the listener. `Self::connect_locally`
+            // executes it when the socket has state that the connect changes, and leaves it to the
+            // kernel otherwise.
+            return self.connect_locally(call, &socket, address).await;
+        }
+
+        // A connect to the remote that is still running fails this connect with `EALREADY`, as a
+        // connect in progress does in the kernel.
+        let connecting = self
+            .sockets()
+            .by_cookie
+            .get(&socket.cookie)
+            .and_then(|state| state.connecting.as_ref())
+            .is_some_and(Connecting::is_running);
+        if connecting {
+            return Err(io::Error::from(Errno::EALREADY).into());
+        }
+
+        tracing::debug!(%dest, %listener, "connecting to the program's own listener");
+        let wait = Wait::new(socket.is_nonblocking(), || socket.sock().write_timeout());
+        let to = sys::sockaddr_for(listener, socket.family);
+        let result = socket
+            .connect_waiting(call, &to, wait, || self.on_local_connect(socket.cookie))
+            .await;
+
+        Ok(Some(Response::from_result(result.map(|()| 0))))
     }
 }
 
