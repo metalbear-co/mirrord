@@ -226,7 +226,12 @@ impl SocketState {
     /// routes, this removes the oldest route and returns its intproxy connection, which the caller
     /// closes. When the program sends to the removed route's address again, the supervisor asks
     /// the intproxy for a new route.
-    fn add_route(&mut self, fake: SocketAddr, real: SocketAddr, connection: u128) -> Option<u128> {
+    fn add_route(
+        &mut self,
+        fake: SocketAddr,
+        real: SocketAddr,
+        connection: Option<u128>,
+    ) -> Option<u128> {
         let dropped = if self.routes.len() >= MAX_ROUTES {
             self.route_order
                 .pop_front()
@@ -238,7 +243,7 @@ impl SocketState {
         self.routes.insert(fake, Route { real, connection });
         self.route_order.push_back(fake);
         self.sources.insert(real, fake);
-        self.connections.insert(connection);
+        self.connections.extend(connection);
 
         dropped
     }
@@ -252,9 +257,10 @@ impl SocketState {
             self.sources.remove(&route.real);
         }
 
-        self.connections.remove(&route.connection);
+        let connection = route.connection?;
+        self.connections.remove(&connection);
 
-        Some(route.connection)
+        Some(connection)
     }
 
     /// Removes the route of `fake` for a connect to `fake`, so that the faked peer can take over
@@ -281,8 +287,10 @@ impl SocketState {
             self.route_order.clear();
             for (_, route) in self.routes.drain() {
                 self.sources.remove(&route.real);
-                self.connections.remove(&route.connection);
-                released.push(route.connection);
+                if let Some(connection) = route.connection {
+                    self.connections.remove(&connection);
+                    released.push(connection);
+                }
             }
         }
 
@@ -305,8 +313,8 @@ struct Peer {
     /// remote connection. [`None`] until the supervisor knows it.
     local: Option<SocketAddr>,
 
-    /// The intproxy's id of the connection, for the request of [`Self::local`]. [`None`] for an
-    /// accepted connection.
+    /// The intproxy's id of the connection, for the request of [`Self::local`]. [`None`] for the
+    /// DNS server, and for an accepted connection.
     connection: Option<u128>,
 
     /// Whether a stream `connect` to the peer completed in the background, after the program's
@@ -326,8 +334,9 @@ struct Route {
     /// The local address of the remote address.
     real: SocketAddr,
 
-    /// The intproxy's connection of the route, which the supervisor closes with it.
-    connection: u128,
+    /// The intproxy's connection of the route, which the supervisor closes with it. [`None`] for
+    /// the DNS server.
+    connection: Option<u128>,
 }
 
 /// A `connect` that the supervisor runs for the program, see [`SocketState::connecting`].

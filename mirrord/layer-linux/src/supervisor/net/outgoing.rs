@@ -88,8 +88,9 @@ struct Resolved {
     /// The local address of the remote address.
     real: SocketAddr,
 
-    /// The intproxy's id of the connection, which the supervisor closes with the socket.
-    connection: u128,
+    /// The intproxy's id of the connection, which the supervisor closes with the socket. [`None`]
+    /// for the DNS server.
+    connection: Option<u128>,
 
     /// The pod's address of the connection, when the intproxy knows it.
     local: Option<SocketAddr>,
@@ -197,7 +198,7 @@ impl Net {
 
         Ok(Resolved {
             real,
-            connection: response.connection_id,
+            connection: Some(response.connection_id),
             local,
         })
     }
@@ -266,10 +267,12 @@ impl Net {
             let Some(state) = state else {
                 // The socket was destroyed meanwhile, so nothing will send on the connection, and
                 // the supervisor closes it.
-                if let Ok(resolved) = result {
-                    self.proxy.notify(OutgoingConnCloseRequest {
-                        conn_id: resolved.connection,
-                    });
+                if let Ok(Resolved {
+                    connection: Some(conn_id),
+                    ..
+                }) = result
+                {
+                    self.proxy.notify(OutgoingConnCloseRequest { conn_id });
                 }
                 return result.map(|resolved| resolved.real);
             };
@@ -707,9 +710,9 @@ impl Net {
     ) -> Result<i64, i32> {
         let stream = socket.ty == Type::STREAM;
         let close = |resolved: &Resolved| {
-            self.proxy.notify(OutgoingConnCloseRequest {
-                conn_id: resolved.connection,
-            });
+            if let Some(conn_id) = resolved.connection {
+                self.proxy.notify(OutgoingConnCloseRequest { conn_id });
+            }
         };
 
         let (done, released) = {
@@ -755,14 +758,14 @@ impl Net {
                 remote: fake,
                 real: Some(resolved.real),
                 local: resolved.local,
-                connection: Some(resolved.connection),
+                connection: resolved.connection,
                 // The supervisor knows whether the program's call returns the result of a connect
                 // in the background only once the call has waited, so `Net::connect` clears this
                 // flag after the wait.
                 connect_unreported: done && id.is_some() && stream,
             });
             state.sources.insert(resolved.real, fake);
-            state.connections.insert(resolved.connection);
+            state.connections.extend(resolved.connection);
             // The kernel binds a socket that it connects, or starts to connect.
             sockets.mark_bound(socket.cookie);
             (done, released)
