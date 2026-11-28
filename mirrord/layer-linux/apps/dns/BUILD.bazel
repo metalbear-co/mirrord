@@ -20,6 +20,20 @@ layer_test_program(
 )
 
 layer_test_program(
+    name = "resolv-conf",
+    crate = crate,
+)
+
+layer_test_program(
+    name = "resolv-conf-paths",
+    crate = crate,
+    flavors = [
+        "glibc",
+        "musl",
+    ],
+)
+
+layer_test_program(
     name = "resolve-while-listening",
     crate = crate,
     flavors = ["glibc"],
