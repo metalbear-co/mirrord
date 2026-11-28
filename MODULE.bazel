@@ -242,6 +242,19 @@ frida_gum_sys(name = "frida_gum_sys")
         "@crates//frida-gum-sys-out-dir",
     ],
 )
+
+# libc defines the types of musl 1.2.3 and newer, like `statx`, only with the cfg
+# `libc_unstable_musl_v1_2_3`. Its build script turns the cfg on when it sees this variable, which
+# Cargo sets for `--cfg libc_unstable_musl_v1_2_3` (see `.cargo/config.toml`). The llvm toolchain
+# links musl 1.2.6, so libc's types for the older musl would be wrong.
+crate.annotation_select(
+    crate = "libc",
+    build_script_env = {"CARGO_CFG_LIBC_UNSTABLE_MUSL_V1_2_3": "1"},
+    triples = [
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-musl",
+    ],
+)
 crate.annotation(
     crate = "lzma-sys",
     gen_build_script = "off",

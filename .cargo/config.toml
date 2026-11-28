@@ -16,3 +16,9 @@ MIRRORD_BUNDLED_UI = { value = ".cargo/placeholders/ui", relative = true }
 MIRRORD_BUNDLED_MCP_CORPUS = { value = ".cargo/placeholders/empty", relative = true }
 # The ID of the embedded layers, which a file that Bazel generates gives the `standalone` CLI.
 MIRRORD_BUNDLED_LAYER_ID = "0"
+
+# libc defines the types of musl 1.2.3 and newer, like `statx`, only with this cfg. Rust's own musl
+# is newer. So is the musl of the llvm toolchain, for which `MODULE.bazel` turns the cfg on in Bazel
+# builds.
+[target.'cfg(target_env = "musl")']
+rustflags = ["--cfg", "libc_unstable_musl_v1_2_3"]
