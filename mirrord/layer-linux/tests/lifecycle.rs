@@ -16,14 +16,26 @@ use std::{
 
 use common::*;
 use nix::{
+    errno::Errno,
     sys::{
         resource::{Resource, setrlimit},
-        signal::{self, SigHandler, Signal, kill},
+        signal::{self, SigHandler, SigSet, SigmaskHow, Signal, kill, sigprocmask},
     },
     unistd::Pid,
 };
-use procfs::process::Process;
+use procfs::{
+    FromRead,
+    process::{Process, Status},
+};
 use rstest::rstest;
+
+/// The mask of the signals in the format of `/proc/<pid>/status`, whose bit `n - 1` stands for the
+/// signal `n`.
+fn signal_mask(signals: &[Signal]) -> u64 {
+    signals
+        .iter()
+        .fold(0, |mask, &signal| mask | 1 << (signal as libc::c_int - 1))
+}
 
 /// Waits up to 10 seconds until the program writes its pid to the file.
 fn read_pid(file: &Path) -> Pid {
@@ -137,6 +149,166 @@ fn sigterm_during_startup() {
     }
 }
 
+/// The program gets the `ITIMER_REAL` that the wrapper inherited, so that it can cancel the timer,
+/// as it could without the layer. The `SIGALRM` comes from the program's own timer, with the
+/// kernel's `SI_KERNEL` as its code, rather than from the wrapper, which would send it with
+/// `SI_USER`.
+#[test]
+fn inherited_timer_moves_to_the_program() {
+    let dir = RunDir::new();
+    let program = app("lifecycle", "signal-info", Flavor::Glibc);
+    let mut command = dir.command([program.as_os_str(), libc::SIGALRM.to_string().as_ref()]);
+    // SAFETY: the hook only makes an async-signal-safe call.
+    unsafe {
+        command.pre_exec(|| {
+            // Timers survive `execve`.
+            let timer = libc::itimerval {
+                it_interval: libc::timeval {
+                    tv_sec: 0,
+                    tv_usec: 0,
+                },
+                it_value: libc::timeval {
+                    tv_sec: 1,
+                    tv_usec: 0,
+                },
+            };
+            Errno::result(libc::setitimer(
+                libc::ITIMER_REAL,
+                &timer,
+                std::ptr::null_mut(),
+            ))?;
+            Ok(())
+        });
+    }
+    dir.run(command)
+        .expect_code(0)
+        .expect_stdout_contains(&format!(
+            "SIGINFO signal={} code={} pid=0",
+            libc::SIGALRM,
+            libc::SI_KERNEL
+        ));
+}
+
+/// The wrapper forwards every signal that a program can catch, rather than dying by it or ignoring
+/// it, because the program may handle any signal, for example as the `STOPSIGNAL` of its container
+/// image. The cases are a real-time signal and standard signals that a terminal never sends:
+/// `SIGPWR`, whose default action kills a process, and `SIGURG`, whose default action is to ignore
+/// it.
+#[rstest]
+#[case::real_time(libc::SIGRTMIN() + 3)]
+#[case::sigpwr(libc::SIGPWR)]
+#[case::sigurg(libc::SIGURG)]
+fn signal_is_forwarded(#[case] signal: libc::c_int) {
+    let dir = RunDir::new();
+    let running = dir.start(dir.command([
+        "sh",
+        "-c",
+        &format!("trap 'echo stopping; exit 7' {signal}; echo ready > ready; sleep 5 & wait"),
+    ]));
+    wait_until(Duration::from_secs(10), || {
+        dir.path().join("ready").exists().then_some(())
+    })
+    .expect("the program didn't start");
+
+    Errno::result(unsafe { libc::kill(running.pid.as_raw(), signal) }).expect("send the signal");
+    running.wait().expect_code(7).expect_stdout("stopping\n");
+}
+
+/// A signal that a process queues with `sigqueue` reaches the program with its value and its
+/// sender, even when the wrapper queues it until the program starts. In that case the test blocks
+/// the signal in the wrapper, and so in the program from its start, because the program would
+/// otherwise die by the signal before it can handle it. The test itself is the sender.
+#[rstest]
+fn queued_signal_keeps_its_value(#[values(false, true)] at_startup: bool) {
+    let signal = libc::SIGRTMIN() + 2;
+    let dir = RunDir::new();
+    let program = app("lifecycle", "signal-info", Flavor::Glibc);
+    let mut command = dir.command([program.as_os_str(), signal.to_string().as_ref()]);
+    if at_startup {
+        // SAFETY: the hook only makes async-signal-safe calls.
+        unsafe {
+            command.pre_exec(move || {
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, signal);
+                Errno::result(libc::sigprocmask(
+                    libc::SIG_BLOCK,
+                    &set,
+                    std::ptr::null_mut(),
+                ))?;
+                Ok(())
+            });
+        }
+    }
+    let mut running = dir.start(command);
+    if !at_startup {
+        running
+            .wait_for_line("READY", Duration::from_secs(10))
+            .expect("the program didn't start");
+    }
+
+    // The `int` of the `sigval` union is the low half of its pointer on the little-endian machines
+    // that the tests run on.
+    let value = libc::sigval {
+        sival_ptr: std::ptr::without_provenance_mut(12345),
+    };
+    // SAFETY: the call only reads its arguments.
+    Errno::result(unsafe { libc::sigqueue(running.pid.as_raw(), signal, value) })
+        .expect("queue the signal");
+
+    running
+        .wait()
+        .expect_code(0)
+        .expect_stdout_contains(&format!(
+            "SIGINFO signal={signal} code={} pid={} value=12345\n",
+            libc::SI_QUEUE,
+            std::process::id()
+        ));
+}
+
+/// The program gets the signal dispositions that the wrapper was executed with. The wrapper and
+/// the supervisor change some dispositions for themselves: as Rust programs, both ignore
+/// `SIGPIPE`, the supervisor ignores `SIGTTIN` and `SIGTTOU`, and both set `SIGCHLD` to its
+/// default action.
+#[rstest]
+#[case::none(&[])]
+#[case::some(&[Signal::SIGPIPE, Signal::SIGTTOU, Signal::SIGHUP])]
+#[case::sigttin(&[Signal::SIGTTIN])]
+#[case::sigchld(&[Signal::SIGCHLD])]
+fn dispositions_are_restored(#[case] ignored: &'static [Signal]) {
+    let dir = RunDir::new();
+    // The command has no shell, which would wait for `cat` with `SIGCHLD` ignored.
+    let mut command = dir.command(["cat", "/proc/self/status"]);
+    // SAFETY: the hook only makes async-signal-safe calls.
+    unsafe {
+        command.pre_exec(move || {
+            for &signal in ignored {
+                signal::signal(signal, SigHandler::SigIgn)?;
+            }
+            Ok(())
+        });
+    }
+    let outcome = dir.run(command);
+    outcome.expect_code(0);
+    let ignored_now = Status::from_read(outcome.stdout.as_bytes())
+        .unwrap_or_else(|error| panic!("failed to parse the program's status: {error}\n{outcome}"))
+        .sigign;
+    let checked = signal_mask(&[
+        Signal::SIGPIPE,
+        Signal::SIGTTIN,
+        Signal::SIGTTOU,
+        Signal::SIGHUP,
+        Signal::SIGCHLD,
+    ]);
+    assert_eq!(
+        ignored_now & checked,
+        signal_mask(ignored),
+        "of the signals {checked:#x}, the program should ignore {:#x}, but it ignores the \
+         signals {ignored_now:#x}\n{outcome}",
+        signal_mask(ignored)
+    );
+}
+
 /// When something kills the wrapper, as an IDE does when it stops the program with `SIGKILL`, the
 /// supervisor kills the program, as the signal would have without the layer.
 #[test]
@@ -207,4 +379,32 @@ fn killed_supervisor_is_reported(#[values(false, true)] sigchld_ignored: bool) {
         "the wrapper should say how the supervisor died\n{outcome}"
     );
     assert!(killed, "the program survived the supervisor");
+}
+
+/// The program gets the signal mask that the wrapper was executed with, although the wrapper
+/// blocks the signals that it forwards, and the supervisor unblocks all signals.
+#[test]
+fn signal_mask_is_inherited() {
+    let blocked = [Signal::SIGTERM, Signal::SIGPROF];
+    let dir = RunDir::new();
+    let mut command = dir.command(["cat", "/proc/self/status"]);
+    let set: SigSet = blocked.into_iter().collect();
+    // SAFETY: the hook only makes async-signal-safe calls.
+    unsafe {
+        command.pre_exec(move || {
+            sigprocmask(SigmaskHow::SIG_BLOCK, Some(&set), None)?;
+            Ok(())
+        });
+    }
+
+    let outcome = dir.run(command);
+    outcome.expect_code(0);
+    let mask = Status::from_read(outcome.stdout.as_bytes())
+        .unwrap_or_else(|error| panic!("failed to parse the program's status: {error}\n{outcome}"))
+        .sigblk;
+    let expected = signal_mask(&blocked);
+    assert_eq!(
+        mask, expected,
+        "the blocked signals are {mask:#x}, which should be {expected:#x}\n{outcome}"
+    );
 }
