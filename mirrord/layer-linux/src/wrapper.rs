@@ -100,7 +100,7 @@ use std::{
     mem,
     net::{SocketAddr, TcpStream},
     os::{
-        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd},
         unix::{ffi::OsStrExt, process::CommandExt},
     },
     path::{Path, PathBuf},
@@ -168,8 +168,15 @@ fn forwarded_signals() -> impl Iterator<Item = libc::c_int> {
 ///   [`crate::Role::run`].
 /// * `executable` - the path of the program's executable, or [`None`] to look `command[0]` up in
 ///   `PATH`, like a shell does.
+/// * `exec_errno_fd` - the number of the inherited descriptor of `mirrord ci start`'s pipe, see
+///   the wrapper's `--exec-errno-fd` in [`crate::Role`].
 /// * `command` - the program's arguments, starting with the program's `argv[0]`.
-pub fn main(prefix: &[&str], executable: Option<PathBuf>, command: Vec<OsString>) -> ! {
+pub fn main(
+    prefix: &[&str],
+    executable: Option<PathBuf>,
+    exec_errno_fd: Option<RawFd>,
+    command: Vec<OsString>,
+) -> ! {
     // This must run before the wrapper opens anything, see `ensure_stdio_open`. The signals are
     // blocked before the logger can start a thread, see the module docs.
     let started = sys::ensure_stdio_open().and_then(|()| {
@@ -180,9 +187,14 @@ pub fn main(prefix: &[&str], executable: Option<PathBuf>, command: Vec<OsString>
     mirrord_layer_lib::logging::init_tracing();
 
     let result = match started {
-        Ok((signals, real_timer)) => {
-            run(prefix, executable.as_deref(), command, &signals, real_timer)
-        }
+        Ok((signals, real_timer)) => run(
+            prefix,
+            executable.as_deref(),
+            exec_errno_fd,
+            command,
+            &signals,
+            real_timer,
+        ),
         Err(error) => Err(error.into()),
     };
     let code = match result {
@@ -207,12 +219,18 @@ pub fn main(prefix: &[&str], executable: Option<PathBuf>, command: Vec<OsString>
 fn run(
     prefix: &[&str],
     executable: Option<&Path>,
+    exec_errno_fd: Option<RawFd>,
     command: Vec<OsString>,
     signals: &SignalFd,
     real_timer: Option<RealTimer>,
 ) -> anyhow::Result<i32> {
-    tracing::info!(?executable, ?command, "wrapper starting");
+    tracing::info!(?executable, exec_errno_fd, ?command, "wrapper starting");
 
+    let exec_errno = exec_errno_fd
+        // SAFETY: `mirrord ci start` passes the descriptor to the wrapper alone.
+        .map(|fd| unsafe { sys::take_inherited_fd(fd) })
+        .transpose()
+        .context("failed to take the descriptor of `--exec-errno-fd`")?;
     let intproxy = connect_intproxy().context("failed to connect to the intproxy")?;
     let (status, supervisor_status) =
         status::pair().context("failed to create the status channel")?;
@@ -228,6 +246,7 @@ fn run(
             status: supervisor_status,
             intproxy: intproxy.into(),
             wrapper_pidfd: own_pidfd,
+            exec_errno,
             real_timer,
         },
     )
@@ -318,6 +337,10 @@ struct Inherited {
     /// wrapper dies first, see `supervisor::jobs`.
     wrapper_pidfd: OwnedFd,
 
+    /// The write end of `mirrord ci start`'s pipe that tells whether the program is executed, if
+    /// the wrapper got one, see [`Handover::exec_errno`].
+    exec_errno: Option<OwnedFd>,
+
     /// The wrapper's `ITIMER_REAL`, if it was armed.
     real_timer: Option<RealTimer>,
 }
@@ -368,10 +391,12 @@ impl Supervisor {
         let status = inherited.status.as_fd().as_raw_fd();
         let intproxy = inherited.intproxy.as_raw_fd();
         let wrapper_pidfd = inherited.wrapper_pidfd.as_raw_fd();
+        let exec_errno = inherited.exec_errno.as_ref().map(AsRawFd::as_raw_fd);
         let handover = Handover {
             status,
             wrapper_pidfd,
             intproxy,
+            exec_errno,
             pgid: pgid.as_raw(),
             executable: executable.map(|executable| executable.as_os_str().to_owned()),
             real_timer: inherited.real_timer,
@@ -406,7 +431,10 @@ impl Supervisor {
                     return Err(io::Error::last_os_error());
                 }
 
-                for fd in [status, intproxy, wrapper_pidfd] {
+                for fd in [status, intproxy, wrapper_pidfd]
+                    .into_iter()
+                    .chain(exec_errno)
+                {
                     Errno::result(libc::fcntl(fd, libc::F_SETFD, 0))?;
                 }
                 Ok(())

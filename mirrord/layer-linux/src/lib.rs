@@ -69,7 +69,7 @@
 //! [`pidfd_open(2)`]: https://man7.org/linux/man-pages/man2/pidfd_open.2.html
 #![cfg(target_os = "linux")]
 
-use std::{ffi::OsString, path::PathBuf};
+use std::{ffi::OsString, os::fd::RawFd, path::PathBuf};
 
 mod probe;
 mod status;
@@ -88,6 +88,17 @@ pub enum Role {
         /// up in `PATH`.
         #[arg(long)]
         executable: Option<PathBuf>,
+
+        /// The number of an inherited descriptor, the write end of a pipe, which tells whether the
+        /// program is executed. The supervisor's child writes one byte to it right before it
+        /// executes the program, and after a failed `execve`, the errno as a native-endian `i32`.
+        /// The pipe closes once the program is executed, or once the wrapper, the supervisor and
+        /// the supervisor's child have exited, without data when the layer fails before the
+        /// `execve`. `mirrord ci start` passes it when it spawns the wrapper rather than the
+        /// program, so that it fails when the program can't be executed, as when it spawns the
+        /// program itself.
+        #[arg(long)]
+        exec_errno_fd: Option<RawFd>,
 
         /// The program's arguments, starting with its `argv[0]`.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
@@ -117,8 +128,9 @@ impl Role {
         match self {
             Self::Wrapper {
                 executable,
+                exec_errno_fd,
                 command,
-            } => wrapper::main(prefix, executable, command),
+            } => wrapper::main(prefix, executable, exec_errno_fd, command),
             Self::Supervisor { command } => supervisor::main(command),
             Self::Probe => probe::main(),
         }

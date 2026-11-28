@@ -143,6 +143,10 @@ pub(crate) struct Handover {
     /// The number of the descriptor of the wrapper's connection to the intproxy, see [`proxy`].
     pub intproxy: RawFd,
 
+    /// The number of the descriptor of the pipe that tells `mirrord ci start` whether the program
+    /// is executed, when the wrapper got one, see [`Launch::fork`].
+    pub exec_errno: Option<RawFd>,
+
     /// The wrapper's process group, which the program joins.
     pub pgid: libc::pid_t,
 
@@ -194,6 +198,10 @@ struct FromWrapper {
     /// The path of the program's executable, see [`Handover::executable`].
     executable: Option<PathBuf>,
 
+    /// The write end of `mirrord ci start`'s pipe that tells whether the program is executed, see
+    /// [`Handover::exec_errno`].
+    exec_errno: Option<OwnedFd>,
+
     /// The wrapper's `ITIMER_REAL`, see [`Handover::real_timer`].
     real_timer: Option<RealTimer>,
 
@@ -241,6 +249,10 @@ impl FromWrapper {
         let status = take(handover.status, "status channel")?;
         let wrapper = take(handover.wrapper_pidfd, "wrapper's pidfd")?;
         let intproxy = take(handover.intproxy, "intproxy connection")?;
+        let exec_errno = handover
+            .exec_errno
+            .map(|fd| take(fd, "pipe of `ci start`"))
+            .transpose()?;
         let overrides = TestOverrides::read()?;
 
         for name in [
@@ -276,6 +288,7 @@ impl FromWrapper {
             wrapper,
             intproxy,
             executable: handover.executable.map(PathBuf::from),
+            exec_errno,
             real_timer: handover.real_timer,
             overrides,
         };
@@ -425,7 +438,7 @@ fn prepare() -> anyhow::Result<(SupervisorEnd, FromWrapper)> {
 /// once the program is forked.
 unsafe fn run(
     command: &[OsString],
-    from_wrapper: FromWrapper,
+    mut from_wrapper: FromWrapper,
     status: &Rc<SupervisorEnd>,
     restore: &Restore,
 ) -> anyhow::Result<()> {
@@ -513,10 +526,18 @@ unsafe fn run(
         (None, resolv_conf)
     };
 
+    let exec_errno = from_wrapper.exec_errno.take();
     let executable = from_wrapper.executable.as_deref();
     // SAFETY: the caller guarantees it.
     let (launched, starter, listener) = match unsafe {
-        Launch::fork(command, executable, restore, from_wrapper.real_timer, traps)
+        Launch::fork(
+            command,
+            executable,
+            restore,
+            from_wrapper.real_timer,
+            traps,
+            exec_errno,
+        )
     }? {
         Launch::Ready {
             launched,
