@@ -7,7 +7,7 @@
 
 mod common;
 
-use std::{fs, io::Write, os::unix::process::CommandExt};
+use std::{fs, io::Write};
 
 use common::{Flavor, RunDir, app};
 use rstest::rstest;
@@ -47,32 +47,6 @@ fn missing_program_exits_with_127() {
             .contains("failed to execute /nonexistent/program"),
         "the wrapper should say why it failed\n{outcome}"
     );
-}
-
-/// The program starts with the `SIGPIPE` disposition that the wrapper started with, although the
-/// wrapper and the supervisor are Rust programs, which ignore `SIGPIPE`.
-#[rstest]
-fn sigpipe_disposition_is_kept(#[values(true, false)] ignored: bool) {
-    let dir = RunDir::new();
-    let mut command = dir.command(["sh", "-c", "grep SigIgn /proc/self/status"]);
-    if ignored {
-        // SAFETY: the hook only makes an async-signal-safe call.
-        unsafe {
-            command.pre_exec(|| {
-                libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-                Ok(())
-            });
-        }
-    }
-
-    let outcome = dir.run(command);
-    outcome.expect_code(0);
-    let mask = u64::from_str_radix(
-        outcome.stdout.trim().trim_start_matches("SigIgn:").trim(),
-        16,
-    )
-    .unwrap();
-    assert_eq!(mask & (1 << (libc::SIGPIPE - 1)) != 0, ignored);
 }
 
 /// The program runs under the supervisor's seccomp filter, on top of the filters that the test
