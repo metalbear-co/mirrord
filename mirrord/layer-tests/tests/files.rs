@@ -42,7 +42,8 @@ async fn start<'a>(
 }
 
 /// The remote `/etc/hostname`, which the tests that run a shell serve too: the shell asks for the
-/// hostname when it starts, and the `LD_PRELOAD` layer then reads the remote file.
+/// hostname when it starts, and the `LD_PRELOAD` layer then reads the remote file. The seccomp
+/// layer reads it too, but [`TestIntProxy::try_recv`] answers that read by itself.
 const HOSTNAME: (&str, &[u8]) = ("/etc/hostname", b"remote-hostname\n");
 
 /// Starts `sh -c <script> sh <args>` under `layer`, with the extra environment `env`.

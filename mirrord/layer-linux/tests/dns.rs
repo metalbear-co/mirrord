@@ -463,8 +463,8 @@ async fn resolv_conf_changes(#[values("forward", "mock", "dns-off")] case: &str)
     let (mut process, mut intproxy) = setup
         .start(shell.iter().map(Into::into).chain(command))
         .await;
-    // The test intproxy answers the requests that the supervisor makes while the shell starts.
-    // The shell makes none once it waits for its stdin.
+    // The test intproxy answers the requests that the supervisor makes while the shell starts, like
+    // the read of the remote hostname. The shell makes none once it waits for its stdin.
     tokio::select! {
         () = process.wait_for_line_stdout(Duration::from_secs(10), "WAITING") => {}
         message = intproxy.try_recv() => panic!("unexpected message {message:?}"),

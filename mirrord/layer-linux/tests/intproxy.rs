@@ -23,6 +23,11 @@ async fn session_names_the_program() {
     let mut intproxy = FakeIntProxy::new().await;
     let dir = RunDir::new();
     let mut command = dir.command(["sh", "-c", "echo $$"]);
+    // With `feature.hostname`, the shell's `uname` would read the remote hostname, which the test
+    // would have to serve.
+    let mut config = config();
+    config.feature.hostname = false;
+    set_config(&mut command, &config);
     command.env(MIRRORD_LAYER_INTPROXY_ADDR, intproxy.address().to_string());
     let running = dir.start(command);
 
