@@ -48,6 +48,7 @@ use crate::Layer;
 
 pub use files::Served;
 
+mod dns;
 mod files;
 pub mod incoming;
 pub mod outgoing;
@@ -73,6 +74,53 @@ enum RemoteFile {
     Fd(u64),
 }
 
+/// The name resolutions that [`TestIntProxy::try_recv`] answers, see
+/// [`TestIntProxy::answer_names`].
+struct Names {
+    /// The addresses of each name that the remote resolves.
+    addresses: HashMap<String, Vec<IpAddr>>,
+
+    /// The names that the app resolved, each once, in the order of their first resolution.
+    resolved: Vec<String>,
+}
+
+impl Names {
+    /// Answers a request of a name resolution. Like the agent, it answers a name that has
+    /// addresses, but none of the requested family, with the code `NOERROR`, and any other name
+    /// without addresses with `NXDOMAIN`, which tells a resolver that the name doesn't exist at
+    /// all.
+    fn answer(&mut self, request: GetAddrInfoRequestV2) -> GetAddrInfoResponse {
+        let ips = self.addresses.get(&request.node);
+        let records: Vec<LookupRecord> = ips
+            .into_iter()
+            .flatten()
+            .filter(|ip| match request.family {
+                AddressFamily::Ipv4Only => ip.is_ipv4(),
+                AddressFamily::Ipv6Only => ip.is_ipv6(),
+                _ => true,
+            })
+            .map(|&ip| LookupRecord {
+                name: request.node.clone(),
+                ip,
+            })
+            .collect();
+        let response = if records.is_empty() {
+            let code = if ips.is_some() { 0 } else { 3 };
+            Err(ResponseError::DnsLookup(DnsLookupError {
+                kind: ResolveErrorKindInternal::NoRecordsFound(code),
+            }))
+        } else {
+            Ok(DnsLookup(records))
+        };
+
+        if !self.resolved.contains(&request.node) {
+            self.resolved.push(request.node);
+        }
+
+        GetAddrInfoResponse(response)
+    }
+}
+
 pub struct TestIntProxy {
     codec: Framed<TcpStream, DaemonCodec>,
     num_connections: u64,
@@ -86,9 +134,9 @@ pub struct TestIntProxy {
     /// with it.
     files: HashMap<RemoteFile, MetadataInternal>,
 
-    /// The addresses of the names that [`Self::try_recv`] resolves for the app, once a test
-    /// calls [`Self::answer_names`].
-    names: Option<HashMap<String, Vec<IpAddr>>>,
+    /// The name resolutions that [`Self::try_recv`] answers for the app, once a test calls
+    /// [`Self::answer_names`].
+    names: Option<Names>,
 }
 
 impl TestIntProxy {
@@ -261,13 +309,43 @@ impl TestIntProxy {
 
     /// Receives the next message for the agent, or [`None`] once the intproxy is gone.
     ///
-    /// Once a test calls [`Self::answer_names`], this answers the app's name resolutions too.
+    /// Once a test calls [`Self::answer_names`], this answers the app's name resolutions too, and,
+    /// under the seccomp layer, the stats and opens of the remote `/etc/hosts` that come before
+    /// them.
     pub async fn try_recv(&mut self) -> Option<ClientMessage> {
         loop {
             let message = self.recv_any().await?;
+            let error = |errno| ResponseError::from(io::Error::from_raw_os_error(errno));
+
             match message {
-                ClientMessage::GetAddrInfoRequestV2(request) if self.names.is_some() => {
-                    self.answer_name(request).await;
+                ClientMessage::GetAddrInfoRequestV2(request)
+                    if let Some(names) = &mut self.names =>
+                {
+                    let response = names.answer(request);
+                    self.send(DaemonMessage::GetAddrInfoResponse(response))
+                        .await;
+                }
+                ClientMessage::FileRequest(FileRequest::Xstat(XstatRequest {
+                    path: Some(path),
+                    ..
+                })) if self.layer != Layer::Preload
+                    && self.names.is_some()
+                    && path == Path::new("/etc/hosts") =>
+                {
+                    self.send(DaemonMessage::File(FileResponse::Xstat(Err(error(
+                        libc::ENOENT,
+                    )))))
+                    .await;
+                }
+                ClientMessage::FileRequest(FileRequest::Open(OpenFileRequest { path, .. }))
+                    if self.layer != Layer::Preload
+                        && self.names.is_some()
+                        && path == Path::new("/etc/hosts") =>
+                {
+                    self.send(DaemonMessage::File(FileResponse::Open(Err(error(
+                        libc::ENOENT,
+                    )))))
+                    .await;
                 }
 
                 other => break Some(other),
@@ -276,50 +354,32 @@ impl TestIntProxy {
     }
 
     /// Makes [`Self::try_recv`] answer the app's name resolutions from now on: a name in `names`
-    /// with its addresses, and any other name with no addresses.
+    /// with its addresses, and any other name with no addresses. The names that the app resolves
+    /// are in [`Self::resolved_names`].
+    ///
+    /// The `LD_PRELOAD` layer sends one request for each resolution of the app. Under the seccomp
+    /// layer, the app's resolver reads the remote `/etc/hosts` first, which this answers as
+    /// missing, and then queries the DNS server of the supervisor, which sends one request for
+    /// each query, like one for the IPv4 and one for the IPv6 addresses of the name.
     pub fn answer_names<'a>(&mut self, names: impl IntoIterator<Item = (&'a str, IpAddr)>) {
-        let mut answers: HashMap<String, Vec<IpAddr>> = HashMap::new();
+        let mut addresses: HashMap<String, Vec<IpAddr>> = HashMap::new();
         for (name, ip) in names {
-            answers.entry(name.to_owned()).or_default().push(ip);
+            addresses.entry(name.to_owned()).or_default().push(ip);
         }
-        self.names = Some(answers);
+
+        self.names = Some(Names {
+            addresses,
+            resolved: Vec::new(),
+        });
     }
 
-    /// Answers a request of a name resolution, see [`Self::answer_names`]. Like the agent, it
-    /// answers a name that has addresses, but none of the requested family, with the code
-    /// `NOERROR`, and any other name without addresses with `NXDOMAIN`, which tells a resolver
-    /// that the name doesn't exist at all.
-    async fn answer_name(&mut self, request: GetAddrInfoRequestV2) {
-        let ips = self
-            .names
+    /// The names that the app resolved since [`Self::answer_names`], each once, in the order of
+    /// their first resolution.
+    pub fn resolved_names(&self) -> &[String] {
+        self.names
             .as_ref()
-            .and_then(|names| names.get(&request.node));
-        let records: Vec<LookupRecord> = ips
-            .into_iter()
-            .flatten()
-            .filter(|ip| match request.family {
-                AddressFamily::Ipv4Only => ip.is_ipv4(),
-                AddressFamily::Ipv6Only => ip.is_ipv6(),
-                _ => true,
-            })
-            .map(|&ip| LookupRecord {
-                name: request.node.clone(),
-                ip,
-            })
-            .collect();
-        let response = if records.is_empty() {
-            let code = if ips.is_some() { 0 } else { 3 };
-            Err(ResponseError::DnsLookup(DnsLookupError {
-                kind: ResolveErrorKindInternal::NoRecordsFound(code),
-            }))
-        } else {
-            Ok(DnsLookup(records))
-        };
-
-        self.send(DaemonMessage::GetAddrInfoResponse(GetAddrInfoResponse(
-            response,
-        )))
-        .await;
+            .map(|names| names.resolved.as_slice())
+            .unwrap_or_default()
     }
 
     /// Receives the next message for the agent, or [`None`] once the intproxy is gone. Answers the
