@@ -65,9 +65,9 @@ impl Call {
     ///
     /// The kernel takes the program's descriptor before it opens the file, so an open that fails
     /// with `EMFILE` never creates or truncates the file. The supervisor opens the file before it
-    /// injects the descriptor into the program, so an open that creates or truncates a local file
-    /// ([`local`]) checks first. The check races with the program's other threads. When the
-    /// supervisor can't tell, the open goes ahead.
+    /// injects the descriptor into the program, so an open that creates or truncates a remote
+    /// file ([`proxied`]) or a local one ([`local`]) checks first. The check races with the
+    /// program's other threads. When the supervisor can't tell, the open goes ahead.
     pub(super) fn ensure_free_descriptor(&self) -> io::Result<()> {
         let tid = self.notif.tid;
         // nix's `getrlimit` reads the supervisor's own limits, and rustix's `prlimit` always sets

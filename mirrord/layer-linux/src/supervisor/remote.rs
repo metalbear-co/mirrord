@@ -2,7 +2,7 @@
 //!
 //! # Dummies
 //!
-//! When the program opens a remote file, the supervisor opens it in the intproxy
+//! When the program opens a remote file, [`super::files`] opens it in the intproxy
 //! (`OpenFileRequest`, and `FdOpenDirRequest` for a directory), and hands it to
 //! [`Remote::register`], which returns the descriptor to inject into the program. This descriptor
 //! is a *dummy*: an empty memfd named [`DUMMY_NAME_PREFIX`]`<id>`. The supervisor opens the memfd

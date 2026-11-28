@@ -314,7 +314,8 @@ impl Call {
         how: Option<libc::open_how>,
     ) -> CallResult<Response> {
         // `SECCOMP_IOCTL_NOTIF_ADDFD` can't inject an `O_PATH` descriptor, because it takes the
-        // supervisor's descriptor with `fget`, which skips `O_PATH` descriptors.
+        // supervisor's descriptor with `fget`, which skips `O_PATH` descriptors. So the open fails
+        // like the `O_PATH` open of a remote path (see `super::proxied`).
         if flags & libc::O_PATH != 0 {
             return Err(Errno::EOPNOTSUPP.into());
         }
