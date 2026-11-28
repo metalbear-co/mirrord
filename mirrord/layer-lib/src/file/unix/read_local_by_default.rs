@@ -7,6 +7,27 @@ use regex::RegexSetBuilder;
 /// pattern in the `feature.fs.read_only` or `feature.fs.read_write` configuration field,
 /// respectively.
 pub fn regex_set_builder() -> RegexSetBuilder {
+    let cwd = env::current_dir().ok();
+    let executable = env::current_exe().ok();
+    let home = env::var("HOME").ok();
+    regex_set_builder_for(
+        cwd.as_deref(),
+        executable.as_deref(),
+        home.as_deref(),
+        &env::temp_dir(),
+    )
+}
+
+/// Builds the [`regex_set_builder`] of a process whose working directory is `cwd`, whose
+/// executable is `executable`, whose `HOME` is `home` and whose temporary directory
+/// (`std::env::temp_dir`, from `TMPDIR`) is `temp_dir`. The process doesn't have to be the
+/// current process.
+pub fn regex_set_builder_for(
+    cwd: Option<&Path>,
+    executable: Option<&Path>,
+    home: Option<&str>,
+    temp_dir: &Path,
+) -> RegexSetBuilder {
     let mut patterns: Vec<String> = [
         r".\.so$",
         r".\.sh$",
@@ -80,22 +101,22 @@ pub fn regex_set_builder() -> RegexSetBuilder {
         #[cfg(target_os = "macos")]
         r"^/Network",
         // Any path under the standard temp directory.
-        &format!("^{}", regex::escape(&env::temp_dir().to_string_lossy())),
+        &format!("^{}", regex::escape(&temp_dir.to_string_lossy())),
         "^/$", // root
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
 
-    if let Some(cwd) = env::current_dir().ok().and_then(|cwd| cwd_pattern(&cwd)) {
+    if let Some(cwd) = cwd.and_then(cwd_pattern) {
         patterns.push(cwd);
     }
-    if let Ok(executable) = env::current_exe() {
+    if let Some(executable) = executable {
         patterns.push(format!("{}$", regex::escape(&executable.to_string_lossy())));
     }
 
     // Hidden files and directories in $HOME.
-    if let Ok(home) = env::var("HOME") {
+    if let Some(home) = home {
         patterns.push(format!(
             "^{}/\\.",
             regex::escape(home.trim_end_matches('/'))
@@ -118,9 +139,13 @@ pub fn regex_set_builder() -> RegexSetBuilder {
 /// So a local fd for `/workspace` would send `openat(fd, "remote-only.txt")` to the local disk,
 /// while `open("/workspace/remote-only.txt")` reaches the target.
 pub fn entry_regex_set_builder() -> RegexSetBuilder {
-    let patterns = env::current_dir()
-        .map(|cwd| cwd_ancestor_patterns(&cwd))
-        .unwrap_or_default();
+    entry_regex_set_builder_for(env::current_dir().ok().as_deref())
+}
+
+/// Builds the [`entry_regex_set_builder`] of a process whose working directory is `cwd`. The
+/// process doesn't have to be the current process.
+pub fn entry_regex_set_builder_for(cwd: Option<&Path>) -> RegexSetBuilder {
+    let patterns = cwd.map(cwd_ancestor_patterns).unwrap_or_default();
 
     RegexSetBuilder::new(patterns)
 }
