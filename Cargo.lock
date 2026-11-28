@@ -6705,6 +6705,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "outgoing-traffic"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "layer-linux-apps-common",
+ "libc",
+ "nix 0.31.3",
+]
+
+[[package]]
 name = "outref"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
