@@ -14,3 +14,27 @@ GLIBC_AND_MUSL = [
     "glibc",
     "musl",
 ]
+
+layer_test_program(
+    name = "faked-address-lengths",
+    crate = crate,
+    flavors = GLIBC_AND_MUSL,
+)
+
+layer_test_program(
+    name = "mmsg-read-only-entry",
+    crate = crate,
+    flavors = GLIBC_AND_MUSL,
+)
+
+layer_test_program(
+    name = "recvmmsg-wait",
+    crate = crate,
+    flavors = GLIBC_AND_MUSL,
+)
+
+layer_test_program(
+    name = "sendmmsg-local-and-remote",
+    crate = crate,
+    flavors = GLIBC_AND_MUSL,
+)

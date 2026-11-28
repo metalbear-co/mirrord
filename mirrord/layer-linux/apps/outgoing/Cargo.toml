@@ -15,4 +15,5 @@ clap.workspace = true
 itertools.workspace = true
 libc.workspace = true
 nix.workspace = true
+rustix.workspace = true
 strum_macros.workspace = true
