@@ -405,6 +405,13 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// The rest of each line of the stdout that starts with `prefix`.
+    pub fn lines_after<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a str> {
+        self.stdout
+            .lines()
+            .filter_map(move |line| line.strip_prefix(prefix))
+    }
+
     /// The stderr of the run, as it is now.
     pub fn stderr(&self) -> String {
         fs::read_to_string(self.dir.join("stderr")).unwrap_or_default()

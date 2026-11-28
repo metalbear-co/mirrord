@@ -7,6 +7,9 @@
 //!   unsupported opens;
 //! - changes made on the remote side;
 //! - the release of remote files in the intproxy once the program has closed them;
+//! - requests that the remote doesn't answer or answers late. The signal handlers, stops and
+//!   debuggers that arrive meanwhile wait for the request to end, as they would on a hard NFS
+//!   mount;
 //!
 //! The behavior that both layers share, like what a program reads from a remote file, is tested in
 //! layer-tests' `files`.
@@ -33,10 +36,13 @@ use std::{
     fs,
     path::Path,
     process::Command,
+    thread,
     time::{Duration, Instant},
 };
 
 use common::{fake_intproxy::LocalIntProxy, remote_fs::HELLO_CONTENT, *};
+use core::assert_matches;
+use itertools::Itertools;
 use mirrord_config::MIRRORD_LAYER_INTPROXY_ADDR;
 use mirrord_layer_tests::{Layer, Served, TestIntProxy};
 use mirrord_protocol::{
@@ -44,18 +50,28 @@ use mirrord_protocol::{
     file::{
         CloseFileRequest, FchmodRequest, FchownRequest, FdOpenDirRequest, FsMetadataInternalV2,
         FutimensRequest, MetadataInternal, OpenDirResponse, OpenFileRequest, OpenFileResponse,
-        ReadFileResponse, ReadLimitedFileRequest, SeekFileRequest, SeekFileResponse,
-        SeekFromInternal, Timespec, WriteFileRequest, WriteFileResponse, XstatFsResponseV2,
-        XstatRequest, XstatResponse,
+        ReadFileRequest, ReadFileResponse, ReadLimitedFileRequest, SeekFileRequest,
+        SeekFileResponse, SeekFromInternal, Timespec, WriteFileRequest, WriteFileResponse,
+        XstatFsResponseV2, XstatRequest, XstatResponse,
     },
 };
-use nix::unistd::{Gid, Uid};
+use nix::{
+    sys::{
+        ptrace,
+        signal::{Signal, kill, killpg},
+        wait::{WaitPidFlag, WaitStatus, waitpid},
+    },
+    unistd::{Gid, Pid, Uid, getpgid},
+};
 use procfs::process::Process;
 use rstest::rstest;
 use tokio::{net::TcpListener, sync::watch};
 
 /// The remote file that the tests read when the remote should work.
 const HELLO: &str = "/remote/hello.txt";
+
+/// A remote file whose requests the test doesn't answer.
+const HANG: &str = "/remote/hang.txt";
 
 /// How long the supervisor may take to close a remote file after the program has released it.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -926,6 +942,19 @@ echo OK cat
         .expect_stdout_contains("OK cat");
 }
 
+// ------------------------------------------------------------------------------------------------
+// A remote that hangs
+// ------------------------------------------------------------------------------------------------
+//
+// These tests play the agent themselves, with [`TestIntProxy`], and hold the answer to the
+// request that hangs. The real intproxy matches the agent's answers to the requests in the order
+// of the requests, so a request that hangs holds back the ones after it too. A test that needs the
+// remote again afterwards answers the request late, once the program has given up on it, and the
+// supervisor then drops the answer.
+
+/// The remote descriptor that the tests give the file that hangs.
+const HANG_FD: u64 = 0x4a;
+
 /// A run of a program under the layer, connected to an intproxy whose agent the test plays.
 struct Scripted {
     intproxy: TestIntProxy,
@@ -957,6 +986,19 @@ impl Scripted {
         }
     }
 
+    /// Starts the program `name` of `apps/hang` with `args`, see [`Self::start`].
+    async fn hang(name: &str, args: &[&str], remote_timeout: Duration) -> Self {
+        let dir = RunDir::new();
+        let program = app("hang", name, Flavor::Glibc);
+        let command = dir.command(
+            [program.as_os_str()]
+                .into_iter()
+                .chain(args.iter().map(OsStr::new)),
+        );
+
+        Self::start(dir, command, remote_timeout).await
+    }
+
     /// Starts the program `name` of `apps/remote_files` in `flavor` with `args`, see
     /// [`Self::start`].
     async fn program(name: &str, flavor: Flavor, args: &[&str]) -> Self {
@@ -969,6 +1011,20 @@ impl Scripted {
         );
 
         Self::start(dir, command, RUN_TIMEOUT).await
+    }
+
+    /// Waits up to 10 seconds for a line of the stdout that starts with `prefix`, and returns the
+    /// line. Kills the run and fails the test when no such line comes.
+    fn line(&mut self, prefix: &str) -> String {
+        self.running
+            .wait_for_line(prefix, Duration::from_secs(10))
+            .unwrap_or_else(|| {
+                kill_tree(self.running.pid);
+                panic!(
+                    "no line of the stdout starts with {prefix:?}, and the stdout is {:?}",
+                    self.running.stdout()
+                )
+            })
     }
 
     /// Serves the remote files and directories of `served` until the run ends, and returns its
@@ -984,4 +1040,395 @@ impl Scripted {
             .await
             .unwrap()
     }
+
+    /// Serves `/remote/hello.txt` until the run ends, and returns its outcome.
+    async fn serve_hello(self) -> Outcome {
+        self.serve(Served {
+            files: &[(HELLO, HELLO_CONTENT.as_bytes())],
+            ..Served::default()
+        })
+        .await
+    }
+}
+
+/// A run of `hang/read` of [`HANG`], whose read waits for an answer that the test holds.
+struct HungRead {
+    scripted: Scripted,
+
+    /// The program's pid.
+    pid: Pid,
+
+    /// When the test saw the program's `READING` line, a little after the read has started.
+    started: Instant,
+}
+
+impl HungRead {
+    /// Starts `hang/read` of [`HANG`] with the alarm `alarm_ms` and the remote timeout `timeout`,
+    /// and with `/remote/hello.txt` to read afterwards if `then_hello`, and waits until the read
+    /// reaches the agent.
+    async fn start(timeout: Duration, alarm_ms: &str, then_hello: bool) -> Self {
+        let args = [HANG, alarm_ms]
+            .into_iter()
+            .chain(then_hello.then_some(HELLO))
+            .collect_vec();
+        let mut scripted = Scripted::hang("read", &args, timeout).await;
+        scripted
+            .intproxy
+            .expect_file_open_for_reading(HANG, HANG_FD)
+            .await;
+        let line = scripted.line("READING ");
+        let started = Instant::now();
+        let pid = Pid::from_raw(line["READING ".len()..].trim().parse().unwrap());
+        let message = scripted.intproxy.consume_xstats().await;
+        assert_matches!(
+            message,
+            ClientMessage::FileRequest(FileRequest::Read(ReadFileRequest {
+                remote_fd: HANG_FD,
+                ..
+            })),
+            "expected the read of the file that hangs"
+        );
+
+        Self {
+            scripted,
+            pid,
+            started,
+        }
+    }
+
+    /// Waits until the read has failed, answers it late, and serves `/remote/hello.txt` until the
+    /// run ends.
+    async fn answer_late(mut self) -> Outcome {
+        self.scripted.line("READ ");
+        self.scripted.intproxy.answer_file_read(Vec::new()).await;
+
+        self.scripted.serve_hello().await
+    }
+}
+
+/// How soon a signal handler, or a stop, must reach a program once its emulated file syscall
+/// has completed.
+const PROMPTLY: Duration = Duration::from_millis(500);
+
+/// The checks of the output of the programs of `apps/hang`.
+impl Outcome {
+    /// Parses the line `<prefix> ERR <errno> <ms> ...` of the program, and returns the errno's
+    /// name, how long the syscall took, and the line.
+    fn app_error(&self, prefix: &str) -> (String, Duration, String) {
+        let Some(line) = self.stdout.lines().find(|line| line.starts_with(prefix)) else {
+            panic!("the program should print a `{prefix}` line\n{self}");
+        };
+        let fields = line.split_whitespace().collect_vec();
+        assert_eq!(
+            fields.get(1),
+            Some(&"ERR"),
+            "the program should print an error\n{self}"
+        );
+
+        (
+            fields[2].to_owned(),
+            Duration::from_millis(fields[3].parse().unwrap()),
+            line.to_owned(),
+        )
+    }
+
+    /// Checks that `what` took between `min` and `max`.
+    fn expect_between(&self, what: &str, elapsed: Duration, min: Duration, max: Duration) {
+        assert!(
+            (min..=max).contains(&elapsed),
+            "{what} took {elapsed:?}, which should be between {min:?} and {max:?}\n{self}"
+        );
+    }
+
+    /// Checks that the remote still works after a hung request: the program printed
+    /// `THEN OK <bytes>` with the size of `/remote/hello.txt`.
+    fn expect_remote_still_works(&self) {
+        let expected = format!("THEN OK {}", HELLO_CONTENT.len());
+        assert!(
+            self.stdout.lines().contains(&expected.as_str()),
+            "the program should print `{expected}`: the remote should still work after the hung \
+             request\n{self}"
+        );
+    }
+
+    /// Checks that the program's signal handler ran once, within [`PROMPTLY`] after `after`,
+    /// counted from the start of the syscall. The handler prints the line `ALARM <ms>`.
+    fn expect_alarm_after(&self, after: Duration) {
+        let Ok(ran_ms) = self.lines_after("ALARM ").exactly_one() else {
+            panic!("the handler should print one `ALARM` line\n{self}");
+        };
+        let ran = Duration::from_millis(ran_ms.trim().parse().unwrap());
+        self.expect_between("the handler", ran, after, after + PROMPTLY);
+    }
+
+    /// Checks that the program of [`HungRead`] stopped right after its read failed at the timeout,
+    /// and not before. `stopped` is when the program stopped, counted from the start of the read.
+    fn expect_stop_after_timeout(&self, stopped: Duration, timeout: Duration) {
+        // The test takes the start of the read when it sees the program's line, which is a little
+        // after the read has started.
+        let slack = Duration::from_millis(200);
+        self.expect_between("the stop", stopped, timeout - slack, timeout + PROMPTLY);
+    }
+
+    /// Checks that the read of [`HungRead`] failed once, with `EIO` at the timeout, and that the
+    /// program continued after the stop.
+    fn expect_hung_read_continued(&self, timeout: Duration) {
+        self.expect_code(1);
+        let (errno, elapsed, line) = self.app_error("READ ");
+        assert_eq!(
+            (errno.as_str(), self.stdout.matches("READ ").count()),
+            ("EIO", 1),
+            "the read should fail once, with EIO, and the line is {line:?}\n{self}"
+        );
+        self.expect_between(
+            "the read",
+            elapsed,
+            timeout,
+            timeout + Duration::from_secs(2),
+        );
+    }
+}
+
+/// The program doesn't inherit the variable that shortens the remote timeout, because the
+/// supervisor removes it from the environment before it runs the program.
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_timeout_is_not_inherited() {
+    let dir = RunDir::new();
+    let script = format!("echo \"timeout=${{{REMOTE_TIMEOUT_ENV}-unset}}\"");
+    let command = dir.command(["sh", "-c", &script]);
+    let scripted = Scripted::start(dir, command, Duration::from_millis(2000)).await;
+    let outcome = scripted.running.wait();
+    outcome.expect_code(0);
+    outcome.expect_stdout("timeout=unset\n");
+}
+
+/// A read of a file whose remote doesn't answer fails with `EIO` after the remote timeout, and
+/// the other remote files work again once the remote answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn hung_read_fails_with_eio() {
+    const TIMEOUT: Duration = Duration::from_millis(2000);
+    let outcome = HungRead::start(TIMEOUT, "0", true)
+        .await
+        .answer_late()
+        .await;
+    outcome.expect_code(1);
+    let (errno, elapsed, _) = outcome.app_error("READ ");
+    assert_eq!(errno, "EIO", "the read should fail with EIO\n{outcome}");
+    outcome.expect_between(
+        "the read",
+        elapsed,
+        TIMEOUT,
+        TIMEOUT + Duration::from_secs(2),
+    );
+    outcome.expect_remote_still_works();
+}
+
+/// A `splice` from a pipe into a remote file whose write fails leaves the data in the pipe,
+/// because the kernel takes the data out of a pipe only once the destination has taken it.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_splice_keeps_the_pipe_data() {
+    let mut scripted = Scripted::hang("splice", &[HANG], Duration::from_millis(500)).await;
+    scripted
+        .intproxy
+        .expect_file_open_with_whatever_options(HANG, HANG_FD)
+        .await;
+    let message = scripted.intproxy.consume_xstats().await;
+    assert_matches!(
+        message,
+        ClientMessage::FileRequest(FileRequest::Write(WriteFileRequest { fd: HANG_FD, .. })),
+        "expected the write of the file that hangs"
+    );
+    let outcome = scripted.running.wait();
+    outcome.expect_code(0);
+    outcome.expect_stdout("SPLICE ERR EIO\nPIPE data\n");
+}
+
+/// A `stat` whose remote doesn't answer fails with `EIO` after the remote timeout.
+#[tokio::test(flavor = "multi_thread")]
+async fn hung_stat_fails_with_eio() {
+    const TIMEOUT: Duration = Duration::from_millis(2000);
+    let mut scripted = Scripted::hang("stat", &[HANG], TIMEOUT).await;
+    let message = scripted.intproxy.recv().await;
+    assert_matches!(
+        &message,
+        ClientMessage::FileRequest(FileRequest::Xstat(XstatRequest { path: Some(path), .. }))
+            if path == Path::new(HANG),
+        "expected the stat of the file that hangs"
+    );
+    let outcome = scripted.running.wait();
+    outcome.expect_code(1);
+    let (errno, elapsed, _) = outcome.app_error("STAT ");
+    assert_eq!(errno, "EIO", "the stat should fail with EIO\n{outcome}");
+    outcome.expect_between(
+        "the stat",
+        elapsed,
+        TIMEOUT,
+        TIMEOUT + Duration::from_secs(2),
+    );
+}
+
+/// The signal handler of a program that is blocked in a read whose remote doesn't answer runs
+/// only once the read has failed at the timeout. The read isn't interrupted with `EINTR`, although
+/// the handler has no `SA_RESTART`, and fails once, with `EIO`.
+#[tokio::test(flavor = "multi_thread")]
+async fn hung_read_runs_the_handler_after_the_timeout() {
+    const TIMEOUT: Duration = Duration::from_millis(2000);
+    let outcome = HungRead::start(TIMEOUT, "300", true)
+        .await
+        .answer_late()
+        .await;
+    outcome.expect_code(1);
+    outcome.expect_alarm_after(TIMEOUT);
+    let (errno, elapsed, line) = outcome.app_error("READ ");
+    assert_eq!(
+        (
+            errno.as_str(),
+            line.ends_with("alarms=1"),
+            outcome.stdout.matches("READ ").count()
+        ),
+        ("EIO", true, 1),
+        "the read should fail once, with EIO, after one alarm, and the line is {line:?}\n{outcome}"
+    );
+    outcome.expect_between(
+        "the read",
+        elapsed,
+        TIMEOUT,
+        TIMEOUT + Duration::from_secs(2),
+    );
+    outcome.expect_remote_still_works();
+}
+
+/// The signal handler of a program that is blocked in an `open` that the remote answers late runs
+/// only once the open has completed, and the program then reads the file's content.
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_open_runs_the_handler_after_it() {
+    const SLOW: Duration = Duration::from_millis(1200);
+    let scripted = Scripted::hang("open", &[HELLO, "300"], Duration::from_secs(5)).await;
+    let Scripted {
+        mut intproxy,
+        running,
+        _dir,
+    } = scripted;
+    // The open starts with a stat of the path, whose answer the test delays.
+    let message = intproxy.recv().await;
+    assert_matches!(
+        &message,
+        ClientMessage::FileRequest(FileRequest::Xstat(XstatRequest { path: Some(path), .. }))
+            if path == Path::new(HELLO),
+        "expected the stat of the file"
+    );
+    tokio::time::sleep(SLOW).await;
+    let metadata = MetadataInternal {
+        mode: libc::S_IFREG | 0o644,
+        size: HELLO_CONTENT.len() as u64,
+        ..Default::default()
+    };
+    intproxy
+        .send(DaemonMessage::File(FileResponse::Xstat(Ok(
+            XstatResponse { metadata },
+        ))))
+        .await;
+    let outcome = intproxy
+        .serve_files(
+            &[(HELLO, HELLO_CONTENT.as_bytes())],
+            tokio::task::spawn_blocking(move || running.wait()),
+        )
+        .await
+        .unwrap();
+
+    outcome.expect_code(0);
+    outcome.expect_alarm_after(SLOW);
+    let Some(line) = outcome.lines_after("OPEN OK ").next() else {
+        panic!("the program should print `OPEN OK`\n{outcome}");
+    };
+    let fields = line.split_whitespace().collect_vec();
+    assert_eq!(
+        fields[1], "alarms=1",
+        "one alarm should come during the open\n{outcome}"
+    );
+    let elapsed = Duration::from_millis(fields[0].parse().unwrap());
+    outcome.expect_between("the open", elapsed, SLOW, SLOW + Duration::from_secs(2));
+    outcome.expect_stdout_contains(&format!("READ OK {}", HELLO_CONTENT.len()));
+}
+
+/// A program that is blocked in a read whose remote doesn't answer can be killed right away, long
+/// before the timeout.
+#[tokio::test(flavor = "multi_thread")]
+async fn hung_read_stays_killable() {
+    let hung = HungRead::start(Duration::from_secs(20), "0", false).await;
+    let killed = Instant::now();
+    kill(hung.pid, Signal::SIGKILL).expect("kill the program");
+    let outcome = hung.scripted.running.wait();
+    outcome.expect_signal(Signal::SIGKILL);
+    let died_after = killed.elapsed();
+    assert!(
+        died_after <= Duration::from_secs(5),
+        "the program died {died_after:?} after SIGKILL\n{outcome}"
+    );
+}
+
+/// A stop (`^Z`) of a program that is blocked in a read whose remote doesn't answer waits until
+/// the read has failed at the timeout. The program then stops, and continues after a `SIGCONT` to
+/// the job, as after `fg`.
+#[tokio::test(flavor = "multi_thread")]
+async fn hung_read_stops_after_the_timeout() {
+    const TIMEOUT: Duration = Duration::from_millis(2000);
+    let HungRead {
+        scripted,
+        pid,
+        started,
+    } = HungRead::start(TIMEOUT, "0", false).await;
+    let job = getpgid(Some(pid)).expect("the program's process group");
+    kill(pid, Signal::SIGTSTP).expect("stop the program");
+    let stopped = wait_until(TIMEOUT + Duration::from_secs(2), || {
+        (state(pid) == Some('T')).then(|| started.elapsed())
+    });
+    // The test continues the whole job, because the wrapper is stopped too, and the program may
+    // exit before the supervisor sees it continue.
+    let _ = killpg(job, Signal::SIGCONT);
+    let outcome = scripted.running.wait();
+    let Some(stopped) = stopped else {
+        panic!("the program didn't stop\n{outcome}");
+    };
+    outcome.expect_stop_after_timeout(stopped, TIMEOUT);
+    outcome.expect_hung_read_continued(TIMEOUT);
+}
+
+/// A debugger that attaches to a program that is blocked in a read whose remote doesn't answer,
+/// like `gdb -p`, sees the program stop once the read has failed at the timeout. The program
+/// continues after the debugger detaches. The test may trace the program, because
+/// [Yama](https://www.kernel.org/doc/html/latest/admin-guide/LSM/Yama.html) lets a process trace
+/// its descendants.
+#[tokio::test(flavor = "multi_thread")]
+async fn hung_read_stops_for_a_debugger_after_the_timeout() {
+    const TIMEOUT: Duration = Duration::from_millis(2000);
+    let HungRead {
+        scripted,
+        pid,
+        started,
+    } = HungRead::start(TIMEOUT, "0", false).await;
+    if let Err(error) = ptrace::seize(pid, ptrace::Options::empty()) {
+        panic!("PTRACE_SEIZE: {error}\n{}", scripted.running.kill());
+    }
+    ptrace::interrupt(pid).expect("PTRACE_INTERRUPT");
+    // Only the tracer, this thread, learns about the stop.
+    let stopped = wait_until(TIMEOUT + Duration::from_secs(2), || {
+        let status = waitpid(pid, Some(WaitPidFlag::WNOHANG | WaitPidFlag::__WALL))
+            .ok()
+            .filter(|status| *status != WaitStatus::StillAlive)?;
+        Some((status, started.elapsed()))
+    });
+    let detached = stopped.is_some() && ptrace::detach(pid, None).is_ok();
+    let outcome = scripted.running.wait();
+    let Some((status, stopped)) = stopped else {
+        panic!("the tracer saw no stop\n{outcome}");
+    };
+    assert_matches!(
+        status,
+        WaitStatus::PtraceEvent(_, _, libc::PTRACE_EVENT_STOP),
+        "the tracer should see a PTRACE_EVENT_STOP\n{outcome}"
+    );
+    assert!(detached, "PTRACE_DETACH failed\n{outcome}");
+    outcome.expect_stop_after_timeout(stopped, TIMEOUT);
+    outcome.expect_hung_read_continued(TIMEOUT);
 }
