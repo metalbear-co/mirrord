@@ -18,6 +18,7 @@
 //! | `recvfrom` / `recvmsg` / `recvmmsg`, nothing received yet | `-ERESTARTSYS` | `-EINTR`, `EAGAIN` once expired | `EAGAIN`, never waits |
 //! | `sendto` / `sendmsg` / `sendmmsg`, nothing sent yet (the route's request, a full buffer) | `-ERESTARTSYS` | `-EINTR`, `EAGAIN` once expired | `-ERESTARTNOINTR` during the route's request |
 //! | stream `connect` (the intproxy request, the connection) | `-ERESTARTSYS` | `-EINTR`, `EINPROGRESS` once expired | `-ERESTARTNOINTR` |
+//! | Unix stream `connect` (the intproxy request) | `-ERESTARTSYS` | `-EINTR`, `EAGAIN` once expired | `-ERESTARTNOINTR` |
 //! | datagram `connect` (the intproxy request) | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` |
 //!
 //! The kernel restarts `-ERESTARTSYS` after a handler with `SA_RESTART`, and fails it with `EINTR`
@@ -32,9 +33,14 @@
 use std::{
     cell::{RefCell, RefMut},
     collections::{HashMap, HashSet, VecDeque},
+    ffi::OsStr,
     io, mem,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
-    os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd},
+    os::{
+        fd::{AsFd, BorrowedFd, OwnedFd, RawFd},
+        unix::ffi::OsStrExt,
+    },
+    path::PathBuf,
     rc::Rc,
     time::Duration,
 };
@@ -42,6 +48,7 @@ use std::{
 use itertools::Itertools;
 use mirrord_intproxy_protocol::OutgoingConnCloseRequest;
 use mirrord_layer_lib::setup::LayerSetup;
+use mirrord_protocol::outgoing::UnixAddr;
 use netlink_packet_sock_diag::TCP_SYN_SENT;
 use nix::{
     errno::Errno,
@@ -67,6 +74,7 @@ mod tests;
 mod datagram;
 mod outgoing;
 mod selection;
+mod unix;
 
 /// The result of work for a socket that is still running, such as an intproxy request. The
 /// syscalls that wait for the work share this result. It holds [`None`] until the work is done,
@@ -892,6 +900,29 @@ impl ConnectAddress {
     /// The address, when it's an IP one.
     fn ip(&self) -> Option<RawSockaddr> {
         RawSockaddr::parse(self.bytes()?)
+    }
+
+    /// The address, when it's a Unix one that the kernel takes, read as the kernel reads it: a
+    /// path ends at its first NUL byte, and an abstract name, which starts with a NUL byte, takes
+    /// all the bytes that the length covers.
+    fn unix(&self) -> Option<UnixAddr> {
+        // The kernel's `unix_validate_addr` fails a length that leaves no room for a byte of the
+        // path, or that is longer than a `sockaddr_un`.
+        let raw = self
+            .bytes()
+            .filter(|raw| (3..=mem::size_of::<libc::sockaddr_un>()).contains(&raw.len()))?;
+        let (family, path) = raw.split_first_chunk()?;
+        if libc::c_int::from(libc::sa_family_t::from_ne_bytes(*family)) != libc::AF_UNIX {
+            return None;
+        }
+
+        Some(match path {
+            [0, name @ ..] => UnixAddr::Abstract(name.to_vec()),
+            _ => {
+                let path = path.split(|&byte| byte == 0).next().unwrap_or_default();
+                UnixAddr::Pathname(PathBuf::from(OsStr::from_bytes(path)))
+            }
+        })
     }
 
     /// Whether the address is an `AF_UNSPEC` one, which disconnects the socket.
