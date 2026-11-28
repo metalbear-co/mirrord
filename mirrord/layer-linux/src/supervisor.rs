@@ -11,10 +11,33 @@
 //! 4. Only then is the program executed.
 //!
 //! Every trapped syscall continues in the kernel.
+//!
+//! The supervisor is a child subreaper, so the program's orphaned descendants, like daemons, are
+//! reparented to it. So it stays an ancestor of all the program's processes, which Yama requires
+//! for handling their syscalls, and it runs until none of them is left.
+//!
+//! The program joins the wrapper's process group, the job. The supervisor runs in a session of its
+//! own, so that the job's signals don't reach it, and the orphaned process group rule doesn't count
+//! it as a member of the job, see [`jobs`]. Once the program is forked:
+//!
+//! - the supervisor reports its errors and warnings to the user through the wrapper, because its
+//!   stdio is `/dev/null`, see [`SupervisorEnd::report_to_user`]. It detaches from its stdio so
+//!   that, for example, `$(mirrord ...)` doesn't wait for the program's daemons. For the same
+//!   reason, it closes the descriptors that it inherited only for the program;
+//! - the supervisor reports the program's stops, continues and exit to the wrapper, see [`Reaper`];
+//! - the supervisor kills the program when the wrapper dies before it, see
+//!   [`jobs::kill_program_with_wrapper`];
+//! - the supervisor terminates the program when the supervisor itself fails, because without the
+//!   supervisor every trapped syscall of the program would fail with `ENOSYS`, see [`serve`].
+//!
+//! The program gets back the attributes that the supervisor changes for itself, see [`Restore`],
+//! and the wrapper's `ITIMER_REAL`, see [`launch::RealTimer`].
 
 use std::{
+    convert::Infallible,
     ffi::OsString,
-    os::fd::{AsFd, OwnedFd, RawFd},
+    os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd},
+    pin::pin,
     rc::Rc,
 };
 
@@ -22,13 +45,16 @@ use anyhow::{Context, anyhow, bail};
 use itertools::Itertools;
 use nix::{
     errno::Errno,
-    sys::signal::{SigHandler, Signal as NixSignal},
+    sys::{
+        prctl,
+        signal::{SigHandler, Signal as NixSignal},
+    },
 };
 use serde::{Deserialize, Serialize};
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 use self::{
-    launch::{Launch, RealTimer, Restore},
+    launch::{Launch, Launched, RealTimer, Restore, Starter},
     notify::{Listener, Response},
 };
 use crate::{
@@ -109,8 +135,8 @@ impl FromWrapper {
     }
 }
 
-/// Runs the supervisor. Exits with 0 once the program exits, because the wrapper gets the program's
-/// exit status from the status channel.
+/// Runs the supervisor. Exits with 0 once none of the program's processes is left, because the
+/// wrapper gets the program's exit status from the status channel.
 ///
 /// `command` is the program and its arguments.
 pub fn main(command: Vec<OsString>) -> ! {
@@ -180,7 +206,7 @@ fn prepare() -> anyhow::Result<(SupervisorEnd, FromWrapper)> {
     unsafe { FromWrapper::take() }
 }
 
-/// Forks the program, and serves it until it exits.
+/// Forks the program, and serves it until none of its processes is left.
 ///
 /// * `status` - the supervisor's end of the status channel.
 ///
@@ -197,6 +223,8 @@ unsafe fn run(
     let pgid = from_wrapper.pgid;
     let inherited_fds = sys::inherited_fds().collect_vec();
     tracing::info!(?command, pgid, ?inherited_fds, "supervisor starting");
+
+    prctl::set_child_subreaper(true).context("failed to become a child subreaper")?;
 
     // SAFETY: the caller guarantees it.
     let (launched, starter, listener) = match unsafe {
@@ -252,6 +280,25 @@ unsafe fn run(
         .recv_answer(Answer::Forwarded)
         .context("failed to wait for the wrapper's answer")?;
 
+    serve(launched, starter, listener, from_wrapper, status)
+}
+
+/// Starts the runtime, tells the forked program's child to start the program, and serves the
+/// program until none of its processes is left.
+///
+/// When the supervisor fails after the program has started, it terminates the program's processes
+/// before it returns the error, see [`jobs::terminate_before_exit`]. Without the supervisor, every
+/// trapped syscall of the program would fail with `ENOSYS`.
+///
+/// * `launched`, `starter` and `listener` - the forked program, see [`Launch::Ready`].
+/// * `status` - the supervisor's end of the status channel.
+fn serve(
+    launched: Launched,
+    starter: Starter,
+    listener: OwnedFd,
+    from_wrapper: FromWrapper,
+    status: &Rc<SupervisorEnd>,
+) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -259,38 +306,43 @@ unsafe fn run(
     runtime.block_on(async {
         let listener =
             Listener::new(listener).context("failed to register the filter's listener")?;
-        tokio::spawn(serve_notifications(listener));
-
         // Created before the program runs, so that no `SIGCHLD` is missed.
         let mut sigchld = signal(SignalKind::child()).context("failed to watch SIGCHLD")?;
         starter.start().context("failed to start the program")?;
 
-        loop {
-            let mut wstatus = 0;
-            let pid =
-                Errno::result(unsafe { libc::waitpid(launched.pid, &mut wstatus, libc::WNOHANG) })
-                    .context("failed to wait for the program")?;
-            if pid == launched.pid {
-                let exit = if libc::WIFEXITED(wstatus) {
-                    Status::Exited {
-                        code: libc::WEXITSTATUS(wstatus),
-                    }
-                } else {
-                    Status::Signaled {
-                        signal: libc::WTERMSIG(wstatus),
-                    }
-                };
-                tracing::info!(pid, ?exit, "the program exited");
-                return Ok(status.send(&exit, None)?);
+        let wrapper = from_wrapper.wrapper.as_fd();
+        let reaper = Reaper {
+            program: &launched,
+            status,
+            wrapper,
+        };
+        let mut serving = pin!(serve_notifications(listener, status));
+        let result = tokio::select! {
+            result = reaper.run(&mut sigchld) => result,
+            _ = jobs::kill_program_with_wrapper(wrapper, launched.pidfd.as_fd()) => {
+                unreachable!("watching the wrapper never ends")
             }
-
-            sigchld.recv().await;
+            _ = &mut serving => unreachable!("serving never ends"),
+        };
+        if let Err(error) = &result {
+            tracing::error!(
+                error = error.as_ref() as &dyn std::error::Error,
+                "the supervisor failed, terminating the program"
+            );
+            tokio::select! {
+                () = jobs::terminate_before_exit() => {}
+                _ = serving => unreachable!("serving never ends"),
+            }
         }
+        result
     })
 }
 
-/// Receives the notifications, and lets the kernel execute every trapped syscall.
-async fn serve_notifications(listener: Listener) {
+/// Receives the notifications, and lets the kernel execute every trapped syscall. Never returns.
+///
+/// When the listener fails, the program's processes would wait forever in their trapped syscalls,
+/// so the supervisor tells the user why, and terminates them.
+async fn serve_notifications(listener: Listener, status: &SupervisorEnd) -> Infallible {
     loop {
         match listener.recv().await {
             Ok(Some(notif)) => {
@@ -303,12 +355,124 @@ async fn serve_notifications(listener: Listener) {
             }
             Ok(None) => {
                 tracing::info!("no task uses the filter anymore");
-                return;
+                std::future::pending::<()>().await
             }
             Err(error) => {
                 tracing::error!(%error, "failed to receive a seccomp notification");
-                return;
+                status.report_to_user(&format!(
+                    "the seccomp layer failed to receive the program's syscalls ({error}), \
+                     terminating the program"
+                ));
+                jobs::terminate().await;
             }
+        }
+    }
+}
+
+/// Reaps the supervisor's children until none is left, and reports the program's state to the
+/// wrapper.
+///
+/// The wrapper mirrors the program's stops and continues, see [`crate::wrapper`]. It stops itself,
+/// except with `SIGSTOP`, which it can't block, so the supervisor stops it. After it reports
+/// [`Status::Continued`], the supervisor also sends the wrapper `SIGCONT`, because the wrapper may
+/// have stopped itself while the status was on its way.
+struct Reaper<'a> {
+    program: &'a Launched,
+
+    /// The supervisor's end of the status channel.
+    status: &'a SupervisorEnd,
+
+    /// A pidfd of the wrapper.
+    wrapper: BorrowedFd<'a>,
+}
+
+impl Reaper<'_> {
+    /// Reaps the children whenever `sigchld` reports that their state changed. Returns once none
+    /// of the program's processes is left.
+    async fn run(&self, sigchld: &mut Signal) -> anyhow::Result<()> {
+        let program = self.program.pid;
+        // Once the program is reaped, its pid may belong to another of its processes.
+        let mut program_running = true;
+        // Whether the wrapper mirrors a stop of the program.
+        let mut program_stopped = false;
+        loop {
+            loop {
+                let mut wstatus = 0;
+                // A raw `waitpid`, because nix's `WaitStatus` can't hold a real-time signal, and
+                // fails on a child that one killed.
+                let pid = unsafe {
+                    libc::waitpid(
+                        -1,
+                        &mut wstatus,
+                        libc::WNOHANG | libc::WUNTRACED | libc::WCONTINUED,
+                    )
+                };
+                match Errno::result(pid) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(Errno::ECHILD) => {
+                        tracing::info!("none of the program's processes is left");
+                        return Ok(());
+                    }
+                    Err(errno) => {
+                        return Err(errno).context("failed to wait for the program's processes");
+                    }
+                }
+                let is_program = pid == program && program_running;
+
+                if libc::WIFSTOPPED(wstatus) {
+                    let signal = libc::WSTOPSIG(wstatus);
+                    tracing::info!(pid, signal, is_program, "stopped");
+                    if is_program {
+                        program_stopped = true;
+                        self.report(&Status::Stopped { signal });
+                        if signal == libc::SIGSTOP {
+                            self.signal_wrapper(libc::SIGSTOP);
+                        }
+                    }
+                } else if libc::WIFCONTINUED(wstatus) {
+                    tracing::info!(pid, is_program, "continued");
+                    if is_program {
+                        program_stopped = false;
+                        self.report(&Status::Continued);
+                        self.signal_wrapper(libc::SIGCONT);
+                    }
+                } else {
+                    let exit = if libc::WIFEXITED(wstatus) {
+                        Status::Exited {
+                            code: libc::WEXITSTATUS(wstatus),
+                        }
+                    } else {
+                        Status::Signaled {
+                            signal: libc::WTERMSIG(wstatus),
+                        }
+                    };
+                    tracing::info!(pid, ?exit, is_program, "reaped");
+                    if is_program {
+                        program_running = false;
+                        self.report(&exit);
+                        // A program that dies while it's stopped, like from `SIGKILL`, never
+                        // continues, so the stopped wrapper would never read its exit status.
+                        if program_stopped {
+                            self.signal_wrapper(libc::SIGCONT);
+                        }
+                    }
+                }
+            }
+            sigchld.recv().await;
+        }
+    }
+
+    /// Sends the status to the wrapper. When the wrapper is gone, the reaper continues without it.
+    fn report(&self, status: &Status) {
+        if let Err(error) = self.status.send(status, None) {
+            tracing::debug!(%error, ?status, "failed to report to the wrapper");
+        }
+    }
+
+    fn signal_wrapper(&self, signal: libc::c_int) {
+        if let Err(error) = sys::pidfd_send_signal(self.wrapper, signal) {
+            tracing::debug!(signal, %error, "failed to signal the wrapper");
         }
     }
 }
