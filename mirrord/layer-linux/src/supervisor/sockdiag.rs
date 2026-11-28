@@ -1,3 +1,7 @@
+//! The detection of the destroyed sockets with `sock_diag` (`NETLINK_SOCK_DIAG`), which tells the
+//! supervisor when to tear down the state of a socket of the program, such as the intproxy's
+//! outgoing connections of the socket, see [`super::net`].
+//!
 //! Unprivileged processes can subscribe to the `SKNLGRP_INET{,6}_{TCP,UDP}_DESTROY` multicast
 //! groups, and get live destroy events. The `idiag_inode` of a destroy event is already 0, so the
 //! watcher identifies the sockets by their cookies (`SO_COOKIE`, the `idiag_cookie` of

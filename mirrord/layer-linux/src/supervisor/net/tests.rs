@@ -1,0 +1,84 @@
+use itertools::Itertools;
+use mirrord_config::{LayerConfig, MIRRORD_LAYER_INTPROXY_ADDR, config::ConfigContext};
+use mirrord_layer_lib::debugger_ports::DebuggerPorts;
+
+use super::*;
+
+/// A resync tears down the states of the sockets that are missing from its dump, except the
+/// ones that the dump may have missed while they are alive: the sockets that weren't bound
+/// when it started.
+#[test]
+fn resync_spares_the_sockets_that_a_dump_may_miss() {
+    let (destroyed, never_bound, bound_late, live) = (1, 2, 3, 4);
+    let mut sockets = Sockets::default();
+    for cookie in [destroyed, never_bound, bound_late, live] {
+        sockets.entry(cookie, || None);
+    }
+    for cookie in [destroyed, live] {
+        sockets.mark_bound(cookie);
+    }
+
+    sockets.dump_started();
+    sockets.mark_bound(bound_late);
+    let removed = sockets.resync(&HashSet::from([live])).count();
+
+    assert_eq!(removed, 1);
+    let kept = sockets.by_cookie.keys().copied().sorted().collect_vec();
+    assert_eq!(kept, [never_bound, bound_late, live]);
+}
+
+/// With the inodes from `/proc/net`, a resync tears down the states of the sockets whose
+/// inodes it misses, and keeps the ones whose inodes the supervisor doesn't know.
+#[test]
+fn resync_by_inode() {
+    let (destroyed, live, unknown) = (1, 2, 3);
+    let mut sockets = Sockets::default();
+    for (cookie, inode) in [(destroyed, Some(10)), (live, Some(20)), (unknown, None)] {
+        sockets.entry(cookie, || inode);
+        sockets.mark_bound(cookie);
+    }
+
+    sockets.dump_started();
+    let removed = sockets.resync_inodes(&HashSet::from([20])).count();
+
+    assert_eq!(removed, 1);
+    let kept = sockets.by_cookie.keys().copied().sorted().collect_vec();
+    assert_eq!(kept, [live, unknown]);
+}
+
+/// A socket's state records the socket's inode when it's created, even while the supervisor
+/// watches the sockets with `sock_diag`, so that a resync from `/proc/net`, which starts only
+/// once that watch fails, tears the state down after the socket is closed.
+#[test]
+fn states_record_their_inodes() {
+    let config = LayerConfig::resolve(&mut ConfigContext::default())
+        .expect("the default configuration resolves");
+    // SAFETY: nextest runs each test in a process of its own, and the test sets the variable
+    // before it starts any thread.
+    unsafe { std::env::set_var(MIRRORD_LAYER_INTPROXY_ADDR, "127.0.0.1:1") };
+    let setup = LayerSetup::new(config, DebuggerPorts::from_env(), false)
+        .expect("the configuration is valid");
+    // A client of an intproxy that never answers, which the test doesn't use.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let intproxy = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (proxy, _connection) = ProxyClient::new(intproxy, Duration::from_secs(1));
+    let net = Net::new(Box::leak(Box::new(setup)), proxy);
+    let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let socket = Socket {
+        cookie: SockRef::from(&udp).cookie().unwrap(),
+        fd: OwnedFd::from(udp),
+        ty: Type::DGRAM,
+        family: libc::AF_INET,
+    };
+    net.update(&socket, |_| ());
+    net.mark_bound(socket.cookie);
+
+    let mut sockets = net.sockets();
+    sockets.dump_started();
+    let removed = sockets.resync_inodes(&HashSet::new()).count();
+
+    assert_eq!(
+        removed, 1,
+        "the state of a socket that /proc/net doesn't list stayed"
+    );
+}
