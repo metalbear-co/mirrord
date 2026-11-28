@@ -15,6 +15,10 @@ crate.integration_tests(
         "//mirrord/cli",
         "//mirrord/layer-linux/apps/basic:cat",
         "//mirrord/layer-linux/apps/basic:exit-code",
+        "//mirrord/layer-linux/apps/hang:open",
+        "//mirrord/layer-linux/apps/hang:read",
+        "//mirrord/layer-linux/apps/hang:splice",
+        "//mirrord/layer-linux/apps/hang:stat",
         "//mirrord/layer-linux/apps/lifecycle:daemon",
         "//mirrord/layer-linux/apps/lifecycle:raise-signal",
         "//mirrord/layer-linux/apps/lifecycle:signal-info",
@@ -41,5 +45,9 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/remote_files:stat",
         "//mirrord/layer-linux/apps/remote_files:write",
     ],
+    tests = {
+        # The tests run 4 at a time, because many of them wait a few seconds for a remote timeout.
+        "remote_files": {"test_threads": 4},
+    },
     target_compatible_with = LINUX_ONLY,
 )
