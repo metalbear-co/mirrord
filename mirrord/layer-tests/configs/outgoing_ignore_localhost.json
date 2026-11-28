@@ -1,0 +1,9 @@
+{
+    "feature": {
+        "network": {
+            "outgoing": {
+                "ignore_localhost": true
+            }
+        }
+    }
+}
