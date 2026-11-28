@@ -21,7 +21,7 @@ use std::{
 };
 
 use common::*;
-use mirrord_config::MIRRORD_LAYER_INTPROXY_ADDR;
+use mirrord_config::{LayerConfig, MIRRORD_LAYER_INTPROXY_ADDR};
 use nix::{
     errno::Errno,
     fcntl::OFlag,
@@ -263,6 +263,12 @@ fn stopped_job_left_by_the_shell_is_hung_up() {
         CString::new(format!(
             "{MIRRORD_LAYER_INTPROXY_ADDR}={}",
             intproxy.address()
+        ))
+        .unwrap(),
+        CString::new(format!(
+            "{}={}",
+            LayerConfig::RESOLVED_CONFIG_ENV,
+            config().encode().unwrap()
         ))
         .unwrap(),
     ];
