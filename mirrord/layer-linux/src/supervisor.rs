@@ -13,7 +13,9 @@
 //!    meanwhile, because the program may die before it's executed, for example from a `^C`.
 //! 5. Only then is the program executed.
 //!
-//! Every trapped syscall continues in the kernel.
+//! Each notification is [triaged](Call::triage) on the runtime's thread, and handled in a task of
+//! its own when that takes asynchronous work. File syscalls hold the thread until they complete,
+//! see [`Call::handle_file`]. The other syscalls continue in the kernel.
 //!
 //! The supervisor is a child subreaper, so the program's orphaned descendants, like daemons, are
 //! reparented to it. So it stays an ancestor of all the program's processes, which Yama requires
@@ -46,12 +48,14 @@ use std::{
     mem::DropGuard,
     net::TcpStream,
     os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd},
+    panic::AssertUnwindSafe,
     pin::pin,
     rc::Rc,
     time::Duration,
 };
 
 use anyhow::{Context, anyhow, bail};
+use futures::FutureExt;
 use itertools::Itertools;
 use mirrord_intproxy_protocol::ProcessInfo;
 use mirrord_layer_lib::setup::LayerSetup;
@@ -481,41 +485,49 @@ fn serve(
             }
         };
 
-        let mut reaped = pin!(reaper.run(&mut sigchld));
-        let mut wrapper_watch = pin!(jobs::kill_program_with_wrapper(
-            wrapper,
-            launched.pidfd.as_fd()
-        ));
+        // The handlers hold raw pointers of libc structs across awaits, so they aren't `Send`,
+        // and run on the runtime's single thread anyway.
+        let handlers = tokio::task::LocalSet::new();
+        handlers
+            .run_until(async {
+                let mut reaped = pin!(reaper.run(&mut sigchld));
+                let mut wrapper_watch = pin!(jobs::kill_program_with_wrapper(
+                    wrapper,
+                    launched.pidfd.as_fd()
+                ));
 
-        // While the intproxy starts the session, the program may die, for example from a
-        // `^C`, or the wrapper may be killed, which kills the program too. Both end the run.
-        tokio::select! {
-            result = &mut reaped => return result,
-            _ = &mut wrapper_watch => unreachable!("watching the wrapper never ends"),
-            started = session_start.wait() => started?,
-        }
-        status
-            .send(&Status::SessionStarted, None)
-            .context("failed to report the session's start to the wrapper")?;
-        starter.start().context("failed to start the program")?;
+                // While the intproxy starts the session, the program may die, for example from
+                // a `^C`, or the wrapper may be killed, which kills the program too. Both end
+                // the run.
+                tokio::select! {
+                    result = &mut reaped => return result,
+                    _ = &mut wrapper_watch => unreachable!("watching the wrapper never ends"),
+                    started = session_start.wait() => started?,
+                }
+                status
+                    .send(&Status::SessionStarted, None)
+                    .context("failed to report the session's start to the wrapper")?;
+                starter.start().context("failed to start the program")?;
 
-        let mut serving = pin!(serving);
-        let result = tokio::select! {
-            result = reaped => result,
-            _ = wrapper_watch => unreachable!("watching the wrapper never ends"),
-            _ = &mut serving => unreachable!("serving never ends"),
-        };
-        if let Err(error) = &result {
-            tracing::error!(
-                error = error.as_ref() as &dyn std::error::Error,
-                "the supervisor failed, terminating the program"
-            );
-            tokio::select! {
-                () = jobs::terminate_before_exit() => {}
-                _ = serving => unreachable!("serving never ends"),
-            }
-        }
-        result
+                let mut serving = pin!(serving);
+                let result = tokio::select! {
+                    result = reaped => result,
+                    _ = wrapper_watch => unreachable!("watching the wrapper never ends"),
+                    _ = &mut serving => unreachable!("serving never ends"),
+                };
+                if let Err(error) = &result {
+                    tracing::error!(
+                        error = error.as_ref() as &dyn std::error::Error,
+                        "the supervisor failed, terminating the program"
+                    );
+                    tokio::select! {
+                        () = jobs::terminate_before_exit() => {}
+                        _ = serving => unreachable!("serving never ends"),
+                    }
+                }
+                result
+            })
+            .await
     })
 }
 
@@ -542,7 +554,10 @@ impl State {
         loop {
             match listener.recv().await {
                 Ok(Some(notif)) => {
-                    Call::new(self.clone(), listener.clone(), notif).triage();
+                    let call = Call::new(self.clone(), listener.clone(), notif);
+                    if call.triage() {
+                        tokio::task::spawn_local(call.handle_file());
+                    }
                 }
                 Ok(None) => {
                     tracing::info!("no task uses the filter anymore");
@@ -642,12 +657,65 @@ impl Call {
     }
 
     /// Decides how to handle the trapped syscall, right after the supervisor has received it, on
-    /// the runtime's thread. Every syscall continues in the kernel.
-    fn triage(&self) {
+    /// the runtime's thread. Returns whether [`Self::handle_file`] handles it: a path syscall
+    /// doesn't continue in the kernel right away.
+    fn triage(&self) -> bool {
         let notif = self.notif;
         tracing::trace!(tid = notif.tid, nr = notif.nr, args = ?notif.args, "trapped syscall");
 
-        self.respond(Response::Continue);
+        // When the fs configuration keeps every file local, the path syscalls continue too.
+        if filter::is_path_syscall(notif.nr) && self.state.setup.fs_hooks_enabled() {
+            true
+        } else {
+            self.respond(Response::Continue);
+            false
+        }
+    }
+
+    /// Executes a file syscall, and delivers its result.
+    ///
+    /// The supervisor can't undo the file syscalls that it executes, the path syscalls. It
+    /// executes them through the intproxy, on the blocking pool, or with
+    /// `SECCOMP_IOCTL_NOTIF_ADDFD`, and a signal doesn't interrupt a local syscall on a regular
+    /// file either. So they behave as on a hard NFS mount (`TASK_KILLABLE`): the thread
+    /// is held until the operation completes, or until an intproxy request misses its deadline and
+    /// the syscall fails with `EIO`, see [`ProxyClient::request_in_time`]. Signals, stops and
+    /// debuggers wait meanwhile, and reach the thread right after the reply, see [`wait`]. So the
+    /// program never sees `EINTR`, even without `SA_RESTART`, and every operation is executed
+    /// once: a signal never makes an `open(O_EXCL)` fail with `EEXIST`, for example.
+    ///
+    /// Only a fatal signal ends the hold early, and the operation is then dropped, as the kernel
+    /// drops the result of a killed syscall, see [`Self::gone`]. Only the creation of a remote file
+    /// finishes, so that the file gets its mode, see [`files`].
+    async fn handle_file(self) {
+        let operation = async { self.handle_path().await.into() };
+        let reply = tokio::select! {
+            biased;
+            reply = self.catching(operation) => reply,
+            () = self.gone() => {
+                tracing::debug!(
+                    tid = self.notif.tid,
+                    nr = self.notif.nr,
+                    "the thread is gone, the operation is dropped"
+                );
+                return;
+            }
+        };
+        self.deliver(reply);
+    }
+
+    /// Runs a handler, and fails the syscall with `EIO` when the handler panics, because a panic
+    /// must not leave the program's thread waiting forever.
+    ///
+    /// Not an `async fn`, which would store the handler's future twice.
+    fn catching(&self, handler: impl Future<Output = Reply>) -> impl Future<Output = Reply> {
+        let Notification { tid, nr, .. } = self.notif;
+        AssertUnwindSafe(handler).catch_unwind().map(move |result| {
+            result.unwrap_or_else(|_| {
+                tracing::error!(tid, nr, "syscall handler panicked");
+                Response::error(Errno::EIO).into()
+            })
+        })
     }
 
     fn respond(&self, response: Response) {

@@ -599,7 +599,7 @@ impl RemotePath {
     /// - `RESOLVE_NO_XDEV` fails with `EINVAL`, which the kernel returns for a flag that it doesn't
     ///   support, because the protocol doesn't tell where the mounts are. A check of the device of
     ///   each component would miss a bind mount.
-    /// - `RESOLVE_BENEATH` and `RESOLVE_IN_ROOT` never come here.
+    /// - `RESOLVE_BENEATH` and `RESOLVE_IN_ROOT` never come here (see [`Call::one_path`]).
     /// - `RESOLVE_CACHED` fails with `EAGAIN`, and the caller retries without it.
     ///
     /// [`crate::supervisor::remote::Remote::register`] applies the status flags (`O_NONBLOCK`,

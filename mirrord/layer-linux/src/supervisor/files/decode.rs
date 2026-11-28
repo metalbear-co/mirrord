@@ -511,7 +511,8 @@ impl Call {
 
 /// The reads of a path syscall's arguments from the program's memory.
 impl Call {
-    /// Reads a path argument. A NULL path continues in the kernel, which fails with `EFAULT`.
+    /// Reads a path argument. A NULL path continues in the kernel, which fails with `EFAULT`, see
+    /// [`Call::one_path`] for the exceptions.
     pub(super) fn read_path(&self, addr: u64) -> Outcome<CString> {
         if addr == 0 {
             return Err(Bail::Continue);

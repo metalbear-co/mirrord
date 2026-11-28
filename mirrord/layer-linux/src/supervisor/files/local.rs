@@ -6,14 +6,14 @@
 //! keeps local (see [`super::paths::Resolved::beneath`]). The operations run on the blocking pool,
 //! because they may block (see [`crate::supervisor::blocking`]).
 //!
-//! Like every file syscall, a local operation holds the thread until it completes, but it has no
-//! deadline. So the open of a FIFO without a peer holds the thread until the thread is killed,
-//! where without mirrord a signal would interrupt the open. An open of a FIFO waits for an open of
-//! the FIFO's other side. It waits on a thread of its own rather than on the blocking pool, so that
-//! such opens never take the pool's threads from the opens of their peers (see
-//! [`crate::supervisor::blocking`]). When the thread is killed, the supervisor ends the open that
-//! still waits, so that the open neither holds a thread nor becomes the peer of a later open of the
-//! FIFO (see [`FifoUnblocker`]).
+//! Like every file syscall, a local operation holds the thread until it completes (see
+//! [`Call::handle_file`]), but it has no deadline. So the open of a FIFO without a peer holds the
+//! thread until the thread is killed, where without mirrord a signal would interrupt the open. An
+//! open of a FIFO waits for an open of the FIFO's other side. It waits on a thread of its own
+//! rather than on the blocking pool, so that such opens never take the pool's threads from the
+//! opens of their peers (see [`crate::supervisor::blocking`]). When the thread is killed, the
+//! supervisor ends the open that still waits, so that the open neither holds a thread nor becomes
+//! the peer of a later open of the FIFO (see [`FifoUnblocker`]).
 //!
 //! The operations run with the supervisor's mount namespace, root directory and credentials. These
 //! are the program's unless the program changed its own, for example with `unshare`, `chroot` or
@@ -416,7 +416,7 @@ struct OpenState {
 }
 
 /// Ends the open of a FIFO that waits for its peer when the handler that waits for the open is
-/// dropped, because the program's thread was killed.
+/// dropped, because the program's thread was killed (see [`Call::handle_file`]).
 ///
 /// Otherwise the open would hold its thread until a peer comes, and that peer, the next open of the
 /// other side of the FIFO, would get a reader or a writer that closes its end right away.
