@@ -51,7 +51,10 @@
 use std::{
     io, mem,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
-    os::fd::AsFd,
+    os::{
+        fd::{AsFd, RawFd},
+        unix::ffi::OsStrExt,
+    },
     rc::Rc,
 };
 
@@ -60,16 +63,20 @@ use mirrord_intproxy_protocol::{
     OutgoingConnectResponse,
 };
 use mirrord_layer_lib::socket::get_hostname_for_ip;
-use mirrord_protocol::{ResponseError, outgoing::SocketAddress};
+use mirrord_protocol::{
+    ResponseError,
+    outgoing::{SocketAddress, UnixAddr},
+};
 use nix::errno::Errno;
-use socket2::Type;
+use socket2::{SockAddr, Type};
 use tokio::{io::Interest, sync::watch};
 
 use super::{
-    super::{Call, notify::Response, proxy::ProxyError, wait::wait_ready},
+    super::{Call, dns::LocalResolver, notify::Response, proxy::ProxyError, wait::wait_ready},
     ConnectAddress, Connecting, Net, Peer, Pending, Socket, Wait, completed,
     is_connected_or_listening,
     selection::{Destination, Traffic},
+    unix,
 };
 use crate::supervisor::{CallError, CallResult};
 use crate::sys;
@@ -420,7 +427,8 @@ impl Net {
         Ok(Some(Response::from_result(result.map(|()| 0))))
     }
 
-    /// Executes a `connect` through the remote, and the local connects of the sockets with state,
+    /// Executes a `connect` through the remote, to a magic nameserver, to a local resolver's
+    /// socket, or to the program's own listener, and the local connects of the sockets with state,
     /// see the module's docs and [`Self::connect_locally`]. Returns [`None`] for the other
     /// connects, which the kernel then executes, see [`Net::handle`].
     ///
@@ -435,6 +443,22 @@ impl Net {
             return self.take_and_connect_locally(call, &address).await;
         }
 
+        if let Some(dns) = &self.dns
+            && let Some(resolver) = call.local_resolver(&address)?
+        {
+            tracing::debug!(
+                tid = call.notif.tid,
+                ?resolver,
+                "a connect to a local resolver"
+            );
+            return match resolver {
+                // The connect fails as if nscd didn't run, so that glibc resolves the names itself.
+                LocalResolver::Nscd => {
+                    Ok(Some(Response::error(io::Error::from(Errno::ECONNREFUSED))))
+                }
+                LocalResolver::Resolved => call.connect_varlink(&dns.varlink).await.map(Some),
+            };
+        }
         if let Some(response) = self.connect_unix_stream(call, &address).await? {
             return Ok(Some(response));
         }
@@ -908,5 +932,30 @@ impl Net {
             .connect_waiting(call, &to, wait, || self.on_local_connect(socket.cookie))
             .await
             .map(|()| 0)
+    }
+}
+
+/// The connects of the program's sockets to the machine's local resolvers.
+impl Call {
+    /// The local resolver whose Unix socket the `connect` to `address` goes to, if any.
+    fn local_resolver(&self, address: &ConnectAddress) -> CallResult<Option<LocalResolver>> {
+        self.ensure_valid()?;
+
+        Ok(match address.unix() {
+            Some(UnixAddr::Pathname(path)) => LocalResolver::of(path.as_os_str().as_bytes()),
+            _ => None,
+        })
+    }
+
+    /// Connects the program's socket, which connects to systemd-resolved, to the DNS server's
+    /// varlink endpoint at `endpoint` instead, see [`super::super::dns`].
+    ///
+    /// The connect runs on the blocking pool, because only the runtime's thread accepts the
+    /// connections of the endpoint, see [`unix::connect_on_pool`].
+    async fn connect_varlink(&self, endpoint: &SockAddr) -> CallResult<Response> {
+        let fd = self.take_fd(self.arg(0) as RawFd)?;
+        let result = unix::connect_on_pool(fd, endpoint.clone()).await;
+
+        Ok(Response::from_result(result.map(|()| 0)))
     }
 }

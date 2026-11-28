@@ -29,7 +29,9 @@
 //!   socket, these syscalls continue without the supervisor even taking the socket.
 //! - A `connect` of a Unix stream to a path that `unix_streams` selects goes to the local address
 //!   that the intproxy gives for it, as in the `LD_PRELOAD` layer (see [`unix`]). The connects of
-//!   the other Unix sockets continue in the kernel.
+//!   the other Unix sockets continue in the kernel. When `feature.network.dns` is on, the connects
+//!   to nscd's socket fail, and the connects to systemd-resolved's socket go to the DNS server
+//!   (see [`super::dns::LocalResolver`]).
 //!
 //! When the supervisor can't take a socket that is about to talk to the remote, for example
 //! because the supervisor is out of descriptors, or because the process isn't dumpable, the
