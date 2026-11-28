@@ -2,40 +2,46 @@
 //! file requests to the intproxy.
 //!
 //! The protocol has fewer operations than the kernel, so the supervisor emulates the missing ones:
-//! the mode of `open`, and `O_NOFOLLOW` (see [`RemotePath::open`]). `symlink` fails with `EPERM`,
-//! the xattr calls with `ENOTSUP`, and `O_TMPFILE` and `O_PATH` with `EOPNOTSUPP`. A remote error
-//! becomes the errno that the remote reports ([`crate::supervisor::proxy::FileTarget::errno`]).
+//! the mode of `open`, the path-based `chmod`, `chown`, `utimens` and `truncate`, `O_NOFOLLOW`,
+//! and `RENAME_NOREPLACE` (see [`RemotePath::open`] and [`RemotePath::set_attr`]). `symlink` and
+//! `link` fail with `EPERM`, the xattr calls with `ENOTSUP`, and `O_TMPFILE` and `O_PATH` with
+//! `EOPNOTSUPP`. A remote error becomes the errno that the remote reports
+//! ([`crate::supervisor::proxy::FileTarget::errno`]).
 //!
 //! A path relative to the dummy of a remote directory goes with the directory's remote descriptor
-//! in the requests that take one (`OpenRelative` and `Xstat`), so the remote resolves it from the
-//! directory wherever the directory is now (see [`RemotePath::beneath`]). Agents from before the
-//! hardening of their path handling resolve these requests by joining the path to the directory's
-//! path from when it was opened. `access`, `readlink` and `statfs` have no such request, so they
-//! always get the path joined to the directory's path from when it was opened.
+//! in the requests that take one (`OpenRelative`, `MakeDirAt`, `UnlinkAt` and `Xstat`), so the
+//! remote resolves it from the directory wherever the directory is now (see
+//! [`RemotePath::beneath`]). These requests need no newer agent than the requests by path: an
+//! agent that supports `MakeDir` and `Unlink` supports `MakeDirAt` and `UnlinkAt` too. Agents from
+//! before the hardening of their path handling resolve these requests by joining the path to the
+//! directory's path from when it was opened. `access`, `readlink`, `statfs` and `rename` have no
+//! such request, so they always get the path joined to the directory's path from when it was
+//! opened.
 
 use std::os::unix::ffi::OsStringExt;
 
 use mirrord_protocol::{
     ResponseError,
     file::{
-        AccessFileRequest, FchmodRequest, FdOpenDirRequest, FtruncateRequest, MetadataInternal,
-        OpenFileRequest, OpenOptionsInternal, OpenRelativeFileRequest, ReadLinkFileRequest,
-        StatFsRequestV2, UnlinkAtRequest, UnlinkRequest, XstatRequest,
+        AccessFileRequest, FchmodRequest, FchownRequest, FdOpenDirRequest, FtruncateRequest,
+        FutimensRequest, MakeDirAtRequest, MakeDirRequest, MetadataInternal, OpenFileRequest,
+        OpenOptionsInternal, OpenRelativeFileRequest, ReadLinkFileRequest, RemoveDirRequest,
+        RenameRequest, StatFsRequestV2, UnlinkAtRequest, UnlinkRequest, XstatRequest,
     },
 };
 use nix::errno::Errno;
 
 use crate::supervisor::{
     Call, CallError, CallResult,
-    convert::{to_stat, to_statfs, to_statx},
+    convert::{to_protocol_times, to_stat, to_statfs, to_statx},
     notify::Response,
     proxy::{FileTarget, ProxyClient},
-    remote::{OwnedRemoteFile, RemoteDir},
+    remote::{Dummy, OwnedRemoteFile, RemoteDir},
 };
 
 use super::{
     decode::{Op, is_tmpfile},
-    paths::{At, RemotePath},
+    paths::{At, Last, RemotePath},
 };
 
 #[cfg(test)]
@@ -98,9 +104,23 @@ impl CallError {
     fn is_unsupported(&self) -> bool {
         matches!(self, Self::LeftLocal(error) if matches!(**error, ResponseError::NotImplemented))
     }
+
+    /// The error that a change of the mode, the owner or the times of an open remote file fails
+    /// with, from the error of its request.
+    ///
+    /// An agent that can't change the metadata of a directory refuses these requests on a
+    /// directory with `NotFile`, which becomes `EISDIR`. The syscalls that change the metadata
+    /// never fail with `EISDIR`, so the change fails with `EPERM`. The syscalls return `EPERM`
+    /// when the caller may not change the file, and tools like `cp -a` and `tar` tolerate it.
+    pub(in crate::supervisor) fn for_metadata_change(self) -> Self {
+        match self.raw_os_error() {
+            Some(libc::EISDIR) => Errno::EPERM.into(),
+            _ => self,
+        }
+    }
 }
 
-/// The path operations on remote paths.
+/// The path operations on remote paths and on the remote files of dummies.
 impl Call {
     /// Executes the operation on a remote path.
     pub(super) async fn execute_remotely(&self, path: RemotePath, op: Op) -> CallResult<Response> {
@@ -200,6 +220,13 @@ impl Call {
                 self.mem.write(buf, &target)?;
                 target.len() as i64
             }
+            Op::Mkdir { mode } => path.mkdir(self, mode).await?,
+            Op::Unlink { flags } => path.unlink(self, flags).await?,
+            Op::Truncate { len } => path.set_attr(self, Attr::Size(len), true).await?,
+            Op::Chmod { .. } | Op::Chown { .. } | Op::Utimens { .. } => {
+                let (attr, follow) = Attr::of(&op)?;
+                path.set_attr(self, attr, follow).await?
+            }
             // The protocol has no requests for these.
             Op::Symlink { .. } => return Err(Errno::EPERM.into()),
             Op::GetXattr { .. }
@@ -208,10 +235,37 @@ impl Call {
             | Op::RemoveXattr { .. } => {
                 return Err(Errno::ENOTSUP.into());
             }
-            _ => return Err(Errno::ENOSYS.into()),
         };
 
         Ok(Response::Return(result))
+    }
+
+    /// Executes the operation on the remote file of a dummy, which an empty path with
+    /// `AT_EMPTY_PATH` refers to.
+    pub(super) async fn execute_on_dummy(&self, dummy: &Dummy, op: Op) -> CallResult<Response> {
+        let attr = match op {
+            Op::Access { mode, flags } => {
+                check_access(mode, flags)?;
+                // The protocol has no `faccessat` by descriptor, so the request takes the path that
+                // the file was opened with.
+                let access_request = AccessFileRequest {
+                    pathname: dummy.path().to_path_buf(),
+                    mode: mode as u8,
+                };
+                self.state
+                    .proxy
+                    .file_request(access_request, FileTarget::Path)
+                    .await?;
+                return Ok(Response::Return(0));
+            }
+            Op::Chmod { .. } | Op::Chown { .. } | Op::Utimens { .. } => Attr::of(&op)?.0,
+            // The other operations don't take `AT_EMPTY_PATH`, see `Op::empty_path`.
+            _ => return Ok(Response::Continue),
+        };
+
+        attr.apply(&self.state.proxy, dummy.remote_fd()).await?;
+
+        Ok(Response::Return(0))
     }
 }
 
@@ -226,6 +280,75 @@ enum Created {
 
     /// The open created the file at the target of the symlink at the path, which didn't exist.
     AtSymlinkTarget,
+}
+
+/// An attribute change (see [`RemotePath::set_attr`]).
+enum Attr {
+    Mode(libc::mode_t),
+
+    Owner {
+        uid: libc::uid_t,
+        gid: libc::gid_t,
+    },
+
+    Size(i64),
+
+    Times {
+        /// The access and the modification time, [`None`] for the current time.
+        times: Option<[libc::timespec; 2]>,
+    },
+}
+
+impl Attr {
+    /// The attribute change of a `chmod`, `chown` or `utimens`, after a check of its flags, and
+    /// whether the change follows symlinks.
+    fn of(op: &Op) -> Result<(Self, bool), Errno> {
+        let (attr, flags) = match *op {
+            Op::Chmod { mode, flags } => (Self::Mode(mode & 0o7777), flags),
+            Op::Chown { uid, gid, flags } => (Self::Owner { uid, gid }, flags),
+            Op::Utimens { times, flags } => (Self::Times { times }, flags),
+            _ => unreachable!("not an attribute change"),
+        };
+        check_flags(flags, libc::AT_SYMLINK_NOFOLLOW | libc::AT_EMPTY_PATH)?;
+
+        Ok((attr, flags & libc::AT_SYMLINK_NOFOLLOW == 0))
+    }
+
+    /// Applies the change to the open remote file `fd`.
+    async fn apply(&self, proxy: &ProxyClient, fd: u64) -> CallResult<()> {
+        match *self {
+            Self::Mode(mode) => proxy
+                .file_request(FchmodRequest { fd, mode }, FileTarget::Path)
+                .await
+                .map_err(CallError::for_metadata_change),
+            Self::Owner { uid, gid } => {
+                let chown_request = FchownRequest {
+                    fd,
+                    owner: uid,
+                    group: gid,
+                };
+                proxy
+                    .file_request(chown_request, FileTarget::Path)
+                    .await
+                    .map_err(CallError::for_metadata_change)
+            }
+            Self::Size(length) => {
+                proxy
+                    .file_request(FtruncateRequest { fd, length }, FileTarget::Path)
+                    .await
+            }
+            Self::Times { times } => {
+                let futimens_request = FutimensRequest {
+                    fd,
+                    times: to_protocol_times(times),
+                };
+                proxy
+                    .file_request(futimens_request, FileTarget::Path)
+                    .await
+                    .map_err(CallError::for_metadata_change)
+            }
+        }
+    }
 }
 
 /// The remote operations on a path as a request gets it.
@@ -342,6 +465,26 @@ impl At {
                 Ok((opened, kind, Created::No))
             }
         }
+    }
+
+    /// Gives the directory that `mkdir` created the mode `wanted`, and keeps a setgid bit that the
+    /// directory inherited from its parent, as the kernel does.
+    async fn fix_dir_mode(self, proxy: &ProxyClient, wanted: libc::mode_t) -> CallResult<()> {
+        let actual = self.clone().xstat(proxy, false).await?.mode & 0o7777;
+        let wanted = wanted | (actual & libc::S_ISGID);
+
+        if actual == wanted {
+            return Ok(());
+        }
+
+        let read_only = OpenOptionsInternal {
+            read: true,
+            ..Default::default()
+        };
+        // The remote directory is closed when `opened` goes out of scope.
+        let opened = self.open(proxy, read_only).await?;
+
+        Attr::Mode(wanted).apply(proxy, opened.fd).await
     }
 }
 
@@ -734,5 +877,241 @@ impl RemotePath {
                 "failed to remove a created file whose mode couldn't be set"
             );
         }
+    }
+
+    /// `mkdir` of the remote path.
+    ///
+    /// The protocol takes a mode, but the remote applies its own umask, so the supervisor fixes
+    /// the mode with `Fchmod` when it differs from the requested one (see [`At::fix_dir_mode`]).
+    /// The `Fchmod` needs to open the directory, which works only if the owner can read it.
+    async fn mkdir(&self, call: &Call, mode: libc::mode_t) -> CallResult<i64> {
+        /// The permission bits that `mkdir` honors.
+        const MKDIR_MODE_MASK: libc::mode_t = 0o1777;
+
+        let proxy = &call.state.proxy;
+
+        if !self.is_entry() {
+            return Err(Errno::EEXIST.into());
+        }
+        self.check_walk(call, false).await?;
+
+        let wanted = mode & MKDIR_MODE_MASK & !call.thread_umask()?;
+        let At {
+            dir,
+            path: pathname,
+        } = self.at();
+        match dir {
+            Some(dirfd) => {
+                let mkdir_request = MakeDirAtRequest {
+                    dirfd,
+                    pathname,
+                    mode: wanted,
+                };
+                proxy.file_request(mkdir_request, FileTarget::Path).await?
+            }
+            None => {
+                let mkdir_request = MakeDirRequest {
+                    pathname,
+                    mode: wanted,
+                };
+                proxy.file_request(mkdir_request, FileTarget::Path).await?
+            }
+        }
+
+        if let Err(error) = self.at().fix_dir_mode(proxy, wanted).await {
+            tracing::warn!(
+                path = %self.path.display(),
+                mode = wanted,
+                %error,
+                "failed to set the mode of a created directory"
+            );
+        }
+
+        Ok(0)
+    }
+
+    /// `unlink`, or `rmdir` with `AT_REMOVEDIR`, of the remote path. The checks of the final
+    /// component are the kernel's.
+    async fn unlink(&self, call: &Call, flags: i32) -> CallResult<i64> {
+        let proxy = &call.state.proxy;
+
+        check_flags(flags, libc::AT_REMOVEDIR)?;
+        self.check_walk(call, false).await?;
+
+        let remove_dir = flags & libc::AT_REMOVEDIR != 0;
+        if remove_dir {
+            match self.last {
+                Last::Dot => return Err(Errno::EINVAL.into()),
+                Last::DotDot => return Err(Errno::ENOTEMPTY.into()),
+                Last::Normal if self.is_root() => return Err(Errno::EBUSY.into()),
+                Last::Normal => {}
+            }
+        } else {
+            if !self.is_entry() {
+                return Err(Errno::EISDIR.into());
+            }
+            if self.trailing_slash {
+                let metadata = self.at().xstat(proxy, true).await?;
+                let errno = if metadata.mode & libc::S_IFMT == libc::S_IFDIR {
+                    Errno::EISDIR
+                } else {
+                    Errno::ENOTDIR
+                };
+                return Err(errno.into());
+            }
+        }
+
+        let At {
+            dir,
+            path: pathname,
+        } = self.at();
+        match dir {
+            Some(dirfd) => {
+                let unlink_request = UnlinkAtRequest {
+                    dirfd: Some(dirfd),
+                    pathname,
+                    flags: flags as u32,
+                };
+                proxy.file_request(unlink_request, FileTarget::Path).await?
+            }
+            None if remove_dir => {
+                proxy
+                    .file_request(RemoveDirRequest { pathname }, FileTarget::Path)
+                    .await?
+            }
+            None => {
+                proxy
+                    .file_request(UnlinkRequest { pathname }, FileTarget::Path)
+                    .await?
+            }
+        }
+
+        Ok(0)
+    }
+
+    /// `chmod`, `chown`, `utimens` or `truncate` of the remote path.
+    ///
+    /// The protocol has these operations by descriptor only, so the supervisor opens the path,
+    /// changes the file and closes it. It opens a directory read-only, the file of a `truncate`
+    /// write-only, and another regular file read-only, or write-only when it can't read the file.
+    /// So the change fails with `EACCES` where the owner has no access, for example in a `chmod`
+    /// of a file with mode `000`, which succeeds locally. A change of a directory fails with
+    /// `EPERM` when the agent can't change the metadata of a directory (see
+    /// [`CallError::for_metadata_change`]).
+    ///
+    /// The supervisor never opens symlinks (with `AT_SYMLINK_NOFOLLOW`), FIFOs, sockets and
+    /// devices, because the open would follow the symlink, block on the FIFO or have side effects
+    /// on the device. On these files, a change of the mode or the times fails with `EOPNOTSUPP`,
+    /// which Linux returns for `fchmodat(AT_SYMLINK_NOFOLLOW)`, and `truncate` fails with
+    /// `EINVAL`. A change of the owner fails with `EPERM`, which tools such as `cp -a` and `tar`
+    /// tolerate for unprivileged users, and a "change" of the owner to the current owner succeeds.
+    async fn set_attr(&self, call: &Call, attr: Attr, follow: bool) -> CallResult<i64> {
+        let proxy = &call.state.proxy;
+
+        if matches!(attr, Attr::Size(length) if length < 0) {
+            return Err(Errno::EINVAL.into());
+        }
+        self.check_walk(call, true).await?;
+
+        let metadata = self.at().xstat(proxy, follow || self.must_be_dir()).await?;
+        let kind = metadata.mode & libc::S_IFMT;
+        match (kind, &attr) {
+            (libc::S_IFDIR, Attr::Size(..)) => return Err(Errno::EISDIR.into()),
+            (libc::S_IFREG | libc::S_IFDIR, _) => {}
+            (_, Attr::Size(..)) => return Err(Errno::EINVAL.into()),
+            (_, Attr::Mode(..) | Attr::Times { .. }) => {
+                return Err(Errno::EOPNOTSUPP.into());
+            }
+            (_, &Attr::Owner { uid, gid }) => {
+                let unchanged = |wanted: u32, current: u32| wanted == u32::MAX || wanted == current;
+                return if unchanged(uid, metadata.user_id) && unchanged(gid, metadata.group_id) {
+                    Ok(0)
+                } else {
+                    Err(Errno::EPERM.into())
+                };
+            }
+        }
+
+        let read_only = OpenOptionsInternal {
+            read: true,
+            ..Default::default()
+        };
+        let write_only = OpenOptionsInternal {
+            write: true,
+            ..Default::default()
+        };
+        let opened = if kind == libc::S_IFDIR {
+            // Directories can't be opened for writing.
+            self.at().open(proxy, read_only).await?
+        } else if matches!(attr, Attr::Size(..)) {
+            self.at().open(proxy, write_only).await?
+        } else {
+            match self.at().open(proxy, read_only).await {
+                Err(error) if error.raw_os_error() == Some(libc::EACCES) => self
+                    .at()
+                    .open(proxy, write_only)
+                    .await
+                    .map_err(|_| Errno::EACCES)?,
+                result => result?,
+            }
+        };
+
+        attr.apply(proxy, opened.fd).await?;
+
+        Ok(0)
+    }
+
+    /// `rename` of the remote path to the remote path `new`.
+    ///
+    /// The supervisor emulates `RENAME_NOREPLACE` with a stat of `new` followed by a plain rename,
+    /// which races with remote changes: the rename replaces a file that was created at `new` in
+    /// between. `RENAME_EXCHANGE` and `RENAME_WHITEOUT` fail with `EINVAL`, because the protocol
+    /// doesn't support them.
+    pub(super) async fn rename(&self, call: &Call, new: &Self, flags: u32) -> CallResult<i64> {
+        let proxy = &call.state.proxy;
+
+        if flags & !libc::RENAME_NOREPLACE != 0 {
+            return Err(Errno::EINVAL.into());
+        }
+        let noreplace = flags & libc::RENAME_NOREPLACE != 0;
+
+        // No request takes a directory, see the module's docs. The stats below get the same paths
+        // as the rename, so that they look at the files that the rename changes.
+        let (old, new) = (self.lexical(), new.lexical());
+        if !old.is_entry() {
+            return Err(Errno::EBUSY.into());
+        }
+        if !new.is_entry() {
+            let errno = if noreplace {
+                Errno::EEXIST
+            } else {
+                Errno::EBUSY
+            };
+            return Err(errno.into());
+        }
+        old.check_walk(call, false).await?;
+        new.check_walk(call, false).await?;
+
+        // A trailing slash on either side requires a directory to rename.
+        if (old.trailing_slash || new.trailing_slash)
+            && old.at().xstat(proxy, false).await?.mode & libc::S_IFMT != libc::S_IFDIR
+        {
+            return Err(Errno::ENOTDIR.into());
+        }
+        if noreplace {
+            match new.at().xstat(proxy, false).await {
+                Ok(..) => return Err(Errno::EEXIST.into()),
+                Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        let rename_request = RenameRequest {
+            old_path: old.path,
+            new_path: new.path,
+        };
+        proxy.file_request(rename_request, FileTarget::Path).await?;
+
+        Ok(0)
     }
 }
