@@ -15,7 +15,7 @@ use mirrord_protocol::{
 #[tokio::test]
 async fn test_dns_resolve(#[values(Application::RustDnsResolve)] application: Application) {
     let (mut test_process, mut intproxy) = application
-        .start_process(vec![("MIRRORD_REMOTE_DNS", "true")], None)
+        .start_process(Layer::Preload, vec![("MIRRORD_REMOTE_DNS", "true")], None)
         .await;
 
     let msg = intproxy.recv().await;

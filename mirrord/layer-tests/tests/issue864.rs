@@ -41,7 +41,9 @@ async fn test_issue864(
             ("MIRRORD_UDP_OUTGOING", "false"),
         ],
     );
-    let mut test_process = application.get_test_process(env, Some(&config)).await;
+    let mut test_process = application
+        .get_test_process(Layer::Preload, env, Some(&config))
+        .await;
     let pid = Pid::from_raw(test_process.child.id().unwrap() as i32);
     let mut intproxy = None;
 
@@ -67,6 +69,7 @@ async fn test_issue864(
                     listener,
                     application.get_app_port(),
                     Some(&config),
+                    Layer::Preload,
                 ),
             )
             .await

@@ -10,8 +10,9 @@ use mirrord_layer_tests::*;
 async fn statfs() {
     let application = Application::StatfsFstatfs;
 
-    let (mut test_process, mut intproxy) =
-        application.start_process(Default::default(), None).await;
+    let (mut test_process, mut intproxy) = application
+        .start_process(Layer::Preload, Default::default(), None)
+        .await;
 
     println!("waiting for file request (statfs).");
     intproxy.expect_statfs("/statfs_fstatfs_test_path").await;

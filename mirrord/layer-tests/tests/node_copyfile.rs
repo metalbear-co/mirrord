@@ -26,6 +26,7 @@ async fn node_copyfile() {
     let application = Application::NodeCopyFile;
     let (mut test_process, mut intproxy) = application
         .start_process(
+            Layer::Preload,
             vec![("MIRRORD_FILE_READ_WRITE_PATTERN", "/app/dummy")],
             None,
         )

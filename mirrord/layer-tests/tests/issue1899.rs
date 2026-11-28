@@ -13,7 +13,11 @@ use mirrord_layer_tests::*;
 #[tokio::test]
 async fn test_issue1899(#[values(Application::RustIssue1899)] application: Application) {
     let (mut test_process, mut intproxy) = application
-        .start_process(vec![("MIRRORD_FILE_READ_WRITE_PATTERN", "/tmp")], None)
+        .start_process(
+            Layer::Preload,
+            vec![("MIRRORD_FILE_READ_WRITE_PATTERN", "/tmp")],
+            None,
+        )
         .await;
 
     let fd = 1;

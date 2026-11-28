@@ -123,7 +123,7 @@ async fn test_issue2817(
         .expect("failed to saving layer config to tmp file");
 
     let (mut test_process, mut intproxy) = application
-        .start_process(Default::default(), Some(&config_path))
+        .start_process(Layer::Preload, Default::default(), Some(&config_path))
         .await;
 
     let message = intproxy.recv().await;

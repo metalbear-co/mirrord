@@ -97,6 +97,7 @@ async fn issue4622() {
 
     let (mut test_process, mut intproxy) = Application::NodeIssue4622
         .start_process(
+            Layer::Preload,
             vec![("MIRRORD_REMOTE_DNS", "true")],
             Some(config_file.path()),
         )

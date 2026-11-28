@@ -13,6 +13,7 @@ async fn test_issue1123(#[values(Application::RustIssue1123)] application: Appli
 
     let (mut test_process, mut intproxy) = application
         .start_process_with_port(
+            Layer::Preload,
             vec![
                 ("MIRRORD_LOG", "mirrord=info"),
                 ("MIRRORD_FILE_MODE", "local"),

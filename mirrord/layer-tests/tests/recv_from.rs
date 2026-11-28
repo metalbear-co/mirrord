@@ -15,7 +15,9 @@ use mirrord_layer_tests::*;
 #[rstest]
 #[tokio::test]
 async fn recv_from(#[values(Application::RustRecvFrom)] application: Application) {
-    let (mut test_process, mut intproxy) = application.start_process(vec![], None).await;
+    let (mut test_process, mut intproxy) = application
+        .start_process(Layer::Preload, vec![], None)
+        .await;
 
     let (uid, addr) = intproxy.recv_udp_connect().await;
     intproxy

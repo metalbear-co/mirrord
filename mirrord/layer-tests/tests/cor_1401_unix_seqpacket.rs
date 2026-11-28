@@ -21,7 +21,7 @@ use mirrord_layer_tests::*;
 async fn cor_1401_unix_seqpacket(config_dir: &Path) {
     let config = config_dir.join("cor_1401_seqpacket.toml");
     let (mut test_process, mut intproxy) = Application::PythonCor1401Seqpacket
-        .start_process(vec![], Some(&config))
+        .start_process(Layer::Preload, vec![], Some(&config))
         .await;
 
     let expected_address = SocketAddress::Unix(UnixAddr::Pathname(std::path::PathBuf::from(

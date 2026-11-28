@@ -55,7 +55,7 @@ async fn recv_skipping_closes(intproxy: &mut TestIntProxy, closed: &mut Vec<u64>
 #[tokio::test]
 async fn outgoing_udp() {
     let (mut test_process, mut intproxy) = Application::RustOutgoingUdp
-        .start_process(vec![], None)
+        .start_process(Layer::Preload, vec![], None)
         .await;
 
     let peers = RUST_OUTGOING_PEERS
@@ -134,7 +134,7 @@ async fn outgoing_tcp_logic(with_config: Option<&str>, config_dir: &Path) {
     });
 
     let (mut test_process, mut intproxy) = Application::RustOutgoingTcp { non_blocking: true }
-        .start_process(vec![], config.as_deref())
+        .start_process(Layer::Preload, vec![], config.as_deref())
         .await;
 
     let peers = RUST_OUTGOING_PEERS
@@ -260,8 +260,9 @@ async fn outgoing_tcp_from_the_local_app_broken(
 #[rstest]
 #[tokio::test]
 async fn outgoing_tcp_bound_socket() {
-    let (mut test_process, mut intproxy) =
-        Application::RustIssue2438.start_process(vec![], None).await;
+    let (mut test_process, mut intproxy) = Application::RustIssue2438
+        .start_process(Layer::Preload, vec![], None)
+        .await;
 
     let expected_peer_address = "1.1.1.1:4567".parse::<SocketAddr>().unwrap();
 
@@ -333,6 +334,7 @@ async fn outgoing_tcp_high_port() {
 
     let (mut test_process, mut intproxy) = Application::NodeMakeConnections
         .start_process(
+            Layer::Preload,
             vec![
                 ("TO_HOSTS", &peers.map(|p| p.to_string()).join(",")),
                 ("MIRRORD_IGNORE_DEBUGGER_PORTS", "1000-65535"),

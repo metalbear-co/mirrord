@@ -9,12 +9,14 @@ use mirrord_layer_tests::*;
 /// hooked Go syscall returning a value wider than 32 bits (here, an `mmap` address) reaches the Go
 /// caller intact.
 #[rstest]
+#[case::preload(Layer::Preload)]
 #[tokio::test]
 async fn test_issue5092(
+    #[case] layer: Layer,
     #[values(GoVersion::GO_1_25, GoVersion::GO_1_26, GoVersion::GO_1_27)] go_version: GoVersion,
 ) {
     let (mut test_process, _intproxy) = Application::GoIssue5092(go_version)
-        .start_process(vec![], None)
+        .start_process(layer, vec![], None)
         .await;
     test_process.wait_assert_success().await;
 }

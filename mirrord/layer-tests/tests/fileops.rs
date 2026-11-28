@@ -35,7 +35,7 @@ async fn go_self_open(
     let _tracing = init_tracing();
 
     let (mut test_process, mut intproxy) = Application::GoSelfOpen(go_version)
-        .start_process(vec![], None)
+        .start_process(Layer::Preload, vec![], None)
         .await;
 
     assert_eq!(intproxy.try_recv().await, None);
@@ -78,7 +78,9 @@ async fn read_from_mirrord_bin() {
         vec![path_in_mirrord_bin.to_string_lossy().to_string()],
     );
 
-    let (mut test_process, _intproxy) = application.start_process(vec![], None).await;
+    let (mut test_process, _intproxy) = application
+        .start_process(Layer::Preload, vec![], None)
+        .await;
 
     test_process.wait_assert_success().await;
     test_process.assert_no_error_in_stderr().await;
@@ -99,6 +101,7 @@ async fn pwrite(#[values(Application::RustFileOps)] application: Application) {
     // add rw override for the specific path
     let (mut test_process, mut intproxy) = application
         .start_process(
+            Layer::Preload,
             vec![("MIRRORD_FILE_READ_WRITE_PATTERN", "/tmp/test_file.txt")],
             None,
         )
@@ -214,6 +217,7 @@ async fn node_close(#[values(Application::NodeFileOps)] application: Application
 
     let (mut test_process, mut intproxy) = application
         .start_process(
+            Layer::Preload,
             // add rw override for the specific path
             vec![("MIRRORD_FILE_READ_WRITE_PATTERN", "/tmp/test_file.txt")],
             None,
@@ -248,6 +252,7 @@ async fn go_stat(
     // add rw override for the specific path
     let (mut test_process, mut intproxy) = Application::GoFileOps(go_version)
         .start_process(
+            Layer::Preload,
             vec![("MIRRORD_FILE_READ_WRITE_PATTERN", "/tmp/test_file.txt")],
             None,
         )
@@ -313,7 +318,11 @@ async fn go_dir(
     let _tracing = init_tracing();
 
     let (mut test_process, mut intproxy) = application
-        .start_process(vec![("MIRRORD_FILE_READ_ONLY_PATTERN", "/tmp/foo")], None)
+        .start_process(
+            Layer::Preload,
+            vec![("MIRRORD_FILE_READ_ONLY_PATTERN", "/tmp/foo")],
+            None,
+        )
         .await;
 
     let fd = 1;
@@ -426,7 +435,11 @@ async fn go_dir_on_linux(
     let _tracing = init_tracing();
 
     let (mut test_process, mut intproxy) = Application::GoDir(go_version)
-        .start_process(vec![("MIRRORD_FILE_READ_ONLY_PATTERN", "/tmp/foo")], None)
+        .start_process(
+            Layer::Preload,
+            vec![("MIRRORD_FILE_READ_ONLY_PATTERN", "/tmp/foo")],
+            None,
+        )
         .await;
 
     let fd = 1;
@@ -521,6 +534,7 @@ async fn go_dir_bypass(
     // But make this path local so that in the getdents64 detour we get to the bypass.
     let (mut test_process, _intproxy) = Application::GoDirBypass(go_version)
         .start_process(
+            Layer::Preload,
             vec![
                 ("MIRRORD_TEST_GO_DIR_BYPASS_PATH", &path_string),
                 ("MIRRORD_FILE_LOCAL_PATTERN", &path_string),
@@ -549,7 +563,7 @@ async fn read_go(
     let _tracing = init_tracing();
 
     let (mut test_process, mut intproxy) = Application::GoRead(go_version)
-        .start_process(vec![("MIRRORD_FILE_MODE", "read")], None)
+        .start_process(Layer::Preload, vec![("MIRRORD_FILE_MODE", "read")], None)
         .await;
 
     let fd = 1;
@@ -588,7 +602,7 @@ async fn write_go(
     let _tracing = init_tracing();
 
     let (mut test_process, mut layer_connection) = Application::GoWrite(go_version)
-        .start_process(get_rw_test_file_env_vars(), None)
+        .start_process(Layer::Preload, get_rw_test_file_env_vars(), None)
         .await;
 
     let fd = 1;
@@ -614,7 +628,7 @@ async fn lseek_go(
     let _tracing = init_tracing();
 
     let (mut test_process, mut intproxy) = Application::GoLSeek(go_version)
-        .start_process(get_rw_test_file_env_vars(), None)
+        .start_process(Layer::Preload, get_rw_test_file_env_vars(), None)
         .await;
 
     let fd = 1;
@@ -642,7 +656,7 @@ async fn faccessat_go(
     let _tracing = init_tracing();
 
     let (mut test_process, mut intproxy) = Application::GoFAccessAt(go_version)
-        .start_process(get_rw_test_file_env_vars(), None)
+        .start_process(Layer::Preload, get_rw_test_file_env_vars(), None)
         .await;
 
     intproxy

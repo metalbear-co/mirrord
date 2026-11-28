@@ -11,8 +11,9 @@ use mirrord_layer_tests::*;
 #[rstest]
 #[tokio::test]
 async fn tmp_dir_read_locally() {
-    let (mut test_process, mut intproxy) =
-        Application::BashShebang.start_process(vec![], None).await;
+    let (mut test_process, mut intproxy) = Application::BashShebang
+        .start_process(Layer::Preload, vec![], None)
+        .await;
 
     intproxy
         .expect_file_open_for_reading("/etc/hostname", 1)

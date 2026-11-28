@@ -15,7 +15,7 @@ async fn mkdir_rmdir(config_dir: &Path) {
     let config_path = config_dir.join("fs.json");
 
     let (mut test_process, mut intproxy) = application
-        .start_process(Default::default(), Some(&config_path))
+        .start_process(Layer::Preload, Default::default(), Some(&config_path))
         .await;
 
     println!("waiting for MakeDirRequest.");

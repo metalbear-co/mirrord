@@ -23,7 +23,7 @@ async fn bash_script(config_dir: &Path) {
     config_path.push("bash_script.json");
 
     let (test_process, mut intproxy) = Application::EnvBashCat
-        .start_process(vec![], Some(&config_path))
+        .start_process(Layer::Preload, vec![], Some(&config_path))
         .await;
 
     let fd: u64 = 1;

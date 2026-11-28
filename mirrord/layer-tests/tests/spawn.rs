@@ -28,7 +28,7 @@ use mirrord_layer_tests::*;
 async fn node_spawn() {
     let application = Application::NodeSpawn;
     let (mut test_process, mut intproxy) = application
-        .start_process(vec![("MIRRORD_FILE_MODE", "read")], None)
+        .start_process(Layer::Preload, vec![("MIRRORD_FILE_MODE", "read")], None)
         .await;
 
     let mut opened_paths = HashSet::new();

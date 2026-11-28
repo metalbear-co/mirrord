@@ -36,7 +36,7 @@ async fn check_ipv6s_hidden_with_config(
         .expect("failed to save layer config to tmp file");
 
     let (mut test_process, _intproxy) = application
-        .start_process(Default::default(), Some(&config_path))
+        .start_process(Layer::Preload, Default::default(), Some(&config_path))
         .await;
 
     test_process.wait_assert_success().await;

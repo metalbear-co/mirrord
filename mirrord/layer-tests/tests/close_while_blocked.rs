@@ -8,6 +8,10 @@
 //! because the test does not read the intproxy connection of the layer. Then a second thread
 //! closes something remote, so the close hook waits for that connection in the middle of its close
 //! request. Then the main thread does an action, and the test checks what happens.
+//!
+//! The app runs under the `LD_PRELOAD` layer only, because only that layer hooks `close`: the
+//! seccomp layer tells the kernel to execute `close`, see
+//! `mirrord_layer_linux::supervisor::filter`.
 
 use std::time::Duration;
 
@@ -52,7 +56,9 @@ async fn start(action: &str, target: &str) -> (TestProcess, FakeIntProxy, FakeLa
             target.to_owned(),
         ],
     );
-    let process = application.get_test_process(env, None).await;
+    let process = application
+        .get_test_process(Layer::Preload, env, None)
+        .await;
 
     let mut layer = accept(&mut intproxy).await;
     loop {
