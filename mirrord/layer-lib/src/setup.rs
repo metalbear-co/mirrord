@@ -329,6 +329,15 @@ impl LayerSetup {
         self.debugger_ports.contains(addr)
     }
 
+    /// Whether a connection to `address` stays local because of its port, whatever
+    /// `feature.network.outgoing.filter` says. This is the case for port 0, and for a port of a
+    /// debugger (see [`Self::is_debugger_port`]) except 50000 and 50001, which sidecar containers
+    /// commonly use.
+    pub fn ignores_outgoing_port(&self, address: &SocketAddr) -> bool {
+        address.port() == 0
+            || (!matches!(address.port(), 50000 | 50001) && self.is_debugger_port(address))
+    }
+
     pub fn outgoing_selector(&self) -> &OutgoingSelector {
         &self.outgoing_selector
     }
