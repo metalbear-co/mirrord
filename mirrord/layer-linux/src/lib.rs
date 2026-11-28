@@ -15,7 +15,8 @@
 //! - The [`wrapper`] is what the user runs in place of the program. It starts the supervisor and
 //!   exits with the program's exit status.
 //! - The [`supervisor`] is the wrapper's child, and the parent of the program. It forks the
-//!   program with the filter installed, and handles the notifications.
+//!   program with the filter installed, handles the notifications, and reports the program's state
+//!   to the wrapper over the [`status`] channel.
 //!
 //! The supervisor must be an ancestor of the program, because the default `ptrace_scope=1` of
 //! [Yama] (for example on Ubuntu) only allows an ancestor to read the program's memory and
