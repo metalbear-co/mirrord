@@ -22,7 +22,7 @@ use tracing::subscriber::DefaultGuard;
 use tracing_subscriber::{EnvFilter, fmt::format::FmtSpan};
 
 use crate::Layer;
-pub use crate::intproxy::TestIntProxy;
+pub use crate::intproxy::{Served, TestIntProxy};
 
 /// Returns the absolute path of the file at `path` in this package, like `configs/fs.json`,
 /// from the test's runfiles.
