@@ -11,6 +11,7 @@ use mirrord_layer_tests::*;
 /// Both of those things used to happen, and this test verifies there is no regression to that.
 #[rstest]
 #[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn rebind0(#[case] layer: Layer, config_dir: &Path) {
     let mut config_path = config_dir.to_path_buf();

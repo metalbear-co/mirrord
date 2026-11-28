@@ -10,6 +10,7 @@ use mirrord_layer_tests::*;
 /// caller intact.
 #[rstest]
 #[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn test_issue5092(
     #[case] layer: Layer,

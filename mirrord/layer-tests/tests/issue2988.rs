@@ -8,6 +8,7 @@ use mirrord_layer_tests::*;
 /// Verify that issue [#2988](https://github.com/metalbear-co/mirrord/issues/2988) is fixed.
 #[rstest]
 #[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
 async fn test_issue2988(
     #[case] layer: Layer,

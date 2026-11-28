@@ -9,7 +9,7 @@ use mirrord_layer_tests::*;
 /// Verify that issue [#834](https://github.com/metalbear-co/mirrord/issues/834) is fixed
 #[rstest]
 #[tokio::test]
-async fn test_issue834(#[values(Layer::Preload)] layer: Layer) {
+async fn test_issue834(#[values(Layer::Preload, Layer::Seccomp)] layer: Layer) {
     // `//mirrord/layer-tests/apps/issue834` builds the app with one Go version only.
     let (mut test_process, _intproxy) = Application::GoIssue834(GoVersion::GO_1_25)
         .start_process(layer, vec![], None)
