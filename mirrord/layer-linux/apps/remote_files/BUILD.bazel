@@ -53,6 +53,11 @@ layer_test_program(
 )
 
 layer_test_program(
+    name = "stat",
+    crate = crate,
+)
+
+layer_test_program(
     name = "release",
     crate = crate,
     flavors = ["glibc"],

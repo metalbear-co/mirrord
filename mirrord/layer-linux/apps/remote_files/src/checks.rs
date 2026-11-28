@@ -27,6 +27,7 @@ pub mod read_seek;
 pub mod read_unmapped;
 pub mod read_vectors;
 pub mod release;
+pub mod stat;
 
 use std::{
     env, fs,
