@@ -70,7 +70,8 @@ fn states_record_their_inodes() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let intproxy = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (proxy, _connection) = ProxyClient::new(intproxy, Duration::from_secs(1));
-    let net = Net::new(Box::leak(Box::new(setup)), proxy);
+    let (_wrapper, status) = crate::status::pair().unwrap();
+    let net = Net::new(Box::leak(Box::new(setup)), proxy, Rc::new(status));
     let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let socket = Socket {
         cookie: SockRef::from(&udp).cookie().unwrap(),
