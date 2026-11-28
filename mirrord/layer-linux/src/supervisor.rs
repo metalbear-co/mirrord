@@ -668,8 +668,15 @@ impl Call {
     /// Takes a copy of the thread's descriptor `fd`, with `pidfd_getfd`, see
     /// [`Self::ensure_valid`].
     fn take_fd(&self, fd: RawFd) -> CallResult<OwnedFd> {
-        let tid = rustix::process::Pid::from_raw(self.notif.tid).ok_or(Errno::ESRCH)?;
-        let pidfd = pidfd_open(tid, PidfdFlags::from_bits_retain(libc::PIDFD_THREAD))?;
+        // The pidfd that the image's lookup keeps, if any, see `Skipped::thread_pidfd`.
+        let pidfd = match self.state.skipped.thread_pidfd(self) {
+            Some(pidfd) => pidfd,
+            None => {
+                let tid = rustix::process::Pid::from_raw(self.notif.tid).ok_or(Errno::ESRCH)?;
+                let flags = PidfdFlags::from_bits_retain(libc::PIDFD_THREAD);
+                Rc::new(pidfd_open(tid, flags)?)
+            }
+        };
         let fd = pidfd_getfd(pidfd.as_fd(), fd, PidfdGetfdFlags::empty())?;
         // The tid could have been reused before the supervisor took the descriptor.
         self.ensure_valid()?;

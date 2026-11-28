@@ -378,6 +378,18 @@ impl Skipped {
         !self.image(call).warned_unreadable.replace(true)
     }
 
+    /// The pidfd of the thread of the trapped syscall, which [`Skipped`] keeps once it has looked
+    /// the thread up for the syscall. The supervisor has then forgotten the threads that exited
+    /// before the syscall, so the pidfd is of the trapped thread rather than of one that had its
+    /// tid before.
+    pub fn thread_pidfd(&self, call: &Call) -> Option<Rc<OwnedFd>> {
+        self.image(call);
+        let state = self.state.borrow();
+        let thread = state.threads.get(&call.notif.tid)?;
+
+        Some(thread.pidfd.clone())
+    }
+
     /// The image of the thread of the trapped syscall, see the module's docs. Looked up once for
     /// each trapped syscall.
     fn image(&self, call: &Call) -> Rc<Image> {
