@@ -9,6 +9,7 @@
 //! that a program prints for them.
 #![cfg(target_os = "linux")]
 
+pub mod dns;
 pub mod incoming;
 pub mod net;
 pub mod outgoing;

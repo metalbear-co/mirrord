@@ -10,5 +10,7 @@ workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow.workspace = true
 clap.workspace = true
+itertools.workspace = true
 libc.workspace = true
 nix.workspace = true
+thiserror.workspace = true
