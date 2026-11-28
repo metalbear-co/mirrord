@@ -108,6 +108,12 @@
 //! The server works on at most [`MAX_QUERIES`] queries at the same time, over both transports. It
 //! drops any further queries over UDP, and answers them with `SERVFAIL` over TCP, as an overloaded
 //! nameserver does.
+//!
+//! The server's sockets aren't the program's, so the queries that it forwards reach the real
+//! nameservers whatever `feature.network.outgoing` says, including a local stub like
+//! systemd-resolved's `127.0.0.53`. The program's own traffic to the real nameservers stays local
+//! too (see the `selection` module of [`super::net`]). When `feature.network.dns` is off, the
+//! program reads the real `/etc/resolv.conf`, and sends its queries to the real nameservers.
 
 use std::{
     cell::{RefCell, RefMut},
