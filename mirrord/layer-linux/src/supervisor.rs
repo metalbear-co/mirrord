@@ -146,6 +146,11 @@ pub(crate) struct Handover {
     /// The wrapper's process group, which the program joins.
     pub pgid: libc::pid_t,
 
+    /// The path of the program's executable, when the wrapper got one. Without it, the supervisor
+    /// looks the program's `argv[0]` up in `PATH`. An [`OsString`] rather than a [`PathBuf`],
+    /// whose serialization fails when the path isn't UTF-8.
+    pub executable: Option<OsString>,
+
     /// The wrapper's `ITIMER_REAL`, when it was armed, see [`launch::RealTimer`].
     pub real_timer: Option<RealTimer>,
 }
@@ -185,6 +190,9 @@ struct FromWrapper {
 
     /// The wrapper's connection to the intproxy, see [`Handover::intproxy`].
     intproxy: OwnedFd,
+
+    /// The path of the program's executable, see [`Handover::executable`].
+    executable: Option<PathBuf>,
 
     /// The wrapper's `ITIMER_REAL`, see [`Handover::real_timer`].
     real_timer: Option<RealTimer>,
@@ -267,6 +275,7 @@ impl FromWrapper {
             pgid: handover.pgid,
             wrapper,
             intproxy,
+            executable: handover.executable.map(PathBuf::from),
             real_timer: handover.real_timer,
             overrides,
         };
@@ -504,9 +513,10 @@ unsafe fn run(
         (None, resolv_conf)
     };
 
+    let executable = from_wrapper.executable.as_deref();
     // SAFETY: the caller guarantees it.
     let (launched, starter, listener) = match unsafe {
-        Launch::fork(command, restore, from_wrapper.real_timer, traps)
+        Launch::fork(command, executable, restore, from_wrapper.real_timer, traps)
     }? {
         Launch::Ready {
             launched,

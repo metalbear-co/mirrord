@@ -69,7 +69,7 @@
 //! [`pidfd_open(2)`]: https://man7.org/linux/man-pages/man2/pidfd_open.2.html
 #![cfg(target_os = "linux")]
 
-use std::ffi::OsString;
+use std::{ffi::OsString, path::PathBuf};
 
 mod probe;
 mod status;
@@ -84,7 +84,12 @@ pub use wrapper::hidden_loader_variable;
 pub enum Role {
     /// Runs the program under the seccomp layer, in place of the program itself.
     Wrapper {
-        /// The program and its arguments.
+        /// The path of the program's executable. Without it, the program's `argv[0]` is looked
+        /// up in `PATH`.
+        #[arg(long)]
+        executable: Option<PathBuf>,
+
+        /// The program's arguments, starting with its `argv[0]`.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<OsString>,
     },
@@ -110,7 +115,10 @@ impl Role {
     ///   which the wrapper needs to run the supervisor.
     pub fn run(self, prefix: &[&str]) -> ! {
         match self {
-            Self::Wrapper { command } => wrapper::main(prefix, command),
+            Self::Wrapper {
+                executable,
+                command,
+            } => wrapper::main(prefix, executable, command),
             Self::Supervisor { command } => supervisor::main(command),
             Self::Probe => probe::main(),
         }
