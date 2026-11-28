@@ -5493,6 +5493,7 @@ dependencies = [
  "anyhow",
  "itertools 0.14.0",
  "libc",
+ "mirrord-layer-lib",
  "nix 0.31.3",
  "rustix 1.1.6",
  "tokio",
