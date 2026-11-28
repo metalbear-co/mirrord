@@ -732,3 +732,27 @@ async fn connection_of_a_failed_send_is_closed_without_sock_diag(
     )
     .await;
 }
+
+/// The connects of a Unix stream to a path that `unix_streams` selects, with a length that the
+/// kernel rejects, fail with `EINVAL` without reaching the remote, as without the layer: a request
+/// would block the program's connect, because the script answers none.
+#[rstest]
+#[tokio::test]
+async fn unix_connect_with_invalid_lengths(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    let mut config = config();
+    config.feature.network.outgoing.unix_streams =
+        Some(VecOrSingle::Single("^/run/mirrord-test/".to_owned()));
+    let dir = RunDir::new();
+    let (running, mut intproxy) = start_with(
+        &dir,
+        flavor,
+        "unix-connect-invalid-lengths",
+        &["/run/mirrord-test/remote.sock"],
+        &config,
+        |_| {},
+    )
+    .await;
+    run(running, &mut intproxy, async |_| {})
+        .await
+        .expect_code(0);
+}

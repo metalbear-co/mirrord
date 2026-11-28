@@ -133,3 +133,9 @@ layer_test_program(
     crate = crate,
     flavors = GLIBC_AND_MUSL,
 )
+
+layer_test_program(
+    name = "unix-connect-invalid-lengths",
+    crate = crate,
+    flavors = GLIBC_AND_MUSL,
+)
