@@ -15,9 +15,19 @@
 //!
 //! | wait | blocking | with `SO_RCVTIMEO` / `SO_SNDTIMEO` | non-blocking |
 //! |---|---|---|---|
+//! | `recvfrom` / `recvmsg` / `recvmmsg`, nothing received yet | `-ERESTARTSYS` | `-EINTR`, `EAGAIN` once expired | `EAGAIN`, never waits |
 //! | `sendto` / `sendmsg` / `sendmmsg`, nothing sent yet (the route's request, a full buffer) | `-ERESTARTSYS` | `-EINTR`, `EAGAIN` once expired | `-ERESTARTNOINTR` during the route's request |
 //! | stream `connect` (the intproxy request, the connection) | `-ERESTARTSYS` | `-EINTR`, `EINPROGRESS` once expired | `-ERESTARTNOINTR` |
 //! | datagram `connect` (the intproxy request) | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` |
+//!
+//! The kernel restarts `-ERESTARTSYS` after a handler with `SA_RESTART`, and fails it with `EINTR`
+//! otherwise. It always restarts `-ERESTARTNOINTR`, which the supervisor returns for the waits of
+//! calls that wouldn't wait in the kernel, or no longer would. The restarted call finds the work
+//! done or still running (see [`outgoing`]). `recvmmsg` and `sendmmsg` return the number of
+//! messages once at least one message has been transferred. While the supervisor resolves the
+//! hostnames of the outgoing filter, the call waits like the intproxy request that follows the
+//! resolution. But a stream `connect` whose timeout expires during the resolution fails with
+//! `ETIMEDOUT`, because no connect is running yet that could continue in the background.
 
 use std::{
     cell::{RefCell, RefMut},
@@ -752,6 +762,9 @@ impl Net {
             libc::SYS_sendto if !skipped() => self.sendto(call).await,
             libc::SYS_sendmsg if !skipped() => self.sendmsg(call).await,
             libc::SYS_sendmmsg if !skipped() => self.sendmmsg(call).await,
+            libc::SYS_recvfrom => self.recvfrom(call).await,
+            libc::SYS_recvmsg => self.recvmsg(call).await,
+            libc::SYS_recvmmsg => self.recvmmsg(call).await,
             _ => Ok(None),
         };
 
