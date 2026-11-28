@@ -1,5 +1,6 @@
 use std::{fs::File, os::fd::AsRawFd, time::Duration};
 
+use mirrord_config::{LayerConfig, config::ConfigContext};
 use nix::sys::resource::{Resource, getrlimit, setrlimit};
 use rustix::process::{PidfdFlags, pidfd_open};
 
@@ -13,6 +14,8 @@ fn reaper_retries_a_failed_list() {
     let (launched, starter, listener) = unsafe { launch::tests::launch_ready(&["true"]) };
     let (_wrapper_end, status) = crate::status::pair().unwrap();
     let wrapper = pidfd_open(rustix::process::getpid(), PidfdFlags::empty()).unwrap();
+    let config = LayerConfig::resolve(&mut ConfigContext::default()).unwrap();
+    let skipped = Skipped::new(Box::leak(Box::new(config))).unwrap();
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -25,6 +28,7 @@ fn reaper_retries_a_failed_list() {
             program: &launched,
             status: &status,
             wrapper: wrapper.as_fd(),
+            skipped: &skipped,
         };
 
         let (soft, hard) = getrlimit(Resource::RLIMIT_NOFILE).unwrap();
