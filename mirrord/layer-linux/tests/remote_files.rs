@@ -694,6 +694,13 @@ async fn shared_offset_writes(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Fla
     );
 }
 
+/// Local files, pipes, sockets and the program's own memfds work normally next to the dummy
+/// descriptors of remote files.
+#[rstest]
+fn local_files_next_to_remote_ones(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    program_ok(flavor, "local-mix");
+}
+
 /// The program sees the changes that the remote makes right away, even through a descriptor that
 /// was open before them: the supervisor asks the remote for each `pread`, `fstat` and
 /// `lseek(SEEK_END)` rather than keeping the file's content or size. The test answers each `pread`
