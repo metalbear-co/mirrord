@@ -22,6 +22,7 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/remote_files:changes",
         "//mirrord/layer-linux/apps/remote_files:copy",
         "//mirrord/layer-linux/apps/remote_files:dirs",
+        "//mirrord/layer-linux/apps/remote_files:local-mix",
         "//mirrord/layer-linux/apps/remote_files:many",
         "//mirrord/layer-linux/apps/remote_files:meta",
         "//mirrord/layer-linux/apps/remote_files:mmap",

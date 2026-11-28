@@ -101,6 +101,15 @@ layer_test_program(
 )
 
 layer_test_program(
+    name = "local-mix",
+    crate = crate,
+    flavors = [
+        "glibc",
+        "musl",
+    ],
+)
+
+layer_test_program(
     name = "changes",
     crate = crate,
     flavors = [

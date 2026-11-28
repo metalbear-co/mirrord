@@ -6,13 +6,14 @@
 //! so they take the paths, and the sizes of the files whose content is [`served_content`], as
 //! arguments, or use the fixed paths that their docs name.
 //!
-//! Others make sequences of operations whose results depend on each other, like writes,
-//! truncations and appends from several processes followed by reads, or moves and symlinks
-//! followed by lookups. So they run against the fake intproxy's remote filesystem, which has the
-//! semantics of a real one, and which keeps the files in a local directory, the backing directory,
-//! which `REMOTE_BACKING` names. They change and read the backing files directly, at paths that
-//! stay local, see [`Remote`]. `RF_WATCHDOG_SECS` sets the time after which the watchdog fails one
-//! of them that hangs, 60 seconds by default.
+//! The others, [`copy`], [`dirs`], [`local_mix`], [`moved_dir`], [`resolve`] and
+//! [`write`](mod@write), make sequences of operations whose results depend on each other, like
+//! writes, truncations and appends from several processes followed by reads, or moves and
+//! symlinks followed by lookups. So they run against the fake intproxy's remote filesystem, which
+//! has the semantics of a real one, and which keeps the files in a local directory, the backing
+//! directory, which `REMOTE_BACKING` names. They change and read the backing files directly, at
+//! paths that stay local, see [`Remote`]. `RF_WATCHDOG_SECS` sets the time after which the
+//! watchdog fails one of them that hangs, 60 seconds by default.
 
 mod checkpoints;
 mod content;
@@ -22,6 +23,7 @@ mod mapping;
 pub mod changes;
 pub mod copy;
 pub mod dirs;
+pub mod local_mix;
 pub mod many;
 pub mod meta;
 pub mod mmap;
