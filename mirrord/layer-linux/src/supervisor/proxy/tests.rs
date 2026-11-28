@@ -54,7 +54,7 @@ fn connect() -> (
         fake
     });
 
-    let (client, connection) = ProxyClient::new(ours);
+    let (client, connection) = ProxyClient::new(ours, DEFAULT_REMOTE_TIMEOUT);
     let process_info = ProcessInfo {
         pid: 1,
         parent_pid: 0,

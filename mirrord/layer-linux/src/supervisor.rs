@@ -106,8 +106,13 @@ pub(crate) struct Handover {
     pub real_timer: Option<RealTimer>,
 }
 
-/// What the supervisor takes from the [`Handover`], other than the status channel, which outlives
-/// the rest, see [`Self::take`].
+/// The deadline, in milliseconds, of the intproxy requests that the supervisor makes for the
+/// program, [`proxy::DEFAULT_REMOTE_TIMEOUT`] when it's unset. Tests and debugging set it, because
+/// they need a short deadline.
+pub(crate) const REMOTE_TIMEOUT_ENV: &str = "MIRRORD_LAYER_LINUX_REMOTE_TIMEOUT_MS";
+
+/// What the supervisor takes from the [`Handover`] and the environment, other than the status
+/// channel, which outlives the rest, see [`Self::take`].
 struct FromWrapper {
     /// The wrapper's process group, see [`Handover::pgid`].
     pgid: libc::pid_t,
@@ -120,11 +125,15 @@ struct FromWrapper {
 
     /// The wrapper's `ITIMER_REAL`, see [`Handover::real_timer`].
     real_timer: Option<RealTimer>,
+
+    /// The deadline of the intproxy requests, from [`REMOTE_TIMEOUT_ENV`].
+    remote_timeout: Duration,
 }
 
 impl FromWrapper {
-    /// Takes the [`Handover`] out of the environment, which the program inherits, and takes the
-    /// descriptors that it names. Also returns the supervisor's end of the status channel.
+    /// Takes the [`Handover`] and [`REMOTE_TIMEOUT_ENV`] out of the environment, which the program
+    /// inherits, and takes the descriptors that the handover names. Also returns the supervisor's
+    /// end of the status channel.
     ///
     /// # Safety
     ///
@@ -144,14 +153,26 @@ impl FromWrapper {
         let wrapper = take(handover.wrapper_pidfd, "wrapper's pidfd")?;
         let intproxy = take(handover.intproxy, "intproxy connection")?;
 
-        // SAFETY: the caller guarantees that no other thread reads the environment.
-        unsafe { std::env::remove_var(HANDOVER_ENV) };
+        let remote_timeout = match std::env::var_os(REMOTE_TIMEOUT_ENV) {
+            None => proxy::DEFAULT_REMOTE_TIMEOUT,
+            Some(value) => value
+                .to_str()
+                .and_then(|value| value.parse().ok())
+                .map(Duration::from_millis)
+                .ok_or_else(|| anyhow!("invalid {REMOTE_TIMEOUT_ENV}"))?,
+        };
+
+        for name in [HANDOVER_ENV, REMOTE_TIMEOUT_ENV] {
+            // SAFETY: the caller guarantees that no other thread reads the environment.
+            unsafe { std::env::remove_var(name) };
+        }
 
         let from_wrapper = Self {
             pgid: handover.pgid,
             wrapper,
             intproxy,
             real_timer: handover.real_timer,
+            remote_timeout,
         };
 
         Ok((status.into(), from_wrapper))
@@ -355,7 +376,10 @@ fn serve(
     //
     // The connection, and with it the program's session, lasts until the last `ProxyClient`
     // is dropped.
-    let (_proxy, connection) = ProxyClient::new(TcpStream::from(from_wrapper.intproxy));
+    let (_proxy, connection) = ProxyClient::new(
+        TcpStream::from(from_wrapper.intproxy),
+        from_wrapper.remote_timeout,
+    );
     let (proxy_lost_tx, proxy_lost_rx) = oneshot::channel();
     let session_start = connection
         .spawn(process_info, move |result| {
