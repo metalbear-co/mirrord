@@ -29,6 +29,15 @@ layer_test_program(
 )
 
 layer_test_program(
+    name = "accept-without-descriptors",
+    crate = crate,
+    flavors = [
+        "glibc",
+        "musl",
+    ],
+)
+
+layer_test_program(
     name = "close-listener",
     crate = crate,
 )
@@ -40,6 +49,12 @@ layer_test_program(
         "glibc",
         "musl",
     ],
+)
+
+layer_test_program(
+    name = "invalid-address-length",
+    crate = crate,
+    flavors = ["glibc"],
 )
 
 layer_test_program(
@@ -89,6 +104,18 @@ layer_test_program(
 
 layer_test_program(
     name = "udp-listen",
+    crate = crate,
+    flavors = ["glibc"],
+)
+
+layer_test_program(
+    name = "undelivered-to-skipped-process",
+    crate = crate,
+    flavors = ["glibc"],
+)
+
+layer_test_program(
+    name = "undelivered-wakes-one-accept",
     crate = crate,
     flavors = ["glibc"],
 )

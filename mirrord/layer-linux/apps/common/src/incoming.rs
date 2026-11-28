@@ -123,6 +123,13 @@ pub fn accept(listener: &impl AsFd) -> nix::Result<(OwnedFd, Address)> {
     Ok((connection, peer))
 }
 
+/// Accepts a connection on `listener` without an address buffer, with `accept(listener, NULL,
+/// NULL)`.
+pub fn accept_without_address(listener: &impl AsFd) -> nix::Result<OwnedFd> {
+    // SAFETY: the kernel writes no address.
+    unsafe { accept_into(listener, ptr::null_mut(), ptr::null_mut()) }
+}
+
 /// A connection that [`accept_token`] accepted and closed.
 pub struct Accepted {
     /// What the client sent, empty for a remote connection, which sends nothing.
