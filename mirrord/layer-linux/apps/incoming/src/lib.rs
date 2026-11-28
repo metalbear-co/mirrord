@@ -19,6 +19,7 @@ pub mod listeners_again_and_again;
 pub mod non_blocking_accept;
 pub mod non_dumpable_accept;
 pub mod non_dumpable_accept_unsubscribed;
+pub mod restarted_connect_to_own_listener;
 pub mod reuseport_listeners;
 pub mod reuseport_undelivered_connections;
 pub mod stopped_accept;

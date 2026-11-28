@@ -97,6 +97,12 @@ layer_test_program(
 )
 
 layer_test_program(
+    name = "restarted-connect-to-own-listener",
+    crate = crate,
+    flavors = ["glibc"],
+)
+
+layer_test_program(
     name = "reuseport-listeners",
     crate = crate,
     flavors = ["glibc"],

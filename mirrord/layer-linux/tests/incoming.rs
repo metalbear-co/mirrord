@@ -237,6 +237,42 @@ fn read_logs(dir: &Path) -> String {
 }
 
 // ------------------------------------------------------------------------------------------------
+// The program's own listeners
+// ------------------------------------------------------------------------------------------------
+
+/// A blocking connect to the program's listener, which the supervisor bound to another port, waits
+/// for room in the full backlog and gets an `SA_RESTART` signal. The restarted connect then
+/// completes in the kernel, no thread of the supervisor waits for it, and it returns 0. The connect
+/// goes neither through the remote nor to the other process that listens on the port.
+#[tokio::test(flavor = "multi_thread")]
+async fn restarted_connection_to_an_own_listener() {
+    let occupied = StdTcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    occupied.set_nonblocking(true).unwrap();
+    let port = occupied.local_addr().unwrap().port().to_string();
+    let mut config = incoming_config();
+    config.feature.network.outgoing.ignore_localhost = false;
+    let dir = RunDir::new();
+    let mut command = command(
+        &dir,
+        "restarted-connect-to-own-listener",
+        Flavor::Glibc,
+        &[&port],
+        &config,
+    );
+    wait_for_the_supervisor_check(&dir, &mut command);
+    let (running, mut intproxy) = start(&dir, command).await;
+
+    let subscription = intproxy.expect_subscription().await;
+    block_in_place(|| check_supervisor(&dir, running)).expect_code(0);
+    // A connect through the remote would come before the unsubscription.
+    intproxy.expect_unsubscription(&subscription).await;
+    assert!(
+        occupied.accept().is_err(),
+        "the connection shouldn't go to the other process's listener"
+    );
+}
+
+// ------------------------------------------------------------------------------------------------
 // Signals
 // ------------------------------------------------------------------------------------------------
 
