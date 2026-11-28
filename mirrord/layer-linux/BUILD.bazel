@@ -34,6 +34,7 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/remote_files:share-write",
         "//mirrord/layer-linux/apps/remote_files:special",
         "//mirrord/layer-linux/apps/remote_files:stat",
+        "//mirrord/layer-linux/apps/remote_files:write",
     ],
     target_compatible_with = LINUX_ONLY,
 )
