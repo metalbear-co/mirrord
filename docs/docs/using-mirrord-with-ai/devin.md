@@ -22,13 +22,119 @@ You install mirrord in Devin's machine setup and give Devin two secrets: a kubec
 
 ## Prerequisites
 
-- The mirrord Operator in the staging cluster, on the Enterprise plan. You need the Enterprise plan for a CI API key.
-- The setup in [Using mirrord with Cloud Agents](./cloud-agents.md): a CI API key, and a Kubernetes service account for your agents.
-- Bind the service account to the `mirrord-operator-ci` ClusterRole. See [Security](../managing-mirrord/security.md). Also give it a Role with `get` on the target deployment and `list` on pods in its namespace.
-- A kubeconfig for that service account, with a context named `devin-staging`. [Preview Environments in CI](../use-cases/preview-environments-in-ci.md#2-build-a-kubeconfig-from-the-token) shows how to build one from a token.
+- The mirrord Operator in the staging cluster, on the Enterprise plan or the 7-day trial. Devin needs a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md).
+- `kubectl` access to the staging cluster as a cluster admin, to make the service account in step 1.
 - Network access from Devin's machine to the Kubernetes API server of the staging cluster. If your API server allows only known IP addresses, add the addresses that Devin publishes for allowlists ([Devin docs](https://docs.devin.ai/admin/common-issues.md)). Traffic from Devin's sessions comes from the `140.232.64.0/26` range on that list.
 
-## 1. Install mirrord in Devin's machine setup
+## 1. Give Devin access to staging
+
+Devin uses its own Kubernetes identity and a CI API key. Sessions with a CI API key are machine sessions, and they do not take seats. Do these steps on your machine, with your admin access to the cluster. The examples use the namespace `staging` and the deployment `orders`.
+
+1. Make a service account for Devin, and a token for it:
+
+   ```yaml
+   apiVersion: v1
+   kind: ServiceAccount
+   metadata:
+     name: devin
+     namespace: staging
+   ---
+   apiVersion: v1
+   kind: Secret
+   metadata:
+     name: devin-token
+     namespace: staging
+     annotations:
+       kubernetes.io/service-account.name: devin
+   type: kubernetes.io/service-account-token
+   ```
+
+2. Let the service account use the Operator, and target the deployment. The `mirrord-operator-ci` ClusterRole comes with the Operator. It gives access to the Operator API for machine sessions. The Role gives `get` on the target deployment and `list` on its pods, which mirrord needs to find the target:
+
+   ```yaml
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: ClusterRoleBinding
+   metadata:
+     name: devin-mirrord-operator-ci
+   roleRef:
+     apiGroup: rbac.authorization.k8s.io
+     kind: ClusterRole
+     name: mirrord-operator-ci
+   subjects:
+     - kind: ServiceAccount
+       name: devin
+       namespace: staging
+   ---
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: Role
+   metadata:
+     name: devin-mirrord-target
+     namespace: staging
+   rules:
+     - apiGroups: ["apps"]
+       resources: ["deployments"]
+       resourceNames: ["orders"]
+       verbs: ["get"]
+     - apiGroups: [""]
+       resources: ["pods"]
+       verbs: ["list"]
+   ---
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: RoleBinding
+   metadata:
+     name: devin-mirrord-target
+     namespace: staging
+   roleRef:
+     apiGroup: rbac.authorization.k8s.io
+     kind: Role
+     name: devin-mirrord-target
+   subjects:
+     - kind: ServiceAccount
+       name: devin
+       namespace: staging
+   ```
+
+   Apply both files with `kubectl apply -f`.
+
+3. Build a kubeconfig from the token, with a context named `devin-staging`. Use the public address of the API server, because Devin connects from the internet:
+
+   ```bash
+   SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+   CA=$(kubectl -n staging get secret devin-token -o jsonpath='{.data.ca\.crt}')
+   TOKEN=$(kubectl -n staging get secret devin-token -o jsonpath='{.data.token}' | base64 -d)
+
+   cat > devin-staging.kubeconfig <<EOF
+   apiVersion: v1
+   kind: Config
+   clusters:
+   - name: staging
+     cluster:
+       server: ${SERVER}
+       certificate-authority-data: ${CA}
+   users:
+   - name: devin
+     user:
+       token: ${TOKEN}
+   contexts:
+   - name: devin-staging
+     context:
+       cluster: staging
+       user: devin
+   current-context: devin-staging
+   EOF
+   ```
+
+   The kubeconfig uses a token and no auth plugin, so it works in Devin's machine with no cloud CLI.
+
+4. Make a CI API key:
+
+   ```bash
+   MIRRORD_PROGRESS_MODE=simple mirrord ci api-key
+   ```
+
+   Keep the key. You add it as a Devin secret in step 3.
+
+## 2. Install mirrord in Devin's machine setup
 
 Devin boots each session from a snapshot that its repository setup builds ([Devin docs](https://docs.devin.ai/onboard-devin/environment.md)). The setup is a blueprint, and its `initialize` steps install tools ([blueprint reference](https://docs.devin.ai/onboard-devin/environment/blueprint-reference.md)). Install mirrord there, so every session has the CLI.
 
@@ -46,21 +152,21 @@ The mirrord binary for Linux needs glibc. Devin's machine runs Ubuntu 22.04 on x
 
 For other install methods, see [Install mirrord](../getting-started/install-mirrord.md).
 
-## 2. Add the kubeconfig and the CI API key as Devin secrets
+## 3. Add the kubeconfig and the CI API key as Devin secrets
 
 Devin gives secrets to its sessions as environment variables ([Devin docs](https://docs.devin.ai/product-guides/secrets.md)). Add the secrets as repository secrets in the repository's blueprint settings, or as organization secrets in **Settings > Resources > Secrets**.
 
-1. Encode the kubeconfig as one line: `base64 -w0 devin-staging.kubeconfig`.
+1. Encode the kubeconfig from step 1 as one line: `base64 -w0 devin-staging.kubeconfig`.
 2. Add a secret named `KUBECONFIG_B64` with the encoded value.
-3. Add a secret named `MIRRORD_CI_API_KEY` with the key from `mirrord ci api-key`.
+3. Add a secret named `MIRRORD_CI_API_KEY` with the key from step 1.
 
 The encoded value is one line, so it also works in the **Bulk add secrets** form, which takes one `KEY=value` per line.
 
-Do not write the decoded kubeconfig in a blueprint step. Files that blueprint steps write can stay in the snapshot. The instruction in step 3 decodes it in each session.
+Do not write the decoded kubeconfig in a blueprint step. Files that blueprint steps write can stay in the snapshot. The instruction in step 4 decodes it in each session.
 
 Keep the secrets away from untrusted code. Do not give them to sessions that run code from forks or from other untrusted sources. The code that Devin writes is the code under test, and it gets the same staging access as a developer's code.
 
-## 3. Tell Devin when and how to verify with mirrord
+## 4. Tell Devin when and how to verify with mirrord
 
 Devin reads `AGENTS.md` files in the repository and adds them to its context ([Devin docs](https://docs.devin.ai/onboard-devin/agents-md.md)). Devin also has Knowledge entries, but its docs mark Knowledge as deprecated ([Devin docs](https://docs.devin.ai/onboard-devin/knowledge-onboarding.md)). Use `AGENTS.md`.
 
@@ -119,7 +225,7 @@ The `mirrord up` process that `nohup` starts stays alive while Devin runs other 
 
 If requests reach the service through other services, those services must forward the header. See [header propagation](../sharing-the-cluster/header-propagation.md).
 
-## 4. Give Devin a task
+## 5. Give Devin a task
 
 An example task:
 
@@ -144,7 +250,7 @@ Devin can use MCP servers over stdio ([Devin docs](https://docs.devin.ai/work-wi
 3. Select the **STDIO** transport.
 4. Set **Command** to `mirrord` and **Arguments** to `mcp`.
 
-Devin starts STDIO servers in the session machine, so the blueprint in step 1 must install mirrord. Devin cannot test a STDIO server from the form. Click **Use MCP** to start a session that uses the server.
+Devin starts STDIO servers in the session machine, so the blueprint in step 2 must install mirrord. Devin cannot test a STDIO server from the form. Click **Use MCP** to start a session that uses the server.
 
 ## Behavior and limits
 
