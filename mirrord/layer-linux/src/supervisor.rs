@@ -7,7 +7,9 @@
 //!    installs the filter and waits, see [`Launch::fork`].
 //! 2. The supervisor reports the start to the wrapper, which forwards the signals that it received
 //!    meanwhile, see [`crate::wrapper`].
-//! 3. The supervisor starts its runtime, which serves the notifications.
+//! 3. The supervisor starts its runtime, which serves the notifications, and the intproxy starts
+//!    the program's session, see [`serve`]. The supervisor watches for the program's death
+//!    meanwhile, because the program may die before it's executed, for example from a `^C`.
 //! 4. Only then is the program executed.
 //!
 //! Every trapped syscall continues in the kernel.
@@ -27,6 +29,8 @@
 //! - the supervisor reports the program's stops, continues and exit to the wrapper, see [`Reaper`];
 //! - the supervisor kills the program when the wrapper dies before it, see
 //!   [`jobs::kill_program_with_wrapper`];
+//! - the supervisor terminates the program when it loses its connection to the intproxy, see
+//!   [`terminate_on_proxy_loss`];
 //! - the supervisor terminates the program when the supervisor itself fails, because without the
 //!   supervisor every trapped syscall of the program would fail with `ENOSYS`, see [`serve`]. When
 //!   the supervisor dies, the wrapper kills the program, see [`crate::wrapper`].
@@ -38,6 +42,7 @@ use std::{
     convert::Infallible,
     ffi::OsString,
     io,
+    net::TcpStream,
     os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd},
     pin::pin,
     rc::Rc,
@@ -46,17 +51,22 @@ use std::{
 
 use anyhow::{Context, anyhow, bail};
 use itertools::Itertools;
+use mirrord_intproxy_protocol::ProcessInfo;
 use nix::sys::{
     prctl,
     signal::{SigHandler, Signal as NixSignal},
 };
 use rustix::process::{WaitIdOptions, WaitOptions, waitpid};
 use serde::{Deserialize, Serialize};
-use tokio::signal::unix::{Signal, SignalKind, signal};
+use tokio::{
+    signal::unix::{Signal, SignalKind, signal},
+    sync::oneshot,
+};
 
 use self::{
     launch::{Launch, Launched, RealTimer, Restore, Starter},
     notify::{Listener, Response},
+    proxy::ProxyClient,
 };
 use crate::{
     status::{Answer, Status, SupervisorEnd},
@@ -293,25 +303,68 @@ unsafe fn run(
         .recv_answer(Answer::Forwarded)
         .context("failed to wait for the wrapper's answer")?;
 
-    serve(launched, starter, listener, from_wrapper, status)
+    let process_info = ProcessInfo {
+        pid: launched.pid,
+        parent_pid: std::process::id() as libc::pid_t,
+        name: command
+            .first()
+            .map(|program| program.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        cmdline: command
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect(),
+        loaded: true,
+    };
+
+    serve(
+        process_info,
+        launched,
+        starter,
+        listener,
+        from_wrapper,
+        status,
+    )
 }
 
-/// Starts the runtime, tells the forked program's child to start the program, and serves the
-/// program until none of its processes is left.
+/// Starts the runtime, tells the forked program's child to start the program once the intproxy
+/// has started the program's session, and serves the program until none of its processes is left.
 ///
 /// When the supervisor fails after the program has started, it terminates the program's processes
 /// before it returns the error, see [`jobs::terminate_before_exit`]. Without the supervisor, every
 /// trapped syscall of the program would fail with `ENOSYS`.
 ///
+/// * `process_info` - the program's process, which its session in the intproxy registers.
 /// * `launched`, `starter` and `listener` - the forked program, see [`Launch::Ready`].
 /// * `status` - the supervisor's end of the status channel.
 fn serve(
+    process_info: ProcessInfo,
     launched: Launched,
     starter: Starter,
     listener: OwnedFd,
     from_wrapper: FromWrapper,
     status: &Rc<SupervisorEnd>,
 ) -> anyhow::Result<()> {
+    // The session registers the program's pid, which the intproxy kills with `SIGKILL` when it
+    // loses the agent, as it kills the processes of the `LD_PRELOAD` layer. The program's
+    // other processes, like daemons, aren't registered, and the supervisor terminates them
+    // when a request fails with the intproxy's `ProxyFailed`, or when the connection closes,
+    // which the receiver learns, see `terminate_on_proxy_loss`. The session outlives the
+    // program while such processes live, so the supervisor keeps the program a zombie, whose
+    // pid no other process can get, see `Reaper`.
+    //
+    // The connection, and with it the program's session, lasts until the last `ProxyClient`
+    // is dropped.
+    let (_proxy, connection) = ProxyClient::new(TcpStream::from(from_wrapper.intproxy));
+    let (proxy_lost_tx, proxy_lost_rx) = oneshot::channel();
+    let session_start = connection
+        .spawn(process_info, move |result| {
+            if let Err(error) = result {
+                let _ = proxy_lost_tx.send(error);
+            }
+        })
+        .context("failed to start the intproxy connection")?;
+
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -321,7 +374,6 @@ fn serve(
             Listener::new(listener).context("failed to register the filter's listener")?;
         // Created before the program runs, so that no `SIGCHLD` is missed.
         let mut sigchld = signal(SignalKind::child()).context("failed to watch SIGCHLD")?;
-        starter.start().context("failed to start the program")?;
 
         let wrapper = from_wrapper.wrapper.as_fd();
         let reaper = Reaper {
@@ -329,12 +381,37 @@ fn serve(
             status,
             wrapper,
         };
-        let mut serving = pin!(serve_notifications(listener, status));
-        let result = tokio::select! {
-            result = reaper.run(&mut sigchld) => result,
-            _ = jobs::kill_program_with_wrapper(wrapper, launched.pidfd.as_fd()) => {
-                unreachable!("watching the wrapper never ends")
+        // The supervisor polls this only once the program has started, because the program
+        // makes no trapped syscall before.
+        let serving = async {
+            tokio::select! {
+                never = serve_notifications(listener, status) => never,
+                never = terminate_on_proxy_loss(proxy_lost_rx, status) => never,
             }
+        };
+
+        let mut reaped = pin!(reaper.run(&mut sigchld));
+        let mut wrapper_watch = pin!(jobs::kill_program_with_wrapper(
+            wrapper,
+            launched.pidfd.as_fd()
+        ));
+
+        // While the intproxy starts the session, the program may die, for example from a
+        // `^C`, or the wrapper may be killed, which kills the program too. Both end the run.
+        tokio::select! {
+            result = &mut reaped => return result,
+            _ = &mut wrapper_watch => unreachable!("watching the wrapper never ends"),
+            started = session_start.wait() => started?,
+        }
+        status
+            .send(&Status::SessionStarted, None)
+            .context("failed to report the session's start to the wrapper")?;
+        starter.start().context("failed to start the program")?;
+
+        let mut serving = pin!(serving);
+        let result = tokio::select! {
+            result = reaped => result,
+            _ = wrapper_watch => unreachable!("watching the wrapper never ends"),
             _ = &mut serving => unreachable!("serving never ends"),
         };
         if let Err(error) = &result {
@@ -349,6 +426,29 @@ fn serve(
         }
         result
     })
+}
+
+/// Terminates the program when the intproxy connection is lost, as the `LD_PRELOAD` layer does,
+/// because the program can't work correctly without the remote anymore, and tells the user why.
+/// Never returns.
+async fn terminate_on_proxy_loss(
+    lost_rx: oneshot::Receiver<anyhow::Error>,
+    status: &SupervisorEnd,
+) -> Infallible {
+    // The connection drops the sender without an error when it ends normally.
+    let Ok(error) = lost_rx.await else {
+        std::future::pending().await
+    };
+
+    tracing::error!(
+        error = error.as_ref() as &dyn std::error::Error,
+        "lost the intproxy connection, terminating the program"
+    );
+    status.report_to_user(&format!(
+        "lost the connection to the intproxy ({error:#}), terminating the program"
+    ));
+
+    jobs::terminate().await
 }
 
 /// Receives the notifications, and lets the kernel execute every trapped syscall. Never returns.

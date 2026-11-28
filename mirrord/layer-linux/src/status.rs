@@ -8,10 +8,13 @@
 //!    pidfd travels with the record as `SCM_RIGHTS`. The wrapper answers with
 //!    [`Answer::Forwarded`] once it has forwarded the signals that it received before, so that
 //!    they reach the program before it runs, see [`crate::wrapper`].
-//! 2. [`Status::Stopped`] and [`Status::Continued`] when the program stops and continues, so that
+//! 2. [`Status::SessionStarted`] once the intproxy has started the program's session, right
+//!    before the program runs, so that the wrapper can tell that mirrord is ready, see
+//!    [`crate::wrapper`].
+//! 3. [`Status::Stopped`] and [`Status::Continued`] when the program stops and continues, so that
 //!    the wrapper can mirror the program's state for the shell's job control.
-//! 3. [`Status::Exited`] or [`Status::Signaled`] as soon as the program exits.
-//! 4. [`Status::Message`] at any time, with an error or a warning for the user, because the
+//! 4. [`Status::Exited`] or [`Status::Signaled`] as soon as the program exits.
+//! 5. [`Status::Message`] at any time, with an error or a warning for the user, because the
 //!    supervisor's own stderr is `/dev/null` once the program runs. A message doesn't end the
 //!    run: the program's exit status, or the end of the channel, follows.
 
@@ -40,6 +43,9 @@ pub enum Status {
         /// The program's pid.
         pid: libc::pid_t,
     },
+
+    /// The intproxy started the program's session.
+    SessionStarted,
 
     /// The program was stopped by a signal.
     Stopped {

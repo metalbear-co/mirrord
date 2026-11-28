@@ -16,6 +16,8 @@
 //!   wrapper's own syscalls, see [`Forwarder::handle`];
 //! - mirrors the program's stops ([`Status::Stopped`]) for the shell's job control, see below;
 //! - prints the errors and warnings that the supervisor reports ([`Status::Message`]);
+//! - releases its stdin and stdout once the program's session has started
+//!   ([`Status::SessionStarted`]);
 //! - exits as soon as the supervisor reports the program's exit, with the program's exit code. When
 //!   a signal killed the program, the wrapper kills itself with the same signal, without dumping
 //!   core, so that the shell reports the same death. When the signal doesn't kill the wrapper, it
@@ -217,12 +219,11 @@ fn run(
     // Only the program needs these, and the wrapper lives as long as the program. A peer of the
     // program waits for EOF until every copy of a pipe's end is closed, so it would wait for the
     // wrapper too, for example after a program closes its stdout to end its output. The wrapper
-    // keeps its stderr, for the errors that it prints.
+    // replaces its stdin and stdout with `/dev/null` once the program's session has started, see
+    // `EventLoop::on_status`, and keeps its stderr, for the errors that it prints.
     for fd in sys::inherited_fds() {
         let _ = nix::unistd::close(fd);
     }
-    sys::replace_with_null(&[libc::STDIN_FILENO, libc::STDOUT_FILENO])
-        .context("failed to release the program's stdio")?;
 
     let mut event_loop = EventLoop {
         signals,
@@ -701,6 +702,11 @@ impl EventLoop<'_> {
                 self.status
                     .send_answer(Answer::Forwarded)
                     .context("failed to answer the supervisor")?;
+            }
+            Some((Status::SessionStarted, _)) => {
+                tracing::info!("the program's session started");
+                sys::replace_with_null(&[libc::STDIN_FILENO, libc::STDOUT_FILENO])
+                    .context("failed to replace the stdin and the stdout with /dev/null")?;
             }
             Some((Status::Stopped { signal }, _)) => {
                 tracing::debug!(signal, "the program stopped");
