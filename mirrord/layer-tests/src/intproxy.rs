@@ -26,9 +26,9 @@ use mirrord_protocol::{
     file::{
         AccessFileRequest, AccessFileResponse, CloseDirRequest, CloseFileRequest, DirEntryInternal,
         FdOpenDirRequest, GetDEnts64Request, GetDEnts64Response, MetadataInternal, OpenDirResponse,
-        OpenFileRequest, OpenOptionsInternal, ReadDirBatchRequest, ReadDirBatchResponse,
-        ReadFileRequest, ReadLinkFileRequest, SeekFromInternal, XstatFsResponseV2, XstatRequest,
-        XstatResponse,
+        OpenFileRequest, OpenFileResponse, OpenOptionsInternal, ReadDirBatchRequest,
+        ReadDirBatchResponse, ReadFileRequest, ReadLinkFileRequest, SeekFromInternal,
+        XstatFsResponseV2, XstatRequest, XstatResponse,
     },
     outgoing::{
         DaemonConnect, DaemonConnectV2, LayerConnectV2, SocketAddress,
@@ -65,6 +65,13 @@ const S_IFREG: u32 = 0o100000;
 /// incoming traffic to it, as the test programs of the incoming traffic expect by default (`POD_IP`
 /// in `mirrord/layer-linux/apps/common/src/incoming.rs`).
 pub const POD_IP: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 42));
+
+/// The remote descriptor of `/etc/hostname` that [`TestIntProxy::try_recv`] serves to the seccomp
+/// layer, which no test uses for its own files.
+const HOSTNAME_FD: u64 = 0x4057;
+
+/// What `/etc/hostname` holds for the seccomp layer, see [`TestIntProxy::try_recv`].
+const HOSTNAME: &[u8] = b"metalbear-hostname\n";
 
 /// A remote file, by the path or by the remote descriptor that a stat names it by.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -309,15 +316,45 @@ impl TestIntProxy {
 
     /// Receives the next message for the agent, or [`None`] once the intproxy is gone.
     ///
+    /// Under the seccomp layer, this answers the reads of the remote `/etc/hostname` by itself.
+    /// The seccomp layer reads the file at the app's first `uname`, which runtimes like Node call
+    /// while they start, so a test can't tell when the read comes. The `LD_PRELOAD` layer reads
+    /// the file only when the app calls `gethostname`, which the tests expect where it happens.
+    ///
     /// Once a test calls [`Self::answer_names`], this answers the app's name resolutions too, and,
     /// under the seccomp layer, the stats and opens of the remote `/etc/hosts` that come before
     /// them.
     pub async fn try_recv(&mut self) -> Option<ClientMessage> {
         loop {
             let message = self.recv_any().await?;
+            let answers_hostname = self.layer != Layer::Preload;
             let error = |errno| ResponseError::from(io::Error::from_raw_os_error(errno));
 
             match message {
+                ClientMessage::FileRequest(FileRequest::Open(OpenFileRequest {
+                    path,
+                    open_options,
+                })) if answers_hostname
+                    && path == Path::new("/etc/hostname")
+                    && open_options
+                        == (OpenOptionsInternal {
+                            read: true,
+                            ..Default::default()
+                        }) =>
+                {
+                    self.send(DaemonMessage::File(FileResponse::Open(Ok(
+                        OpenFileResponse { fd: HOSTNAME_FD },
+                    ))))
+                    .await;
+                }
+                ClientMessage::FileRequest(FileRequest::Read(ReadFileRequest {
+                    remote_fd: HOSTNAME_FD,
+                    ..
+                })) if answers_hostname => self.answer_file_read(HOSTNAME.to_vec()).await,
+                ClientMessage::FileRequest(FileRequest::Close(CloseFileRequest {
+                    fd: HOSTNAME_FD,
+                })) if answers_hostname => {}
+
                 ClientMessage::GetAddrInfoRequestV2(request)
                     if let Some(names) = &mut self.names =>
                 {
@@ -1343,12 +1380,43 @@ impl TestIntProxy {
         }
     }
 
-    /// Expect all the requested requests for gethostname hook
+    /// Expects the reads of the remote `/etc/hostname` for the app's `gethostname`, and answers
+    /// them with `foobar` and the remote descriptor `fd`.
+    ///
+    /// This receives the messages without [`Self::try_recv`], which would answer the seccomp
+    /// layer's reads by itself.
     pub async fn expect_gethostname(&mut self, fd: u64) {
-        self.expect_file_open_for_reading("/etc/hostname", fd).await;
+        assert_eq!(
+            self.recv_any().await,
+            Some(ClientMessage::FileRequest(FileRequest::Open(
+                OpenFileRequest {
+                    path: PathBuf::from("/etc/hostname"),
+                    open_options: OpenOptionsInternal {
+                        read: true,
+                        ..Default::default()
+                    },
+                }
+            )))
+        );
+        self.send(DaemonMessage::File(FileResponse::Open(Ok(
+            OpenFileResponse { fd },
+        ))))
+        .await;
 
-        self.expect_single_file_read("foobar\n", fd).await;
+        let read = self.recv_any().await.expect("intproxy connection closed");
+        let buffer_size = Self::expect_message_file_read(read, fd).await;
+        let contents = b"foobar\n";
+        let contents = contents
+            .get(..buffer_size as usize)
+            .unwrap_or(contents)
+            .to_vec();
+        self.answer_file_read(contents).await;
 
-        self.expect_file_close(fd).await;
+        assert_eq!(
+            self.recv_any().await,
+            Some(ClientMessage::FileRequest(FileRequest::Close(
+                CloseFileRequest { fd }
+            )))
+        );
     }
 }

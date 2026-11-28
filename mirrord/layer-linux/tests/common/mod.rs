@@ -122,8 +122,10 @@ where
 
 /// A real intproxy, for the runs whose programs need nothing from the remote but their sessions.
 ///
-/// Its agent is a [`TestIntProxy`] under the seccomp layer. Any request to the agent fails the
-/// test, when the value is dropped.
+/// Its agent is a [`TestIntProxy`] under the seccomp layer, which answers the reads of the remote
+/// `/etc/hostname` itself (see [`TestIntProxy::try_recv`]), because the supervisor reads the file
+/// at the program's first `uname`. Any other request to the agent fails the test, when the value
+/// is dropped.
 ///
 /// The intproxy runs on a thread of its own until the value is dropped. Dropping the value closes
 /// the connections of the layers right away, as when the intproxy's process dies.
