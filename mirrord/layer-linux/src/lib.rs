@@ -71,6 +71,7 @@
 
 use std::ffi::OsString;
 
+mod probe;
 mod status;
 mod supervisor;
 mod sys;
