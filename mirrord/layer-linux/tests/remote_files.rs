@@ -16,6 +16,14 @@
 //! descriptors run the programs of `apps/remote_files`, each of which checks what it sees itself.
 //! The tests of the release count the remote descriptors that are open while they serve the
 //! files, see [`run_with_checks`].
+//!
+//! The tests `write`, `copy`, `dirs`, `moved_dir`, `resolve` and `local_files_next_to_remote_ones`,
+//! and the tests of the stock tools, run against the remote filesystem of a [`LocalIntProxy`]
+//! instead. Its files are in a local backing directory, so it has the semantics of a real
+//! filesystem. The programs and scripts of these tests make sequences of operations whose results
+//! depend on each other, like writes, truncations and appends from two processes followed by
+//! reads, or moves and symlinks followed by lookups, so a script with fixed answers can't serve
+//! them. The tests read and write the backing files locally to check the results.
 
 mod common;
 
@@ -858,6 +866,64 @@ async fn daemon_reads_remote_files(
         .split_once('\n')
         .expect("the daemon should write its parent's command line, a newline, and the content");
     assert_eq!(content, HELLO_CONTENT);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Stock tools
+// ------------------------------------------------------------------------------------------------
+
+/// `ls -l` of a remote directory shows what `ls -l` of the backing directory shows: 600 files
+/// with various modes and sizes, a symlink, and times with nanoseconds.
+#[test]
+fn ls_long_matches_backing() {
+    let remote = Remote::new();
+    let script = r#"
+set -e
+B=$REMOTE_BACKING
+mkdir $B/big $B/big/sub
+i=0
+while [ $i -lt 600 ]; do
+    printf "%${i}s" > $B/big/file-$i
+    chmod $((600 + i % 178)) $B/big/file-$i 2>/dev/null || true
+    i=$((i + 1))
+done
+ln -s file-1 $B/big/link
+touch -d @1000000000 $B/big/file-7
+ls -l --time-style=+%s.%N $B/big > backing.txt
+ls -l --time-style=+%s.%N /remote/big > remote.txt
+cmp backing.txt remote.txt
+ls -la --time-style=+%s.%N /remote/big > remote-all.txt
+echo OK ls $(wc -l < remote.txt) $(wc -l < remote-all.txt)
+"#;
+    remote
+        .run(["sh", "-c", script])
+        .expect_code(0)
+        .expect_stdout_contains("OK ls 603 605");
+}
+
+/// `cat` copies a remote file into a local one and back, with `copy_file_range` or `sendfile`
+/// where it can, and `cp` copies a remote directory tree, as they do without the layer.
+#[test]
+fn cat_and_cp() {
+    let remote = Remote::new();
+    let script = r#"
+set -e
+B=$REMOTE_BACKING
+head -c 1000000 /dev/urandom > local.bin
+cat local.bin > /remote/data/cat.bin
+cmp local.bin $B/data/cat.bin
+cat /remote/data/cat.bin > back.bin
+cmp local.bin back.bin
+cp -r /remote/config copied
+cmp copied/app.json $B/config/app.json
+cp -r copied /remote/data/copied
+cmp $B/data/copied/app.json $B/config/app.json
+echo OK cat
+"#;
+    remote
+        .run(["sh", "-c", script])
+        .expect_code(0)
+        .expect_stdout_contains("OK cat");
 }
 
 /// A run of a program under the layer, connected to an intproxy whose agent the test plays.
