@@ -78,7 +78,7 @@ use nix::{
 use socket2::{SockAddr, SockRef, Type};
 use tokio::{io::Interest, sync::watch, time::Instant};
 
-use self::incoming::Bound;
+use self::incoming::{Bound, Subscription, SubscriptionKey};
 use super::{
     Call,
     notify::Response,
@@ -163,6 +163,9 @@ struct SocketState {
     /// The address that the program bound the socket to, and the one that the supervisor bound it
     /// to in its place, see [`incoming`].
     bound: Option<Bound>,
+
+    /// The port subscription that `listen` started for the socket, see [`Net::subscriptions`].
+    subscription: Option<SubscriptionKey>,
 }
 
 impl SocketState {
@@ -408,7 +411,12 @@ impl Sockets {
 pub struct Net {
     sockets: RefCell<Sockets>,
 
-    /// The client of the intproxy, for the outgoing connections.
+    /// The port subscriptions in the intproxy, see [`incoming`]. They are kept apart from
+    /// [`Self::sockets`], so that the teardown of a destroyed socket can release its subscription
+    /// while it removes the socket's state, see [`Self::on_sock_event`].
+    subscriptions: RefCell<HashMap<SubscriptionKey, Subscription>>,
+
+    /// The client of the intproxy, for the outgoing connections, and the port subscriptions.
     proxy: ProxyClient,
 
     /// The configuration, whose `feature.network.outgoing` decides where the traffic goes (see
@@ -707,6 +715,7 @@ impl Net {
     pub fn new(setup: &'static LayerSetup, proxy: ProxyClient, status: Rc<SupervisorEnd>) -> Self {
         Self {
             sockets: RefCell::default(),
+            subscriptions: RefCell::default(),
             proxy,
             setup,
             status,
@@ -715,6 +724,10 @@ impl Net {
 
     fn sockets(&self) -> RefMut<'_, Sockets> {
         self.sockets.borrow_mut()
+    }
+
+    fn subscriptions(&self) -> RefMut<'_, HashMap<SubscriptionKey, Subscription>> {
+        self.subscriptions.borrow_mut()
     }
 
     /// Whether the supervisor has state for any socket. While it has none, the address queries and
@@ -738,9 +751,14 @@ impl Net {
 
     /// Updates the socket's state, and creates the state when the socket has none.
     fn update<T>(&self, socket: &Socket, f: impl FnOnce(&mut SocketState) -> T) -> T {
-        f(self
-            .sockets()
-            .entry(socket.cookie, || inode_of(socket.fd.as_fd())))
+        self.update_sockets(|sockets| {
+            f(sockets.entry(socket.cookie, || inode_of(socket.fd.as_fd())))
+        })
+    }
+
+    /// Updates the states of the sockets.
+    fn update_sockets<T>(&self, f: impl FnOnce(&mut Sockets) -> T) -> T {
+        f(&mut self.sockets())
     }
 
     /// Updates the socket's state only when it has one, because work that finishes in the
@@ -766,7 +784,8 @@ impl Net {
         }
     }
 
-    /// Tears down the states of the destroyed sockets, and closes their intproxy connections.
+    /// Tears down the states of the destroyed sockets: closes their intproxy connections, and
+    /// undoes their port subscriptions.
     pub fn on_sock_event(&self, event: SockEvent) {
         let mut sockets = self.sockets();
 
@@ -796,6 +815,11 @@ impl Net {
         for conn_id in state.connections {
             self.proxy.notify(OutgoingConnCloseRequest { conn_id });
         }
+        // The release request is sent with no await before it, so that a later subscription of the
+        // same address is sent after the release, see `incoming`.
+        if let Some(key) = state.subscription {
+            self.release_subscription(cookie, key);
+        }
     }
 
     /// Handles a trapped socket syscall, see [`super::filter`].
@@ -817,6 +841,7 @@ impl Net {
             libc::SYS_getpeername => self.getpeername(call),
             libc::SYS_getsockname => self.getsockname(call).await,
             libc::SYS_bind if !skipped() => self.bind(call),
+            libc::SYS_listen if !skipped() => self.listen(call),
             _ => Ok(None),
         };
 

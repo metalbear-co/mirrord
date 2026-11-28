@@ -670,7 +670,9 @@ impl State {
     /// reads the live sockets from `/proc/net` every [`sockdiag::PROC_NET_INTERVAL`] instead, see
     /// [`sockdiag::live_inodes`]. When that fails too, the supervisor continues rather than failing
     /// the run, because the program can work without it. But the intproxy's outgoing connections
-    /// then stay open until the program's session ends.
+    /// then stay open, and the ports of the closed listeners stay subscribed, until the program's
+    /// session ends. A port that stays subscribed in the steal mode keeps taking the target's
+    /// traffic, so the supervisor tells the user.
     async fn watch_sockets(&self, socket: Option<io::Result<netlink_sys::Socket>>) -> Infallible {
         let Some(socket) = socket else {
             std::future::pending().await
@@ -704,6 +706,11 @@ impl State {
                 Ok(live) => on_event(SockEvent::ResyncInodes(live)),
                 Err(error) => {
                     tracing::error!(%error, "failed to read the live sockets");
+                    self.status.report_to_user(&format!(
+                        "can't learn which sockets the program closes ({error}), so the ports of \
+                         its closed listeners stay subscribed, and its closed connections stay \
+                         open in the target, until it exits"
+                    ));
                     std::future::pending::<()>().await
                 }
             }

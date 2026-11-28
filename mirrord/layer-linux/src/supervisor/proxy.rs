@@ -14,7 +14,10 @@
 //! - the request's pending entry is removed immediately (see [`Waiter`]);
 //! - the client releases the remote resources of a response that comes anyway: it closes the
 //!   remote file of a late `Open` or `FdOpenDir`, and the outgoing connection of a late `Connect`
-//!   (see [`release_late`]). Otherwise, an `open` that timed out would leak its remote file.
+//!   (see [`release_late`]). Otherwise, an `open` that timed out would leak its remote file. The
+//!   late success of a `PortSubscribe` carries no port, so the client can't tell which
+//!   subscription to undo, and the caller that gave up undoes the subscription itself (see
+//!   [`super::net`]).
 
 use std::{
     collections::HashMap,

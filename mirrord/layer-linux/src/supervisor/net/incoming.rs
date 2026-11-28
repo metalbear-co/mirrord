@@ -33,10 +33,44 @@
 //! port other than 0, the supervisor binds the socket to that socket's real address only, so that
 //! the kernel decides as it does without the layer whether both sockets may have the address. The
 //! kernel then refuses with `EADDRINUSE`, as the `LD_PRELOAD` layer does, unless the options of
-//! both sockets allow them to share the address, such as `SO_REUSEPORT`. The state of a socket
-//! that the program closed stays until the kernel destroys the socket (see
-//! [`Net::on_sock_event`]), but a closed listener no longer holds its address, so the bind of
-//! another socket to that address succeeds right away, as without the layer.
+//! both sockets allow them to share the address, such as `SO_REUSEPORT`. The two listeners then
+//! share the subscription of the address (see below). The state of a socket that the program
+//! closed stays until the kernel destroys the socket (see [`Net::on_sock_event`]), but a closed
+//! listener no longer holds its address, so the bind of another socket to that address succeeds
+//! right away, as without the layer.
+//!
+//! # Listen
+//!
+//! `listen` of a socket that the supervisor bound returns right away, as a native `listen` does,
+//! and the supervisor subscribes the port in the background. Its `PortSubscribe` names the port
+//! that `port_mapping` maps the requested port to, and the address that the socket is really bound
+//! to, which the intproxy connects to. The `PortSubscribe` asks for the incoming mode of the
+//! configuration: mirror or steal, with the HTTP filter (see [`IncomingMode::subscription`]). The
+//! listener counts as subscribed until the intproxy answers. A socket that the supervisor bound
+//! only because of `listen_ports` listens without a subscription, and `getsockname` returns its
+//! real address from then on, as in the `LD_PRELOAD` layer.
+//!
+//! The intproxy knows a subscription by its port and its listening address ([`SubscriptionKey`]),
+//! so a second `PortSubscribe` of the same address would be cancelled by the `PortUnsubscribe` of
+//! the first listener. The supervisor therefore keeps one [`Subscription`] for each key, which all
+//! the live listeners of the address share, and undoes the subscription once the last of these
+//! listeners is destroyed. Several listeners have the same address when they use `SO_REUSEPORT`,
+//! like the workers of a server, or when a new listener, for example of a server that restarts
+//! with `SO_REUSEADDR`, listens before the supervisor learns that the previous listener is closed.
+//! The supervisor learns that only once the kernel destroys the previous listener, shortly after
+//! the `close` (see [`super::super::sockdiag`]).
+//!
+//! The subscription fails when the intproxy refuses it, or doesn't answer before the deadline
+//! ([`ProxyClient::request_in_time`]). The listener is then local only, and the supervisor tells
+//! the user through the wrapper, because `listen` already succeeded. After the deadline, the
+//! supervisor undoes the subscription with a `PortUnsubscribe`, because the intproxy may still
+//! execute it. The supervisor's intproxy client can't undo it by itself, because a late success of
+//! a `PortSubscribe` carries no port (see [`super::super::proxy`]). The `LD_PRELOAD` layer waits
+//! for the subscription in `listen`, and fails the `listen` instead.
+//!
+//! Once the subscription succeeds, the supervisor warns the user through the wrapper when the
+//! target's container doesn't declare the port, as the `LD_PRELOAD` layer does (see
+//! [`LayerSetup::port_not_in_target`]).
 //!
 //! # Differences from the `LD_PRELOAD` layer
 //!
@@ -46,19 +80,27 @@
 //!
 //! [`LayerSetup::ignores_incoming_bind`]: mirrord_layer_lib::setup::LayerSetup::ignores_incoming_bind
 //! [`LayerSetup::is_debugger_port`]: mirrord_layer_lib::setup::LayerSetup::is_debugger_port
+//! [`LayerSetup::port_not_in_target`]: mirrord_layer_lib::setup::LayerSetup::port_not_in_target
+//! [`IncomingMode::subscription`]: mirrord_layer_lib::setup::IncomingMode::subscription
+//! [`ProxyClient::request_in_time`]: super::super::proxy::ProxyClient::request_in_time
 
 use std::{
+    collections::{HashSet, hash_map::Entry},
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    os::fd::AsFd,
+    rc::Rc,
 };
 
 use itertools::{Either, Itertools};
+use mirrord_intproxy_protocol::{PortSubscribe, PortUnsubscribe};
+use mirrord_protocol::ResponseError;
 use nix::errno::Errno;
 use socket2::{Protocol, Type};
 
 use super::{
-    super::{Call, notify::Response},
-    Net,
+    super::{Call, notify::Response, proxy::ProxyError},
+    Net, inode_of,
 };
 use crate::supervisor::CallResult;
 use crate::sys;
@@ -92,6 +134,68 @@ enum BoundKind {
 
     /// A UDP socket, which no incoming traffic reaches.
     Udp,
+}
+
+/// What the intproxy knows a port subscription by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct SubscriptionKey {
+    /// The remote's port, which `port_mapping` maps the requested port to.
+    port: u16,
+
+    /// The listener's real address, which the intproxy connects to.
+    listening_on: SocketAddr,
+}
+
+impl SubscriptionKey {
+    fn unsubscribe(self) -> PortUnsubscribe {
+        PortUnsubscribe {
+            port: self.port,
+            listening_on: self.listening_on.into(),
+        }
+    }
+}
+
+/// A port subscription in the intproxy, see the module's docs.
+///
+/// Only [`Net::subscribe_port`] removes a subscription that the intproxy didn't confirm yet, and
+/// only the teardown of its last owner removes a confirmed one, see
+/// [`Net::release_subscription`].
+#[derive(Debug)]
+pub(super) struct Subscription {
+    /// The cookies of the live listeners that own the subscription. Empty when they're all
+    /// destroyed before the intproxy confirms the subscription. [`Net::subscribe_port`] then
+    /// undoes the subscription, unless another listener owns it by then.
+    owners: HashSet<u64>,
+
+    /// Whether the intproxy confirmed the subscription.
+    confirmed: bool,
+}
+
+impl Net {
+    /// Releases the subscription `key` of the destroyed listener `cookie`, when the listener owns
+    /// it. Once no listener owns it, undoes a confirmed subscription, and leaves an unconfirmed
+    /// one to [`Net::subscribe_port`].
+    ///
+    /// The caller must call this with no await after it removes the listener's state, so that
+    /// the `PortSubscribe` of a new listener of the same address follows this `PortUnsubscribe`.
+    pub(super) fn release_subscription(&self, cookie: u64, key: SubscriptionKey) {
+        let mut subscriptions = self.subscriptions();
+        let Entry::Occupied(mut subscription) = subscriptions.entry(key) else {
+            return;
+        };
+        if !subscription.get_mut().owners.remove(&cookie) {
+            return;
+        }
+
+        if subscription.get().owners.is_empty() && subscription.get().confirmed {
+            subscription.remove();
+            tracing::info!(
+                ?key,
+                "the last listener was destroyed, unsubscribing its port"
+            );
+            self.proxy.notify(key.unsubscribe());
+        }
+    }
 }
 
 /// The addresses that `bind` tries for the `requested` one, in order, see the module's docs.
@@ -236,5 +340,165 @@ impl Net {
         }
 
         Ok(Some(Response::Return(0)))
+    }
+
+    /// Listens on a socket that the supervisor bound, and subscribes its port in the background,
+    /// see the module's docs.
+    pub(super) fn listen(self: &Rc<Self>, call: &Call) -> CallResult<Option<Response>> {
+        let Some((socket, (bound, listening))) = self.socket_with(call, |state| {
+            Some((state.bound?, state.subscription.is_some()))
+        }) else {
+            return Ok(None);
+        };
+
+        // Another `listen` only changes the backlog.
+        if listening {
+            return Ok(None);
+        }
+
+        match bound.kind {
+            // The kernel fails a `listen` on a UDP socket with `EOPNOTSUPP`, and the socket keeps
+            // the address that `getsockname` fakes.
+            BoundKind::Udp => return Ok(None),
+            // A socket that the supervisor bound only because of `listen_ports` listens without a
+            // subscription, see the module's docs.
+            BoundKind::ListenPort => {
+                self.update_sockets(|sockets| {
+                    if let Some(state) = sockets.by_cookie.get_mut(&socket.cookie) {
+                        state.bound = None;
+                    }
+                    sockets.mark_bound(socket.cookie);
+                });
+                return Ok(None);
+            }
+            BoundKind::Subscribing => {}
+        }
+
+        if let Err(error) = socket.sock().listen(call.arg(1) as i32) {
+            return Ok(Some(Response::error(error)));
+        }
+
+        let requested_port = bound.requested.port();
+        let key = SubscriptionKey {
+            port: self
+                .setup
+                .incoming_config()
+                .port_mapping
+                .get_by_left(&requested_port)
+                .copied()
+                .unwrap_or(requested_port),
+            listening_on: bound.actual,
+        };
+        let subscribe = self.update_sockets(|sockets| {
+            let state = sockets.entry(socket.cookie, || inode_of(socket.fd.as_fd()));
+            state.subscription = Some(key);
+            sockets.mark_bound(socket.cookie);
+            match self.subscriptions().entry(key) {
+                Entry::Occupied(mut subscription) => {
+                    tracing::info!(
+                        ?key,
+                        "a new listener shares the subscription of its address"
+                    );
+                    subscription.get_mut().owners.insert(socket.cookie);
+                    false
+                }
+                Entry::Vacant(subscription) => {
+                    subscription.insert(Subscription {
+                        owners: HashSet::from([socket.cookie]),
+                        confirmed: false,
+                    });
+                    true
+                }
+            }
+        });
+
+        if subscribe {
+            tokio::task::spawn_local(self.clone().subscribe_port(key, requested_port));
+        }
+
+        Ok(Some(Response::Return(0)))
+    }
+}
+
+/// Why a port subscription failed, which the supervisor tells the user, see the module's docs.
+#[derive(Debug, thiserror::Error)]
+enum SubscribeError {
+    #[error("the intproxy refused it: {0}")]
+    Refused(ResponseError),
+
+    #[error(transparent)]
+    Proxy(ProxyError),
+}
+
+/// The intproxy requests of the subscriptions.
+impl Net {
+    /// Subscribes the port of a listener in the intproxy, see the module's docs. `requested_port`
+    /// is the port that the program bound the listener to.
+    async fn subscribe_port(self: Rc<Self>, key: SubscriptionKey, requested_port: u16) {
+        let request = PortSubscribe {
+            listening_on: key.listening_on.into(),
+            subscription: self.setup.incoming_mode().subscription(key.port),
+        };
+        let failure = match self.proxy.request_in_time(request).await {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => {
+                tracing::warn!(
+                    ?key,
+                    %error,
+                    "the intproxy refused a port subscription, so the listener is local only"
+                );
+                Some(SubscribeError::Refused(error))
+            }
+            Err(error) => {
+                tracing::warn!(
+                    ?key,
+                    %error,
+                    "a port subscription failed, so the listener is local only"
+                );
+                Some(SubscribeError::Proxy(error))
+            }
+        };
+        let subscribed = failure.is_none();
+
+        // The supervisor sends the `PortUnsubscribe` below with no await after it updates the
+        // subscriptions, so that the `PortSubscribe` of a new listener of the same address can't
+        // come before the `PortUnsubscribe`.
+        let owned = match self.subscriptions().entry(key) {
+            Entry::Occupied(mut subscription) => {
+                let owned = !subscription.get().owners.is_empty();
+                if subscribed && owned {
+                    subscription.get_mut().confirmed = true;
+                } else {
+                    subscription.remove();
+                }
+                owned
+            }
+            Entry::Vacant(..) => false,
+        };
+
+        // No listener owns the subscription, but the intproxy executed it, or may still execute it
+        // after the deadline.
+        let timed_out = matches!(failure, Some(SubscribeError::Proxy(ProxyError::TimedOut)));
+        if (subscribed && !owned) || timed_out {
+            tracing::info!(?key, "undoing a port subscription that no listener owns");
+            self.proxy.notify(key.unsubscribe());
+        }
+        if !owned {
+            return;
+        }
+
+        match failure {
+            // `listen` already succeeded, so the program can't learn of the failure.
+            Some(reason) => self.status.report_to_user(&format!(
+                "failed to subscribe to port {requested_port} ({reason}), so the program's \
+                 listener on it gets no traffic from the target"
+            )),
+            None => {
+                tracing::info!(?key, "subscribed a port");
+                if let Some(warning) = self.setup.port_not_in_target(requested_port, key.port) {
+                    self.status.report_to_user(&warning.to_string());
+                }
+            }
+        }
     }
 }
