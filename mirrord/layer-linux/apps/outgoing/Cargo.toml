@@ -1,0 +1,18 @@
+[package]
+name = "layer-linux-app-outgoing"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+layer-linux-apps-common.workspace = true
+
+anyhow.workspace = true
+clap.workspace = true
+itertools.workspace = true
+libc.workspace = true
+nix.workspace = true
+strum_macros.workspace = true

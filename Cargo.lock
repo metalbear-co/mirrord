@@ -4520,6 +4520,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "layer-linux-app-outgoing"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "itertools 0.14.0",
+ "layer-linux-apps-common",
+ "libc",
+ "nix 0.31.3",
+ "strum_macros 0.27.2",
+]
+
+[[package]]
 name = "layer-linux-app-remote-files"
 version = "0.1.0"
 dependencies = [
