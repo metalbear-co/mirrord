@@ -7,9 +7,11 @@
 mod common;
 
 use std::{
+    ffi::CString,
     fs,
-    os::unix::process::CommandExt,
+    os::unix::{ffi::OsStrExt, process::CommandExt},
     path::Path,
+    process::Stdio,
     thread,
     time::{Duration, Instant},
 };
@@ -17,17 +19,38 @@ use std::{
 use common::*;
 use nix::{
     errno::Errno,
+    fcntl::OFlag,
     sys::{
         resource::{Resource, setrlimit},
-        signal::{self, SigHandler, SigSet, SigmaskHow, Signal, kill, sigprocmask},
+        signal::{self, SigHandler, SigSet, SigmaskHow, Signal, kill, killpg, sigprocmask},
+        wait::{Id, WaitPidFlag, WaitStatus, waitid, waitpid},
     },
-    unistd::Pid,
+    unistd::{AccessFlags, ForkResult, Pid, access, fork, pipe2, read, setpgid, setsid, write},
 };
 use procfs::{
     FromRead,
     process::{Process, Status},
 };
 use rstest::rstest;
+
+/// Waits up to `timeout` until the state of the wrapper changes, and returns the new state.
+///
+/// It waits with `waitid(WEXITED | WSTOPPED | WCONTINUED | WNOWAIT)`. `WNOWAIT` leaves an exit
+/// for [`Running::wait`] to reap.
+fn wait_state(pid: Pid, timeout: Duration) -> Option<WaitStatus> {
+    let flags = WaitPidFlag::WEXITED
+        | WaitPidFlag::WSTOPPED
+        | WaitPidFlag::WCONTINUED
+        | WaitPidFlag::WNOHANG
+        | WaitPidFlag::WNOWAIT;
+
+    wait_until(timeout, || {
+        match waitid(Id::Pid(pid), flags).expect("waitid") {
+            WaitStatus::StillAlive => None,
+            status => Some(status),
+        }
+    })
+}
 
 /// The mask of the signals in the format of `/proc/<pid>/status`, whose bit `n - 1` stands for the
 /// signal `n`.
@@ -147,6 +170,146 @@ fn sigterm_during_startup() {
         kill(running.pid, Signal::SIGTERM).expect("terminate the wrapper");
         running.wait().expect_signal(Signal::SIGTERM);
     }
+}
+
+/// When the program stops itself, the wrapper stops with the same signal, so that the shell sees
+/// the job stopped, and `SIGCONT` to the job resumes both.
+#[rstest]
+#[case::sigtstp("TSTP", Signal::SIGTSTP)]
+#[case::sigstop("STOP", Signal::SIGSTOP)]
+fn stop_is_mirrored(#[case] name: &str, #[case] signal: Signal) {
+    let dir = RunDir::new();
+    let running = dir.start(dir.command(["sh", "-c", &format!("kill -{name} $$; echo continued")]));
+    let pid = running.pid;
+
+    match wait_state(pid, Duration::from_secs(10)) {
+        Some(WaitStatus::Stopped(_, stop_signal)) if stop_signal == signal => {}
+        state => panic!(
+            "the wrapper should be stopped by {signal}, and its state is {state:?}\n{}",
+            running.kill()
+        ),
+    }
+    killpg(pid, Signal::SIGCONT).expect("continue the job");
+    running.wait().expect_code(0).expect_stdout("continued\n");
+}
+
+/// When the job gets `SIGTSTP` and the program ignores it, the program keeps running, and so does
+/// the wrapper.
+#[test]
+fn ignored_sigtstp_does_not_stop_the_wrapper() {
+    let dir = RunDir::new();
+    let running = dir.start(dir.command([
+        "sh",
+        "-c",
+        "trap '' TSTP; echo ready > ready; sleep 1; echo done",
+    ]));
+    let pid = running.pid;
+    wait_until(Duration::from_secs(10), || {
+        dir.path().join("ready").exists().then_some(())
+    })
+    .expect("the program didn't start");
+    killpg(pid, Signal::SIGTSTP).expect("stop the job");
+    if let Some(WaitStatus::Stopped(..)) = wait_state(pid, Duration::from_millis(500)) {
+        let _ = killpg(pid, Signal::SIGCONT);
+        panic!(
+            "the wrapper stopped, but the program ignores SIGTSTP\n{}",
+            running.wait()
+        );
+    }
+    running.wait().expect_code(0).expect_stdout("done\n");
+}
+
+/// A stopped job that its exiting shell left behind gets `SIGHUP` and `SIGCONT`, as the kernel
+/// sends to newly orphaned process groups, so it doesn't stay stopped forever.
+///
+/// The "shell" is a child of the test in a session of its own. It runs the wrapper in a process
+/// group of its own, stops the job, waits until the wrapper mirrors the stop, writes the wrapper's
+/// pid to a pipe and exits.
+#[test]
+fn stopped_job_left_by_the_shell_is_hung_up() {
+    let dir = RunDir::new();
+    let pid_file = dir.path().join("program.pid");
+    let script = format!(
+        "echo $$ > '{}'; exec sleep 30",
+        pid_file.to_str().expect("a UTF-8 path")
+    );
+
+    // The test prepares everything that the "shell" needs before the fork, because the child of the
+    // multithreaded test may only make async-signal-safe calls.
+    let cli = CString::new(cli().as_os_str().as_bytes()).unwrap();
+    let args = [
+        cli.clone(),
+        CString::new("layer-linux").unwrap(),
+        CString::new("wrapper").unwrap(),
+        CString::new("--").unwrap(),
+        CString::new("sh").unwrap(),
+        CString::new("-c").unwrap(),
+        CString::new(script).unwrap(),
+    ];
+    let mut argv: Vec<*const libc::c_char> = args.iter().map(|arg| arg.as_ptr()).collect();
+    argv.push(std::ptr::null());
+    let pid_file_c = CString::new(pid_file.as_os_str().as_bytes()).unwrap();
+
+    // The test's write end is closed at the end of the block, so that the read below ends when the
+    // shell exits without writing.
+    let (read_end, shell) = {
+        let (read_end, write_end) = pipe2(OFlag::O_CLOEXEC).expect("pipe2");
+        // SAFETY: the child makes async-signal-safe calls only, and never returns.
+        match unsafe { fork() }.expect("fork") {
+            ForkResult::Parent { child } => (read_end, child),
+            ForkResult::Child => unsafe {
+                // The "shell" starts a session of its own, like a terminal's shell, so that the
+                // process that adopts the wrapper once the shell exits, maybe the test, isn't in
+                // the job's session.
+                let _ = setsid();
+                let job = match fork() {
+                    Ok(ForkResult::Child) => {
+                        let _ = setpgid(Pid::from_raw(0), Pid::from_raw(0));
+                        // Not nix's `execv`, which allocates.
+                        libc::execv(cli.as_ptr(), argv.as_ptr());
+                        libc::_exit(127);
+                    }
+                    Ok(ForkResult::Parent { child }) => child,
+                    Err(..) => libc::_exit(1),
+                };
+                let _ = setpgid(job, job);
+
+                let pause = libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: 10_000_000,
+                };
+                for _ in 0..1000 {
+                    if access(pid_file_c.as_c_str(), AccessFlags::F_OK).is_ok() {
+                        break;
+                    }
+                    libc::nanosleep(&pause, std::ptr::null_mut());
+                }
+
+                let _ = killpg(job, Signal::SIGTSTP);
+                let wrapper = match waitpid(job, Some(WaitPidFlag::WUNTRACED)) {
+                    Ok(WaitStatus::Stopped(..)) => job.as_raw(),
+                    _ => -1,
+                };
+                let _ = write(&write_end, &wrapper.to_ne_bytes());
+                libc::_exit(0);
+            },
+        }
+    };
+
+    let mut wrapper = [0; 4];
+    let received = read(&read_end, &mut wrapper);
+    let wrapper = Pid::from_raw(libc::pid_t::from_ne_bytes(wrapper));
+    waitpid(shell, None).expect("wait for the shell");
+    assert_eq!(received, Ok(4), "the shell should write the wrapper's pid");
+    assert!(wrapper.as_raw() > 0, "the job didn't stop");
+    let program = read_pid(&pid_file);
+
+    let hung_up = wait_dead(program) && wait_dead(wrapper);
+    if !hung_up {
+        kill_tree(wrapper);
+        let _ = kill(program, Signal::SIGKILL);
+    }
+    assert!(hung_up, "the orphaned stopped job wasn't hung up");
 }
 
 /// The program gets the `ITIMER_REAL` that the wrapper inherited, so that it can cancel the timer,
@@ -309,6 +472,35 @@ fn dispositions_are_restored(#[case] ignored: &'static [Signal]) {
     );
 }
 
+/// When the program dies while it's stopped, the supervisor wakes the wrapper, which mirrored the
+/// stop, to report the death. Otherwise the wrapper would stay stopped, because nothing continues
+/// the job.
+#[test]
+fn program_killed_while_stopped_ends_the_wrapper() {
+    let dir = RunDir::new();
+    let pid_file = dir.path().join("program.pid");
+    let script = format!(
+        "echo $$ > '{}'; kill -STOP $$; echo continued",
+        pid_file.to_str().expect("a UTF-8 path")
+    );
+    let running = dir.start(dir.command(["sh", "-c", &script]));
+
+    match wait_state(running.pid, Duration::from_secs(10)) {
+        Some(WaitStatus::Stopped(_, Signal::SIGSTOP)) => {}
+        state => panic!(
+            "the wrapper should be stopped by SIGSTOP, and its state is {state:?}\n{}",
+            running.kill()
+        ),
+    }
+    let program = read_pid(&pid_file);
+    kill(program, Signal::SIGKILL).expect("kill the program");
+
+    running
+        .wait()
+        .expect_signal(Signal::SIGKILL)
+        .expect_stdout("");
+}
+
 /// When something kills the wrapper, as an IDE does when it stops the program with `SIGKILL`, the
 /// supervisor kills the program, as the signal would have without the layer.
 #[test]
@@ -406,5 +598,65 @@ fn signal_mask_is_inherited() {
     assert_eq!(
         mask, expected,
         "the blocked signals are {mask:#x}, which should be {expected:#x}\n{outcome}"
+    );
+}
+
+/// A job that is orphaned from the start, like one that `setsid` runs, doesn't stop on `SIGTSTP`,
+/// as without the layer, because the kernel discards `SIGTSTP` in an orphaned process group.
+#[test]
+fn orphaned_job_ignores_sigtstp() {
+    let dir = RunDir::new();
+    // The command doesn't come from `RunDir::command`, whose process group of its own would keep
+    // `setsid` from working.
+    let mut command = wrapper(["sh", "-c", "kill -TSTP $$; echo continued"]);
+    command
+        .current_dir(dir.path())
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(dir.path().join("stdout")).unwrap())
+        .stderr(fs::File::create(dir.path().join("stderr")).unwrap());
+    // SAFETY: the hook only makes an async-signal-safe call.
+    unsafe {
+        command.pre_exec(|| {
+            setsid()?;
+            Ok(())
+        });
+    }
+
+    dir.start(command)
+        .timeout(Duration::from_secs(10))
+        .wait()
+        .expect_code(0)
+        .expect_stdout("continued\n");
+}
+
+/// A process of the program that is stopped after its process group has become orphaned stays
+/// stopped, as without the layer, because the kernel sends `SIGHUP` and `SIGCONT` only to a group
+/// that becomes orphaned while it has stopped members.
+#[test]
+fn later_stop_in_an_orphaned_job_is_kept() {
+    let dir = RunDir::new();
+    let pid_file = dir.path().join("daemon.pid");
+    let script = format!(
+        "sleep 30 & echo $! > '{}'",
+        pid_file.to_str().expect("a UTF-8 path")
+    );
+    // The job, the wrapper's process group, is orphaned once the wrapper exits.
+    dir.run(dir.command(["sh", "-c", &script])).expect_code(0);
+    let daemon = read_pid(&pid_file);
+
+    kill(daemon, Signal::SIGSTOP).expect("stop the daemon");
+    let stopped = wait_until(Duration::from_secs(10), || {
+        (state(daemon) == Some('T')).then_some(())
+    });
+    // Nothing happens that the test could wait for, so it waits longer than a `SIGHUP` and a
+    // `SIGCONT` would take to reach the daemon.
+    thread::sleep(Duration::from_secs(2));
+    let state = state(daemon);
+    let _ = kill(daemon, Signal::SIGKILL);
+    assert!(stopped.is_some(), "the daemon didn't stop");
+    assert_eq!(
+        state,
+        Some('T'),
+        "the stopped daemon was continued or killed"
     );
 }
