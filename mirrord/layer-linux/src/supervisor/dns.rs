@@ -15,6 +15,29 @@
 //! change replaces several things together: the real nameservers that the magic ones stand for,
 //! the search domains, the mocked `resolv.conf`, and the nameservers whose traffic stays local
 //! (see [`RealResolvConf`]).
+//!
+//! # Answers
+//!
+//! The name of a question is always fully qualified, because the resolver has already appended
+//! the program's search domains: `db` arrives as `db.example.internal.`, and then as `db.`, which
+//! is also how a lookup of `db.` arrives. The server sends a name to the remote without the final
+//! dot, so that the remote's resolver appends the pod's search domains, as it does to the names of
+//! `getaddrinfo` in the `LD_PRELOAD` layer. The short names of the cluster, like `my-service` or
+//! `my-service.namespace`, resolve only through these domains. So a lookup of `db.` may resolve to
+//! `db.<namespace>.svc.cluster.local`, because the question can't tell it from the resolver's last
+//! attempt for `db`. A name in one of the program's search domains keeps its final dot, because
+//! the pod's search domains never apply to it: the resolver built it from a search domain, or the
+//! program looks up a name of its own network.
+//!
+//! The program's search domains are those of `resolv.conf`, or those of `LOCALDOMAIN`, which
+//! replace them for a process in glibc. The supervisor only knows the `LOCALDOMAIN` that the
+//! program starts with, not the one of a process that changes it. So the filters of
+//! `feature.network.dns` don't match the names with the domains of a changed `LOCALDOMAIN`
+//! appended (see [`Resolver::goes_remote`]).
+//!
+//! A query doesn't carry the port that the program connects to, so the server checks the names
+//! with the port 0, like the `LD_PRELOAD` layer checks those of a `getaddrinfo` without a service:
+//! a filter of `feature.network.dns` with a port, like `db:5432`, never matches.
 
 use std::{
     cell::RefCell,
@@ -35,10 +58,22 @@ use anyhow::Context;
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use hickory_proto::{
-    op::{Header, MessageType},
+    op::{Header, Message, MessageType, OpCode, Query},
+    rr::{DNSClass, RecordType},
     serialize::binary::BinDecodable,
 };
 use itertools::Itertools;
+use mirrord_config::{
+    feature::network::{
+        dns::{DnsConfig, DnsFilterConfig},
+        filter::AddressFilter,
+    },
+    util::VecOrSingle,
+};
+use mirrord_layer_lib::{
+    setup::{LayerSetup, SetupError},
+    socket::dns_selector::DnsSelector,
+};
 use nix::{
     fcntl::{FcntlArg, SealFlag, fcntl},
     net::if_::if_nametoindex,
@@ -414,6 +449,43 @@ impl MockResolvConf {
     }
 }
 
+/// The selector of `feature.network.dns`, with the names of its filters in lowercase and without
+/// a final dot.
+///
+/// [`DnsSelector`] compares the names exactly, which suits the names that the `LD_PRELOAD` layer
+/// gets from `getaddrinfo`. But DNS names are case-insensitive, and a filter like
+/// `Printer.Example.` names the same host as `printer.example`. So the server checks the names of
+/// the queries in the same form, see [`Resolver::goes_remote`].
+fn normalized_selector(dns: &DnsConfig) -> Result<DnsSelector, SetupError> {
+    let normalize = |filters: &VecOrSingle<String>| {
+        let filters = filters
+            .iter()
+            .map(|filter| match filter.parse::<AddressFilter>() {
+                Ok(AddressFilter::Name(name, port)) => {
+                    let name = name.trim_end_matches('.').to_ascii_lowercase();
+                    // A name of dots alone would become empty, and the filter would then match
+                    // only by its port.
+                    if name.is_empty() {
+                        filter.clone()
+                    } else {
+                        AddressFilter::Name(name, port).to_string()
+                    }
+                }
+                _ => filter.clone(),
+            })
+            .collect();
+        VecOrSingle::Multiple(filters)
+    };
+    let mut dns = dns.clone();
+    dns.filter = match &dns.filter {
+        Some(DnsFilterConfig::Local(filters)) => Some(DnsFilterConfig::Local(normalize(filters))),
+        Some(DnsFilterConfig::Remote(filters)) => Some(DnsFilterConfig::Remote(normalize(filters))),
+        None => None,
+    };
+
+    DnsSelector::try_from(&dns)
+}
+
 /// The codec of DNS over TCP, whose messages have a 2-byte length prefix (RFC 1035 4.2.2).
 fn tcp_codec() -> LengthDelimitedCodec {
     LengthDelimitedCodec::builder()
@@ -427,6 +499,121 @@ fn tcp_codec() -> LengthDelimitedCodec {
 enum Transport {
     Udp,
     Tcp,
+}
+
+/// What the endpoints of the server share.
+struct ServerState {
+    /// The selector of `feature.network.dns`, see [`normalized_selector`].
+    selector: DnsSelector,
+
+    /// The real `resolv.conf`, with the real nameservers that the magic ones stand for, the
+    /// program's search domains, and the timeout of the forwards.
+    resolv_conf: Rc<RealResolvConf>,
+
+    /// The search domains of the program's `LOCALDOMAIN`, see the module's docs.
+    local_domain: Vec<String>,
+}
+
+impl ServerState {
+    /// The program's search domains with the configuration `conf`, in lowercase and without the
+    /// final dot, see the module's docs.
+    fn search_domains(&self, conf: &ResolvConf) -> Vec<String> {
+        conf.search
+            .iter()
+            .chain(&self.local_domain)
+            .map(|domain| domain.trim_end_matches('.').to_ascii_lowercase())
+            .filter(|domain| !domain.is_empty())
+            .collect()
+    }
+}
+
+/// Answers the queries to the magic nameservers.
+struct Resolver {
+    /// The configuration, whose `feature.network.dns` decides which names go to the remote.
+    setup: &'static LayerSetup,
+
+    state: Rc<ServerState>,
+}
+
+impl Resolver {
+    /// Returns the question of the query when the remote answers it: a single question of an
+    /// address whose name goes to the remote, see [`Self::goes_remote`]. `search` holds the
+    /// program's search domains, see [`ServerState::search_domains`].
+    fn remote_question<'a>(&self, query: &'a Message, search: &[String]) -> Option<&'a Query> {
+        if query.metadata.op_code != OpCode::Query {
+            return None;
+        }
+        let [question] = query.queries.as_slice() else {
+            return None;
+        };
+        if !matches!(question.query_type(), RecordType::A | RecordType::AAAA)
+            || !matches!(question.query_class(), DNSClass::IN | DNSClass::ANY)
+        {
+            return None;
+        }
+
+        let name = question.name().to_ascii();
+
+        self.goes_remote(name.strip_suffix('.').unwrap_or(&name), search)
+            .then_some(question)
+    }
+
+    /// Whether `feature.network.dns` sends `name` to the remote, as the `LD_PRELOAD` layer decides
+    /// for the names of `getaddrinfo`, see [`DnsSelector::check_query`]. The server checks the
+    /// names with the port 0, see the module's docs.
+    ///
+    /// DNS names are case-insensitive, and a query of a fully qualified name may end with a dot,
+    /// so the server checks the name in lowercase and without the final dot, against the filters
+    /// in the same form, see [`normalized_selector`].
+    ///
+    /// A filter also matches a name with one of the program's search domains (`search`, see
+    /// [`ServerState::search_domains`]) appended. The program's resolver appends these domains to
+    /// the names that it looks up, but the `LD_PRELOAD` layer gets the names without them. For
+    /// example, with `local: ["printer"]` and `search home.lan`, the query of `printer.home.lan`
+    /// stays local.
+    ///
+    /// [`DnsSelector::check_query`]: mirrord_layer_lib::socket::dns_selector::DnsSelector::check_query
+    fn goes_remote(&self, name: &str, search: &[String]) -> bool {
+        if !self.setup.remote_dns_enabled() {
+            return false;
+        }
+
+        let name = name.trim_end_matches('.').to_ascii_lowercase();
+        let selector = &self.state.selector;
+        let stripped = search.iter().filter_map(|domain| {
+            name.strip_suffix(domain.as_str())?
+                .strip_suffix('.')
+                .filter(|stripped| !stripped.is_empty())
+        });
+        let mut remote = std::iter::once(name.as_str())
+            .chain(stripped)
+            .map(|name| selector.check_query(name, 0).is_ok());
+        // A `remote` filter sends what it matches to the remote, and the others keep what they
+        // match local.
+        match &self.setup.layer_config().feature.network.dns.filter {
+            Some(DnsFilterConfig::Remote(..)) => remote.any(|remote| remote),
+            _ => remote.all(|remote| remote),
+        }
+    }
+}
+
+/// The name that the server sends to the remote for the program's `name`, which has no final dot:
+/// with the final dot when the name is in one of the program's search domains (`search`, see
+/// [`ServerState::search_domains`]), and without it otherwise, so that the remote's resolver
+/// appends the pod's search domains, see the module's docs.
+fn remote_node(name: &str, search: &[String]) -> String {
+    let lowercase = name.to_ascii_lowercase();
+    let absolute = search.iter().any(|domain| {
+        lowercase
+            .strip_suffix(domain.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    });
+
+    if absolute {
+        format!("{name}.")
+    } else {
+        name.to_owned()
+    }
 }
 
 /// Whether the raw message is a response with the given id.
