@@ -2,6 +2,7 @@
 use std::{
     collections::HashSet,
     env::{self, temp_dir},
+    ffi::OsString,
     io,
     ops::Not,
     path::{Path, PathBuf},
@@ -702,17 +703,36 @@ impl MirrordCi {
     /// Very similar to to how `mirrord exec` behaves, except that here we `spawn` a child process
     /// that'll keep running, and for background commands we store its process group in
     /// [`MirrordCiStore`] so we can terminate it and its descendants later.
+    ///
+    /// When `wrapper_args` is `Some`, the child is this executable, which runs the program under
+    /// the seccomp layer's wrapper with the arguments that `wrapper_args` returns for the number of
+    /// a descriptor of a pipe (see `layer_linux::wrapper_args`), as `exec` does. `ci start` then
+    /// fails when the program can't be executed, as it does without the wrapper, or when the layer
+    /// fails before it executes the program, which the pipe tells (see the wrapper's
+    /// `--exec-errno-fd` in `mirrord_layer_linux::Role`).
     #[cfg(not(target_os = "windows"))]
-    #[tracing::instrument(level = Level::TRACE, skip(progress), err)]
-    pub(super) async fn prepare_command<P: Progress>(
+    #[tracing::instrument(
+        level = Level::TRACE,
+        skip(progress, wrapper_args),
+        fields(runs_wrapper = wrapper_args.is_some()),
+        err
+    )]
+    pub(super) async fn prepare_command<P: Progress, W: IntoIterator<Item = OsString>>(
         self,
         progress: &mut P,
         binary_path: &Path,
         binary_args: &[String],
         env_vars: &crate::process_env::ProcessEnv,
         ci_config: &CiConfig,
+        wrapper_args: Option<impl FnOnce(Option<std::os::fd::RawFd>) -> W>,
     ) -> CiResult<()> {
-        use nix::libc::{SIGINT, SIGKILL, SIGTERM};
+        use std::os::fd::{AsRawFd, OwnedFd};
+
+        use nix::{
+            fcntl::{FcntlArg, FdFlag, fcntl},
+            libc::{SIGINT, SIGKILL, SIGTERM},
+        };
+        use tokio::{io::AsyncReadExt, net::unix::pipe};
 
         let binary = binary_path
             .file_name()
@@ -724,27 +744,105 @@ impl MirrordCi {
         let ci_run_output_dir =
             Self::create_run_output_dir(progress, binary_path, ci_config).await?;
 
-        let mut command = resolve_tokio_command(binary_path);
-        // `env_vars` is the program's whole environment. It lacks the variables of
-        // `feature.env.unset`, which this process may still have.
-        command
-            .args(binary_args.iter().skip(1))
-            .env_clear()
-            .envs(env_vars)
-            .stdin(Stdio::null())
-            .stdout(File::create(ci_run_output_dir.join("stdout"))?)
-            .stderr(File::create(ci_run_output_dir.join("stderr"))?)
-            .kill_on_drop(false);
+        // The block drops the command once the child is spawned, which closes this process's copy
+        // of the pipe's write end. Otherwise the read of the pipe below would never end.
+        let (mut child, exec_errno) = {
+            // The wrapper starts even when the program can't be executed, so the supervisor's
+            // child reports on this pipe whether it executes the program. The pipe's write end
+            // lives in the command's hook, which lets the wrapper inherit it.
+            let (mut command, pipe) = match wrapper_args {
+                Some(wrapper_args) => {
+                    let (reader, writer) = io::pipe()?;
+                    let writer = OwnedFd::from(writer);
+                    let mut command = resolve_tokio_command(env::current_exe()?);
+                    command.args(wrapper_args(Some(writer.as_raw_fd())));
+                    (command, Some((reader, writer)))
+                }
+                None => {
+                    let mut command = resolve_tokio_command(binary_path);
+                    command.args(binary_args.iter().skip(1));
+                    (command, None)
+                }
+            };
 
-        let mut child = self
-            .spawn_user_command(
-                progress,
-                &mut command,
-                &binary,
-                binary_args,
-                MirrordCiStore::LOCK_TIMEOUT,
-            )
-            .await?;
+            // `env_vars` is the program's whole environment. It lacks the variables of
+            // `feature.env.unset`, which this process may still have.
+            command
+                .env_clear()
+                .envs(env_vars)
+                .stdin(Stdio::null())
+                .stdout(File::create(ci_run_output_dir.join("stdout"))?)
+                .stderr(File::create(ci_run_output_dir.join("stderr"))?)
+                .kill_on_drop(false);
+
+            let exec_errno = pipe.map(|(reader, writer)| {
+                // SAFETY: the hook only makes an async-signal-safe call. It owns the write end,
+                // which `io::pipe` creates with `FD_CLOEXEC`, and lets the wrapper inherit it.
+                unsafe {
+                    command.pre_exec(move || {
+                        fcntl(&writer, FcntlArg::F_SETFD(FdFlag::empty()))?;
+                        Ok(())
+                    });
+                }
+
+                reader
+            });
+
+            let child = self
+                .spawn_user_command(
+                    progress,
+                    &mut command,
+                    &binary,
+                    binary_args,
+                    MirrordCiStore::LOCK_TIMEOUT,
+                )
+                .await?;
+
+            (child, exec_errno)
+        };
+
+        // The format of the report is in the docs of the wrapper's `--exec-errno-fd`.
+        if let Some(exec_errno) = exec_errno {
+            let mut report = Vec::new();
+            pipe::Receiver::from_owned_fd(exec_errno.into())?
+                .read_to_end(&mut report)
+                .await?;
+
+            let failure = match *report.as_slice() {
+                [_executing] => None,
+                [_executing, a, b, c, d] => {
+                    Some(io::Error::from_raw_os_error(i32::from_ne_bytes([a, b, c, d])).to_string())
+                }
+                _ => Some(format!(
+                    "the seccomp layer failed before it executed the program, see {}",
+                    ci_run_output_dir.join("stderr").display()
+                )),
+            };
+
+            if let Some(failure) = failure {
+                progress.failure(Some(&failure));
+                // The program never ran, and its process group ends with the wrapper, so
+                // `mirrord ci stop` must not signal the group's id, which another process may
+                // get later.
+                if !self.ci_common_args.foreground
+                    && let Some(process_group) = child.id()
+                {
+                    MirrordCiStore::update(
+                        &self.session_dir,
+                        MirrordCiStore::LOCK_TIMEOUT,
+                        |store| {
+                            store.user_process_groups.remove(&process_group);
+                        },
+                    )
+                    .await?;
+                }
+
+                return Err(CiError::BinaryExecuteFailed(
+                    binary.to_string(),
+                    binary_args.to_vec(),
+                ));
+            }
+        }
 
         let child_pid = child
             .id()
@@ -893,6 +991,7 @@ impl MirrordCi {
         binary_args: &[String],
         env_vars: &crate::process_env::ProcessEnv,
         ci_config: &CiConfig,
+        wrapper_args: Option<impl IntoIterator<Item = OsString>>,
     ) -> CiResult<()> {
         unimplemented!("Not supported on windows.");
     }
