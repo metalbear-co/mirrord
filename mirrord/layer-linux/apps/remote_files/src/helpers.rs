@@ -7,6 +7,7 @@ pub mod dir_writes;
 pub mod open_path;
 pub mod open_trunc_append;
 pub mod openat_during_close;
+pub mod uname_child;
 pub mod xattr_sizes;
 
 /// Prints `<call> OK` when `result` is a success, and `<call> ERR <errno name>` otherwise, and
