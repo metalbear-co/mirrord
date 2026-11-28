@@ -1,5 +1,7 @@
 use core::assert_matches;
 use std::{
+    collections::HashMap,
+    io,
     net::SocketAddr,
     path::{Path, PathBuf},
     str::FromStr,
@@ -19,9 +21,12 @@ use mirrord_intproxy::{
 };
 use mirrord_protocol::{
     ClientMessage, ConnectionId, DaemonCodec, DaemonMessage, FileRequest, FileResponse, Payload,
+    ResponseError,
     file::{
-        AccessFileRequest, AccessFileResponse, MetadataInternal, OpenFileRequest,
-        OpenOptionsInternal, ReadFileRequest, SeekFromInternal, XstatFsResponseV2, XstatRequest,
+        AccessFileRequest, AccessFileResponse, CloseDirRequest, CloseFileRequest, DirEntryInternal,
+        FdOpenDirRequest, GetDEnts64Request, GetDEnts64Response, MetadataInternal, OpenDirResponse,
+        OpenFileRequest, OpenOptionsInternal, ReadDirBatchRequest, ReadDirBatchResponse,
+        ReadFileRequest, ReadLinkFileRequest, SeekFromInternal, XstatFsResponseV2, XstatRequest,
         XstatResponse,
     },
     outgoing::{
@@ -40,16 +45,33 @@ use tokio::{
 
 use crate::Layer;
 
+/// The file type of a directory in [`MetadataInternal::mode`], which holds an `st_mode` of Linux,
+/// where the agent runs.
+const S_IFDIR: u32 = 0o040000;
+
+/// The file type of a regular file in [`MetadataInternal::mode`], see [`S_IFDIR`].
+const S_IFREG: u32 = 0o100000;
+
+/// A remote file, by the path or by the remote descriptor that a stat names it by.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum RemoteFile {
+    Path(PathBuf),
+
+    Fd(u64),
+}
+
 pub struct TestIntProxy {
     codec: Framed<TcpStream, DaemonCodec>,
     num_connections: u64,
 
-    /// The layer that the app runs under.
-    #[expect(
-        dead_code,
-        reason = "the seccomp layer sends the agent no requests to expect"
-    )]
+    /// The layer that the app runs under, which decides which sequences of requests the
+    /// expectations accept.
     layer: Layer,
+
+    /// The metadata of the remote files that the test has set up, or has seen the app create, such
+    /// as a directory that the app made. [`Self::consume_xstats`] answers the stats of these files
+    /// with it.
+    files: HashMap<RemoteFile, MetadataInternal>,
 }
 
 impl TestIntProxy {
@@ -58,7 +80,8 @@ impl TestIntProxy {
         Self::for_layer(listener, config, Layer::Preload).await
     }
 
-    /// Starts the intproxy for an app under `layer`.
+    /// Starts the intproxy for an app under `layer`, which decides which sequences of requests
+    /// the expectations accept, see [`Self::try_recv`].
     pub async fn for_layer(listener: TcpListener, config: Option<&Path>, layer: Layer) -> Self {
         let fake_agent_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let fake_agent_address = fake_agent_listener.local_addr().unwrap();
@@ -109,6 +132,7 @@ impl TestIntProxy {
             codec,
             num_connections: 0,
             layer,
+            files: HashMap::new(),
         }
     }
 
@@ -450,7 +474,7 @@ impl TestIntProxy {
     pub async fn expect_file_open_with_read_flag(&mut self, file_name: &str, fd: u64) {
         // Verify the app tries to open the expected file.
         assert_matches!(
-            self.recv().await,
+            self.recv_after_seccomp_stats().await,
             ClientMessage::FileRequest(FileRequest::Open(
                 mirrord_protocol::file::OpenFileRequest {
                     path,
@@ -488,25 +512,47 @@ impl TestIntProxy {
 
     /// Verify layer hooks an `open` of file `file_name` with given open options, send back answer
     /// with given `fd`.
+    ///
+    /// When `open_options` may create the file, the seccomp layer first tries to create it with
+    /// `create_new`, to learn whether the open creates the file and so must give it the app's
+    /// mode. This answers that the file exists, so the seccomp layer then opens the existing file
+    /// with `open_options`.
     pub async fn expect_file_open_with_options(
         &mut self,
         file_name: &str,
         fd: u64,
         open_options: OpenOptionsInternal,
     ) {
+        let open = |open_options| {
+            ClientMessage::FileRequest(FileRequest::Open(OpenFileRequest {
+                path: file_name.into(),
+                open_options,
+            }))
+        };
+        let exclusive = OpenOptionsInternal {
+            write: true,
+            truncate: false,
+            create: false,
+            create_new: true,
+            ..open_options
+        };
+
         // Consume xstat calls, if any.
-        let message = self.consume_xstats().await;
+        let mut message = self.consume_xstats().await;
+        if self.layer != Layer::Preload
+            && open_options.create
+            && !open_options.create_new
+            && message == open(exclusive)
+        {
+            self.send(DaemonMessage::File(FileResponse::Open(Err(
+                ResponseError::from(io::Error::from_raw_os_error(libc::EEXIST)),
+            ))))
+            .await;
+            message = self.consume_xstats().await;
+        }
 
         // Verify the app tries to open the expected file.
-        assert_eq!(
-            message,
-            ClientMessage::FileRequest(FileRequest::Open(
-                mirrord_protocol::file::OpenFileRequest {
-                    path: file_name.to_owned().into(),
-                    open_options,
-                }
-            ))
-        );
+        assert_eq!(message, open(open_options));
 
         // Answer open.
         self.codec
@@ -515,6 +561,138 @@ impl TestIntProxy {
             )))
             .await
             .unwrap();
+    }
+
+    /// Expects the layer's read-only open of the directory `dir_name`, and answers it with the
+    /// remote descriptor `fd`.
+    ///
+    /// The seccomp layer stats the path before it opens it, to learn the file type, so this
+    /// answers that the path is a directory.
+    pub async fn expect_dir_open(&mut self, dir_name: &str, fd: u64) {
+        let directory = MetadataInternal {
+            mode: S_IFDIR | 0o755,
+            ..Default::default()
+        };
+        self.files
+            .insert(RemoteFile::Path(dir_name.into()), directory);
+        self.files.insert(RemoteFile::Fd(fd), directory);
+
+        self.expect_file_open_for_reading(dir_name, fd).await
+    }
+
+    /// Serves the app's listing of the remote directory `dir_name`, which holds `entries`, under
+    /// the remote descriptor `fd`, until the app closes the directory.
+    ///
+    /// The `LD_PRELOAD` layer reads the entries of a Go program's `getdents64` with
+    /// [`FileRequest::GetDEnts64`], until a read returns none. Otherwise, the layer opens a stream
+    /// of the directory with [`FileRequest::FdOpenDir`], and the intproxy reads the stream's entries
+    /// with [`FileRequest::ReadDirBatch`].
+    ///
+    /// The seccomp layer may close the stream and the directory only once the app has exited. So
+    /// after the entries, this serves the listing until the intproxy is gone, see
+    /// [`Self::answer_dir_end`].
+    pub async fn expect_dir_listing(
+        &mut self,
+        dir_name: &str,
+        fd: u64,
+        entries: Vec<DirEntryInternal>,
+    ) {
+        /// The remote descriptor of the directory stream that this gives the seccomp layer.
+        const DIR_STREAM_FD: u64 = 0xd1e;
+
+        self.expect_dir_open(dir_name, fd).await;
+
+        match self.consume_xstats().await {
+            ClientMessage::FileRequest(FileRequest::GetDEnts64(GetDEnts64Request {
+                remote_fd,
+                ..
+            })) if remote_fd == fd => {
+                let result_size: u64 = entries
+                    .iter()
+                    .map(|entry| u64::from(entry.get_d_reclen64()))
+                    .sum();
+                self.send(DaemonMessage::File(FileResponse::GetDEnts64(Ok(
+                    GetDEnts64Response {
+                        fd,
+                        entries,
+                        result_size,
+                    },
+                ))))
+                .await;
+
+                // The caller reads until a read returns no entries.
+                assert_matches!(
+                    self.recv().await,
+                    ClientMessage::FileRequest(FileRequest::GetDEnts64(GetDEnts64Request {
+                        remote_fd,
+                        ..
+                    })) if remote_fd == fd
+                );
+                self.send(DaemonMessage::File(FileResponse::GetDEnts64(Ok(
+                    GetDEnts64Response {
+                        fd,
+                        entries: Vec::new(),
+                        result_size: 0,
+                    },
+                ))))
+                .await;
+                self.expect_file_close(fd).await;
+            }
+            ClientMessage::FileRequest(FileRequest::FdOpenDir(FdOpenDirRequest { remote_fd }))
+                if remote_fd == fd =>
+            {
+                self.send(DaemonMessage::File(FileResponse::OpenDir(Ok(
+                    OpenDirResponse { fd: DIR_STREAM_FD },
+                ))))
+                .await;
+
+                assert_matches!(
+                    self.consume_xstats().await,
+                    ClientMessage::FileRequest(FileRequest::ReadDirBatch(ReadDirBatchRequest {
+                        remote_fd: DIR_STREAM_FD,
+                        ..
+                    }))
+                );
+                self.send(DaemonMessage::File(FileResponse::ReadDirBatch(Ok(
+                    ReadDirBatchResponse {
+                        fd: DIR_STREAM_FD,
+                        dir_entries: entries,
+                    },
+                ))))
+                .await;
+                self.answer_dir_end(fd, DIR_STREAM_FD).await;
+            }
+            other => panic!("expected a listing of {dir_name}, got {other:?}"),
+        }
+    }
+
+    /// Answers the app's further reads of the stream `stream_fd` of the remote directory `fd` with
+    /// no entries, until the intproxy is gone. Accepts the closes of the stream and of the
+    /// directory, which the seccomp layer sends once the app has exited, if the app doesn't close
+    /// them itself.
+    pub async fn answer_dir_end(&mut self, fd: u64, stream_fd: u64) {
+        while let Some(message) = self.try_consume_xstats().await {
+            match message {
+                ClientMessage::FileRequest(FileRequest::ReadDirBatch(ReadDirBatchRequest {
+                    remote_fd,
+                    ..
+                })) if remote_fd == stream_fd => {
+                    self.send(DaemonMessage::File(FileResponse::ReadDirBatch(Ok(
+                        ReadDirBatchResponse {
+                            fd: stream_fd,
+                            dir_entries: Vec::new(),
+                        },
+                    ))))
+                    .await;
+                }
+                ClientMessage::FileRequest(FileRequest::CloseDir(CloseDirRequest {
+                    remote_fd,
+                })) if remote_fd == stream_fd => {}
+                ClientMessage::FileRequest(FileRequest::Close(CloseFileRequest { fd: closed }))
+                    if closed == fd => {}
+                other => panic!("expected the end of a directory listing, got {other:?}"),
+            }
+        }
     }
 
     /// Handles an app trying to call `libc::rename` on a path.
@@ -545,7 +723,7 @@ impl TestIntProxy {
     pub async fn expect_file_open_with_whatever_options(&mut self, file_name: &str, fd: u64) {
         // Verify the app tries to open the expected file.
         assert_matches!(
-            self.recv().await,
+            self.recv_after_seccomp_stats().await,
             ClientMessage::FileRequest(FileRequest::Open(
                 mirrord_protocol::file::OpenFileRequest {
                     path,
@@ -588,13 +766,37 @@ impl TestIntProxy {
     }
 
     /// Makes a [`FileRequest::MakeDir`] and answers it.
+    ///
+    /// The `LD_PRELOAD` layer sends the app's mode as it is, for the agent's umask to apply, so the
+    /// mode must be `expected_mode`. The seccomp layer applies the app's umask to the mode, as the
+    /// kernel does, so the mode may lack bits of `expected_mode`. The seccomp layer then checks the
+    /// mode of the directory with a stat, which [`Self::consume_xstats`] answers with the mode of
+    /// the request.
     pub async fn expect_make_dir(&mut self, expected_dir_name: &str, expected_mode: u32) {
         // Expecting `mkdir` call with path.
-        assert_matches!(
-            self.recv().await,
-            ClientMessage::FileRequest(FileRequest::MakeDir(
-                mirrord_protocol::file::MakeDirRequest { pathname, mode }
-            )) if pathname.to_str().unwrap() == expected_dir_name && mode == expected_mode
+        let message = self.recv().await;
+        let ClientMessage::FileRequest(FileRequest::MakeDir(
+            mirrord_protocol::file::MakeDirRequest { pathname, mode },
+        )) = message
+        else {
+            panic!("expected a `MakeDir` of {expected_dir_name}, got {message:?}");
+        };
+        assert_eq!(pathname, Path::new(expected_dir_name));
+        if self.layer == Layer::Preload {
+            assert_eq!(mode, expected_mode);
+        } else {
+            assert_eq!(
+                mode & !expected_mode,
+                0,
+                "the mode {mode:o} has bits that {expected_mode:o} lacks"
+            );
+        }
+        self.files.insert(
+            RemoteFile::Path(pathname),
+            MetadataInternal {
+                mode: S_IFDIR | mode,
+                ..Default::default()
+            },
         );
 
         // Answer `mkdir`.
@@ -652,11 +854,13 @@ impl TestIntProxy {
     pub async fn expect_remove_dir(&mut self, expected_dir_name: &str) {
         // Expecting `rmdir` call with path.
         assert_matches!(
-            self.recv().await,
+            self.recv_after_seccomp_stats().await,
             ClientMessage::FileRequest(FileRequest::RemoveDir(
                 mirrord_protocol::file::RemoveDirRequest { pathname }
             )) if pathname.to_str().unwrap() == expected_dir_name
         );
+        self.files
+            .remove(&RemoteFile::Path(expected_dir_name.into()));
 
         // Answer `rmdir`.
         self.codec
@@ -687,7 +891,7 @@ impl TestIntProxy {
     /// Verify the layer hooks a read of `expected_fd`, return buffer size.
     pub async fn expect_only_file_read(&mut self, expected_fd: u64) -> u64 {
         // Verify the app reads the file.
-        Self::expect_message_file_read(self.codec.next().await.unwrap().unwrap(), expected_fd).await
+        Self::expect_message_file_read(self.recv().await, expected_fd).await
     }
 
     pub async fn answer_file_open(&mut self) {
@@ -807,11 +1011,12 @@ impl TestIntProxy {
     /// Read next layer message and verify it's a close request.
     pub async fn expect_file_close(&mut self, fd: u64) {
         assert_eq!(
-            self.codec.next().await.unwrap().unwrap(),
+            self.recv().await,
             ClientMessage::FileRequest(FileRequest::Close(
                 mirrord_protocol::file::CloseFileRequest { fd }
             ))
         );
+        self.files.remove(&RemoteFile::Fd(fd));
     }
 
     /// Verify the next message from the layer is an access to the given path with the given mode.
@@ -831,7 +1036,8 @@ impl TestIntProxy {
     }
 
     /// Assert that the layer sends an xstat request with the given fd, answer the request with the
-    /// given metadata.
+    /// given metadata. Later stats of the file get the same metadata, see
+    /// [`Self::consume_xstats`].
     pub async fn expect_xstat_with_metadata(
         &mut self,
         path: Option<PathBuf>,
@@ -841,11 +1047,14 @@ impl TestIntProxy {
         assert_eq!(
             self.recv().await,
             ClientMessage::FileRequest(FileRequest::Xstat(XstatRequest {
-                path,
+                path: path.clone(),
                 fd,
                 follow_symlink: true,
             }))
         );
+        if let Some(file) = path.map(RemoteFile::Path).or(fd.map(RemoteFile::Fd)) {
+            self.files.insert(file, metadata);
+        }
 
         self.codec
             .send(DaemonMessage::File(FileResponse::Xstat(Ok(
@@ -861,25 +1070,134 @@ impl TestIntProxy {
             .await
     }
 
-    /// Consume messages from the codec and return the first non-xstat message.
-    pub async fn consume_xstats(&mut self) -> ClientMessage {
-        let mut message = self.recv().await;
-        while let ClientMessage::FileRequest(FileRequest::Xstat(_xstat_request)) = message {
-            // Answer xstat.
-            self.codec
-                .send(DaemonMessage::File(FileResponse::Xstat(Ok(
-                    XstatResponse {
-                        metadata: MetadataInternal {
-                            mode: 0o100000,
-                            ..Default::default()
-                        },
-                    },
-                ))))
-                .await
-                .unwrap();
-            message = self.recv().await;
+    /// Answers the layer's lookup of the remote `path` for the app's `realpath`, whose result is
+    /// `resolved`. The result exists with default metadata when `exists`, and is missing
+    /// otherwise.
+    ///
+    /// The `LD_PRELOAD` layer makes the path absolute by itself, and asks the agent about the
+    /// result with an [`XstatRequest`]. Under the seccomp layer, libc's `realpath` reads each
+    /// component of the path as a symlink, until it reads the result. A component that exists but
+    /// isn't a symlink fails the read with `EINVAL`, and libc checks that a directory that the path
+    /// leaves with `..` exists, with a stat or with `access`.
+    ///
+    /// Only the seccomp layer sends these reads, stats and `access` requests of components, so
+    /// this accepts them only under the seccomp layer.
+    pub async fn expect_path_lookup(&mut self, path: &Path, resolved: &Path, exists: bool) {
+        let error = |errno| ResponseError::from(io::Error::from_raw_os_error(errno));
+        let reads_components = self.layer != Layer::Preload;
+        loop {
+            match self.recv().await {
+                ClientMessage::FileRequest(FileRequest::Xstat(XstatRequest {
+                    path: Some(stated),
+                    fd: None,
+                    follow_symlink: true,
+                })) if stated == resolved => {
+                    let response = exists
+                        .then(|| XstatResponse {
+                            metadata: Default::default(),
+                        })
+                        .ok_or_else(|| error(libc::ENOENT));
+                    self.send(DaemonMessage::File(FileResponse::Xstat(response)))
+                        .await;
+                    break;
+                }
+                ClientMessage::FileRequest(FileRequest::Xstat(XstatRequest {
+                    path: Some(component),
+                    fd: None,
+                    ..
+                })) if reads_components && path.starts_with(&component) => {
+                    let metadata = MetadataInternal {
+                        mode: S_IFDIR | 0o755,
+                        ..Default::default()
+                    };
+                    self.send(DaemonMessage::File(FileResponse::Xstat(Ok(
+                        XstatResponse { metadata },
+                    ))))
+                    .await;
+                }
+                ClientMessage::FileRequest(FileRequest::Access(AccessFileRequest {
+                    pathname: component,
+                    ..
+                })) if reads_components && path.starts_with(&component) => {
+                    self.send(DaemonMessage::File(FileResponse::Access(Ok(
+                        AccessFileResponse {},
+                    ))))
+                    .await;
+                }
+                ClientMessage::FileRequest(FileRequest::ReadLink(ReadLinkFileRequest {
+                    path: component,
+                })) if reads_components
+                    && (path.starts_with(&component) || resolved.starts_with(&component)) =>
+                {
+                    let errno = if component == resolved && !exists {
+                        libc::ENOENT
+                    } else {
+                        libc::EINVAL
+                    };
+                    self.send(DaemonMessage::File(FileResponse::ReadLink(Err(error(
+                        errno,
+                    )))))
+                    .await;
+                    if component == resolved {
+                        break;
+                    }
+                }
+                other => panic!("expected a lookup of {}, got {other:?}", path.display()),
+            }
         }
-        message
+    }
+
+    /// Consume messages from the codec and return the first non-xstat message.
+    ///
+    /// A stat of a file that the test has set up, or has seen the app create, gets that file's
+    /// metadata, see [`Self::files`]. Every other stat gets the metadata of a regular file.
+    pub async fn consume_xstats(&mut self) -> ClientMessage {
+        self.try_consume_xstats()
+            .await
+            .expect("intproxy connection closed")
+    }
+
+    /// Like [`Self::consume_xstats`], but gives [`None`] once the intproxy is gone.
+    pub async fn try_consume_xstats(&mut self) -> Option<ClientMessage> {
+        loop {
+            let message = self.try_recv().await?;
+            let ClientMessage::FileRequest(FileRequest::Xstat(XstatRequest { path, fd, .. })) =
+                &message
+            else {
+                break Some(message);
+            };
+
+            let file = match (path, fd) {
+                (Some(path), _) => Some(RemoteFile::Path(path.clone())),
+                (None, Some(fd)) => Some(RemoteFile::Fd(*fd)),
+                (None, None) => None,
+            };
+            let metadata = file
+                .and_then(|file| self.files.get(&file))
+                .copied()
+                .unwrap_or(MetadataInternal {
+                    mode: S_IFREG,
+                    ..Default::default()
+                });
+            self.send(DaemonMessage::File(FileResponse::Xstat(Ok(
+                XstatResponse { metadata },
+            ))))
+            .await;
+        }
+    }
+
+    /// Receives the next message after the stats that only the seccomp layer sends, which
+    /// [`Self::consume_xstats`] answers. The seccomp layer stats a path before it opens it, to learn
+    /// the file type, and after it makes a directory, to check the directory's mode.
+    ///
+    /// The `LD_PRELOAD` layer sends no such stats, so under it, this returns a stat like any other
+    /// message, and the caller's expectation fails on it.
+    async fn recv_after_seccomp_stats(&mut self) -> ClientMessage {
+        if self.layer == Layer::Preload {
+            self.recv().await
+        } else {
+            self.consume_xstats().await
+        }
     }
 
     /// Expect all the requested requests for gethostname hook
