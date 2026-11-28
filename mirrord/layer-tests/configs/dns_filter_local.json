@@ -1,0 +1,11 @@
+{
+    "feature": {
+        "network": {
+            "dns": {
+                "filter": {
+                    "local": ["local.test"]
+                }
+            }
+        }
+    }
+}
