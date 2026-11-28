@@ -3,7 +3,10 @@
 use core::assert_matches;
 use std::{
     net::{TcpListener as StdTcpListener, TcpStream as StdTcpStream},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
     time::Instant,
 };
@@ -132,6 +135,35 @@ fn no_records(code: u16) -> ResponseError {
     ResponseError::DnsLookup(DnsLookupError {
         kind: ResolveErrorKindInternal::NoRecordsFound(code),
     })
+}
+
+/// Only `NXDOMAIN` and `NOERROR` from the remote say whether the name exists, so the server
+/// answers any other failure of a remote lookup with `SERVFAIL`.
+#[tokio::test]
+async fn other_lookup_failures_are_servfail() {
+    LocalSet::new()
+        .run_until(async {
+            let setup = setup(None, true);
+            let (proxy, _) = proxy_with(Duration::from_secs(5), |request| {
+                Some(Err(match request.node.as_str() {
+                    "refused.test" => no_records(5),
+                    _ => ResponseError::DnsLookup(DnsLookupError {
+                        kind: ResolveErrorKindInternal::Timeout,
+                    }),
+                }))
+            });
+            let routes = spawn_server(proxy, setup, &[dead_upstream()]);
+
+            for (id, name) in [(1, "refused.test"), (2, "timeout.test")] {
+                let response = ask_udp(&routes[0].udp, &query(name, RecordType::A, id)).await;
+                assert_eq!(
+                    response.metadata.response_code,
+                    ResponseCode::ServFail,
+                    "{name}"
+                );
+            }
+        })
+        .await;
 }
 
 /// Returns the setup of the configuration with `feature.network.dns.filter` and `enabled`,
@@ -432,6 +464,27 @@ fn answers(message: &Message) -> Vec<RData> {
         .collect()
 }
 
+/// A lookup that the intproxy never answers fails with `SERVFAIL` at the deadline.
+#[tokio::test]
+async fn remote_lookup_deadline() {
+    LocalSet::new()
+        .run_until(async {
+            let deadline = Duration::from_millis(200);
+            let setup = setup(None, true);
+            let routes = spawn_server(proxy(false, deadline), setup, &[dead_upstream()]);
+            let started = Instant::now();
+            let response = ask_udp(&routes[0].udp, &query("remote.test", RecordType::A, 7)).await;
+            assert_eq!(response.metadata.id, 7);
+            assert_eq!(response.metadata.response_code, ResponseCode::ServFail);
+            assert!(
+                started.elapsed() >= deadline,
+                "answered after {:?}",
+                started.elapsed()
+            );
+        })
+        .await;
+}
+
 /// With `remote: ["remote.test"]`, the remote resolves the addresses of `remote.test`, and the
 /// server forwards the other queries to the real nameserver.
 #[tokio::test]
@@ -506,6 +559,23 @@ async fn serves_remote_and_forwarded() {
             let response = ask_udp(udp, &[0x12, 0x34, 0x01, 0x00, 0xff]).await;
             assert_eq!(response.metadata.id, 0x1234);
             assert_eq!(response.metadata.response_code, ResponseCode::FormErr);
+        })
+        .await;
+}
+
+/// A query of a name that the remote doesn't know gets the remote's NXDOMAIN.
+#[tokio::test]
+async fn remote_nxdomain() {
+    LocalSet::new()
+        .run_until(async {
+            let setup = setup(None, true);
+            let routes = spawn_server(
+                proxy(true, Duration::from_secs(5)),
+                setup,
+                &[dead_upstream()],
+            );
+            let response = ask_udp(&routes[0].udp, &query("other.test", RecordType::A, 1)).await;
+            assert_eq!(response.metadata.response_code, ResponseCode::NXDomain);
         })
         .await;
 }
@@ -594,6 +664,136 @@ fn many_addresses(name: &'static str, count: u32) -> (ProxyClient, Arc<AtomicUsi
     })
 }
 
+/// An answer over UDP that doesn't fit in the client's payload size keeps the records that fit
+/// and gets the `TC` flag, so that the resolver asks again over TCP. The answer over TCP has all
+/// the records.
+#[tokio::test]
+async fn truncation() {
+    LocalSet::new()
+        .run_until(async {
+            let setup = setup(None, true);
+            let (proxy, _) = many_addresses("many.test", 100);
+            let routes = spawn_server(proxy, setup, &[dead_upstream()]);
+
+            // The answer has at most 512 bytes without EDNS, and with a payload size below 512, which
+            // EDNS doesn't allow.
+            for (id, edns) in [(1, None), (2, Some(256)), (3, Some(512))] {
+                let raw = ask_udp_raw(
+                    &routes[0].udp,
+                    &query_with("many.test", RecordType::A, id, edns),
+                )
+                .await;
+                assert!(raw.len() <= 512, "{} bytes with {edns:?}", raw.len());
+                let response = Message::from_vec(&raw).unwrap();
+                assert!(response.metadata.truncation);
+                assert_eq!(response.metadata.response_code, ResponseCode::NoError);
+                assert!(
+                    (20..100).contains(&response.answers.len()),
+                    "{} answers with {edns:?}",
+                    response.answers.len()
+                );
+            }
+
+            // With a larger payload size, the answer has at most the server's own payload size.
+            let raw = ask_udp_raw(
+                &routes[0].udp,
+                &query_with("many.test", RecordType::A, 4, Some(4096)),
+            )
+            .await;
+            assert!(
+                raw.len() <= usize::from(EDNS_PAYLOAD),
+                "{} bytes",
+                raw.len()
+            );
+            let response = Message::from_vec(&raw).unwrap();
+            assert!(response.metadata.truncation);
+            assert!(response.answers.len() > 50, "{}", response.answers.len());
+
+            let responses = ask_tcp(
+                &routes[0].tcp,
+                &[query_with("many.test", RecordType::A, 5, None)],
+            )
+            .await;
+            assert!(!responses[0].metadata.truncation);
+            assert_eq!(responses[0].answers.len(), 100);
+        })
+        .await;
+}
+
+/// The queries of the same question share the remote lookup while it runs, over both
+/// transports, and whatever the case of the name.
+#[tokio::test]
+async fn shared_lookups() {
+    LocalSet::new()
+        .run_until(async {
+            let setup = setup(None, true);
+            let deadline = Duration::from_millis(500);
+            let (proxy, lookups) = proxy_with(deadline, |_| None);
+            let routes = spawn_server(proxy, setup, &[dead_upstream()]);
+
+            let udp_queries = (0..5)
+                .map(|id| {
+                    let name = if id % 2 == 0 {
+                        "slow.test"
+                    } else {
+                        "SLOW.test."
+                    };
+                    query(name, RecordType::A, id)
+                })
+                .collect_vec();
+            let tcp_queries = [query("slow.test", RecordType::A, 10)];
+            let udp = udp_queries.iter().map(|raw| ask_udp(&routes[0].udp, raw));
+            let (udp, tcp) = tokio::join!(
+                futures::future::join_all(udp),
+                ask_tcp(&routes[0].tcp, &tcp_queries)
+            );
+            for response in udp.iter().chain(&tcp) {
+                assert_eq!(response.metadata.response_code, ResponseCode::ServFail);
+            }
+            assert_eq!(lookups.load(Ordering::Relaxed), 1);
+
+            // A query of another type asks another question, and a query after the failed lookup
+            // starts a new lookup.
+            let a = query("slow.test", RecordType::A, 20);
+            let aaaa = query("slow.test", RecordType::AAAA, 21);
+            let (a, aaaa) =
+                tokio::join!(ask_udp(&routes[0].udp, &a), ask_udp(&routes[0].udp, &aaaa));
+            assert_eq!(a.metadata.response_code, ResponseCode::ServFail);
+            assert_eq!(aaaa.metadata.response_code, ResponseCode::ServFail);
+            assert_eq!(lookups.load(Ordering::Relaxed), 3);
+        })
+        .await;
+}
+
+/// The server keeps at most [`MAX_LOOKUPS`] remote lookups, even while none of them has expired.
+#[tokio::test]
+async fn lookups_are_bounded() {
+    LocalSet::new()
+        .run_until(async {
+            let setup = setup(None, true);
+            let (proxy, _) = proxy_with(Duration::from_secs(5), default_answer);
+            let dns = &setup.layer_config().feature.network.dns;
+            let resolv_conf = resolv_conf_of(&[dead_upstream()], "");
+            let server = DnsServer::bind(resolv_conf, PathBuf::new(), dns, None).unwrap();
+            let resolver = Resolver {
+                proxy,
+                setup,
+                state: Rc::new(server.state),
+            };
+
+            for index in 0..=MAX_LOOKUPS {
+                let name = format!("name-{index}.test");
+                let result = resolver
+                    .lookup(&name, name.clone(), RecordType::A, true)
+                    .await;
+                assert_eq!(result, Err(ResponseCode::NXDomain), "the lookup of {name}");
+            }
+
+            assert_eq!(resolver.state.lookups().len(), MAX_LOOKUPS);
+        })
+        .await;
+}
+
 /// When [`MAX_QUERIES`] queries are in progress, over either transport, a further TCP query gets
 /// `SERVFAIL` right away.
 #[tokio::test]
@@ -639,6 +839,31 @@ async fn query_limit() {
         .await;
 }
 
+/// The server records the name of the question in the reverse mapping, even when the remote
+/// resolves the name through a CNAME, whose canonical name the program never asked for.
+#[tokio::test]
+async fn reverse_mapping_of_the_question() {
+    LocalSet::new()
+        .run_until(async {
+            let setup = setup(None, true);
+            let ip = Ipv4Addr::new(192, 0, 2, 77);
+            let (proxy, _) = proxy_with(Duration::from_secs(5), move |_| {
+                Some(Ok(DnsLookup(vec![LookupRecord {
+                    name: "backend.svc.cluster.local.".to_owned(),
+                    ip: ip.into(),
+                }])))
+            });
+            let routes = spawn_server(proxy, setup, &[dead_upstream()]);
+            let response = ask_udp(&routes[0].udp, &query("api.example.", RecordType::A, 1)).await;
+            assert_eq!(answers(&response), vec![RData::A(rdata::A(ip))]);
+            assert_eq!(
+                get_hostname_for_ip(ip.into()).as_deref(),
+                Some("api.example")
+            );
+        })
+        .await;
+}
+
 /// The server closes the connection of a TCP client that stops reading, once the server can't
 /// write a response within the write timeout.
 #[tokio::test]
@@ -675,6 +900,80 @@ async fn tcp_write_timeout() {
             assert!(ready.is_error());
         })
         .await;
+}
+
+/// The filters also match the names with one of the program's search domains appended, from
+/// `resolv.conf` or from `LOCALDOMAIN`. A `remote` filter sends what it matches to the remote,
+/// and the other filters keep what they match local. The filters match the names in any case,
+/// and with or without the final dot.
+#[test]
+fn filters_and_search_domains() {
+    let list = |names: &[&str]| {
+        VecOrSingle::Multiple(names.iter().map(|name| (*name).to_owned()).collect())
+    };
+    // The test creates the setups before the fake intproxy starts its thread, as `setup`
+    // requires.
+    let all = setup(None, true);
+    let off = setup(None, false);
+    let local = setup(
+        Some(DnsFilterConfig::Local(list(&[
+            "printer",
+            "Scanner.Example.",
+        ]))),
+        true,
+    );
+    let remote = setup(
+        Some(DnsFilterConfig::Remote(list(&["my-svc", "API.Example."]))),
+        true,
+    );
+    let port = setup(Some(DnsFilterConfig::Remote(list(&["my-svc:80"]))), true);
+    let proxy = proxy(true, Duration::from_secs(5));
+    let resolv_conf = resolv_conf_of(&[dead_upstream()], "search Home.Lan.\n");
+    let resolver = |setup: &'static LayerSetup| {
+        let dns = &setup.layer_config().feature.network.dns;
+        let local_domain = Some("Corp.Example. other.example");
+        let server =
+            DnsServer::bind(resolv_conf.clone(), PathBuf::new(), dns, local_domain).unwrap();
+        let search = server.state.search_domains(&resolv_conf.current().conf);
+        let resolver = Resolver {
+            proxy: proxy.clone(),
+            setup,
+            state: Rc::new(server.state),
+        };
+        move |name: &str| resolver.goes_remote(name, &search)
+    };
+
+    let all = resolver(all);
+    assert!(all("printer"));
+    assert!(all("printer.home.lan"));
+
+    let off = resolver(off);
+    assert!(!off("remote.test"));
+
+    let local = resolver(local);
+    assert!(!local("printer"));
+    assert!(!local("printer.home.lan"));
+    assert!(!local("PRINTER.home.lan"));
+    assert!(!local("printer.corp.example"));
+    assert!(!local("printer.other.example"));
+    assert!(local("other.home.lan"));
+    assert!(local("printer.example.com"));
+    assert!(!local("scanner.example"));
+    assert!(!local("SCANNER.EXAMPLE."));
+    assert!(!local("scanner.example.home.lan"));
+
+    let remote = resolver(remote);
+    assert!(remote("my-svc"));
+    assert!(remote("my-svc.home.lan"));
+    assert!(remote("my-svc.corp.example"));
+    assert!(!remote("other"));
+    assert!(!remote("other.home.lan"));
+    assert!(remote("api.example"));
+    assert!(remote("Api.Example."));
+
+    // A filter with a port never matches, as for a `getaddrinfo` without a service.
+    let port = resolver(port);
+    assert!(!port("my-svc"));
 }
 
 /// The server drops the queries of the sockets that the supervisor didn't redirect to it, such
@@ -792,6 +1091,111 @@ async fn resolv_conf_changes() {
                 read(&previous).unwrap(),
                 "# The resolv.conf of the mirrord seccomp layer.\nnameserver 127.53.53.53\n"
             );
+        })
+        .await;
+}
+
+/// A name in one of the program's search domains, from `resolv.conf` or `LOCALDOMAIN`, goes
+/// to the remote with its final dot, so that the pod's search domains don't apply to it. The
+/// other names go to the remote without the final dot.
+#[tokio::test]
+async fn absolute_names() {
+    LocalSet::new()
+        .run_until(async {
+            let setup = setup(None, true);
+            let nodes = Arc::new(Mutex::new(Vec::new()));
+            let seen = nodes.clone();
+            let (proxy, _) = proxy_with(Duration::from_secs(5), move |request| {
+                seen.lock().unwrap().push(request.node.clone());
+                Some(Err(no_records(3)))
+            });
+            let resolv_conf = resolv_conf_of(&[dead_upstream()], "search home.lan\n");
+            let dns = &setup.layer_config().feature.network.dns;
+            let server =
+                DnsServer::bind(resolv_conf, PathBuf::new(), dns, Some("corp.example")).unwrap();
+            let routes = spawn(server, proxy, setup);
+
+            let names = [
+                "db.Home.Lan.",
+                "home.lan.",
+                "db.corp.example.",
+                "db.",
+                "my-svc.my-ns.",
+                "db.home.lan.example.",
+            ];
+            for (id, name) in names.into_iter().enumerate() {
+                ask_udp(&routes[0].udp, &query(name, RecordType::A, id as u16)).await;
+            }
+            assert_eq!(
+                *nodes.lock().unwrap(),
+                [
+                    "db.Home.Lan.",
+                    "home.lan.",
+                    "db.corp.example.",
+                    "db",
+                    "my-svc.my-ns",
+                    "db.home.lan.example"
+                ]
+            );
+        })
+        .await;
+}
+
+/// A query with an EDNS version that the server doesn't support gets `BADVERS` with the
+/// server's version, and the server doesn't look up the name, even when the remote would
+/// answer it.
+#[tokio::test]
+async fn edns_version() {
+    LocalSet::new()
+        .run_until(async {
+            let setup = setup(None, true);
+            let (proxy, lookups) = proxy_with(Duration::from_secs(5), default_answer);
+            let routes = spawn_server(proxy, setup, &[dead_upstream()]);
+
+            let mut message = Message::from_vec(&query(REMOTE_NAME, RecordType::A, 1)).unwrap();
+            message.edns.as_mut().unwrap().set_version(1);
+            let response = ask_udp(&routes[0].udp, &message.to_vec().unwrap()).await;
+            assert_eq!(u16::from(response.metadata.response_code), 16);
+            assert_eq!(response.edns.as_ref().map(Edns::version), Some(0));
+            assert!(response.answers.is_empty());
+            assert_eq!(lookups.load(Ordering::Relaxed), 0);
+        })
+        .await;
+}
+
+/// The server keeps the remote's answer to a question for its TTL, and answers the queries of
+/// the question from it over both transports, with what's left of the TTL. It looks the name up
+/// again once the TTL has expired. It also keeps the answers that a name doesn't exist.
+#[tokio::test]
+async fn cached_answers() {
+    LocalSet::new()
+        .run_until(async {
+            let setup = setup(None, true);
+            let (proxy, lookups) = proxy_with(Duration::from_secs(5), default_answer);
+            let mut server = server(setup, &[dead_upstream()]);
+            server.state.remote_ttl = Duration::from_millis(500);
+            let routes = spawn(server, proxy, setup);
+            let udp = &routes[0].udp;
+            let remote = vec![RData::A(rdata::A(REMOTE_IP))];
+
+            let response = ask_udp(udp, &query(REMOTE_NAME, RecordType::A, 1)).await;
+            assert_eq!(answers(&response), remote);
+            // The server rounds the TTL of 500 ms up to a second.
+            assert_eq!(response.answers[0].ttl, 1);
+            let responses =
+                ask_tcp(&routes[0].tcp, &[query("Remote.Test.", RecordType::A, 2)]).await;
+            assert_eq!(answers(&responses[0]), remote);
+            assert!(responses[0].answers[0].ttl <= 1);
+            for id in [3, 4] {
+                let response = ask_udp(udp, &query("other.test", RecordType::A, id)).await;
+                assert_eq!(response.metadata.response_code, ResponseCode::NXDomain);
+            }
+            assert_eq!(lookups.load(Ordering::Relaxed), 2);
+
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            let response = ask_udp(udp, &query(REMOTE_NAME, RecordType::A, 5)).await;
+            assert_eq!(answers(&response), remote);
+            assert_eq!(lookups.load(Ordering::Relaxed), 3);
         })
         .await;
 }
