@@ -83,6 +83,8 @@ async fn run_up(directory: &Path, services: &[String]) -> (TestProcess, TestIntP
     )
     .await;
 
+    // The services run under the `LD_PRELOAD` layer, because the configuration leaves
+    // `experimental.seccomp_layer` off.
     (process, TestIntProxy::new(listener, None).await)
 }
 
