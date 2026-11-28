@@ -181,7 +181,8 @@ impl Listener {
         loop {
             let result = match response {
                 // `SECCOMP_ADDFD_FLAG_SEND` installs the descriptor and replies in one step.
-                // Without it, the thread would wake up and see a signal pending.
+                // Without it, the thread would wake up and see a signal pending, see
+                // `super::wait`.
                 Response::InjectFd { ref fd, cloexec } => {
                     let addfd = libc::seccomp_notif_addfd {
                         id,
