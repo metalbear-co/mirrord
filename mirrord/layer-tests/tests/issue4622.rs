@@ -5,7 +5,6 @@ use std::io::Write;
 
 use mirrord_protocol::{
     ClientMessage, DaemonMessage, FileRequest, FileResponse,
-    dns::{DnsLookup, GetAddrInfoRequestV2, GetAddrInfoResponse, LookupRecord},
     file::{
         CloseFileRequest, OpenFileRequest, OpenFileResponse, OpenOptionsInternal, ReadFileRequest,
         SeekFileRequest, SeekFileResponse, SeekFromInternal,
@@ -75,8 +74,10 @@ async fn serve_remote_file(intproxy: &mut TestIntProxy, contents: &str, remote_f
 /// This broke Next.js with Turbopack, which spawns its workers with stdin closed.
 /// See [#4622](https://github.com/metalbear-co/mirrord/issues/4622).
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn issue4622() {
+async fn issue4622(#[case] layer: Layer) {
     const REMOTE_FILE_FD: u64 = 4622;
 
     let config = serde_json::json!({
@@ -97,17 +98,15 @@ async fn issue4622() {
 
     let (mut test_process, mut intproxy) = Application::NodeIssue4622
         .start_process(
-            Layer::Preload,
+            layer,
             vec![("MIRRORD_REMOTE_DNS", "true")],
             Some(config_file.path()),
         )
         .await;
 
-    let GetAddrInfoRequestV2 { node, .. } = loop {
-        let message = intproxy.consume_xstats().await;
-
+    intproxy.answer_names([("example.com", "93.184.216.34".parse().unwrap())]);
+    while let Some(message) = intproxy.try_consume_xstats().await {
         match message {
-            ClientMessage::GetAddrInfoRequestV2(request) => break request,
             ClientMessage::FileRequest(FileRequest::Open(OpenFileRequest {
                 open_options:
                     OpenOptionsInternal {
@@ -127,17 +126,8 @@ async fn issue4622() {
             }
             other => panic!("Invalid message received from layer: {other:?}"),
         }
-    };
-    assert_eq!(node, "example.com");
-
-    intproxy
-        .send(DaemonMessage::GetAddrInfoResponse(GetAddrInfoResponse(Ok(
-            DnsLookup(vec![LookupRecord {
-                name: node,
-                ip: "93.184.216.34".parse().unwrap(),
-            }]),
-        ))))
-        .await;
+    }
+    assert_eq!(intproxy.resolved_names(), ["example.com"]);
 
     test_process.wait_assert_success().await;
     test_process.assert_stdout_contains("layer survived").await;

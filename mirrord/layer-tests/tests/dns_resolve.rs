@@ -1,49 +1,27 @@
 #![warn(clippy::indexing_slicing)]
 
-use std::vec;
-
 use rstest::rstest;
 
 use mirrord_layer_tests::*;
-use mirrord_protocol::{
-    ClientMessage, DaemonMessage, DnsLookupError,
-    ResolveErrorKindInternal::NoRecordsFound,
-    dns::{DnsLookup, GetAddrInfoRequestV2, GetAddrInfoResponse, LookupRecord},
-};
 
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn test_dns_resolve(#[values(Application::RustDnsResolve)] application: Application) {
+async fn test_dns_resolve(
+    #[case] layer: Layer,
+    #[values(Application::RustDnsResolve)] application: Application,
+) {
     let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, vec![("MIRRORD_REMOTE_DNS", "true")], None)
+        .start_process(layer, vec![("MIRRORD_REMOTE_DNS", "true")], None)
         .await;
 
-    let msg = intproxy.recv().await;
-    let ClientMessage::GetAddrInfoRequestV2(GetAddrInfoRequestV2 { node, .. }) = msg else {
-        panic!("Invalid message received from layer: {msg:?}");
-    };
-
-    intproxy
-        .send(DaemonMessage::GetAddrInfoResponse(GetAddrInfoResponse(Ok(
-            DnsLookup(vec![LookupRecord {
-                name: node,
-                ip: "93.184.216.34".parse::<std::net::IpAddr>().unwrap(),
-            }]),
-        ))))
-        .await;
-
-    let msg = intproxy.recv().await;
-    let ClientMessage::GetAddrInfoRequestV2(GetAddrInfoRequestV2 { .. }) = msg else {
-        panic!("Invalid message received from layer: {msg:?}");
-    };
-
-    intproxy
-        .send(DaemonMessage::GetAddrInfoResponse(GetAddrInfoResponse(
-            Err(mirrord_protocol::ResponseError::DnsLookup(DnsLookupError {
-                kind: NoRecordsFound(3),
-            })),
-        )))
-        .await;
+    intproxy.answer_names([("github.com", "93.184.216.34".parse().unwrap())]);
+    assert_eq!(intproxy.try_recv().await, None);
+    assert_eq!(
+        intproxy.resolved_names(),
+        ["github.com", "nonexistent-domain"]
+    );
 
     test_process.wait_assert_success().await;
     test_process.assert_no_error_in_stderr().await;

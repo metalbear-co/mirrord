@@ -1,13 +1,5 @@
 #![cfg(target_family = "unix")]
 
-use std::net::IpAddr;
-
-use mirrord_protocol::{
-    ClientMessage, DaemonMessage, DnsLookupError,
-    ResolveErrorKindInternal::NoRecordsFound,
-    ResponseError,
-    dns::{DnsLookup, GetAddrInfoRequestV2, GetAddrInfoResponse, LookupRecord},
-};
 use rstest::rstest;
 
 use mirrord_layer_tests::*;
@@ -15,41 +7,26 @@ use mirrord_layer_tests::*;
 /// Verify that issue [#2055](https://github.com/metalbear-co/mirrord/issues/2055) is fixed.
 /// "DNS Issue on Elixir macOS"
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn issue_2055() {
+async fn issue_2055(#[case] layer: Layer) {
     let application = Application::CIssue2055;
     let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, vec![("MIRRORD_REMOTE_DNS", "true")], None)
+        .start_process(layer, vec![("MIRRORD_REMOTE_DNS", "true")], None)
         .await;
 
-    println!("Application started, waiting for `GetAddrInfoRequestV2`.");
-
-    let msg = intproxy.recv().await;
-    let ClientMessage::GetAddrInfoRequestV2(GetAddrInfoRequestV2 { node, .. }) = msg else {
-        panic!("Invalid message received from layer: {msg:?}");
+    intproxy.answer_names([("metalbear.co/mirrord/", "93.184.216.34".parse().unwrap())]);
+    assert_eq!(intproxy.try_recv().await, None);
+    // Under the seccomp layer, the app resolves names with libc's resolver, which doesn't query a
+    // name with a `/`, because no hostname has one. The `LD_PRELOAD` layer resolves such a name
+    // remotely too.
+    let resolved: &[&str] = match layer {
+        Layer::Preload => &["metalbear.co/mirrord/", "www.invalid.dev"],
+        #[cfg(target_os = "linux")]
+        Layer::Seccomp => &["www.invalid.dev"],
     };
-
-    intproxy
-        .send(DaemonMessage::GetAddrInfoResponse(GetAddrInfoResponse(Ok(
-            DnsLookup(vec![LookupRecord {
-                name: node,
-                ip: "93.184.216.34".parse::<IpAddr>().unwrap(),
-            }]),
-        ))))
-        .await;
-
-    let msg = intproxy.recv().await;
-    let ClientMessage::GetAddrInfoRequestV2(GetAddrInfoRequestV2 { .. }) = msg else {
-        panic!("Invalid message received from layer: {msg:?}");
-    };
-
-    intproxy
-        .send(DaemonMessage::GetAddrInfoResponse(GetAddrInfoResponse(
-            Err(ResponseError::DnsLookup(DnsLookupError {
-                kind: NoRecordsFound(3),
-            })),
-        )))
-        .await;
+    assert_eq!(intproxy.resolved_names(), resolved);
 
     test_process.wait_assert_success().await;
     test_process

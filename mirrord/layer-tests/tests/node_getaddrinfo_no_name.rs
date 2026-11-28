@@ -70,8 +70,10 @@ async fn serve_remote_file(intproxy: &mut TestIntProxy, contents: &str, remote_f
 /// Verify that Node gets a regular lookup error instead of aborting when remote DNS returns no
 /// records.
 #[rstest]
+#[case::preload(Layer::Preload)]
+#[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
 #[tokio::test]
-async fn test_node_getaddrinfo_no_name_returns_error() {
+async fn test_node_getaddrinfo_no_name_returns_error(#[case] layer: Layer) {
     const HOSTNAME_CONTENTS: &str = "github-actions\n";
     const HOSTS_CONTENTS: &str = "127.0.0.1 localhost\n::1 localhost\n";
     const NSSWITCH_CONTENTS: &str = "hosts: files dns\n";
@@ -100,7 +102,7 @@ dns.lookup("missing.example.test", (err) => {
         Application::DynamicApp(node(), vec![app.path().to_string_lossy().to_string()]);
 
     let (mut test_process, mut intproxy) = application
-        .start_process(Layer::Preload, vec![("MIRRORD_REMOTE_DNS", "true")], None)
+        .start_process(layer, vec![("MIRRORD_REMOTE_DNS", "true")], None)
         .await;
 
     let GetAddrInfoRequestV2 { node, .. } = loop {

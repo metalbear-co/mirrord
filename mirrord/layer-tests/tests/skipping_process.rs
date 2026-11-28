@@ -62,7 +62,9 @@ async fn skip_based_on_invocation_name(#[case] layer: Layer) {
 /// This is just a sanity test. Tests whether the application actually uses the layer.
 ///
 /// The app opens `/etc/hosts`, which the default configuration reads remotely, and which the
-/// machine has for the runs that skip the app.
+/// machine has for the runs that skip the app. `/etc/resolv.conf` would do too, except that the
+/// seccomp layer never reads it remotely: it gives the app a `resolv.conf` of its own for the remote
+/// DNS, and the machine's otherwise.
 #[rstest]
 #[case::preload(Layer::Preload)]
 #[cfg_attr(target_os = "linux", case::seccomp(Layer::Seccomp))]
