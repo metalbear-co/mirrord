@@ -30,7 +30,7 @@
 //! - the supervisor kills the program when the wrapper dies before it, see
 //!   [`jobs::kill_program_with_wrapper`];
 //! - the supervisor terminates the program when it loses its connection to the intproxy, see
-//!   [`terminate_on_proxy_loss`];
+//!   [`State::terminate_on_proxy_loss`];
 //! - the supervisor terminates the program when the supervisor itself fails, because without the
 //!   supervisor every trapped syscall of the program would fail with `ENOSYS`, see [`serve`]. When
 //!   the supervisor dies, the wrapper kills the program, see [`crate::wrapper`].
@@ -52,9 +52,12 @@ use std::{
 use anyhow::{Context, anyhow, bail};
 use itertools::Itertools;
 use mirrord_intproxy_protocol::ProcessInfo;
-use nix::sys::{
-    prctl,
-    signal::{SigHandler, Signal as NixSignal},
+use nix::{
+    errno::Errno,
+    sys::{
+        prctl,
+        signal::{SigHandler, Signal as NixSignal},
+    },
 };
 use rustix::process::{WaitIdOptions, WaitOptions, waitpid};
 use serde::{Deserialize, Serialize};
@@ -65,7 +68,8 @@ use tokio::{
 
 use self::{
     launch::{Launch, Launched, RealTimer, Restore, Starter},
-    notify::{Listener, Response},
+    memory::Memory,
+    notify::{Listener, Notification, Response},
     proxy::ProxyClient,
 };
 use crate::{
@@ -372,13 +376,13 @@ fn serve(
     // loses the agent, as it kills the processes of the `LD_PRELOAD` layer. The program's
     // other processes, like daemons, aren't registered, and the supervisor terminates them
     // when a request fails with the intproxy's `ProxyFailed`, or when the connection closes,
-    // which the receiver learns, see `terminate_on_proxy_loss`. The session outlives the
-    // program while such processes live, so the supervisor keeps the program a zombie, whose
-    // pid no other process can get, see `Reaper`.
+    // which the receiver learns, see `State::terminate_on_proxy_loss`. The session outlives
+    // the program while such processes live, so the supervisor keeps the program a zombie,
+    // whose pid no other process can get, see `Reaper`.
     //
     // The connection, and with it the program's session, lasts until the last `ProxyClient`
     // is dropped.
-    let (_proxy, connection) = ProxyClient::new(
+    let (proxy, connection) = ProxyClient::new(
         TcpStream::from(from_wrapper.intproxy),
         from_wrapper.remote_timeout,
     );
@@ -398,6 +402,10 @@ fn serve(
     runtime.block_on(async {
         let listener =
             Listener::new(listener).context("failed to register the filter's listener")?;
+        let state = Rc::new(State {
+            proxy,
+            status: status.clone(),
+        });
         // Created before the program runs, so that no `SIGCHLD` is missed.
         let mut sigchld = signal(SignalKind::child()).context("failed to watch SIGCHLD")?;
 
@@ -411,8 +419,8 @@ fn serve(
         // makes no trapped syscall before.
         let serving = async {
             tokio::select! {
-                never = serve_notifications(listener, status) => never,
-                never = terminate_on_proxy_loss(proxy_lost_rx, status) => never,
+                never = state.clone().serve_notifications(listener) => never,
+                never = state.terminate_on_proxy_loss(proxy_lost_rx) => never,
             }
         };
 
@@ -454,56 +462,254 @@ fn serve(
     })
 }
 
-/// Terminates the program when the intproxy connection is lost, as the `LD_PRELOAD` layer does,
-/// because the program can't work correctly without the remote anymore, and tells the user why.
-/// Never returns.
-async fn terminate_on_proxy_loss(
-    lost_rx: oneshot::Receiver<anyhow::Error>,
-    status: &SupervisorEnd,
-) -> Infallible {
-    // The connection drops the sender without an error when it ends normally.
-    let Ok(error) = lost_rx.await else {
-        std::future::pending().await
-    };
+/// What the handlers of the notifications share.
+pub struct State {
+    proxy: ProxyClient,
 
-    tracing::error!(
-        error = error.as_ref() as &dyn std::error::Error,
-        "lost the intproxy connection, terminating the program"
-    );
-    status.report_to_user(&format!(
-        "lost the connection to the intproxy ({error:#}), terminating the program"
-    ));
-
-    jobs::terminate().await
+    /// The supervisor's end of the status channel, for the warnings of the handlers.
+    status: Rc<SupervisorEnd>,
 }
 
-/// Receives the notifications, and lets the kernel execute every trapped syscall. Never returns.
-///
-/// When the listener fails, the program's processes would wait forever in their trapped syscalls,
-/// so the supervisor tells the user why, and terminates them.
-async fn serve_notifications(listener: Listener, status: &SupervisorEnd) -> Infallible {
-    loop {
-        match listener.recv().await {
-            Ok(Some(notif)) => {
-                tracing::trace!(tid = notif.tid, nr = notif.nr, args = ?notif.args, "trapped syscall");
-
-                // Fails when the task was killed meanwhile, which needs no reply.
-                if let Err(error) = listener.respond(notif.id, Response::Continue) {
-                    tracing::debug!(tid = notif.tid, %error, "failed to reply to a notification");
+impl State {
+    /// Receives the notifications, and [triages](Call::triage) each one right away. Never
+    /// returns.
+    ///
+    /// When the listener fails, the program's processes would wait forever in their trapped
+    /// syscalls, so the supervisor tells the user why, and terminates them.
+    async fn serve_notifications(self: Rc<Self>, listener: Listener) -> Infallible {
+        loop {
+            match listener.recv().await {
+                Ok(Some(notif)) => {
+                    Call::new(self.clone(), listener.clone(), notif).triage();
+                }
+                Ok(None) => {
+                    tracing::info!("no task uses the filter anymore");
+                    std::future::pending::<()>().await
+                }
+                Err(error) => {
+                    tracing::error!(%error, "failed to receive a seccomp notification");
+                    self.status.report_to_user(&format!(
+                        "the seccomp layer failed to receive the program's syscalls ({error}), \
+                         terminating the program"
+                    ));
+                    jobs::terminate().await;
                 }
             }
-            Ok(None) => {
-                tracing::info!("no task uses the filter anymore");
-                std::future::pending::<()>().await
+        }
+    }
+
+    /// Terminates the program when the intproxy connection is lost, as the `LD_PRELOAD` layer
+    /// does, because the program can't work correctly without the remote anymore, and tells the
+    /// user why. Never returns.
+    async fn terminate_on_proxy_loss(
+        &self,
+        lost_rx: oneshot::Receiver<anyhow::Error>,
+    ) -> Infallible {
+        // The connection drops the sender without an error when it ends normally.
+        let Ok(error) = lost_rx.await else {
+            std::future::pending().await
+        };
+
+        tracing::error!(
+            error = error.as_ref() as &dyn std::error::Error,
+            "lost the intproxy connection, terminating the program"
+        );
+        self.status.report_to_user(&format!(
+            "lost the connection to the intproxy ({error:#}), terminating the program"
+        ));
+
+        jobs::terminate().await
+    }
+}
+
+/// A trapped syscall that the supervisor handles.
+pub struct Call {
+    state: Rc<State>,
+
+    /// The listener that the notification came from.
+    listener: Listener,
+
+    notif: Notification,
+
+    mem: Memory,
+}
+
+impl Call {
+    fn new(state: Rc<State>, listener: Listener, notif: Notification) -> Self {
+        Self {
+            state,
+            listener,
+            mem: Memory::new(notif.tid),
+            notif,
+        }
+    }
+
+    /// The syscall's argument `index`, which is below 6.
+    fn arg(&self, index: usize) -> u64 {
+        self.notif.args.get(index).copied().unwrap_or_default()
+    }
+
+    /// Fails when the thread no longer waits for the syscall, because it was killed or it exited,
+    /// see [`Listener::is_valid`].
+    ///
+    /// A handler must call this after every read of the thread's memory or descriptors, and right
+    /// before every write into its memory, with no await in between, because the tid could have
+    /// been reused, see [`memory`].
+    fn ensure_valid(&self) -> CallResult<()> {
+        if self.listener.is_valid(self.notif.id) {
+            Ok(())
+        } else {
+            Err(CallError::Gone)
+        }
+    }
+
+    /// Decides how to handle the trapped syscall, right after the supervisor has received it, on
+    /// the runtime's thread. Every syscall continues in the kernel.
+    fn triage(&self) {
+        let notif = self.notif;
+        tracing::trace!(tid = notif.tid, nr = notif.nr, args = ?notif.args, "trapped syscall");
+
+        self.respond(Response::Continue);
+    }
+
+    fn respond(&self, response: Response) {
+        self.deliver(response.into());
+    }
+
+    /// Delivers the reply with [`Self::try_deliver`], and [releases](Reply::release) it when the
+    /// thread is gone.
+    ///
+    /// The kernel installs an injected descriptor in the thread's descriptor table, which can fail
+    /// while the thread still waits, for example with `EMFILE` at the program's `RLIMIT_NOFILE`.
+    /// The syscall then fails with that error, as an `open` in the kernel would.
+    fn deliver(&self, reply: Reply) {
+        if let Err((error, reply)) = self.try_deliver(reply) {
+            if matches!(reply.response, Response::InjectFd { .. })
+                && self.listener.is_valid(self.notif.id)
+            {
+                tracing::debug!(
+                    tid = self.notif.tid,
+                    nr = self.notif.nr,
+                    %error,
+                    "failed to inject a descriptor"
+                );
+                reply.release();
+                self.deliver(Response::error(error).into());
+                return;
             }
-            Err(error) => {
-                tracing::error!(%error, "failed to receive a seccomp notification");
-                status.report_to_user(&format!(
-                    "the seccomp layer failed to receive the program's syscalls ({error}), \
-                     terminating the program"
-                ));
-                jobs::terminate().await;
+            tracing::debug!(
+                tid = self.notif.tid,
+                nr = self.notif.nr,
+                %error,
+                "the thread is gone, the result is dropped"
+            );
+            reply.release();
+        }
+    }
+
+    /// Writes the results of the reply into the program's memory, and completes the syscall.
+    /// Gives the reply back when the thread no longer waits for the syscall.
+    ///
+    /// The validity check comes right before the writes, with no await in between. A failed write
+    /// fails the syscall with `EFAULT`, like the kernel's `copy_to_user`.
+    fn try_deliver(&self, reply: Reply) -> Result<(), (CallError, Reply)> {
+        let Reply {
+            mut response,
+            mut writes,
+        } = reply;
+        let id = self.notif.id;
+        if !writes.is_empty() {
+            if !self.listener.is_valid(id) {
+                return Err((CallError::Gone, Reply { response, writes }));
             }
+            let parts = writes.iter().map(|(addr, data)| (*addr, data.as_slice()));
+            let total: usize = writes.iter().map(|(_, data)| data.len()).sum();
+            if self.mem.write_parts(parts) < total {
+                tracing::debug!(
+                    tid = self.notif.tid,
+                    nr = self.notif.nr,
+                    "failed to write a result"
+                );
+                response = Response::error(Errno::EFAULT);
+                writes = Vec::new();
+            }
+        }
+
+        if !matches!(response, Response::Continue) {
+            tracing::trace!(
+                tid = self.notif.tid,
+                nr = self.notif.nr,
+                ?response,
+                "emulated syscall"
+            );
+        }
+
+        self.listener
+            .respond(id, response)
+            .map_err(|(error, response)| (error.into(), Reply { response, writes }))
+    }
+}
+
+/// Why a handler of a trapped syscall stops before it has the syscall's result.
+#[derive(Debug, thiserror::Error)]
+pub enum CallError {
+    /// The thread no longer waits for the syscall, because it was killed or it exited, see
+    /// [`Call::ensure_valid`]. Nothing can reply to it anymore.
+    #[error("the thread no longer waits for the syscall")]
+    Gone,
+
+    /// The syscall fails, with the error's errno, or with `EIO` when it has none.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// The result of a handler of a trapped syscall, see [`CallError`].
+pub type CallResult<T> = Result<T, CallError>;
+
+impl CallError {
+    /// The errno of a [`CallError::Io`].
+    pub fn raw_os_error(&self) -> Option<i32> {
+        match self {
+            Self::Io(error) => error.raw_os_error(),
+            Self::Gone => None,
+        }
+    }
+}
+
+impl From<Errno> for CallError {
+    fn from(errno: Errno) -> Self {
+        Self::Io(errno.into())
+    }
+}
+
+/// How a syscall completes: the response, and the results to write into the program's memory
+/// right before it.
+#[derive(Debug)]
+pub struct Reply {
+    pub response: Response,
+
+    /// The results to write into the program's memory, as `(address, bytes)`, in the order of the
+    /// writes, which come after a validity check, see [`Call::try_deliver`].
+    pub writes: Vec<(u64, Vec<u8>)>,
+}
+
+impl From<Response> for Reply {
+    fn from(response: Response) -> Self {
+        Self {
+            response,
+            writes: Vec::new(),
+        }
+    }
+}
+
+impl Reply {
+    /// Drops a result that nobody gets. A descriptor, for example of a local path that the
+    /// supervisor opened, may be on a slow filesystem where closing flushes, so it's closed on the
+    /// blocking pool.
+    fn release(self) {
+        if let Response::InjectFd { fd, .. } = self.response {
+            // The task owns the descriptor, which it drops on its thread.
+            tokio::task::spawn_blocking(move || drop(fd));
         }
     }
 }

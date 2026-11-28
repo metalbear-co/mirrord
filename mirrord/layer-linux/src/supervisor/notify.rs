@@ -12,6 +12,7 @@ use nix::{
 };
 use tokio::io::{Interest, unix::AsyncFd};
 
+use super::CallError;
 use crate::sys;
 
 /// A trapped syscall.
@@ -45,6 +46,16 @@ pub enum Response {
         /// Whether the program's descriptor gets `O_CLOEXEC`.
         cloexec: bool,
     },
+}
+
+impl Response {
+    /// A response that fails with the error's errno, or with `EIO` for an error without one. A
+    /// thread that is gone never gets the reply.
+    pub fn error(error: impl Into<CallError>) -> Self {
+        let errno = error.into().raw_os_error().unwrap_or(libc::EIO);
+
+        Self::Return(-i64::from(errno))
+    }
 }
 
 /// A handle to the listener, shared by the tasks that handle the notifications.
