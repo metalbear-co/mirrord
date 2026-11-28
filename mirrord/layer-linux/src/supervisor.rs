@@ -101,6 +101,7 @@ use crate::{
 };
 
 mod convert;
+mod dns;
 mod files;
 mod filter;
 mod jobs;
