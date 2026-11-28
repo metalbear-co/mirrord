@@ -16,7 +16,11 @@ use std::{
 
 use mirrord_command::resolve_command;
 use nix::{
-    sys::signal::{Signal, kill, killpg},
+    errno::Errno,
+    sys::{
+        prctl::set_no_new_privs,
+        signal::{Signal, kill, killpg},
+    },
     unistd::Pid,
 };
 use procfs::process::Process;
@@ -340,4 +344,50 @@ pub fn children(pid: Pid) -> impl Iterator<Item = Pid> {
         .flatten()
         .flat_map(|task| task.children().unwrap_or_default())
         .map(|child| Pid::from_raw(child as libc::pid_t))
+}
+
+/// The action of a seccomp filter that makes a syscall fail with `EPERM`, like the seccomp profile
+/// of a container does with the syscalls that it denies.
+pub const DENY: u32 = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+
+/// Installs a seccomp filter that makes the process that `command` starts, and its children, take
+/// `action`, a `SECCOMP_RET_*` value like [`DENY`], when they make `syscall`.
+pub fn filter_syscall(command: &mut Command, syscall: libc::c_long, action: u32) {
+    let stmt = |code: u32, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    // The filter loads the syscall's number, and returns `action` for `syscall`, and
+    // `SECCOMP_RET_ALLOW` for the other syscalls.
+    let program = [
+        stmt(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+        libc::sock_filter {
+            code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
+            jt: 0,
+            jf: 1,
+            k: syscall as u32,
+        },
+        stmt(libc::BPF_RET | libc::BPF_K, action),
+        stmt(libc::BPF_RET | libc::BPF_K, libc::SECCOMP_RET_ALLOW),
+    ];
+
+    // SAFETY: the closure only makes syscalls, which are async-signal-safe.
+    unsafe {
+        command.pre_exec(move || {
+            let fprog = libc::sock_fprog {
+                len: program.len() as u16,
+                filter: program.as_ptr().cast_mut(),
+            };
+            set_no_new_privs()?;
+            Errno::result(libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                0,
+                &raw const fprog,
+            ))?;
+            Ok(())
+        })
+    };
 }

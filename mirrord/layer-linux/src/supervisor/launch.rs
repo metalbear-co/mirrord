@@ -54,7 +54,7 @@ use super::filter;
 use crate::sys;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The process attributes that the supervisor changes for itself, which the program gets back
 /// before it's executed.

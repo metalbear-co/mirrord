@@ -27,7 +27,7 @@ use crate::supervisor::notify::{Listener, Response};
 /// The test must not have started any thread. nextest runs each test in a process of its own,
 /// whose other thread, libtest's main thread, only waits for the test, without holding a lock, so
 /// the process then has a single thread as far as [`Launch::fork`] is concerned.
-unsafe fn launch_ready(command: &[&str]) -> (Launched, Starter, OwnedFd) {
+pub(in crate::supervisor) unsafe fn launch_ready(command: &[&str]) -> (Launched, Starter, OwnedFd) {
     let command: Vec<OsString> = command.iter().map(OsString::from).collect();
     let restore = Restore::record().unwrap();
     // SAFETY: the caller guarantees it.

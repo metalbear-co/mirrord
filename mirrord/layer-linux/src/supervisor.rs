@@ -69,6 +69,9 @@ pub(crate) mod launch;
 mod notify;
 mod proxy;
 
+#[cfg(test)]
+mod tests;
+
 /// The variable in which the wrapper hands the [`Handover`] over to the supervisor, as JSON.
 pub(crate) const HANDOVER_ENV: &str = "MIRRORD_LAYER_LINUX_HANDOVER";
 
