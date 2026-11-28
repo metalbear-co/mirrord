@@ -30,6 +30,7 @@ members = [
     "mirrord/layer-linux/apps/basic",
     "mirrord/layer-linux/apps/common",
     "mirrord/layer-linux/apps/lifecycle",
+    "mirrord/layer-linux/apps/remote_files",
     "mirrord/layer-tests",
     "mirrord/layer-tests/apps/dns-resolve",
     "mirrord/layer-tests/apps/double-listen",
@@ -304,6 +305,7 @@ nix = { version = "0.31", features = [
     "zerocopy",
     "ptrace",
     "term",
+    "dir",
 ] }
 nom = "7.1"
 notify = { version = "8", features = ["macos_fsevent"] }
