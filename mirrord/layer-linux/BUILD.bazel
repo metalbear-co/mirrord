@@ -1,3 +1,5 @@
+load("@bazel_lib//lib:copy_file.bzl", "copy_file")
+load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
 load("@crates//mirrord-layer-linux:data.bzl", "crate_data")
 load("//bazel:compatibility.bzl", "LINUX_ONLY")
 load("//bazel:rust.bzl", "crate_package")
@@ -8,6 +10,34 @@ crate.library()
 
 crate.unit_tests(
     target_compatible_with = LINUX_ONLY,
+)
+
+# A binary that only runs the roles. Under `experimental.seccomp_layer`, `mirrord container` makes
+# it the entrypoint of the user's container, see `src/main.rs`.
+crate.binary(
+    target_compatible_with = LINUX_ONLY,
+)
+
+platform_transition_filegroup(
+    name = "mirrord-layer-linux-musl-build",
+    srcs = [":mirrord-layer-linux"],
+    target_platform = select({
+        "//bazel/platforms:is_linux_aarch64": "//bazel/platforms:aarch64-linux-musl",
+        "//bazel/platforms:is_linux_x86_64": "//bazel/platforms:x86_64-linux-musl",
+    }),
+    target_compatible_with = LINUX_ONLY,
+)
+
+# The CLI's image gets the binary linked statically against musl, so that it runs in images without
+# glibc, like `scratch` and Alpine. This copy gets a path of its own, because the tests also get
+# the binary that is built against glibc, at the path where Cargo puts the binaries for its tests.
+copy_file(
+    name = "mirrord-layer-linux-musl",
+    src = ":mirrord-layer-linux-musl-build",
+    out = "musl/mirrord-layer-linux",
+    is_executable = True,
+    target_compatible_with = LINUX_ONLY,
+    visibility = ["//mirrord/cli:__pkg__"],
 )
 
 crate.integration_tests(
