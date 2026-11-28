@@ -53,6 +53,9 @@ use crate::{
     sys,
 };
 
+#[cfg(test)]
+mod tests;
+
 /// A step of the probe that failed.
 #[derive(Debug, thiserror::Error)]
 #[error("failed to {step}")]
