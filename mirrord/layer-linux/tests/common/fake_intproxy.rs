@@ -3,10 +3,11 @@
 //! intproxy would decide some of the answers.
 //!
 //! The fake serves any number of sessions, each on a connection of its own, on a thread with its
-//! own runtime. It answers `NewSession` itself, and the file requests with a
-//! [remote filesystem](RemoteFs), which all its sessions share. As the supervisor does, the fake
-//! reads the requests and writes the responses independently, and it answers the file requests
-//! concurrently, on the blocking pool.
+//! own runtime. It answers `NewSession` itself, the file requests with a
+//! [remote filesystem](RemoteFs), and the outgoing requests with a
+//! [remote network](RemoteNet). All its sessions share the remote filesystem and the remote
+//! network. As the supervisor does, the fake reads the requests and writes the responses
+//! independently, and it answers the file requests concurrently, on the blocking pool.
 
 use std::{
     net::SocketAddr,
@@ -16,11 +17,13 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
     thread,
+    time::Duration,
 };
 
 use futures::{SinkExt, StreamExt};
 use mirrord_intproxy_protocol::{
-    LayerId, LayerToProxyMessage, LocalMessage, ProxyToLayerMessage,
+    LayerId, LayerToProxyMessage, LocalMessage, MessageId, OutgoingRequest, OutgoingResponse,
+    ProxyToLayerMessage,
     codec::{AsyncDecoder, AsyncEncoder},
 };
 use mirrord_protocol::FileRequest;
@@ -30,10 +33,10 @@ use tokio::{
     sync::{mpsc, watch},
 };
 
-use super::remote_fs::RemoteFs;
+use super::{remote_fs::RemoteFs, remote_net::RemoteNet};
 
-/// A running fake intproxy whose remote is on the local machine: a filesystem in a local directory.
-/// It stops when it's dropped.
+/// A running fake intproxy whose remote is on the local machine: a filesystem in a local directory,
+/// and a network of local sockets. It stops when it's dropped.
 pub struct LocalIntProxy {
     address: SocketAddr,
 
@@ -52,6 +55,7 @@ impl LocalIntProxy {
         let remote_dir = tempfile::tempdir().expect("create the remote filesystem's directory");
         let remote_fs =
             Arc::new(RemoteFs::new(remote_dir.path()).expect("create the remote filesystem"));
+        let remote_net = Arc::new(RemoteNet::default());
         // The id of the next session.
         let next_layer_id = Arc::new(AtomicU64::new(1));
         let (stop_tx, stop_rx) = watch::channel(());
@@ -79,6 +83,7 @@ impl LocalIntProxy {
                                 stream,
                                 next_layer_id.clone(),
                                 remote_fs_clone.clone(),
+                                remote_net.clone(),
                                 stop_rx.clone(),
                             ));
                         }
@@ -121,6 +126,7 @@ async fn serve_session(
     stream: TcpStream,
     next_layer_id: Arc<AtomicU64>,
     remote_fs: Arc<RemoteFs>,
+    remote_net: Arc<RemoteNet>,
     mut stop_rx: watch::Receiver<()>,
 ) {
     let (reader, writer) = stream.into_split();
@@ -173,9 +179,48 @@ async fn serve_session(
                     }
                 });
             }
+            LayerToProxyMessage::Outgoing(OutgoingRequest::Close(request)) => {
+                remote_net.close(request.conn_id);
+            }
+            LayerToProxyMessage::Outgoing(OutgoingRequest::Connect(request)) => {
+                let remote_net = remote_net.clone();
+                respond_later(&response_tx, message_id, Some(Duration::ZERO), async move {
+                    ProxyToLayerMessage::Outgoing(OutgoingResponse::Connect(
+                        remote_net.connect(request).await,
+                    ))
+                });
+            }
+            LayerToProxyMessage::Outgoing(OutgoingRequest::ConnMetadata(request)) => {
+                let remote_net = remote_net.clone();
+                respond_later(&response_tx, message_id, Some(Duration::ZERO), async move {
+                    ProxyToLayerMessage::Outgoing(OutgoingResponse::ConnMetadata(
+                        remote_net.metadata(request.conn_id),
+                    ))
+                });
+            }
             other => panic!("the fake intproxy got an unexpected request: {other:?}"),
         }
     }
 
     writer.abort();
+}
+
+/// Sends the response that `response` produces after `delay`. The response waits in a task of its
+/// own, so that the requests that follow aren't delayed. A `delay` of [`None`] means that the
+/// request is never answered, so the function sends nothing.
+fn respond_later(
+    response_tx: &mpsc::UnboundedSender<Response>,
+    message_id: MessageId,
+    delay: Option<Duration>,
+    response: impl Future<Output = ProxyToLayerMessage> + Send + 'static,
+) {
+    let Some(delay) = delay else {
+        return;
+    };
+    let response_tx = response_tx.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(delay).await;
+        let inner = response.await;
+        let _ = response_tx.send(LocalMessage { message_id, inner });
+    });
 }
