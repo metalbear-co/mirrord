@@ -3,6 +3,8 @@
 //! deadlines, and reads the state of processes from `/proc`.
 #![allow(dead_code, reason = "each test uses a part of the harness")]
 
+pub mod remote_fs;
+
 use std::{
     cell::OnceCell,
     ffi::OsStr,
