@@ -100,12 +100,12 @@ fn routes_are_bounded() {
     let real = |index: usize| SocketAddr::from(([127, 0, 0, 1], 20000 + index as u16));
     let mut state = SocketState::default();
     for index in 0..MAX_ROUTES {
-        let dropped = state.add_route(fake(index), real(index), index as u128);
+        let dropped = state.add_route(fake(index), real(index), Some(index as u128));
         assert_eq!(dropped, None);
     }
 
     let newest = MAX_ROUTES;
-    let dropped = state.add_route(fake(newest), real(newest), newest as u128);
+    let dropped = state.add_route(fake(newest), real(newest), Some(newest as u128));
 
     assert_eq!(dropped, Some(0));
     assert_eq!(state.routes.len(), MAX_ROUTES);
@@ -123,7 +123,7 @@ fn disconnects_that_release_the_port_drop_the_routes() {
     let fake = SocketAddr::from(([192, 0, 2, 1], 9191));
     let real = SocketAddr::from(([127, 0, 0, 1], 20000));
     let route = |state: &mut SocketState| {
-        state.add_route(fake, real, 7);
+        state.add_route(fake, real, Some(7));
     };
 
     let mut bound = SocketState::default();
