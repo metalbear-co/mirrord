@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeSet, HashSet},
+    fmt,
     net::{AddrParseError, SocketAddr},
     ops::Not,
     sync::OnceLock,
@@ -387,26 +388,35 @@ impl LayerSetup {
 
     /// Prints to stderr, not `tracing`: the layer logs nothing unless `MIRRORD_LOG` is set.
     pub fn warn_if_port_not_in_target(&self, local_port: Port, remote_port: Port) {
-        let Some(example_port) = self.target_container_ports.first() else {
+        let Some(warning) = self.port_not_in_target(local_port, remote_port) else {
             return;
         };
+
+        // Reached from the `listen` hook, so this must not touch Rust's thread state on Windows.
+        crate::logging::report_to_stderr(format_args!("mirrord: {warning}"));
+    }
+
+    /// The warning to show when a listener on `local_port` subscribed the target's port
+    /// `remote_port`, and the target container doesn't declare `remote_port`. Returns [`None`]
+    /// when the container declares the port, or when the container's ports aren't known.
+    pub fn port_not_in_target(
+        &self,
+        local_port: Port,
+        remote_port: Port,
+    ) -> Option<PortNotInTarget<'_>> {
+        let example_port = *self.target_container_ports.first()?;
         // The Windows layer subscribes also sockets bound to port 0. For these, the OS picks the
         // local port, so we cannot suggest a correct `port_mapping`.
         if local_port == 0 || self.target_container_ports.contains(&remote_port) {
-            return;
+            return None;
         }
 
-        let declared_ports = self.target_container_ports.iter().join(", ");
-
-        // Reached from the `listen` hook, so this must not touch Rust's thread state on Windows.
-        crate::logging::report_to_stderr(format_args!(
-            "mirrord: your application listens on port {local_port}, so mirrord subscribed to \
-            port {remote_port} of the target. The target container does not declare port \
-            {remote_port}, it declares only these ports: {declared_ports}. Traffic may not reach \
-            your application. If the target container uses a different port than your \
-            application, set `feature.network.incoming.port_mapping` in the mirrord config, for \
-            example: `[[{local_port}, {example_port}]]`."
-        ));
+        Some(PortNotInTarget {
+            local_port,
+            remote_port,
+            example_port,
+            declared_ports: &self.target_container_ports,
+        })
     }
 
     pub fn local_hostname(&self) -> bool {
@@ -442,6 +452,38 @@ impl LayerSetup {
     pub fn process_hooks_enabled(&self) -> bool {
         // Process hooks always needed for Windows DLL injection
         true
+    }
+}
+
+/// The warning about a subscribed port that the target container doesn't declare, see
+/// [`LayerSetup::port_not_in_target`]. Its [`Display`](fmt::Display) is the message, without the
+/// `mirrord: ` prefix.
+#[derive(Debug)]
+pub struct PortNotInTarget<'a> {
+    local_port: Port,
+    remote_port: Port,
+    example_port: Port,
+    declared_ports: &'a BTreeSet<Port>,
+}
+
+impl fmt::Display for PortNotInTarget<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            local_port,
+            remote_port,
+            example_port,
+            declared_ports,
+        } = self;
+        write!(
+            f,
+            "your application listens on port {local_port}, so mirrord subscribed to port \
+            {remote_port} of the target. The target container does not declare port \
+            {remote_port}, it declares only these ports: {}. Traffic may not reach your \
+            application. If the target container uses a different port than your application, \
+            set `feature.network.incoming.port_mapping` in the mirrord config, for example: \
+            `[[{local_port}, {example_port}]]`.",
+            declared_ports.iter().format(", ")
+        )
     }
 }
 
