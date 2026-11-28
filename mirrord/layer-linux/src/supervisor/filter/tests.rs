@@ -3,7 +3,7 @@ use std::{
     mem::DropGuard,
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd, RawFd},
-        unix::{fs::FileExt, net::UnixStream},
+        unix::net::UnixStream,
     },
     sync::atomic::{AtomicI64, Ordering},
     thread,
@@ -24,15 +24,12 @@ use nix::{
     },
     unistd::{ForkResult, fork},
 };
+use procfs::process::ProcState;
 use rustix::process::{PidfdFlags, pidfd_open};
 use serde::{Deserialize, Serialize};
 
 use super::*;
-use crate::sys;
-
-/// The kernel's `ERESTARTNOINTR`: a syscall replied with it is restarted after the signal
-/// handler, see [`super::super::wait`].
-const ERESTARTNOINTR: i32 = 513;
+use crate::{supervisor::wait::thread_state, sys};
 
 /// No syscall matches two checks of [`build`], which can then come in any order.
 #[test]
@@ -147,21 +144,8 @@ fn respond(listener: BorrowedFd<'_>, id: u64, val: i64, error: i32) {
     sys::seccomp_notif_send(listener, &resp).expect("the response should be sent");
 }
 
-/// The state of a task from its `/proc/<tid>/stat`, like `S`, `D` or `T`: the first field
-/// after the last `)`, because the name before it may contain one.
-fn thread_state(stat: &File) -> Option<u8> {
-    let mut buf = [0u8; 128];
-    let len = stat.read_at(&mut buf, 0).ok()?;
-    let stat = buf.get(..len)?;
-    let name_end = stat.iter().rposition(|&byte| byte == b')')?;
-    stat.get(name_end + 1..)?
-        .iter()
-        .copied()
-        .find(|byte| !byte.is_ascii_whitespace())
-}
-
 /// Waits until the task is in `state`, see [`thread_state`].
-fn wait_state(stat: &File, state: u8) {
+fn wait_state(stat: &File, state: ProcState) {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let current = thread_state(stat);
@@ -170,9 +154,7 @@ fn wait_state(stat: &File, state: u8) {
         }
         assert!(
             Instant::now() < deadline,
-            "expected {:?}, the state is {:?}",
-            state as char,
-            current.map(char::from)
+            "expected {state:?}, the state is {current:?}"
         );
         thread::sleep(Duration::from_millis(1));
     }
@@ -233,16 +215,16 @@ fn held_thread_wants_attention() {
     assert_eq!(notif.pid as libc::pid_t, pid.as_raw());
     assert_eq!(notif.data.nr as libc::c_long, libc::SYS_getppid);
     // Held without a signal: an interruptible sleep, which a restart code must not answer.
-    wait_state(&stat, b'S');
+    wait_state(&stat, ProcState::Sleeping);
     thread::sleep(Duration::from_millis(50));
-    assert_eq!(thread_state(&stat), Some(b'S'));
+    assert_eq!(thread_state(&stat), Some(ProcState::Sleeping));
 
     assert_eq!(
         unsafe { libc::syscall(libc::SYS_tgkill, pid.as_raw(), pid.as_raw(), libc::SIGUSR1) },
         0
     );
-    wait_state(&stat, b'D');
-    respond(listener.as_fd(), notif.id, 0, -ERESTARTNOINTR);
+    wait_state(&stat, ProcState::Waiting);
+    respond(listener.as_fd(), notif.id, 0, -sys::ERESTARTNOINTR);
 
     let restarted = receive(listener.as_fd());
     assert_ne!(restarted.id, notif.id);
@@ -253,7 +235,7 @@ fn held_thread_wants_attention() {
         unsafe { libc::syscall(libc::SYS_tgkill, pid.as_raw(), pid.as_raw(), libc::SIGUSR1) },
         0
     );
-    wait_state(&stat, b'D');
+    wait_state(&stat, ProcState::Waiting);
     respond(listener.as_fd(), restarted.id, 42, 0);
 
     let mut buffer = [0u8; MAX_REPORT];
