@@ -20,6 +20,9 @@ mod listing;
 mod mapping;
 
 pub mod many;
+pub mod pread;
+pub mod read_chunks;
+pub mod read_seek;
 pub mod release;
 
 use std::{
