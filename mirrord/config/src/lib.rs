@@ -907,6 +907,13 @@ impl LayerConfig {
         }
     }
 
+    /// Whether the program that this machine runs gets the seccomp layer, rather than the
+    /// `LD_PRELOAD` layer. Only Linux has the seccomp layer, so `experimental.seccomp_layer`
+    /// changes nothing elsewhere.
+    pub fn runs_under_seccomp_layer(&self) -> bool {
+        cfg!(target_os = "linux") && self.experimental.seccomp_layer
+    }
+
     /// Applies enabled fixes to environment variables fetched from the target.
     pub fn sanitize_remote_env(&self, env: &mut HashMap<String, String>) {
         if self.feature.magic.java_agents

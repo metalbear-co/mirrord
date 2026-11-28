@@ -222,6 +222,50 @@ pub struct ExperimentalConfig {
         deprecated = "`guard_std_fds` is deprecated and enabled by default."
     )]
     pub guard_std_fds: bool,
+
+    /// ### _experimental_ seccomp_layer {#experimental-seccomp_layer}
+    ///
+    /// Runs the program under the seccomp layer instead of the `LD_PRELOAD` layer. The seccomp
+    /// layer intercepts the program's syscalls with
+    /// [seccomp](https://www.kernel.org/doc/html/latest/userspace-api/seccomp_filter.html), so it
+    /// works even with static binaries, like Go programs built without cgo, which never load a
+    /// library from `LD_PRELOAD`.
+    ///
+    /// Only `mirrord exec` and `mirrord ci start` support it, on Linux. The IDE extensions and
+    /// `mirrord container` don't.
+    ///
+    /// Under the seccomp layer:
+    ///
+    /// - `mirrord up --debug` can't hold the program for a debugger, so `mirrord exec` fails when
+    ///   it asks for that;
+    /// - a setuid or setgid program runs with the user's privileges, because the layer's seccomp
+    ///   filter needs `no_new_privs`;
+    /// - the layer can't read the memory of a process that makes itself non-dumpable
+    ///   (`prctl(PR_SET_DUMPABLE, 0)`), so it can't read the paths and the addresses that the
+    ///   process passes to its syscalls. The process's syscalls with a path then run on the local
+    ///   machine, as without mirrord, and its `connect`s, `bind`s and sends to an address fail with
+    ///   `EPERM`, so that traffic meant for the remote never goes to the local network;
+    /// - `io_uring_setup` fails with `ENOSYS`, because the operations of an io_uring would bypass
+    ///   the layer. A program that supports kernels without io_uring then makes the usual syscalls
+    ///   instead;
+    /// - a filter of `feature.network.dns.filter` that names a port, like `db:5432`, never
+    ///   matches, because the layer resolves names from the program's DNS queries, which don't
+    ///   carry the port that the program connects to. mirrord warns about such filters;
+    /// - `getpeername` on a Unix stream socket that `feature.network.outgoing.unix_streams` sends
+    ///   through the remote returns the path of the intproxy's socket, rather than the path that
+    ///   the program connected to;
+    /// - when `feature.network.outgoing.tcp`, `feature.network.outgoing.udp`,
+    ///   `feature.network.outgoing.unix_streams` or `feature.network.dns` is on, the layer makes
+    ///   every receive on an unconnected UDP socket that asks for the sender's address itself,
+    ///   even with `udp` off, because the datagrams to port 53 go through the remote anyway. Each
+    ///   of these receives takes 10 to 20 µs longer;
+    /// - only 64-bit programs work: the syscalls of the 32-bit ABIs fail with `ENOSYS`.
+    ///
+    /// It needs Linux 6.9 or newer. In a container, it needs the `SYS_PTRACE` capability, because
+    /// the default seccomp profile of Docker denies the `pidfd_getfd`, `process_vm_readv` and
+    /// `process_vm_writev` syscalls without it. mirrord checks both before it runs the program.
+    #[config(default = false)]
+    pub seccomp_layer: bool,
 }
 
 impl CollectAnalytics for &ExperimentalConfig {
@@ -250,6 +294,7 @@ impl CollectAnalytics for &ExperimentalConfig {
             analytics.add("go_asmcgocall", go_asmcgocall);
         }
         analytics.add("guard_std_fds", self.guard_std_fds);
+        analytics.add("seccomp_layer", self.seccomp_layer);
     }
 }
 
