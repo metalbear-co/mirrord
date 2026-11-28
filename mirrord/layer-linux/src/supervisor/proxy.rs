@@ -8,7 +8,9 @@
 //! A caller may give up waiting for a response by dropping its future, for example when a deadline
 //! passes ([`ProxyClient::request_with_deadline`]). Then:
 //!
-//! - a request that the connection hasn't sent yet is never sent;
+//! - a request that the connection hasn't sent yet is never sent, and the client drops its message
+//!   right away, rather than when the connection takes the request from the queue (see
+//!   [`QueuedMessage`]);
 //! - the request's pending entry is removed immediately (see [`Waiter`]);
 //! - the client releases the remote resources of a response that comes anyway: it closes the
 //!   remote file of a late `Open` or `FdOpenDir`, and the outgoing connection of a late `Connect`
@@ -72,9 +74,32 @@ pub const DEFAULT_REMOTE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Where the response to a request goes, see [`ProxyClient::request`].
 type Responder = oneshot::Sender<ProxyToLayerMessage>;
 
-/// A request on its way to the connection: its message id, the message, and the responder of a
-/// request that has a response.
-type Request = (MessageId, LayerToProxyMessage, Option<Responder>);
+/// The message of a request until the connection sends it. A [`Waiter`] that gives up takes the
+/// message, so that the queue doesn't keep the message of a request that is never sent, like the
+/// data of a remote file's write, while the intproxy isn't reading.
+#[derive(Clone)]
+struct QueuedMessage(Arc<Mutex<Option<LayerToProxyMessage>>>);
+
+impl QueuedMessage {
+    fn new(message: LayerToProxyMessage) -> Self {
+        Self(Arc::new(Mutex::new(Some(message))))
+    }
+
+    /// Takes the message, unless the connection or the request's [`Waiter`] took it.
+    fn take(&self) -> Option<LayerToProxyMessage> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+/// A request in the queue of the connection.
+struct Request {
+    message_id: MessageId,
+
+    message: QueuedMessage,
+
+    /// Where the response goes, [`None`] for a request without a response.
+    responder: Option<Responder>,
+}
 
 /// The requests that the connection sent, and that wait for a response, by message id. The
 /// [`ProxyClient`]s remove the entries that nobody waits for anymore, and the [`ProxyConnection`]
@@ -130,12 +155,17 @@ struct Waiter<'a> {
     /// The message id of the request.
     message_id: MessageId,
 
+    /// The request's message, until the connection sends it.
+    message: QueuedMessage,
+
     /// ProxyConnection --the response to the request--> Waiter
     response_rx: oneshot::Receiver<ProxyToLayerMessage>,
 }
 
 impl Drop for Waiter<'_> {
     fn drop(&mut self) {
+        self.message.take();
+
         // The receiver is closed before the entry is removed, see `Pending::register`.
         self.response_rx.close();
 
@@ -146,9 +176,12 @@ impl Drop for Waiter<'_> {
         if let Ok(response) = self.response_rx.try_recv()
             && let Some(release) = release_late(response)
         {
-            let _ = self
-                .request_tx
-                .send((self.pending.next_id(), release, None));
+            let request = Request {
+                message_id: self.pending.next_id(),
+                message: QueuedMessage::new(release),
+                responder: None,
+            };
+            let _ = self.request_tx.send(request);
         }
 
         self.pending.lock().remove(&self.message_id);
@@ -205,14 +238,20 @@ impl ProxyClient {
     {
         let (response_tx, response_rx) = oneshot::channel();
         let message_id = self.pending.next_id();
+        let message = QueuedMessage::new(request.wrap());
         self.request_tx
-            .send((message_id, request.wrap(), Some(response_tx)))
+            .send(Request {
+                message_id,
+                message: message.clone(),
+                responder: Some(response_tx),
+            })
             .map_err(|_| ProxyError::ConnectionClosed)?;
 
         let mut waiter = Waiter {
             pending: &self.pending,
             request_tx: &self.request_tx,
             message_id,
+            message,
             response_rx,
         };
         let response = (&mut waiter.response_rx)
@@ -258,9 +297,12 @@ impl ProxyClient {
     pub fn notify<R: IsLayerRequest>(&self, request: R) {
         // The send fails only when the connection is closed, and the supervisor then terminates
         // the program anyway.
-        let _ = self
-            .request_tx
-            .send((self.pending.next_id(), request.wrap(), None));
+        let request = Request {
+            message_id: self.pending.next_id(),
+            message: QueuedMessage::new(request.wrap()),
+            responder: None,
+        };
+        let _ = self.request_tx.send(request);
     }
 }
 
@@ -445,11 +487,19 @@ impl Session {
             loop {
                 let (message_id, inner, responder) = tokio::select! {
                     biased;
-                    Some(inner) = release_rx.recv() => (pending.next_id(), inner, None),
+                    Some(inner) = release_rx.recv() => (pending.next_id(), Some(inner), None),
                     request = request_rx.recv() => match request {
-                        Some(request) => request,
+                        Some(Request {
+                            message_id,
+                            message,
+                            responder,
+                        }) => (message_id, message.take(), responder),
                         None => break,
                     },
+                };
+                let Some(inner) = inner else {
+                    tracing::trace!(message_id, "not sending an abandoned intproxy request");
+                    continue;
                 };
 
                 // The request is registered before it's sent, because the response may come right

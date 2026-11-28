@@ -7,7 +7,7 @@ use mirrord_intproxy_protocol::{
 };
 use mirrord_protocol::{
     FileRequest,
-    file::{FdOpenDirRequest, OpenFileRequest, XstatRequest},
+    file::{FdOpenDirRequest, OpenFileRequest, WriteFileRequest, XstatRequest},
 };
 
 use super::*;
@@ -249,6 +249,34 @@ fn late_outgoing_connections_are_closed() {
         }))
     );
     assert_eq!(client.pending.lock().len(), 0);
+}
+
+/// A request whose caller gave up before the connection sent it, for example because the
+/// intproxy isn't reading, leaves no message in the queue. The message may be the data of a
+/// large write, and the program may go on writing, so the queue would otherwise keep growing.
+#[test]
+fn abandoned_requests_drop_their_messages() {
+    let runtime = runtime();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ours = StdTcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    // The test never runs the connection, so the connection behaves like one that waits for the
+    // intproxy to read.
+    let (client, mut connection) = ProxyClient::new(ours, DEFAULT_REMOTE_TIMEOUT);
+
+    let write = WriteFileRequest {
+        fd: 3,
+        write_bytes: vec![0; 1 << 20].into(),
+    };
+    let error = runtime
+        .block_on(client.request_with_deadline(write, soon()))
+        .unwrap_err();
+
+    assert_matches!(error, ProxyError::TimedOut);
+    let request = connection.request_rx.try_recv().unwrap();
+    assert!(
+        request.message.take().is_none(),
+        "the queue kept the message of an abandoned request"
+    );
 }
 
 /// A `ProxyFailed` from the intproxy ends the session with an error that holds the intproxy's
