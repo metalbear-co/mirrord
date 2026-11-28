@@ -9,8 +9,34 @@ use mirrord_protocol::{
     FileRequest,
     file::{FdOpenDirRequest, OpenFileRequest, WriteFileRequest, XstatRequest},
 };
+use rstest::rstest;
 
 use super::*;
+
+/// A remote error with an errno becomes that errno, and the errno of `NotFound` depends on what
+/// the request operates on.
+#[rstest]
+#[case::remote_errno_of_a_path(
+    FileTarget::Path,
+    ResponseError::from(io::Error::from_raw_os_error(libc::EACCES)),
+    libc::EACCES
+)]
+#[case::remote_errno_of_a_descriptor(
+    FileTarget::Descriptor,
+    ResponseError::from(io::Error::from_raw_os_error(libc::ENOSPC)),
+    libc::ENOSPC
+)]
+#[case::path_not_a_directory(FileTarget::Path, ResponseError::NotDirectory(1), libc::ENOTDIR)]
+#[case::descriptor_not_a_directory(
+    FileTarget::Descriptor,
+    ResponseError::NotDirectory(1),
+    libc::ENOTDIR
+)]
+#[case::path_not_found(FileTarget::Path, ResponseError::NotFound(1), libc::ENOENT)]
+#[case::descriptor_not_found(FileTarget::Descriptor, ResponseError::NotFound(3), libc::EBADF)]
+fn file_errors(#[case] target: FileTarget, #[case] error: ResponseError, #[case] errno: i32) {
+    assert_eq!(target.errno(&error), errno);
+}
 
 /// The intproxy's end of a client's connection, which a test drives.
 struct Fake {
