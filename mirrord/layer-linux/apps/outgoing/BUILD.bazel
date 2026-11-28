@@ -40,6 +40,12 @@ layer_test_program(
 )
 
 layer_test_program(
+    name = "failed-send",
+    crate = crate,
+    flavors = ["glibc"],
+)
+
+layer_test_program(
     name = "faked-address-lengths",
     crate = crate,
     flavors = GLIBC_AND_MUSL,
@@ -61,6 +67,11 @@ layer_test_program(
     name = "local-connect-during-a-remote-one",
     crate = crate,
     flavors = GLIBC_AND_MUSL,
+)
+
+layer_test_program(
+    name = "many-connections",
+    crate = crate,
 )
 
 layer_test_program(

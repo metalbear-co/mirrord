@@ -10,6 +10,8 @@
 //!   call waits for the request that the intproxy hasn't answered yet, and a `connect` whose
 //!   request is never answered;
 //! - the reconnects and disconnects of a socket, and the routes that a connect takes over;
+//! - the closes of the intproxy's connections once the program's sockets are destroyed, including
+//!   when `sock_diag` is unavailable.
 //!
 //! Each test plays the agent through a [`TestIntProxy`], with the real intproxy between it and the
 //! supervisor: it answers the connect requests to 192.0.2.1, serves HTTP on port 80, and echoes
@@ -18,6 +20,7 @@
 mod common;
 
 use std::{
+    collections::HashMap,
     ffi::OsStr,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     process::Command,
@@ -111,6 +114,28 @@ async fn run(
             outcome
         }
     }
+}
+
+/// Runs `script` against `intproxy` while the program runs, for at most `timeout`, and then kills
+/// the program, which must still be running, and must have printed `CLOSED`, for the programs that
+/// keep running after they have closed their sockets.
+async fn run_then_kill(
+    running: Running,
+    intproxy: &mut TestIntProxy,
+    timeout: Duration,
+    script: impl AsyncFnOnce(&mut TestIntProxy),
+) {
+    let finished = time::timeout(timeout, script(intproxy)).await;
+    let outcome = running.kill();
+    assert!(
+        finished.is_ok(),
+        "the script didn't finish within {timeout:?}\n{outcome}"
+    );
+    assert!(
+        outcome.timed_out,
+        "the program ended before the script\n{outcome}"
+    );
+    outcome.expect_stdout_contains("CLOSED");
 }
 
 /// Accepts a UDP connection to the remote's echo server, and echoes `count` datagrams on it.
@@ -573,4 +598,137 @@ async fn disconnect_in_a_skipped_process() {
     })
     .await
     .expect_code(0);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Closes
+// ------------------------------------------------------------------------------------------------
+
+/// Many threads or goroutines connect to the remote and close their sockets. The intproxy's
+/// connection of each socket closes while the program still runs: the supervisor closes the UDP
+/// ones once the program's socket is destroyed, and the intproxy sees the end of each TCP stream.
+#[rstest]
+#[tokio::test]
+async fn connections_are_closed_with_their_sockets(
+    #[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor,
+) {
+    const THREADS: usize = 8;
+    const ITERATIONS: usize = 20;
+
+    // An HTTP connection and a connected UDP socket for each iteration, and, except in the Go
+    // program, the route of an unconnected socket.
+    let per_iteration = if flavor == Flavor::Go { 2 } else { 3 };
+    let expected = THREADS * ITERATIONS * per_iteration;
+    let dir = RunDir::new();
+    let (running, mut intproxy) = start(
+        &dir,
+        flavor,
+        "many-connections",
+        &[&THREADS.to_string(), &ITERATIONS.to_string()],
+    )
+    .await;
+    run_then_kill(
+        running,
+        &mut intproxy,
+        Duration::from_secs(20),
+        async |intproxy| {
+            let mut opened = 0;
+            // The connections that haven't ended yet, with the start of each HTTP request.
+            let mut open: HashMap<(Protocol, ConnectionId), Vec<u8>> = HashMap::new();
+            while opened < expected || !open.is_empty() {
+                match intproxy.recv_outgoing().await {
+                    Outgoing::Connect {
+                        protocol,
+                        uid,
+                        remote,
+                    } => {
+                        let connection = intproxy.answer_connect(protocol, uid, remote).await;
+                        open.insert((protocol, connection), Vec::new());
+                        opened += 1;
+                    }
+                    Outgoing::Write {
+                        protocol,
+                        connection_id,
+                        bytes,
+                    } if bytes.is_empty() => {
+                        open.remove(&(protocol, connection_id));
+                    }
+                    Outgoing::Write {
+                        protocol: Protocol::Udp,
+                        connection_id,
+                        bytes,
+                    } => {
+                        intproxy
+                            .send_outgoing_read(Protocol::Udp, connection_id, bytes)
+                            .await;
+                    }
+                    Outgoing::Write {
+                        protocol: Protocol::Tcp,
+                        connection_id,
+                        bytes,
+                    } => {
+                        let request = open
+                            .get_mut(&(Protocol::Tcp, connection_id))
+                            .expect("data comes on an open connection");
+                        request.extend_from_slice(&bytes);
+                        if request.ends_with(b"\r\n\r\n") {
+                            let request = std::mem::take(request);
+                            intproxy
+                                .respond_to_http_request(connection_id, &request)
+                                .await;
+                        }
+                    }
+                    Outgoing::Close {
+                        protocol,
+                        connection_id,
+                    } => {
+                        open.remove(&(protocol, connection_id));
+                    }
+                }
+            }
+        },
+    )
+    .await;
+}
+
+/// Without `sock_diag`, the supervisor closes the intproxy's connection of a UDP socket whose
+/// first send to the remote failed, once the program has closed the socket. The `too-big` send
+/// fails after the kernel has bound the socket, and the kernel never executes the `timed-out`
+/// send, whose route comes only after the send's timeout has expired.
+#[rstest]
+#[case::too_big("too-big", Duration::ZERO)]
+#[case::timed_out("timed-out", Duration::from_secs(2))]
+#[tokio::test]
+async fn connection_of_a_failed_send_is_closed_without_sock_diag(
+    #[case] failure: &str,
+    #[case] answer_after: Duration,
+) {
+    let dir = RunDir::new();
+    let (running, mut intproxy) = start_with(
+        &dir,
+        Flavor::Glibc,
+        "failed-send",
+        &[failure],
+        &config(),
+        deny_sock_diag,
+    )
+    .await;
+    // The script may run longer than the late answer of `timed-out` and two reads of the live
+    // sockets from `/proc/net` after it, see the supervisor's `sockdiag`.
+    run_then_kill(
+        running,
+        &mut intproxy,
+        Duration::from_secs(17),
+        async |intproxy| {
+            let uid = intproxy
+                .expect_connect_request(Protocol::Udp, REMOTE_UDP)
+                .await;
+            time::sleep(answer_after).await;
+            let connection = intproxy
+                .answer_connect(Protocol::Udp, uid, REMOTE_UDP)
+                .await;
+            intproxy.expect_close(Protocol::Udp, connection).await;
+        },
+    )
+    .await;
 }

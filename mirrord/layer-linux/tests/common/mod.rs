@@ -579,3 +579,58 @@ pub fn filter_syscall(command: &mut Command, syscall: libc::c_long, action: u32)
         })
     };
 }
+
+/// Installs a seccomp filter in the processes that `command` starts, which makes the creation of
+/// `sock_diag` sockets fail with `EACCES`, like an environment that restricts netlink does.
+pub fn deny_sock_diag(command: &mut Command) {
+    // `AUDIT_ARCH_*` from `linux/audit.h`: the ELF machine, 64-bit, little-endian.
+    #[cfg(target_arch = "x86_64")]
+    const AUDIT_ARCH: u32 = 0xc000_003e;
+    #[cfg(target_arch = "aarch64")]
+    const AUDIT_ARCH: u32 = 0xc000_00b7;
+
+    const LOAD: u32 = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+    // The jump continues with the next instruction when the loaded value is `k`, and skips `jf`
+    // instructions otherwise.
+    const JUMP_UNLESS_EQUAL: u32 = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+    const RETURN: u32 = libc::BPF_RET | libc::BPF_K;
+    let instruction = |code: u32, jf: u8, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt: 0,
+        jf,
+        k,
+    };
+
+    // The loads read `struct seccomp_data` at the offsets of its fields: 4 for the architecture, 0
+    // for the syscall number, and 16 and 32 for the first and the third argument. On a
+    // little-endian machine, these offsets point at the low halves of the arguments.
+    let filter = [
+        instruction(LOAD, 0, 4),
+        instruction(JUMP_UNLESS_EQUAL, 7, AUDIT_ARCH),
+        instruction(LOAD, 0, 0),
+        instruction(JUMP_UNLESS_EQUAL, 5, libc::SYS_socket as u32),
+        instruction(LOAD, 0, 16),
+        instruction(JUMP_UNLESS_EQUAL, 3, libc::AF_NETLINK as u32),
+        instruction(LOAD, 0, 32),
+        instruction(JUMP_UNLESS_EQUAL, 1, libc::NETLINK_SOCK_DIAG as u32),
+        instruction(RETURN, 0, libc::SECCOMP_RET_ERRNO | libc::EACCES as u32),
+        instruction(RETURN, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+
+    // SAFETY: the closure only makes syscalls, which is safe between `fork` and `exec`.
+    unsafe {
+        command.pre_exec(move || {
+            let program = libc::sock_fprog {
+                len: filter.len() as u16,
+                filter: filter.as_ptr().cast_mut(),
+            };
+            set_no_new_privs()?;
+            Errno::result(libc::prctl(
+                libc::PR_SET_SECCOMP,
+                libc::SECCOMP_MODE_FILTER,
+                &raw const program,
+            ))?;
+            Ok(())
+        });
+    }
+}
