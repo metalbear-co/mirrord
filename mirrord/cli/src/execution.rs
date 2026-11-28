@@ -867,7 +867,11 @@ impl MirrordExecution {
             .incoming
             .ensure_usable_with(client.protocol_version(), config.shared_session_key())?;
 
-        let mut env_vars = if config.feature.env.load_from_process.unwrap_or(false) {
+        // With `load_from_process`, the `LD_PRELOAD` layer fetches the remote environment in the
+        // program. The seccomp layer doesn't, so the CLI fetches it for the seccomp layer.
+        let layer_fetches_env =
+            config.feature.env.load_from_process.unwrap_or(false) && !seccomp_layer;
+        let mut env_vars = if layer_fetches_env {
             Default::default()
         } else {
             Self::fetch_env_vars(config, &mut client, seccomp_layer)

@@ -63,6 +63,15 @@ pub(crate) enum SeccompLayerError {
         "Turn off `experimental.seccomp_layer` to run the program under the `LD_PRELOAD` layer instead.{GENERAL_HELP}"
     ))]
     Unsupported(#[from] ProbeError),
+
+    #[error(
+        "Failed to execute the binary: execve failed with {}",
+        nix::errno::Errno::E2BIG
+    )]
+    #[diagnostic(help(
+        "This can happen when the environment of the target is too large to load locally through execve arguments. The seccomp layer gives the program the remote environment through execve, even with `feature.env.load_from_process`, so leave out the remote variables that the program doesn't need with `feature.env.include` or `feature.env.exclude`.{GENERAL_HELP}"
+    ))]
+    ExecveE2Big,
 }
 
 /// The reason why this machine can't run programs under the seccomp layer, from
