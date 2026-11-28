@@ -76,6 +76,7 @@ use crate::{
 mod filter;
 mod jobs;
 pub(crate) mod launch;
+mod memory;
 mod notify;
 mod proxy;
 

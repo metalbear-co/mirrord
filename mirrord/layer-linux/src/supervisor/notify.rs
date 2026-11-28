@@ -135,7 +135,7 @@ impl Listener {
     /// [`super::filter::install`]).
     ///
     /// Proves that the thread's tid wasn't reused, so it must be checked after reading the thread's
-    /// memory or descriptors.
+    /// memory or descriptors, see [`super::memory`].
     ///
     /// The kernel fails with `ENOENT` when the notification is no longer valid, and with `EINTR`
     /// when a signal comes while it waits for the listener's lock, which says nothing about the

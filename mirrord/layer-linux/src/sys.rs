@@ -306,3 +306,9 @@ pub fn replace_with_null(fds: &[RawFd]) -> io::Result<()> {
 
     Ok(())
 }
+
+/// The bytes of a plain-old-data value, such as a libc struct.
+pub fn as_bytes<T: Copy>(value: &T) -> &[u8] {
+    // SAFETY: `value` is a valid `T` of `size_of::<T>()` bytes, which lives as long as the slice.
+    unsafe { std::slice::from_raw_parts((value as *const T).cast::<u8>(), mem::size_of::<T>()) }
+}
