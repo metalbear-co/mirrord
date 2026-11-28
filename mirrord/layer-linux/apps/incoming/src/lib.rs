@@ -1,8 +1,8 @@
 //! The test programs of the seccomp layer's incoming traffic in `tests/incoming.rs`, one module
-//! for each program in `src/bin`: the accepts that the supervisor emulates, and the teardown of
-//! the subscriptions. The tests play the agent, and send the programs' listeners remote
-//! connections, see [`layer_linux_apps_common::incoming`]. The supervisor executes the accepts on
-//! a subscribed listener itself.
+//! for each program in `src/bin`: the accepts that the supervisor emulates, the teardown of the
+//! subscriptions, and the delivery of the connections. The tests play the agent, and send the
+//! programs' listeners remote connections, see [`layer_linux_apps_common::incoming`]. The
+//! supervisor executes the accepts on a subscribed listener itself.
 //!
 //! Bazel builds the programs only for Linux, but Cargo builds every member of the workspace on
 //! every platform, so on the others the library is empty, and each program is an empty program.
@@ -10,8 +10,10 @@
 
 pub mod accept_threads;
 pub mod accept_timeout;
+pub mod accept_without_descriptors;
 pub mod close_listener;
 pub mod interrupted_accept;
+pub mod invalid_address_length;
 pub mod late_listen;
 pub mod listeners_again_and_again;
 pub mod non_blocking_accept;
@@ -19,6 +21,8 @@ pub mod reuseport_listeners;
 pub mod reuseport_undelivered_connections;
 pub mod stopped_accept;
 pub mod udp_listen;
+pub mod undelivered_to_skipped_process;
+pub mod undelivered_wakes_one_accept;
 
 mod supervisor;
 
