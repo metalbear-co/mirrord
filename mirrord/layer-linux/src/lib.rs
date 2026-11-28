@@ -12,8 +12,9 @@
 //!
 //! The seccomp layer runs as two processes, both roles of the mirrord CLI:
 //!
-//! - The [`wrapper`] is what the user runs in place of the program. It starts the supervisor and
-//!   exits with the program's exit status.
+//! - The [`wrapper`] is what the user runs in place of the program. It starts the supervisor,
+//!   forwards signals to the program, and mirrors the program's stops and exit, so that the shell
+//!   sees the wrapper as the program.
 //! - The [`supervisor`] is the wrapper's child, and the parent of the program. It forks the
 //!   program with the filter installed, handles the notifications, and reports the program's state
 //!   to the wrapper over the [`status`] channel.
@@ -21,7 +22,9 @@
 //! The supervisor must be an ancestor of the program, because the default `ptrace_scope=1` of
 //! [Yama] (for example on Ubuntu) only allows an ancestor to read the program's memory and
 //! descriptors (`process_vm_readv(2)`, `pidfd_getfd(2)`), and the supervisor needs both to handle a
-//! syscall.
+//! syscall. A daemon that handles the notifications, while the CLI executes the program in its own
+//! place, would be simpler, with no signals or exit status to pass on, but it wouldn't be the
+//! program's ancestor.
 //!
 //! The seccomp layer supports Linux 6.9 and newer, the first version with `PIDFD_THREAD` (see
 //! [`pidfd_open(2)`]). The supervisor needs it to read a thread's descriptors without races. The

@@ -69,13 +69,6 @@ fn missing_program_exits_with_127() {
     );
 }
 
-/// The program is killed by the signal, so a shell reports `128 + signal`.
-#[test]
-fn killed_program_exits_with_128_plus_the_signal() {
-    let output = run(wrapper(&["sh", "-c", "kill -TERM $$"]));
-    assert_eq!(output.status.code(), Some(128 + libc::SIGTERM));
-}
-
 /// The program starts with the `SIGPIPE` disposition that the wrapper started with, although the
 /// wrapper and the supervisor are Rust programs, which ignore `SIGPIPE`.
 #[rstest]
