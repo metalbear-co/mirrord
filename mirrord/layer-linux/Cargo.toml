@@ -15,3 +15,8 @@ edition.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+itertools.workspace = true
+libc.workspace = true
+nix.workspace = true
