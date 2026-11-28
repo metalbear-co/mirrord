@@ -26,6 +26,12 @@
 //! the form that the program gives, so in that layer, an IPv4 filter doesn't match the connection
 //! of an IPv6 socket, such as Java's, to an IPv4 address.
 //!
+//! Unlike the `LD_PRELOAD` layer, the supervisor sends the unconnected datagrams to every remote
+//! address through the remote, not only the ones to port 53, because it executes the sends itself
+//! anyway, see [`super::datagram`]. It also doesn't map a local connection to an address that the
+//! remote DNS resolved back to its hostname, because the supervisor doesn't resolve the program's
+//! hostnames yet.
+//!
 //! [`LayerSetup::ignores_outgoing_port`]: mirrord_layer_lib::setup::LayerSetup::ignores_outgoing_port
 //! [`OutgoingSelector::goes_remote`]: mirrord_layer_lib::socket::OutgoingSelector::goes_remote
 
