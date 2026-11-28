@@ -103,6 +103,7 @@ use std::{
         fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
         unix::{ffi::OsStrExt, process::CommandExt},
     },
+    path::{Path, PathBuf},
     process::{Child, ExitStatus},
     time::Duration,
 };
@@ -165,8 +166,10 @@ fn forwarded_signals() -> impl Iterator<Item = libc::c_int> {
 ///
 /// * `prefix` - the arguments before the role's name with which this executable runs a role, see
 ///   [`crate::Role::run`].
-/// * `command` - the program and its arguments.
-pub fn main(prefix: &[&str], command: Vec<OsString>) -> ! {
+/// * `executable` - the path of the program's executable, or [`None`] to look `command[0]` up in
+///   `PATH`, like a shell does.
+/// * `command` - the program's arguments, starting with the program's `argv[0]`.
+pub fn main(prefix: &[&str], executable: Option<PathBuf>, command: Vec<OsString>) -> ! {
     // This must run before the wrapper opens anything, see `ensure_stdio_open`. The signals are
     // blocked before the logger can start a thread, see the module docs.
     let started = sys::ensure_stdio_open().and_then(|()| {
@@ -177,7 +180,9 @@ pub fn main(prefix: &[&str], command: Vec<OsString>) -> ! {
     mirrord_layer_lib::logging::init_tracing();
 
     let result = match started {
-        Ok((signals, real_timer)) => run(prefix, command, &signals, real_timer),
+        Ok((signals, real_timer)) => {
+            run(prefix, executable.as_deref(), command, &signals, real_timer)
+        }
         Err(error) => Err(error.into()),
     };
     let code = match result {
@@ -201,11 +206,12 @@ pub fn main(prefix: &[&str], command: Vec<OsString>) -> ! {
 /// * `real_timer` - the wrapper's `ITIMER_REAL`, which the program gets, if it was armed.
 fn run(
     prefix: &[&str],
+    executable: Option<&Path>,
     command: Vec<OsString>,
     signals: &SignalFd,
     real_timer: Option<RealTimer>,
 ) -> anyhow::Result<i32> {
-    tracing::info!(?command, "wrapper starting");
+    tracing::info!(?executable, ?command, "wrapper starting");
 
     let intproxy = connect_intproxy().context("failed to connect to the intproxy")?;
     let (status, supervisor_status) =
@@ -215,6 +221,7 @@ fn run(
 
     let mut supervisor = Supervisor::spawn(
         prefix,
+        executable,
         command,
         sys::original_sigmask(),
         Inherited {
@@ -327,9 +334,9 @@ impl Supervisor {
     /// [`Handover`], and every descriptor without `FD_CLOEXEC`, for the program. The wrapper's
     /// copies of `inherited` close when this returns, so that only the supervisor holds them, and
     /// the wrapper sees the end of the status channel when the supervisor dies. The handover also
-    /// holds the wrapper's process group, which the program joins, and the wrapper's `ITIMER_REAL`
-    /// (see [`RealTimer`]). It replaces an inherited handover, for example one from a container
-    /// image.
+    /// holds the wrapper's process group, which the program joins, the path of the program's
+    /// executable, and the wrapper's `ITIMER_REAL` (see [`RealTimer`]). It replaces an inherited
+    /// handover, for example one from a container image.
     ///
     /// The supervisor gets the wrapper's environment, whose variables that the dynamic loader reads
     /// are hidden already, see [`hidden_loader_variable`].
@@ -345,6 +352,7 @@ impl Supervisor {
     ///   see [`crate::Role::run`].
     fn spawn(
         prefix: &[&str],
+        executable: Option<&Path>,
         command: Vec<OsString>,
         mask: SigSet,
         inherited: Inherited,
@@ -365,6 +373,7 @@ impl Supervisor {
             wrapper_pidfd,
             intproxy,
             pgid: pgid.as_raw(),
+            executable: executable.map(|executable| executable.as_os_str().to_owned()),
             real_timer: inherited.real_timer,
         };
 

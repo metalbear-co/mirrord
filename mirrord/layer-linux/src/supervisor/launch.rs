@@ -38,6 +38,7 @@ use std::{
             net::UnixStream,
         },
     },
+    path::Path,
     time::Duration,
 };
 
@@ -273,7 +274,9 @@ impl Launch {
     /// Forks the child that executes the program, and waits until the child has installed the
     /// filter.
     ///
-    /// * `command` - the program and its arguments; `command[0]` is looked up in `PATH`.
+    /// * `command` - the program's arguments, starting with the program's `argv[0]`.
+    /// * `executable` - the path that the child executes, or [`None`] to look `command[0]` up in
+    ///   `PATH`.
     /// * `restore` - the attributes that the child restores before it executes the program.
     /// * `real_timer` - the wrapper's `ITIMER_REAL`, which the child arms before it executes the
     ///   program, if the wrapper's timer was armed.
@@ -286,11 +289,12 @@ impl Launch {
     /// during the fork, see [`Exec::run`].
     pub unsafe fn fork(
         command: &[OsString],
+        executable: Option<&Path>,
         restore: &Restore,
         real_timer: Option<RealTimer>,
         traps: filter::Traps,
     ) -> anyhow::Result<Self> {
-        let exec = Exec::new(command, restore, real_timer, traps)?;
+        let exec = Exec::new(command, executable, restore, real_timer, traps)?;
 
         // The supervisor's copies of the child's ends close at the end of the block, so that it
         // reads EOF when the child dies.
@@ -500,17 +504,26 @@ fn kill_and_reap(pid: libc::pid_t) -> io::Result<libc::c_int> {
 /// What the child executes, with everything else that it needs, which is prepared before the fork
 /// so that the child doesn't allocate, see [`Launch::fork`].
 struct Exec<'a> {
+    /// The path of the program's executable, or the name that the child looks up in `PATH`.
+    program: CString,
+
+    /// Whether the child looks `program` up in `PATH`, like a shell does with a name without a
+    /// `/`.
+    search_path: bool,
+
     /// The program's arguments, which [`Self::argv`] points into.
     _args: Vec<CString>,
 
-    /// The array of the arguments that `execvpe` takes, which ends with a null pointer.
+    /// The array of the arguments that `execve` and `execvpe` take, which ends with a null
+    /// pointer.
     argv: Vec<*const libc::c_char>,
 
     /// The program's environment, `NAME=value` for each variable, which [`Self::envp`] points
     /// into.
     _env: Vec<CString>,
 
-    /// The array of the environment that `execvpe` takes, which ends with a null pointer.
+    /// The array of the environment that `execve` and `execvpe` take, which ends with a null
+    /// pointer.
     envp: Vec<*const libc::c_char>,
 
     /// The index in [`Self::envp`] of `LISTEN_PID`, when it names the wrapper, see [`Self::new`].
@@ -539,13 +552,15 @@ impl<'a> Exec<'a> {
     /// identifies the wrapper's pidfd. `sd_listen_fds(3)` then checks `LISTEN_PID` alone.
     fn new(
         command: &[OsString],
+        executable: Option<&Path>,
         restore: &'a Restore,
         real_timer: Option<RealTimer>,
         traps: filter::Traps,
     ) -> anyhow::Result<Self> {
-        let Some(program) = command.first() else {
+        let Some(argv0) = command.first() else {
             bail!("the command is empty");
         };
+        let program = executable.map_or(argv0.as_os_str(), Path::as_os_str);
 
         let args: Vec<CString> = command
             .iter()
@@ -585,6 +600,8 @@ impl<'a> Exec<'a> {
         error_prefix.extend_from_slice(b": errno ");
 
         Ok(Self {
+            program: CString::new(program.as_bytes()).context("the program's path contains NUL")?,
+            search_path: executable.is_none(),
             _args: args,
             argv,
             _env: env,
@@ -601,9 +618,9 @@ impl<'a> Exec<'a> {
     /// `handover`, waits for [`Starter::start`] on `go`, and executes the program. Exits with 126
     /// when a step before `execve` fails, see [`Self::exit_failed`] for `execve` itself.
     ///
-    /// The child must not allocate, so it calls the raw `execvpe`: nix's allocates the arrays of
-    /// the arguments and the environment. It never returns, so no destructors run except the
-    /// listener's.
+    /// The child must not allocate, so it calls the raw `execve` and `execvpe`: nix's allocate the
+    /// arrays of the arguments and the environment. It never returns, so no destructors run except
+    /// the listener's.
     ///
     /// # Safety
     ///
@@ -654,10 +671,23 @@ impl<'a> Exec<'a> {
             unsafe { real_timer.arm() };
         }
 
-        // SAFETY: the arguments and the variables are NUL-terminated, and `argv` and `envp` end
-        // with a null pointer; `Self::new` checked that the command isn't empty. The caller
-        // guarantees that `execvpe` may take locks.
-        unsafe { libc::execvpe(*self.argv.as_ptr(), self.argv.as_ptr(), self.envp.as_ptr()) };
+        // SAFETY: `program`, the arguments and the variables are NUL-terminated, and `argv` and
+        // `envp` end with a null pointer. The caller guarantees that `execvpe` may take locks.
+        unsafe {
+            if self.search_path {
+                libc::execvpe(
+                    self.program.as_ptr(),
+                    self.argv.as_ptr(),
+                    self.envp.as_ptr(),
+                );
+            } else {
+                libc::execve(
+                    self.program.as_ptr(),
+                    self.argv.as_ptr(),
+                    self.envp.as_ptr(),
+                );
+            }
+        }
         // SAFETY: as above.
         unsafe { self.exit_failed() }
     }
