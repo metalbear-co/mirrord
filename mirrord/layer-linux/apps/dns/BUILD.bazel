@@ -43,3 +43,12 @@ layer_test_program(
     name = "stress",
     crate = crate,
 )
+
+layer_test_program(
+    name = "varlink",
+    crate = crate,
+    flavors = [
+        "glibc",
+        "musl",
+    ],
+)

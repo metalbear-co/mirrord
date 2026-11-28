@@ -20,6 +20,7 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/dns:resolv-conf-paths",
         "//mirrord/layer-linux/apps/dns:resolve-while-listening",
         "//mirrord/layer-linux/apps/dns:stress",
+        "//mirrord/layer-linux/apps/dns:varlink",
         "//mirrord/layer-linux/apps/hang:open",
         "//mirrord/layer-linux/apps/hang:read",
         "//mirrord/layer-linux/apps/hang:splice",
