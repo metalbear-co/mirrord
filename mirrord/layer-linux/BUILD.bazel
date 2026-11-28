@@ -28,6 +28,8 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/incoming:late-listen",
         "//mirrord/layer-linux/apps/incoming:listeners-again-and-again",
         "//mirrord/layer-linux/apps/incoming:non-blocking-accept",
+        "//mirrord/layer-linux/apps/incoming:non-dumpable-accept",
+        "//mirrord/layer-linux/apps/incoming:non-dumpable-accept-unsubscribed",
         "//mirrord/layer-linux/apps/incoming:reuseport-listeners",
         "//mirrord/layer-linux/apps/incoming:reuseport-undelivered-connections",
         "//mirrord/layer-linux/apps/incoming:stopped-accept",

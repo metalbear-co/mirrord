@@ -10,7 +10,7 @@
 //! - the teardown of the subscriptions once the program's listeners are destroyed, including
 //!   listeners that share an address with `SO_REUSEPORT`, and when `sock_diag` is unavailable;
 //! - the delivery of the accepted connections: invalid address lengths, the connections that wait
-//!   for the next accept, and a process without free descriptors.
+//!   for the next accept, a process without free descriptors, and processes that aren't dumpable.
 //!
 //! The tests of what both layers do are in `tests/incoming_traffic.rs` of `mirrord-layer-tests`.
 //!
@@ -57,7 +57,7 @@ use mirrord_layer_tests::{
 };
 use mirrord_protocol::{
     ClientMessage, DaemonMessage, ResponseError,
-    tcp::{DaemonTcp, LayerTcp},
+    tcp::{DaemonTcp, LayerTcp, MirrorType},
 };
 use nix::{
     sys::signal::{Signal, kill},
@@ -895,4 +895,66 @@ async fn listener_stays_readable_after_emfile(
 
     intproxy.expect_subscription().await;
     block_in_place(|| running.wait()).expect_code(0);
+}
+
+/// The accept of a process that isn't dumpable, on a listener that it shares with a dumpable one,
+/// fails rather than taking the connection in the kernel, which could block the supervisor's own
+/// accept.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn accept_of_a_non_dumpable_process(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
+    let port = free_port().to_string();
+    let dir = RunDir::new();
+    let command = command(
+        &dir,
+        "non-dumpable-accept",
+        flavor,
+        &[&port],
+        &incoming_config(),
+    );
+    let (running, mut intproxy) = start(&dir, command).await;
+
+    // The test sends one connection for each process, in case the supervisor can take the
+    // non-dumpable process's socket, and that process takes a connection.
+    let subscription = intproxy.expect_subscription().await;
+    for _ in 0..2 {
+        intproxy
+            .send_remote_connection(&subscription, REMOTE_PEER, POD_IP)
+            .await;
+    }
+    block_in_place(|| running.wait()).expect_code(0);
+}
+
+/// The supervisor keeps emulating the accepts on a listener whose subscription failed, so the
+/// accept of a process that isn't dumpable on that listener still fails rather than taking a
+/// connection in the kernel.
+#[tokio::test(flavor = "multi_thread")]
+async fn accept_of_a_non_dumpable_process_after_a_refused_subscription() {
+    let port = free_port();
+    let dir = RunDir::new();
+    let command = command(
+        &dir,
+        "non-dumpable-accept-unsubscribed",
+        Flavor::Glibc,
+        &[&port.to_string()],
+        &incoming_config(),
+    );
+    let (running, mut intproxy) = start(&dir, command).await;
+
+    let subscription = intproxy.recv_subscription().await;
+    assert_eq!(
+        subscription,
+        PortSubscription::Mirror(MirrorType::All(port))
+    );
+    intproxy
+        .answer_subscription(&subscription, Err(ResponseError::PortAlreadyStolen(port)))
+        .await;
+    let outcome = block_in_place(|| running.wait());
+    outcome.expect_code(0);
+
+    let expected = format!("mirrord: failed to subscribe to port {port}");
+    assert!(
+        outcome.stderr().contains(&expected),
+        "the user should get the error {expected:?}\n{outcome}"
+    );
 }
