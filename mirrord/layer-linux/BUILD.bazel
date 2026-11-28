@@ -27,6 +27,7 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/remote_files:read-unmapped",
         "//mirrord/layer-linux/apps/remote_files:read-vectors",
         "//mirrord/layer-linux/apps/remote_files:release",
+        "//mirrord/layer-linux/apps/remote_files:stat",
     ],
     target_compatible_with = LINUX_ONLY,
 )

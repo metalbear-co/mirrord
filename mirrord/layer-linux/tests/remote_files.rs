@@ -16,9 +16,10 @@
 mod common;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     ffi::OsStr,
     fs,
+    path::Path,
     process::Command,
     time::{Duration, Instant},
 };
@@ -26,6 +27,13 @@ use std::{
 use common::{remote_fs::HELLO_CONTENT, *};
 use mirrord_config::MIRRORD_LAYER_INTPROXY_ADDR;
 use mirrord_layer_tests::{Layer, Served, TestIntProxy};
+use mirrord_protocol::{
+    ClientMessage, DaemonMessage, FileRequest, FileResponse,
+    file::{
+        FdOpenDirRequest, FsMetadataInternalV2, MetadataInternal, OpenDirResponse, OpenFileRequest,
+        OpenFileResponse, XstatFsResponseV2, XstatRequest, XstatResponse,
+    },
+};
 use procfs::process::Process;
 use rstest::rstest;
 use tokio::{net::TcpListener, sync::watch};
@@ -220,6 +228,9 @@ async fn many() {
 /// The remote file that the tests of the data syscalls serve.
 const DATA: &str = "/remote/data.bin";
 
+/// The remote directory that the tests of the data syscalls serve.
+const DIR: &str = "/remote/config";
+
 /// The first `len` bytes of the files that the tests serve with a formula rather than a fixed
 /// content, because they're large: the byte at each offset is the offset modulo 251. The programs
 /// check what they read against the same bytes.
@@ -286,6 +297,99 @@ async fn access_mode(#[values(Flavor::Glibc, Flavor::Musl)] flavor: Flavor) {
         })
         .await
         .expect_code(0);
+}
+
+/// fstat, and fstatat and statx with `AT_EMPTY_PATH`, of a remote file or directory give what a
+/// stat of its path gives, and so does fstatfs. `F_GETFL` and `F_GETFD` give the flags of the
+/// open. The test answers the stats with metadata in which no field is that of the dummy.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn stat(#[values(Flavor::Glibc, Flavor::Musl, Flavor::Go)] flavor: Flavor) {
+    const FILE: &str = "/remote/stat.bin";
+    let file = MetadataInternal {
+        device_id: 0x803,
+        inode: 0x1234_5678,
+        mode: libc::S_IFREG | 0o640,
+        hard_links: 3,
+        user_id: 1001,
+        group_id: 1002,
+        rdevice_id: 0,
+        size: 1234,
+        access_time: 1_000_000_000_123_456_789,
+        modification_time: 1_100_000_000_987_654_321,
+        creation_time: 1_200_000_000_000_000_001,
+        block_size: 4096,
+        blocks: 8,
+    };
+    let directory = MetadataInternal {
+        inode: 0x1234_5679,
+        mode: libc::S_IFDIR | 0o755,
+        hard_links: 2,
+        size: 4096,
+        ..file
+    };
+    let statfs = FsMetadataInternalV2 {
+        // `EXT4_SUPER_MAGIC`, which the memfd of a dummy doesn't have.
+        filesystem_type: 0xef53,
+        block_size: 4096,
+        blocks: 1000,
+        ..Default::default()
+    };
+    let metadata_of = |path: &Path| match path.to_str() {
+        Some(FILE) => file,
+        Some(DIR) => directory,
+        _ => panic!("expected a request about {FILE} or {DIR}, got one about {path:?}"),
+    };
+
+    let Scripted {
+        mut intproxy,
+        running,
+        _dir,
+    } = Scripted::program("stat", flavor, &[FILE, DIR]).await;
+    let mut done = std::pin::pin!(tokio::task::spawn_blocking(move || running.wait()));
+    // The metadata of each remote descriptor that the test gave the program.
+    let mut opened: HashMap<u64, MetadataInternal> = HashMap::new();
+    let mut next_fd = 0x70;
+    let outcome = loop {
+        let message = tokio::select! {
+            outcome = &mut done => break outcome.unwrap(),
+            message = intproxy.recv() => message,
+        };
+        let ClientMessage::FileRequest(request) = message else {
+            panic!("expected a file request, got {message:?}");
+        };
+        let response = match request {
+            FileRequest::Xstat(XstatRequest {
+                path: Some(path), ..
+            }) => FileResponse::Xstat(Ok(XstatResponse {
+                metadata: metadata_of(&path),
+            })),
+            FileRequest::Xstat(XstatRequest {
+                path: None,
+                fd: Some(fd),
+                ..
+            }) => FileResponse::Xstat(Ok(XstatResponse {
+                metadata: opened[&fd],
+            })),
+            FileRequest::Open(OpenFileRequest { path, .. }) => {
+                next_fd += 1;
+                opened.insert(next_fd, metadata_of(&path));
+                FileResponse::Open(Ok(OpenFileResponse { fd: next_fd }))
+            }
+            FileRequest::FdOpenDir(FdOpenDirRequest { remote_fd }) => {
+                FileResponse::OpenDir(Ok(OpenDirResponse {
+                    fd: remote_fd | 0x100,
+                }))
+            }
+            FileRequest::XstatFsV2(..) | FileRequest::StatFsV2(..) => {
+                FileResponse::XstatFsV2(Ok(XstatFsResponseV2 { metadata: statfs }))
+            }
+            FileRequest::Close(..) | FileRequest::CloseDir(..) => continue,
+            other => panic!("expected a stat or an open, got {other:?}"),
+        };
+        intproxy.send(DaemonMessage::File(response)).await;
+    };
+    outcome.expect_code(0);
 }
 
 /// A daemon that the program starts, and that the supervisor adopts, still reads remote files
