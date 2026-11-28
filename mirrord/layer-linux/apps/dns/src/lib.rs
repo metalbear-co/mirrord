@@ -18,8 +18,12 @@
 #![allow(clippy::indexing_slicing)]
 
 pub mod query;
+pub mod resolv_conf;
+pub mod resolv_conf_paths;
 pub mod resolve_while_listening;
 pub mod stress;
+
+mod stdio;
 
 /// How long a program may run before its watchdog fails it, see
 /// [`layer_linux_apps_common::arm_watchdog`].
