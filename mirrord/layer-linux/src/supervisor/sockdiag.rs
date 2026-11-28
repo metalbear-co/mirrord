@@ -9,6 +9,12 @@
 //! the kernel marks the dump with `NLM_F_DUMP_INTR`, because the dump may miss live sockets. The
 //! watcher then dumps again.
 //!
+//! When the supervisor can't use `sock_diag`, for example because the environment doesn't allow
+//! netlink sockets, it reads the live sockets from `/proc/net` every [`PROC_NET_INTERVAL`] instead
+//! ([`live_inodes`]). The files list the same sockets as a dump, by their inodes, and the
+//! supervisor reports them with [`SockEvent::ResyncInodes`]. The states of the destroyed sockets
+//! then stay for up to that long.
+//!
 //! The timing of the events has these limits:
 //!
 //! - The kernel broadcasts the destroy events from a workqueue, so they arrive shortly after the
@@ -33,6 +39,7 @@ use nix::sys::socket::{
     setsockopt,
     sockopt::{RcvBuf, RcvBufForce},
 };
+use procfs::{ProcError, ProcResult};
 use tokio::io::{Interest, unix::AsyncFd};
 
 #[cfg(test)]
@@ -44,16 +51,21 @@ pub enum SockEvent {
     /// The socket with this cookie was destroyed.
     Destroyed(u64),
 
-    /// A dump of all the sockets starts, because events were lost. The event comes before the
-    /// dump's first request. The sockets that are bound after this event may be missing from the
-    /// following [`SockEvent::Resync`], and so may the sockets that are never bound, which the
-    /// kernel doesn't dump.
+    /// A dump of all the sockets starts, because events were lost, or a read of [`live_inodes`]
+    /// starts. The event comes before the dump's first request or the read. The sockets that are
+    /// bound after this event may be missing from the following [`SockEvent::Resync`] or
+    /// [`SockEvent::ResyncInodes`], and so may the sockets that are never bound, which the kernel
+    /// doesn't dump.
     DumpStarted,
 
     /// The dump is done, with the cookies of all the bound TCP and UDP sockets that were live when
     /// it started, and possibly of some that were bound since. When the sockets change during
     /// every dump of a resync, this event never comes.
     Resync(HashSet<u64>),
+
+    /// Like [`SockEvent::Resync`], with the inodes of the live sockets, from [`live_inodes`], when
+    /// `sock_diag` isn't available.
+    ResyncInodes(HashSet<u64>),
 }
 
 /// The receive buffer that the watcher asks for its events socket. The kernel caps it at
@@ -258,6 +270,40 @@ async fn resync() -> io::Result<Option<HashSet<u64>>> {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// How often the supervisor reads the live sockets from `/proc/net` when it can't watch them with
+/// `sock_diag`, see [`live_inodes`].
+pub const PROC_NET_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Returns the inodes of all the live TCP and UDP sockets, IPv4 and IPv6, of the network
+/// namespace, from `/proc/net`, for when `sock_diag` isn't available, for example because the
+/// environment doesn't allow netlink sockets. The files list the same sockets as a dump (see
+/// [`dump_live_cookies`]), the hashed ones, but with their inodes rather than their cookies. A
+/// file that doesn't exist, such as `tcp6` without IPv6, lists none.
+///
+/// Blocks while it reads the files.
+pub fn live_inodes() -> ProcResult<HashSet<u64>> {
+    /// The sockets that a file lists, or none when the file doesn't exist.
+    fn listed<T>(entries: ProcResult<Vec<T>>) -> ProcResult<Vec<T>> {
+        match entries {
+            Err(ProcError::NotFound(_)) => Ok(Vec::new()),
+            entries => entries,
+        }
+    }
+
+    let mut inodes = HashSet::new();
+    for entries in [procfs::net::tcp(), procfs::net::tcp6()] {
+        inodes.extend(listed(entries)?.into_iter().map(|entry| entry.inode));
+    }
+    for entries in [procfs::net::udp(), procfs::net::udp6()] {
+        inodes.extend(listed(entries)?.into_iter().map(|entry| entry.inode));
+    }
+    // The `TIME_WAIT` mini sockets have the inode 0, because their full sockets were already
+    // destroyed.
+    inodes.remove(&0);
+
+    Ok(inodes)
 }
 
 /// Processes one datagram of the response to the dump request `seq`, and adds the cookies of the
