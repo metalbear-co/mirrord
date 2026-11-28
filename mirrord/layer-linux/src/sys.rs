@@ -360,6 +360,15 @@ pub fn preadv2(
     Ok(read as usize)
 }
 
+/// The kernel's `ERESTARTSYS`: a syscall that the supervisor answers with it is restarted after a
+/// signal handler with `SA_RESTART`, and fails with `EINTR` otherwise. Only for a thread that wants
+/// attention, see [`crate::supervisor`]'s `wait`: the program of any other thread would see the
+/// errno 512.
+pub const ERESTARTSYS: i32 = 512;
+
+/// The kernel's `ERESTARTNOINTR`: like [`ERESTARTSYS`], but always restarted.
+pub const ERESTARTNOINTR: i32 = 513;
+
 /// Parses a raw IP socket address, and unmaps an IPv4-mapped IPv6 address, see [`unmap`].
 ///
 /// Returns [`None`] for the other families, and for addresses that are too short.

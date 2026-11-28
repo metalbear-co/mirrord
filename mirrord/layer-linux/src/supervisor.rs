@@ -45,9 +45,10 @@
 //! and the wrapper's `ITIMER_REAL`, see [`launch::RealTimer`].
 
 use std::{
-    cell::OnceCell,
+    cell::{OnceCell, RefCell},
     convert::Infallible,
     ffi::OsString,
+    fs::File,
     io,
     mem::DropGuard,
     net::TcpStream,
@@ -630,6 +631,10 @@ pub struct Call {
     /// The time at which the supervisor received the notification, see [`wait`].
     trapped_at: Instant,
 
+    /// The thread's `/proc/<tid>/task/<tid>/stat`, which the watch of a socket syscall opens, see
+    /// [`wait`].
+    thread_stat: RefCell<Option<File>>,
+
     /// The image of the thread, which [`Skipped`] looks up once for the syscall, see [`skip`].
     image: OnceCell<Rc<skip::Image>>,
 }
@@ -642,6 +647,7 @@ impl Call {
             mem: Memory::new(notif.tid),
             notif,
             trapped_at: Instant::now(),
+            thread_stat: RefCell::new(None),
             image: OnceCell::new(),
         }
     }
