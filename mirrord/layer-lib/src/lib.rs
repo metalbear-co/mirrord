@@ -12,6 +12,7 @@ pub mod mutex;
 pub mod process;
 pub mod proxy_connection;
 pub mod setup;
+pub mod skip;
 pub mod socket;
 pub mod trace_only;
 
