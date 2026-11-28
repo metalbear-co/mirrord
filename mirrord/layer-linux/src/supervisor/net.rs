@@ -19,9 +19,9 @@
 //!   intproxy, and `accept` fakes the remote addresses of the connections (see [`incoming`]). The
 //!   supervisor fakes the requested address of a listener, and the remote addresses of an accepted
 //!   connection, in `getsockname` and `getpeername`.
-//! - The other socket syscalls continue in the kernel. The filter traps the address queries on
-//!   every socket, but while the supervisor has no state for any socket, these syscalls continue
-//!   without the supervisor even taking the socket.
+//! - The other socket syscalls continue in the kernel. The filter traps the accepts, the listens
+//!   and the address queries on every socket, but while the supervisor has no state for any
+//!   socket, these syscalls continue without the supervisor even taking the socket.
 //! - A `connect` of a Unix stream to a path that `unix_streams` selects goes to the local address
 //!   that the intproxy gives for it, as in the `LD_PRELOAD` layer (see [`unix`]). The connects of
 //!   the other Unix sockets continue in the kernel.
@@ -764,11 +764,19 @@ impl Net {
     }
 
     /// Whether the socket syscall `nr` continues in the kernel without the supervisor taking its
-    /// socket: an address query while the supervisor has no state for any socket. The supervisor
-    /// always takes the socket of a receive, because another thread may create a route while the
-    /// receive waits, see [`Self::receiving_socket`].
+    /// socket: an accept, a listen or an address query while the supervisor has no state for any
+    /// socket. The supervisor always takes the socket of a receive, because another thread may
+    /// create a route while the receive waits, see [`Self::receiving_socket`].
     pub fn continues_immediately(&self, nr: libc::c_long) -> bool {
-        !self.tracking() && matches!(nr, libc::SYS_getpeername | libc::SYS_getsockname)
+        !self.tracking()
+            && matches!(
+                nr,
+                libc::SYS_getpeername
+                    | libc::SYS_getsockname
+                    | libc::SYS_accept
+                    | libc::SYS_accept4
+                    | libc::SYS_listen
+            )
     }
 
     /// Returns a value of the socket's state, if it has one.
