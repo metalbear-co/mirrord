@@ -387,6 +387,10 @@ impl Net {
             return self.take_and_connect_locally(call, &address).await;
         }
 
+        if let Some(response) = self.connect_unix_stream(call, &address).await? {
+            return Ok(Some(response));
+        }
+
         let Some(fake) = address.ip() else {
             return self.take_and_connect_locally(call, &address).await;
         };
