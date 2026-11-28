@@ -348,6 +348,8 @@ rust-embed = { version = "8", features = [
     # Lets the CLI take the UI's folder from `MIRRORD_BUNDLED_UI`.
     "interpolate-folder-path",
 ] }
+# Wraps the syscalls that nix doesn't, and makes them itself rather than through libc.
+rustix = { version = "1.1", default-features = false, features = ["process", "std"] }
 rustc-demangle = "0.1"
 rustls = "0.23"
 rustls-pemfile = "2"
