@@ -9,3 +9,12 @@ crate.library()
 crate.unit_tests(
     target_compatible_with = LINUX_ONLY,
 )
+
+crate.integration_tests(
+    data = [
+        "//mirrord/cli",
+        "//mirrord/layer-linux/apps/basic:cat",
+        "//mirrord/layer-linux/apps/basic:exit-code",
+    ],
+    target_compatible_with = LINUX_ONLY,
+)
