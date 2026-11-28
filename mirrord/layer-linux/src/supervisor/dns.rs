@@ -21,7 +21,7 @@ use std::{
     ffi::CString,
     fs::File,
     io::{self, Write},
-    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6},
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::fs::MetadataExt,
@@ -32,6 +32,12 @@ use std::{
 };
 
 use anyhow::Context;
+use bytes::Bytes;
+use futures::{SinkExt, StreamExt};
+use hickory_proto::{
+    op::{Header, MessageType},
+    serialize::binary::BinDecodable,
+};
 use itertools::Itertools;
 use nix::{
     fcntl::{FcntlArg, SealFlag, fcntl},
@@ -39,6 +45,11 @@ use nix::{
 };
 use resolv_conf::ScopedIp;
 use rustix::fs::{MemfdFlags, memfd_create};
+use tokio::{
+    net::{TcpStream, UdpSocket},
+    time::timeout,
+};
+use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
 #[cfg(test)]
 mod tests;
@@ -169,6 +180,77 @@ impl ResolvConf {
             search,
             forward_timeout: Duration::from_secs(2 * u64::from(timeout)),
         }
+    }
+
+    /// Forwards the raw query with the id `id` to the real nameserver that the magic nameserver
+    /// `index` stands for, over the `transport` that the query came over, and returns the response
+    /// and the nameserver. Returns [`None`] when the forward fails, or when the configuration has
+    /// no such nameserver.
+    async fn forward(
+        &self,
+        index: usize,
+        raw: &[u8],
+        id: u16,
+        transport: Transport,
+    ) -> Option<(Vec<u8>, SocketAddr)> {
+        let Some(&server) = self.upstream.get(index) else {
+            tracing::debug!(index, "resolv.conf has no such nameserver");
+            return None;
+        };
+        // The forward waits for the response with the query's id, and ignores the others.
+        let exchange = async {
+            match transport {
+                Transport::Udp => {
+                    let unspecified: SocketAddr = match server {
+                        SocketAddr::V4(..) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+                        SocketAddr::V6(..) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+                    };
+                    let socket = UdpSocket::bind(unspecified).await?;
+                    socket.connect(server).await?;
+                    socket.send(raw).await?;
+                    // The response is received into the spare capacity, which needs no zeroing.
+                    let mut buf = Vec::with_capacity(u16::MAX.into());
+                    loop {
+                        buf.clear();
+                        let len = socket.recv_buf(&mut buf).await?;
+                        if is_response_to(&buf, id) {
+                            return Ok(buf);
+                        }
+                        tracing::debug!(%server, len, "ignoring a DNS response to another query");
+                    }
+                }
+                Transport::Tcp => {
+                    let stream = TcpStream::connect(server).await?;
+                    let mut framed = Framed::new(stream, tcp_codec());
+                    framed.send(Bytes::copy_from_slice(raw)).await?;
+                    loop {
+                        let response = framed
+                            .next()
+                            .await
+                            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))??;
+                        if is_response_to(&response, id) {
+                            return Ok(response.to_vec());
+                        }
+                        tracing::debug!(%server, "ignoring a DNS response to another query");
+                    }
+                }
+            }
+        };
+        let result = timeout(self.forward_timeout, exchange)
+            .await
+            .unwrap_or_else(|_| {
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the nameserver didn't answer",
+                ))
+            });
+
+        result
+            .inspect_err(|error| {
+                tracing::debug!(%error, %server, ?transport, "a forward to a nameserver failed")
+            })
+            .ok()
+            .map(|response| (response, server))
     }
 }
 
@@ -330,4 +412,26 @@ impl MockResolvConf {
     pub fn path(&self) -> &CString {
         &self.path
     }
+}
+
+/// The codec of DNS over TCP, whose messages have a 2-byte length prefix (RFC 1035 4.2.2).
+fn tcp_codec() -> LengthDelimitedCodec {
+    LengthDelimitedCodec::builder()
+        .length_field_length(2)
+        .max_frame_length(u16::MAX.into())
+        .new_codec()
+}
+
+/// The transport that a query came over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Transport {
+    Udp,
+    Tcp,
+}
+
+/// Whether the raw message is a response with the given id.
+fn is_response_to(raw: &[u8], id: u16) -> bool {
+    Header::from_bytes(raw).is_ok_and(|header| {
+        header.metadata.id == id && header.metadata.message_type == MessageType::Response
+    })
 }

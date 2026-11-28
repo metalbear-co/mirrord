@@ -29,6 +29,7 @@ bytes.workspace = true
 clap.workspace = true
 derive_more.workspace = true
 futures.workspace = true
+hickory-proto.workspace = true
 itertools.workspace = true
 libc.workspace = true
 netlink-packet-core.workspace = true
@@ -43,6 +44,7 @@ serde_json.workspace = true
 socket2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
