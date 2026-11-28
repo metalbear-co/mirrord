@@ -19,6 +19,9 @@ mod content;
 mod listing;
 mod mapping;
 
+pub mod many;
+pub mod release;
+
 use std::{
     env, fs,
     os::fd::{AsFd, OwnedFd},

@@ -9,3 +9,15 @@ crate.library(
     target_compatible_with = LINUX_ONLY,
     visibility = ["//visibility:private"],
 )
+
+layer_test_program(
+    name = "release",
+    crate = crate,
+    flavors = ["glibc"],
+)
+
+layer_test_program(
+    name = "many",
+    crate = crate,
+    flavors = ["glibc"],
+)

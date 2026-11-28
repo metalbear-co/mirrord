@@ -41,6 +41,11 @@ use tokio::{net::TcpListener, sync::oneshot};
 /// How long a run may take before the test kills it.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The environment variable that sets the remote timeout: how long, in milliseconds, the supervisor
+/// waits for the answer to a remote request that it makes for the program. When the timeout
+/// passes, the syscall that waits for the request fails.
+pub const REMOTE_TIMEOUT_ENV: &str = "MIRRORD_LAYER_LINUX_REMOTE_TIMEOUT_MS";
+
 pub use mirrord_layer_tests::{Flavor, program};
 
 /// The path of the CLI in the test's runfiles.

@@ -19,6 +19,8 @@ crate.integration_tests(
         "//mirrord/layer-linux/apps/lifecycle:raise-signal",
         "//mirrord/layer-linux/apps/lifecycle:signal-info",
         "//mirrord/layer-linux/apps/lifecycle:terminal-job",
+        "//mirrord/layer-linux/apps/remote_files:many",
+        "//mirrord/layer-linux/apps/remote_files:release",
     ],
     target_compatible_with = LINUX_ONLY,
 )

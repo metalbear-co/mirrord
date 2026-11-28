@@ -1,0 +1,245 @@
+#![cfg(target_os = "linux")]
+#![allow(clippy::indexing_slicing)]
+//! The tests of remote files that only the seccomp layer has. They cover:
+//!
+//! - the release of remote files in the intproxy once the program has closed them;
+//!
+//! The behavior that both layers share, like what a program reads from a remote file, is tested in
+//! layer-tests' `files`.
+//!
+//! Most tests play the agent themselves, with [`TestIntProxy`]: they serve fixed files with
+//! [`TestIntProxy::serve`], or answer the requests that they expect. The tests of the dummy
+//! descriptors run the programs of `apps/remote_files`, each of which checks what it sees itself.
+//! The tests of the release count the remote descriptors that are open while they serve the
+//! files, see [`run_with_checks`].
+
+mod common;
+
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    fs,
+    process::Command,
+    time::{Duration, Instant},
+};
+
+use common::{remote_fs::HELLO_CONTENT, *};
+use mirrord_config::MIRRORD_LAYER_INTPROXY_ADDR;
+use mirrord_layer_tests::{Layer, Served, TestIntProxy};
+use procfs::process::Process;
+use tokio::{net::TcpListener, sync::watch};
+
+/// The remote file that the tests read when the remote should work.
+const HELLO: &str = "/remote/hello.txt";
+
+/// How long the supervisor may take to close a remote file after the program has released it.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(3);
+
+// ------------------------------------------------------------------------------------------------
+// The release of remote files
+// ------------------------------------------------------------------------------------------------
+
+/// Runs the program `program` of `apps/remote_files` with `<args> <syncdir>` under the layer, and
+/// checks the number of open remote descriptors at each `CHECK <name> <n>` line of the program.
+///
+/// The test serves `/remote/hello.txt` and the empty directories `/remote` and `/remote/config`,
+/// and counts the remote descriptors that are open, see [`Served::open_descriptors`]. At each
+/// such line, the test waits up to [`RELEASE_TIMEOUT`] until `<n>` remote descriptors are open,
+/// and records a problem when they never are. The test then acknowledges the line by creating
+/// `<syncdir>/<name>`, so that the program continues. The program keeps running between the
+/// checks, so that the remote files are closed because the program released them, not because it
+/// exited. A request on a remote descriptor that isn't open, a close included, fails the test.
+///
+/// At the `final_check`, the supervisor must have no more descriptors than at the `baseline`
+/// check, which shows that it leaked none.
+async fn run_with_checks(program: &str, args: &[&str], baseline: &str, final_check: &str) {
+    let dir = RunDir::new();
+    let sync = dir.path().join("sync");
+    fs::create_dir(&sync).unwrap();
+    let command = dir.command(
+        [app("remote_files", program, Flavor::Glibc).as_os_str()]
+            .into_iter()
+            .chain(args.iter().map(OsStr::new))
+            .chain([sync.as_os_str()]),
+    );
+    let Scripted {
+        mut intproxy,
+        running,
+        _dir,
+    } = Scripted::start(dir, command, RUN_TIMEOUT).await;
+    let timeout = Duration::from_secs(90);
+    let mut running = running.timeout(timeout);
+
+    let open_descriptors = watch::Sender::new(0);
+    let mut open_descriptors_rx = open_descriptors.subscribe();
+    let checks = async {
+        let start = Instant::now();
+        let mut handled = 0;
+        let mut problems = Vec::new();
+        let mut supervisor_baseline = None;
+        loop {
+            let alive = running.is_running();
+            let supervisor_fds = || {
+                let supervisor = Process::new(running.supervisor()?.as_raw()).ok()?;
+                supervisor.fd_count().ok()
+            };
+            let stdout = running.stdout();
+            let complete_lines = stdout
+                .split_inclusive('\n')
+                .filter(|line| line.ends_with('\n'))
+                .map(str::trim_end)
+                .skip(handled);
+            for line in complete_lines {
+                handled += 1;
+                let Some(check) = line.strip_prefix("CHECK ") else {
+                    continue;
+                };
+                let Some((name, Ok(expected))) = check
+                    .split_once(' ')
+                    .map(|(name, expected)| (name, expected.parse::<usize>()))
+                else {
+                    problems.push(format!("malformed line {line:?}"));
+                    continue;
+                };
+
+                let counted = tokio::time::timeout(
+                    RELEASE_TIMEOUT,
+                    open_descriptors_rx.wait_for(|&open| open == expected),
+                )
+                .await
+                .is_ok_and(|counted| counted.is_ok());
+                if !counted {
+                    problems.push(format!(
+                        "at CHECK {name}: expected {expected} open remote descriptors \
+                         {RELEASE_TIMEOUT:?} after the program got there, found {}",
+                        *open_descriptors_rx.borrow()
+                    ));
+                }
+
+                if name == baseline {
+                    // The test waits until the supervisor's descriptors stay the same for 200 ms,
+                    // for example until the supervisor has created the descriptors that it
+                    // creates lazily.
+                    let mut fds = supervisor_fds();
+                    let mut since = Instant::now();
+                    let deadline = Instant::now() + RELEASE_TIMEOUT;
+                    while since.elapsed() < Duration::from_millis(200) && Instant::now() < deadline
+                    {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        let now = supervisor_fds();
+                        if now != fds {
+                            fds = now;
+                            since = Instant::now();
+                        }
+                    }
+                    supervisor_baseline = Some(fds);
+                }
+
+                if name == final_check {
+                    let Some(baseline_fds) = supervisor_baseline else {
+                        problems.push(format!("CHECK {final_check} before CHECK {baseline}"));
+                        continue;
+                    };
+                    let deadline = Instant::now() + RELEASE_TIMEOUT;
+                    let settled = loop {
+                        let fds = supervisor_fds();
+                        if fds
+                            .zip(baseline_fds)
+                            .is_none_or(|(fds, baseline)| fds <= baseline)
+                        {
+                            break true;
+                        }
+                        if Instant::now() >= deadline {
+                            break false;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    };
+                    if !settled {
+                        let fds = running
+                            .supervisor()
+                            .and_then(|pid| Process::new(pid.as_raw()).ok()?.fd().ok())
+                            .map(|fds| {
+                                fds.flatten()
+                                    .map(|fd| (fd.fd, fd.target))
+                                    .collect::<BTreeMap<_, _>>()
+                            });
+                        problems.push(format!(
+                            "at CHECK {final_check}, the supervisor has the descriptors {fds:?}, \
+                             more than the {baseline_fds:?} descriptors that it had at CHECK \
+                             {baseline}"
+                        ));
+                    }
+                }
+
+                fs::write(sync.join(name), "").unwrap();
+            }
+
+            if !alive || start.elapsed() > timeout {
+                break problems;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let served = Served {
+        files: &[(HELLO, HELLO_CONTENT.as_bytes())],
+        dirs: &["/remote", "/remote/config"],
+        open_descriptors: Some(&open_descriptors),
+    };
+    let problems = intproxy.serve(served, checks).await;
+
+    let outcome = running.wait();
+    assert!(
+        problems.is_empty(),
+        "remote files weren't released:\n{}\n{outcome}",
+        problems.join("\n")
+    );
+    outcome.expect_code(0);
+}
+
+/// The program opens and releases remote files in many ways, and each is closed in the intproxy
+/// once the program has released it. The ways include dup, dup2, fork, exec, `O_CLOEXEC`, mmap,
+/// directories, and a child that exits with a file open.
+#[tokio::test(flavor = "multi_thread")]
+async fn release() {
+    run_with_checks("release", &[], "start", "child-exited").await;
+}
+
+/// The program opens, reads and closes a remote file 2000 times in a row, and then holds 200
+/// remote files open together. All are released, and the open remote descriptors and the
+/// supervisor's descriptors go back to their baseline.
+#[tokio::test(flavor = "multi_thread")]
+async fn many() {
+    run_with_checks("many", &["2000", "200"], "warm", "together-closed").await;
+}
+
+/// A run of a program under the layer, connected to an intproxy whose agent the test plays.
+struct Scripted {
+    intproxy: TestIntProxy,
+
+    running: Running,
+
+    /// The directory of the run, which must outlive it.
+    _dir: RunDir,
+}
+
+impl Scripted {
+    /// Starts `command`, a [`RunDir::command`] of `dir`, with the remote timeout
+    /// `remote_timeout`.
+    async fn start(dir: RunDir, mut command: Command, remote_timeout: Duration) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        command
+            .env(
+                MIRRORD_LAYER_INTPROXY_ADDR,
+                listener.local_addr().unwrap().to_string(),
+            )
+            .env(REMOTE_TIMEOUT_ENV, remote_timeout.as_millis().to_string());
+        let running = dir.start(command);
+        let intproxy = TestIntProxy::for_layer(listener, None, Layer::Seccomp).await;
+
+        Self {
+            intproxy,
+            running,
+            _dir: dir,
+        }
+    }
+}
