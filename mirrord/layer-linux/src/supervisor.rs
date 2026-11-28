@@ -57,6 +57,7 @@ use std::{
     net::TcpStream,
     os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd},
     panic::AssertUnwindSafe,
+    path::PathBuf,
     pin::pin,
     rc::Rc,
     time::Duration,
@@ -148,6 +149,21 @@ pub(crate) struct Handover {
 /// they need a short deadline.
 pub(crate) const REMOTE_TIMEOUT_ENV: &str = "MIRRORD_LAYER_LINUX_REMOTE_TIMEOUT_MS";
 
+/// The path of the real `resolv.conf`, [`dns::RESOLV_CONF`] when it's unset. Tests set it, because
+/// they need nameservers of their own, see [`dns`]. The program still reads [`dns::RESOLV_CONF`]
+/// when `feature.network.dns` is off.
+pub(crate) const RESOLV_CONF_ENV: &str = "MIRRORD_LAYER_LINUX_RESOLV_CONF";
+
+/// The port of the real nameservers, [`dns::NAMESERVER_PORT`] when it's unset. Tests set it,
+/// because their nameservers can't bind port 53 without privileges.
+pub(crate) const NAMESERVER_PORT_ENV: &str = "MIRRORD_LAYER_LINUX_NAMESERVER_PORT";
+
+/// The path of systemd-resolved's varlink socket, where the DNS server forwards the program's
+/// calls that it doesn't answer, [`dns::RESOLVED_SOCKET`] when it's unset. Tests set it, because
+/// they need a systemd-resolved of their own, or none, see [`dns`]. The program's connections to
+/// [`dns::RESOLVED_SOCKET`] still go to the DNS server.
+pub(crate) const RESOLVED_SOCKET_ENV: &str = "MIRRORD_LAYER_LINUX_RESOLVED_SOCKET";
+
 /// What the supervisor takes from the [`Handover`] and the environment, other than the status
 /// channel, which outlives the rest, see [`Self::take`].
 struct FromWrapper {
@@ -163,12 +179,27 @@ struct FromWrapper {
     /// The wrapper's `ITIMER_REAL`, see [`Handover::real_timer`].
     real_timer: Option<RealTimer>,
 
+    overrides: TestOverrides,
+}
+
+/// The values that only tests and debugging set, in place of their defaults, from the
+/// environment.
+struct TestOverrides {
     /// The deadline of the intproxy requests, from [`REMOTE_TIMEOUT_ENV`].
     remote_timeout: Duration,
+
+    /// The path of the real `resolv.conf`, from [`RESOLV_CONF_ENV`].
+    resolv_conf: PathBuf,
+
+    /// The port of the real nameservers, from [`NAMESERVER_PORT_ENV`].
+    nameserver_port: u16,
+
+    /// The path of systemd-resolved's varlink socket, from [`RESOLVED_SOCKET_ENV`].
+    resolved_socket: PathBuf,
 }
 
 impl FromWrapper {
-    /// Takes the [`Handover`] and [`REMOTE_TIMEOUT_ENV`] out of the environment, which the program
+    /// Takes the [`Handover`] and the [`TestOverrides`] out of the environment, which the program
     /// inherits, and takes the descriptors that the handover names. Also returns the supervisor's
     /// end of the status channel.
     ///
@@ -189,17 +220,15 @@ impl FromWrapper {
         let status = take(handover.status, "status channel")?;
         let wrapper = take(handover.wrapper_pidfd, "wrapper's pidfd")?;
         let intproxy = take(handover.intproxy, "intproxy connection")?;
+        let overrides = TestOverrides::read()?;
 
-        let remote_timeout = match std::env::var_os(REMOTE_TIMEOUT_ENV) {
-            None => proxy::DEFAULT_REMOTE_TIMEOUT,
-            Some(value) => value
-                .to_str()
-                .and_then(|value| value.parse().ok())
-                .map(Duration::from_millis)
-                .ok_or_else(|| anyhow!("invalid {REMOTE_TIMEOUT_ENV}"))?,
-        };
-
-        for name in [HANDOVER_ENV, REMOTE_TIMEOUT_ENV] {
+        for name in [
+            HANDOVER_ENV,
+            REMOTE_TIMEOUT_ENV,
+            RESOLV_CONF_ENV,
+            NAMESERVER_PORT_ENV,
+            RESOLVED_SOCKET_ENV,
+        ] {
             // SAFETY: the caller guarantees that no other thread reads the environment.
             unsafe { std::env::remove_var(name) };
         }
@@ -209,10 +238,45 @@ impl FromWrapper {
             wrapper,
             intproxy,
             real_timer: handover.real_timer,
-            remote_timeout,
+            overrides,
         };
 
         Ok((status.into(), from_wrapper))
+    }
+}
+
+impl TestOverrides {
+    /// Reads the values from the environment, where [`FromWrapper::take`] removes them.
+    fn read() -> anyhow::Result<Self> {
+        let remote_timeout = match std::env::var_os(REMOTE_TIMEOUT_ENV) {
+            None => proxy::DEFAULT_REMOTE_TIMEOUT,
+            Some(value) => value
+                .to_str()
+                .and_then(|value| value.parse().ok())
+                .map(Duration::from_millis)
+                .ok_or_else(|| anyhow!("invalid {REMOTE_TIMEOUT_ENV}"))?,
+        };
+
+        let resolv_conf = std::env::var_os(RESOLV_CONF_ENV)
+            .map_or_else(|| PathBuf::from(dns::RESOLV_CONF), PathBuf::from);
+
+        let resolved_socket = std::env::var_os(RESOLVED_SOCKET_ENV)
+            .map_or_else(|| PathBuf::from(dns::RESOLVED_SOCKET), PathBuf::from);
+
+        let nameserver_port = match std::env::var_os(NAMESERVER_PORT_ENV) {
+            None => dns::NAMESERVER_PORT,
+            Some(value) => value
+                .to_str()
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(|| anyhow!("invalid {NAMESERVER_PORT_ENV}"))?,
+        };
+
+        Ok(Self {
+            remote_timeout,
+            resolv_conf,
+            nameserver_port,
+            resolved_socket,
+        })
     }
 }
 
@@ -482,7 +546,7 @@ fn serve(
     // is dropped.
     let (proxy, connection) = ProxyClient::new(
         TcpStream::from(from_wrapper.intproxy),
-        from_wrapper.remote_timeout,
+        from_wrapper.overrides.remote_timeout,
     );
     let (proxy_lost_tx, proxy_lost_rx) = oneshot::channel();
     let session_start = connection
