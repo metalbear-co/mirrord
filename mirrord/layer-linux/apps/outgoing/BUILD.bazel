@@ -16,6 +16,18 @@ GLIBC_AND_MUSL = [
 ]
 
 layer_test_program(
+    name = "connect-deadline",
+    crate = crate,
+    flavors = ["glibc"],
+)
+
+layer_test_program(
+    name = "connect-to-a-full-backlog",
+    crate = crate,
+    flavors = GLIBC_AND_MUSL,
+)
+
+layer_test_program(
     name = "epoll-receive",
     crate = crate,
     flavors = GLIBC_AND_MUSL,
@@ -23,6 +35,12 @@ layer_test_program(
 
 layer_test_program(
     name = "faked-address-lengths",
+    crate = crate,
+    flavors = GLIBC_AND_MUSL,
+)
+
+layer_test_program(
+    name = "interrupted-outgoing-call",
     crate = crate,
     flavors = GLIBC_AND_MUSL,
 )
