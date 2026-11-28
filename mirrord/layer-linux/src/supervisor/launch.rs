@@ -52,7 +52,8 @@ mod tests;
 /// The process attributes that the supervisor changes for itself, which the program gets back
 /// before it's executed.
 pub struct Restore {
-    /// The signal dispositions. The Rust runtime ignores `SIGPIPE`.
+    /// The signal dispositions. The Rust runtime ignores `SIGPIPE`, the supervisor ignores
+    /// `SIGTTIN` and `SIGTTOU`, and the supervisor sets `SIGCHLD` to its default action.
     signals: Vec<(libc::c_int, libc::sigaction)>,
 
     /// The signal mask that the wrapper was executed with, which the wrapper passes on to the
@@ -70,7 +71,8 @@ impl Restore {
     /// see [`sys::original_sigpipe`] and [`sys::original_sigmask`].
     pub fn record() -> anyhow::Result<Self> {
         /// The signals whose dispositions the child restores.
-        const SIGNALS: [libc::c_int; 1] = [libc::SIGPIPE];
+        const SIGNALS: [libc::c_int; 4] =
+            [libc::SIGPIPE, libc::SIGTTIN, libc::SIGTTOU, libc::SIGCHLD];
 
         let mut signals = Vec::with_capacity(SIGNALS.len());
         for signal in SIGNALS {
