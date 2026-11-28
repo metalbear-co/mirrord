@@ -1,0 +1,13 @@
+[package]
+name = "layer-tests-app-files"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+clap.workspace = true
+itertools.workspace = true
+nix.workspace = true

@@ -101,6 +101,13 @@ TESTS = {
         }),
         "target_compatible_with": UNIX_ONLY,
     },
+    "files": {
+        "apps": [
+            "files:list-dir",
+            "files:read-file",
+        ],
+        "target_compatible_with": LINUX_ONLY,
+    },
     "filter_ports": {
         "apps": ["listen-ports"],
         "configs": [
