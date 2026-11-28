@@ -66,7 +66,7 @@ const AUDIT_ARCH: u32 = 0xc000_00b7; // `AUDIT_ARCH_AARCH64`
 compile_error!("the seccomp layer only supports x86-64 and AArch64");
 
 /// The offset of the syscall number in `struct seccomp_data`.
-const DATA_NR: u32 = mem::offset_of!(libc::seccomp_data, nr) as u32;
+pub const DATA_NR: u32 = mem::offset_of!(libc::seccomp_data, nr) as u32;
 
 /// The offset of the low half of the syscall argument `n` in `struct seccomp_data`. Both
 /// architectures are little-endian.
@@ -257,15 +257,15 @@ pub struct Traps {
 /// The syscalls that fail with `ENOSYS`.
 const DENY: &[libc::c_long] = &[libc::SYS_io_uring_setup];
 
-const LOAD: u32 = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
-const JEQ: u32 = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+pub const LOAD: u32 = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+pub const JEQ: u32 = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
 const JGE: u32 = libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K;
 const JA: u32 = libc::BPF_JMP | libc::BPF_JA;
 const AND: u32 = libc::BPF_ALU | libc::BPF_AND | libc::BPF_K;
 const JSET: u32 = libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K;
-const RET: u32 = libc::BPF_RET | libc::BPF_K;
+pub const RET: u32 = libc::BPF_RET | libc::BPF_K;
 
-fn stmt(code: u32, k: u32) -> libc::sock_filter {
+pub fn stmt(code: u32, k: u32) -> libc::sock_filter {
     libc::sock_filter {
         code: code as u16,
         jt: 0,
@@ -274,7 +274,7 @@ fn stmt(code: u32, k: u32) -> libc::sock_filter {
     }
 }
 
-fn jump(code: u32, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
+pub fn jump(code: u32, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
     libc::sock_filter {
         code: code as u16,
         jt,

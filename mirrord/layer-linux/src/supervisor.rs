@@ -110,9 +110,9 @@ use crate::{
 mod convert;
 mod dns;
 mod files;
-mod filter;
+pub(crate) mod filter;
 mod hostname;
-mod jobs;
+pub(crate) mod jobs;
 pub(crate) mod launch;
 mod memory;
 mod net;
