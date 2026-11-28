@@ -7,7 +7,7 @@
 mod common;
 
 use std::{
-    ffi::CString,
+    ffi::{CString, OsStr},
     fs,
     io::{self, Read},
     net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
@@ -23,7 +23,9 @@ use std::{
 };
 
 use common::*;
+use itertools::Itertools;
 use mirrord_config::{LayerConfig, MIRRORD_LAYER_INTPROXY_ADDR};
+use mirrord_layer_linux::hidden_loader_variable;
 use nix::{
     errno::Errno,
     fcntl::OFlag,
@@ -779,6 +781,48 @@ fn stop_during_the_session_start() {
 
     running.wait().expect_code(0);
     proxy.join().unwrap();
+}
+
+/// The process that executes the wrapper hides the dynamic loader's variables from the supervisor
+/// under the prefix `MIRRORD_LAYER_LINUX_HIDDEN_`, and the supervisor reveals them for the
+/// program. A user's variable whose name starts with this prefix keeps its name, because it's
+/// hidden too, under the prefix repeated. Otherwise the variable whose name is only the prefix
+/// would get an empty name, which `set_var` refuses with a panic, the variable whose name is the
+/// prefix followed by `PATH` would replace the program's `PATH`, and the one whose name is the
+/// prefix followed by a loader's variable would lose its prefix.
+#[test]
+fn user_variables_with_the_hidden_prefix_keep_their_names() {
+    const PREFIX: &str = "MIRRORD_LAYER_LINUX_HIDDEN_";
+    let variables = [
+        (PREFIX.to_owned(), "empty"),
+        (format!("{PREFIX}PATH"), "/example"),
+        (format!("{PREFIX}LD_MIRRORD_TEST"), "prefixed"),
+        ("LD_MIRRORD_TEST".to_owned(), "loader"),
+    ];
+
+    let dir = RunDir::new();
+    let app = app("basic", "cat", Flavor::Musl);
+    let mut command = dir.command([app.as_os_str(), "/proc/self/environ".as_ref()]);
+    for (name, value) in &variables {
+        let hidden_name =
+            hidden_loader_variable(OsStr::new(name)).expect("each of the names is hidden");
+        command.env(hidden_name, value);
+    }
+    let outcome = dir.run(command);
+    outcome.expect_code(0);
+
+    let environ = outcome.stdout.split('\0').collect_vec();
+    for (name, value) in &variables {
+        let expected = format!("{name}={value}");
+        assert!(
+            environ.contains(&expected.as_str()),
+            "the program should get {expected}\n{outcome}"
+        );
+    }
+    assert!(
+        !environ.contains(&"PATH=/example"),
+        "the program's PATH shouldn't be replaced\n{outcome}"
+    );
 }
 
 /// The program gets the signal mask that the wrapper was executed with, although the wrapper

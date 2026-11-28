@@ -77,6 +77,8 @@ mod supervisor;
 mod sys;
 mod wrapper;
 
+pub use wrapper::hidden_loader_variable;
+
 /// The roles of the seccomp layer, each a subcommand of `mirrord layer-linux`, which runs it.
 #[derive(Debug, clap::Subcommand)]
 pub enum Role {
