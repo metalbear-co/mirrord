@@ -9,7 +9,9 @@
 //!   is trapped only for `F_SETFL`, which may change the `O_APPEND` of a dummy. `mmap` is
 //!   trapped only for file mappings: without `MAP_ANONYMOUS`, and with a descriptor other than
 //!   -1, which BPF checks, because programs call `mmap` often. When the fs configuration keeps
-//!   every file local, no file is ever remote, so the filter lets the data syscalls through.
+//!   every file local, no file is ever remote, so the filter lets the data syscalls through;
+//! - `execve` and `execveat` ([`NOTIFY_EXEC`]), which change the program of a process, and with it
+//!   whether the supervisor skips the process, see [`super::skip`]. They always continue.
 //!
 //! The filter lets every other syscall through. It lets `close`, `dup*`, `fcntl`, `flock`, `ioctl`
 //! and `fsync` through on purpose (see [`super::remote`] for what they do on dummies).
@@ -147,6 +149,9 @@ pub fn is_path_syscall(nr: libc::c_long) -> bool {
     NOTIFY_PATHS.contains(&nr) || LEGACY_PATHS.contains(&nr)
 }
 
+/// The syscalls that execute another program, see [`super::skip`].
+pub const NOTIFY_EXEC: &[libc::c_long] = &[libc::SYS_execve, libc::SYS_execveat];
+
 /// The syscalls that fail with `ENOSYS`.
 const DENY: &[libc::c_long] = &[libc::SYS_io_uring_setup];
 
@@ -204,7 +209,12 @@ pub fn build(trap_data: bool) -> Vec<libc::sock_filter> {
     // The most frequent first, every `read` and `write` of the program. Each syscall matches one
     // check at most, so the order of the checks doesn't change the result.
     let data = if trap_data { NOTIFY_DATA } else { &[] };
-    for &nr in data.iter().chain(NOTIFY_PATHS).chain(LEGACY_PATHS) {
+    for &nr in data
+        .iter()
+        .chain(NOTIFY_PATHS)
+        .chain(LEGACY_PATHS)
+        .chain(NOTIFY_EXEC)
+    {
         program.extend([jump(JEQ, nr as u32, 0, 1), ret_notify]);
     }
 

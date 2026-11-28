@@ -41,6 +41,7 @@ fn checks_are_disjoint() {
         NOTIFY_DATA,
         NOTIFY_PATHS,
         LEGACY_PATHS,
+        NOTIFY_EXEC,
         DENY,
         &[libc::SYS_mmap],
     ]
