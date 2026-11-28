@@ -15,6 +15,8 @@
 //!
 //! | wait | blocking | with `SO_RCVTIMEO` / `SO_SNDTIMEO` | non-blocking |
 //! |---|---|---|---|
+//! | stream `connect` (the intproxy request, the connection) | `-ERESTARTSYS` | `-EINTR`, `EINPROGRESS` once expired | `-ERESTARTNOINTR` |
+//! | datagram `connect` (the intproxy request) | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` | `-ERESTARTNOINTR` |
 
 use std::{
     cell::{RefCell, RefMut},
@@ -22,21 +24,24 @@ use std::{
     io, mem,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd},
+    rc::Rc,
     time::Duration,
 };
 
 use mirrord_intproxy_protocol::OutgoingConnCloseRequest;
 use mirrord_layer_lib::setup::LayerSetup;
+use netlink_packet_sock_diag::TCP_SYN_SENT;
 use nix::{
     errno::Errno,
     fcntl::{FcntlArg, OFlag, fcntl},
-    sys::stat::fstat,
+    sys::{socket::getsockopt, stat::fstat},
 };
 use socket2::{SockAddr, SockRef, Type};
 use tokio::{io::Interest, sync::watch, time::Instant};
 
 use super::{
     Call,
+    notify::Response,
     proxy::ProxyClient,
     sockdiag::SockEvent,
     wait::{Interrupted, wait_ready},
@@ -101,6 +106,14 @@ struct SocketState {
     /// The intproxy requests for the routes of the remote addresses, see [`Net::route`].
     routing: HashMap<SocketAddr, Pending<SocketAddr>>,
 
+    /// The outgoing `connect` that is still running, see [`Net::connect`]. A later connect on the
+    /// socket supersedes the running one, and clears or replaces this field.
+    connecting: Option<Connecting>,
+
+    /// The number of outgoing connects that the supervisor has started on the socket, which gives
+    /// each connect its [`Connecting::id`].
+    connects: u64,
+
     /// The intproxy's connections, which the supervisor closes when the socket is destroyed.
     connections: HashSet<u128>,
 }
@@ -119,6 +132,22 @@ impl SocketState {
             }) if remote == fake => Some(real),
             _ => self.routes.get(&fake).map(|route| route.real),
         }
+    }
+
+    /// Forgets the faked peer, once the kernel has connected the socket elsewhere, or disconnected
+    /// it. Returns the intproxy's connection to the peer, which the caller closes. The routes stay,
+    /// because the datagrams that the program sends with an address may still use them.
+    fn take_peer(&mut self) -> Option<u128> {
+        let peer = self.peer.take()?;
+        tracing::debug!(peer = %peer.remote, "dropping the socket's faked peer");
+        if let Some(real) = peer.real {
+            self.sources.remove(&real);
+        }
+
+        let connection = peer.connection?;
+        self.connections.remove(&connection);
+
+        Some(connection)
     }
 
     /// Adds the route of the remote address `fake` to the local address `real`, with the
@@ -155,6 +184,17 @@ impl SocketState {
         self.connections.remove(&route.connection);
 
         Some(route.connection)
+    }
+
+    /// Removes the route of `fake` for a connect to `fake`, so that the faked peer can take over
+    /// the route's local address and intproxy connection. The remote then keeps seeing the same
+    /// source, and the connected socket receives the replies to the datagrams that it sent with
+    /// the route. The kernel would drop these replies if they came from another local address.
+    fn take_route(&mut self, fake: SocketAddr) -> Option<Route> {
+        let route = self.routes.remove(&fake)?;
+        self.route_order.retain(|&remote| remote != fake);
+
+        Some(route)
     }
 }
 
@@ -194,6 +234,19 @@ struct Route {
 
     /// The intproxy's connection of the route, which the supervisor closes with it.
     connection: u128,
+}
+
+/// An outgoing `connect` that is still running, see [`Net::connect`].
+#[derive(Debug)]
+struct Connecting {
+    /// The remote address.
+    to: SocketAddr,
+
+    /// The connect's number among the socket's connects ([`SocketState::connects`]), which lets
+    /// the connect check, once its request is done, whether a later connect superseded it.
+    id: u64,
+
+    pending: Pending<i64>,
 }
 
 /// The inode of the socket `fd`, see [`SocketState::inode`].
@@ -270,6 +323,7 @@ impl Sockets {
                     .is_some_and(|started| state.dumped_since.is_some_and(|since| since < started))
                     && !is_live(cookie, state)
                     && state.routing.is_empty()
+                    && state.connecting.is_none()
             })
             .map(|(_, state)| state)
     }
@@ -307,8 +361,36 @@ impl Socket {
         SockRef::from(&self.fd)
     }
 
+    /// Another copy of the socket, for work that outlives the syscall, see [`outgoing`].
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            fd: self.fd.try_clone()?,
+            cookie: self.cookie,
+            ty: self.ty,
+            family: self.family,
+        })
+    }
+
     fn is_nonblocking(&self) -> bool {
         self.sock().nonblocking().unwrap_or(false)
+    }
+
+    /// Whether the stream is connecting in the kernel (`SYN_SENT`).
+    fn is_connecting(&self) -> io::Result<bool> {
+        use nix::{getsockopt_impl, sockopt_impl};
+
+        sockopt_impl!(
+            /// The state of a TCP socket, `tcpi_state`, which is the first byte of `struct
+            /// tcp_info`. The kernel copies only as many bytes of the struct as the caller asks
+            /// for.
+            TcpState,
+            GetOnly,
+            libc::IPPROTO_TCP,
+            libc::TCP_INFO,
+            u8
+        );
+
+        Ok(getsockopt(&self.fd, TcpState)? == TCP_SYN_SENT)
     }
 
     /// The address that the socket is bound to.
@@ -612,6 +694,22 @@ impl Net {
         tracing::debug!(?state, "a socket was destroyed, tearing its state down");
         for conn_id in state.connections {
             self.proxy.notify(OutgoingConnCloseRequest { conn_id });
+        }
+    }
+
+    /// Handles a trapped socket syscall, see [`super::filter`].
+    pub async fn handle(self: &Rc<Self>, call: &Call) -> Response {
+        let skipped = || call.state.skipped.is_skipped(call);
+        let result = match call.notif.nr {
+            libc::SYS_connect => self.connect(call, skipped()).await,
+            _ => Ok(None),
+        };
+
+        match result {
+            Ok(Some(response)) => response,
+            // The handler leaves the syscall to the kernel.
+            Ok(None) => Response::Continue,
+            Err(error) => Response::error(error),
         }
     }
 }
