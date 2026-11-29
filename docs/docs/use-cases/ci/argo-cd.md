@@ -143,7 +143,7 @@ base64 < mirrord-ci.kubeconfig | tr -d '\n' | gh secret set KUBECONFIG_DATA
 
 ### The CI API key
 
-With an operator on the Enterprise plan, `mirrord ci` needs a CI API key. The key needs an Enterprise plan. On the Free and Team plans, operator 3.224.0 or later and CLI 3.272.0 or later do not need the key, and `mirrord ci` uses the identity of the kubeconfig. Sessions that use the key are machine sessions: they take no seats, and they count toward the concurrent machine sessions of your plan.
+With an operator on the Enterprise plan, `mirrord ci` needs a CI API key. The key needs an Enterprise plan. The 7-day trial includes the Enterprise features, so you can also make the key during the trial. On the Free and Team plans, operator 3.224.0 or later and CLI 3.272.0 or later do not need the key, and `mirrord ci` uses the identity of the kubeconfig. Sessions that use the key are machine sessions: they take no seats, and they count toward the concurrent machine sessions of your plan.
 
 ```bash
 mirrord ci api-key

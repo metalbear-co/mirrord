@@ -141,7 +141,7 @@ GitLab can mask only single-line values, so it cannot mask the kubeconfig. Do no
 
 ### 4. Store the CI API key
 
-With an operator on the Enterprise plan, `mirrord ci` commands need a CI API key. Sessions with the key are machine sessions: they take no seats, and they count toward the concurrent machine sessions of your [plan](https://metalbear.com/mirrord/pricing/). To make the key, you need the Enterprise plan. On the Free and Team plans, operator `3.224.0` or later and CLI `3.272.0` or later do not need the key. `mirrord ci` then uses the identity of the kubeconfig.
+With an operator on the Enterprise plan, `mirrord ci` commands need a CI API key. Sessions with the key are machine sessions: they take no seats, and they count toward the concurrent machine sessions of your [plan](https://metalbear.com/mirrord/pricing/). To make the key, you need the Enterprise plan. The 7-day trial includes the Enterprise features, so you can also make the key during the trial. On the Free and Team plans, operator `3.224.0` or later and CLI `3.272.0` or later do not need the key. `mirrord ci` then uses the identity of the kubeconfig.
 
 1. In a terminal on a machine with access to the cluster, run `mirrord ci api-key`. If you run it from a script or another program that is not a terminal, run `MIRRORD_PROGRESS_MODE=simple mirrord ci api-key`. Without a terminal, the default progress mode prints nothing, and the key is lost.
 2. In **Settings > CI/CD > Variables**, add a variable with the key `MIRRORD_CI_API_KEY`.

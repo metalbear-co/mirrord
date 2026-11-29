@@ -147,7 +147,7 @@ The `withCredentials` step with a `file` binding copies the Secret file to a tem
 
 ### The CI API key
 
-With a mirrord operator on the Enterprise plan, `mirrord ci` commands need a CI API key. Generate the key with this command. You need an Enterprise plan to generate it.
+With a mirrord operator on the Enterprise plan, `mirrord ci` commands need a CI API key. Generate the key with this command. You need an Enterprise plan to generate it. The 7-day trial includes the Enterprise features, so you can also make the key during the trial.
 
 ```sh
 mirrord ci api-key
