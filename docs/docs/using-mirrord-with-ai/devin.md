@@ -20,6 +20,10 @@ You install mirrord in Devin's machine setup and give Devin two secrets: a kubec
 
 ![How Devin verifies a change against staging with mirrord](../.gitbook/assets/devin-staging-flow.svg)
 
+{% hint style="info" %}
+This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks (alpha). See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
+{% endhint %}
+
 ## Prerequisites
 
 - The mirrord Operator in the staging cluster, on the Enterprise plan or the 7-day trial. Devin needs a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md).
@@ -126,10 +130,10 @@ Devin uses its own Kubernetes identity and a CI API key. Sessions with a CI API 
 
    The kubeconfig uses a token and no auth plugin, so it works in Devin's machine with no cloud CLI.
 
-4. Make a CI API key:
+4. Make a CI API key. Run the command in a terminal:
 
    ```bash
-   MIRRORD_PROGRESS_MODE=simple mirrord ci api-key
+   mirrord ci api-key
    ```
 
    Keep the key. You add it as a Devin secret in step 3.
@@ -168,7 +172,7 @@ Keep the secrets away from untrusted code. Do not give them to sessions that run
 
 ## 4. Tell Devin when and how to verify with mirrord
 
-Devin reads `AGENTS.md` files in the repository and adds them to its context ([Devin docs](https://docs.devin.ai/onboard-devin/agents-md.md)). Devin also has Knowledge entries, but its docs mark Knowledge as deprecated ([Devin docs](https://docs.devin.ai/onboard-devin/knowledge-onboarding.md)). Use `AGENTS.md`.
+Devin reads `AGENTS.md` files in the repository and adds them to its context ([Devin docs](https://docs.devin.ai/onboard-devin/agents-md.md)).
 
 Add a `mirrord-up.yaml` file at the root of the repository:
 
@@ -211,7 +215,6 @@ Run all the commands below in one shell that has the secrets KUBECONFIG_B64 and 
 8. In the pull request, write the requests you sent and the results you got.
 
 Rules:
-- Use a new session key for each verification. Do not share a key with another session.
 - Every request you send must carry your header. Requests without it go to the deployed service.
 - Never target a production cluster.
 - After two failures to start mirrord, stop and report the error. Do not retry in a loop.
@@ -257,7 +260,6 @@ Devin starts STDIO servers in the session machine, so the blueprint in step 2 mu
 - Sessions that use the CI API key do not take up seats. They count towards the concurrent machine sessions of your [plan](https://metalbear.com/mirrord/pricing/).
 - `mirrord up` stops when it gets an interrupt, or when one of its services stops.
 - Devin's session gets only the requests that carry its key. To also isolate queue messages and database writes, use [queue splitting](../sharing-the-cluster/queue-splitting.md) and [DB branching](../sharing-the-cluster/db-branching.md).
-- mirrord reads most files from the pod by default, but some paths, such as the working directory, stay local. A service that loads `./config.json` reads Devin's checkout. To read such a file from the pod, add its path to `feature.fs.read_only`. See [Reading and Writing Remote Files](../using-mirrord/file-operations.md).
 - Sessions that use a CI API key do not support Windows. Devin's machine must run Linux.
 
 ## Troubleshooting
