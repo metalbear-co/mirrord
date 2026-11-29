@@ -184,12 +184,13 @@ pub(super) enum Commands {
         #[arg(long, default_value_t = 0)]
         port: u16,
 
-        /// Set this when starting the internal proxy from `mirrord ci start`.
+        /// Directory of the CI session that `mirrord ci start` starts this internal proxy for.
         ///
-        /// Enables mirrord-for-ci intproxy pid saving, and checking for the `MIRRORD_CI_API_KEY`
-        /// env var.
-        #[arg(long, default_value_t = false)]
-        mirrord_for_ci: bool,
+        /// With it, the intproxy records its pid in that session's state, so that
+        /// `mirrord ci stop` can find it, and handles the `SIGTERM` that `mirrord ci stop` sends it
+        /// by shutting down gracefully.
+        #[arg(long, value_name = "SESSION_DIR")]
+        mirrord_for_ci: Option<PathBuf>,
 
         /// Debug arguments.
         ///
@@ -428,6 +429,7 @@ impl Commands {
             },
             Self::Session(args) => args.common.all_namespaces,
             Self::Kill(args) => args.common.all_namespaces,
+            Self::Subscribe(args) => args.all_namespaces,
             _ => false,
         }
     }
@@ -1602,10 +1604,23 @@ pub(super) struct SubscribeArgs {
     ///
     /// Matches the `--key` value passed to `mirrord exec` for the session whose interception
     /// events you want to observe. Can also be set via the `key` field in the mirrord config file.
-    /// Omit it to stream every session's events, each naming its session (operator 3.210.0 or
-    /// newer).
+    /// Omit it to stream the events of every session in the namespace (see `--namespace`), each
+    /// naming its session (operator 3.210.0 or newer).
     #[arg(short = 'k', long)]
     pub key: Option<String>,
+
+    /// Namespace whose events to stream. Defaults to `target.namespace` from the mirrord config,
+    /// then the kubeconfig's default namespace. Use -A to stream every namespace.
+    #[arg(
+        short = 'n',
+        long = "namespace",
+        value_parser = clap::builder::NonEmptyStringValueParser::new()
+    )]
+    pub namespace: Option<String>,
+
+    /// Stream the events of every namespace.
+    #[arg(short = 'A', long = "all-namespaces", conflicts_with = "namespace")]
+    pub all_namespaces: bool,
 
     /// Pretty-print each event instead of emitting compact, one-line JSON.
     #[arg(long)]
@@ -1630,6 +1645,10 @@ impl SubscribeArgs {
 
         if let Some(key) = &self.key {
             envs.insert(env_key::MIRRORD_ENV_KEY.as_ref(), key.as_ref());
+        }
+
+        if let Some(namespace) = &self.namespace {
+            envs.insert("MIRRORD_TARGET_NAMESPACE".as_ref(), namespace.as_ref());
         }
 
         if let Some(ctx) = &self.context {
