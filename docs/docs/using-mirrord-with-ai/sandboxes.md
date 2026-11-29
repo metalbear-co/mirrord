@@ -24,7 +24,7 @@ The agent, or a script that the agent calls, creates a sandbox from an image tha
 ![How mirrord connects a sandbox to the staging cluster](../.gitbook/assets/ai-sandbox-flow.svg)
 
 {% hint style="info" %}
-This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks (alpha). See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
+This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
 {% endhint %}
 
 The scripts use `mirrord ci start`, not `mirrord up`. `mirrord ci start` starts the service in the background and returns, so one shell script can start the service, send the request, and stop the session with `mirrord ci stop`.
