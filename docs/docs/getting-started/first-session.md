@@ -1,6 +1,6 @@
 ---
 title: Starting your first session
-description: "Run your local code in the context of your Kubernetes cluster or Amazon ECS with the mirrord CLI, and see what mirrord does by default."
+description: "Run your local code in the context of your Kubernetes cluster or Amazon ECS service with the mirrord CLI, and see what mirrord does by default."
 tags:
   - oss
   - team
@@ -10,6 +10,10 @@ tags:
 # Starting your first session
 
 You need [mirrord installed](install-mirrord.md) and a workload to run against: a deployment or a pod in your cluster, [another target](../reference/targets.md), or a [workload outside Kubernetes](../using-mirrord/beyond-kubernetes/README.md), such as an Amazon ECS task.
+
+{% hint style="warning" %}
+Support for workloads outside Kubernetes, such as Amazon ECS tasks, is in **alpha**. See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md) for the setup, the required versions, and the plans that include it.
+{% endhint %}
 
 Using VS Code or a JetBrains IDE? See [Use mirrord in your IDE](use-mirrord-in-your-ide.md).
 

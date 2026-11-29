@@ -1,6 +1,6 @@
 ---
 title: Use mirrord in your IDE
-description: "Install the mirrord extension for VS Code or a JetBrains IDE, and run or debug your app against your Kubernetes cluster or Amazon ECS."
+description: "Install the mirrord extension for VS Code or a JetBrains IDE, and run or debug your app against your Kubernetes cluster or Amazon ECS service."
 tags:
   - oss
   - team
@@ -12,6 +12,10 @@ tags:
 The mirrord extension runs your app with mirrord when you run or debug it from your IDE, so you keep your launch configurations, breakpoints, and debugger.
 
 You need a workload to run against: a deployment or a pod in your cluster, [another target](../reference/targets.md), or a [workload outside Kubernetes](../using-mirrord/beyond-kubernetes/README.md), such as an Amazon ECS task. For a Kubernetes workload, your machine and cluster need to meet the [requirements](install-mirrord.md#requirements). For a workload outside Kubernetes, see [Required versions](../using-mirrord/beyond-kubernetes/README.md#required-versions).
+
+{% hint style="warning" %}
+Support for workloads outside Kubernetes, such as Amazon ECS tasks, is in **alpha**. See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md) for the setup, the required versions, and the plans that include it.
+{% endhint %}
 
 ## Install
 
@@ -28,7 +32,7 @@ A **mirrord** button with a circle appears in the status bar at the bottom of th
 
 {% tab title="JetBrains" %}
 
-Preferences → Plugins → search **mirrord** → Install.
+Settings (Preferences on macOS) → Plugins → search **mirrord** → Install.
 
 Works with IntelliJ, GoLand, PyCharm, and other JetBrains IDEs. You can also download it from the [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/19772-mirrord).
 
