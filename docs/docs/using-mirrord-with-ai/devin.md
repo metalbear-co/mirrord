@@ -21,7 +21,7 @@ You install mirrord in Devin's machine setup and give Devin two secrets: a kubec
 ![How Devin verifies a change against staging with mirrord](../.gitbook/assets/devin-staging-flow.svg)
 
 {% hint style="info" %}
-This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks (alpha). See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
+This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
 {% endhint %}
 
 ## Prerequisites
