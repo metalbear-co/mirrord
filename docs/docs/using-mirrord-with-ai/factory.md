@@ -12,9 +12,11 @@ tags: ["team", "enterprise"]
 
 mirrord gives the Droid that connection. The Droid runs the changed service on its own machine, and mirrord connects the process to a target in your staging cluster. The Droid then sends real requests, reads the real results, and fixes what breaks. Nothing is deployed. Each Droid session steals only the requests that carry its own session key in a header, so other developers and agents continue to use staging.
 
+A common alternative is a personal environment for each Droid session: a copy of the services, queues, and databases in a namespace, a separate cluster, or Docker Compose on the Droid machine. Each copy costs money and takes time to start, and it is not the same as staging. It often has old versions of the other services, test data, and mocks in place of the services that do not fit. With mirrord, all Droid sessions share one staging environment. Each session runs only the changed service, and it uses the real versions of all other services and data.
+
 ## How it works
 
-The Droid reads the instructions in `AGENTS.md`, picks a session key, and starts the service with `mirrord up`. mirrord connects to the mirrord Operator through the Kubernetes API, and the Operator starts a session on the staging target. The target continues to serve all requests, except the requests whose `x-mirrord-agent` header holds the key of the Droid session. mirrord sends those requests to the service that the Droid runs.
+The Droid reads the instructions in `AGENTS.md`, picks a session key, and starts the service with `mirrord up`. mirrord connects to the mirrord Operator in the staging cluster, and the Operator starts a session on the staging target. The target continues to serve all requests, except the requests whose `x-mirrord-agent` header holds the key of the Droid session. mirrord sends those requests to the service that the Droid runs.
 
 ![How a Factory Droid runs a change against staging with mirrord](../.gitbook/assets/factory-droid-flow.svg)
 
@@ -22,16 +24,14 @@ The Droid reads the instructions in `AGENTS.md`, picks a session key, and starts
 This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
 {% endhint %}
 
-This page uses `mirrord up`, because one `mirrord-up.yaml` file holds the target, the filter, and the command, and `--key` sets the session key.
-
 ## Prerequisites
 
-- The mirrord Operator in the staging cluster. Many Droid sessions on one target need the Operator.
+- The mirrord Operator in the staging cluster. The Operator lets many Droid sessions use the same target at the same time, each with its own header filter. It also controls access with Kubernetes RBAC, and it gives queue splitting, DB branching, and CI API keys for machine sessions.
 - A staging service with an HTTP endpoint that the Droid can reach, for example through an ingress. The ingress must forward the `x-mirrord-agent` header to the service. If the requests come through other services, those services must [propagate the header](../sharing-the-cluster/header-propagation.md).
 - The source code of the service in the repository that the Droid works on.
 - A Linux or macOS machine with glibc for the Droid. The mirrord Linux binary does not work on Alpine or other musl images.
 
-For Factory cloud computers and CI, you also need the Enterprise plan or the 7-day trial. These Droids use a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md). You also need `kubectl` access to the cluster as a cluster admin, to make the identity in [Give cloud and CI Droids access to staging](#give-cloud-and-ci-droids-access-to-staging).
+For Factory cloud computers and CI, you also need the Enterprise plan or the 7-day trial. These Droids use a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md). You also need `kubectl` access to the cluster as a cluster admin, to make the identity in [Give cloud and CI Droids access to staging](#give-cloud-and-ci-droids-access-to-staging). The Droid machines need network access to the Kubernetes API server of the staging cluster.
 
 ## Add the mirrord files to the repository
 
@@ -53,13 +53,13 @@ services:
 ```
 
 - `context` is the name of the staging context in the kubeconfig. It keeps the session on staging after a context switch.
-- `{{ key }}` gets the value of `--key`. Without `--key`, `mirrord up` uses the OS username, so all Droids on the same machine image get the same key.
-- The header filter is a regular expression. The `^` and `$` anchors stop the filter for `droid-1` from also matching `droid-10`.
+- `{{ key }}` gets the value of `--key`, so each session steals only the requests with its own key. Without `--key`, `mirrord up` uses the OS username, so all Droids on the same machine image get the same key.
+- The header filter is a regular expression. The `^` and `$` anchors stop the filter for one key from also matching a longer key.
 
 Then add this section to `AGENTS.md` at the root of the repository. Droids read `AGENTS.md` from the current directory up to the git root, and also accept `CLAUDE.md` ([AGENTS.md](https://docs.factory.com/docs/harness/agents-md)).
 
 {% hint style="warning" %}
-If the tests write to or delete data in a database that other people use, do not run them against the shared database. Use [DB branching](../sharing-the-cluster/db-branching.md) to give each session its own copy.
+Not every write to the shared staging database is a problem. If the tests change or delete data that other people need, give each session its own copy of the database with [DB branching](../sharing-the-cluster/db-branching.md).
 {% endhint %}
 
 ```markdown
@@ -71,20 +71,23 @@ ALWAYS test a change to orders-api against staging with mirrord before you repor
    `mkdir -p ~/.kube && echo "$KUBECONFIG_B64" | base64 -d > ~/.kube/config.tmp && chmod 600 ~/.kube/config.tmp && mv ~/.kube/config.tmp ~/.kube/config`
 2. Use `$MIRRORD_KEY` as the session key. If it is not set, make a key with `echo droid-$(openssl rand -hex 4)`,
    and start each later command with `export MIRRORD_KEY=<that key>;`. Each command runs in a new shell.
-   Use only letters, numbers, and dashes in the key. Never use the key of another session.
+   Use only letters, numbers, and dashes in the key.
 3. Start the service in the background, and save its process ID:
-   `MIRRORD_PROGRESS_MODE=simple mirrord up --key "$MIRRORD_KEY" > "/tmp/mirrord-up-$MIRRORD_KEY.log" 2>&1 & echo $! > "/tmp/mirrord-up-$MIRRORD_KEY.pid"`
+   `MIRRORD_PROGRESS_MODE=simple mirrord up --no-ui --key "$MIRRORD_KEY" > "/tmp/mirrord-up-$MIRRORD_KEY.log" 2>&1 & echo $! > "/tmp/mirrord-up-$MIRRORD_KEY.pid"`
 4. Wait until the service listens on port 8080. Read `/tmp/mirrord-up-$MIRRORD_KEY.log` if it does not start.
 5. Test the change with requests to https://orders.staging.example.com that carry the header `x-mirrord-agent: $MIRRORD_KEY`.
    Read the answers and the service logs, and fix the code until the result is correct.
-6. Stop the session: `kill "$(cat "/tmp/mirrord-up-$MIRRORD_KEY.pid")"`. Do not leave it running.
+6. Stop the session: `kill -INT "$(cat "/tmp/mirrord-up-$MIRRORD_KEY.pid")"`. Do not leave it running.
 
+- Every request you send must carry your header. Requests without it go to the deployed service.
 - NEVER target a production cluster.
 - NEVER use `--mode replace`. It sends the traffic of all users to your process.
 - After two failures to start mirrord, stop and report the error. Do not retry in a loop.
 ```
 
 The Droid runs each command in a new shell. A background process stays alive across commands, but shell variables and job numbers such as `%1` do not.
+
+`MIRRORD_PROGRESS_MODE=simple` makes mirrord print its progress as plain lines. Without a terminal, the default progress mode prints nothing. `--no-ui` stops `mirrord up` from starting the `mirrord ui` daemon, which stays alive after the session ends.
 
 ## Run a Droid on a developer laptop
 
@@ -207,9 +210,16 @@ Droids in Factory cloud computers and in CI use their own Kubernetes identity an
 
    Keep the key. You add it as a secret in the next sections.
 
-## Run Droids in Factory Environments and Droid Computers
+## Run Droids in Factory cloud computers
 
-A Factory [Environment](https://docs.factory.com/docs/environments/create) is a build of your repositories and setup scripts. Each session from an Environment starts a fresh instance from the last Ready build ([Run Droids](https://docs.factory.com/docs/environments/run-droids)). A [Droid Computer](https://docs.factory.com/docs/droid-computers/overview) is a persistent cloud computer that keeps its files and tools between sessions.
+Factory runs cloud Droids in two types of machines:
+
+- An [Environment](https://docs.factory.com/docs/environments/create) is a build of your repositories and setup scripts. Each session starts a new instance from the last Ready build ([Run Droids](https://docs.factory.com/docs/environments/run-droids)).
+- A [Droid Computer](https://docs.factory.com/docs/droid-computers/overview) is one cloud machine that stays. It keeps its files and tools between sessions.
+
+Both get the secrets and the `AGENTS.md` section in the same way. Only the mirrord install is different.
+
+### Factory Environments
 
 {% hint style="warning" %}
 Secrets are not available during the Environment build. Do not put the kubeconfig or the CI API key in a setup script.
@@ -231,11 +241,14 @@ Secrets are not available during the Environment build. Do not put the kubeconfi
 4. Add `MIRRORD_CI_API_KEY` with the CI API key.
 5. Start a session on the Environment. Step 1 of the `AGENTS.md` section writes the kubeconfig at session runtime.
 
-Factory gives secrets to sessions as environment variables. A secret value must be one line of at most 10,000 characters, so the kubeconfig can be at most about 7,500 bytes before encoding ([Secrets](https://docs.factory.com/docs/environments/prerequisites)). Each Droid session picks its own key, so many sessions can test the same service at the same time.
+Factory gives secrets to sessions as environment variables. A secret value must be one line of at most 10,000 characters ([Secrets](https://docs.factory.com/docs/environments/prerequisites)). The kubeconfig from [Give cloud and CI Droids access to staging](#give-cloud-and-ci-droids-access-to-staging) is about 3.5 KB, and about 4.6 KB after encoding, so it fits. A kubeconfig is larger when it holds other clusters or users. To keep only the current context, make it with `kubectl config view --minify --flatten`. Each Droid session picks its own key, so many sessions can test the same service at the same time.
 
-On a Droid Computer, run the same install command once in a session. The `factory-user` account has passwordless sudo, so you can also install mirrord to `/usr/local/bin`.
+### Droid Computers
 
-On a Factory machine, the secrets are in the environment of login shells. If a command does not see a secret, run it with `bash -lc`.
+1. Run the install command from step 1 of [Factory Environments](#factory-environments) once in a session. The `factory-user` account has passwordless sudo, so you can also install mirrord to `/usr/local/bin`.
+2. Add the `KUBECONFIG_B64` and `MIRRORD_CI_API_KEY` secrets as in steps 2 to 4 of [Factory Environments](#factory-environments).
+
+On both types of machine, the secrets are in the environment of login shells. If a command does not see a secret, run it with `bash -lc`.
 
 ## Run headless Droids in CI with `droid exec`
 
@@ -250,7 +263,7 @@ On a Factory machine, the secrets are in the environment of login shells. If a c
 
 ### GitHub Actions example
 
-Add three repository secrets: `FACTORY_API_KEY`, `STAGING_KUBECONFIG_B64` (the base64 line from the previous section), and `MIRRORD_CI_API_KEY`. This workflow lets a Droid test each pull request against staging and write a report.
+Add three repository secrets: `FACTORY_API_KEY`, `STAGING_KUBECONFIG_B64` (the base64 line from step 2 of [Factory Environments](#factory-environments)), and `MIRRORD_CI_API_KEY`. This workflow lets a Droid test each pull request against staging and write a report.
 
 ```yaml
 name: droid-staging-check
@@ -309,7 +322,7 @@ To pin the Droid CLI version, install it with `npm install -g droid@<version>`. 
 |---|---|
 | mirrord prints nothing, and the command does not end. | The Droid shell has no terminal. Set `MIRRORD_PROGRESS_MODE=simple`. |
 | `mirrord: command not found` in a cloud session. | The install directory is not on `PATH`. Add `~/.local/bin` to `PATH`, or install to `/usr/local/bin`. |
-| `` `MIRRORD_CI_API_KEY` is required `` | The secret is not set for the session. Add it in **Settings → Account → Secrets**, and start a new session. |
+| The session takes a seat. | `MIRRORD_CI_API_KEY` is not set for the session. Add it in **Settings → Account → Secrets**, and start a new session. |
 | `~/.kube/config` is empty, or `base64: invalid input`. | The secret holds line breaks, or it is cut. Encode the file again with `tr -d '\n'`. |
 | `Secret name is reserved by the managed computer runtime.` | Factory reserves this name. Use another name, for example `MY_` plus the name. |
 | `... is forbidden: User "system:serviceaccount:..." cannot ...` | The agent identity does not have the permission. Bind it to `mirrord-operator-ci`, and give it `get` on the target deployment and `list` on pods. |
@@ -337,6 +350,10 @@ Yes. Give each Droid session a different key. Each session then steals only the 
 ### Why can the setup script not write the kubeconfig?
 
 Factory does not give secrets to the Environment build. The Droid writes the kubeconfig from `KUBECONFIG_B64` when the session starts.
+
+### Why `mirrord up` and not `mirrord exec`?
+
+`mirrord up` reads the target, context, and filter from one file in the repository, and puts the session key into the filter. It can also run several services together.
 
 ### Do I need to expose the cluster to the internet?
 

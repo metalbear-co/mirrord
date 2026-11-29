@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 510" width="1200" height="510" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 590" width="1200" height="590" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">mirrord with a Factory Droid</title>
-  <desc id="d">A Factory Droid starts the changed service with mirrord up and a session key, on a laptop, a Factory computer, or a CI runner. The service runs with the mirrord CLI and layer. mirrord connects to the mirrord operator in the staging cluster. Requests with the key and outgoing calls go through the operator, and the operator starts a session on the staging target. Requests with the header x-mirrord-agent and the session key, and requests from other developers and agents, reach the mirrord agent at the staging target. The agent sends the requests with the key through the operator to the service that the Droid runs. All other requests go to the deployed service.</desc>
+  <desc id="d">A Factory Droid runs on a laptop, a Factory computer, or a CI runner. The Droid starts the changed service with mirrord up and a session key KEY, and the service connects to the mirrord operator in the staging cluster. Requests with KEY and outgoing calls go through the operator. The Droid then sends a request with the header x-mirrord-agent and KEY to the ingress or gateway of the staging cluster. The gateway sends the request to the mirrord agent at the target pod. The agent sends the requests with KEY through the operator to the changed service on the Droid machine, and all other requests to the deployed service. The changed service sends its outgoing calls through the operator to the mirrord agent, and the agent sends them from the target pod to the APIs, queues, and databases in the cluster.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#232141"/>
@@ -33,66 +33,67 @@
 <path d="M243.9,427.5c11.1-4.4,16-21.4,12-40.5c-0.3-0.3-0.6-0.6-0.9-0.9c2,15.9-1.2,29.1-7.6,30.2c-7.3,1.5-15.8-12-19-29.7 c-0.3-1.2-0.3-2.3-0.6-3.5h0.9l12.5-1.5l-11.1-6.5l-3.2-1.8c0-10,2.3-17.6,6.4-20.3c-1.2-2.1-2.3-4.1-3.8-6.2 c-7-4.1-13.7-5-19.3-2.6c-6.4,2.6-11.1,9.4-12.8,18.8c-1.8,10-0.3,22,4.4,33.5c3.5,8.8,8.5,16.4,14,22c0,0,0.3,0,0.3,0.3 c0.6,0.3,1.2,0.9,1.5,1.2C225.9,427.2,235.8,430.7,243.9,427.5z M204.9,319.1c11.1,2.1,19.3,9.7,24.2,15.6c2,2.3,3.8,5,5.5,7.3 c0,0,0,0,0,0.3c2,2.9,3.5,5.6,5,8.2c1.2,1.8,2,3.5,3.2,5.6l1.5,2.3c3.8,6.5,7.6,12.9,12.3,19.1c5.8,7.3,11.7,12.9,18.4,16.7 c-0.6-5-2-9.7-4.4-14.1c-0.9-1.8-0.3-3.8,1.5-4.7c1.8-0.9,3.8-0.3,4.7,1.5c2.9,5.6,4.7,11.5,5,17.9c0,0.9,0.3,3.5-1.5,5.6 c-1.2,1.2-2.6,1.8-4.1,1.8c-1.5,0-2.9-0.6-4.4-1.2c-2.6-1.5-5.3-3.2-7.9-5.3c1.7,18.5-5,34.1-17.5,39.3c-2.9,1.2-5.8,1.8-8.8,1.8 c-8.5,0-17.5-4.4-25.7-11.7c-11.4-6.2-21.6-14.7-29.5-24.7c-1.2-1.5-0.9-3.8,0.6-5c1.5-1.2,3.8-0.9,5,0.6c3.2,4.1,7,7.9,11.1,11.5 c-1.2-2.3-2.6-5-3.5-7.6c-5-12.6-6.7-25.8-4.7-37.3c2-12,8.2-20.6,16.9-24.1c4.1-1.8,8.8-2.1,13.7-1.2c-4.4-4.4-10.2-8.8-17.5-10 c-8.2-1.5-16.6,1.5-20.4,7.3c-1.2,1.5-3.2,2.1-4.7,0.9c-1.5-1.2-2-3.2-0.9-4.7C183,320.9,194.1,317.1,204.9,319.1z"/>
     </symbol>
   </defs>
-  <rect x="0" y="0" width="1200" height="510" fill="#ffffff"/>
+  <rect x="0" y="0" width="1200" height="590" fill="#ffffff"/>
 
-  <!-- Requests from outside the cluster -->
-  <rect x="20" y="170" width="200" height="76" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="120.0" y="205" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Request</text>
-  <text x="120.0" y="226" font-size="12" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">x-mirrord-agent: key</text>
-  <rect x="20" y="290" width="200" height="76" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="120.0" y="325" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Other requests</text>
-  <text x="120.0" y="346" font-size="12.5" fill="#333344" text-anchor="middle">developers and agents</text>
+  <!-- The Droid machine -->
+  <rect x="20" y="100" width="320" height="460" rx="10" fill="#232141"/><rect x="28" y="108" width="304" height="416" rx="4" fill="#F5F4FE"/>
+  <rect x="28" y="528" width="304" height="24" rx="4" fill="#232141"/><circle cx="44" cy="540" r="4" fill="#FFCB7D"/><circle cx="58" cy="540" r="4" fill="#756DF3"/><line x1="260" y1="534" x2="260" y2="546" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="268" y1="534" x2="268" y2="546" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="276" y1="534" x2="276" y2="546" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="284" y1="534" x2="284" y2="546" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="292" y1="534" x2="292" y2="546" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="300" y1="534" x2="300" y2="546" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="308" y1="534" x2="308" y2="546" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="316" y1="534" x2="316" y2="546" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/>
+  <text x="44" y="136" font-size="15" font-weight="700" fill="#4a44b8">Droid machine</text>
+  <text x="44" y="156" font-size="12.5" fill="#333344">laptop, Factory computer, or CI runner</text>
+  <rect x="40" y="170" width="280" height="60" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="180.0" y="206" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Factory Droid</text>
+  <rect x="40" y="300" width="280" height="210" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <use href="#mirrord" x="54" y="385" width="22" height="40"/>
+  <text x="198.0" y="402" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Changed service</text>
+  <text x="198.0" y="423" font-size="12.5" fill="#ffffff" text-anchor="middle">runs with mirrord up</text>
 
   <!-- Staging cluster -->
-  <path d="M280.0 430.4 A60.8 60.8 0 0 1 280.0 352.9 A60.8 60.8 0 0 1 280.0 275.5 A60.8 60.8 0 0 1 280.0 198.0 A56.3 56.3 0 0 1 350.4 110.0 A66.5 66.5 0 0 1 469.2 110.0 A56.7 56.7 0 0 1 570.4 110.0 A54.2 54.2 0 0 1 667.2 110.0 A44.0 44.0 0 0 1 720.0 180.4 A65.4 65.4 0 0 1 720.0 263.7 A65.4 65.4 0 0 1 720.0 347.1 A65.4 65.4 0 0 1 720.0 430.4 A28.0 28.0 0 0 1 680.4 470.0 A140.4 140.4 0 0 1 552.8 470.0 A154.9 154.9 0 0 1 412.0 470.0 A101.6 101.6 0 0 1 319.6 470.0 A28.0 28.0 0 0 1 280.0 430.4 Z" fill="#F5F4FE" stroke="#756DF3" stroke-width="2" stroke-linejoin="round"/>
-  <text x="304" y="138" font-size="15" font-weight="700" fill="#4a44b8">Staging cluster</text>
+  <path d="M520.0 482.4 A63.9 63.9 0 0 1 520.0 400.9 A63.9 63.9 0 0 1 520.0 319.5 A63.9 63.9 0 0 1 520.0 238.0 A82.0 82.0 0 0 1 622.4 110.0 A96.8 96.8 0 0 1 795.2 110.0 A82.4 82.4 0 0 1 942.4 110.0 A78.8 78.8 0 0 1 1083.2 110.0 A64.0 64.0 0 0 1 1160.0 212.4 A71.3 71.3 0 0 1 1160.0 302.4 A71.3 71.3 0 0 1 1160.0 392.4 A71.3 71.3 0 0 1 1160.0 482.4 A40.7 40.7 0 0 1 1102.4 540.0 A204.2 204.2 0 0 1 916.8 540.0 A225.3 225.3 0 0 1 712.0 540.0 A147.8 147.8 0 0 1 577.6 540.0 A40.7 40.7 0 0 1 520.0 482.4 Z" fill="#F5F4FE" stroke="#756DF3" stroke-width="2" stroke-linejoin="round"/>
+  <text x="544" y="138" font-size="15" font-weight="700" fill="#4a44b8">Staging cluster</text>
+  <rect x="560" y="170" width="200" height="60" rx="12" fill="#FFCB7D" stroke="#232141" stroke-width="2"/>
+  <text x="660.0" y="206" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Ingress or gateway</text>
 
-  <!-- Staging target: the agent checks the header -->
-  <rect x="310" y="160" width="240" height="230" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="430" y="186" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Staging target</text>
-  <rect x="330" y="200" width="200" height="60" rx="10" fill="#756DF3" stroke="#232141" stroke-width="2"/>
-  <use href="#mirrord" x="344" y="214" width="18" height="32"/>
-  <text x="446.0" y="228" font-size="14" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord agent</text>
-  <text x="446.0" y="248" font-size="12.5" fill="#ffffff" text-anchor="middle">checks the header</text>
-  <rect x="330" y="310" width="200" height="60" rx="10" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
-  <text x="430.0" y="346" font-size="14" font-weight="700" fill="#232141" text-anchor="middle">Deployed service</text>
+  <!-- Target pod: the agent checks the header -->
+  <rect x="820" y="150" width="310" height="226" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="975" y="176" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Target pod</text>
+  <rect x="840" y="190" width="270" height="60" rx="10" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <use href="#mirrord" x="854" y="204" width="18" height="32"/>
+  <text x="991.0" y="218" font-size="14" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord agent</text>
+  <text x="991.0" y="238" font-size="12.5" fill="#ffffff" text-anchor="middle">checks the header</text>
+  <rect x="840" y="300" width="200" height="56" rx="10" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
+  <text x="940.0" y="334" font-size="14" font-weight="700" fill="#232141" text-anchor="middle">Deployed service</text>
+
+  <!-- Dependencies in the cluster -->
+  <rect x="916" y="410" width="200" height="60" rx="10" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <rect x="908" y="418" width="200" height="60" rx="10" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <rect x="900" y="426" width="200" height="60" rx="10" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="1000" y="461" font-size="14" font-weight="700" fill="#232141" text-anchor="middle">APIs, queues, databases</text>
 
   <!-- mirrord operator -->
-  <rect x="570" y="320" width="140" height="80" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
-  <use href="#mirrord" x="584" y="340" width="22" height="40"/>
-  <text x="650" y="356" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord</text>
-  <text x="650" y="376" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">operator</text>
-
-  <!-- Factory Droid and the machine that runs the service -->
-  <rect x="880" y="20" width="300" height="60" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="1030.0" y="56" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Factory Droid</text>
-  <rect x="880" y="130" width="300" height="330" rx="10" fill="#232141"/><rect x="888" y="138" width="284" height="286" rx="4" fill="#F5F4FE"/>
-  <rect x="888" y="428" width="284" height="24" rx="4" fill="#232141"/><circle cx="904" cy="440" r="4" fill="#FFCB7D"/><circle cx="918" cy="440" r="4" fill="#756DF3"/><line x1="1100" y1="434" x2="1100" y2="446" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="1108" y1="434" x2="1108" y2="446" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="1116" y1="434" x2="1116" y2="446" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="1124" y1="434" x2="1124" y2="446" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="1132" y1="434" x2="1132" y2="446" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="1140" y1="434" x2="1140" y2="446" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="1148" y1="434" x2="1148" y2="446" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="1156" y1="434" x2="1156" y2="446" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/>
-  <text x="904" y="166" font-size="15" font-weight="700" fill="#4a44b8">Droid machine</text>
-  <text x="904" y="186" font-size="12.5" fill="#333344">laptop, Factory computer, or CI runner</text>
-  <rect x="900" y="206" width="260" height="204" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
-  <use href="#mirrord" x="914" y="288" width="22" height="40"/>
-  <text x="1048.0" y="296" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Changed service</text>
-  <text x="1048.0" y="317" font-size="12.5" fill="#ffffff" text-anchor="middle">runs with the mirrord</text>
-  <text x="1048.0" y="335" font-size="12.5" fill="#ffffff" text-anchor="middle">CLI and layer</text>
+  <rect x="560" y="450" width="240" height="70" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <use href="#mirrord" x="574" y="465" width="22" height="40"/>
+  <text x="698.0" y="491" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord operator</text>
 
   <!-- Arrows -->
-  <line x1="1030" y1="80" x2="1030" y2="126" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="1040" y="108" font-size="12.5" fill="#333344" text-anchor="start" font-family="Menlo, Consolas, monospace">mirrord up --key</text>
-  <line x1="220" y1="215" x2="326" y2="215" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <polyline points="220,328 244,328 244,245 326,245" fill="none" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <line x1="430" y1="260" x2="430" y2="306" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="440" y="289" font-size="12.5" fill="#333344" text-anchor="start">no key</text>
-  <polyline points="534,222 700,222 700,316" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <text x="616" y="212" font-size="12.5" fill="#4a44b8" text-anchor="middle">requests with the key</text>
-  <polyline points="650,316 650,245 534,245" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <text x="642" y="280" font-size="12.5" fill="#333344" text-anchor="end">starts the session,</text>
-  <text x="642" y="296" font-size="12.5" fill="#4a44b8" text-anchor="end">outgoing calls</text>
-  <line x1="714" y1="362" x2="896" y2="362" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <text x="805" y="352" font-size="12.5" fill="#4a44b8" text-anchor="middle">requests with the key</text>
-  <line x1="896" y1="380" x2="714" y2="380" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <text x="805" y="398" font-size="12.5" fill="#4a44b8" text-anchor="middle">outgoing calls</text>
+  <line x1="110" y1="230" x2="110" y2="296" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="120" y="268" font-size="12.5" fill="#333344" text-anchor="start" font-family="Menlo, Consolas, monospace">1. mirrord up --key KEY</text>
+  <line x1="320" y1="200" x2="556" y2="200" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="422" y="166" font-size="12.5" fill="#333344" text-anchor="middle">2. request with</text>
+  <text x="422" y="184" font-size="12.5" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">x-mirrord-agent: KEY</text>
+  <line x1="760" y1="200" x2="836" y2="200" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <line x1="940" y1="250" x2="940" y2="296" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="950" y="279" font-size="12.5" fill="#333344" text-anchor="start">all other requests</text>
+  <polyline points="836,230 772,230 772,446" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <text x="764" y="330" font-size="12.5" fill="#4a44b8" text-anchor="end">requests with KEY</text>
+  <polyline points="788,446 788,242 832,242" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <text x="796" y="420" font-size="12.5" fill="#4a44b8" text-anchor="start">outgoing calls</text>
+  <line x1="1075" y1="250" x2="1075" y2="406" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="1067" y="396" font-size="12.5" fill="#333344" text-anchor="end">outgoing calls</text>
+  <line x1="556" y1="477" x2="324" y2="477" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <text x="440" y="467" font-size="12.5" fill="#4a44b8" text-anchor="middle">requests with KEY</text>
+  <line x1="324" y1="493" x2="556" y2="493" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <text x="440" y="511" font-size="12.5" fill="#4a44b8" text-anchor="middle">outgoing calls</text>
 
   <!-- Kubernetes logos: what runs in the cluster -->
-  <use href="#k8s" x="690" y="113" width="36" height="36"/>
+  <use href="#k8s" x="1132" y="115" width="36" height="36"/>
 </svg>
