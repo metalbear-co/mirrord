@@ -204,7 +204,7 @@ Change `orders`, the namespace, and the command for your service.
 Then add this section to `AGENTS.md`.
 
 {% hint style="warning" %}
-Not every write to the shared staging database is a problem. If the tests change or delete data that other people need, give each session its own copy of the database with [DB branching](../sharing-the-cluster/db-branching.md).
+If the tests change or delete data that other people need, give each session its own copy of the database with [DB branching](../sharing-the-cluster/db-branching.md). Tests that only add and read their own data can use the shared database.
 {% endhint %}
 
 ```markdown
