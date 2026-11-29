@@ -59,7 +59,7 @@ services:
 Then add this section to `AGENTS.md` at the root of the repository. Droids read `AGENTS.md` from the current directory up to the git root, and also accept `CLAUDE.md` ([AGENTS.md](https://docs.factory.com/docs/harness/agents-md)).
 
 {% hint style="warning" %}
-Not every write to the shared staging database is a problem. If the tests change or delete data that other people need, give each session its own copy of the database with [DB branching](../sharing-the-cluster/db-branching.md).
+If the tests change or delete data that other people need, give each session its own copy of the database with [DB branching](../sharing-the-cluster/db-branching.md). Tests that only add and read their own data can use the shared database.
 {% endhint %}
 
 ```markdown
@@ -95,10 +95,7 @@ A Droid on a laptop uses the kubeconfig and the mirrord license of the developer
 
 1. Install the mirrord CLI. See [Install mirrord](../getting-started/install-mirrord.md).
 2. Install the Droid CLI with `curl -fsSL https://app.factory.ai/cli | sh`. The binary goes to `~/.local/bin`.
-3. Register the [mirrord MCP server](./mcp-server.md) with `droid mcp add mirrord "mirrord mcp"`.
-4. Start `droid` in the repository and give it a task.
-
-The MCP server gives the Droid the mirrord skills for your installed mirrord version, and it validates the configs that the Droid writes. To install the skills as files, see [Agent Skills for mirrord](./ai-skills-plugin.md). Droid loads skills from `.factory/skills/` and `.agents/skills/` in the repository, and from `~/.factory/skills/` ([Skills](https://docs.factory.com/docs/harness/skills)). To make the `AGENTS.md` section for many services at once, use the [meta-prompt](./the-meta-prompt.md).
+3. Start `droid` in the repository and give it a task.
 
 A prompt to start with: "Add a `currency` field to the `/orders` response, and test it against staging with mirrord as AGENTS.md says."
 
@@ -307,6 +304,16 @@ jobs:
 ```
 
 To pin the Droid CLI version, install it with `npm install -g droid@<version>`. The job runs for every pull request from a branch of the repository, with no manual approval. The `if` line keeps the secrets away from pull requests from forks. `droid exec` exits with 0 also when the Droid reports a failed test, so the `Check the result` step reads the first line of the report.
+
+## Use the mirrord MCP server (optional)
+
+The [mirrord MCP server](./mcp-server.md) gives the Droid the mirrord skills for your installed mirrord version and a `validate_config` tool. The Droid works without it, because the `AGENTS.md` section has all the commands. To add the server, run this command where the Droid runs:
+
+```bash
+droid mcp add mirrord "mirrord mcp"
+```
+
+To install the skills as files, see [Agent Skills for mirrord](./ai-skills-plugin.md). Droid loads skills from `.factory/skills/` and `.agents/skills/` in the repository, and from `~/.factory/skills/` ([Skills](https://docs.factory.com/docs/harness/skills)). To make the `AGENTS.md` section for many services at once, use the [meta-prompt](./the-meta-prompt.md).
 
 ## Behavior and limits
 
