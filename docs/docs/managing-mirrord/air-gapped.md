@@ -19,10 +19,6 @@ description: "Run the mirrord Operator in a cluster with no access to the intern
 
 On the Enterprise plan, you can run the mirrord Operator in an air-gapped cluster, one with no access to the internet or to external networks, usually for security or compliance reasons. It gets its license from a certificate file or from your own [License Server](license-server.md), and you can turn off usage telemetry if your security policy requires it.
 
-{% hint style="info" %}
-This feature is available to users on the Enterprise pricing plan.
-{% endhint %}
-
 ## License certificate or License Server
 
 A certificate is enough for a single cluster. Use the License Server when you run mirrord in several clusters and want one seat count and a dashboard.
@@ -123,7 +119,7 @@ kubectl create secret generic mirrord-operator-license-pem \
 
 The Operator pod will wait until the secret exists and start automatically once it's created, no restart needed. If you create the secret before installing instead, make sure the `mirrord` namespace already exists and is Helm-managed, otherwise `helm install` will fail to adopt it.
 
-### With a License Server
+## Set up the Operator with a License Server
 
 Set up the License Server as in [License Server](license-server.md), with two changes: point it at the Operator image in your registry (the License Server runs the same image), and install its chart from your copy. In the License Server's `values.yaml`:
 
@@ -162,7 +158,7 @@ helm install -f values.yaml mirrord-operator <your-chart-repo>/mirrord-operator
 helm install -f values.yaml mirrord-operator ./mirrord-operator-<version>.tgz
 ```
 
-You can turn off telemetry to MetalBear on these Operators the same way. They keep reporting usage to your License Server.
+You can turn off telemetry to MetalBear on these Operators the same way as [with a license certificate](#set-up-the-operator-with-a-license-certificate). They keep reporting usage to your License Server.
 
 ## Renew the certificate
 

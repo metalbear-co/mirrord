@@ -21,10 +21,6 @@ The license server enables you to manage your organization’s seats without the
 
 The license server also lets you run mirrord in [air-gapped clusters](air-gapped.md), because the operator gets its license from it.
 
-{% hint style="info" %}
-This feature is available to users on the Enterprise pricing plan.
-{% endhint %}
-
 ## Architecture
 
 The license server exposes an API that the operator uses to obtain a license, which the operator requires to run. It also allows the operator to keep track of active users, check and enforce seat counts, and store telemetry data.
