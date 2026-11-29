@@ -19,7 +19,7 @@ The Droid reads the instructions in `AGENTS.md`, picks a session key, and starts
 ![How a Factory Droid runs a change against staging with mirrord](../.gitbook/assets/factory-droid-flow.svg)
 
 {% hint style="info" %}
-This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks (alpha). See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
+This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
 {% endhint %}
 
 This page uses `mirrord up`, because one `mirrord-up.yaml` file holds the target, the filter, and the command, and `--key` sets the session key.
