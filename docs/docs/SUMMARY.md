@@ -29,6 +29,7 @@
   * [mirrord MCP Server](using-mirrord-with-ai/mcp-server.md)
   * [Agent Skills for mirrord](using-mirrord-with-ai/ai-skills-plugin.md)
   * [Test Claude Code Changes Against Staging](using-mirrord-with-ai/claude-code.md)
+  * [Test Claude Ship Pull Requests Against Staging](using-mirrord-with-ai/claude-ship.md)
   * [Configure AI Agents to Use mirrord](using-mirrord-with-ai/the-meta-prompt.md)
   * [Agent-Started Trials](using-mirrord-with-ai/agent-started-trials.md)
   * [Using mirrord with Cloud Agents](using-mirrord-with-ai/cloud-agents.md)
