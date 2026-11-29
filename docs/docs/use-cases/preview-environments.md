@@ -428,6 +428,23 @@ operator:
     idleHoldBufferBytes: 8388608
 ```
 
+### Waking Idle Previews
+
+```bash
+mirrord preview wake -k pr-123
+```
+
+`mirrord preview wake` wakes every preview under the key in all namespaces, and waits until each one's pods are ready. Run it before tests that call an idle preview, so the first requests don't wait for its pods to start. A preview that is already running counts as ready. It finds the key and the kube contexts the way [`mirrord preview down`](#stopping) does.
+
+While the command runs, no preview under the key idles, and the `sleep_after_secs` countdown of each one starts over when it ends. A preview that a `mirrord exec` session pauses is skipped with a warning.
+
+* `--timeout <secs>` - how long to wait for every preview to be ready. The default is the longest `wake_timeout_secs` of the previews under the key.
+* `--no-wait` - return once the operator starts waking every preview, without waiting for its pods.
+
+The command fails when a preview fails or isn't ready in time, and exits with `0` when there is nothing to wake.
+
+`mirrord preview wake` requires mirrord `3.292.0` or later, and mirrord operator `3.239.0` or later with operator Helm chart `3.239.0` or later.
+
 ***
 
 ## Targeting Scaled-to-Zero Services
