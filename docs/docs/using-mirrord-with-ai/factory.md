@@ -18,6 +18,10 @@ The Droid reads the instructions in `AGENTS.md`, picks a session key, and starts
 
 ![How a Factory Droid runs a change against staging with mirrord](../.gitbook/assets/factory-droid-flow.svg)
 
+{% hint style="info" %}
+This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks (alpha). See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
+{% endhint %}
+
 This page uses `mirrord up`, because one `mirrord-up.yaml` file holds the target, the filter, and the command, and `--key` sets the session key.
 
 ## Prerequisites
@@ -27,7 +31,7 @@ This page uses `mirrord up`, because one `mirrord-up.yaml` file holds the target
 - The source code of the service in the repository that the Droid works on.
 - A Linux or macOS machine with glibc for the Droid. The mirrord Linux binary does not work on Alpine or other musl images.
 
-For Factory cloud computers and CI, you also need the Enterprise plan, a CI API key, and a Kubernetes identity for agents. See [Using mirrord with Cloud Agents](./cloud-agents.md). Bind the identity to the `mirrord-operator-ci` ClusterRole, and give it `get` on the target deployment and `list` on pods in the target namespace.
+For Factory cloud computers and CI, you also need the Enterprise plan or the 7-day trial. These Droids use a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md). You also need `kubectl` access to the cluster as a cluster admin, to make the identity in [Give cloud and CI Droids access to staging](#give-cloud-and-ci-droids-access-to-staging).
 
 ## Add the mirrord files to the repository
 
@@ -95,6 +99,114 @@ The MCP server gives the Droid the mirrord skills for your installed mirrord ver
 
 A prompt to start with: "Add a `currency` field to the `/orders` response, and test it against staging with mirrord as AGENTS.md says."
 
+## Give cloud and CI Droids access to staging
+
+Droids in Factory cloud computers and in CI use their own Kubernetes identity and a CI API key. Sessions with a CI API key are machine sessions, and they do not take up seats. Do these steps on your machine, with cluster admin access. The examples use the namespace `staging` and the deployment `orders-api`.
+
+1. Make a service account for the Droids, and a token for it:
+
+   ```yaml
+   apiVersion: v1
+   kind: ServiceAccount
+   metadata:
+     name: droid
+     namespace: staging
+   ---
+   apiVersion: v1
+   kind: Secret
+   metadata:
+     name: droid-token
+     namespace: staging
+     annotations:
+       kubernetes.io/service-account.name: droid
+   type: kubernetes.io/service-account-token
+   ```
+
+2. Let the service account use the Operator, and target the deployment. The `mirrord-operator-ci` ClusterRole comes with the Operator. It gives access to the Operator API for machine sessions. The Role gives `get` on the target deployment and `list` on its pods, which mirrord needs to find the target:
+
+   ```yaml
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: ClusterRoleBinding
+   metadata:
+     name: droid-mirrord-operator-ci
+   roleRef:
+     apiGroup: rbac.authorization.k8s.io
+     kind: ClusterRole
+     name: mirrord-operator-ci
+   subjects:
+     - kind: ServiceAccount
+       name: droid
+       namespace: staging
+   ---
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: Role
+   metadata:
+     name: droid-mirrord-target
+     namespace: staging
+   rules:
+     - apiGroups: ["apps"]
+       resources: ["deployments"]
+       resourceNames: ["orders-api"]
+       verbs: ["get"]
+     - apiGroups: [""]
+       resources: ["pods"]
+       verbs: ["list"]
+   ---
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: RoleBinding
+   metadata:
+     name: droid-mirrord-target
+     namespace: staging
+   roleRef:
+     apiGroup: rbac.authorization.k8s.io
+     kind: Role
+     name: droid-mirrord-target
+   subjects:
+     - kind: ServiceAccount
+       name: droid
+       namespace: staging
+   ```
+
+   Apply both files with `kubectl apply -f`.
+
+3. Build a kubeconfig from the token, with a context named `staging` to match `mirrord-up.yaml`. Use the public address of the API server, because the Droid machines connect from the internet:
+
+   ```bash
+   SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+   CA=$(kubectl -n staging get secret droid-token -o jsonpath='{.data.ca\.crt}')
+   TOKEN=$(kubectl -n staging get secret droid-token -o jsonpath='{.data.token}' | base64 -d)
+
+   cat > droid-staging.kubeconfig <<EOF
+   apiVersion: v1
+   kind: Config
+   clusters:
+   - name: staging
+     cluster:
+       server: ${SERVER}
+       certificate-authority-data: ${CA}
+   users:
+   - name: droid
+     user:
+       token: ${TOKEN}
+   contexts:
+   - name: staging
+     context:
+       cluster: staging
+       user: droid
+   current-context: staging
+   EOF
+   ```
+
+   The kubeconfig uses a token and no auth plugin, such as `gke-gcloud-auth-plugin`, so it works on a Factory machine and a CI runner with no cloud CLI.
+
+4. Make a CI API key. Run the command in a terminal:
+
+   ```bash
+   mirrord ci api-key
+   ```
+
+   Keep the key. You add it as a secret in the next sections.
+
 ## Run Droids in Factory Environments and Droid Computers
 
 A Factory [Environment](https://docs.factory.com/docs/environments/create) is a build of your repositories and setup scripts. Each session from an Environment starts a fresh instance from the last Ready build ([Run Droids](https://docs.factory.com/docs/environments/run-droids)). A [Droid Computer](https://docs.factory.com/docs/droid-computers/overview) is a persistent cloud computer that keeps its files and tools between sessions.
@@ -109,17 +221,17 @@ Secrets are not available during the Environment build. Do not put the kubeconfi
    curl -fsSL https://raw.githubusercontent.com/metalbear-co/mirrord/main/scripts/install.sh | MIRRORD_INSTALL_DIR="$HOME/.local/bin" bash -s -- 3.288.0
    ```
 
-2. On your workstation, encode the kubeconfig of the agent identity as one base64 line:
+2. On your workstation, encode the kubeconfig from [Give cloud and CI Droids access to staging](#give-cloud-and-ci-droids-access-to-staging) as one base64 line:
 
    ```bash
-   base64 < agent-kubeconfig.yaml | tr -d '\n'
+   base64 < droid-staging.kubeconfig | tr -d '\n'
    ```
 
 3. In **Settings → Account → Secrets**, add `KUBECONFIG_B64` with that line. Choose **Organization** to share it with all members.
-4. Add `MIRRORD_CI_API_KEY` with the key from `mirrord ci api-key`.
+4. Add `MIRRORD_CI_API_KEY` with the CI API key.
 5. Start a session on the Environment. Step 1 of the `AGENTS.md` section writes the kubeconfig at session runtime.
 
-Factory gives secrets to sessions as environment variables. A secret value must be one line of at most 10,000 characters, so the kubeconfig can be at most about 7,500 bytes before encoding ([Secrets](https://docs.factory.com/docs/environments/prerequisites)). Use a kubeconfig with a service account token and no auth plugin, such as `gke-gcloud-auth-plugin`. Each Droid session picks its own key, so many sessions can test the same service at the same time.
+Factory gives secrets to sessions as environment variables. A secret value must be one line of at most 10,000 characters, so the kubeconfig can be at most about 7,500 bytes before encoding ([Secrets](https://docs.factory.com/docs/environments/prerequisites)). Each Droid session picks its own key, so many sessions can test the same service at the same time.
 
 On a Droid Computer, run the same install command once in a session. The `factory-user` account has passwordless sudo, so you can also install mirrord to `/usr/local/bin`.
 
@@ -133,7 +245,7 @@ On a Factory machine, the secrets are in the environment of login shells. If a c
 
 - A paid Factory plan. `droid exec` in CI needs a Factory API key, and API keys need a paid plan.
 - A Factory API key from [app.factory.ai/settings/api-keys](https://app.factory.ai/settings/api-keys).
-- The Enterprise plan for mirrord, and a CI API key from `mirrord ci api-key`.
+- The Enterprise plan or the 7-day trial for mirrord, and the identity and CI API key from [Give cloud and CI Droids access to staging](#give-cloud-and-ci-droids-access-to-staging).
 - A Kubernetes API server that the CI runners can reach.
 
 ### GitHub Actions example
@@ -188,7 +300,7 @@ To pin the Droid CLI version, install it with `npm install -g droid@<version>`. 
 - **Each Droid session needs its own key.** Sessions with different keys can target the same service at the same time. Sessions with the same key get each other's requests.
 - **The session ends with mirrord.** The session ends when the Droid stops `mirrord up`, or when the instance or the CI job stops.
 - **Nothing is deployed.** The staging target continues to serve all requests without the header.
-- **Queues and databases need their own setup.** `mirrord up` splits queues with the session key when the Operator has queue splitting for the target. For databases, use DB branching. See [Using mirrord with Cloud Agents](./cloud-agents.md#4-keep-agent-sessions-apart).
+- **Queues and databases need their own setup.** `mirrord up` splits queues with the session key when the Operator has [queue splitting](../sharing-the-cluster/queue-splitting.md) for the target. For databases, use [DB branching](../sharing-the-cluster/db-branching.md).
 - **Laptop sessions use the seat of the developer.** When `MIRRORD_CI_API_KEY` is set, `mirrord up` starts machine sessions, which do not take up seats.
 
 ## Troubleshooting
