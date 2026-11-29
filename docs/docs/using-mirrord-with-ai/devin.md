@@ -12,6 +12,8 @@ Devin writes and ships code changes from its own cloud machine. To check that a 
 
 mirrord lets Devin run the changed service against your real staging cluster. Devin starts the service in its machine, and mirrord connects the process to a pod in staging. The process gets the pod's environment variables, DNS, network access, and the incoming requests that carry Devin's header. Devin then calls the service, reads the real result, and fixes what breaks before it opens a pull request. Nothing is built or deployed.
 
+A common alternative is a personal environment for each Devin session: a copy of the services, queues, and databases in a namespace, a separate cluster, or Docker Compose in Devin's machine. Each copy costs money and takes time to start, and it is not the same as staging. It often has old versions of the other services, test data, and mocks in place of the services that do not fit. With mirrord, all Devin sessions share one staging environment. Each session runs only the changed service, and it uses the real versions of all other services and data.
+
 Other developers and agents keep using staging at the same time. Each Devin session uses its own session key, and steals only the requests whose header carries that key. All other requests go to the deployed service.
 
 ## How it works
@@ -28,6 +30,8 @@ This guide targets a service in Kubernetes. mirrord can also target Amazon ECS t
 
 - The mirrord Operator in the staging cluster, on the Enterprise plan or the 7-day trial. Devin needs a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md).
 - `kubectl` access to the staging cluster as a cluster admin, to make the service account in step 1.
+- A staging service with an HTTP endpoint that Devin can reach, for example through an ingress. The ingress must forward the `x-mirrord-agent` header to the service. If the requests come through other services, those services must [propagate the header](../sharing-the-cluster/header-propagation.md).
+- The source code of the service in the repository that Devin works on.
 - Network access from Devin's machine to the Kubernetes API server of the staging cluster. If your API server allows only known IP addresses, add the addresses that Devin publishes for allowlists ([Devin docs](https://docs.devin.ai/admin/common-issues.md)). Traffic from Devin's sessions comes from the `140.232.64.0/26` range on that list.
 
 ## 1. Give Devin access to staging
@@ -178,22 +182,30 @@ Add a `mirrord-up.yaml` file at the root of the repository:
 
 ```yaml
 common:
+  operator: true
   context: devin-staging
 services:
   orders:
     target:
       path: deployment/orders
       namespace: staging
-    default_mode: split
     http_filter:
       header_filter: "^x-mirrord-agent: {{ key }}$"
     run:
       command: ["npm", "run", "start"]
 ```
 
-Change `orders`, the namespace, and the command for your service. The `^...$` anchors end the filter at the end of the header value, so one key does not match a longer key.
+Change `orders`, the namespace, and the command for your service.
 
-Then add this section to `AGENTS.md`:
+- `context` is the name of the context in the kubeconfig from step 1. It keeps the session on staging.
+- `{{ key }}` gets the value of `--key`, so each session steals only the requests with its own key.
+- The header filter is a regular expression. The `^` and `$` anchors stop the filter for one key from also matching a longer key.
+
+Then add this section to `AGENTS.md`.
+
+{% hint style="warning" %}
+Not every write to the shared staging database is a problem. If the tests change or delete data that other people need, give each session its own copy of the database with [DB branching](../sharing-the-cluster/db-branching.md).
+{% endhint %}
 
 ```markdown
 ## Verify changes against staging with mirrord
@@ -217,6 +229,7 @@ Run all the commands below in one shell that has the secrets KUBECONFIG_B64 and 
 Rules:
 - Every request you send must carry your header. Requests without it go to the deployed service.
 - Never target a production cluster.
+- Never use `--mode replace`. It sends the traffic of all users to your process.
 - After two failures to start mirrord, stop and report the error. Do not retry in a loop.
 ```
 
@@ -225,8 +238,6 @@ Devin does not put secrets in every shell. It adds them to a shell when a comman
 `MIRRORD_PROGRESS_MODE=simple` makes mirrord print its progress as plain lines. Without a terminal, the default progress mode prints nothing. `--no-ui` stops `mirrord up` from starting the `mirrord ui` daemon, which stays alive after the session ends.
 
 The `mirrord up` process that `nohup` starts stays alive while Devin runs other commands in the same shell.
-
-If requests reach the service through other services, those services must forward the header. See [header propagation](../sharing-the-cluster/header-propagation.md).
 
 ## 5. Give Devin a task
 
@@ -257,10 +268,11 @@ Devin starts STDIO servers in the session machine, so the blueprint in step 2 mu
 
 ## Behavior and limits
 
-- Sessions that use the CI API key do not take up seats. They count towards the concurrent machine sessions of your [plan](https://metalbear.com/mirrord/pricing/).
-- `mirrord up` stops when it gets an interrupt, or when one of its services stops.
-- Devin's session gets only the requests that carry its key. To also isolate queue messages and database writes, use [queue splitting](../sharing-the-cluster/queue-splitting.md) and [DB branching](../sharing-the-cluster/db-branching.md).
-- Sessions that use a CI API key do not support Windows. Devin's machine must run Linux.
+- **Each Devin session needs its own key.** Sessions with different keys can target the same service at the same time. Sessions with the same key get each other's requests.
+- **The session ends with mirrord.** `mirrord up` stops when it gets an interrupt, or when one of its services stops.
+- **Nothing is deployed.** The staging target continues to serve all requests without the header.
+- **Queues and databases need their own setup.** `mirrord up` splits queues with the session key when the Operator has [queue splitting](../sharing-the-cluster/queue-splitting.md) for the target. For databases, use [DB branching](../sharing-the-cluster/db-branching.md).
+- **Sessions with a CI API key take no seats.** They count towards the concurrent machine sessions of your [plan](https://metalbear.com/mirrord/pricing/).
 
 ## Troubleshooting
 
