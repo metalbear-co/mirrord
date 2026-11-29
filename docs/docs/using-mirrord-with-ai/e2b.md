@@ -28,8 +28,6 @@ The script creates an E2B sandbox from a template that contains mirrord, and giv
 
 ## E2B behavior and limits
 
-E2B runs each sandbox in a Firecracker microVM with its own kernel ([E2B infrastructure](https://github.com/e2b-dev/infra)). The mirrord layer works there as on other Linux VMs. The default E2B base image is Debian, so it has glibc ([Base image](https://docs.e2b.dev/template/base-image)).
-
 - **Network:** Sandboxes have outbound internet access by default. If you limit egress with `network`, allow the IP address of the Kubernetes API server and of `STAGING_URL` ([Internet access](https://docs.e2b.dev/sandbox/internet-access)).
 - **Egress addresses:** E2B does not publish fixed egress addresses ([E2B egress IP ranges](https://docs.e2b.dev/faq/egress-ip-ranges)).
 - **Secrets:** Give the kubeconfig and the CI API key with `envs` ([Environment variables](https://docs.e2b.dev/sandbox/environment-variables)). These values are visible to all processes in the sandbox. Do not use E2B secrets for them. The environment variable of an E2B secret holds a placeholder, such as `${e2b.secrets.<name>}`, and mirrord needs the real value.
@@ -41,8 +39,9 @@ For the limits on all platforms, see [Behavior and limits](./sandboxes.md#behavi
 The script reads `SANDBOX_KUBECONFIG`, `MIRRORD_CI_API_KEY`, and `STAGING_URL` from your environment. Change its constants to match your service. See [The values for the Python scripts](./sandboxes.md#the-values-for-the-python-scripts).
 
 1. Install the SDK with `pip install e2b`, and set `E2B_API_KEY`.
-2. Save this script as `run_e2b.py` next to `mirrord.json` and `check.sh`.
-3. Run `python3 run_e2b.py`.
+2. Save `mirrord.json` and `check.sh` from [Prepare the files for the sandbox](./sandboxes.md#prepare-the-files-for-the-sandbox) in one directory.
+3. Save this script as `run_e2b.py` in the same directory.
+4. Run `python3 run_e2b.py`.
 
 ```python
 import base64
@@ -111,10 +110,6 @@ For the problems on all platforms, see [Troubleshooting](./sandboxes.md#troubles
 ### Can I use mirrord in an E2B sandbox?
 
 Yes. Install mirrord in the sandbox template, and give the sandbox a kubeconfig and a CI API key. The sandbox must reach the Kubernetes API server of your cluster.
-
-### Does mirrord work in a Firecracker sandbox?
-
-Yes. A Firecracker microVM has its own Linux kernel, so mirrord works there as on other Linux VMs.
 
 For more questions, see [FAQ](./sandboxes.md#faq).
 

@@ -51,8 +51,9 @@ For the limits on all platforms, see [Behavior and limits](./sandboxes.md#behavi
 The script reads `SANDBOX_KUBECONFIG`, `MIRRORD_CI_API_KEY`, and `STAGING_URL` from your environment. Change its constants to match your service. See [The values for the Python scripts](./sandboxes.md#the-values-for-the-python-scripts).
 
 1. Install the SDK with `pip install modal`, and run `modal setup`.
-2. Save this script as `run_modal.py` next to `mirrord.json` and `check.sh`.
-3. Run `python3 run_modal.py`.
+2. Save `mirrord.json` and `check.sh` from [Prepare the files for the sandbox](./sandboxes.md#prepare-the-files-for-the-sandbox) in one directory.
+3. Save this script as `run_modal.py` in the same directory.
+4. Run `python3 run_modal.py`.
 
 ```python
 import base64
