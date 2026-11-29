@@ -23,48 +23,127 @@ The agent, or a script that the agent calls, creates a sandbox from an image tha
 
 ![How mirrord connects a sandbox to the staging cluster](../.gitbook/assets/ai-sandbox-flow.svg)
 
+{% hint style="info" %}
+This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks (alpha). See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
+{% endhint %}
+
 The scripts use `mirrord ci start`, not `mirrord up`. `mirrord ci start` starts the service in the background and returns, so one shell script can start the service, send the request, and stop the session with `mirrord ci stop`.
 
 ## What you need
 
-- The mirrord Operator in the cluster, on the Enterprise plan.
-- A CI API key and a Kubernetes identity for your agents. See [Using mirrord with Cloud Agents](./cloud-agents.md) for how to create them. Sessions with a CI API key are machine sessions and do not take up seats.
+- The mirrord Operator in the cluster, on the Enterprise plan or the 7-day trial. The sandboxes need a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md).
+- `kubectl` access to the cluster as a cluster admin, to make the agent identity.
 - A Kubernetes API server that the sandbox can reach from the internet. The sandbox platform must also let the sandbox open outbound connections to it.
-- A kubeconfig for the agent identity that does not need an auth plugin, for example a kubeconfig with a service account token. A sandbox image usually does not contain plugins such as `gke-gcloud-auth-plugin` or `aws`.
 - A staging service with an HTTP endpoint that the sandbox can reach, for example through an ingress. The ingress must forward the `x-mirrord-agent` header to the service.
 - An account and an API key for the sandbox platform, and the Python SDK of that platform on the machine that runs the script.
 
-Bind the agent identity to the `mirrord-operator-ci` ClusterRole. Also give it `get` on the target deployment and `list` on pods in the target namespace. See [Security](../managing-mirrord/security.md) for the built-in roles. For example, this Role and RoleBinding give these permissions to the service account `mirrord-agent`:
+## Give the sandboxes access to staging
 
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: mirrord-sandbox-target
-  namespace: staging
-rules:
-  - apiGroups: ["apps"]
-    resources: ["deployments"]
-    resourceNames: ["orders-api"]
-    verbs: ["get"]
-  - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["list"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: mirrord-sandbox-target
-  namespace: staging
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: mirrord-sandbox-target
-subjects:
-  - kind: ServiceAccount
-    name: mirrord-agent
-    namespace: staging
-```
+The sandboxes use their own Kubernetes identity and a CI API key. Sessions with a CI API key are machine sessions, and they do not take up seats. Do these steps on your machine, with your admin access to the cluster. The examples use the namespace `staging` and the deployment `orders-api`.
+
+1. Make a service account for the agents, and a token for it:
+
+   ```yaml
+   apiVersion: v1
+   kind: ServiceAccount
+   metadata:
+     name: mirrord-agent
+     namespace: staging
+   ---
+   apiVersion: v1
+   kind: Secret
+   metadata:
+     name: mirrord-agent-token
+     namespace: staging
+     annotations:
+       kubernetes.io/service-account.name: mirrord-agent
+   type: kubernetes.io/service-account-token
+   ```
+
+2. Let the service account use the Operator, and target the deployment. The `mirrord-operator-ci` ClusterRole comes with the Operator. It gives access to the Operator API for machine sessions. The Role gives `get` on the target deployment and `list` on its pods, which mirrord needs to find the target:
+
+   ```yaml
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: ClusterRoleBinding
+   metadata:
+     name: mirrord-agent-operator-ci
+   roleRef:
+     apiGroup: rbac.authorization.k8s.io
+     kind: ClusterRole
+     name: mirrord-operator-ci
+   subjects:
+     - kind: ServiceAccount
+       name: mirrord-agent
+       namespace: staging
+   ---
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: Role
+   metadata:
+     name: mirrord-sandbox-target
+     namespace: staging
+   rules:
+     - apiGroups: ["apps"]
+       resources: ["deployments"]
+       resourceNames: ["orders-api"]
+       verbs: ["get"]
+     - apiGroups: [""]
+       resources: ["pods"]
+       verbs: ["list"]
+   ---
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: RoleBinding
+   metadata:
+     name: mirrord-sandbox-target
+     namespace: staging
+   roleRef:
+     apiGroup: rbac.authorization.k8s.io
+     kind: Role
+     name: mirrord-sandbox-target
+   subjects:
+     - kind: ServiceAccount
+       name: mirrord-agent
+       namespace: staging
+   ```
+
+   Apply both files with `kubectl apply -f`.
+
+3. Build a kubeconfig from the token. Use the public address of the API server, because the sandbox connects from the internet:
+
+   ```bash
+   SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+   CA=$(kubectl -n staging get secret mirrord-agent-token -o jsonpath='{.data.ca\.crt}')
+   TOKEN=$(kubectl -n staging get secret mirrord-agent-token -o jsonpath='{.data.token}' | base64 -d)
+
+   cat > sandbox.kubeconfig <<EOF
+   apiVersion: v1
+   kind: Config
+   clusters:
+   - name: staging
+     cluster:
+       server: ${SERVER}
+       certificate-authority-data: ${CA}
+   users:
+   - name: mirrord-agent
+     user:
+       token: ${TOKEN}
+   contexts:
+   - name: staging
+     context:
+       cluster: staging
+       user: mirrord-agent
+   current-context: staging
+   EOF
+   ```
+
+   The kubeconfig uses a token and no auth plugin. A sandbox image usually does not contain plugins such as `gke-gcloud-auth-plugin` or `aws`.
+
+4. Make a CI API key. Run the command in a terminal:
+
+   ```bash
+   mirrord ci api-key
+   ```
+
+   Keep the key. The Python scripts read it from `MIRRORD_CI_API_KEY`.
 
 ## Prepare the files for the sandbox
 
@@ -157,8 +236,8 @@ echo "The sandbox got the request with the header, and staging got the request w
 
 Each Python script reads these environment variables on your machine:
 
-- `SANDBOX_KUBECONFIG`: the path of the kubeconfig for the agent identity.
-- `MIRRORD_CI_API_KEY`: the CI API key from `mirrord ci api-key`.
+- `SANDBOX_KUBECONFIG`: the path of the kubeconfig from [Give the sandboxes access to staging](#give-the-sandboxes-access-to-staging), for example `sandbox.kubeconfig`.
+- `MIRRORD_CI_API_KEY`: the CI API key from the same section.
 - `STAGING_URL`: the staging URL to send the request to, for example `https://orders.staging.example.com/health`.
 
 Each script also has these constants. Change them to match your service:
@@ -182,7 +261,7 @@ These limits apply on all platforms. Each platform page adds the limits of that 
 - **Each sandbox needs its own session key.** Sandboxes with different keys can target the same service at the same time. Sandboxes with the same key get each other's requests.
 - **The session ends with mirrord.** The session ends when `mirrord ci stop` runs or when the platform stops the sandbox. Set the sandbox timeout longer than the tests.
 - **Nothing from the sandbox is deployed.** The staging target continues to serve all requests without the header.
-- **Queues and databases need their own filters.** For queues and databases, use queue splitting and DB branching with the session key. See [Using mirrord with Cloud Agents](./cloud-agents.md#4-keep-agent-sessions-apart).
+- **Queues and databases need their own filters.** For queues and databases, use [queue splitting](../sharing-the-cluster/queue-splitting.md) and [DB branching](../sharing-the-cluster/db-branching.md) with the session key.
 
 ## Troubleshooting
 
