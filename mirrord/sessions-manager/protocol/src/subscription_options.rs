@@ -175,8 +175,11 @@ pub struct Watch {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSubscriptionOptions {
     /// The AWS Batch job the agent's task belongs to. The operator reads the job's tags with
-    /// `DescribeJobs` under its own role, so the agent never calls AWS and the tags can't be
-    /// forged by the task.
+    /// `DescribeJobs` under its own role, so the agent never calls AWS and can't change the tags.
+    ///
+    /// The agent names the job itself, though, and could name another task's job. A reader takes
+    /// the tags only when `DescribeJobs` reports the agent's replica as the job's task, as the
+    /// operator-hosted sessions-manager does, which binds the tags to the task that registered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aws_batch: Option<AwsBatchJob>,
 
