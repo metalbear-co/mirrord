@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 590" width="1200" height="590" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">mirrord in an E2B sandbox</title>
-  <desc id="d">An AI agent creates and runs an E2B sandbox. In the sandbox, a check script starts the service under test with mirrord ci start and a session key KEY, and the service connects to the mirrord operator in the staging cluster. Requests with KEY and outgoing calls go through the operator. The script then sends a request with the header x-mirrord-agent and KEY to the ingress or gateway of the staging cluster. The gateway sends the request to the mirrord agent at the target pod. The agent sends the requests with KEY through the operator to the service in the sandbox, and all other requests to the deployed service. The service sends its outgoing calls through the operator to the mirrord agent, and the agent sends them from the target pod to the APIs, queues, and databases in the cluster.</desc>
+  <desc id="d">An AI agent creates and runs an E2B sandbox. In the sandbox, a check script starts the service under test with mirrord up and a session key KEY, and the service connects to the mirrord operator in the staging cluster. Requests with KEY and outgoing calls go through the operator. The script then sends a request with the header baggage: mirrord-session=KEY to the ingress or gateway of the staging cluster. The gateway sends the request to the mirrord agent at the target pod. The agent sends the requests with KEY through the operator to the service in the sandbox, and all other requests to the deployed service. The service sends its outgoing calls through the operator to the mirrord agent, and the agent sends them from the target pod to the APIs, queues, and databases in the cluster.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#232141"/>
@@ -46,7 +46,7 @@
   <rect x="40" y="300" width="280" height="210" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
   <use href="#mirrord" x="54" y="385" width="22" height="40"/>
   <text x="198.0" y="402" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Changed service</text>
-  <text x="198.0" y="423" font-size="12.5" fill="#ffffff" text-anchor="middle">runs with mirrord ci start</text>
+  <text x="198.0" y="423" font-size="12.5" fill="#ffffff" text-anchor="middle">runs with mirrord up</text>
 
   <!-- Staging cluster -->
   <path d="M520.0 482.4 A63.9 63.9 0 0 1 520.0 400.9 A63.9 63.9 0 0 1 520.0 319.5 A63.9 63.9 0 0 1 520.0 238.0 A82.0 82.0 0 0 1 622.4 110.0 A96.8 96.8 0 0 1 795.2 110.0 A82.4 82.4 0 0 1 942.4 110.0 A78.8 78.8 0 0 1 1083.2 110.0 A64.0 64.0 0 0 1 1160.0 212.4 A71.3 71.3 0 0 1 1160.0 302.4 A71.3 71.3 0 0 1 1160.0 392.4 A71.3 71.3 0 0 1 1160.0 482.4 A40.7 40.7 0 0 1 1102.4 540.0 A204.2 204.2 0 0 1 916.8 540.0 A225.3 225.3 0 0 1 712.0 540.0 A147.8 147.8 0 0 1 577.6 540.0 A40.7 40.7 0 0 1 520.0 482.4 Z" fill="#F5F4FE" stroke="#756DF3" stroke-width="2" stroke-linejoin="round"/>
@@ -79,11 +79,10 @@
   <line x1="110" y1="64" x2="110" y2="96" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
   <text x="120" y="86" font-size="12.5" fill="#333344" text-anchor="start">creates and runs</text>
   <line x1="110" y1="230" x2="110" y2="296" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="120" y="260" font-size="12.5" fill="#333344" text-anchor="start" font-family="Menlo, Consolas, monospace">1. mirrord ci start</text>
-  <text x="143" y="278" font-size="12.5" fill="#333344" text-anchor="start" font-family="Menlo, Consolas, monospace">--key KEY</text>
+  <text x="120" y="268" font-size="12.5" fill="#333344" text-anchor="start" font-family="Menlo, Consolas, monospace">1. mirrord up --key KEY</text>
   <line x1="320" y1="200" x2="556" y2="200" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="422" y="166" font-size="12.5" fill="#333344" text-anchor="middle">2. request with</text>
-  <text x="422" y="184" font-size="12.5" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">x-mirrord-agent: KEY</text>
+  <text x="440" y="166" font-size="12.5" fill="#333344" text-anchor="middle">2. request with</text>
+  <text x="440" y="184" font-size="11" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">baggage: mirrord-session=KEY</text>
   <line x1="760" y1="200" x2="836" y2="200" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
   <line x1="940" y1="250" x2="940" y2="296" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
   <text x="950" y="279" font-size="12.5" fill="#333344" text-anchor="start">all other requests</text>

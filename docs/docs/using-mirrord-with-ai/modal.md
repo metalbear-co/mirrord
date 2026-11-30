@@ -22,7 +22,7 @@ The script creates a Modal sandbox from an image that contains mirrord, and give
 
 ## What you need
 
-- The setup in [Run AI Sandbox Code Against Staging](./sandboxes.md): the mirrord Operator on the Enterprise plan or the 7-day trial, a CI API key, an agent identity with its RBAC, a kubeconfig without an auth plugin, a Kubernetes API server and a staging endpoint that the sandbox can reach, and the files `mirrord.json` and `check.sh`. Sessions with a CI API key are machine sessions and do not take up seats.
+- The setup in [Run AI Sandbox Code Against Staging](./sandboxes.md): the mirrord Operator on the Enterprise plan or the 7-day trial, a CI API key, an agent identity with its RBAC, a kubeconfig without an auth plugin, a Kubernetes API server and a staging endpoint that the sandbox can reach, and the files `mirrord-up.yaml` and `check.sh`. Sessions with a CI API key are machine sessions and do not take up seats.
 - A Modal account.
 - The Modal Python SDK on the machine that runs the script.
 
@@ -51,7 +51,7 @@ For the limits on all platforms, see [Behavior and limits](./sandboxes.md#behavi
 The script reads `SANDBOX_KUBECONFIG`, `MIRRORD_CI_API_KEY`, and `STAGING_URL` from your environment. Change its constants to match your service. See [The values for the Python scripts](./sandboxes.md#the-values-for-the-python-scripts).
 
 1. Install the SDK with `pip install modal`, and run `modal setup`.
-2. Save `mirrord.json` and `check.sh` from [Prepare the files for the sandbox](./sandboxes.md#prepare-the-files-for-the-sandbox) in one directory.
+2. Save `mirrord-up.yaml` and `check.sh` from [Prepare the files for the sandbox](./sandboxes.md#prepare-the-files-for-the-sandbox) in one directory.
 3. Save this script as `run_modal.py` in the same directory.
 4. Run `python3 run_modal.py`.
 
@@ -103,7 +103,7 @@ sandbox = modal.Sandbox.create(
     runtime="vm",
 )
 try:
-    for name in ("mirrord.json", "check.sh"):
+    for name in ("mirrord-up.yaml", "check.sh"):
         with open(name) as f:
             sandbox.filesystem.write_text(f.read(), f"/tmp/{name}")
     process = sandbox.exec(

@@ -22,7 +22,7 @@ The script creates an E2B sandbox from a template that contains mirrord, and giv
 
 ## What you need
 
-- The setup in [Run AI Sandbox Code Against Staging](./sandboxes.md): the mirrord Operator on the Enterprise plan or the 7-day trial, a CI API key, an agent identity with its RBAC, a kubeconfig without an auth plugin, a Kubernetes API server and a staging endpoint that the sandbox can reach, and the files `mirrord.json` and `check.sh`. Sessions with a CI API key are machine sessions and do not take up seats.
+- The setup in [Run AI Sandbox Code Against Staging](./sandboxes.md): the mirrord Operator on the Enterprise plan or the 7-day trial, a CI API key, an agent identity with its RBAC, a kubeconfig without an auth plugin, a Kubernetes API server and a staging endpoint that the sandbox can reach, and the files `mirrord-up.yaml` and `check.sh`. Sessions with a CI API key are machine sessions and do not take up seats.
 - An E2B account and an API key.
 - The E2B Python SDK on the machine that runs the script.
 
@@ -39,7 +39,7 @@ For the limits on all platforms, see [Behavior and limits](./sandboxes.md#behavi
 The script reads `SANDBOX_KUBECONFIG`, `MIRRORD_CI_API_KEY`, and `STAGING_URL` from your environment. Change its constants to match your service. See [The values for the Python scripts](./sandboxes.md#the-values-for-the-python-scripts).
 
 1. Install the SDK with `pip install e2b`, and set `E2B_API_KEY`.
-2. Save `mirrord.json` and `check.sh` from [Prepare the files for the sandbox](./sandboxes.md#prepare-the-files-for-the-sandbox) in one directory.
+2. Save `mirrord-up.yaml` and `check.sh` from [Prepare the files for the sandbox](./sandboxes.md#prepare-the-files-for-the-sandbox) in one directory.
 3. Save this script as `run_e2b.py` in the same directory.
 4. Run `python3 run_e2b.py`.
 
@@ -83,7 +83,7 @@ sandbox = Sandbox.create(
     },
 )
 try:
-    for name in ("mirrord.json", "check.sh"):
+    for name in ("mirrord-up.yaml", "check.sh"):
         with open(name) as f:
             sandbox.files.write(f"/tmp/{name}", f.read())
     sandbox.commands.run(f"git clone --depth 1 {APP_REPO} /tmp/app", timeout=120)

@@ -10,7 +10,7 @@ tags: ["enterprise"]
 
 Many AI agents run their code in a remote sandbox, such as an E2B or Modal sandbox. The sandbox isolates the code from your machines and your cluster. It does not give the code the services, queues, and databases of your real environment. The agent then can only check that the code compiles and that the unit tests pass.
 
-mirrord adds that connection. The sandbox runs the code, and mirrord in the sandbox connects the code to a target in your staging cluster. The agent can then test a change against the real APIs, queues, and databases. The process steals only the requests that carry its own header, so other developers and agents continue to use staging.
+mirrord adds that connection. The sandbox runs the code, and mirrord in the sandbox connects the code to a target in your staging cluster. The agent can then test a change against the real APIs, queues, and databases. The process steals only the requests that carry its own session key, so other developers and agents continue to use staging.
 
 This page holds the setup that all sandbox platforms share: the cluster access, the mirrord configuration, and the check script. Each platform page gives a Python script that creates a sandbox, starts a service under mirrord, sends one request through staging, checks the answer, and stops mirrord:
 
@@ -19,7 +19,7 @@ This page holds the setup that all sandbox platforms share: the cluster access, 
 
 ## How it works
 
-The agent, or a script that the agent calls, creates a sandbox from an image that contains mirrord. The sandbox gets a kubeconfig and a CI API key as secrets. mirrord starts the service in the sandbox and connects to the mirrord Operator in the staging cluster. The Operator starts a session on the staging target. The target continues to serve all requests, except the requests whose header carries the session key of the agent. mirrord sends those requests to the service in the sandbox.
+The agent, or a script that the agent calls, creates a sandbox from an image that contains mirrord. The sandbox gets a kubeconfig and a CI API key as secrets. mirrord starts the service in the sandbox and connects to the mirrord Operator in the staging cluster. The Operator starts a session on the staging target. The target continues to serve all requests, except the requests whose `baggage` header carries the session key of the agent. mirrord sends those requests to the service in the sandbox.
 
 ![How mirrord connects a sandbox to the staging cluster](../.gitbook/assets/ai-sandbox-flow.svg)
 
@@ -27,14 +27,14 @@ The agent, or a script that the agent calls, creates a sandbox from an image tha
 This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
 {% endhint %}
 
-The scripts use `mirrord ci start`, not `mirrord up`. `mirrord ci start` starts the service in the background and returns, so one shell script can start the service, send the request, and stop the session with `mirrord ci stop`.
+The check script runs `mirrord up` in the background, so one shell script can start the service, send the request, and stop the session.
 
 ## What you need
 
 - The mirrord Operator in the cluster, on the Enterprise plan or the 7-day trial. The sandboxes need a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md).
 - `kubectl` access to the cluster as a cluster admin, to make the agent identity.
 - A Kubernetes API server that the sandbox can reach from the internet. The sandbox platform must also let the sandbox open outbound connections to it.
-- A staging service with an HTTP endpoint that the sandbox can reach, for example through an ingress. The ingress must forward the `x-mirrord-agent` header to the service.
+- A staging service with an HTTP endpoint that the sandbox can reach, for example through an ingress. The ingress must forward the [OpenTelemetry `baggage`](https://opentelemetry.io/docs/concepts/signals/baggage/) header to the service.
 - An account and an API key for the sandbox platform, and the Python SDK of that platform on the machine that runs the script.
 
 ## Give the sandboxes access to staging
@@ -147,43 +147,33 @@ The sandboxes use their own Kubernetes identity and a CI API key. Sessions with 
 
 ## Prepare the files for the sandbox
 
-All platform scripts put the same two files in the sandbox: a mirrord configuration and a shell script that runs the check.
+All platform scripts put the same two files in the sandbox: a `mirrord up` file and a shell script that runs the check.
 
 ### The mirrord configuration
 
-Save this file as `mirrord.json` next to the Python script. Change the target to your staging service.
+Save this file as `mirrord-up.yaml` next to the Python script. Change the service name and the target to your staging service.
 
-```json
-{
-  "target": {
-    "path": "deployment/orders-api",
-    "namespace": "staging"
-  },
-  "operator": true,
-  "feature": {
-    "network": {
-      "incoming": {
-        "mode": "steal",
-        "http_filter": {
-          "header_filter": "^x-mirrord-agent: {{ key }}$"
-        }
-      }
-    }
-  },
-  "ci": {
-    "output_dir": "/tmp/mirrord-ci"
-  }
-}
+```yaml
+common:
+  operator: true
+services:
+  orders-api:
+    target:
+      path: deployment/orders-api
+      namespace: staging
+    run:
+      command: ["/bin/sh", "-c", "exec $APP_CMD"]
 ```
 
-The `{{ key }}` template gets the session key that the script gives with `--key`. The header filter is a regular expression, and the `^` and `$` anchors stop one key from matching a longer key. For example, without the anchors the filter for `agent-1` also matches `agent-10`. Use keys that contain only letters, numbers, and dashes. `ci.output_dir` is the directory where mirrord writes the output of the service.
+- With no `http_filter`, mirrord steals the requests whose [OpenTelemetry `baggage`](https://opentelemetry.io/docs/concepts/signals/baggage/) header has `mirrord-session=<key>`, where `<key>` is the session key that the script gives with `--key`. Use keys that contain only letters, numbers, and dashes.
+- The check script sets `APP_CMD` to the command that starts the service. The command runs in the directory that the script starts `mirrord up` from.
 
 ### The check script
 
-Save this file as `check.sh` next to the Python script. It runs in the sandbox, and it takes the command that starts the service as its arguments. The check passes when a request with the header gets the answer of the service in the sandbox, and a request without the header gets the answer of staging.
+Save this file as `check.sh` next to the Python script. It runs in the sandbox, and it takes the command that starts the service as its arguments. The check passes when a request with the session key gets the answer of the service in the sandbox, and a request without the key gets the answer of staging.
 
 {% hint style="warning" %}
-`mirrord ci start` returns some seconds before the steal is active. The script sends requests with the header until the service in the sandbox answers. Do not remove that loop.
+The steal starts some seconds after the service listens. The script sends requests with the key until the service in the sandbox answers. Do not remove that loop.
 {% endhint %}
 
 ```bash
@@ -194,42 +184,46 @@ set -euo pipefail
 
 # Without a terminal, the default progress mode prints nothing.
 export MIRRORD_PROGRESS_MODE=simple
+export APP_CMD="$*"
 
 mkdir -p "$HOME/.kube"
 echo "$KUBECONFIG_B64" | base64 -d > "$HOME/.kube/config"
 chmod 600 "$HOME/.kube/config"
 
-trap 'mirrord ci stop || true' EXIT
-mirrord ci start -f /tmp/mirrord.json --key "$AGENT_KEY" -- "$@"
+# mirrord up runs in the background and writes its output and the output of the service to a log.
+nohup mirrord up -f /tmp/mirrord-up.yaml --key "$AGENT_KEY" --no-ui > /tmp/mirrord-up.log 2>&1 &
+UP_PID=$!
+trap 'kill "$UP_PID" 2>/dev/null || true; wait "$UP_PID" 2>/dev/null || true' EXIT
 
 # Wait until the service listens on its port.
 for i in $(seq 1 60); do
   if (exec 3<>"/dev/tcp/127.0.0.1/$APP_PORT") 2>/dev/null; then break; fi
-  if [ "$i" -eq 60 ]; then echo "The service did not start." >&2; exit 1; fi
+  if ! kill -0 "$UP_PID" 2>/dev/null; then cat /tmp/mirrord-up.log >&2; exit 1; fi
+  if [ "$i" -eq 60 ]; then echo "The service did not start." >&2; cat /tmp/mirrord-up.log >&2; exit 1; fi
   sleep 2
 done
 
-# The steal starts some seconds after mirrord ci start returns.
+# The steal starts some seconds after the service listens.
 for i in $(seq 1 30); do
   answer=$(curl -s --connect-timeout 5 --max-time 10 \
-    -H "x-mirrord-agent: $AGENT_KEY" "$STAGING_URL" || true)
+    -H "baggage: mirrord-session=$AGENT_KEY" "$STAGING_URL" || true)
   if [[ "$answer" == *"$EXPECTED"* ]]; then break; fi
   if [ "$i" -eq 30 ]; then
-    echo "The answer with the header is not from the sandbox: $answer" >&2; exit 1
+    echo "The answer with the key is not from the sandbox: $answer" >&2; exit 1
   fi
   sleep 2
 done
-echo "With the header: $answer"
+echo "With the key: $answer"
 
-# A request without the header must get a successful answer of staging.
+# A request without the key must get a successful answer of staging.
 if ! answer=$(curl -sf --connect-timeout 5 --max-time 10 "$STAGING_URL"); then
-  echo "Staging did not send a successful answer to the request without the header." >&2; exit 1
+  echo "Staging did not send a successful answer to the request without the key." >&2; exit 1
 fi
-echo "Without the header: $answer"
+echo "Without the key: $answer"
 if [[ "$answer" == *"$EXPECTED"* ]]; then
-  echo "A request without the header got the answer of the sandbox." >&2; exit 1
+  echo "A request without the key got the answer of the sandbox." >&2; exit 1
 fi
-echo "The sandbox got the request with the header, and staging got the request without it."
+echo "The sandbox got the request with the key, and staging got the request without it."
 ```
 
 ### The values for the Python scripts
@@ -259,8 +253,8 @@ These limits apply on all platforms. Each platform page adds the limits of that 
 - **mirrord runs on Linux x86_64 and aarch64 only.** The install script stops on other architectures.
 - **The sandbox must reach the Kubernetes API server.** mirrord connects to the Operator through the Kubernetes API, so the sandbox needs no other path into the cluster. If your API server accepts only some source addresses, add the egress addresses of the sandbox platform.
 - **Each sandbox needs its own session key.** Sandboxes with different keys can target the same service at the same time. Sandboxes with the same key get each other's requests.
-- **The session ends with mirrord.** The session ends when `mirrord ci stop` runs or when the platform stops the sandbox. Set the sandbox timeout longer than the tests.
-- **Nothing from the sandbox is deployed.** The staging target continues to serve all requests without the header.
+- **The session ends with mirrord.** The session ends when the check script stops `mirrord up`, or when the platform stops the sandbox. Set the sandbox timeout longer than the tests.
+- **Nothing from the sandbox is deployed.** The staging target continues to serve all requests without the session key.
 - **Queues and databases need their own filters.** For queues and databases, use [queue splitting](../sharing-the-cluster/queue-splitting.md) and [DB branching](../sharing-the-cluster/db-branching.md) with the session key.
 
 ## Troubleshooting
@@ -275,9 +269,9 @@ These problems can occur on all platforms. Each platform page adds the problems 
 | `... is forbidden: User "system:serviceaccount:..." cannot ...` | The agent identity does not have the permission. Bind it to `mirrord-operator-ci`, and give it `get` on the target deployment and `list` on pods. |
 | A timeout when mirrord connects to the Kubernetes API. | The platform or the cluster blocks the connection. Allow the API server in the egress settings of the sandbox, and allow the platform in the authorized networks of the cluster. |
 | `executable "gke-gcloud-auth-plugin" not found` or a similar error. | The kubeconfig uses an auth plugin that is not in the image. Use a kubeconfig with a service account token. |
-| The staging service, not the sandbox, answers the request. | The steal is not active yet, or the header does not match. Send requests again for some seconds, and check the key and the header name. Also check that the ingress forwards the header. |
+| The staging service, not the sandbox, answers the request. | The steal is not active yet, or the `baggage` header does not carry the key. Send requests again for some seconds, and check the key. Also check that the ingress forwards the header. |
 
-For logs, see [Collecting logs](../troubleshooting/collecting-logs.md). `mirrord ci start` writes the output of the service to `ci.output_dir`.
+For logs, see [Collecting logs](../troubleshooting/collecting-logs.md). The check script writes the output of `mirrord up` and the service to `/tmp/mirrord-up.log`.
 
 ## FAQ
 
@@ -287,11 +281,11 @@ No. Sessions that use a CI API key are machine sessions. They count towards the 
 
 ### Can many agents use the same staging service at the same time?
 
-Yes. Give each sandbox a different session key. Each session then steals only the requests with its own header, and the staging service serves all other requests.
+Yes. Give each sandbox a different session key. Each session then steals only the requests with its own key, and the staging service serves all other requests.
 
-### Why use `mirrord ci start` and not `mirrord exec` in a sandbox?
+### Why run `mirrord up` in the background?
 
-`mirrord ci start` runs the service in the background and returns. The same script can then send requests and run tests, and `mirrord ci stop` ends the session.
+`mirrord up` runs until it stops. In the background, the same script can send requests and run tests while the service runs, and then stop the session.
 
 ### Do I need to expose the cluster to the internet?
 
