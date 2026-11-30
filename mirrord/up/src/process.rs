@@ -1073,7 +1073,13 @@ mod windows_tests;
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::{path::Path, process::Stdio};
+    use std::{
+        path::Path,
+        process::Stdio,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    use mirrord_sessions_manager_client::{TaskEnded, TaskMatch};
 
     use mirrord_command::resolve_tokio_command;
     use nix::sys::signal::kill;
@@ -1102,6 +1108,143 @@ mod tests {
             pre: None,
             session: command,
         }
+    }
+
+    /// A shell command for a task-driven service, run in `directory`.
+    fn task_shell(script: &str, directory: &Path) -> Command {
+        let mut command = resolve_tokio_command("sh");
+        command
+            .args(["-c", script])
+            .current_dir(directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        command
+    }
+
+    /// A task-driven service whose watch reports `events`, and whose instance for a task runs
+    /// `instance` with the task's replica in `$REPLICA`.
+    fn task_service(
+        directory: &Path,
+        pre: Option<&str>,
+        instance: &str,
+        events: Vec<TaskEvent>,
+    ) -> TaskServiceCommands {
+        let (directory, instance) = (directory.to_owned(), instance.to_owned());
+        TaskServiceCommands {
+            name: Arc::from("tasks"),
+            pre: pre.map(|pre| task_shell(pre, &directory)),
+            instance: Box::new(move |replica: &ReplicaId| {
+                let mut command = task_shell(&instance, &directory);
+                command.env("REPLICA", replica.as_str());
+                Ok(command)
+            }),
+            tasks: Box::pin(
+                futures::stream::iter(events.into_iter().map(Ok)).chain(futures::stream::pending()),
+            ),
+        }
+    }
+
+    fn matched(replica: &str) -> TaskEvent {
+        TaskEvent::Matched(TaskMatch {
+            replica_id: ReplicaId::new(replica),
+            agent_instance_id: Uuid::nil(),
+            replace: false,
+        })
+    }
+
+    fn ended(replica: &str) -> TaskEvent {
+        TaskEvent::Ended(TaskEnded {
+            replica_id: ReplicaId::new(replica),
+            agent_instance_id: Uuid::nil(),
+        })
+    }
+
+    /// Supervises `service` alone until `shutdown`.
+    async fn supervise_tasks(
+        service: TaskServiceCommands,
+        shutdown: impl Future<Output = io::Result<ShutdownSignal>>,
+    ) -> Result<(), UpError> {
+        supervise_with_second_signal(
+            Vec::new(),
+            vec![service],
+            ReadyTracker::default(),
+            shutdown,
+            std::future::pending(),
+            TEST_GRACE,
+        )
+        .await?
+        .0
+    }
+
+    /// Records each start in `started-$REPLICA`, then runs until stopped.
+    const RUNNING_INSTANCE: &str =
+        "echo started >> \"started-$REPLICA\"; while :; do sleep 0.02; done";
+
+    /// The watch reports a task again when it registers again, and the task keeps its instance.
+    #[tokio::test]
+    async fn a_task_matched_twice_starts_one_instance() {
+        let directory = TempDir::new().unwrap();
+        let service = task_service(
+            directory.path(),
+            None,
+            RUNNING_INSTANCE,
+            vec![matched("a"), matched("a")],
+        );
+        let shutdown = async {
+            wait_for_file(&directory.path().join("started-a")).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok(ShutdownSignal::Terminate)
+        };
+        supervise_tasks(service, shutdown).await.unwrap();
+        let starts = std::fs::read_to_string(directory.path().join("started-a")).unwrap();
+        assert_eq!(starts.lines().count(), 1);
+    }
+
+    /// A task queued while `run.pre_command` runs is dropped from the queue when it ends.
+    #[tokio::test]
+    async fn a_task_that_ends_during_the_pre_command_never_starts() {
+        let directory = TempDir::new().unwrap();
+        let service = task_service(
+            directory.path(),
+            Some("while [ ! -e go ]; do sleep 0.02; done"),
+            RUNNING_INSTANCE,
+            vec![matched("a"), ended("a"), matched("b")],
+        );
+        let shutdown = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            std::fs::write(directory.path().join("go"), "").unwrap();
+            wait_for_file(&directory.path().join("started-b")).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok(ShutdownSignal::Terminate)
+        };
+        supervise_tasks(service, shutdown).await.unwrap();
+        assert!(directory.path().join("started-a").exists().not());
+    }
+
+    /// One task's local process exiting neither ends the run nor stops another task's process.
+    #[tokio::test]
+    async fn an_instance_that_exits_leaves_the_others_running() {
+        let directory = TempDir::new().unwrap();
+        let service = task_service(
+            directory.path(),
+            None,
+            "if [ \"$REPLICA\" = a ]; then : > started-a; exit 3; fi; \
+             trap ': > stopped-b; exit 0' TERM; : > started-b; while :; do sleep 0.02; done",
+            vec![matched("a"), matched("b")],
+        );
+        let shutdown_sent = AtomicBool::new(false);
+        let shutdown = async {
+            wait_for_file(&directory.path().join("started-a")).await;
+            wait_for_file(&directory.path().join("started-b")).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            shutdown_sent.store(true, Ordering::SeqCst);
+            Ok(ShutdownSignal::Terminate)
+        };
+        supervise_tasks(service, shutdown).await.unwrap();
+        assert!(shutdown_sent.load(Ordering::SeqCst), "the run ended early");
+        assert!(directory.path().join("stopped-b").exists());
     }
 
     async fn wait_for_process_group_exit(group: Pid) {
