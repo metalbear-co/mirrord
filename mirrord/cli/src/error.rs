@@ -393,7 +393,8 @@ pub(crate) enum CliError {
     #[diagnostic(help(r#"Inspect your config file and arguments provided.{GENERAL_HELP}"#))]
     ConfigError(mirrord_config::config::ConfigError),
 
-    /// A `target.tag_filter` or `target.jq_filter` that the config's own verification refuses.
+    /// A `target.tag_filter` or `target.jq_filter` that the config's own verification refuses,
+    /// or the `operator` setting that the filters require.
     /// Kept apart from [`CliError::ConfigError`] because only the user's config is at fault, so
     /// the refusal is no bug to report, as when the operator refuses a filter
     /// ([`CliError::TaskSelectorRefused`]). The message is written for the user and shown as it
@@ -1410,8 +1411,8 @@ impl From<ConfigError> for CliError {
     }
 }
 
-/// The settings that select a serverless task by its tags.
-const TASK_SELECTOR_SETTINGS: [&str; 2] = ["target.tag_filter", "target.jq_filter"];
+/// The settings that select a serverless task by its tags, and `operator`, which they require.
+const TASK_SELECTOR_SETTINGS: [&str; 3] = ["target.tag_filter", "target.jq_filter", "operator"];
 
 impl From<mirrord_up::UpError> for CliError {
     fn from(error: mirrord_up::UpError) -> Self {
