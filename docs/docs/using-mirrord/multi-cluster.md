@@ -211,7 +211,7 @@ Most services behave identically everywhere, with small differences in where tem
 
 Everything else behaves the same in both modes. Previews do not read [`consumerCluster`](#splitting-from-one-cluster): they split on every cluster either way. With `replicas`, each cluster serves its own traffic and idles on it independently, and all replicas share one [branch database](../sharing-the-cluster/db-branching.md) - a write from any cluster is visible to all of them, and nothing reaches the source database.
 
-A preview with [code sync](../use-cases/preview-environments-code-sync.md) runs its pod on the Default cluster in both modes, and the Primary relays `mirrord preview sync` to it.
+A preview with [code sync](../use-cases/preview-environments-code-sync.md) gets its code on the Default cluster: the Primary relays `mirrord preview sync` to that cluster's pod. With `replicas`, the preview's pods on the other workload clusters fetch the code from that pod through the operator tunnel, and start once the first sync has landed there. Every workload cluster's operator needs a version with code sync to replicas; until all of them have one, the preview's pods run on the Default cluster only, and the preview's `operator.metalbear.co/preview-replicas-degraded` annotation names the cluster to upgrade.
 
 Replicas on other clusters reach the branch database through a tunnel between the operators, initiated by the Primary. Workload clusters need no route to the Default cluster, and no cluster credentials are ever placed in your namespaces.
 
