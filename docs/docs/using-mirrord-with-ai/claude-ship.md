@@ -38,7 +38,7 @@ This guide targets services in Kubernetes. mirrord can also target Amazon ECS ta
 
 The workflow needs a Kubernetes identity and a CI API key. Sessions with a CI API key are machine sessions, and they do not take seats.
 
-1. Give the workflow access to the cluster. On GKE, use Workload Identity Federation for GitHub Actions, with a provider that accepts only tokens from your repository. On other clusters, store a kubeconfig for a service account as a repository secret. The identity needs the `mirrord-operator-ci` ClusterRole, `get` on the target deployments, and `list` on their pods. See [Using mirrord with Cloud Agents](./cloud-agents.md) for the RBAC.
+1. Give the workflow access to the cluster. On GKE, use Workload Identity Federation for GitHub Actions, with a provider that accepts only tokens from your repository. On other clusters, store a kubeconfig for a service account as a repository secret. The identity needs the `mirrord-operator-ci` ClusterRole, `get` on the target deployments, and `list` on their pods. To make the ServiceAccount and the binding, see [Cluster Access for CI](../use-cases/preview-environments-in-ci.md#cluster-access-for-ci). For the Operator roles, see [Security](../managing-mirrord/security.md#how-do-i-configure-role-based-access-control-for-mirrord-for-teams).
 
 2. Make a CI API key:
 
@@ -146,8 +146,13 @@ jobs:
 
       - name: Check that the pull request's services handled the test
         run: |
-          grep -E "^orders: placed orders .*mirrord-session=$SESSION_KEY" "$MIRRORD_UP_LOG"
-          grep -E "^shipping: shipped order .*mirrord-session=$SESSION_KEY" "$MIRRORD_UP_LOG"
+          # The services can write the log lines a moment after the test ends.
+          for i in $(seq 1 15); do
+            if grep -qE "^orders: placed orders .*mirrord-session=$SESSION_KEY" "$MIRRORD_UP_LOG" \
+              && grep -qE "^shipping: shipped order .*mirrord-session=$SESSION_KEY" "$MIRRORD_UP_LOG"; then exit 0; fi
+            sleep 2
+          done
+          echo "The pull request's services did not handle the test."; exit 1
 
       - name: Show the service logs
         if: always()
@@ -212,6 +217,7 @@ The first run on a cluster takes longer, because mirrord starts its agent pods.
 - **Each run needs its own key.** Runs with different keys can target the same services at the same time. Runs with the same key get each other's requests.
 - **Nothing is deployed.** The targets keep serving all requests and messages without the run's key.
 - **The check tests the changed services against the deployed versions of all other services.** A pull request that changes two services that deploy separately must work with each deployed version.
+- **Pull requests from forks skip the check.** GitHub counts a skipped required check as passed, so a pull request from a fork can merge with no staging test. To test the change of a fork, push its branch to the repository.
 - **Claude Approvals cannot require the check.** Use a GitHub ruleset for the check, and the policy file for approvals.
 - **Sessions with a CI API key take no seats.** They count towards the concurrent machine sessions of your [plan](https://metalbear.com/mirrord/pricing/).
 
