@@ -70,11 +70,11 @@ Because only the Operator's API is reachable, mirrord does not read the target w
 
 A running session keeps its connection when the login expires, but it cannot reconnect after a network cut once the login has expired: it stops with the expiry message, and you log in again before the next run.
 
-`mirrord queues status` and `mirrord subscribe` work while you are logged in: the Operator serves the queue splits and the event stream from its own API, once RBAC allows your SSO user to list queue splits or watch events.
+`mirrord queues status` and `mirrord subscribe` work while you are logged in: the Operator serves the queue splits and the event stream from its own API, once RBAC allows your SSO user to list queue splits or watch events. The chart's user roles grant the queue split read only while queue splitting is on, that is with at least one `operator.<broker>Splitting` value (for example `operator.sqsSplitting`) set to `true`; otherwise `mirrord queues status` fails with a `403` for your user.
 
 `mirrord ui` uses the login too, from mirrord `3.293.0`: it shows the login as its only context, the namespaces and targets the Operator lists for you, and your sessions. A `mirrord login` or `mirrord logout` applies to a running `mirrord ui` without restarting it; reload the page to see the new context in its picker. Targets listed through the login come without detected ports. The config wizard's workload and port pages read workloads from the cluster, which your login does not reach: they say so and name the `mirrord logout` command that lets you use them with your kubeconfig.
 
-`mirrord vpn` is not served through the Operator's URL yet, whether or not you have a kubeconfig: while you are logged in it fails with a not-found error. Log out of each Operator first, then run it with your kubeconfig.
+`mirrord vpn` is not served through the Operator's URL yet, whether or not you have a kubeconfig: while you are logged in it prints `unable to lookup relevant configmaps to create our vpn config` and stops without starting the VPN, with a successful exit code. Log out of each Operator first, then run it with your kubeconfig.
 
 ### Picking a target
 
