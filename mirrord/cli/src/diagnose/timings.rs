@@ -20,11 +20,12 @@ use chrono::{DateTime, Utc};
 use mirrord_analytics::NullReporter;
 use mirrord_config::{LayerConfig, config::ConfigContext};
 use mirrord_intproxy::timings::{
-    DirLookups, KindSummary, SUMMARY_EXTENSION, SessionLabel, SlowCallSummary, TimingsSummary,
+    DirLookups, KindSummary, RouteTimings, SUMMARY_EXTENSION, SessionLabel, SlowCallSummary,
+    TimingsSummary,
 };
 use mirrord_operator::client::{
     OperatorApi,
-    session_start::{SessionStartTimings, StartConnect, StartPhase},
+    session_start::{SessionStartTimings, StartApiCalls, StartConnect, StartPhase},
 };
 use mirrord_progress::NullProgress;
 use prettytable::{
@@ -222,6 +223,12 @@ const OPERATOR_ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 /// stay as they are.
 const SESSION_START_HEADING: &str = "Session start";
 const APPLICATION_HEADING: &str = "Application calls";
+const INCOMING_REQUESTS_HEADING: &str = "Incoming requests";
+
+/// How many of the operator's Kubernetes calls are listed under a session start table. The
+/// column next to each phase has the counts; the list is for the one or two calls that explain
+/// a slow phase.
+const MAX_SLOWEST_API_CALLS: usize = 3;
 
 /// The operator's part of the report: what it did before the application could start.
 ///
@@ -257,7 +264,27 @@ struct Application {
     slowest_calls: Vec<SlowCallSummary>,
     path_lookups: Vec<DirLookups>,
     untracked_path_lookups: u64,
+    /// The requests mirrord sent the application, per route.
+    incoming_requests: Vec<RouteTimings>,
+    untracked_incoming_requests: u64,
     suggestions: Vec<String>,
+}
+
+impl Application {
+    /// The application's section from its summary file, which was last written at `updated`.
+    fn new(summary: TimingsSummary, updated: SystemTime) -> Self {
+        Self {
+            updated_at: humantime::format_rfc3339_seconds(updated).to_string(),
+            updated,
+            suggestions: suggestions(&summary),
+            kinds: summary.kinds,
+            slowest_calls: summary.slowest_calls,
+            path_lookups: summary.path_lookups,
+            untracked_path_lookups: summary.untracked_path_lookups,
+            incoming_requests: summary.incoming_requests,
+            untracked_incoming_requests: summary.untracked_incoming_requests,
+        }
+    }
 }
 
 /// Everything the command prints. As JSON it is one object with a key per section.
@@ -282,6 +309,52 @@ fn format_millis(millis: u64) -> String {
     } else {
         format_wait(millis_as_nanos(millis))
     }
+}
+
+/// The Kubernetes calls of one phase as a table cell: `3 calls, 180 ms`. Empty for a phase the
+/// operator reported no calls for.
+fn format_api_calls(calls: Option<&StartApiCalls>) -> String {
+    let Some(calls) = calls else {
+        return String::new();
+    };
+    // Whole milliseconds as the operator counted them, with a larger unit once that reads
+    // better.
+    let total = if calls.total_ms < 1_000 {
+        format!("{} ms", calls.total_ms)
+    } else {
+        format_millis(calls.total_ms)
+    };
+    let noun = if calls.count == 1 { "call" } else { "calls" };
+
+    format!("{} {noun}, {total}", calls.count)
+}
+
+/// Lists the slowest Kubernetes calls of the given phases, the slowest first, each with where
+/// it happened. Prints nothing when no phase has one.
+fn render_slowest_api_calls<'a>(
+    phases: impl Iterator<Item = (&'a StartPhase, String)>,
+    output: &mut String,
+) {
+    let mut slowest = phases
+        .filter_map(|(phase, place)| Some((phase.api_calls.as_ref()?.slowest.as_ref()?, place)))
+        .collect::<Vec<_>>();
+    if slowest.is_empty() {
+        return;
+    }
+    slowest.sort_by_key(|(call, _)| Reverse(call.duration_ms));
+    slowest.truncate(MAX_SLOWEST_API_CALLS);
+
+    output.push_str("\nSlowest Kubernetes calls:\n");
+    let mut table = Table::new();
+    table.set_format(*FORMAT_CLEAN);
+    for (call, place) in slowest {
+        table.add_row(row![
+            r->format_millis(call.duration_ms),
+            printable(&call.request),
+            format!("({})", printable(&place)),
+        ]);
+    }
+    output.push_str(&table.to_string());
 }
 
 /// A point on the session's timeline, counted from its first step.
@@ -331,11 +404,17 @@ fn render_session_start(session_start: &SessionStart, output: &mut String) {
 
     let mut table = Table::new();
     table.set_format(*FORMAT_NO_LINESEP_WITH_TITLE);
-    table.set_titles(row!["Connect", "Phase", "What it is", r->"Duration"]);
+    table.set_titles(row![
+        "Connect",
+        "Phase",
+        "What it is",
+        r->"Duration",
+        "Kubernetes calls"
+    ]);
     let mut total_millis = 0u64;
     for (number, connect) in (1u32..).zip(connects) {
         if connect.phases.is_empty() {
-            table.add_row(row![number, "", "no phase finished yet", ""]);
+            table.add_row(row![number, "", "no phase finished yet", "", ""]);
         }
         for phase in &connect.phases {
             total_millis = total_millis.saturating_add(phase.duration_ms);
@@ -349,11 +428,20 @@ fn render_session_start(session_start: &SessionStart, output: &mut String) {
                 } else {
                     duration
                 },
+                format_api_calls(phase.api_calls.as_ref()),
             ]);
         }
     }
-    table.add_row(row!["all", "", "", r->format_millis(total_millis)]);
+    table.add_row(row!["all", "", "", r->format_millis(total_millis), ""]);
     output.push_str(&table.to_string());
+
+    render_slowest_api_calls(
+        connects
+            .iter()
+            .flat_map(|connect| &connect.phases)
+            .map(|phase| (phase, phase.name.clone())),
+        output,
+    );
 }
 
 /// The part of a multi-cluster session start that one cluster's operator did.
@@ -441,7 +529,14 @@ fn render_multi_cluster_start(
 
     let mut table = Table::new();
     table.set_format(*FORMAT_NO_LINESEP_WITH_TITLE);
-    table.set_titles(row![r->"At", r->"Took", "Cluster", "Phase", "What it is"]);
+    table.set_titles(row![
+        r->"At",
+        r->"Took",
+        "Cluster",
+        "Phase",
+        "What it is",
+        "Kubernetes calls"
+    ]);
     for timed in &phases {
         let took = format_millis(timed.phase.duration_ms);
         // The other clusters' steps are indented: they happen inside the primary's setup.
@@ -460,6 +555,7 @@ fn render_multi_cluster_start(
             cluster,
             printable(&timed.phase.name),
             printable(&timed.phase.description),
+            format_api_calls(timed.phase.api_calls.as_ref()),
         ]);
     }
     output.push_str(&table.to_string());
@@ -505,6 +601,16 @@ fn render_multi_cluster_start(
         ]);
     }
     output.push_str(&table.to_string());
+
+    render_slowest_api_calls(
+        phases.iter().map(|timed| {
+            (
+                timed.phase,
+                format!("{}, {}", timed.cluster, timed.phase.name),
+            )
+        }),
+        output,
+    );
 
     let total = spans
         .iter()
@@ -644,6 +750,40 @@ fn render_application(application: Option<&Application>, now: SystemTime, output
     }
 }
 
+/// The requests other services sent the application through mirrord. Left out when there were
+/// none, which is every session that neither steals nor mirrors HTTP.
+fn render_incoming_requests(application: &Application, output: &mut String) {
+    if application.incoming_requests.is_empty() && application.untracked_incoming_requests == 0 {
+        return;
+    }
+
+    output.push_str(&format!(
+        "\n{INCOMING_REQUESTS_HEADING}\nHow long your application took to answer the requests \
+        mirrord sent it.\n\n"
+    ));
+    let mut table = Table::new();
+    table.set_format(*FORMAT_NO_LINESEP_WITH_TITLE);
+    table.set_titles(row!["Route", r->"Requests", r->"Total", r->"Slowest", r->"Failed"]);
+    for route in &application.incoming_requests {
+        table.add_row(row![
+            printable(&route.route),
+            r->route.requests,
+            r->format_wait(route.total_nanos),
+            r->format_wait(route.slowest_nanos),
+            r->route.failed,
+        ]);
+    }
+    output.push_str(&table.to_string());
+
+    if application.untracked_incoming_requests > 0 {
+        output.push_str(&format!(
+            "{} more requests went to routes that are not listed: the summary keeps a limited \
+            number of routes.\n",
+            application.untracked_incoming_requests
+        ));
+    }
+}
+
 fn render(report: &Report, now: SystemTime) -> String {
     let mut output = match &report.session {
         Some(session) => format!(
@@ -657,6 +797,9 @@ fn render(report: &Report, now: SystemTime) -> String {
     };
     render_session_start(&report.session_start, &mut output);
     render_application(report.application.as_ref(), now, &mut output);
+    if let Some(application) = &report.application {
+        render_incoming_requests(application, &mut output);
+    }
 
     output
 }
@@ -882,15 +1025,7 @@ pub(super) async fn diagnose_timings(
             kubeconfig: None,
             ..label
         }),
-        application: summary.map(|(summary, updated)| Application {
-            updated_at: humantime::format_rfc3339_seconds(updated).to_string(),
-            updated,
-            suggestions: suggestions(&summary),
-            kinds: summary.kinds,
-            slowest_calls: summary.slowest_calls,
-            path_lookups: summary.path_lookups,
-            untracked_path_lookups: summary.untracked_path_lookups,
-        }),
+        application: summary.map(|(summary, updated)| Application::new(summary, updated)),
     };
 
     if json {
@@ -904,6 +1039,8 @@ pub(super) async fn diagnose_timings(
 
 #[cfg(test)]
 mod tests {
+    use mirrord_operator::client::session_start::SlowestApiCall;
+
     use super::*;
 
     fn summary(path_lookups: Vec<DirLookups>) -> TimingsSummary {
@@ -952,6 +1089,8 @@ mod tests {
             ],
             path_lookups,
             untracked_path_lookups: 0,
+            incoming_requests: Vec::new(),
+            untracked_incoming_requests: 0,
         }
     }
 
@@ -961,15 +1100,7 @@ mod tests {
             session_id: summary.session.session_id.clone(),
             session: Some(summary.session.clone()),
             session_start,
-            application: Some(Application {
-                updated_at: humantime::format_rfc3339_seconds(updated).to_string(),
-                updated,
-                suggestions: suggestions(&summary),
-                kinds: summary.kinds,
-                slowest_calls: summary.slowest_calls,
-                path_lookups: summary.path_lookups,
-                untracked_path_lookups: summary.untracked_path_lookups,
-            }),
+            application: Some(Application::new(summary, updated)),
         }
     }
 
@@ -980,7 +1111,19 @@ mod tests {
             started_after_ms: None,
             duration_ms,
             failed: false,
+            api_calls: None,
         }
+    }
+
+    fn api_calls(count: u64, total_ms: u64, slowest: Option<(&str, u64)>) -> Option<StartApiCalls> {
+        Some(StartApiCalls {
+            count,
+            total_ms,
+            slowest: slowest.map(|(request, duration_ms)| SlowestApiCall {
+                request: request.to_owned(),
+                duration_ms,
+            }),
+        })
     }
 
     /// The rows of every table in `rendered`, cell by cell.
@@ -997,6 +1140,17 @@ mod tests {
                     .map(|(_, cells)| cells.to_vec())
                     .unwrap_or_default()
             })
+            .collect()
+    }
+
+    /// The `count` lines after the line `heading`, with runs of spaces made one.
+    fn lines_after(rendered: &str, heading: &str, count: usize) -> Vec<String> {
+        rendered
+            .lines()
+            .skip_while(|line| *line != heading)
+            .skip(1)
+            .take(count)
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
             .collect()
     }
 
@@ -1133,14 +1287,25 @@ mod tests {
                 phases: vec![
                     StartPhase {
                         description: "finding the target".to_owned(),
+                        api_calls: api_calls(
+                            3,
+                            180,
+                            Some(("GET /apis/apps/v1/namespaces/*/deployments/*", 62)),
+                        ),
                         ..phase("target_lookup", 1_293)
                     },
                     StartPhase {
                         description: "spinning up the warp drive".to_owned(),
+                        api_calls: api_calls(1, 4, None),
                         ..phase("warp_drive_spinup", 7)
                     },
                     StartPhase {
                         failed: true,
+                        api_calls: api_calls(
+                            40,
+                            2_300,
+                            Some(("LIST /apis/queues.mirrord.metalbear.co/v1alpha/*", 900)),
+                        ),
                         ..phase("queue_splits", 72_824)
                     },
                 ],
@@ -1177,22 +1342,239 @@ mod tests {
             rows.get(..6),
             Some(
                 [
-                    vec!["Connect", "Phase", "What it is", "Duration"],
-                    vec!["1", "target_lookup", "finding the target", "1.29 s"],
+                    vec![
+                        "Connect",
+                        "Phase",
+                        "What it is",
+                        "Duration",
+                        "Kubernetes calls"
+                    ],
+                    vec![
+                        "1",
+                        "target_lookup",
+                        "finding the target",
+                        "1.29 s",
+                        "3 calls, 180 ms"
+                    ],
                     vec![
                         "1",
                         "warp_drive_spinup",
                         "spinning up the warp drive",
-                        "7.0 ms"
+                        "7.0 ms",
+                        "1 call, 4 ms"
                     ],
-                    vec!["1", "queue_splits", "", "72.82 s (did not finish)"],
-                    vec!["2", "agent_reused", "", "0 ms"],
-                    vec!["3", "", "no phase finished yet", ""],
+                    vec![
+                        "1",
+                        "queue_splits",
+                        "",
+                        "72.82 s (did not finish)",
+                        "40 calls, 2.30 s"
+                    ],
+                    vec!["2", "agent_reused", "", "0 ms", ""],
+                    vec!["3", "", "no phase finished yet", "", ""],
                 ]
                 .as_slice()
             )
         );
-        assert_eq!(rows.get(6), Some(&vec!["all", "", "", "74.12 s"]));
+        assert_eq!(rows.get(6), Some(&vec!["all", "", "", "74.12 s", ""]));
+        assert_eq!(
+            lines_after(&rendered, "Slowest Kubernetes calls:", 2),
+            [
+                "900.0 ms LIST /apis/queues.mirrord.metalbear.co/v1alpha/* (queue_splits)",
+                "62.0 ms GET /apis/apps/v1/namespaces/*/deployments/* (target_lookup)",
+            ],
+            "the slowest first, each with its phase; a phase without a slowest call adds none"
+        );
+    }
+
+    /// An operator that counts no Kubernetes calls sends none, and the report then has an empty
+    /// column and no list, not a list of nothing.
+    #[test]
+    fn a_start_without_kubernetes_calls_has_no_list_of_them() {
+        let connects = vec![StartConnect {
+            cluster: None,
+            started_at: "2026-11-25T01:11:54.660513Z".to_owned(),
+            phases: vec![phase("target_lookup", 1_293)],
+        }];
+        let report = report(
+            summary(vec![]),
+            SessionStart::Recorded {
+                connects,
+                missing_clusters: Vec::new(),
+            },
+        );
+
+        let rendered = render(&report, SystemTime::now());
+
+        assert!(rendered.contains("| Kubernetes calls |"), "{rendered}");
+        assert!(!rendered.contains("Slowest Kubernetes calls"), "{rendered}");
+    }
+
+    /// On a session that runs on several clusters, the timeline has the calls of each step and
+    /// the list under the clusters' table names the cluster next to the phase. At most three
+    /// calls are listed.
+    #[test]
+    fn a_multi_cluster_start_lists_the_slowest_kubernetes_calls_with_their_cluster() {
+        let connect = |cluster: &str, phases: Vec<StartPhase>| StartConnect {
+            cluster: Some(cluster.to_owned()),
+            started_at: "2026-11-25T01:11:54Z".to_owned(),
+            phases,
+        };
+        let connects = vec![
+            connect(
+                "us-east",
+                vec![
+                    StartPhase {
+                        api_calls: api_calls(2, 50, Some(("GET /api/v1/namespaces/*", 30))),
+                        ..phase("target_lookup", 300)
+                    },
+                    StartPhase {
+                        api_calls: api_calls(1, 20, Some(("GET /apis/apps/v1/deployments", 20))),
+                        ..phase("multi_cluster_setup", 4_000)
+                    },
+                ],
+            ),
+            connect(
+                "eu-west",
+                vec![
+                    StartPhase {
+                        api_calls: api_calls(4, 700, Some(("POST /api/v1/namespaces/*/pods", 400))),
+                        ..phase("agent_create", 800)
+                    },
+                    StartPhase {
+                        api_calls: api_calls(
+                            9,
+                            3_100,
+                            Some(("GET /api/v1/namespaces/*/pods/*", 62)),
+                        ),
+                        ..phase("agent_wait_ready", 3_000)
+                    },
+                ],
+            ),
+        ];
+        let report = report(
+            summary(vec![]),
+            SessionStart::Recorded {
+                connects,
+                missing_clusters: Vec::new(),
+            },
+        );
+
+        let rendered = render(&report, SystemTime::now());
+
+        let timeline = table_rows(&rendered);
+        assert_eq!(
+            timeline.first(),
+            Some(&vec![
+                "At",
+                "Took",
+                "Cluster",
+                "Phase",
+                "What it is",
+                "Kubernetes calls"
+            ])
+        );
+        assert!(
+            timeline
+                .iter()
+                .any(|row| row.get(3) == Some(&"agent_wait_ready")
+                    && row.last() == Some(&"9 calls, 3.10 s")),
+            "{rendered}"
+        );
+        assert_eq!(
+            lines_after(&rendered, "Slowest Kubernetes calls:", 4),
+            [
+                "400.0 ms POST /api/v1/namespaces/*/pods (eu-west, agent_create)",
+                "62.0 ms GET /api/v1/namespaces/*/pods/* (eu-west, agent_wait_ready)",
+                "30.0 ms GET /api/v1/namespaces/* (us-east, target_lookup)",
+                "",
+            ],
+            "three of the four, and then the list ends"
+        );
+        let by_cluster = rendered
+            .find("\nBy cluster\n")
+            .expect("the clusters' table");
+        let list = rendered
+            .find("Slowest Kubernetes calls:")
+            .expect("the list");
+        let verdict = rendered.find("The start took").expect("the closing line");
+        assert!(by_cluster < list && list < verdict, "{rendered}");
+    }
+
+    /// The requests other services sent the application get a section of their own after the
+    /// application's calls, the route that took the longest first, with what was left out.
+    #[test]
+    fn incoming_requests_get_their_own_section_after_the_application_calls() {
+        let mut summary = summary(vec![]);
+        summary.incoming_requests = vec![
+            RouteTimings {
+                route: "POST /orders".to_owned(),
+                requests: 12,
+                total_nanos: 1_560_000_000,
+                slowest_nanos: 420_000_000,
+                failed: 1,
+            },
+            RouteTimings {
+                route: "GET /orders/*".to_owned(),
+                requests: 340,
+                total_nanos: 1_020_000_000,
+                slowest_nanos: 35_200_000,
+                failed: 0,
+            },
+        ];
+        summary.untracked_incoming_requests = 7;
+        let report = report(summary, SessionStart::NoOperator);
+
+        let rendered = render(&report, SystemTime::now());
+
+        let application = rendered.find("\nApplication calls\n").expect("the heading");
+        let incoming = rendered
+            .find(
+                "\nIncoming requests\nHow long your application took to answer the requests \
+                mirrord sent it.\n",
+            )
+            .expect("the heading and its sentence");
+        assert!(application < incoming, "{rendered}");
+        let rows = table_rows(rendered.get(incoming..).unwrap_or_default());
+        assert_eq!(
+            rows,
+            [
+                vec!["Route", "Requests", "Total", "Slowest", "Failed"],
+                vec!["POST /orders", "12", "1.56 s", "420.0 ms", "1"],
+                vec!["GET /orders/*", "340", "1.02 s", "35.2 ms", "0"],
+            ]
+        );
+        assert!(
+            rendered.contains("7 more requests went to routes that are not listed"),
+            "{rendered}"
+        );
+
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(
+            json.pointer("/application/incoming_requests/0"),
+            Some(&serde_json::json!({
+                "route": "POST /orders",
+                "requests": 12,
+                "total_nanos": 1_560_000_000u64,
+                "slowest_nanos": 420_000_000,
+                "failed": 1,
+            }))
+        );
+        assert_eq!(
+            json.pointer("/application/untracked_incoming_requests"),
+            Some(&serde_json::json!(7))
+        );
+    }
+
+    /// Most sessions get no requests through mirrord. Their report has no empty section.
+    #[test]
+    fn a_session_without_incoming_requests_has_no_section_for_them() {
+        let rendered = render(
+            &report(summary(vec![]), SessionStart::NoOperator),
+            SystemTime::now(),
+        );
+
+        assert!(!rendered.contains("Incoming requests"), "{rendered}");
     }
 
     /// The three answers that are not timings each get one plain line under the heading, and
