@@ -111,7 +111,7 @@ A second, separate `MirrordPropertyList` can hold Temporal per-queue options, re
 
 | Property | Description | Required | Default |
 | --- | --- | :------: | :-----: |
-| `max_buffered_tasks` | Maximum number of workflow tasks and, separately, activity tasks the operator buffers per virtual task queue. Operator `3.237.0` or later: while any virtual queue is full for a task kind, the operator stops polling that task queue for that kind until the queue is below the cap; nothing is dropped, though a buffered task's Temporal timeouts keep running, a query held past its deadline fails, and an activity left waiting in Temporal through a long pause can hit its ScheduleToStart timeout. Read when a split starts or resumes after an operator restart. Earlier operators: a full session queue overflows to the main queue, and a full main queue drops new tasks. Positive integer to cap; `0` for unlimited. | No | `128` on operator `3.237.0` or later, unlimited before |
+| `max_buffered_tasks` | Maximum number of workflow tasks and, separately, activity tasks the operator buffers per virtual task queue. Operator `3.241.0` or later: while any virtual queue is full for a task kind, the split stops polling that task queue for that kind until the queue is below the cap; nothing is dropped while the split runs (a split that ends or an operator restart drops the buffered tasks, which Temporal dispatches again when their timeouts run out), though a buffered task's Temporal timeouts keep running, a query or a Workflow Update held past its caller's deadline fails, and an activity left waiting in Temporal through a long pause can hit its ScheduleToStart timeout. Size `operator.limits.memory` for cap x 2 kinds x virtual queues x task size per split workload and task queue. Read when a split starts or resumes after an operator restart. Earlier operators: a full session queue overflows to the main queue, and a full main queue drops new tasks. Positive integer to cap; `0` for unlimited. | No | `128` on operator `3.241.0` or later, unlimited before |
 
 ```yaml crd
 apiVersion: mirrord.metalbear.co/v1
@@ -122,5 +122,5 @@ metadata:
 spec:
   properties:
     - name: max_buffered_tasks
-      value: "1000"
+      value: "256"
 ```
