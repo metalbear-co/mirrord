@@ -37,6 +37,7 @@ type TransportStream = tokio::net::UnixStream;
 #[cfg(windows)]
 type TransportStream = tokio::net::windows::named_pipe::NamedPipeClient;
 
+pub mod replay;
 pub mod request_builder;
 pub use request_builder::{RequestBuilder, Response};
 
