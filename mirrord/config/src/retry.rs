@@ -13,6 +13,10 @@ use crate::config::source::MirrordConfigSource;
 /// [`min_ms`](#startup_retry-min_ms) and [`max_ms`](#startup_retry-max_ms) to have mirrord retry
 /// some of its initial Kubernetes API requests.
 ///
+/// With a multi-cluster mirrord Operator, the primary cluster's operator retries the connects it
+/// makes for your session to each cluster's operator, its own included, the same way, within
+/// limits of its own.
+///
 /// ```json
 /// {
 ///   "startup_retry": {

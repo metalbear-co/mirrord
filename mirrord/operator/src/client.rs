@@ -39,6 +39,7 @@ use mirrord_config::{
         },
         split_queues::{QueueKind, QueueSplit, SplitQueuesConfig},
     },
+    retry::StartupRetryConfig,
     target::{Target, TargetDisplay},
 };
 use mirrord_kube::{
@@ -2555,6 +2556,7 @@ impl OperatorApi<PreparedClientCert> {
                 session_ci_info.clone(),
                 layer_config.key.as_str(),
                 LocalShareRequest::from_config(layer_config),
+                &layer_config.startup_retry,
             );
             let session = self.make_operator_session(
                 id,
@@ -2760,6 +2762,7 @@ impl OperatorApi<PreparedClientCert> {
             session_ci_info,
             layer_config.key.as_str(),
             LocalShareRequest::from_config(layer_config),
+            &layer_config.startup_retry,
         );
         let session_id = copied
             .status
@@ -2932,6 +2935,7 @@ impl OperatorApi<PreparedClientCert> {
                 session_ci_info.clone(),
                 layer_config.key.as_str(),
                 LocalShareRequest::from_config(layer_config),
+                &layer_config.startup_retry,
             );
 
             self.make_operator_session(
@@ -3404,6 +3408,7 @@ impl OperatorApi<PreparedClientCert> {
         session_ci_info: Option<SessionCiInfo>,
         key: &str,
         local_share: Option<LocalShareRequest>,
+        startup_retry: &StartupRetryConfig,
     ) -> String {
         let unified_branch_db_names = branch_db_names.unified();
         let name = crd
@@ -3465,6 +3470,7 @@ impl OperatorApi<PreparedClientCert> {
             output_tmp_resources: Default::default(),
             key: Some(key),
             header_filter: None,
+            startup_retry: Some(startup_retry),
         };
 
         if use_proxy {
@@ -4475,6 +4481,7 @@ mod test {
             output_tmp_resources: Default::default(),
             key,
             header_filter: None,
+            startup_retry: None,
             queue_modes: Default::default(),
             kafka_branch: false,
         };
@@ -4622,6 +4629,7 @@ mod test {
             output_tmp_resources: Default::default(),
             key,
             header_filter: None,
+            startup_retry: None,
             queue_modes: Default::default(),
             kafka_branch: false,
         };
