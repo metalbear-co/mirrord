@@ -2,9 +2,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures::FutureExt;
-use http_body_util::{StreamBody, combinators::BoxBody};
+use http_body_util::{BodyExt, StreamBody, combinators::BoxBody};
 use hyper::{
-    Method, Request, Response, Version,
+    Method, Request, Response, StatusCode, Version,
     body::{Frame, Incoming},
     service::Service,
 };
@@ -23,8 +23,10 @@ use mirrord_protocol::{
     },
 };
 use mirrord_protocol_io::Connection;
+use mirrord_session_monitor_protocol::{CapturedRequestSummary, REPLAY_REQUESTS_ROUTE, ReplayRun};
 use rstest::rstest;
 use tokio::net::TcpListener;
+use tower::ServiceExt;
 
 use crate::{
     background_tasks::BackgroundTasks,
@@ -32,7 +34,7 @@ use crate::{
     proxies::incoming::{
         IncomingProxy, IncomingProxyError, IncomingProxyMessage, tls::LocalTlsSetup,
     },
-    session_monitor::{MonitorEvent, MonitorTx},
+    session_monitor::{MonitorEvent, MonitorTx, api::test_router},
 };
 
 /// Dummy service mocking a server sent events HTTP server.
@@ -327,14 +329,29 @@ async fn stolen_request_is_kept_for_replay() {
         }
     });
 
-    let store = monitor_tx.replay_store().unwrap();
-    let [summary] = store
-        .list()
-        .try_into()
-        .expect("only the request that isn't a probe is kept");
+    let api = test_router(monitor_tx);
+    let list = call_api(&api, Method::GET, REPLAY_REQUESTS_ROUTE).await;
+    let [summary]: [CapturedRequestSummary; 1] =
+        serde_json::from_slice::<Vec<CapturedRequestSummary>>(&list)
+            .unwrap()
+            .try_into()
+            .expect("only the request that isn't a probe is kept");
     assert_eq!(summary.path, "/hello");
 
-    let run = store.replay(summary.id, Default::default()).await.unwrap();
+    let uri = format!("{REPLAY_REQUESTS_ROUTE}/{}/replay", summary.id);
+    let run = call_api(&api, Method::POST, &uri).await;
+    let run: ReplayRun = serde_json::from_slice(&run).unwrap();
     assert_eq!(run.response.status, 200);
     assert_eq!(run.body.text, "hi");
+}
+
+async fn call_api(api: &axum::Router, method: Method, uri: &str) -> Bytes {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = api.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.into_body().collect().await.unwrap().to_bytes()
 }
