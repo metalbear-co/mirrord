@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" width="1200" height="500" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">The example shop that the check tests</title>
+  <desc id="d">The example is a shop with three services in the staging cluster. The test sends POST /orders with the session key in the baggage header. orders reserves the items with a call to the deployed stock service, writes the order to Postgres, and sends an order event to the Kafka topic orders. shipping consumes the topic and writes the shipment to Postgres. The check runs orders and shipping from the pull request on the CI runner with mirrord up. stock, Postgres, and Kafka are the deployed versions in staging. stock also updates the stock in Postgres.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#232141"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1200" height="500" fill="#ffffff"/>
+
+  <!-- Staging cluster -->
+  <rect x="250" y="30" width="930" height="390" rx="16" fill="#F5F4FE" stroke="#756DF3" stroke-width="2"/>
+  <text x="274" y="60" font-size="15" font-weight="700" fill="#4a44b8">Staging cluster</text>
+
+  <!-- Test -->
+  <rect x="20" y="105" width="170" height="70" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="105" y="136" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Test</text>
+  <text x="105" y="157" font-size="12.5" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">test/e2e.mjs</text>
+
+  <!-- orders (pull request) -->
+  <rect x="330" y="95" width="240" height="90" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <text x="450" y="130" font-size="17" font-weight="700" fill="#ffffff" text-anchor="middle">orders</text>
+  <text x="450" y="151" font-size="12.5" fill="#ffffff" text-anchor="middle">HTTP API</text>
+  <text x="450" y="169" font-size="12.5" fill="#ffffff" text-anchor="middle">from the pull request</text>
+
+  <!-- stock (deployed) -->
+  <rect x="880" y="95" width="240" height="90" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="1000" y="130" font-size="17" font-weight="700" fill="#232141" text-anchor="middle">stock</text>
+  <text x="1000" y="151" font-size="12.5" fill="#333344" text-anchor="middle">reserves units</text>
+  <text x="1000" y="169" font-size="12.5" fill="#333344" text-anchor="middle">deployed</text>
+
+  <!-- Kafka -->
+  <rect x="330" y="225" width="240" height="60" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
+  <text x="450" y="252" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Kafka</text>
+  <text x="450" y="271" font-size="12.5" fill="#333344" text-anchor="middle">topic <tspan font-family="Menlo, Consolas, monospace">orders</tspan></text>
+
+  <!-- Postgres -->
+  <rect x="880" y="225" width="240" height="60" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
+  <text x="1000" y="252" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Postgres</text>
+  <text x="1000" y="271" font-size="12.5" fill="#333344" text-anchor="middle">orders, shipments, stock</text>
+
+  <!-- shipping (pull request) -->
+  <rect x="330" y="320" width="240" height="80" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <text x="450" y="352" font-size="17" font-weight="700" fill="#ffffff" text-anchor="middle">shipping</text>
+  <text x="450" y="373" font-size="12.5" fill="#ffffff" text-anchor="middle">Kafka consumer</text>
+  <text x="450" y="390" font-size="12.5" fill="#ffffff" text-anchor="middle">from the pull request</text>
+
+  <!-- Arrows -->
+  <line x1="190" y1="140" x2="326" y2="140" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="258" y="122" font-size="12.5" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">POST /orders</text>
+
+  <line x1="570" y1="140" x2="876" y2="140" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="723" y="128" font-size="12.5" fill="#333344" text-anchor="middle">reserve the items</text>
+
+  <line x1="570" y1="170" x2="876" y2="245" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="742" y="186" font-size="12.5" fill="#333344" text-anchor="middle">write the order</text>
+
+  <line x1="450" y1="185" x2="450" y2="221" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="460" y="208" font-size="12.5" fill="#333344" text-anchor="start">order event</text>
+
+  <line x1="450" y1="285" x2="450" y2="316" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="460" y="306" font-size="12.5" fill="#333344" text-anchor="start">consume</text>
+
+  <line x1="570" y1="360" x2="876" y2="270" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="740" y="338" font-size="12.5" fill="#333344" text-anchor="middle">write the shipment</text>
+
+  <line x1="1000" y1="185" x2="1000" y2="221" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="1010" y="208" font-size="12.5" fill="#333344" text-anchor="start">update the stock</text>
+
+  <!-- Legend -->
+  <rect x="250" y="446" width="28" height="20" rx="5" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <text x="288" y="461" font-size="13" fill="#232141">The pull request's code. The check runs it on the CI runner with <tspan font-family="Menlo, Consolas, monospace">mirrord up</tspan>.</text>
+  <rect x="790" y="446" width="28" height="20" rx="5" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <rect x="824" y="446" width="28" height="20" rx="5" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
+  <text x="862" y="461" font-size="13" fill="#232141">Deployed in staging.</text>
+</svg>

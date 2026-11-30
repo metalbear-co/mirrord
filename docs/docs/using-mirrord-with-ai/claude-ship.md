@@ -52,7 +52,11 @@ The workflow needs a Kubernetes identity and a CI API key. Sessions with a CI AP
 
 ## 2. Add a mirrord up file
 
-Add `.mirrord/mirrord-up.yaml` to the repository. List the services that the check runs from the pull request. The example runs `orders`, which serves HTTP, and `shipping`, which consumes the Kafka topic `orders`:
+The examples in this guide use a small shop. `orders` takes an order, reserves the items with a call to `stock`, writes the order to Postgres, and sends an event to the Kafka topic `orders`. `shipping` consumes the topic and writes the shipment. The check runs `orders` and `shipping` from the pull request, and uses the deployed `stock`, Postgres, and Kafka:
+
+![The example shop, and the services that the check runs from the pull request](../.gitbook/assets/claude-ship-example-app.svg)
+
+Add `.mirrord/mirrord-up.yaml` to the repository. List the services that the check runs from the pull request:
 
 ```yaml
 common:
