@@ -1109,6 +1109,12 @@ pub enum NewOperatorFeature {
     /// reports its default wake timeout in [`MirrordOperatorSpec::preview_wake_timeout`].
     PreviewWake,
 
+    /// Takes `mirrord preview sync` in a multi-cluster setup. A primary that isn't the Default
+    /// cluster relays the sync websocket to the Default cluster's operator, which runs the
+    /// preview's pod; an operator with the pod takes the relayed sync. The CLI refuses a
+    /// multi-cluster primary without it, and the primary refuses a Default cluster without it.
+    PreviewCodeSyncMultiCluster,
+
     /// This variant is what a client sees when the operator includes a feature the client is not
     /// yet aware of, because it was introduced in a version newer than the client's.
     #[schemars(skip)]
@@ -1180,6 +1186,7 @@ impl NewOperatorFeature {
             | Self::PreviewTlsClientAuthFromTarget
             | Self::PreviewAutoQueueSplitting
             | Self::PreviewCodeSync
+            | Self::PreviewCodeSyncMultiCluster
             | Self::PreviewSpecResources
             | Self::PreviewWake => Some("feature.preview"),
             Self::LabelTargeting | Self::ServerlessSessionsManager => Some("target.path"),
@@ -1282,6 +1289,9 @@ impl Display for NewOperatorFeature {
                 "Azure Service Bus queue splitting"
             }
             NewOperatorFeature::PreviewCodeSync => "code sync in preview environments",
+            NewOperatorFeature::PreviewCodeSyncMultiCluster => {
+                "code sync in multi-cluster preview environments"
+            }
             NewOperatorFeature::PreviewWake => "waking preview environments",
             NewOperatorFeature::MultiClusterQueueSplitRole => {
                 "one consumer cluster for multi-cluster queue splitting"
@@ -1379,6 +1389,7 @@ impl NewOperatorFeature {
             | NewOperatorFeature::PreviewSpecResources
             | NewOperatorFeature::PreviewAutoQueueSplitting
             | NewOperatorFeature::PreviewCodeSync
+            | NewOperatorFeature::PreviewCodeSyncMultiCluster
             | NewOperatorFeature::PreviewWake => &["operator.previewEnv"],
             NewOperatorFeature::SqsQueueSplitting
             | NewOperatorFeature::SqsQueueSplittingDirect
