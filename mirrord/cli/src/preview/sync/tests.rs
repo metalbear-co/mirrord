@@ -1,5 +1,16 @@
 use std::os::unix::fs::PermissionsExt;
-use std::{collections::BTreeMap, fs, io::Read, ops::Not, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Read,
+    ops::Not,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use flate2::read::GzDecoder;
 use futures::{SinkExt, StreamExt};
@@ -11,7 +22,7 @@ use mirrord_config::{
 use mirrord_operator::{
     client::{
         error::{OperatorApiError, OperatorOperation},
-        preview_sync::PreviewSyncConnection,
+        preview_sync::{PreviewSyncConnection, PreviewSyncError},
     },
     crd::preview::{
         PreviewSyncConfig, PreviewSyncConfigError, PreviewSyncEntry, PreviewSyncPrepare,
@@ -931,6 +942,70 @@ async fn watch_reconnects_after_every_broken_connection() {
     }
 
     next_connection(&mut operators).await;
+    assert!(sync.is_finished().not(), "{:?}", sync.await);
+    sync.abort();
+}
+
+/// A multi-cluster primary relays the sync to the cluster that runs the pod, and answers 503
+/// until the preview's copy is on that cluster, moments after the session is created. The CLI
+/// starts the sync right after creating the session, so its first connections meet that answer.
+/// It once gave up after one retry without `--watch`, which failed every multi-cluster
+/// `mirrord preview sync` that connected before the copy; the connection must be made again, with
+/// the growing wait, until the operator takes it, and the creation timeout ends a start that
+/// never gets through.
+#[tokio::test]
+async fn a_start_connects_again_until_the_operator_takes_the_sync() {
+    let local = tempfile::tempdir().unwrap();
+    write(local.path(), "app.js", "v1");
+
+    let refusals = Arc::new(AtomicUsize::new(2));
+    let (operators, mut operators_rx) = mpsc::unbounded_channel();
+    let connect: Connect<DuplexStream> = Box::new({
+        let refusals = refusals.clone();
+        move || {
+            let operators = operators.clone();
+            let refusals = refusals.clone();
+            Box::pin(async move {
+                if refusals
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                        left.checked_sub(1)
+                    })
+                    .is_ok()
+                {
+                    return Err(Stop::Disconnected(Box::new(
+                        PreviewSyncError::Closed.into(),
+                    )));
+                }
+                let (cli, operator) = tokio::io::duplex(1 << 20);
+                let (cli, operator) = tokio::join!(
+                    WebSocketStream::from_raw_socket(cli, Role::Client, None),
+                    WebSocketStream::from_raw_socket(operator, Role::Server, None),
+                );
+                let _ = operators.send(Operator {
+                    socket: operator,
+                    held: BTreeMap::new(),
+                });
+                Ok(PreviewSyncConnection::new(cli))
+            })
+        }
+    });
+    let (driver, _activity) = SyncDriver::with_connect(
+        connect,
+        vec![entry(local.path())].into(),
+        HandledBy::Supervisor,
+        false,
+        ProgressTracker::null(),
+    )
+    .unwrap();
+    let sync = tokio::spawn(driver.run());
+
+    let mut operator = next_connection(&mut operators_rx).await;
+    assert_eq!(
+        refusals.load(Ordering::SeqCst),
+        0,
+        "the CLI connected before every refusal"
+    );
+    operator.pair_and_apply(1).await;
     assert!(sync.is_finished().not(), "{:?}", sync.await);
     sync.abort();
 }

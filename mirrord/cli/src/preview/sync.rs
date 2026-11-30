@@ -275,9 +275,11 @@ pub(super) const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
 /// the preview pod's sidecar, and with `--watch` pushes every change in between.
 ///
 /// A push that fails with an I/O error is retried once, with a new connection and a full push,
-/// and a rejection that would repeat fails the sync right away. A broken connection to the
-/// operator is retried once too, and under `--watch` again and again, with a growing wait, for as
-/// long as the run lasts. The one retry becomes available again once a push is applied.
+/// and a rejection that would repeat fails the sync right away. A connection to the operator that
+/// breaks, or that the operator can't open yet, such as a multi-cluster primary whose default
+/// cluster has no copy of the preview for a moment, is made again and again, with a growing wait,
+/// for as long as the run lasts: the creation timeout bounds that during the start, and under
+/// `--watch` the developer does. The one retry becomes available again once a push is applied.
 ///
 /// `S` is the stream under the connection's websocket, which tests replace.
 pub(super) struct SyncDriver<S> {
@@ -531,9 +533,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             }
 
             match stop {
-                // Under `--watch`, the run lasts as long as the developer wants, and an operator
-                // restart or upgrade breaks the connection meanwhile.
-                Stop::Disconnected(error) if self.watcher.is_some() => {
+                // An operator restart or upgrade breaks the connection, under `--watch` at any
+                // time, and a multi-cluster primary can't relay the sync until the preview's copy
+                // is on the default cluster, which takes moments after the session is created.
+                // Connecting again counts as no progress, so the creation timeout still bounds
+                // a start whose operator never answers.
+                Stop::Disconnected(error) => {
                     self.progress.warning(&format!(
                         "{}; reconnecting in {} seconds to sync the code again",
                         with_causes(&error),
@@ -542,14 +547,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                     tokio::time::sleep(reconnect_delay).await;
                     reconnect_delay = (reconnect_delay * 2).min(MAX_RECONNECT_DELAY);
                 }
-                Stop::Disconnected(error) | Stop::Transient(error) if may_retry => {
+                Stop::Transient(error) if may_retry => {
                     may_retry = false;
                     self.progress.warning(&format!(
                         "{}; reconnecting to sync the code again",
                         with_causes(&error)
                     ));
                 }
-                Stop::Disconnected(error) | Stop::Transient(error) | Stop::Fatal(error) => {
+                Stop::Transient(error) | Stop::Fatal(error) => {
                     return *error;
                 }
             }
