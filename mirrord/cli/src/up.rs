@@ -522,6 +522,7 @@ impl From<&UpCliError> for ErrorCategory {
             | UpCliError::Up(UpError::NoInferredTarget { .. })
             | UpCliError::Up(UpError::TaskDrivenContainer { .. })
             | UpCliError::Up(UpError::TaskSelector { .. })
+            | UpCliError::Up(UpError::TaskDrivenTarget { .. })
             | UpCliError::Up(UpError::TaskDrivenPreview { .. })
             | UpCliError::Up(UpError::WindowsUnsupported(_)) => Self::ConfigValidation,
             // The operator refused the filters.

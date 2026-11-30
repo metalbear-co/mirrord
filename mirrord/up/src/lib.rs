@@ -175,6 +175,18 @@ pub enum UpError {
         source: Box<ConfigError>,
     },
 
+    /// A task-driven service's final target, after `config_patch`, can't be watched for tasks.
+    /// Its instances each take a replica of their own, so the target can't name one.
+    #[error(
+        "invalid `target` for service `{service}`: with `target.tag_filter` or `target.jq_filter`, \
+         the target must be a serverless service without a replica, and `config_patch` can't \
+         change the target or remove both filters"
+    )]
+    TaskDrivenTarget {
+        /// Name of the task-driven service.
+        service: Arc<str>,
+    },
+
     /// The watch for a task-driven service's tasks failed for good, with an error that
     /// reconnecting can't fix. Like a crash of a service that isn't task-driven, it ends the run
     /// and stops every other service.
@@ -996,9 +1008,29 @@ pub async fn resolve_services(
 
     validate_targets(&service_configs).map_err(UpError::Mode)?;
 
-    // A task-driven service's sessions run without the filters, so their own verification
-    // doesn't see them.
+    verify_task_driven(&service_configs)?;
+
+    Ok(service_configs)
+}
+
+/// Checks the final config of each task-driven service, which `config_patch` may have changed.
+/// A task-driven service's sessions run without the filters, so their own verification doesn't
+/// see them.
+fn verify_task_driven(service_configs: &[SubprocessCfg]) -> Result<(), UpError> {
     for service in service_configs.iter().filter(|service| service.task_driven) {
+        let target = &service.config.target;
+        let watchable = matches!(
+            &target.path,
+            Some(Target::Serverless(ServerlessTarget {
+                container: None,
+                ..
+            }))
+        ) && (target.tag_filter.is_some() || target.jq_filter.is_some());
+        if watchable.not() {
+            return Err(UpError::TaskDrivenTarget {
+                service: service.service_name.clone(),
+            });
+        }
         service
             .config
             .verify_task_selector()
@@ -1008,7 +1040,7 @@ pub async fn resolve_services(
             })?;
     }
 
-    Ok(service_configs)
+    Ok(())
 }
 
 /// Generate the [`mirrord_config::LayerConfig`] of every service's `mirrord preview up` or
@@ -1234,6 +1266,54 @@ fn pre_command(run: &RunConfig) -> Option<Command> {
 #[allow(clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// The final config of a task-driven service, `config_patch` applied, must still name a
+    /// serverless service without a replica, with a filter.
+    #[rstest::rstest]
+    #[case::watchable("path: serverless/reports", "{}", true)]
+    #[case::replica("path: serverless/reports/container/replica-a", "{}", false)]
+    #[case::patch_removes_the_filter(
+        "path: serverless/reports",
+        "{target: {tag_filter: null}}",
+        false
+    )]
+    #[case::patch_changes_the_path(
+        "path: serverless/reports",
+        "{target: {path: deployment/reports, tag_filter: null}}",
+        false
+    )]
+    fn task_driven_services_need_a_watchable_final_target(
+        #[case] path: &str,
+        #[case] patch: &str,
+        #[case] valid: bool,
+    ) {
+        let key = EnvKey::Provided("key".to_owned());
+        let services = template(
+            &format!(
+                "common:\n  operator: true\nservices:\n  reports:\n    target:\n      {path}\n      \
+                 tag_filter: {{company_id: '^1234$'}}\n    config_patch: {patch}\n    run:\n      \
+                 command: [x]\n"
+            ),
+            &key,
+        )
+        .unwrap()
+        .service_configs(
+            &key,
+            &mut HashMap::new(),
+            UpKubeContext::default(),
+            &mut ConfigContext::default(),
+        )
+        .unwrap();
+
+        match verify_task_driven(&services) {
+            Ok(()) => assert!(valid, "the target was accepted"),
+            Err(UpError::TaskDrivenTarget { service }) => {
+                assert!(valid.not(), "the target was refused");
+                assert_eq!(&*service, "reports");
+            }
+            Err(error) => panic!("unexpected error: {error}"),
+        }
+    }
 
     #[test]
     fn deliberate_wizard_cancellation_is_not_a_failure() {
