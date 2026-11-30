@@ -319,7 +319,7 @@ services:
 ```
 
 A service with `sync` runs 1 pod whatever `common` says, and `mirrord preview sync` says so;
-its own `preview.autoscale` is an error. Requires operator 3.237.0 or later and CLI 3.292.0 or
+its own `preview.autoscale` is an error. Requires operator 3.240.0 or later and CLI 3.292.0 or
 later.
 
 Under `common`, a service whose target has no autoscaler runs 1 pod, and `mirrord preview up`

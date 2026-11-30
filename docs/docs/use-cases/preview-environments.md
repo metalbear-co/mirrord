@@ -432,7 +432,7 @@ operator:
 
 ## Autoscaling Like the Target
 
-Requires operator 3.237.0 or later and CLI 3.292.0 or later.
+Requires operator 3.240.0 or later and CLI 3.292.0 or later.
 
 A Preview Environment runs a fixed number of pods by default: 1, or `feature.preview.replicas`.
 When the target is scaled by a `HorizontalPodAutoscaler`, the preview can scale the same way: the
