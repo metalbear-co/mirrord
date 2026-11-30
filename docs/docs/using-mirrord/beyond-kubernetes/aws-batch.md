@@ -255,6 +255,8 @@ services:
 
 Each local process starts with its job's environment, and with the job's arguments appended to `run.command`, and is stopped when its job ends. The jobs still run their own code. See [Tasks selected by tags](../multiple-concurrent-sessions.md#tasks-selected-by-tags).
 
+The job's arguments are part of the local process's command line, so other users of your machine can read them, for example with `ps`. If the arguments carry secrets, don't run `mirrord up` on a shared machine.
+
 ## Replacing jobs
 
 With `replace_task: true` on the service, a matching job doesn't run its own code: the local process started for it runs in its place, and the job ends with the local process's exit code.
