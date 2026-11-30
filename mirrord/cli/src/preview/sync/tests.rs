@@ -966,12 +966,11 @@ async fn a_start_connects_again_until_the_operator_takes_the_sync() {
             let operators = operators.clone();
             let refusals = refusals.clone();
             Box::pin(async move {
-                if refusals
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                        left.checked_sub(1)
-                    })
-                    .is_ok()
-                {
+                // The driver connects one connection at a time, so the count needs no
+                // compare-and-swap.
+                let left = refusals.load(Ordering::SeqCst);
+                if left > 0 {
+                    refusals.store(left - 1, Ordering::SeqCst);
                     return Err(Stop::Disconnected(Box::new(
                         PreviewSyncError::Closed.into(),
                     )));
