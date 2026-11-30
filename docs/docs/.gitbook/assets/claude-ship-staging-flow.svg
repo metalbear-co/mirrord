@@ -94,7 +94,7 @@
   <text x="440" y="511" font-size="12.5" fill="#4a44b8" text-anchor="middle">outgoing calls</text>
 
   <!-- Pull request loop -->
-  <rect x="20" y="600" width="1140" height="60" rx="12" fill="#FFCB7D" stroke="#232141" stroke-width="2"/>
+  <rect x="20" y="600" width="1140" height="60" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
   <text x="590" y="636" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Pull request: the check fails, PR Steward reads the log and pushes a fix, and the check runs again</text>
   <line x1="180" y1="560" x2="180" y2="596" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
   <text x="190" y="584" font-size="12.5" fill="#333344" text-anchor="start">3. check result</text>
