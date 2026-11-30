@@ -642,9 +642,9 @@ impl TaskService {
             let name = self.instance_name(&task.0);
             if replace.not() {
                 eprintln!(
-                    "{name}: a task matched, but it wasn't replaced, so nothing starts for it. A \
-                     task is replaced only when its job sets `MIRRORD_REMOTE_ADMISSION` and the \
-                     operator's answer reaches it within `MIRRORD_REMOTE_ADMISSION_TIMEOUT`."
+                    "{name}: a task matched, but the operator's answer didn't reach it within \
+                     `MIRRORD_REMOTE_ADMISSION_TIMEOUT`, so it runs its own code and nothing \
+                     starts for it."
                 );
                 return;
             }
