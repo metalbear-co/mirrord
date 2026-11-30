@@ -340,6 +340,12 @@ function ReplayPane({ replay }: { replay: UseReplay }) {
           {s.backToList}
         </button>
         <div className="min-h-0 flex-1 overflow-y-auto">
+          {replay.selected &&
+            (replay.selectedError !== null || replay.loadError) && (
+              <p className="text-meta text-destructive break-words px-3 pt-3">
+                {s.refreshFailed}
+              </p>
+            )}
           {replay.selected ? (
             <RequestDetail
               key={replay.selected.id}

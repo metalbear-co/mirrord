@@ -268,6 +268,7 @@ export const strings = {
     replayFailed: (detail: string) => `Replay failed: ${detail}`,
     loadingRequest: 'Loading the request\u2026',
     requestFailed: (detail: string) => `Couldn't load the request: ${detail}`,
+    refreshFailed: "Couldn't refresh the request. It may have changed.",
     request: 'Request',
     headersLabel: (count: number) => `Headers (${count})`,
     bodyLabel: 'Body',
