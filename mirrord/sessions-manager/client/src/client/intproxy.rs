@@ -196,7 +196,122 @@ impl<T: SessionsManagerTransport> IntproxyClient<T> {
 
 #[cfg(test)]
 mod tests {
-    use mirrord_sessions_manager_protocol::IntproxyIdentity;
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use mirrord_operator_websocket::connection::OperatorConnection;
+    use mirrord_protocol_io::ProtocolEndpoint;
+    use mirrord_sessions_manager_protocol::{
+        AgentSelector, AssignmentSubscription, ConnectionAssignment, IntproxyIdentity,
+        IntproxySubscriptionOptions, ReplicaId, ServiceScope, SubscriptionOptions,
+    };
+    use tokio::time::Instant;
+
+    use super::{IntproxyClient, SessionsManagerConnectInfo};
+    use crate::{
+        control_plane::ControlPlaneEventStream, error::SessionsManagerClientError,
+        transport::SessionsManagerTransport,
+    };
+
+    /// A registration with its options header.
+    type Registration = (AssignmentSubscription, Option<String>);
+
+    /// Records each registration, and refuses it.
+    #[derive(Clone, Default)]
+    struct RecordingTransport {
+        registrations: Arc<Mutex<Vec<Registration>>>,
+    }
+
+    impl SessionsManagerTransport for RecordingTransport {
+        async fn subscribe_assignments(
+            &self,
+            _scope: &ServiceScope,
+            subscription: &AssignmentSubscription,
+            subscription_options: Option<&str>,
+        ) -> Result<ControlPlaneEventStream, SessionsManagerClientError> {
+            self.registrations.lock().unwrap().push((
+                subscription.clone(),
+                subscription_options.map(str::to_owned),
+            ));
+            Err(SessionsManagerClientError::SubscriptionRefused(
+                "recorded".to_owned(),
+            ))
+        }
+
+        async fn connect_data_plane<E: ProtocolEndpoint + Send + Unpin + 'static>(
+            &self,
+            _assignment: ConnectionAssignment,
+        ) -> Result<OperatorConnection<E>, SessionsManagerClientError> {
+            unreachable!("every registration is refused")
+        }
+    }
+
+    /// The replica filter and the options header of the registration a client makes for a
+    /// session with a selector and `assigned_replica`.
+    async fn registration(
+        assigned_replica: Option<ReplicaId>,
+    ) -> (Option<ReplicaId>, Option<String>) {
+        let transport = RecordingTransport::default();
+        let client = IntproxyClient::with_transport(
+            SessionsManagerConnectInfo {
+                scope: ServiceScope {
+                    environment: "staging".to_owned(),
+                    service: "api".to_owned(),
+                },
+                user_session_id: "session".to_owned(),
+                replica_filter: None,
+                agent_selector: Some(selector()),
+                assigned_replica,
+                login_url: None,
+            },
+            transport.clone(),
+        )
+        .unwrap();
+        let _ = client
+            .next_assignment(Instant::now() + Duration::from_secs(5))
+            .await;
+
+        let (subscription, options) = transport.registrations.lock().unwrap().remove(0);
+        let AssignmentSubscription::Intproxy {
+            agent_replica_filter,
+            ..
+        } = subscription
+        else {
+            panic!("an intproxy client registers as an intproxy");
+        };
+        (agent_replica_filter, options)
+    }
+
+    fn selector() -> AgentSelector {
+        AgentSelector {
+            tag_filter: Some([("company_id".to_owned(), "^1234$".to_owned())].into()),
+            jq_filter: None,
+        }
+    }
+
+    /// Before the session's first pairing, a connection registers by selector.
+    #[tokio::test]
+    async fn an_unpinned_connection_sends_its_selector() {
+        let expected = IntproxySubscriptionOptions {
+            agent_selector: Some(selector()),
+            ..Default::default()
+        }
+        .encode();
+        assert_eq!(registration(None).await, (None, Some(expected)));
+    }
+
+    /// Once the session's first connection reached a task, later ones register for its replica
+    /// alone, so that they reach the same task even when several match the selector.
+    #[tokio::test]
+    async fn a_pinned_connection_names_its_replica_and_sends_no_selector() {
+        let replica = ReplicaId::new("task-a");
+        assert_eq!(
+            registration(Some(replica.clone())).await,
+            (Some(replica), None)
+        );
+    }
 
     fn new_identity(user_session_id: String) -> IntproxyIdentity {
         IntproxyIdentity {
