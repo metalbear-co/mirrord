@@ -10,7 +10,7 @@ tags: ["enterprise"]
 
 [Claude Ship](https://code.claude.com/docs/en/claude-ship) reviews, fixes, and approves pull requests on GitHub. Claude Code Review reads the diff and the code around it. PR Steward reads failed checks and review comments, and pushes fixes. Claude Approvals decides who must approve. No part of Claude Ship runs the change against the services, queues, and databases that it talks to. A change can pass review and still fail when it meets the deployed services.
 
-This guide adds that part with a pull request check that uses mirrord. The check starts the changed services on the CI runner. mirrord runs each process as if it were the service's pod in staging: the process gets the pod's environment, and its outgoing calls leave from the pod. A test sends requests with the run's session key to the staging endpoint, and mirrord sends the requests and queue messages with that key to the changed services. In effect, the check tests the pull request's version of each service in staging. Nothing is built or deployed.
+This guide adds that part with a pull request check that uses mirrord. The check starts the changed services on the CI runner. mirrord runs each process as if it were the service's pod in staging: the process gets the pod's environment, and its outgoing calls leave from the pod. A test sends requests with the run's session key to the staging endpoint, and mirrord sends the requests and queue messages with that key to the changed services. In effect, the check tests the modified services in staging without needing to build or deploy anything.
 
 When the check fails, PR Steward reads the real failure, pushes a fix, and the check runs again on the fix. Other agents keep using staging at the same time, because each run uses its own session key.
 
@@ -30,7 +30,7 @@ This guide targets services in Kubernetes. mirrord can also target Amazon ECS ta
 
 ## Prerequisites
 
-- A Claude Team or Enterprise organization with Claude Ship, and the Claude GitHub App on the repository ([Claude docs](https://code.claude.com/docs/en/pr-steward-setup)).
+- A Claude Team or Enterprise organization with Claude Ship, and the Claude GitHub App on the repository (see [Set up Claude Ship](https://code.claude.com/docs/en/claude-ship#set-up-claude-ship)).
 - The mirrord Operator in the staging cluster, on the Enterprise plan or the 7-day trial. The check needs a CI API key, and only the Enterprise plan has CI API keys. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md).
 - A way for the test to reach staging: an ingress or load balancer that the GitHub runner can reach, or a port forward from the runner to the Service. See [the hint in step 3](#3-add-the-check).
 - Services that forward the `baggage` header on their HTTP calls and queue messages, so that the session key reaches every hop. See [Header propagation](../sharing-the-cluster/header-propagation.md).
