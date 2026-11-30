@@ -14,6 +14,31 @@ use crate::client::{
     error::{OperatorApiError, OperatorApiResult, OperatorOperation},
 };
 
+/// The slowest Kubernetes API call of a phase.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlowestApiCall {
+    /// The method and the path of the call, with names replaced by `*`, as the operator
+    /// writes it: `GET /apis/apps/v1/namespaces/*/deployments/*`.
+    #[serde(default)]
+    pub request: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+}
+
+/// The Kubernetes API calls the operator made during one phase of a connect.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartApiCalls {
+    #[serde(default)]
+    pub count: u64,
+    /// The time the calls took, added up.
+    #[serde(default)]
+    pub total_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slowest: Option<SlowestApiCall>,
+}
+
 /// One step of a connect, as the operator named and timed it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +56,10 @@ pub struct StartPhase {
     /// Set on the phase a connect ended in without finishing it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
+    /// The Kubernetes API calls the operator made during the phase. Absent for a phase that
+    /// made none, and from an operator that does not count them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_calls: Option<StartApiCalls>,
 }
 
 /// One connection the session made to the operator while starting. A session makes several (the
@@ -183,6 +212,45 @@ mod tests {
                     ("queue_splits", 72824, true),
                 ],
                 vec![],
+            ]
+        );
+    }
+
+    /// A phase carries its Kubernetes calls in the shape the operator sends: the count, the
+    /// time added up, and the slowest call. An operator that counts none sends no `apiCalls`,
+    /// and one whose phase made a single call may leave `slowest` out.
+    #[test]
+    fn a_phases_kubernetes_calls_are_read_and_may_be_missing() {
+        let phases: Vec<StartPhase> = serde_json::from_str(
+            r#"[
+                {"name":"target_lookup","durationMs":310,"apiCalls":{"count":3,"totalMs":180,
+                    "slowest":{"request":"GET /apis/apps/v1/namespaces/*/deployments/*","durationMs":62}}},
+                {"name":"session_acquire","durationMs":20,"apiCalls":{"count":1,"totalMs":9}},
+                {"name":"agent_reused","durationMs":0}
+            ]"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            phases
+                .into_iter()
+                .map(|phase| phase.api_calls)
+                .collect::<Vec<_>>(),
+            [
+                Some(StartApiCalls {
+                    count: 3,
+                    total_ms: 180,
+                    slowest: Some(SlowestApiCall {
+                        request: "GET /apis/apps/v1/namespaces/*/deployments/*".to_owned(),
+                        duration_ms: 62,
+                    }),
+                }),
+                Some(StartApiCalls {
+                    count: 1,
+                    total_ms: 9,
+                    slowest: None,
+                }),
+                None,
             ]
         );
     }
