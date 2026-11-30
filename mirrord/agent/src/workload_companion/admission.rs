@@ -287,7 +287,7 @@ impl AdmissionHandle {
             tracing::debug!(client_id, "A client owns the replaced task");
         }
         AdmissionConnection {
-            clients: self.0.clone(),
+            clients_tx: self.0.clone(),
             client_id,
         }
     }
@@ -322,12 +322,12 @@ impl AdmissionHandle {
     /// [`LOST_SESSION_GRACE`].
     async fn hold(&self) -> u8 {
         self.0.send_modify(|clients| clients.held = true);
-        let mut clients = self.0.subscribe();
+        let mut clients_rx = self.0.subscribe();
         let mut unowned_since = None;
 
         loop {
             let (owned, exit_code) = {
-                let clients = clients.borrow_and_update();
+                let clients = clients_rx.borrow_and_update();
                 (clients.owners.is_empty().not(), clients.exit_code)
             };
 
@@ -347,13 +347,14 @@ impl AdmissionHandle {
 
             tokio::select! {
                 // `self` holds the sender, so this never fails.
-                _ = clients.changed() => {}
+                _ = clients_rx.changed() => {}
                 Some(()) = lost => {
                     // Atomically with a client reporting a code, so that a code either wins or is
                     // ignored as late.
+                    // An owner that connected as the timer fired keeps the task.
                     let mut ended = false;
                     self.0.send_if_modified(|clients| {
-                        ended = clients.exit_code.is_none();
+                        ended = clients.exit_code.is_none() && clients.owners.is_empty();
                         if ended {
                             clients.held = false;
                         }
@@ -376,13 +377,81 @@ impl AdmissionHandle {
 /// One client connection tracked by [`AdmissionHandle::client_connected`], until dropped.
 pub(crate) struct AdmissionConnection {
     /// this client connection --its end--> [`AdmissionHandle::hold`]
-    clients: Arc<watch::Sender<Clients>>,
+    clients_tx: Arc<watch::Sender<Clients>>,
     client_id: ClientId,
 }
 
 impl Drop for AdmissionConnection {
     fn drop(&mut self) {
-        self.clients
+        self.clients_tx
             .send_if_modified(|clients| clients.owners.remove(&self.client_id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{ops::Not, time::Duration};
+
+    use mirrord_remote_layer_protocol::LOST_SESSION_EXIT_CODE;
+    use tokio::task::JoinHandle;
+
+    use super::{AdmissionHandle, LOST_SESSION_GRACE};
+
+    /// Holds the task on a new handle, and lets the hold start.
+    async fn held() -> (AdmissionHandle, JoinHandle<u8>) {
+        let handle = AdmissionHandle::default();
+        let hold = tokio::spawn({
+            let handle = handle.clone();
+            async move { handle.hold().await }
+        });
+        tokio::task::yield_now().await;
+        (handle, hold)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_task_without_an_owner_ends_as_lost_after_the_grace_period() {
+        let (_handle, hold) = held().await;
+
+        tokio::time::sleep(LOST_SESSION_GRACE - Duration::from_secs(1)).await;
+        assert!(hold.is_finished().not());
+        assert_eq!(hold.await.unwrap(), LOST_SESSION_EXIT_CODE);
+    }
+
+    /// The grace period restarts when the last owner connection closes.
+    #[tokio::test(start_paused = true)]
+    async fn an_owner_that_leaves_restarts_the_grace_period() {
+        let (handle, hold) = held().await;
+        let owner = handle.client_connected(1, true);
+        tokio::time::sleep(LOST_SESSION_GRACE * 2).await;
+        assert!(hold.is_finished().not());
+
+        drop(owner);
+        tokio::time::sleep(LOST_SESSION_GRACE - Duration::from_secs(1)).await;
+        assert!(hold.is_finished().not());
+        assert_eq!(hold.await.unwrap(), LOST_SESSION_EXIT_CODE);
+    }
+
+    /// The first code reported while held ends the task, from any client connection.
+    #[tokio::test(start_paused = true)]
+    async fn a_reported_exit_code_ends_the_task() {
+        let (handle, hold) = held().await;
+        handle.replaced_task_exit(1, 3);
+        handle.replaced_task_exit(2, 4);
+        assert_eq!(hold.await.unwrap(), 3);
+    }
+
+    /// An owner connection that arrives as the grace period runs out keeps the task, whichever
+    /// of the two the hold sees first. Repeated, since the hold picks between them at random.
+    #[tokio::test(start_paused = true)]
+    async fn an_owner_that_connects_as_the_grace_period_ends_keeps_the_task() {
+        for _ in 0..32 {
+            let (handle, hold) = held().await;
+            tokio::time::advance(LOST_SESSION_GRACE).await;
+            let _owner = handle.client_connected(1, true);
+            tokio::task::yield_now().await;
+            tokio::time::sleep(LOST_SESSION_GRACE * 2).await;
+            assert!(hold.is_finished().not());
+            hold.abort();
+        }
     }
 }
