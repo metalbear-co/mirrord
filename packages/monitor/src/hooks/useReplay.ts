@@ -19,24 +19,24 @@ const POLL_INTERVAL_MS = 2500
 // `replay.rs`. Only the merge of a replay's answer uses it, not the check for a stale request.
 const KEPT_REPLAYS = 5
 
-// Whether a replay waits for the application. Each one holds a connection for as long as the
+// The replay that waits for the application. Each one holds a connection for as long as the
 // application takes, and the browser has six per server, next to the page's event streams. So
 // only one replay waits at a time, or they would leave no connection for the other calls. Kept
 // outside the hook, because a replay goes on after its session view closes.
-let replayWaits = false
-const replayWaitsListeners = new Set<() => void>()
+let waitingReplay: { sessionId: string; requestId: number } | null = null
+const waitingReplayListeners = new Set<() => void>()
 
-function setReplayWaits(waits: boolean) {
-  replayWaits = waits
-  replayWaitsListeners.forEach((listener) => {
+function setWaitingReplay(replay: typeof waitingReplay) {
+  waitingReplay = replay
+  waitingReplayListeners.forEach((listener) => {
     listener()
   })
 }
 
-function subscribeReplayWaits(listener: () => void) {
-  replayWaitsListeners.add(listener)
+function subscribeWaitingReplay(listener: () => void) {
+  waitingReplayListeners.add(listener)
   return () => {
-    replayWaitsListeners.delete(listener)
+    waitingReplayListeners.delete(listener)
   }
 }
 
@@ -305,7 +305,7 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
 
   const send = useCallback(async () => {
     const id = selectedIdRef.current
-    if (id === null || replayWaits) return
+    if (id === null || waitingReplay !== null) return
 
     const setSendState = (state: SendState | undefined) =>
       setSendStates((states) => ({ ...states, [id]: state }))
@@ -314,7 +314,7 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
     const switched = () => switchCountRef.current !== switchCount
 
     setSendState('sending')
-    setReplayWaits(true)
+    setWaitingReplay({ sessionId, requestId: id })
     try {
       const run = await api.replayRequest(sessionId, id)
       if (switched()) return
@@ -331,14 +331,19 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
       if (switched()) return
       setSendState({ error: message(err) })
     } finally {
-      setReplayWaits(false)
+      setWaitingReplay(null)
     }
   }, [sessionId, loadSelected])
 
   const sendState = selectedId === null ? undefined : sendStates[selectedId]
-  const sending = sendState === 'sending'
-  const otherReplayWaits =
-    useSyncExternalStore(subscribeReplayWaits, () => replayWaits) && !sending
+  const waiting = useSyncExternalStore(
+    subscribeWaitingReplay,
+    () => waitingReplay,
+  )
+  const sending =
+    sendState === 'sending' ||
+    (waiting?.sessionId === sessionId && waiting.requestId === selectedId)
+  const otherReplayWaits = waiting !== null && !sending
   const sendError = typeof sendState === 'object' ? sendState.error : null
 
   // The same object while nothing changed, so that the pane can skip rendering.
