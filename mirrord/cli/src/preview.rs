@@ -9,7 +9,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     ops::Not,
     path::{Path, PathBuf},
     sync::Arc,
@@ -2646,12 +2646,15 @@ fn label_session_target(label_target: &LabelTarget) -> SessionTarget {
 /// Resolves the mirrord config of a `mirrord preview` command from `env_overrides` (the CLI
 /// flags) over the process environment. With `strict_env`, only `env_overrides` are read.
 async fn load_preview_config(
-    env_overrides: HashMap<&OsStr, Cow<'_, OsStr>>,
+    mut env_overrides: HashMap<&OsStr, Cow<'_, OsStr>>,
     strict_env: bool,
     progress: &mut ProgressTracker,
 ) -> CliResult<LayerConfig> {
     let mut subtask = progress.subtask("loading configuration");
 
+    if strict_env {
+        keep_connection_envs(&mut env_overrides, |name| std::env::var_os(name));
+    }
     let mut cfg_context = ConfigContext::default()
         .override_envs(env_overrides)
         .strict_env(strict_env);
@@ -2671,6 +2674,26 @@ async fn load_preview_config(
     subtask.success(Some("configuration loaded"));
 
     Ok(config)
+}
+
+/// Variables a strict config load (`mirrord preview down`, `mirrord preview wake`) still takes
+/// from the environment. They decide only how the CLI reaches the operator, never what the
+/// command acts on, and under an operator login, which ignores the kubeconfig's TLS settings,
+/// they are the only way to accept the operator's certificate.
+const CONNECTION_ENVS: [&str; 1] = ["MIRRORD_ACCEPT_INVALID_CERTIFICATES"];
+
+/// Adds each of [`CONNECTION_ENVS`] that `lookup` finds to `overrides`, unless the command set it.
+fn keep_connection_envs(
+    overrides: &mut HashMap<&OsStr, Cow<'_, OsStr>>,
+    lookup: impl Fn(&str) -> Option<OsString>,
+) {
+    for name in CONNECTION_ENVS {
+        if let Some(value) = lookup(name) {
+            overrides
+                .entry(OsStr::new(name))
+                .or_insert(Cow::Owned(value));
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -3297,6 +3320,39 @@ mod tests {
                 .not()
             );
         }
+    }
+
+    /// `mirrord preview down` and `wake` read no mirrord config from the environment, but still
+    /// accept the operator's certificate when `MIRRORD_ACCEPT_INVALID_CERTIFICATES` says so: under
+    /// an operator login nothing else can. A value the command set itself wins, and no other
+    /// variable comes through.
+    #[test]
+    fn strict_loads_keep_only_the_connection_envs() {
+        let env = |name: &str| {
+            matches!(
+                name,
+                "MIRRORD_ACCEPT_INVALID_CERTIFICATES" | "MIRRORD_TARGET"
+            )
+            .then(|| OsString::from("true"))
+        };
+
+        let mut overrides = HashMap::new();
+        keep_connection_envs(&mut overrides, env);
+        assert_eq!(
+            overrides.get(OsStr::new("MIRRORD_ACCEPT_INVALID_CERTIFICATES")),
+            Some(&Cow::Owned(OsString::from("true")))
+        );
+        assert!(overrides.get(OsStr::new("MIRRORD_TARGET")).is_none());
+
+        let mut set_by_command = HashMap::from([(
+            OsStr::new("MIRRORD_ACCEPT_INVALID_CERTIFICATES"),
+            Cow::Borrowed(OsStr::new("false")),
+        )]);
+        keep_connection_envs(&mut set_by_command, env);
+        assert_eq!(
+            set_by_command.get(OsStr::new("MIRRORD_ACCEPT_INVALID_CERTIFICATES")),
+            Some(&Cow::Borrowed(OsStr::new("false")))
+        );
     }
 
     /// The creation timeout of a session with `sync` measures time without progress: it doesn't
