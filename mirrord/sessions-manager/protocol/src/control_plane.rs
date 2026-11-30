@@ -43,7 +43,9 @@ pub struct TaskMatch {
     pub replica_id: ReplicaId,
     pub agent_instance_id: Uuid,
     /// The task was replaced for this watch: its own code won't run, and it waits for the
-    /// developer's exit code. Always `false` for a watch without [`crate::Watch::replace`].
+    /// developer's exit code. Always `false` for a watch without [`crate::Watch::replace`]. For a
+    /// replacing watch, `false` means that the watch took the task, but the task's admission
+    /// deadline passed first, so it runs its own code.
     #[serde(default)]
     pub replace: bool,
 }
