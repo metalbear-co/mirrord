@@ -91,6 +91,7 @@ impl<T: SessionsManagerTransport> IntproxyClient<T> {
             IntproxySubscriptionOptions {
                 agent_selector: Some(agent_selector),
                 watch: None,
+                task_owner: false,
             }
             .encode()
         });
