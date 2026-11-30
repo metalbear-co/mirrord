@@ -109,6 +109,19 @@ pub struct IntproxySubscriptionOptions {
     /// sessions-manager refuses a watch without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Watch>,
+
+    /// Marks this registration as an owner connection of the replaced task it pairs with.
+    ///
+    /// A companion holding a replaced task ends it as lost once no owner connection has been open
+    /// for a grace period. The developer's `mirrord up` keeps one owner connection to each task
+    /// it replaced, registered with this and pinned to the task's replica, from before the task's
+    /// local process starts until the exit code is delivered. The local process's own session
+    /// registers without it: when `mirrord up` is killed without a chance to clean up, the local
+    /// process and its intproxy can keep running, and they must not keep the task held when
+    /// nobody is left to report its exit code. The sessions-manager passes the mark on to the
+    /// agent in [`ConnectionAssignment::task_owner`](crate::ConnectionAssignment::task_owner).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub task_owner: bool,
 }
 
 /// Selects the tasks of a service by their tags, as queue splitting selects messages by their
