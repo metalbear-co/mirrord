@@ -41,26 +41,14 @@ function withoutJsonWhitespace(json: string): string {
 // become text of many megabytes that freezes the page.
 const MAX_FORMATTED_DEPTH = 32
 
-/**
- * Whether a JSON text nests arrays and objects deeper than [`MAX_FORMATTED_DEPTH`]. Reads each
- * character once, because a truncated body can end inside a string, where a regular expression
- * would search for the end of the string again from each quote.
- */
-function isTooDeep(json: string): boolean {
-  let depth = 0
-  let inString = false
-  for (let i = 0; i < json.length; i += 1) {
-    const c = json[i]
-    if (inString) {
-      if (c === '\\') i += 1
-      else if (c === '"') inString = false
-    } else if (c === '"') inString = true
-    else if (c === '[' || c === '{') depth += 1
-    else if (c === ']' || c === '}') depth -= 1
-
-    if (depth > MAX_FORMATTED_DEPTH) return true
-  }
-  return false
+/** Whether a JSON value nests arrays and objects deeper than `depth`. */
+function isDeeperThan(value: unknown, depth: number): boolean {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (depth === 0 ||
+      Object.values(value).some((child) => isDeeperThan(child, depth - 1)))
+  )
 }
 
 // The marks, embeddings, overrides and isolates of the Unicode bidirectional algorithm.
@@ -96,12 +84,10 @@ function Body({ body }: { body: CapturedBody }) {
   const text = visible(body.text)
   let parsed: unknown
   try {
-    const value: unknown = isTooDeep(body.text)
-      ? undefined
-      : JSON.parse(body.text)
+    const value: unknown = JSON.parse(body.text)
     if (
       text === body.text &&
-      value !== undefined &&
+      !isDeeperThan(value, MAX_FORMATTED_DEPTH) &&
       JSON.stringify(value) === withoutJsonWhitespace(body.text)
     ) {
       parsed = value
