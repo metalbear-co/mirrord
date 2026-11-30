@@ -27,7 +27,8 @@ mod tls;
 mod transport;
 
 pub use client::{
-    AgentClient, AgentGate, IntproxyClient, SessionsManagerConnectInfo, TaskEvent, TaskWatcher,
+    AgentClient, AgentGate, AssignedConnection, IntproxyClient, SessionsManagerConnectInfo,
+    TaskEvent, TaskWatcher,
 };
 pub use credentials::{
     CloudTokenCredentials, CredentialProvider, LoginToken, LoginTokenCredentials, LoginTokenSource,

@@ -20,9 +20,10 @@
 //! task the companion might still withdraw.
 //!
 //! While the task is held, the companion decides when its developer is gone. The developer's
-//! `mirrord up` keeps an owner connection to the task, which it marks with
-//! [`ClientMessage::ReplacedTaskOwner`], and reports the local exit code with
-//! [`ClientMessage::ReplacedTaskExit`], which the companion takes from any client connection. A
+//! `mirrord up` keeps an owner connection to the task, which the sessions-manager marks in the
+//! connection's assignment ([`AssignedConnection::task_owner`]), and reports the local exit
+//! code with [`ClientMessage::ReplacedTaskExit`], which the companion takes from any client
+//! connection. A
 //! task without an owner connection for [`LOST_SESSION_GRACE`] ends with
 //! [`LOST_SESSION_EXIT_CODE`]: counted from when the task was held until the first owner
 //! connection arrives, and from when the last one closed after that. Only owner connections
@@ -31,7 +32,7 @@
 //! to report its exit code.
 //!
 //! [`ClientMessage::ReplacedTaskExit`]: mirrord_protocol::ClientMessage::ReplacedTaskExit
-//! [`ClientMessage::ReplacedTaskOwner`]: mirrord_protocol::ClientMessage::ReplacedTaskOwner
+//! [`AssignedConnection::task_owner`]: mirrord_sessions_manager_client::AssignedConnection::task_owner
 
 use std::{collections::HashSet, ops::Not, path::PathBuf, sync::Arc, time::Duration};
 
@@ -178,7 +179,7 @@ impl Admission {
                 line.clear();
                 match reader.read_until(b'\n', &mut line).await? {
                     0 => break Ok::<_, std::io::Error>(false),
-                    _ if GateAck::parse(&String::from_utf8_lossy(&line)) == Some(GateAck::Held) => {
+                    _ if String::from_utf8_lossy(&line).trim().parse() == Ok(GateAck::Held) => {
                         break Ok(true);
                     }
                     _ => {}
@@ -210,7 +211,10 @@ impl Admission {
 
     /// Whether the bootstrap could be sent `message`. A failure is logged here.
     async fn write(&mut self, message: GateMessage) -> bool {
-        let result = self.socket.write_all(message.encode().as_bytes()).await;
+        let result = self
+            .socket
+            .write_all(format!("{message}\n").as_bytes())
+            .await;
         if let Err(error) = &result {
             tracing::warn!(
                 %error,
@@ -249,8 +253,7 @@ fn admission_timeout() -> Duration {
 /// What the client connections of a gated companion tell its [`Admission`].
 #[derive(Debug, Default)]
 struct Clients {
-    /// The open client connections that announced themselves as the task's owner with
-    /// [`ClientMessage::ReplacedTaskOwner`](mirrord_protocol::ClientMessage::ReplacedTaskOwner).
+    /// The open client connections whose assignment marked them as owner connections of the task.
     owners: HashSet<ClientId>,
     /// Whether the task is replaced and still waits for the local process's exit code. Cleared
     /// when it ends as lost.
@@ -269,22 +272,24 @@ pub(crate) struct AdmissionHandle(
 );
 
 impl AdmissionHandle {
-    /// Tracks the client connection `client_id` until the returned value is dropped, so that it
-    /// stops counting as an owner connection once it closes.
-    pub(crate) fn client_connected(&self, client_id: ClientId) -> AdmissionConnection {
+    /// Tracks the client connection `client_id` until the returned value is dropped. With
+    /// `task_owner`, the connection counts as an owner connection of the task until then, also
+    /// before the task is held: the owner connection can arrive while the companion still
+    /// registers the hold.
+    pub(crate) fn client_connected(
+        &self,
+        client_id: ClientId,
+        task_owner: bool,
+    ) -> AdmissionConnection {
+        if task_owner {
+            self.0
+                .send_if_modified(|clients| clients.owners.insert(client_id));
+            tracing::debug!(client_id, "A client owns the replaced task");
+        }
         AdmissionConnection {
             clients: self.0.clone(),
             client_id,
         }
-    }
-
-    /// Counts the client connection `client_id` as an owner connection of the task until it
-    /// closes. Also before the task is held: the owner connection can arrive while the companion
-    /// still registers the hold.
-    pub(crate) fn replaced_task_owner(&self, client_id: ClientId) {
-        self.0
-            .send_if_modified(|clients| clients.owners.insert(client_id));
-        tracing::debug!(client_id, "A client owns the replaced task");
     }
 
     /// Ends the held task with `code`, if it's the first code reported while held.

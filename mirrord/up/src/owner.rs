@@ -11,10 +11,10 @@
 //! connections.
 //!
 //! The workload companion ends a held task with [`LOST_SESSION_EXIT_CODE`] once no owner
-//! connection has been open for 30 seconds. Every owner connection announces itself with
-//! [`ClientMessage::ReplacedTaskOwner`] as soon as it is open, and the companion counts only
-//! those, so that the instance's own connections can't keep the task held once `mirrord up` is
-//! gone, whatever way it ended. The owner connection keeps the task held while the instance runs,
+//! connection has been open for 30 seconds. Every owner connection registers with the
+//! sessions-manager as the task's owner ([`SessionsManagerConnectInfo::task_owner`]), which marks
+//! it in the companion's assignment, and the companion counts only those, so that the instance's
+//! own connections can't keep the task held once `mirrord up` is gone, whatever way it ended. The owner connection keeps the task held while the instance runs,
 //! and is opened again when it drops.
 
 use std::{ops::Not, sync::Arc, time::Duration};
@@ -88,6 +88,7 @@ impl TaskOwners {
             replica_filter: None,
             agent_selector: None,
             assigned_replica: Some(replica.clone()),
+            task_owner: true,
             // Only an intproxy builds its transport from the login. The owner connection always
             // reconnects through `self.transport`, which already reaches the run's operator.
             login_url: None,
@@ -496,8 +497,8 @@ fn too_old(name: &str, version: &semver::Version) {
     );
 }
 
-/// One attempt of [`open`], with the version negotiation the intproxy does, after which the
-/// connection announces itself as the task's owner.
+/// One attempt of [`open`], with the version negotiation the intproxy does. The connection must
+/// settle on a version that takes [`ClientMessage::ReplacedTaskExit`].
 async fn open_once(
     client: &IntproxyClient<OperatorTransport>,
     deadline: Instant,
@@ -528,6 +529,5 @@ async fn open_once(
     if REPLACED_TASK_EXIT_VERSION.matches(&version).not() {
         return Err(OpenError::Version(version));
     }
-    connection.send(ClientMessage::ReplacedTaskOwner).await?;
     Ok(connection)
 }

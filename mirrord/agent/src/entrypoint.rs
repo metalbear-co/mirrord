@@ -31,8 +31,9 @@ use mirrord_protocol::{ClientMessage, DaemonMessage, GetEnvVarsRequest};
 use mirrord_protocol_io::{Agent, Connection};
 use mirrord_remote_layer_protocol::APP_ARGV_ENV;
 use mirrord_sessions_manager_client::{
-    AgentClient, AwsBatchJob, DirectTransport, EndpointSource, GateState, OperatorTransport,
-    ReplicaId, ServiceScope, SessionsManagerClientError, SessionsManagerEndpoint,
+    AgentClient, AssignedConnection, AwsBatchJob, DirectTransport, EndpointSource, GateState,
+    OperatorTransport, ReplicaId, ServiceScope, SessionsManagerClientError,
+    SessionsManagerEndpoint,
 };
 use socket2::SockRef;
 use tokio::{
@@ -354,9 +355,12 @@ impl State {
         client_id
     }
 
+    /// Serves a data-plane connection from the sessions-manager. `task_owner` is whether its
+    /// assignment marked it as an owner connection of the companion's replaced task.
     pub async fn serve_client_connection_protocol(
         self,
         connection: Connection<Agent>,
+        task_owner: bool,
         tasks: BackgroundTasks,
         cancellation_token: CancellationToken,
     ) -> u32 {
@@ -364,7 +368,7 @@ impl State {
         let _admission_connection = self
             .admission
             .as_ref()
-            .map(|admission| admission.client_connected(client_id));
+            .map(|admission| admission.client_connected(client_id, task_owner));
 
         let connection = ClientConnection::from_protocol_connection(connection, client_id);
         let result = ClientConnectionHandler::new(client_id, connection, tasks, self)
@@ -816,12 +820,6 @@ impl ClientConnectionHandler {
                     client_id = self.id,
                     code, "ignoring the exit code of a replaced task"
                 ),
-            },
-            ClientMessage::ReplacedTaskOwner => match &self.state.admission {
-                Some(admission) => admission.replaced_task_owner(self.id),
-                // Only a workload companion whose task waits for admission can have its task
-                // replaced, so there is no task to own.
-                None => debug!(client_id = self.id, "ignoring the owner of a replaced task"),
             },
         }
 
@@ -1531,7 +1529,7 @@ async fn start_agent_workload_companion(args: Args) -> AgentResult<()> {
             // Serve each control-plane connection until sessions-manager disconnects.
             maybe_upstream = control_plane.recv() => {
                 match maybe_upstream {
-                    Some(connection) => {
+                    Some(AssignedConnection { connection, task_owner }) => {
                         let state = state.clone();
                         let bg_tasks = bg_tasks.clone();
                         let cancellation_token = cancellation_token.clone();
@@ -1539,6 +1537,7 @@ async fn start_agent_workload_companion(args: Args) -> AgentResult<()> {
                             let _ = state
                                 .serve_client_connection_protocol(
                                     connection,
+                                    task_owner,
                                     bg_tasks,
                                     cancellation_token,
                                 )
