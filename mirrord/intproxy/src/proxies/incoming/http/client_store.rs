@@ -20,7 +20,7 @@ use tokio_rustls::TlsStream;
 use tracing::Level;
 
 use super::{HttpSender, LocalHttpClient, LocalHttpError};
-use crate::proxies::incoming::tls::LocalTlsSetup;
+use crate::{proxies::incoming::tls::LocalTlsSetup, timings::IncomingRequestTimings};
 
 /// Idle [`LocalHttpClient`] caches in [`ClientStore`].
 struct IdleLocalClient {
@@ -70,6 +70,8 @@ pub struct ClientStore {
     /// Make sure to only call [`Notify::notify_waiters`] and [`Notify::notified`] when holding a
     /// lock on [`Self::clients`]. Otherwise you'll have a race condition.
     notify: Arc<Notify>,
+    /// Given to every client this store makes, so each counts the requests it sends.
+    request_timings: Option<IncomingRequestTimings>,
 }
 
 impl ClientStore {
@@ -81,6 +83,7 @@ impl ClientStore {
             clients: Default::default(),
             notify: Default::default(),
             tls_setup,
+            request_timings: None,
         };
 
         // Only spawn cleanup task if connection pooling is enabled
@@ -89,6 +92,12 @@ impl ClientStore {
         }
 
         store
+    }
+
+    /// Makes every client this store makes from here on count its requests in `timings`.
+    pub fn with_request_timings(mut self, timings: IncomingRequestTimings) -> Self {
+        self.request_timings = Some(timings);
+        self
     }
 
     /// Determines whether connection pooling should be enabled.
@@ -338,6 +347,7 @@ impl ClientStore {
             address,
             uses_tls,
             client_identity,
+            request_timings: self.request_timings.clone(),
         })
     }
 }

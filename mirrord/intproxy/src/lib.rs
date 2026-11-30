@@ -50,7 +50,7 @@ use crate::{
     failover_strategy::FailoverStrategy,
     main_tasks::{ConnectionRefresh, LayerClosed},
     session_monitor::{MonitorEvent, MonitorTx, RedactedVarNames, chaos::ChaosWatcherRx},
-    timings::{CallTimingsRecorder, WRITE_INTERVAL, take_queued_snapshots},
+    timings::{CallTimingsRecorder, IncomingRequestTimings, WRITE_INTERVAL, take_queued_snapshots},
 };
 
 pub mod agent_conn;
@@ -167,6 +167,11 @@ pub struct IntProxy {
 
     /// When to hand the call timings out for writing if they changed.
     call_timings_tick: Interval,
+
+    /// The tally the incoming proxy's HTTP clients count their requests in. The incoming proxy
+    /// is built before anyone can ask for a summary, so the tally always exists and stays off
+    /// until [`Self::with_call_timings`].
+    incoming_request_timings: IncomingRequestTimings,
 }
 
 /// Timing configuration for [`IntProxy`] maintenance tasks.
@@ -366,6 +371,8 @@ impl IntProxy {
         let mut background_tasks: BackgroundTasks<MainTaskId, ProxyMessage, ProxyRuntimeError> =
             BackgroundTasks::new(agent_conn.connection.tx_handle());
 
+        let incoming_request_timings = IncomingRequestTimings::default();
+
         let (layer_initializer, layer_initializer_shutdown) = LayerInitializer::new(listener);
         let layer_initializer = background_tasks.register(
             layer_initializer,
@@ -414,7 +421,8 @@ impl IntProxy {
                 Duration::from_millis(experimental.idle_local_http_connection_timeout),
                 LocalTlsSetup::from_config(https_delivery),
                 monitor_tx.clone(),
-            ),
+            )
+            .with_request_timings(incoming_request_timings.clone()),
             MainTaskId::IncomingProxy,
             Self::CHANNEL_SIZE,
         );
@@ -471,11 +479,16 @@ impl IntProxy {
             monitor_tx,
             call_timings: None,
             call_timings_tick,
+            incoming_request_timings,
         }
     }
 
     /// Makes the proxy keep the session's call timings in `recorder`'s file.
-    pub fn with_call_timings(mut self, recorder: CallTimingsRecorder) -> Self {
+    pub fn with_call_timings(mut self, mut recorder: CallTimingsRecorder) -> Self {
+        self.incoming_request_timings.enable();
+        recorder
+            .timings()
+            .count_incoming_requests(self.incoming_request_timings.clone());
         self.call_timings = Some(recorder);
         self
     }

@@ -51,6 +51,7 @@ use crate::{
     },
     main_tasks::{ConnectionRefresh, LayerClosed, LayerForked, ToLayer},
     session_monitor::{MonitorEvent, MonitorTx},
+    timings::IncomingRequestTimings,
 };
 
 mod bound_socket;
@@ -274,6 +275,13 @@ impl IncomingProxy {
             restore_subscriptions_on_protocol_version_switch: false,
             monitor_tx,
         }
+    }
+
+    /// Makes the proxy count, in `timings`, how long the user application takes to answer the
+    /// HTTP requests it is sent.
+    pub fn with_request_timings(mut self, timings: IncomingRequestTimings) -> Self {
+        self.client_store = self.client_store.with_request_timings(timings);
+        self
     }
 
     /// Starts a new [`HttpGatewayTask`] to handle the given request.

@@ -25,6 +25,7 @@ pub use response_mode::ResponseMode;
 pub use streaming_body::StreamingBody;
 
 use super::tls::LocalTlsSetupError;
+use crate::timings::IncomingRequestTimings;
 
 /// An HTTP client used to pass requests to the user application.
 pub struct LocalHttpClient {
@@ -39,16 +40,38 @@ pub struct LocalHttpClient {
     /// Client certificate presented to the user application, as selected with
     /// [`LocalTlsSetup::select_identity`](super::tls::LocalTlsSetup::select_identity).
     client_identity: Option<usize>,
+    /// Where this client counts how long the user application takes to answer, when the
+    /// session keeps a timings summary.
+    request_timings: Option<IncomingRequestTimings>,
 }
 
 impl LocalHttpClient {
     /// Send the given `request` to the user application's HTTP server.
+    ///
+    /// The time until the response head arrives is counted under the request's route. A request
+    /// that gets no answer, or one with a 5xx status, counts as failed. A request the caller
+    /// sends again after a failure is counted once per attempt.
     #[tracing::instrument(level = Level::TRACE, err(level = Level::TRACE), ret)]
     pub async fn send_request(
         &mut self,
         request: HttpRequest<StreamingBody>,
     ) -> Result<Response<Incoming>, LocalHttpError> {
-        self.sender.send_request(request).await
+        let timer = self.request_timings.as_ref().and_then(|timings| {
+            timings.start(
+                &request.internal_request.method,
+                &request.internal_request.uri,
+            )
+        });
+        let result = self.sender.send_request(request).await;
+        if let Some(timer) = timer {
+            let failed = match &result {
+                Ok(response) => response.status().is_server_error(),
+                Err(_) => true,
+            };
+            timer.finish(failed);
+        }
+
+        result
     }
 
     /// Returns the address of the local server to which this client is connected.
