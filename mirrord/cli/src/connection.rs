@@ -657,7 +657,8 @@ pub(crate) async fn create_and_connect<R: Reporter>(
         };
         let (conn, assigned_replica) = connected.map_err(|error| match error {
             SessionsManagerClientError::OperationTimeout => CliError::SessionsManagerConnectTimeout,
-            SessionsManagerClientError::SubscriptionRefused(message) => {
+            // Without filters, the operator refuses only what the CLI got wrong.
+            SessionsManagerClientError::SubscriptionRefused(message) if has_selector => {
                 CliError::TaskSelectorRefused(message)
             }
             error => CliError::SessionsManagerConnect(error),
