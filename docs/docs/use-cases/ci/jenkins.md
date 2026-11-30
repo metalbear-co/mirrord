@@ -176,6 +176,18 @@ curl -fsSL https://raw.githubusercontent.com/metalbear-co/mirrord/3.288.0/script
 
 Without `VERSION`, the script installs the latest release. To check the download against the checksum of the release, also set `MIRRORD_VERIFY=1`. This needs `unzip` on the agent. The script moves the binary to `$HOME/.local/bin` if that directory is on `PATH`. Otherwise, it moves the binary to `/usr/local/bin` and uses `sudo` if the agent user cannot write there. For example, the official `jenkins/jenkins` image runs as the `jenkins` user, which has no `sudo` and cannot write to `/usr/local/bin`. Thus the `Jenkinsfile` adds `$HOME/.local/bin` to `PATH` in its `environment` block. You can also put mirrord in the agent image.
 
+## The session key
+
+The pipelines make their keys from the name of the source branch. Commit this script as `scripts/branch-key.sh`, and make it executable with `chmod +x`:
+
+```sh
+#!/bin/sh
+# Prints the mirrord key for a branch name: lowercase letters, digits, and dashes, at most 40 characters.
+printf '%s' "$1" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]/-/g' | cut -c1-40 | sed 's/^-*//; s/-*$//'
+```
+
+For example, the branch `feature/Login-Fix` gives the key `feature-login-fix`. A change that spans several repositories usually uses the same branch name in each of them. When all the repositories use this script, their previews get the same key, and one header reaches the previews of all the services in the change. Use the same rule in your other CI systems.
+
 ## Flow 1: test each pull request against staging
 
 In this flow, the pipeline starts the changed service on the Jenkins agent with `mirrord ci start`. mirrord connects the service to the `orders` Deployment in the `staging` namespace. The tests send requests to the staging service with a header that is unique to the build. mirrord steals only the requests with that header, so the shared staging service keeps all other traffic.
@@ -195,7 +207,7 @@ Commit this file as `.mirrord/mirrord-ci.json`:
       "incoming": {
         "mode": "steal",
         "http_filter": {
-          "header_filter": "^x-mirrord-ci: {{ key }}$"
+          "header_filter": "^baggage: (.*[,; ])?mirrord-session={{ key }}([,; ]|$)"
         }
       }
     }
@@ -203,14 +215,14 @@ Commit this file as `.mirrord/mirrord-ci.json`:
 }
 ```
 
-mirrord replaces `{{ key }}` with the value of `--key`. The pipeline uses `ci-pr-<pull request number>-<build number>`, so each build steals only its own requests. mirrord compares headers as `Name: Value`, without case sensitivity. See [Filtering Incoming Traffic](../../using-mirrord/incoming-traffic/filter-incoming-traffic.md).
+mirrord replaces `{{ key }}` with the value of `--key`. The pipeline uses `<branch key>-<build number>`, so each build steals only its own requests. The filter matches the whole `mirrord-session` member of the OpenTelemetry `baggage` header, so the key `fix-login-1` does not match `fix-login-12`. Services that use OpenTelemetry propagate `baggage` to the services that they call. mirrord compares headers as `Name: Value`, without case sensitivity. See [Filtering Incoming Traffic](../../using-mirrord/incoming-traffic/filter-incoming-traffic.md).
 
 ### Where the tests send requests
 
 The tests send requests to the address of the deployed staging service, not to the agent. Use the in-cluster address if the agent runs in the cluster, for example `http://orders.staging.svc.cluster.local:8080`. Otherwise, use the staging ingress, for example `https://orders.staging.example.com`. Each request must include the header:
 
 ```bash
-curl -H "x-mirrord-ci: $MIRRORD_KEY" "$ORDERS_URL/api/orders"
+curl -H "baggage: mirrord-session=$MIRRORD_KEY" "$ORDERS_URL/api/orders"
 ```
 
 Your test framework must add the same header to each request. The sample test script `./scripts/test-orders.sh` reads `ORDERS_URL` and `MIRRORD_KEY` from the environment.
@@ -256,7 +268,7 @@ pipeline {
             # Keep the mirrord ci state of this build apart from other builds on the same agent.
             export TMPDIR="$WORKSPACE_TMP"
             mkdir -p "$TMPDIR"
-            export MIRRORD_KEY="ci-pr-${CHANGE_ID}-${BUILD_NUMBER}"
+            export MIRRORD_KEY="$(./scripts/branch-key.sh "$CHANGE_BRANCH")-${BUILD_NUMBER}"
 
             mirrord ci start -f .mirrord/mirrord-ci.json --key "$MIRRORD_KEY" go run ./cmd/orders
 
@@ -291,7 +303,7 @@ pipeline {
 
 Read these points before you change the `Jenkinsfile`:
 
-- **`when { changeRequest() }`** runs the stage only for pull request builds. The GitHub Branch Source sets `CHANGE_ID` to the pull request number for these builds.
+- **`when { changeRequest() }`** runs the stage only for pull request builds. The GitHub Branch Source sets `CHANGE_ID` to the pull request number and `CHANGE_BRANCH` to the source branch for these builds.
 - **The service runs in the background.** `mirrord ci start` starts the service in the background and returns. The service stays after the `sh` step ends, so the tests can also run in a later step. Jenkins stops the service when the build ends. The `post` block runs before that, so `mirrord ci stop` still finds the session. See [Spawning processes from build](https://www.jenkins.io/doc/book/managing/spawning-processes/).
 - **The wait loop.** `mirrord ci start` returns before the service listens. Until the service listens, the deployed service answers the requests with the header. mirrord steals the port when the service starts to listen, so the loop waits until the service answers on the agent, at `localhost:8080`. The last `curl` fails the build if the service did not start. Use the port and the health path of your service.
 - **`TMPDIR="$WORKSPACE_TMP"`.** `mirrord ci start` keeps the process IDs of the session in a file in the temporary directory, and `mirrord ci stop` reads that file. Two builds on the same agent share `/tmp` by default, so one `mirrord ci stop` stops the sessions of both builds. `WORKSPACE_TMP` is a temporary directory for each workspace. The two builds also share the ports of the agent. If both run the service on the same port, the service of the second build fails with `Address already in use`. Use agents with one executor, or a container agent for each build.
@@ -301,7 +313,7 @@ Read these points before you change the `Jenkinsfile`:
 
 ## Flow 2: a preview environment for each pull request
 
-In this flow, each push to a pull request builds and pushes an image. Then `mirrord preview start` creates a preview pod in staging with the key `pr-<pull request number>`. The pipeline then posts a comment on the pull request with the key and the header, or updates the comment if it exists. Reviewers send the header with the [mirrord Browser Extension](../../using-mirrord/incoming-traffic/debug-from-browser.md) or `curl`.
+In this flow, each push to a pull request builds and pushes an image. Then `mirrord preview start` creates a preview pod in staging with the key of the source branch. The pipeline then posts a comment on the pull request with the key and the header, or updates the comment if it exists. Reviewers send the header with the [mirrord Browser Extension](../../using-mirrord/incoming-traffic/debug-from-browser.md) or `curl`.
 
 ### The mirrord config
 
@@ -330,7 +342,7 @@ Commit this file as `.mirrord/mirrord-preview.json`:
 }
 ```
 
-mirrord replaces `{{ key }}` with the key that you give with `-k`. Do not write a fixed key in the filter, because all pull requests share this file. The filter matches the whole `mirrord-session` member of `baggage`, so the key `pr-1` does not match `pr-12`. If the `orders` service calls other services, propagate the `baggage` header. See [Header Propagation for Backend Testing](../preview-environments-in-ci.md#header-propagation-for-backend-testing).
+mirrord replaces `{{ key }}` with the key that you give with `-k`. Do not write a fixed key in the filter, because all pull requests share this file. The filter matches the whole `mirrord-session` member of `baggage`, so the key `fix-login` does not match `fix-login-2`. If the `orders` service calls other services, propagate the `baggage` header. See [Header Propagation for Backend Testing](../preview-environments-in-ci.md#header-propagation-for-backend-testing).
 
 ### The Jenkinsfile stage
 
@@ -347,9 +359,9 @@ Add this stage to the `stages` block of the same `Jenkinsfile`, after `Install m
         ]) {
           sh '''
             set -eu
-            PREVIEW_KEY="pr-${CHANGE_ID}"
+            PREVIEW_KEY=$(./scripts/branch-key.sh "$CHANGE_BRANCH")
             SHORT_SHA=$(git rev-parse --short HEAD)
-            IMAGE="registry.example.com/orders:preview-${PREVIEW_KEY}-${SHORT_SHA}"
+            IMAGE="registry.example.com/orders:preview-pr-${CHANGE_ID}-${SHORT_SHA}"
 
             # Build and push the image to the repository that the target already pulls from.
             echo "$REGISTRY_PASSWORD" | docker login registry.example.com -u "$REGISTRY_USER" --password-stdin
@@ -404,7 +416,7 @@ Add this stage to the `stages` block of the same `Jenkinsfile`, after `Install m
 
 Read these points before you change the stage:
 
-- **The key.** `pr-${CHANGE_ID}` is the same for each push to a pull request. Thus each push replaces the same preview, and the cleanup job can find the preview from the pull request number.
+- **The key.** The key of the source branch is the same for each push to a pull request. Thus each push replaces the same preview. The same branch in another repository gives the same key, so one header reaches the previews of both. The image tag and the comment use the pull request number, because they belong to one repository.
 - **`--force`.** In CLI `3.288.0`, a start replaces the preview that has the same key and target by default, and `--force` has no effect. Keep `--force` if your agents use an older CLI.
 - **`\\1` in `sed`.** In a Groovy `'''` string, `\\` becomes one backslash. The shell gets `\1`.
 - **The comment.** The stage uses the GitHub REST API because it works with each Multibranch Pipeline. The [Pipeline GitHub plugin](https://plugins.jenkins.io/pipeline-github/) has `pullRequest.comment()` and `pullRequest.editComment()`, but its documentation says that the jobs must come from a GitHub Organization folder. For GitHub Enterprise Server, change `API` to the API address of your server.
@@ -414,7 +426,7 @@ Read these points before you change the stage:
 
 Jenkins does not run a build when a pull request closes. A Multibranch Pipeline builds pull requests on open and on push, and the Pipeline GitHub plugin has no trigger for a closed pull request. Thus this guide uses two mechanisms together:
 
-1. **A scheduled cleanup job.** A separate Pipeline job runs every 30 minutes. It lists the preview keys with `mirrord preview status --glob 'pr-*'`, asks the GitHub API for the state of each pull request, and runs `mirrord preview stop` for each closed pull request.
+1. **A scheduled cleanup job.** A separate Pipeline job runs every 30 minutes. It gets the branches of the open pull requests from the GitHub API, and makes their keys with `scripts/branch-key.sh`. Then it lists the previews of `deployment/orders` with `mirrord preview status`, and runs `mirrord preview stop` for each key that no open pull request has.
 2. **The preview TTL as a backstop.** `ttl_mins` is `1440` (24 hours) in the config. If the cleanup job does not run, the operator still deletes the preview after the TTL. Each push replaces the preview and starts the TTL again.
 
 Create a Pipeline job (not a Multibranch Pipeline) with the **Pipeline script from SCM** definition and the script path `jenkins/preview-cleanup.Jenkinsfile`. Commit this file:
@@ -434,6 +446,7 @@ pipeline {
   environment {
     MIRRORD_VERSION = '3.288.0'
     GITHUB_REPO     = 'my-org/orders'
+    TARGET          = 'deployment/orders'
     PATH            = "${env.HOME}/.local/bin:${env.PATH}"
   }
 
@@ -448,26 +461,39 @@ pipeline {
             set -eu
             curl -fsSL "https://raw.githubusercontent.com/metalbear-co/mirrord/${MIRRORD_VERSION}/scripts/install.sh" | VERSION="$MIRRORD_VERSION" bash
 
-            # MIRRORD_PROGRESS_MODE=off removes the progress output, so stdout holds only the table of sessions.
-            # A separate assignment makes set -e fail the job if the status command fails.
-            SESSIONS=$(MIRRORD_PROGRESS_MODE=off mirrord preview status --glob 'pr-*' -n staging)
-            KEYS=$(printf '%s\n' "$SESSIONS" \
-              | awk -F'|' '{ gsub(/ /, "", $2) } $2 ~ /^pr-[0-9]+$/ { print $2 }' | sort -u)
-
-            for KEY in $KEYS; do
-              NUMBER="${KEY#pr-}"
-              STATE=$(curl -fsSL \
+            # The keys of the branches of all open pull requests, page by page.
+            OPEN=""
+            PAGE=1
+            while :; do
+              PULLS=$(curl -fsSL \
                 -H "Authorization: Bearer $GITHUB_TOKEN" \
                 -H "Accept: application/vnd.github+json" \
-                "https://api.github.com/repos/${GITHUB_REPO}/pulls/${NUMBER}" | jq -r .state)
-              if [ "$STATE" = "closed" ]; then
-                echo "Pull request ${NUMBER} is closed. Stop preview ${KEY}."
-                STATUS=0
-                OUT=$(mirrord preview stop -k "$KEY" -n staging 2>&1) || STATUS=$?
-                echo "$OUT"
-                # Fail the job, except when the preview is already gone.
-                [ "$STATUS" -eq 0 ] || echo "$OUT" | grep -q "No preview sessions found"
-              fi
+                "https://api.github.com/repos/${GITHUB_REPO}/pulls?state=open&per_page=100&page=${PAGE}")
+              [ "$(printf '%s' "$PULLS" | jq length)" -gt 0 ] || break
+              for BRANCH in $(printf '%s' "$PULLS" | jq -r '.[].head.ref'); do
+                OPEN="$OPEN $(./scripts/branch-key.sh "$BRANCH")"
+              done
+              PAGE=$((PAGE + 1))
+            done
+
+            # MIRRORD_PROGRESS_MODE=off removes the progress output, so stdout holds only the table of sessions.
+            # A separate assignment makes set -e fail the job if the status command fails.
+            SESSIONS=$(MIRRORD_PROGRESS_MODE=off mirrord preview status -n staging)
+            # Keep only the previews of this target. Other repositories can have previews with the same keys.
+            KEYS=$(printf '%s\n' "$SESSIONS" \
+              | awk -F'|' -v t="$TARGET" '{ k = $2; g = tolower($4); gsub(/ /, "", k); gsub(/ /, "", g) }
+                  g == t || index(g, t "/container/") == 1 { print k }' | sort -u)
+
+            for KEY in $KEYS; do
+              case " $OPEN " in
+                *" $KEY "*) continue ;;
+              esac
+              echo "No open pull request has the key ${KEY}. Stop its preview of ${TARGET}."
+              STATUS=0
+              OUT=$(mirrord preview stop -k "$KEY" -t "$TARGET" -n staging 2>&1) || STATUS=$?
+              echo "$OUT"
+              # Fail the job, except when the preview is already gone.
+              [ "$STATUS" -eq 0 ] || echo "$OUT" | grep -q "No preview sessions found"
             done
           '''
         }
@@ -477,12 +503,18 @@ pipeline {
 }
 ```
 
-`mirrord preview status` prints a table with one row for each preview, and the key in the first column. The `awk` command gets the keys from that column. `mirrord preview stop` needs the namespace: without `-n` or a config file, it uses the default namespace of the kubeconfig. If the preview is already gone, `mirrord preview stop` fails with `No preview sessions found`. The job ignores only this error.
+`mirrord preview status` prints a table with one row for each preview. The key is in the first column and the target is in the third column. The `awk` command gets the keys of the previews whose target is `deployment/orders`. The job runs on the default branch, so `scripts/branch-key.sh` must be there.
 
-If you prefer a build at the moment the pull request closes, send the GitHub `pull_request` webhook to a separate job. Run `mirrord preview stop -k "pr-<number>" -n staging` in it, and ignore only the `No preview sessions found` error.
+{% hint style="warning" %}
+The job stops each preview of `deployment/orders` in `staging` whose key is not the key of an open pull request. Do not start other previews of this target in this namespace, for example a preview with a developer's own key.
+{% endhint %}
+
+`-t deployment/orders` stops only the preview of this target. A preview with the same key from another repository has a different target, so it stays. `mirrord preview stop` needs the namespace: without `-n` or a config file, it uses the default namespace of the kubeconfig. If the preview is already gone, `mirrord preview stop` fails with `No preview sessions found`. The job ignores only this error.
+
+If you prefer a build at the moment the pull request closes, send the GitHub `pull_request` webhook to a separate job. Run `mirrord preview stop -k "<key>" -t deployment/orders -n staging` in it, and ignore only the `No preview sessions found` error.
 ## How it works
 
-In flow 1, `mirrord ci start` runs the service on the Jenkins agent and connects it to the `orders` target in staging. The tests send requests to the staging service with the `x-mirrord-ci` header, and mirrord sends only those requests to the agent. The service on the agent reads files, environment, and outgoing connections from the cluster, so it talks to the real staging dependencies. In flow 2, `mirrord preview start` asks the operator for a preview pod, which is a copy of the target pod spec with the new image. The pod stays after the build ends, and the operator sends it the requests whose `baggage` header has the key. The cleanup job and the TTL remove it.
+In flow 1, `mirrord ci start` runs the service on the Jenkins agent and connects it to the `orders` target in staging. The tests send requests to the staging service with the `baggage` header, and mirrord sends only those requests to the agent. The service on the agent reads files, environment, and outgoing connections from the cluster, so it talks to the real staging dependencies. In flow 2, `mirrord preview start` asks the operator for a preview pod, which is a copy of the target pod spec with the new image. The pod stays after the build ends, and the operator sends it the requests whose `baggage` header has the key. The cleanup job and the TTL remove it.
 
 ![Jenkins flows with mirrord: tests on the Jenkins agent and a preview pod for each pull request](../../.gitbook/assets/ci-jenkins-flow.svg)
 
@@ -490,7 +522,7 @@ In flow 1, `mirrord ci start` runs the service on the Jenkins agent and connects
 
 - **Concurrency.** Each pull request is its own job in a Multibranch Pipeline. Thus `disableConcurrentBuilds(abortPrevious: true)` aborts only the older build of the same pull request.
 - **Aborted builds.** When a new push aborts a build, the `post` block still runs `mirrord ci stop`. A preview that the aborted build did not finish starts again on the next push.
-- **Many repositories, one cluster.** The key `pr-42` from two repositories is the same key. Add a prefix for each repository, for example `orders-pr-42`, and change the `--glob` pattern and the `awk` pattern to match.
+- **Many repositories, one cluster.** The same branch name in two repositories gives the same key. This is on purpose: one header reaches the previews of all the services in a change. Each repository stops only the previews of its own target, with `-t`.
 - **Several services in one pull request.** Use the same key for each preview pod, or use `mirrord preview up` with a `mirrord-up.yaml`. See [Preview Environments in CI](../preview-environments-in-ci.md).
 - **TTL.** A preview on a pull request with no new push for 24 hours expires. Run the build again to start it again. With `"ttl_mins": "infinite"`, only the cleanup job removes previews.
 - **Readiness.** The `Ready` condition of the preview pod stays `False`, though `kubectl get pods` shows its container as ready. mirrord adds a readiness gate on purpose, so the Service does not send unfiltered traffic to the preview pod. This is not true for a Service with `publishNotReadyAddresses: true`.
@@ -506,8 +538,8 @@ In flow 1, `mirrord ci start` runs the service on the Jenkins agent and connects
 | `Address already in use` in the service output | A different build on the same agent runs the same service on the same port. Use agents with one executor, or start a container agent for each build. |
 | One build stops the session of a different build | Two builds on the same agent share the mirrord ci state file. Set `TMPDIR` to `$WORKSPACE_TMP` for `mirrord ci start` and for `mirrord ci stop`. |
 | `ErrImagePull` on the preview pod | The cluster cannot pull the image. Push to the registry and repository that the target already pulls from. |
-| The preview fails or times out | Read the pod output that `mirrord preview start` prints. If the log is gone, run `mirrord preview logs --key pr-<number>`. |
-| The preview stays after the pull request closes | The cleanup job did not run or did not find the key. Run `mirrord preview status --glob 'pr-*' -n staging` and check the namespace. |
+| The preview fails or times out | Read the pod output that `mirrord preview start` prints. If the log is gone, run `mirrord preview logs --key <key>`. |
+| The preview stays after the pull request closes | The cleanup job did not run, or another open pull request has a branch with the same key. Run `mirrord preview status -n staging` and check the namespace, the key, and the target. |
 | `sudo: command not found` in `Install mirrord` | `$HOME/.local/bin` is not on `PATH`, and the agent user cannot write to `/usr/local/bin`. Keep the `PATH` line in the `environment` block, or put mirrord in the agent image. |
 | `mirrord: command not found` in a later stage | The install script put mirrord in a directory that is not on `PATH`. Add the directory to `PATH`, or put mirrord in the agent image. |
 
@@ -523,7 +555,7 @@ Yes. `mirrord ci start` runs the changed service on the Jenkins agent and connec
 
 ### How do I clean up a preview environment when a pull request closes in Jenkins?
 
-Jenkins does not build on a closed pull request. Run a scheduled job that lists preview keys with `mirrord preview status --glob 'pr-*'` and stops the ones whose pull request is closed. Set `ttl_mins` in the preview config as a backstop.
+Jenkins does not build on a closed pull request. Run a scheduled job that lists the previews of the target with `mirrord preview status`, and stops the ones whose key is not the key of an open pull request. Set `ttl_mins` in the preview config as a backstop.
 
 ### Does each Jenkins build take a mirrord seat?
 

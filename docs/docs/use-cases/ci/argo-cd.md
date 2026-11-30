@@ -173,6 +173,18 @@ The hook Jobs of flow 2 do not need this key. `mirrord preview` does not read `M
 
 * **In a hook Job**, use the CLI image that each mirrord release publishes: `ghcr.io/metalbear-co/mirrord-cli:<version>`, for example `ghcr.io/metalbear-co/mirrord-cli:3.288.0`. The image is a Debian image with `mirrord` on the `PATH`. Do not use the `latest` tag, because the CLI and operator versions must stay compatible.
 
+### The session key
+
+Both flows make their keys from the name of the source branch. Commit this script as `scripts/branch-key.sh`, and make it executable with `chmod +x`:
+
+```sh
+#!/bin/sh
+# Prints the mirrord key for a branch name: lowercase letters, digits, and dashes, at most 40 characters.
+printf '%s' "$1" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]/-/g' | cut -c1-40 | sed 's/^-*//; s/-*$//'
+```
+
+For example, the branch `feature/Login-Fix` gives the key `feature-login-fix`. A change that spans several repositories usually uses the same branch name in each of them. When all the repositories make their keys with this rule, their previews get the same key, and one header reaches the previews of all the services in the change. The ApplicationSet in flow 2 uses the same rule as a Go template.
+
 ## Flow 1: mirrord on a staging cluster that Argo CD manages
 
 In this flow, the CI system starts the changed service on the runner with `mirrord ci start`. The service takes the test requests that carry its header. The `orders` Deployment in staging keeps all other traffic.
@@ -192,7 +204,7 @@ Commit this file as `.mirrord/mirrord-ci.json`:
       "incoming": {
         "mode": "steal",
         "http_filter": {
-          "header_filter": "^x-mirrord-ci: {{ key }}$"
+          "header_filter": "^baggage: (.*[,; ])?mirrord-session={{ key }}([,; ]|$)"
         }
       }
     }
@@ -200,7 +212,7 @@ Commit this file as `.mirrord/mirrord-ci.json`:
 }
 ```
 
-mirrord replaces `{{ key }}` with the key that you give to `mirrord ci start -k`. Each pipeline run uses a different key, so two runs do not take each other's requests.
+mirrord replaces `{{ key }}` with the key that you give to `mirrord ci start -k`. Each pipeline run uses a different key, `<branch key>-<run ID>`, so two runs do not take each other's requests. The filter matches the whole `mirrord-session` member of the OpenTelemetry `baggage` header, so the key `fix-login-1` does not match `fix-login-12`.
 
 ### The CI job
 
@@ -223,9 +235,13 @@ jobs:
     runs-on: ubuntu-latest
     env:
       MIRRORD_CI_API_KEY: ${{ secrets.MIRRORD_CI_API_KEY }}
-      CI_KEY: ci-${{ github.event.pull_request.number }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Make the session key
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: echo "CI_KEY=$(./scripts/branch-key.sh "$HEAD_REF")-${GITHUB_RUN_ID}" >> "$GITHUB_ENV"
 
       - name: Configure cluster access
         env:
@@ -252,7 +268,7 @@ jobs:
       - name: Run the tests against staging
         env:
           BASE_URL: https://orders.staging.example.com
-          TEST_HEADER: "x-mirrord-ci: ${{ env.CI_KEY }}"
+          TEST_HEADER: "baggage: mirrord-session=${{ env.CI_KEY }}"
         run: ./scripts/test.sh
 
       - name: Stop mirrord
@@ -268,7 +284,7 @@ The tests send their requests to the staging address of `orders`, for example th
 curl -fsS -H "$TEST_HEADER" "$BASE_URL/orders/42"
 ```
 
-The Ingress and any proxy in front of `orders` must forward the `x-mirrord-ci` header. If one service calls another, propagate the header. See [Header Propagation](../../sharing-the-cluster/header-propagation.md).
+The Ingress and any proxy in front of `orders` must forward the `baggage` header. If one service calls another, propagate the header. Services that use OpenTelemetry propagate `baggage` already. See [Header Propagation](../../sharing-the-cluster/header-propagation.md).
 
 ### What mirrord changes in the cluster
 
@@ -347,7 +363,7 @@ spec:
 
 ## Flow 2: A preview environment for each pull request
 
-In this flow, each pull request gets a preview pod in `staging`. The pod runs the image of the pull request, with the pod spec of `deployment/orders`. It takes only the requests that carry `baggage: mirrord-session=pr-<number>`.
+In this flow, each pull request gets a preview pod in `staging`. The pod runs the image of the pull request, with the pod spec of `deployment/orders`. It takes only the requests that carry `baggage: mirrord-session=<key>`, where the key comes from the name of the source branch. The same branch in another repository gives the same key, so one header reaches the previews of both.
 
 The work is split between the two systems:
 
@@ -400,7 +416,7 @@ version: 0.1.0
 }
 ```
 
-mirrord replaces `{{ key }}` with the key from `-k`. Do not write a fixed key in the filter, because all pull requests share this file. The filter matches the whole `mirrord-session` member of `baggage`, so the key `pr-1` does not match `pr-12`.
+mirrord replaces `{{ key }}` with the key from `-k`. Do not write a fixed key in the filter, because all pull requests share this file. The filter matches the whole `mirrord-session` member of `baggage`, so the key `fix-login` does not match `fix-login-2`.
 
 `deploy/mirrord-preview/templates/preview.yaml`:
 
@@ -408,7 +424,7 @@ mirrord replaces `{{ key }}` with the key from `-k`. Do not write a fixed key in
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: mirrord-preview-{{ .Values.key }}
+  name: {{ .Release.Name }}-config
 data:
   image: {{ .Values.image | quote }}
   mirrord.json: |
@@ -417,7 +433,7 @@ data:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: mirrord-preview-start-{{ .Values.key }}
+  name: {{ .Release.Name }}-start
   annotations:
     argocd.argoproj.io/hook: PostSync
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
@@ -452,12 +468,12 @@ spec:
       volumes:
         - name: config
           configMap:
-            name: mirrord-preview-{{ .Values.key }}
+            name: {{ .Release.Name }}-config
 ---
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: mirrord-preview-stop-{{ .Values.key }}
+  name: {{ .Release.Name }}-stop
   annotations:
     argocd.argoproj.io/hook: PostDelete
     argocd.argoproj.io/hook-delete-policy: HookSucceeded
@@ -477,13 +493,14 @@ spec:
           args:
             - |
               STATUS=0
-              OUT=$(mirrord preview stop -k {{ .Values.key | quote }} -n staging 2>&1) || STATUS=$?
+              # -t stops only the preview of this target. Other repositories can have previews with the same key.
+              OUT=$(mirrord preview stop -k {{ .Values.key | quote }} -t deployment/orders -n staging 2>&1) || STATUS=$?
               echo "$OUT"
               # Fail the Job, except when the preview is already gone.
               [ "$STATUS" -eq 0 ] || echo "$OUT" | grep -q "No preview sessions found"
 ```
 
-`--force` replaces the preview of an earlier commit with the same key. In CLI 3.288.0 this is the default behavior and `--force` has no effect, but older CLIs need it. `MIRRORD_PROGRESS_MODE=simple` writes each step and the session name to the Job log. Without it, the CLI in a pod prints nothing when it succeeds. If the preview is already gone, `mirrord preview stop` fails with `No preview sessions found`, and the stop Job ignores only this error. If a `PostDelete` hook fails, the Application stays with a `DeletionError` condition.
+`--force` replaces the preview of an earlier commit with the same key. In CLI 3.288.0 this is the default behavior and `--force` has no effect, but older CLIs need it. `MIRRORD_PROGRESS_MODE=simple` writes each step and the session name to the Job log. Without it, the CLI in a pod prints nothing when it succeeds. If the preview is already gone, `mirrord preview stop` fails with `No preview sessions found`, and the stop Job ignores only this error. If a `PostDelete` hook fails, the Application stays with a `DeletionError` condition. The resource names use the release name, which is the name of the Application, for example `orders-pr-42`. Thus the resources of two repositories do not have the same name, also when their keys are the same.
 
 ### 2. Store the GitHub token for the generator
 
@@ -529,7 +546,7 @@ spec:
         helm:
           parameters:
             - name: key
-              value: 'pr-{{.number}}'
+              value: '{{ regexReplaceAll "[^a-z0-9]" (lower .branch) "-" | trunc 40 | trimAll "-" }}'
             - name: image
               value: 'ghcr.io/my-org/orders:preview-pr-{{.number}}-{{.head_short_sha}}'
       destination:
@@ -551,12 +568,12 @@ Some notes on the template:
 * **The trigger.** The generator returns open pull requests with the `preview` label. Remove `labels` to give every pull request a preview.
 * **Trust.** The preview pod runs the image of the pull request with the pod spec of `deployment/orders`, so it gets the ServiceAccount and secrets of that pod. See [What the CI identity can do](#what-the-ci-identity-can-do).
 * **The chart revision.** `targetRevision: main` takes the chart and `mirrord.json` from the default branch. Only the image tag comes from the pull request. Without webhooks, the controller polls every `requeueAfterSeconds`. To react at once, configure the ApplicationSet webhook for the `opened`, `synchronize`, and `closed` events.
-* **The key.** `pr-{{.number}}` stays the same for all commits of a pull request.
+* **The key.** The template makes the key from `{{.branch}}` with the same rule as `scripts/branch-key.sh`, with the Sprig functions of Argo CD Go templates. It stays the same for all commits of a pull request. The generator also has `branch_slug`, but it keeps up to 50 characters and does not use the same rule as your other CI systems. The Application name, the image tag, and the comment use the pull request number, because they belong to one repository.
 * **The image tag.** `{{.head_short_sha}}` has 8 characters. The CI system must push the same tag.
 * **Retries.** Argo CD can create the Application before the CI system pushes the image. Then the preview pod gets `ErrImagePull`, and `mirrord preview start` fails in less than a minute. It does not wait for `--timeout`. When the start Job fails, `retry` runs the sync again with a longer delay each time, and each retry runs the `PostSync` hook Job again. A retry uses the revision and parameters of its first attempt, so a new commit waits until the retries of the earlier commit end.
 * **Cleanup.** When the pull request closes or loses the label, the generator does not return it. The ApplicationSet controller deletes the Application, and the `PostDelete` hook stops the preview.
 * **Concurrency.** Argo CD runs one sync operation at a time for each Application. The `BeforeHookCreation` policy deletes the start Job of the earlier commit before it creates the new one.
-* **Other providers.** The pull request generator also supports GitLab, Gitea, Bitbucket Server, Bitbucket Cloud, and Azure DevOps. Replace the `github` block with the block for your provider, and change the token Secret and `repoURL` to match. The parameters that this template uses (`number` and `head_short_sha`) are the same for all providers. See the [pull request generator](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Pull-Request/).
+* **Other providers.** The pull request generator also supports GitLab, Gitea, Bitbucket Server, Bitbucket Cloud, and Azure DevOps. Replace the `github` block with the block for your provider, and change the token Secret and `repoURL` to match. The parameters that this template uses (`number`, `branch`, and `head_short_sha`) are the same for all providers. See the [pull request generator](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Pull-Request/).
 
 ### 4. Build the image and comment on the pull request
 
@@ -583,6 +600,7 @@ jobs:
     env:
       PR: ${{ github.event.pull_request.number }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      HEAD_REF: ${{ github.head_ref }}
     # GITHUB_TOKEN cannot push packages for a pull request from a fork.
     if: github.event.pull_request.head.repo.full_name == github.repository
     steps:
@@ -601,17 +619,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          KEY=$(./scripts/branch-key.sh "$HEAD_REF")
           BODY=$(cat <<EOF
           ## mirrord Preview Environment
 
           | Field | Value |
           |-------|-------|
-          | Key | \`pr-${PR}\` |
-          | Header | \`baggage: mirrord-session=pr-${PR}\` |
+          | Key | \`${KEY}\` |
+          | Header | \`baggage: mirrord-session=${KEY}\` |
           | Commit | \`${HEAD_SHA::8}\` |
 
           Send the header with the [mirrord Browser Extension](https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/debug-from-browser), or with:
-          \`curl -H "baggage: mirrord-session=pr-${PR}" https://orders.staging.example.com/\`
+          \`curl -H "baggage: mirrord-session=${KEY}" https://orders.staging.example.com/\`
           EOF
           )
           # --paginate reads all pages of comments. Keep the first ID that it finds.
@@ -650,8 +669,8 @@ Argo CD keeps staging equal to Git. mirrord adds sessions next to the staging wo
 | The operator log says that it is not allowed to list Argo CD applications | The operator has no RBAC on `applications.argoproj.io`. Upgrade the chart with `operator.applicationPauseAutoSync: true`. With `namespaced: true`, add the Argo CD namespace to `allowedNamespaces`. |
 | The start Job log shows `ErrImagePull` for the preview pod | The image is not in the registry yet, or the cluster cannot pull it. Check the tag (8 characters of the head SHA). Push to the repository the target pulls from. The sync `retry` runs the Job again. |
 | A new commit does not start a new preview | The Application did not become OutOfSync. Check that the ConfigMap holds the image tag, and that the generator sees the new `head_sha`. Without webhooks, wait for `requeueAfterSeconds`. If the Application is OutOfSync, a sync of the earlier commit can still be in retry. Wait for it to end, or stop it with `argocd app terminate-op orders-pr-<number>`. |
-| The Application of a closed pull request stays with `DeletionError` | The `PostDelete` hook failed. Read the Job logs with `kubectl -n mirrord-previews logs job/mirrord-preview-stop-pr-<number>`. Check the `mirrord-ci` ServiceAccount and its binding. |
-| The preview fails and the cause is in the application | Run `mirrord preview logs --key pr-<number> -n staging`, or read the start Job logs. `mirrord preview status --failed -n staging` lists failed sessions. |
+| The Application of a closed pull request stays with `DeletionError` | The `PostDelete` hook failed. Read the Job logs with `kubectl -n mirrord-previews logs job/orders-pr-<number>-stop`. Check the `mirrord-ci` ServiceAccount and its binding. |
+| The preview fails and the cause is in the application | Run `mirrord preview logs --key <key> -n staging`, or read the start Job logs. `mirrord preview status --failed -n staging` lists failed sessions. |
 | Requests with the header reach the normal `orders` pods | The header value must match the key exactly. Check `mirrord preview status -n staging`. Make sure the services between the caller and `orders` [propagate the header](../../sharing-the-cluster/header-propagation.md). |
 
 ## Frequently asked questions

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" width="1200" height="680" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">mirrord in Jenkins</title>
-  <desc id="d">A GitHub pull request sends a webhook to the Jenkins Multibranch Pipeline, which runs on a Jenkins agent. In flow 1, the pipeline runs mirrord ci start: the service under test runs on the Jenkins agent, and the mirrord operator starts a session on the orders pod in staging. The tests send requests with the x-mirrord-ci header. The mirrord agent at the orders pod sends those requests through the operator to the service on the Jenkins agent. Requests with the key and outgoing calls go through the operator, and all other requests to the deployed orders. In flow 2, the pipeline runs mirrord preview start with the key pr-N, the operator creates a preview pod with the new image, and the pipeline comments on the pull request. Reviewer requests with the baggage header mirrord-session=pr-N go to the preview pod. A cleanup job runs every 30 minutes and runs mirrord preview stop for closed pull requests, and the operator deletes their preview pods.</desc>
+  <desc id="d">A GitHub pull request sends a webhook to the Jenkins Multibranch Pipeline, which runs on a Jenkins agent. In flow 1, the pipeline runs mirrord ci start: the service under test runs on the Jenkins agent, and the mirrord operator starts a session on the orders pod in staging. The tests send requests with the baggage header and the session key. The mirrord agent at the orders pod sends those requests through the operator to the service on the Jenkins agent. Requests with the key and outgoing calls go through the operator, and all other requests to the deployed orders. In flow 2, the pipeline runs mirrord preview start with the key BRANCH, which comes from the name of the source branch, the operator creates a preview pod with the new image, and the pipeline comments on the pull request. Reviewer requests with the baggage header mirrord-session=BRANCH go to the preview pod. A cleanup job runs every 30 minutes and runs mirrord preview stop for the keys that no open pull request has, and the operator deletes their preview pods.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#232141"/>
@@ -47,7 +47,7 @@
   <text x="170.0" y="242" font-size="12.5" fill="#333344" text-anchor="middle">and the cleanup job</text>
   <rect x="40" y="300" width="260" height="60" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
   <text x="170.0" y="328" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Tests</text>
-  <text x="170.0" y="348" font-size="12" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">x-mirrord-ci: key</text>
+  <text x="170.0" y="348" font-size="12.5" fill="#333344" text-anchor="middle">send the baggage header</text>
   <rect x="40" y="380" width="260" height="100" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
   <use href="#mirrord" x="54" y="410" width="22" height="40"/>
   <text x="188.0" y="427" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Service under test</text>
@@ -56,7 +56,7 @@
   <!-- Reviewer -->
   <rect x="20" y="550" width="300" height="60" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
   <text x="170.0" y="578" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Reviewer</text>
-  <text x="170.0" y="598" font-size="12" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">baggage: mirrord-session=pr-N</text>
+  <text x="170.0" y="598" font-size="12" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">baggage: mirrord-session=BRANCH</text>
 
   <!-- Staging cluster -->
   <path d="M520.0 572.4 A65.6 65.6 0 0 1 520.0 488.8 A65.6 65.6 0 0 1 520.0 405.2 A65.6 65.6 0 0 1 520.0 321.6 A65.6 65.6 0 0 1 520.0 238.0 A82.0 82.0 0 0 1 622.4 110.0 A96.8 96.8 0 0 1 795.2 110.0 A82.4 82.4 0 0 1 942.4 110.0 A78.8 78.8 0 0 1 1083.2 110.0 A64.0 64.0 0 0 1 1160.0 212.4 A71.3 71.3 0 0 1 1160.0 302.4 A71.3 71.3 0 0 1 1160.0 392.4 A71.3 71.3 0 0 1 1160.0 482.4 A71.3 71.3 0 0 1 1160.0 572.4 A40.7 40.7 0 0 1 1102.4 630.0 A204.2 204.2 0 0 1 916.8 630.0 A225.3 225.3 0 0 1 712.0 630.0 A147.8 147.8 0 0 1 577.6 630.0 A40.7 40.7 0 0 1 520.0 572.4 Z" fill="#F5F4FE" stroke="#756DF3" stroke-width="2" stroke-linejoin="round"/>
@@ -78,7 +78,7 @@
   <!-- Preview pod: a temporary resource -->
   <rect x="600" y="545" width="280" height="70" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
   <text x="740.0" y="578" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Preview pod</text>
-  <text x="740.0" y="598" font-size="12" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">pr-N, new image</text>
+  <text x="740.0" y="598" font-size="12" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">BRANCH, new image</text>
 
   <!-- Arrows -->
   <line x1="100" y1="84" x2="100" y2="136" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>

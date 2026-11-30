@@ -203,7 +203,7 @@ Commit this file as `.mirrord/ci.json`:
 }
 ```
 
-mirrord replaces `{{ key }}` with the session key from `-k`. Do not write a fixed key in the filter. Each pipeline must steal only its own requests. The filter matches the whole `mirrord-session` member of `baggage`, so the key `mr-1-100` does not match `mr-1-1000`. `ci.output_dir` puts the stdout and stderr of the service in the project directory, so the job can keep them as an artifact.
+mirrord replaces `{{ key }}` with the session key from `-k`. Do not write a fixed key in the filter. Each pipeline must steal only its own requests. The filter matches the whole `mirrord-session` member of `baggage`, so the key `fix-login-100` does not match `fix-login-1000`. `ci.output_dir` puts the stdout and stderr of the service in the project directory, so the job can keep them as an artifact.
 
 `internal_proxy.idle_timeout` keeps the mirrord proxy alive for 30 seconds when no process is connected. The default is 5 seconds. `npm start` runs `/usr/bin/env`, which then replaces itself with `node`. On a busy runner, `node` can take more than 5 seconds to connect, and the service then fails with `failed to initialize proxy connection`.
 
@@ -239,6 +239,12 @@ variables:
     - curl -fsSL "https://raw.githubusercontent.com/metalbear-co/mirrord/${MIRRORD_VERSION}/scripts/install.sh" | VERSION="$MIRRORD_VERSION" bash
     - mirrord --version
 
+# The key of the source branch: lowercase letters, digits, and dashes, at most 40 characters.
+# Use the same rule in all repositories, so that one branch name gives one key.
+.branch-key:
+  script:
+    - export BRANCH_KEY=$(printf '%s' "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]/-/g' | cut -c1-40 | sed 's/^-*//; s/-*$//')
+
 mr-staging-tests:
   stage: test
   extends: .install-mirrord
@@ -246,10 +252,10 @@ mr-staging-tests:
   interruptible: true
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-  variables:
-    # One key for each pipeline, so two pipelines of the same MR do not share requests.
-    MIRRORD_KEY: "mr-${CI_MERGE_REQUEST_IID}-${CI_PIPELINE_ID}"
   script:
+    - !reference [.branch-key, script]
+    # One key for each pipeline, so two pipelines of the same branch do not share requests.
+    - export MIRRORD_KEY="${BRANCH_KEY}-${CI_PIPELINE_ID}"
     - npm ci
     # Start the service from this MR in the background, connected to deployment/orders.
     - >
@@ -303,7 +309,9 @@ If the tests call a different service first, and that service calls `orders`, ea
 
 ## Flow 2: A preview environment for each merge request
 
-In this flow, each merge request gets a preview pod in the cluster. The pod runs the image from the merge request and keeps the configuration of `deployment/orders`. The key is `mr-<IID>`, so it stays the same for all pushes to the merge request. Reviewers send the header `baggage: mirrord-session=mr-<IID>` to reach the preview pod.
+In this flow, each merge request gets a preview pod in the cluster. The pod runs the image from the merge request and keeps the configuration of `deployment/orders`. The key comes from the name of the source branch, so it stays the same for all pushes to the merge request. Reviewers send the header `baggage: mirrord-session=<key>` to reach the preview pod.
+
+A change that spans several repositories usually uses the same branch name in each of them. When each repository makes its key from the branch name with the same rule, all its previews get the same key. Then one header reaches the previews of all the services in the change.
 
 ### The mirrord configuration
 
@@ -352,7 +360,6 @@ Add these jobs to the `.gitlab-ci.yml` from flow 1:
 ```yaml
 .preview-vars:
   variables:
-    PREVIEW_KEY: "mr-${CI_MERGE_REQUEST_IID}"
     PREVIEW_IMAGE: "${CI_REGISTRY_IMAGE}/orders:preview-mr-${CI_MERGE_REQUEST_IID}-${CI_COMMIT_SHORT_SHA}"
 
 build-preview-image:
@@ -386,6 +393,8 @@ preview-start:
     - apt-get update && apt-get install -y --no-install-recommends curl ca-certificates jq
     - !reference [.install-mirrord, before_script]
   script:
+    - !reference [.branch-key, script]
+    - export PREVIEW_KEY="$BRANCH_KEY"
     # --force replaces the preview of an earlier push. CLI 3.288.0 and later replace it by default.
     - set -o pipefail
     - >
@@ -449,9 +458,11 @@ preview-stop:
     - apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
     - !reference [.install-mirrord, before_script]
   script:
+    - !reference [.branch-key, script]
     - |
       STATUS=0
-      OUT=$(mirrord preview stop -k "$PREVIEW_KEY" -n "$TARGET_NAMESPACE" 2>&1) || STATUS=$?
+      # -t stops only the preview of this target. Other repositories can have previews with the same key.
+      OUT=$(mirrord preview stop -k "$BRANCH_KEY" -t deployment/orders -n "$TARGET_NAMESPACE" 2>&1) || STATUS=$?
       echo "$OUT"
       # Fail the job, except when the preview is already gone.
       [ "$STATUS" -eq 0 ] || echo "$OUT" | grep -q "No preview sessions found"
@@ -459,7 +470,8 @@ preview-stop:
 
 These are the GitLab rules that this pipeline uses:
 
-- **Triggers.** `$CI_PIPELINE_SOURCE == "merge_request_event"` is true when a merge request is created or updated. `$CI_MERGE_REQUEST_IID` is the merge request number from its URL.
+- **Triggers.** `$CI_PIPELINE_SOURCE == "merge_request_event"` is true when a merge request is created or updated. `$CI_MERGE_REQUEST_IID` is the merge request number from its URL. The environment and the resource group use it, because they belong to one merge request.
+- **The key.** `.branch-key` makes the key from `$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME`. The key does not change when you push again, so each push replaces the same preview. The stop job is in the same pipeline, so it gets the same branch name, also after the branch is deleted. GitLab also has `$CI_COMMIT_REF_SLUG`, but it keeps up to 63 characters. Use the rule in `.branch-key` in all your CI systems, so that they make the same key from one branch name.
 - **Cleanup.** The `preview-start` job starts the `preview/mr-<IID>` environment and names `preview-stop` as its `on_stop` job. GitLab runs the stop job when the merge request is merged or closed. The stop job must have the same rules as the start job. `when: manual` also lets a reviewer stop the preview from the environment page.
 - **Second guard.** `auto_stop_in: 1 day` makes GitLab run the stop job after one day. The GitLab worker for this runs one time each hour. The preview TTL of 1440 minutes does the same in the cluster.
 - **Concurrency.** `interruptible: true` with `auto_cancel: on_new_commit: interruptible` cancels the build and test jobs of an older pipeline after a new push. `resource_group` lets only one start or stop job run for each merge request at a time. To run the newest pipeline first, set the `process_mode` of the group to `newest_first` with the [resource groups API](https://docs.gitlab.com/api/resource_groups/).
@@ -489,7 +501,7 @@ In flow 1, `mirrord ci start` starts the service in the runner and connects it t
 | The tests get answers from staging, not from the service in the runner | The header value is not the session key. Make sure the tests send `mirrord-session=$MIRRORD_KEY` and the filter uses `{{ key }}`. If the request passes through other services first, make sure they forward `baggage`. |
 | The CI API key fails after a license change | Some operator versions check the key against the operator license. Run `mirrord ci api-key` again and update the variable. |
 | `ErrImagePull` on the preview pod | The cluster cannot pull the preview image. Push it to the registry that the target already pulls from. |
-| The preview is still there after the merge request closed | The stop job did not run. Stop the environment from the environments page of the project, or run `mirrord preview stop -k mr-<IID> -n staging`. Make sure both jobs have the same rules. |
+| The preview is still there after the merge request closed | The stop job did not run. Stop the environment from the environments page of the project, or run `mirrord preview stop -k <key> -t deployment/orders -n staging`. Make sure both jobs have the same rules. |
 | A new comment appears on each push | The job did not find the earlier comment. Make sure the comment starts with the marker and the token has the `api` scope. |
 | `401` or `403` from the notes API | The project access token expired, has the wrong scope, or has a role that is too low. Make a new token. |
 | The service fails in the runner and the job log shows nothing | `mirrord ci start` writes the service output to files. Open the `mirrord-logs/` artifact of the job. |
