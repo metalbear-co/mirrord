@@ -62,6 +62,8 @@ pub struct IntproxyClient<T = DirectTransport> {
     replica_filter: Option<ReplicaId>,
     /// The encoded [`IntproxySubscriptionOptions`], sent on every registration attempt.
     subscription_options: Option<String>,
+    /// Whether the connection is pinned to [`SessionsManagerConnectInfo::assigned_replica`].
+    pinned_by_selection: bool,
     transport: T,
 }
 
@@ -83,6 +85,7 @@ impl<T: SessionsManagerTransport> IntproxyClient<T> {
         connect_info: SessionsManagerConnectInfo,
         transport: T,
     ) -> Result<Self, SessionsManagerClientError> {
+        let pinned_by_selection = connect_info.assigned_replica.is_some();
         let (replica_filter, agent_selector) = match connect_info.assigned_replica {
             Some(replica) => (Some(replica), None),
             None => (connect_info.replica_filter, connect_info.agent_selector),
@@ -104,6 +107,7 @@ impl<T: SessionsManagerTransport> IntproxyClient<T> {
             },
             replica_filter,
             subscription_options,
+            pinned_by_selection,
             transport,
         })
     }
@@ -179,6 +183,7 @@ impl<T: SessionsManagerTransport> IntproxyClient<T> {
                     agent_replica_filter: self.replica_filter.clone(),
                 },
                 options: self.subscription_options.clone(),
+                ends_when_gone: self.pinned_by_selection,
             },
             false,
         );
@@ -210,8 +215,11 @@ mod tests {
     use tokio::time::Instant;
 
     use super::{IntproxyClient, SessionsManagerConnectInfo};
+    use futures::StreamExt;
+
     use crate::{
-        control_plane::ControlPlaneEventStream, error::SessionsManagerClientError,
+        control_plane::{ControlPlaneEvent, ControlPlaneEventStream},
+        error::SessionsManagerClientError,
         transport::SessionsManagerTransport,
     };
 
@@ -317,6 +325,65 @@ mod tests {
         IntproxyIdentity {
             user_session_id,
             intproxy_connection_id: uuid::Uuid::new_v4().to_string(),
+        }
+    }
+
+    /// Sends `gone` on every registration, and nothing after it.
+    #[derive(Clone)]
+    struct GoneTransport;
+
+    impl SessionsManagerTransport for GoneTransport {
+        async fn subscribe_assignments(
+            &self,
+            _scope: &ServiceScope,
+            _subscription: &AssignmentSubscription,
+            _subscription_options: Option<&str>,
+        ) -> Result<ControlPlaneEventStream, SessionsManagerClientError> {
+            let events = futures::stream::iter([Ok(ControlPlaneEvent::Gone)])
+                .chain(futures::stream::pending());
+            let (_activity_tx, activity_rx) = tokio::sync::watch::channel(Instant::now());
+            Ok(ControlPlaneEventStream::new(Box::pin(events), activity_rx))
+        }
+
+        async fn connect_data_plane<E: ProtocolEndpoint + Send + Unpin + 'static>(
+            &self,
+            _assignment: ConnectionAssignment,
+        ) -> Result<OperatorConnection<E>, SessionsManagerClientError> {
+            unreachable!("no assignment is sent")
+        }
+    }
+
+    /// `gone` ends a connection pinned to the task its session's selection reached. A replica the
+    /// user named may get an agent later, so a connection pinned to it keeps waiting.
+    #[tokio::test(start_paused = true)]
+    async fn gone_ends_only_a_connection_pinned_by_selection() {
+        let replica = ReplicaId::new("task-a");
+        for (assigned_replica, replica_filter) in
+            [(Some(replica.clone()), None), (None, Some(replica.clone()))]
+        {
+            let pinned_by_selection = assigned_replica.is_some();
+            let client = IntproxyClient::with_transport(
+                SessionsManagerConnectInfo {
+                    scope: ServiceScope {
+                        environment: "staging".to_owned(),
+                        service: "api".to_owned(),
+                    },
+                    user_session_id: "session".to_owned(),
+                    replica_filter,
+                    agent_selector: None,
+                    assigned_replica,
+                    login_url: None,
+                },
+                GoneTransport,
+            )
+            .unwrap();
+            let result = client
+                .next_assignment(Instant::now() + Duration::from_secs(5))
+                .await;
+            assert_eq!(
+                matches!(result, Err(SessionsManagerClientError::PinnedReplicaGone)),
+                pinned_by_selection,
+            );
         }
     }
 

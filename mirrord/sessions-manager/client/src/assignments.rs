@@ -42,13 +42,11 @@ impl ControlPlaneSubscription for AssignmentSubscription {
         match event {
             ControlPlaneEvent::Assignment(assignment) => Ok(Some(assignment)),
             ControlPlaneEvent::Superseded => Err(SessionsManagerClientError::Superseded),
-            // Reconnecting can't bring the pinned agent back, so the subscription ends here
-            // rather than waiting out its deadline for an assignment that never comes.
-            ControlPlaneEvent::Gone => match self {
-                Self::Intproxy { .. } => Err(SessionsManagerClientError::PinnedReplicaGone),
-                Self::Agent { .. } => Ok(None),
-            },
-            ControlPlaneEvent::Matched(_)
+            // A replica the user named may get an agent later, so the subscription registers
+            // again when the stream ends. See `AssignmentSubscriptionWithOptions` for the
+            // registrations that `gone` ends.
+            ControlPlaneEvent::Gone
+            | ControlPlaneEvent::Matched(_)
             | ControlPlaneEvent::Ended(_)
             | ControlPlaneEvent::Admission(_) => Ok(None),
         }
@@ -64,6 +62,13 @@ pub(crate) struct AssignmentSubscriptionWithOptions {
     /// [`SubscriptionOptions::encode`](mirrord_sessions_manager_protocol::SubscriptionOptions::encode)
     /// produces it, or [`None`] to send no header.
     pub(crate) options: Option<String>,
+    /// Set for a connection pinned to the task that its session's selection reached
+    /// ([`SessionsManagerConnectInfo::assigned_replica`]). `gone` then ends the subscription with
+    /// [`SessionsManagerClientError::PinnedReplicaGone`], since reconnecting can't bring that task
+    /// back.
+    ///
+    /// [`SessionsManagerConnectInfo::assigned_replica`]: crate::SessionsManagerConnectInfo::assigned_replica
+    pub(crate) ends_when_gone: bool,
 }
 
 impl ControlPlaneSubscription for AssignmentSubscriptionWithOptions {
@@ -87,7 +92,12 @@ impl ControlPlaneSubscription for AssignmentSubscriptionWithOptions {
         &self,
         event: ControlPlaneEvent,
     ) -> Result<Option<Self::Output>, SessionsManagerClientError> {
-        self.subscription.extract(event)
+        match event {
+            ControlPlaneEvent::Gone if self.ends_when_gone => {
+                Err(SessionsManagerClientError::PinnedReplicaGone)
+            }
+            event => self.subscription.extract(event),
+        }
     }
 }
 
