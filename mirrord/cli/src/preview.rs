@@ -3342,7 +3342,7 @@ mod tests {
             overrides.get(OsStr::new("MIRRORD_ACCEPT_INVALID_CERTIFICATES")),
             Some(&Cow::Owned(OsString::from("true")))
         );
-        assert!(overrides.get(OsStr::new("MIRRORD_TARGET")).is_none());
+        assert!(!overrides.contains_key(OsStr::new("MIRRORD_TARGET")));
 
         let mut set_by_command = HashMap::from([(
             OsStr::new("MIRRORD_ACCEPT_INVALID_CERTIFICATES"),
