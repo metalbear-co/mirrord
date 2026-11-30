@@ -10,13 +10,13 @@ tags: ["team", "enterprise"]
 
 [Factory](https://factory.ai) Droids write code changes on a developer laptop, in Factory cloud computers, and in CI with `droid exec`. To check a change to a microservice, a Droid needs the services, queues, and databases that the service talks to. Without them, the Droid can only check that the code compiles and that the unit tests pass.
 
-mirrord gives the Droid that connection. The Droid runs the changed service on its own machine, and mirrord connects the process to a target in your staging cluster. The Droid then sends real requests, reads the real results, and fixes what breaks. Nothing is deployed. Each Droid session steals only the requests that carry its own session key in a header, so other developers and agents continue to use staging.
+mirrord gives the Droid that connection. The Droid runs the changed service on its own machine, and mirrord connects the process to a target in your staging cluster. The Droid then sends real requests, reads the real results, and fixes what breaks. Nothing is deployed. Each Droid session steals only the requests that carry its own session key in the `baggage` header, so other developers and agents continue to use staging.
 
 A common alternative is a personal environment for each Droid session: a copy of the services, queues, and databases in a namespace, a separate cluster, or Docker Compose on the Droid machine. Each copy costs money and takes time to start, and it is not the same as staging. It often has old versions of the other services, test data, and mocks in place of the services that do not fit. With mirrord, all Droid sessions share one staging environment. Each session runs only the changed service, and it uses the real versions of all other services and data.
 
 ## How it works
 
-The Droid reads the instructions in `AGENTS.md`, picks a session key, and starts the service with `mirrord up`. mirrord connects to the mirrord Operator in the staging cluster, and the Operator starts a session on the staging target. The target continues to serve all requests, except the requests whose `x-mirrord-agent` header holds the key of the Droid session. mirrord sends those requests to the service that the Droid runs.
+The Droid reads the instructions in `AGENTS.md`, picks a session key, and starts the service with `mirrord up`. mirrord connects to the mirrord Operator in the staging cluster, and the Operator starts a session on the staging target. The target continues to serve all requests, except the requests whose `baggage` header holds `mirrord-session=` with the key of the Droid session. mirrord sends those requests to the service that the Droid runs.
 
 ![How a Factory Droid runs a change against staging with mirrord](../.gitbook/assets/factory-droid-flow.svg)
 
@@ -26,8 +26,8 @@ This guide targets a service in Kubernetes. mirrord can also target Amazon ECS t
 
 ## Prerequisites
 
-- The mirrord Operator in the staging cluster. The Operator lets many Droid sessions use the same target at the same time, each with its own header filter. It also controls access with Kubernetes RBAC, and it gives queue splitting, DB branching, and CI API keys for machine sessions.
-- A staging service with an HTTP endpoint that the Droid can reach, for example through an ingress. The ingress must forward the `x-mirrord-agent` header to the service. If the requests come through other services, those services must [propagate the header](../sharing-the-cluster/header-propagation.md).
+- The mirrord Operator in the staging cluster. The Operator lets many Droid sessions use the same target at the same time, each with its own session key. It also controls access with Kubernetes RBAC, and it gives queue splitting, DB branching, and CI API keys for machine sessions.
+- A staging service with an HTTP endpoint that the Droid can reach, for example through an ingress. The ingress must forward the [OpenTelemetry `baggage`](https://opentelemetry.io/docs/concepts/signals/baggage/) header to the service. If the requests come through other services, those services must [propagate the header](../sharing-the-cluster/header-propagation.md).
 - The source code of the service in the repository that the Droid works on.
 - A Linux or macOS machine with glibc for the Droid. The mirrord Linux binary does not work on Alpine or other musl images.
 
@@ -46,15 +46,12 @@ services:
     target:
       path: deployment/orders-api
       namespace: staging
-    http_filter:
-      header_filter: "^x-mirrord-agent: {{ key }}$"
     run:
       command: ["python3", "app.py"]
 ```
 
 - `context` is the name of the staging context in the kubeconfig. It keeps the session on staging after a context switch.
-- `{{ key }}` gets the value of `--key`, so each session steals only the requests with its own key. Without `--key`, `mirrord up` uses the OS username, so all Droids on the same machine image get the same key.
-- The header filter is a regular expression. The `^` and `$` anchors stop the filter for one key from also matching a longer key.
+- With no `http_filter`, mirrord steals the requests whose `baggage` header has `mirrord-session=<key>`, where `<key>` is the value of `--key`. Each session steals only the requests with its own key. Without `--key`, `mirrord up` uses the OS username, so all Droids on the same machine image get the same key.
 
 Then add this section to `AGENTS.md` at the root of the repository. Droids read `AGENTS.md` from the current directory up to the git root, and also accept `CLAUDE.md` ([AGENTS.md](https://docs.factory.com/docs/harness/agents-md)).
 
@@ -75,11 +72,11 @@ ALWAYS test a change to orders-api against staging with mirrord before you repor
 3. Start the service in the background, and save its process ID:
    `MIRRORD_PROGRESS_MODE=simple mirrord up --no-ui --key "$MIRRORD_KEY" > "/tmp/mirrord-up-$MIRRORD_KEY.log" 2>&1 & echo $! > "/tmp/mirrord-up-$MIRRORD_KEY.pid"`
 4. Wait until the service listens on port 8080. Read `/tmp/mirrord-up-$MIRRORD_KEY.log` if it does not start.
-5. Test the change with requests to https://orders.staging.example.com that carry the header `x-mirrord-agent: $MIRRORD_KEY`.
+5. Test the change with requests to https://orders.staging.example.com that carry the header `baggage: mirrord-session=$MIRRORD_KEY`.
    Read the answers and the service logs, and fix the code until the result is correct.
 6. Stop the session: `kill -INT "$(cat "/tmp/mirrord-up-$MIRRORD_KEY.pid")"`. Do not leave it running.
 
-- Every request you send must carry your header. Requests without it go to the deployed service.
+- Every request you send must carry your `baggage` header. Requests without it go to the deployed service.
 - NEVER target a production cluster.
 - NEVER use `--mode replace`. It sends the traffic of all users to your process.
 - After two failures to start mirrord, stop and report the error. Do not retry in a loop.
@@ -319,7 +316,7 @@ To install the skills as files, see [Agent Skills for mirrord](./ai-skills-plugi
 
 - **Each Droid session needs its own key.** Sessions with different keys can target the same service at the same time. Sessions with the same key get each other's requests.
 - **The session ends with mirrord.** The session ends when the Droid stops `mirrord up`, or when the instance or the CI job stops.
-- **Nothing is deployed.** The staging target continues to serve all requests without the header.
+- **Nothing is deployed.** The staging target continues to serve all requests without the session key.
 - **Queues and databases need their own setup.** `mirrord up` splits queues with the session key when the Operator has [queue splitting](../sharing-the-cluster/queue-splitting.md) for the target. For databases, use [DB branching](../sharing-the-cluster/db-branching.md).
 - **Laptop sessions use the seat of the developer.** When `MIRRORD_CI_API_KEY` is set, `mirrord up` starts machine sessions, which do not take up seats.
 
@@ -334,7 +331,7 @@ To install the skills as files, see [Agent Skills for mirrord](./ai-skills-plugi
 | `Secret name is reserved by the managed computer runtime.` | Factory reserves this name. Use another name, for example `MY_` plus the name. |
 | `... is forbidden: User "system:serviceaccount:..." cannot ...` | The agent identity does not have the permission. Bind it to `mirrord-operator-ci`, and give it `get` on the target deployment and `list` on pods. |
 | `executable "gke-gcloud-auth-plugin" not found` or a similar error. | The kubeconfig uses an auth plugin that is not installed. Use a kubeconfig with a service account token. |
-| The staging service, not the Droid, answers the request. | The service does not run yet, or the header does not match. Wait until the service listens on port 8080, and check the key and the header name. Also check that the ingress forwards the header. |
+| The staging service, not the Droid, answers the request. | The service does not run yet, or the header does not match. Wait until the service listens on port 8080, and check the key in the `baggage` header. Also check that the ingress forwards the header. |
 | `droid exec` passes, but the report says that the test failed. | `droid exec` exits with 0 when the Droid finishes. Check the first line of `droid-report.md` in a later step. |
 | `droid exec` stops with a permission error. | The autonomy level is too low for mirrord. Use `--auto medium`. |
 
@@ -352,7 +349,7 @@ A Droid on a laptop uses the seat of the developer. Sessions in Factory cloud co
 
 ### Can many Droids use the same staging service at the same time?
 
-Yes. Give each Droid session a different key. Each session then steals only the requests with its own header, and the staging service serves all other requests.
+Yes. Give each Droid session a different key. Each session then steals only the requests with its own key, and the staging service serves all other requests.
 
 ### Why can the setup script not write the kubeconfig?
 

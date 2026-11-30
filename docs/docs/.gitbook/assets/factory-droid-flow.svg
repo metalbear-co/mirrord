@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 590" width="1200" height="590" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">mirrord with a Factory Droid</title>
-  <desc id="d">A Factory Droid runs on a laptop, a Factory computer, or a CI runner. The Droid starts the changed service with mirrord up and a session key KEY, and the service connects to the mirrord operator in the staging cluster. Requests with KEY and outgoing calls go through the operator. The Droid then sends a request with the header x-mirrord-agent and KEY to the ingress or gateway of the staging cluster. The gateway sends the request to the mirrord agent at the target pod. The agent sends the requests with KEY through the operator to the changed service on the Droid machine, and all other requests to the deployed service. The changed service sends its outgoing calls through the operator to the mirrord agent, and the agent sends them from the target pod to the APIs, queues, and databases in the cluster.</desc>
+  <desc id="d">A Factory Droid runs on a laptop, a Factory computer, or a CI runner. The Droid starts the changed service with mirrord up and a session key KEY, and the service connects to the mirrord operator in the staging cluster. Requests with KEY and outgoing calls go through the operator. The Droid then sends a request with the header baggage: mirrord-session=KEY to the ingress or gateway of the staging cluster. The gateway sends the request to the mirrord agent at the target pod. The agent sends the requests with KEY through the operator to the changed service on the Droid machine, and all other requests to the deployed service. The changed service sends its outgoing calls through the operator to the mirrord agent, and the agent sends them from the target pod to the APIs, queues, and databases in the cluster.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#232141"/>
@@ -78,8 +78,8 @@
   <line x1="110" y1="230" x2="110" y2="296" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
   <text x="120" y="268" font-size="12.5" fill="#333344" text-anchor="start" font-family="Menlo, Consolas, monospace">1. mirrord up --key KEY</text>
   <line x1="320" y1="200" x2="556" y2="200" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="422" y="166" font-size="12.5" fill="#333344" text-anchor="middle">2. request with</text>
-  <text x="422" y="184" font-size="12.5" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">x-mirrord-agent: KEY</text>
+  <text x="440" y="166" font-size="12.5" fill="#333344" text-anchor="middle">2. request with</text>
+  <text x="440" y="184" font-size="11" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">baggage: mirrord-session=KEY</text>
   <line x1="760" y1="200" x2="836" y2="200" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
   <line x1="940" y1="250" x2="940" y2="296" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
   <text x="950" y="279" font-size="12.5" fill="#333344" text-anchor="start">all other requests</text>
