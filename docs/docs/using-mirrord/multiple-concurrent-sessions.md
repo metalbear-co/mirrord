@@ -186,7 +186,7 @@ All the [limitations of workloads outside Kubernetes](beyond-kubernetes/README.m
 This feature requires at least mirrord version 3.293.0, and the Operator 3.240.0 or later.
 {% endhint %}
 
-A service whose serverless target sets `tag_filter` or `jq_filter` is **task-driven**: instead of one local process, `mirrord up` starts one for every task whose AWS Batch job tags match, including the tasks that start later. Each local process starts with its task's environment, with the task's arguments appended to `run.command`, and is stopped when its task ends. A local process exiting doesn't stop the run, and a run with only task-driven services lasts until you stop it.
+A service whose serverless target sets `tag_filter` or `jq_filter` is **task-driven**: instead of one local process, `mirrord up` starts one for every task whose AWS Batch job tags match, including the tasks that start later. Each local process starts with its task's environment, with the task's arguments appended to `run.command`, and is stopped when its task ends. The arguments are everything after the task's program, a script path included, so for a task that runs `python generate.py`, `run.command` is `["python"]`. A local process exiting doesn't stop the run, and a run with only task-driven services lasts until you stop it.
 
 ```yaml
 common:
@@ -199,7 +199,7 @@ services:
       tag_filter:
         company_id: "^1234$"
     run:
-      command: ["python", "generate.py"]
+      command: ["python"]
 ```
 
 With `replace_task: true` on the service, a matching task doesn't run its own code: the local process runs in its place, and the task ends with the local process's exit code. See [Replacing jobs](beyond-kubernetes/aws-batch.md#replacing-jobs) for what the job definition needs, and for the exit codes.

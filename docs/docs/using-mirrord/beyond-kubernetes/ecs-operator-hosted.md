@@ -142,7 +142,7 @@ kubectl auth can-i list pods -A \
 ## Make the EKS API server reachable from ECS
 
 {% hint style="info" %}
-When the cluster's API server endpoint is public, a task with a route to the internet reaches it without any of this section: a public IP (`assignPublicIp: ENABLED` on Fargate, in subnets that route to an internet gateway), or a NAT gateway. If the endpoint limits public access to some CIDR ranges, include the tasks' public addresses. The rest of this section is for tasks that must use the private endpoint.
+When the cluster's API server endpoint is public, a task with a route to the internet reaches it without any of this section: a public IP (`assignPublicIp: ENABLED` on Fargate, in subnets that route to an internet gateway), or a NAT gateway. If the endpoint limits public access to some CIDR ranges, include the tasks' public addresses. When private access is enabled too, tasks in the cluster's VPC resolve the endpoint to the private one, whatever their route. The rest of this section is for tasks that use the private endpoint.
 {% endhint %}
 
 The ECS task connects to the cluster's **private** API server endpoint over the Transit Gateway. The private endpoint is a set of network interfaces EKS places in the cluster VPC's subnets; they carry the cluster security group. You only need to do this once per ECS VPC.

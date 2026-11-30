@@ -31,6 +31,7 @@ At a glance, the setup is:
 2. An AWS Batch compute environment on Fargate or EC2. Batch on EKS and multi-node parallel jobs aren't supported.
 3. An application image based on glibc 2.30 or later, and not on musl, such as Alpine. See [Application container requirements](README.md#application-container-requirements).
 4. A job role on the job definition: `jobRoleArn` with `containerProperties`, or `taskRoleArn` with `ecsProperties`.
+5. A writable `/tmp` in the application container. If the job definition sets `readonlyRootFilesystem`, mount a volume at `/tmp`.
 
 Throughout this guide, replace:
 
@@ -164,7 +165,7 @@ A job authenticates as its job role, the way an ECS task authenticates as its ta
 
 1. [Grant the ECS task access](ecs-operator-hosted.md#grant-the-ecs-task-access), once per cluster.
 2. [Map the job role into the cluster](ecs-operator-hosted.md#map-the-ecs-task-role-into-the-cluster), with `--principal-arn <JOB_ROLE_ARN>`.
-3. Make the EKS API server reachable from the compute environment's subnets. When the cluster's endpoint is public, the jobs need only a route to the internet: on Fargate, `"assignPublicIp": "ENABLED"` in the job definition's `networkConfiguration`, with the compute environment in subnets that route to an internet gateway, or else a NAT gateway for the compute environment's subnets. The same route lets them pull images from Amazon ECR. If the endpoint limits public access to some CIDR ranges, include the jobs' public addresses. When the jobs must use the private endpoint, follow [Make the EKS API server reachable from ECS](ecs-operator-hosted.md#make-the-eks-api-server-reachable-from-ecs).
+3. Make the EKS API server reachable from the compute environment's subnets. When the cluster's endpoint is public, the jobs need only a route to the internet: on Fargate, `"assignPublicIp": "ENABLED"` in the job definition's `networkConfiguration`, with the compute environment in subnets that route to an internet gateway, or else a NAT gateway for the compute environment's subnets. The same route lets them pull images from Amazon ECR. If the endpoint limits public access to some CIDR ranges, include the jobs' public addresses. When private access is enabled too, jobs in the cluster's VPC resolve the endpoint to the private one, whatever their route. When the jobs use the private endpoint, follow [Make the EKS API server reachable from ECS](ecs-operator-hosted.md#make-the-eks-api-server-reachable-from-ecs).
 4. Add the connection variables, whose values [Add the connection variables](ecs-operator-hosted.md#add-the-connection-variables) shows how to collect, to the application container's `environment`: `containerProperties.environment`, or the `environment` of the application container in `ecsProperties`. Then register the new job definition revision.
 
 ### A complete job definition
@@ -250,10 +251,10 @@ services:
       tag_filter:
         company_id: "^1234$"
     run:
-      command: ["python", "generate.py"]
+      command: ["python"]
 ```
 
-Each local process starts with its job's environment, and with the job's arguments appended to `run.command`, and is stopped when its job ends. The jobs still run their own code. See [Tasks selected by tags](../multiple-concurrent-sessions.md#tasks-selected-by-tags).
+Each local process starts with its job's environment, and with the job's arguments appended to `run.command`, and is stopped when its job ends. The arguments are everything after the job's program, a script path included: for a job that runs `python generate.py --id 1234`, they are `generate.py --id 1234`, so `run.command` is `["python"]`. The jobs still run their own code. See [Tasks selected by tags](../multiple-concurrent-sessions.md#tasks-selected-by-tags).
 
 The job's arguments are part of the local process's command line, so other users of your machine can read them, for example with `ps`. If the arguments carry secrets, don't run `mirrord up` on a shared machine.
 
@@ -273,7 +274,7 @@ services:
         company_id: "^1234$"
     replace_task: true
     run:
-      command: ["python", "generate.py"]
+      command: ["python"]
 ```
 
 Only jobs that turn on admission are replaced. Add it to the application container's `environment`:
@@ -343,6 +344,7 @@ The bootstrap prints only its errors by default. With `MIRRORD_LOG=warn` in the 
 | --- | --- |
 | mirrord waits, and no job matches | The job's tags don't match the filters, the job's bootstrap is older than 3.240.0, or the Operator's role lacks `batch:DescribeJobs` ([Let the Operator read job tags](#let-the-operator-read-job-tags)). |
 | A matched job runs its own code with `replace_task` | The job definition doesn't set `MIRRORD_REMOTE_ADMISSION`, or the job started before `mirrord up`. |
+| `Read-only file system` or `Permission denied` under `/tmp` | The application container has no writable `/tmp` ([Prerequisites](#prerequisites)). |
 | Every job with admission on waits about 4 seconds before it starts | Admission is on, but the job can't reach the Operator, or the Operator is older than 3.240.0. mirrord gives up on the answer a second before `MIRRORD_REMOTE_ADMISSION_TIMEOUT`. |
 | Every job runs without mirrord, and its log shows an error of the mirrord companion right after the job starts | The companion failed at once, for example because of a typo in the host of `MIRRORD_OPERATOR_API_URL`, or a `MIRRORD_OPERATOR_API_CA_DATA` of another cluster. The job then starts its application without mirrord, at once, whether admission is on or not. [Connecting ECS to the Operator](ecs-operator-hosted.md#troubleshooting) lists the companion's errors. |
 | A replaced job ends with `214` | The session was lost before the local process exited ([Exit codes](#exit-codes)). |
