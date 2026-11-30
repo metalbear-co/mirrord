@@ -100,6 +100,7 @@ impl<T: SessionsManagerTransport> TaskWatcher<T> {
         let options = IntproxySubscriptionOptions {
             agent_selector: Some(agent_selector),
             watch: Some(Watch { replace }),
+            task_owner: false,
         }
         .encode();
         let subscription = WatchSubscription {

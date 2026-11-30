@@ -30,11 +30,20 @@ const VERDICTS_QUEUE_CAPACITY: usize = 8;
 ///
 /// Dropping the client shuts the control plane down.
 pub struct AgentClient {
-    receiver: mpsc::Receiver<Connection<Agent>>,
+    receiver: mpsc::Receiver<AssignedConnection>,
     /// Handed out once by [`Self::take_gate`], and only to a client started with a gate.
     gate: Option<AgentGate>,
     cancellation: CancellationToken,
     task: Option<JoinHandle<Result<(), SessionsManagerClientError>>>,
+}
+
+/// A data-plane connection the sessions-manager assigned to the agent, with what its assignment
+/// said about the intproxy on the other end.
+pub struct AssignedConnection {
+    pub connection: Connection<Agent>,
+    /// The intproxy registered as an owner connection of the agent's replaced task
+    /// ([`ConnectionAssignment::task_owner`]).
+    pub task_owner: bool,
 }
 
 /// The admission gate of an agent whose task's application waits before `main` for a verdict.
@@ -230,12 +239,13 @@ impl AgentClient {
     fn spawn_upgrade_task<T: SessionsManagerTransport>(
         dataplane_upgrades: &mut JoinSet<(
             AssignmentId,
-            Result<Connection<Agent>, SessionsManagerClientError>,
+            Result<AssignedConnection, SessionsManagerClientError>,
         )>,
         transport: T,
         assignment: ConnectionAssignment,
     ) {
         let assignment_id = assignment.assignment_id.clone();
+        let task_owner = assignment.task_owner;
         dataplane_upgrades.spawn(async move {
             let deadline = tokio::time::Instant::now() + transport.connect_timeout();
             let result = with_deadline(
@@ -244,7 +254,10 @@ impl AgentClient {
             )
             .await
             .flatten()
-            .map(Connection::from_channel);
+            .map(|channel| AssignedConnection {
+                connection: Connection::from_channel(channel),
+                task_owner,
+            });
             (assignment_id, result)
         });
 
@@ -252,7 +265,7 @@ impl AgentClient {
         warn_if_threshold_reached(depth, "upgrades are accumulating");
     }
 
-    pub async fn recv(&mut self) -> Option<Connection<Agent>> {
+    pub async fn recv(&mut self) -> Option<AssignedConnection> {
         self.receiver.recv().await
     }
 
@@ -307,11 +320,11 @@ enum QueueSendError {
 
 /// Sends established data-plane connections to the control-plane consumer.
 struct QueueSender {
-    sender: mpsc::Sender<Connection<Agent>>,
+    sender: mpsc::Sender<AssignedConnection>,
 }
 
 impl QueueSender {
-    fn try_send(&self, connection: Connection<Agent>) -> Result<(), QueueSendError> {
+    fn try_send(&self, connection: AssignedConnection) -> Result<(), QueueSendError> {
         match self.sender.try_send(connection) {
             Ok(()) => {
                 // `capacity()` is permits still free, so what's occupied is what's queued.
