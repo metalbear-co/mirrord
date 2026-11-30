@@ -222,6 +222,7 @@ Common configuration options, applied to all defined services. Currently the fol
 - [`operator`](https://metalbear.com/mirrord/docs/config/options#root-operator)
 - [`telemetry`](https://metalbear.com/mirrord/docs/config/options#root-telemetry)
 - [`context`](https://metalbear.com/mirrord/docs/config/options#root-kube_context)
+- [`preview`](#preview), for `mirrord preview up`
 
 All fields map directly to their `mirrord.json` counterparts.
 
@@ -233,7 +234,7 @@ A map from service ids to a `ServiceConfig`. Each entry in this map defines and 
 
 Specifies the target of the session. Has 2 fields: `path` and `namespace`, which map directly to their `mirrord.json` counterparts.
 
-When `path` is omitted, `mirrord up` infers it from the service id (the key in the `services` map) by searching the cluster for a deployment, statefulset, rollout, or pod with that name. If a match is found, it's used automatically, otherwise `mirrord up` prompts you to pick a namespace and workload, and offers to save the choice back to `mirrord-up.yaml` so future runs skip the prompt.
+When `path` is omitted, `mirrord up` infers it from the service id (the key in the `services` map) by searching the cluster for a deployment, statefulset, rollout, or pod with that name. If a match is found, it's used automatically, otherwise `mirrord up` prompts you to pick a namespace and workload, and offers to save the choice back to `mirrord-up.yaml` so future runs skip the prompt. Without a terminal to prompt in, such as when an IDE runs it, `mirrord up` fails instead and names the service.
 
 To run a service without a target (outgoing traffic only), set `target: none`.
 
@@ -286,6 +287,45 @@ Only applies in `split` and `mirror` modes. A service in `replace` mode receives
 ##### `services.*.ignore_ports`
 
 List of ports that should be ignored in incoming traffic. Maps directly to [`feature.network.incoming.ignore_ports`](https://metalbear.com/mirrord/docs/config/options#feature-network-incoming)
+
+##### `preview`
+
+Settings of the service's Preview Environment, for `mirrord preview up`. The block exists under
+`common`, for every service, and under a service, which takes precedence setting by setting.
+`mirrord up` ignores it.
+
+- `autoscale`: scale the preview's pods the way the target scales, by copying the target's
+  `HorizontalPodAutoscaler`. Maps to
+  [`feature.preview.autoscale`](https://metalbear.com/mirrord/docs/config/options#feature-preview-autoscale):
+  `false` (the default) runs 1 pod, `true` copies the target's autoscaler from 1 pod up to its
+  maximum, and `{ min: 4, max: 12 }` or `{ max: 12 }` copies it within these bounds.
+
+```yaml
+common:
+  preview:
+    autoscale: true                  # every service copies its target's autoscaler
+
+services:
+  apisvc:
+    run:
+      command: ["node", "app.js"]
+    preview:
+      autoscale: { min: 4, max: 12 } # apisvc overrides common
+  worker:
+    run:
+      command: ["python", "worker.py"]
+    preview:
+      autoscale: false               # worker runs 1 pod
+```
+
+A service with `sync` runs 1 pod whatever `common` says, and `mirrord preview sync` says so;
+its own `preview.autoscale` is an error. Requires operator 3.240.0 or later and CLI 3.292.0 or
+later.
+
+Under `common`, a service whose target has no autoscaler runs 1 pod, and `mirrord preview up`
+says so. Under a service, such a target fails that service's preview. When a target autoscales
+and its preview doesn't, `mirrord preview up` prints a hint naming the service and the setting.
+See [Autoscaling Like the Target](../use-cases/preview-environments.md#autoscaling-like-the-target).
 
 ##### `services.*.config_patch`
 
