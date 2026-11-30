@@ -8,11 +8,11 @@ tags: ["enterprise"]
 
 # Test Claude Ship Pull Requests Against Staging
 
-[Claude Ship](https://code.claude.com/docs/en/claude-ship) reviews, fixes, and approves pull requests on GitHub. Claude Code Review reads the diff and the code around it. PR Steward reads failed checks and review comments, and pushes fixes. Claude Approvals decides who must approve. No part of Claude Ship runs the change against the services, queues, and databases that it talks to.
+[Claude Ship](https://code.claude.com/docs/en/claude-ship) reviews, fixes, and approves pull requests on GitHub. Claude Code Review reads the diff and the code around it. PR Steward reads failed checks and review comments, and pushes fixes. Claude Approvals decides who must approve. No part of Claude Ship runs the change against the services, queues, and databases that it talks to. A change can pass review and still fail when it meets the deployed services.
 
-mirrord adds that part as a pull request check. The check starts the changed services on the CI runner, and mirrord connects each process to its deployment in your staging cluster. A test then sends real requests with the run's session key. The changed services get only the requests and queue messages with that key, and they call the real services, queues, and databases in staging. Nothing is built or deployed.
+This guide adds that part with a pull request check that uses mirrord. The check starts the changed services on the CI runner. mirrord runs each process as if it were the service's pod in staging: the process gets the pod's environment, and its outgoing calls leave from the pod. A test sends requests with the run's session key to the staging endpoint, and mirrord sends the requests and queue messages with that key to the changed services. In effect, the check tests the pull request's version of each service in staging. Nothing is built or deployed.
 
-When the check fails, PR Steward reads the real failure, pushes a fix, and the check runs again on the fix. Other developers, agents, and pull requests keep using staging at the same time, because each run uses its own session key.
+When the check fails, PR Steward reads the real failure, pushes a fix, and the check runs again on the fix. Other agents keep using staging at the same time, because each run uses its own session key.
 
 ## How it works
 
@@ -20,7 +20,9 @@ When the check fails, PR Steward reads the real failure, pushes a fix, and the c
 - A ruleset on the default branch makes the check a required status check.
 - PR Steward reads the check's log when the check fails. A `CLAUDE.md` file tells Code Review and PR Steward what the check does.
 
-Claude Approvals does not read CI results. Its policy file cannot require the check. Keep the two gates separate: GitHub requires the mirrord check, and the policy file decides who must approve.
+![How the mirrord check tests a pull request against staging](../.gitbook/assets/claude-ship-staging-flow.svg)
+
+Claude Approvals decides who must approve a pull request, and whether Claude can approve it. Its rules read facts about the pull request, such as the changed paths and the author, and the results of Code Review and of custom classifiers. They cannot read CI results, so the policy file cannot require the mirrord check. Keep the two gates separate: GitHub requires the mirrord check, and the policy file decides who must approve.
 
 {% hint style="info" %}
 This guide targets services in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
@@ -30,7 +32,7 @@ This guide targets services in Kubernetes. mirrord can also target Amazon ECS ta
 
 - A Claude Team or Enterprise organization with Claude Ship, and the Claude GitHub App on the repository ([Claude docs](https://code.claude.com/docs/en/pr-steward-setup)).
 - The mirrord Operator in the staging cluster, on the Enterprise plan or the 7-day trial. The check needs a CI API key, and only the Enterprise plan has CI API keys. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md).
-- A staging endpoint that the GitHub runner can reach, for example a public ingress or load balancer.
+- A way for the test to reach staging: an ingress or load balancer that the GitHub runner can reach, or a port forward from the runner to the Service. See [the hint in step 3](#3-add-the-check).
 - Services that forward the `baggage` header on their HTTP calls and queue messages, so that the session key reaches every hop. See [Header propagation](../sharing-the-cluster/header-propagation.md).
 - For services that consume a queue: [queue splitting](../sharing-the-cluster/queue-splitting.md) for the queue, set up in the Operator.
 
@@ -38,15 +40,13 @@ This guide targets services in Kubernetes. mirrord can also target Amazon ECS ta
 
 The workflow needs a Kubernetes identity and a CI API key. Sessions with a CI API key are machine sessions, and they do not take seats.
 
-1. Give the workflow access to the cluster. On GKE, use Workload Identity Federation for GitHub Actions, with a provider that accepts only tokens from your repository. On other clusters, store a kubeconfig for a service account as a repository secret. The identity needs the `mirrord-operator-ci` ClusterRole, `get` on the target deployments, and `list` on their pods. To make the ServiceAccount and the binding, see [Cluster Access for CI](../use-cases/preview-environments-in-ci.md#cluster-access-for-ci). For the Operator roles, see [Security](../managing-mirrord/security.md#how-do-i-configure-role-based-access-control-for-mirrord-for-teams).
+1. Give the workflow access to the cluster. Store a kubeconfig for a service account, base64-encoded, as the repository secret `KUBECONFIG_DATA`. The identity needs the `mirrord-operator-ci` ClusterRole, `get` on the target deployments, and `list` on their pods. To make the ServiceAccount and the binding, see [Cluster Access for CI](../use-cases/preview-environments-in-ci.md#cluster-access-for-ci). For the Operator roles, see [Security](../managing-mirrord/security.md#how-do-i-configure-role-based-access-control-for-mirrord-for-teams).
 
 2. Make a CI API key:
 
    ```sh
-   MIRRORD_PROGRESS_MODE=dumb mirrord ci api-key
+   mirrord ci api-key
    ```
-
-   Without a terminal, the default progress mode prints nothing. `MIRRORD_PROGRESS_MODE=dumb` prints the key as a plain line.
 
 3. Add the key as the repository secret `MIRRORD_CI_API_KEY`.
 
@@ -76,7 +76,7 @@ services:
       command: ["node", "index.js"]
 ```
 
-- Each service runs in `split` mode. With no `http_filter`, mirrord steals only the requests whose `baggage` header has `mirrord-session=<key>`.
+- Each service runs in `split` mode by default: mirrord steals the requests whose `baggage` header has `mirrord-session=<key>`, and the deployed service keeps all other requests.
 - `shipping` gets only the Kafka messages whose headers carry the same key, when the Operator has a split config for it. All other messages go to the deployed `shipping`.
 - `run.directory` is relative to the directory of the file.
 - Services that the file does not list keep running in staging. The changed services call them there.
@@ -94,7 +94,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   e2e:
@@ -116,15 +115,12 @@ jobs:
           npm ci --prefix services/orders
           npm ci --prefix services/shipping
 
-      - uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
-
-      - uses: google-github-actions/get-gke-credentials@v2
-        with:
-          cluster_name: staging
-          location: us-central1-c
+      - name: Configure cluster access
+        env:
+          KUBECONFIG_DATA: ${{ secrets.KUBECONFIG_DATA }}
+        run: |
+          echo "$KUBECONFIG_DATA" | base64 -d > "$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
 
       - uses: metalbear-co/setup-mirrord@v1
 
@@ -168,6 +164,18 @@ Change the services, the readiness lines, the endpoint, and the log lines for yo
 - The test sends every request with the header `baggage: mirrord-session=$SESSION_KEY`.
 - The deployed services also pass the test. The step "Check that the pull request's services handled the test" fails the check when the changed services did not get the requests or the messages. Make each service log one line for each request or message that it handles, with the `baggage` value.
 - The step "Show the service logs" puts the output of the changed services in the check's log. PR Steward reads it.
+
+{% hint style="info" %}
+If staging has no endpoint that the runner can reach, forward a port to the Service, and send the test there. mirrord sends the requests with the key to the changed service:
+
+```yaml
+      - name: Run the test
+        run: |
+          kubectl -n staging port-forward service/orders 8080:80 &
+          sleep 5
+          ORDERS_URL=http://localhost:8080 node test/e2e.mjs
+```
+{% endhint %}
 
 {% hint style="warning" %}
 If the test changes or deletes data that other people need, give each run its own copy of the database with [DB branching](../sharing-the-cluster/db-branching.md). Tests that only add and read their own data can use the shared database.
