@@ -184,7 +184,12 @@ fn short_headers(headers: Vec<(String, String)>) -> Vec<(String, String)> {
     headers
         .into_iter()
         .take(MAX_HEADERS)
-        .map(|(name, value)| (name, short(value, MAX_HEADER_CHARS)))
+        .map(|(name, value)| {
+            (
+                short(name, MAX_HEADER_CHARS),
+                short(value, MAX_HEADER_CHARS),
+            )
+        })
         .collect()
 }
 
