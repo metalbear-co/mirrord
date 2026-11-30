@@ -4,8 +4,9 @@
 //! The server speaks MCP over stdio: the agent's harness spawns `mirrord mcp` and exchanges
 //! JSON-RPC messages over its stdin/stdout, so nothing else may ever be written to stdout (logs go
 //! to stderr). It exposes:
-//! - the tools in [`tools`], answered offline from what is compiled into this binary: the
-//!   [`corpus`] of docs and skills of the checkout it was built from, and the config schemas;
+//! - the tools in [`tools`]. Most are answered offline from what is compiled into this binary: the
+//!   [`corpus`] of docs and skills of the checkout it was built from, and the config schemas. The
+//!   tools in [`tools::replay`] talk to a session on this machine;
 //! - the `mirrord://info` resource, which gives the version of this mirrord installation;
 //! - every skill, as a prompt and as a `mirrord://skills/<name>` resource;
 //! - every docs page, as a `mirrord://docs/<path>` resource;
@@ -68,6 +69,11 @@ what an option does, which values it takes or which mirrord plan it needs, call 
 
 To answer a question about mirrord, search the docs with `search_docs` and read the pages it finds \
 with `read_doc`, rather than answering from memory.
+
+After you change a handler of an application that runs under mirrord, check the change against a \
+request that its session already received: find it with `list_captured_requests` and send it again \
+with `replay_request`. Ask the user before you replay a request that isn't a `GET` or a `HEAD`, or \
+whose handler changes data.
 
 When mirrord fails, validate every config involved with `validate_config` before proposing a \
 fix, and propose one fix at a time.
