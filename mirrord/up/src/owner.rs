@@ -88,6 +88,9 @@ impl TaskOwners {
             replica_filter: None,
             agent_selector: None,
             assigned_replica: Some(replica.clone()),
+            // Only an intproxy builds its transport from the login. The owner connection always
+            // reconnects through `self.transport`, which already reaches the run's operator.
+            login_url: None,
         };
         let (opened_tx, opened_rx) = oneshot::channel();
         let (exit_tx, exit_rx) = oneshot::channel();

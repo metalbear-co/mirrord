@@ -1181,6 +1181,7 @@ fn service(entries: &[(&str, &str)], prepare: Option<PrepareConfig>) -> Subproce
         queues_origin: RequestOrigin::Config,
         task_driven: false,
         replace_task: false,
+        autoscale_origin: None,
     }
 }
 

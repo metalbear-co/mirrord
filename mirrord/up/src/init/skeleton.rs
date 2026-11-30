@@ -251,6 +251,7 @@ impl PickedService {
             config_patch: None,
             replace_task: false,
             sync: None,
+            preview: None,
         })
     }
 }
