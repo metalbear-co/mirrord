@@ -249,6 +249,11 @@ The `--force` flag makes repeat runs with the same key replace the existing prev
 
 - **TTL:** Set `ttl_mins` comfortably longer than your typical review session. The TTL is a leak guard, not the primary cleanup — the PR-close job is. Each push replaces the preview (see `--force` above), which also resets the TTL, but a preview on an untouched PR expires quietly once the TTL elapses; re-run the workflow to bring it back. If you want the preview to live exactly as long as the PR, set `"ttl_mins": "infinite"` and rely on the PR-close job for cleanup — just be aware there's no leak guard if that job ever fails to run.
 
+- **Idle previews:** Tests work against an [idle](preview-environments.md#auto-scaling-idle-mode) preview, but its first requests wait until its pods start. To skip that wait, run `mirrord preview wake` before the tests. It starts the pods and returns when they're ready. See [Waking Idle Previews](preview-environments.md#waking-idle-previews).
+  ```bash
+  mirrord preview wake -k "pr-${{ github.event.pull_request.number }}"
+  ```
+
 - **Cleanup:** Always run `mirrord preview stop` when the PR is closed. Use `|| true` so the job doesn't fail if the preview was already stopped or never started:
   ```bash
   mirrord preview stop -k "pr-${{ github.event.pull_request.number }}" || true

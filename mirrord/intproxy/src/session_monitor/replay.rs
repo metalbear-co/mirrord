@@ -33,6 +33,7 @@ use bytes::Bytes;
 use http_body_util::BodyExt;
 use hyper::{
     HeaderMap, Method, StatusCode, Uri, Version,
+    body::Body,
     header::{
         ACCEPT_ENCODING, CONTENT_LENGTH, HeaderName, HeaderValue, TRANSFER_ENCODING, USER_AGENT,
     },
@@ -757,13 +758,38 @@ async fn send_and_read(
         .await?;
     let duration = sent_at.elapsed();
 
+    let body = read_body_start(response.body_mut())
+        .await
+        .map_err(LocalHttpError::ReadBodyFailed)?;
+
+    // Only a connection whose response was read to its end can serve another request. An upgraded
+    // connection no longer speaks HTTP.
+    if !body.truncated && response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        delivery.client_store.push_idle(client);
+    }
+
+    let head = CapturedResponse {
+        status: response.status().as_u16(),
+        headers: header_pairs(response.headers()),
+        duration_ms: millis(duration),
+    };
+
+    Ok((head, body))
+}
+
+/// Reads the start of `body`, up to [`MAX_KEPT_BODY_BYTES`], [`RESPONSE_BODY_TIMEOUT`] or
+/// [`RESPONSE_BODY_IDLE_TIMEOUT`] between two frames.
+async fn read_body_start<B>(body: &mut B) -> Result<KeptResponseBody, B::Error>
+where
+    B: Body<Data = Bytes> + Unpin,
+{
     let body_deadline = time::Instant::now() + RESPONSE_BODY_TIMEOUT;
     let mut data = Vec::new();
     let mut size = 0;
     let mut truncated = false;
     loop {
         let frame_deadline = body_deadline.min(time::Instant::now() + RESPONSE_BODY_IDLE_TIMEOUT);
-        let Ok(frame) = time::timeout_at(frame_deadline, response.body_mut().frame()).await else {
+        let Ok(frame) = time::timeout_at(frame_deadline, body.frame()).await else {
             truncated = true;
             break;
         };
@@ -771,7 +797,7 @@ async fn send_and_read(
             break;
         };
 
-        let frame = frame.map_err(LocalHttpError::ReadBodyFailed)?;
+        let frame = frame?;
         let Some(chunk) = frame.data_ref() else {
             continue;
         };
@@ -785,28 +811,13 @@ async fn send_and_read(
         }
     }
 
-    // Only a connection whose response was read to its end can serve another request. An upgraded
-    // connection no longer speaks HTTP.
-    if !truncated && response.status() != StatusCode::SWITCHING_PROTOCOLS {
-        delivery.client_store.push_idle(client);
-    }
-
-    let head = CapturedResponse {
-        status: response.status().as_u16(),
-        headers: header_pairs(response.headers()),
-        duration_ms: millis(duration),
-    };
-
     data.shrink_to_fit();
 
-    Ok((
-        head,
-        KeptResponseBody {
-            data,
-            size,
-            truncated,
-        },
-    ))
+    Ok(KeptResponseBody {
+        data,
+        size,
+        truncated,
+    })
 }
 
 /// Appends `chunk` to `kept`, the start of a body, up to [`MAX_KEPT_BODY_BYTES`] in total.
@@ -878,10 +889,13 @@ fn unix_millis(time: SystemTime) -> u64 {
 #[cfg(test)]
 mod tests {
     use std::{
+        convert::Infallible,
         net::SocketAddr,
         sync::atomic::{AtomicUsize, Ordering},
     };
 
+    use http_body_util::StreamBody;
+    use hyper::body::Frame;
     use rstest::rstest;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -1257,5 +1271,29 @@ mod tests {
 
         store.replay(1, ReplayOptions::default()).await.unwrap();
         assert_eq!(accepted.load(Ordering::SeqCst), 2);
+    }
+
+    /// A response that stops sending is cut after [`RESPONSE_BODY_IDLE_TIMEOUT`], and one that
+    /// keeps sending is cut after [`RESPONSE_BODY_TIMEOUT`].
+    #[rstest]
+    #[case::idle(RESPONSE_BODY_IDLE_TIMEOUT * 2, RESPONSE_BODY_IDLE_TIMEOUT)]
+    #[case::total(RESPONSE_BODY_IDLE_TIMEOUT / 2, RESPONSE_BODY_TIMEOUT)]
+    #[tokio::test(start_paused = true)]
+    async fn endless_body_is_cut_after(#[case] pause: Duration, #[case] expected: Duration) {
+        let chunks = futures::stream::unfold(true, |is_first| async move {
+            if !is_first {
+                time::sleep(pause).await;
+            }
+            let frame = Frame::data(Bytes::from_static(b"x"));
+            Some((Ok::<_, Infallible>(frame), false))
+        });
+        let mut body = StreamBody::new(Box::pin(chunks));
+
+        let started = time::Instant::now();
+        let kept = read_body_start(&mut body).await.unwrap();
+
+        assert_eq!(started.elapsed().as_secs(), expected.as_secs());
+        assert!(kept.truncated);
+        assert!(kept.data.starts_with(b"x"));
     }
 }
