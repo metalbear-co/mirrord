@@ -37,6 +37,32 @@ function withoutJsonWhitespace(json: string): string {
   )
 }
 
+// Formatting indents each line by its depth, so a small body with thousands of nested arrays would
+// become text of many megabytes that freezes the page.
+const MAX_FORMATTED_DEPTH = 32
+
+/**
+ * Whether a JSON text nests arrays and objects deeper than [`MAX_FORMATTED_DEPTH`]. Reads each
+ * character once, because a truncated body can end inside a string, where a regular expression
+ * would search for the end of the string again from each quote.
+ */
+function isTooDeep(json: string): boolean {
+  let depth = 0
+  let inString = false
+  for (let i = 0; i < json.length; i += 1) {
+    const c = json[i]
+    if (inString) {
+      if (c === '\\') i += 1
+      else if (c === '"') inString = false
+    } else if (c === '"') inString = true
+    else if (c === '[' || c === '{') depth += 1
+    else if (c === ']' || c === '}') depth -= 1
+
+    if (depth > MAX_FORMATTED_DEPTH) return true
+  }
+  return false
+}
+
 // The marks, embeddings, overrides and isolates of the Unicode bidirectional algorithm.
 const DIRECTION_CHANGES = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 const HEX = 16
@@ -65,13 +91,17 @@ function Body({ body }: { body: CapturedBody }) {
 
   // Formatted only when that can't change what is shown: parsing rounds large numbers and merges
   // repeated keys.
-  // A body with direction changes is shown as text, where they are escaped.
+  // A body with direction changes is shown as text, where they are escaped, and so is a body that
+  // is nested too deeply.
   const text = visible(body.text)
   let parsed: unknown
   try {
-    const value: unknown = JSON.parse(body.text)
+    const value: unknown = isTooDeep(body.text)
+      ? undefined
+      : JSON.parse(body.text)
     if (
       text === body.text &&
+      value !== undefined &&
       JSON.stringify(value) === withoutJsonWhitespace(body.text)
     ) {
       parsed = value
