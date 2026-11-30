@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { api } from '../api'
 import type {
   CapturedRequest,
@@ -12,6 +19,27 @@ const POLL_INTERVAL_MS = 2500
 // `replay.rs`. Only the merge of a replay's answer uses it, not the check for a stale request.
 const KEPT_REPLAYS = 5
 
+// Whether a replay waits for the application. Each one holds a connection for as long as the
+// application takes, and the browser has six per server, next to the page's event streams. So
+// only one replay waits at a time, or they would leave no connection for the other calls. Kept
+// outside the hook, because a replay goes on after its session view closes.
+let replayWaits = false
+const replayWaitsListeners = new Set<() => void>()
+
+function setReplayWaits(waits: boolean) {
+  replayWaits = waits
+  replayWaitsListeners.forEach((listener) => {
+    listener()
+  })
+}
+
+function subscribeReplayWaits(listener: () => void) {
+  replayWaitsListeners.add(listener)
+  return () => {
+    replayWaitsListeners.delete(listener)
+  }
+}
+
 export interface UseReplay {
   requests: CapturedRequestSummary[]
   loadError: boolean
@@ -24,6 +52,8 @@ export interface UseReplay {
   select: (id: number | null) => void
   /** Whether a replay of the selected request waits for the application. */
   sending: boolean
+  /** Whether a replay of another request waits, so that no other one can start. */
+  otherReplayWaits: boolean
   /** Why the last replay of the selected request failed. */
   sendError: string | null
   send: () => Promise<void>
@@ -133,8 +163,8 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
   const [selected, setSelected] = useState<CapturedRequest | null>(null)
   const [selectedError, setSelectedError] = useState<string | null>(null)
 
-  // Tracked per request, so that a replay that waits on a breakpoint doesn't disable the button
-  // of another request or show its error there.
+  // Tracked per request, so that a replay shows its progress and its error only at the request it
+  // belongs to.
   const [sendStates, setSendStates] = useState<
     Record<number, SendState | undefined>
   >({})
@@ -275,7 +305,7 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
 
   const send = useCallback(async () => {
     const id = selectedIdRef.current
-    if (id === null) return
+    if (id === null || replayWaits) return
 
     const setSendState = (state: SendState | undefined) =>
       setSendStates((states) => ({ ...states, [id]: state }))
@@ -284,6 +314,7 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
     const switched = () => switchCountRef.current !== switchCount
 
     setSendState('sending')
+    setReplayWaits(true)
     try {
       const run = await api.replayRequest(sessionId, id)
       if (switched()) return
@@ -299,11 +330,15 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
     } catch (err) {
       if (switched()) return
       setSendState({ error: message(err) })
+    } finally {
+      setReplayWaits(false)
     }
   }, [sessionId, loadSelected])
 
   const sendState = selectedId === null ? undefined : sendStates[selectedId]
   const sending = sendState === 'sending'
+  const otherReplayWaits =
+    useSyncExternalStore(subscribeReplayWaits, () => replayWaits) && !sending
   const sendError = typeof sendState === 'object' ? sendState.error : null
 
   // The same object while nothing changed, so that the pane can skip rendering.
@@ -317,6 +352,7 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
       selectedError,
       select,
       sending,
+      otherReplayWaits,
       sendError,
       send,
     }),
@@ -329,6 +365,7 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
       selectedError,
       select,
       sending,
+      otherReplayWaits,
       sendError,
       send,
     ],

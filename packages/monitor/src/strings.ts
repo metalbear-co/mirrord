@@ -250,6 +250,8 @@ export const strings = {
     replayAgain: 'Replay again',
     replayHint:
       'Sent straight to your local application. Calls it makes still reach the cluster.',
+    otherReplayWaits:
+      'Another replay still waits for your application. Only one can wait at a time.',
     cantReplay: (reason: string) => `Can't be replayed: ${reason}.`,
     notReplayable: (reason: string) => {
       switch (reason) {

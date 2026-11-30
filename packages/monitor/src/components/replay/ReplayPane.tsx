@@ -194,7 +194,7 @@ function RequestDetail({
           <Button
             size="sm"
             className="h-7"
-            disabled={replay.sending}
+            disabled={replay.sending || replay.otherReplayWaits}
             onClick={() => void replay.send()}
           >
             {replay.sending ? (
@@ -207,7 +207,7 @@ function RequestDetail({
             </span>
           </Button>
           <p className="text-meta text-muted-foreground mt-1.5 leading-relaxed">
-            {s.replayHint}
+            {replay.otherReplayWaits ? s.otherReplayWaits : s.replayHint}
           </p>
         </div>
       ) : (
