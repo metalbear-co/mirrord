@@ -638,6 +638,7 @@ mod tests {
             config_patch: None,
             replace_task: false,
             sync: None,
+            preview: None,
         }
     }
 
@@ -650,6 +651,7 @@ mod tests {
                 telemetry: None,
                 context: None,
                 baggage: Some("mirrord-session=abc".into()),
+                preview: None,
             },
             modes: Default::default(),
             services: [("api".into(), sample_service())].into_iter().collect(),
@@ -713,6 +715,7 @@ mod tests {
             config_patch: None,
             replace_task: false,
             sync: None,
+            preview: None,
         };
         let cfg = UpConfig {
             common: CommonConfig::default(),
@@ -766,6 +769,7 @@ mod tests {
             config_patch: None,
             replace_task: false,
             sync: None,
+            preview: None,
         };
         let cfg = UpConfig {
             common: CommonConfig::default(),
@@ -818,6 +822,7 @@ mod tests {
             config_patch: None,
             replace_task: false,
             sync: None,
+            preview: None,
         };
         let cfg = UpConfig {
             common: CommonConfig::default(),

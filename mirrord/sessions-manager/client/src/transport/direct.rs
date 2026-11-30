@@ -402,6 +402,7 @@ mod tests {
                 replica_filter: None,
                 agent_selector: None,
                 assigned_replica: None,
+                login_url: None,
             },
             transport,
         )
