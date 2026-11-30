@@ -53,6 +53,12 @@ pub struct ConnectionAssignment {
     /// replica instead of the selector, so all of them reach the task the first one reached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_replica_id: Option<ReplicaId>,
+
+    /// The intproxy this assignment pairs with registered as an owner connection of the agent's
+    /// replaced task ([`IntproxySubscriptionOptions::task_owner`]). Set only in the agent's
+    /// assignment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub task_owner: bool,
 }
 
 #[cfg(test)]
@@ -68,6 +74,7 @@ mod tests {
             data_plane_endpoint: DataPlaneEndpoint::new(Uri::from_static("/sm/ws/123")).unwrap(),
             authorization: DataPlaneAuthorization::new("Bearer secret".to_owned()),
             agent_replica_id: None,
+            task_owner: false,
         };
 
         assert_eq!(
@@ -83,6 +90,7 @@ mod tests {
             data_plane_endpoint: DataPlaneEndpoint::new(Uri::from_static("/sm/ws/123")).unwrap(),
             authorization: DataPlaneAuthorization::new("Bearer secret".to_owned()),
             agent_replica_id: None,
+            task_owner: false,
         };
 
         assert!(!format!("{assignment:?}").contains("secret"));

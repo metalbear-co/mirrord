@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, time::Duration};
+use std::{fmt, net::SocketAddr, str::FromStr, time::Duration};
 
 use bincode::{Decode, Encode};
 
@@ -111,32 +111,47 @@ pub enum GateMessage {
     Exit(u8),
 }
 
-impl GateMessage {
-    /// The line for this message, newline included.
-    pub fn encode(self) -> String {
+/// The text of the message, without a line ending, which the writer adds.
+impl fmt::Display for GateMessage {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Continue => "continue\n".to_owned(),
-            Self::Replace => "replace\n".to_owned(),
-            Self::Exit(code) => format!("exit {code}\n"),
-        }
-    }
-
-    /// Reads one line, with or without its line ending.
-    ///
-    /// [`None`] for a line that isn't a message this version knows, including an `exit` whose
-    /// code isn't in `0..=255`. The reader skips such a line, as the line format allows newer
-    /// writers to add messages.
-    pub fn parse(line: &str) -> Option<Self> {
-        match line.trim_end_matches(['\n', '\r']) {
-            "continue" => Some(Self::Continue),
-            "replace" => Some(Self::Replace),
-            line => line
-                .strip_prefix("exit ")
-                .and_then(|code| code.parse().ok())
-                .map(Self::Exit),
+            Self::Continue => formatter.write_str("continue"),
+            Self::Replace => formatter.write_str("replace"),
+            Self::Exit(code) => write!(formatter, "exit {code}"),
         }
     }
 }
+
+/// Reads the text of one message. The reader trims the line ending and any other whitespace first.
+impl FromStr for GateMessage {
+    type Err = UnknownGateLine;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "continue" => Ok(Self::Continue),
+            "replace" => Ok(Self::Replace),
+            text => text
+                .strip_prefix("exit ")
+                .and_then(|code| code.parse().ok())
+                .map(Self::Exit)
+                .ok_or(UnknownGateLine),
+        }
+    }
+}
+
+/// A line of the admission gate that isn't a message this version knows, which includes an `exit`
+/// whose code isn't in `0..=255`. The reader skips such a line, as the line format allows newer
+/// writers to add messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnknownGateLine;
+
+impl fmt::Display for UnknownGateLine {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("not an admission gate message this version knows")
+    }
+}
+
+impl std::error::Error for UnknownGateLine {}
 
 /// One line the bootstrap writes to the workload companion over [`ADMISSION_SOCKET_ENV`], in the
 /// line format of [`GateMessage`].
@@ -147,27 +162,29 @@ pub enum GateAck {
     ///
     /// The bootstrap writes it as soon as it reads `replace`. The companion waits for it for about
     /// a second, and when it doesn't come, closes the socket and withdraws the task from the
-    /// developer's session. A bootstrap that wrote `held` and then reads the end of the stream ends the task
-    /// with [`LOST_SESSION_EXIT_CODE`], as for any end of the stream after `replace`.
+    /// developer's session. A bootstrap that wrote `held` and then reads the end of the stream
+    /// ends the task with [`LOST_SESSION_EXIT_CODE`], as for any end of the stream after
+    /// `replace`.
     Held,
 }
 
-impl GateAck {
-    /// The line for this message, newline included.
-    pub fn encode(self) -> String {
+/// The text of the message, without a line ending, which the writer adds.
+impl fmt::Display for GateAck {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Held => "held\n".to_owned(),
+            Self::Held => formatter.write_str("held"),
         }
     }
+}
 
-    /// Reads one line, with or without its line ending.
-    ///
-    /// [`None`] for a line that isn't a message this version knows. The reader skips such a line,
-    /// as the line format allows newer writers to add messages.
-    pub fn parse(line: &str) -> Option<Self> {
-        match line.trim_end_matches(['\n', '\r']) {
-            "held" => Some(Self::Held),
-            _ => None,
+/// Reads the text of one message. The reader trims the line ending and any other whitespace first.
+impl FromStr for GateAck {
+    type Err = UnknownGateLine;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "held" => Ok(Self::Held),
+            _ => Err(UnknownGateLine),
         }
     }
 }
