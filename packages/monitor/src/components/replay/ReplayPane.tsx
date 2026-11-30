@@ -99,7 +99,7 @@ function Body({ body }: { body: CapturedBody }) {
   return (
     <div className="border-border bg-muted/40 rounded border p-2">
       {parsed === undefined ? (
-        <pre className="text-meta whitespace-pre-wrap break-all font-mono leading-relaxed">
+        <pre className="text-meta whitespace-pre-wrap font-mono leading-relaxed [overflow-wrap:anywhere]">
           {text}
         </pre>
       ) : (
