@@ -139,7 +139,11 @@ RBAC for SSO users is the same as for any Kubernetes user. See [How do I configu
 
 To grant a group every namespace instead, bind it to the `mirrord-operator-user` ClusterRole, as in the [RBAC examples](security.md#how-do-i-configure-role-based-access-control-for-mirrord-for-teams). Users still need `get` on the workloads they target, the same as without SSO.
 
-A logged-in CLI reaches database branches through the Operator's own API, as `branchdatabases` in the `operator.metalbear.co` group. The chart's user roles grant it from Operator `3.240.0`, next to the same resource in `dbs.mirrord.metalbear.co`, and like that rule only while database branching is on, that is with at least one `operator.<engine>Branching` value (for example `operator.pgBranching`) set to `true`. If you bind your own roles instead, give SSO users this rule wherever they create branches:
+A logged-in CLI reaches database branches through the Operator's own API, as `branchdatabases` in the `operator.metalbear.co` group. The Operator checks RBAC on that resource and then acts on the branch with its own account.
+
+The chart's user roles grant this resource from Operator `3.240.0`, next to the same resource in `dbs.mirrord.metalbear.co`. Like that rule, it is granted only while database branching is on, that is when at least one `operator.<engine>Branching` value (for example `operator.pgBranching`) is `true`.
+
+If you bind your own roles instead, give SSO users this rule in every namespace where they create branches:
 
 ```yaml
 - apiGroups:
@@ -154,6 +158,10 @@ A logged-in CLI reaches database branches through the Operator's own API, as `br
     - delete
     - patch
 ```
+
+`mirrord db-branches status -A` and `destroy -A` list branches across every namespace, which RBAC checks cluster-wide. For those, grant `list` on this resource in a ClusterRole bound with a ClusterRoleBinding; a RoleBinding never satisfies a cluster-wide check.
+
+A role that grants every resource in `operator.metalbear.co` (`resources: ["*"]`) includes `branchdatabases` too, so its users can create, patch and delete database branches without any grant in `dbs.mirrord.metalbear.co`, through SSO and through the Kubernetes API alike. Check custom roles that use `*` in that group.
 
 ## Sessions and seats
 
