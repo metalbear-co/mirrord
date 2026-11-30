@@ -9,7 +9,7 @@ tags:
 # AWS Batch
 
 {% hint style="warning" %}
-Targeting AWS Batch jobs is in **alpha**, and may change without notice. It works only in the [Operator-hosted](operator-hosted.md) deployment mode, and requires the Operator and the remote bootstrap image **3.239.0 or later**, and the mirrord CLI **3.292.0 or later**.
+Targeting AWS Batch jobs is in **alpha**, and may change without notice. It works only in the [Operator-hosted](operator-hosted.md) deployment mode, and requires the Operator and the remote bootstrap image **3.240.0 or later**, and the mirrord CLI **3.293.0 or later**.
 {% endhint %}
 
 AWS Batch runs each job of a Fargate or EC2 compute environment as an Amazon ECS task, so a job is made targetable as a [workload outside Kubernetes](README.md) the same way an [ECS task](ecs.md) is. On top of that, developers can pick jobs by their tags:
@@ -86,7 +86,7 @@ A job definition with `ecsProperties` holds several containers, so a setup conta
         "containers": [
           {
             "name": "install-mirrord-remote-bootstrap",
-            "image": "ghcr.io/metalbear-co/mirrord-remote-bootstrap:3.239.0",
+            "image": "ghcr.io/metalbear-co/mirrord-remote-bootstrap:3.240.0",
             "essential": false,
             "command": [
               "/bin/sh",
@@ -126,7 +126,7 @@ A job definition with `containerProperties` holds a single container, so bake th
 
 ```dockerfile
 FROM <YOUR_APPLICATION_IMAGE>
-COPY --from=ghcr.io/metalbear-co/mirrord-remote-bootstrap:3.239.0 \
+COPY --from=ghcr.io/metalbear-co/mirrord-remote-bootstrap:3.240.0 \
   /opt/mirrord/lib/libmirrord_remote_bootstrap.so /opt/mirrord/lib/libmirrord_remote_bootstrap.so
 ```
 
@@ -288,7 +288,7 @@ Only jobs that turn on admission are replaced. Add it to the application contain
 With admission on, the bootstrap holds the job's application before it starts, and asks the Operator whether a developer replaces the job. A job that no `replace_task` service matches starts its application as soon as the answer arrives, usually within a second. A job that one matches is held until its local process exits.
 
 {% hint style="warning" %}
-When the Operator is unreachable, or older than 3.239.0, no answer comes, and every job with admission on waits almost the full `MIRRORD_REMOTE_ADMISSION_TIMEOUT` before it starts its application: mirrord gives up on the answer a second before the timeout. Turn admission on only for jobs used in development, and only with a supported Operator.
+When the Operator is unreachable, or older than 3.240.0, no answer comes, and every job with admission on waits almost the full `MIRRORD_REMOTE_ADMISSION_TIMEOUT` before it starts its application: mirrord gives up on the answer a second before the timeout. Turn admission on only for jobs used in development, and only with a supported Operator.
 {% endhint %}
 
 A `replace_task` service replaces only the jobs that start while `mirrord up` runs. Jobs that already run aren't affected. When the filters of several developers match a job, the developer whose `mirrord up` started first gets it.
@@ -339,9 +339,9 @@ The bootstrap prints only its errors by default. With `MIRRORD_LOG=warn` in the 
 
 | Symptom | Likely cause |
 | --- | --- |
-| mirrord waits, and no job matches | The job's tags don't match the filters, the job's bootstrap is older than 3.239.0, or the Operator's role lacks `batch:DescribeJobs` ([Let the Operator read job tags](#let-the-operator-read-job-tags)). |
+| mirrord waits, and no job matches | The job's tags don't match the filters, the job's bootstrap is older than 3.240.0, or the Operator's role lacks `batch:DescribeJobs` ([Let the Operator read job tags](#let-the-operator-read-job-tags)). |
 | A matched job runs its own code with `replace_task` | The job definition doesn't set `MIRRORD_REMOTE_ADMISSION`, or the job started before `mirrord up`. |
-| Every job with admission on waits about 4 seconds before it starts | Admission is on, but the job can't reach the Operator, or the Operator is older than 3.239.0. mirrord gives up on the answer a second before `MIRRORD_REMOTE_ADMISSION_TIMEOUT`. |
+| Every job with admission on waits about 4 seconds before it starts | Admission is on, but the job can't reach the Operator, or the Operator is older than 3.240.0. mirrord gives up on the answer a second before `MIRRORD_REMOTE_ADMISSION_TIMEOUT`. |
 | Every job runs without mirrord, and its log shows an error of the mirrord companion right after the job starts | The companion failed at once, for example because of a typo in the host of `MIRRORD_OPERATOR_API_URL`, or a `MIRRORD_OPERATOR_API_CA_DATA` of another cluster. The job then starts its application without mirrord, at once, whether admission is on or not. [Connecting ECS to the Operator](ecs-operator-hosted.md#troubleshooting) lists the companion's errors. |
 | A replaced job ends with `214` | The session was lost before the local process exited ([Exit codes](#exit-codes)). |
 

@@ -183,7 +183,7 @@ All the [limitations of workloads outside Kubernetes](beyond-kubernetes/README.m
 #### Tasks selected by tags
 
 {% hint style="info" %}
-This feature requires at least mirrord version 3.292.0, and the Operator 3.239.0 or later.
+This feature requires at least mirrord version 3.293.0, and the Operator 3.240.0 or later.
 {% endhint %}
 
 A service whose serverless target sets `tag_filter` or `jq_filter` is **task-driven**: instead of one local process, `mirrord up` starts one for every task whose AWS Batch job tags match, including the tasks that start later. Each local process starts with its task's environment, with the task's arguments appended to `run.command`, and is stopped when its task ends. A local process exiting doesn't stop the run, and a run with only task-driven services lasts until you stop it.
