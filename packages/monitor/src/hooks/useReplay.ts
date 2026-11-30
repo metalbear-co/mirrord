@@ -11,6 +11,7 @@ import type {
   CapturedRequest,
   CapturedRequestSummary,
   ReplayRun,
+  SessionInfo,
 } from '../types'
 
 // The session has no event for a captured request, so the list is refetched.
@@ -23,7 +24,11 @@ const KEPT_REPLAYS = 5
 // application takes, and the browser has six per server, next to the page's event streams. So
 // only one replay waits at a time, or they would leave no connection for the other calls. Kept
 // outside the hook, because a replay goes on after its session view closes.
-let waitingReplay: { sessionId: string; requestId: number } | null = null
+let waitingReplay: {
+  sessionId: string
+  requestId: number
+  abort: AbortController
+} | null = null
 const waitingReplayListeners = new Set<() => void>()
 
 function setWaitingReplay(replay: typeof waitingReplay) {
@@ -37,6 +42,19 @@ function subscribeWaitingReplay(listener: () => void) {
   waitingReplayListeners.add(listener)
   return () => {
     waitingReplayListeners.delete(listener)
+  }
+}
+
+/**
+ * Cancels the replay that waits if its session ended. The application can go on without answering
+ * it, so it would keep the replays of every other session from starting.
+ */
+export function cancelReplayOfEndedSession(sessions: SessionInfo[]) {
+  if (
+    waitingReplay !== null &&
+    !sessions.some((s) => s.session_id === waitingReplay?.sessionId)
+  ) {
+    waitingReplay.abort.abort()
   }
 }
 
@@ -314,9 +332,10 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
     const switched = () => switchCountRef.current !== switchCount
 
     setSendState('sending')
-    setWaitingReplay({ sessionId, requestId: id })
+    const abort = new AbortController()
+    setWaitingReplay({ sessionId, requestId: id, abort })
     try {
-      const run = await api.replayRequest(sessionId, id)
+      const run = await api.replayRequest(sessionId, id, abort.signal)
       if (switched()) return
 
       setSelected((request) =>

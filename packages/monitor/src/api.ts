@@ -169,10 +169,11 @@ export const api = {
   replayRequest: async (
     sessionId: string,
     requestId: number,
+    signal: AbortSignal,
   ): Promise<ReplayRun> => {
     const r = await fetch(
       withToken(`${replayPath(sessionId, requestId)}/replay`),
-      { method: 'POST', credentials: 'include' },
+      { method: 'POST', credentials: 'include', signal },
     )
     if (!r.ok) {
       emitUserBlocked('replay_request_failed', { session_id: sessionId })
