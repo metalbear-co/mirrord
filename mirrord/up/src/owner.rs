@@ -324,8 +324,11 @@ async fn keep_alive(link: &mut Link, exit: &mut oneshot::Receiver<i32>, ping: Du
                 if link.awaiting_pongs > 0 {
                     return Event::Dropped("the task didn't answer a ping in time");
                 }
-                if link.connection.send(ClientMessage::Ping).await.is_err() {
-                    return Event::Dropped("lost the connection to the task");
+                // A send that stalls for a whole interval counts as the connection breaking.
+                match tokio::time::timeout(ping, link.connection.send(ClientMessage::Ping)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => return Event::Dropped("lost the connection to the task"),
+                    Err(_) => return Event::Dropped("the task didn't take a ping in time"),
                 }
                 link.awaiting_pongs += 1;
             }
@@ -391,12 +394,13 @@ async fn deliver(
 /// closes this side of the room with its `peer-left` close, which [`OperatorConnection`] reports
 /// as the end of the stream.
 async fn report(mut link: Link, code: i32) -> Result<(), ReportError> {
-    link.connection
-        .send(ClientMessage::ReplacedTaskExit(code))
-        .await?;
-    link.connection.send(ClientMessage::Ping).await?;
-    let mut awaiting_pongs = link.awaiting_pongs + 1;
+    // The sends are under the timeout too: a stalled connection can block a write.
     tokio::time::timeout(CONFIRM_TIMEOUT, async {
+        link.connection
+            .send(ClientMessage::ReplacedTaskExit(code))
+            .await?;
+        link.connection.send(ClientMessage::Ping).await?;
+        let mut awaiting_pongs = link.awaiting_pongs + 1;
         loop {
             match link.connection.next().await {
                 Some(Ok(DaemonMessage::Pong)) => {
@@ -413,7 +417,11 @@ async fn report(mut link: Link, code: i32) -> Result<(), ReportError> {
     })
     .await
     .map_err(|_| ReportError::Timeout)??;
-    let _ = SinkExt::<ClientMessage>::close(&mut link.connection).await;
+    let _ = tokio::time::timeout(
+        CONFIRM_TIMEOUT,
+        SinkExt::<ClientMessage>::close(&mut link.connection),
+    )
+    .await;
     Ok(())
 }
 
@@ -506,12 +514,12 @@ async fn open_once(
     let (mut connection, _) = client
         .connect(deadline.saturating_duration_since(Instant::now()))
         .await?;
-    connection
-        .send(ClientMessage::SwitchProtocolVersion(
-            mirrord_protocol::VERSION.clone(),
-        ))
-        .await?;
     let version = tokio::time::timeout_at(deadline, async {
+        connection
+            .send(ClientMessage::SwitchProtocolVersion(
+                mirrord_protocol::VERSION.clone(),
+            ))
+            .await?;
         loop {
             match connection.next().await {
                 Some(Ok(DaemonMessage::SwitchProtocolVersionResponse(version))) => {
