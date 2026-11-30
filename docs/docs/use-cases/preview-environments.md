@@ -441,10 +441,16 @@ While the command runs, no preview under the key idles, and the `sleep_after_sec
 All flags are optional:
 
 * `-k <key>` - the key of the previews to wake. Without it, the command finds the key the way [`mirrord preview down`](#stopping) does.
-* `--timeout <secs>` - how long to wait for every preview to be ready. The default is the longest `wake_timeout_secs` of the previews under the key.
+* `--timeout <secs>` - how long to wait for every preview to be ready. The default is the longest [`wake_timeout_secs`](#auto-scaling-idle-mode) of the previews under the key, counting 90 seconds for a preview that doesn't set it.
 * `--no-wait` - return once the operator starts waking every preview, without waiting for its pods.
 
 The command fails when a preview fails or isn't ready in time, and exits with `0` when there is nothing to wake.
+
+With [multi-cluster](../using-mirrord/multi-cluster.md#preview-environments-in-multi-cluster) mirrord, run the command in the Primary cluster's context:
+
+* With `replicas`, it also wakes the preview's replicas on the other workload clusters, and waits for them.
+* A replica on a cluster whose operator can't be reached or is too old to wake previews, or that a `mirrord exec` session pauses, only gives a warning. A preview that fails on any cluster fails the command.
+* In another cluster's context, the command doesn't wake the copies of previews that the Primary cluster runs, and names them in a warning.
 
 `mirrord preview wake` requires mirrord `3.292.0` or later, and mirrord operator `3.239.0` or later with operator Helm chart `3.239.0` or later.
 
