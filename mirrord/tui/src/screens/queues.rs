@@ -941,8 +941,10 @@ fn details_lines(split: &QueueSplit, width: usize) -> Vec<Line<'static>> {
                 Style::default().fg(theme::AMBER),
             ),
             field(4, "Full queue", held.full_queue.clone(), Style::default()),
-            field(4, "Since", held.since.0.to_string(), Style::default()),
         ]);
+        if let Some(since) = &held.since {
+            lines.push(field(4, "Since", since.0.to_string(), Style::default()));
+        }
     }
 
     lines

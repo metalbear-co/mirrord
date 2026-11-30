@@ -100,6 +100,9 @@ pub struct QueueSplitStatus {
 /// One original queue the operator is not reading right now because a buffer it fills is
 /// full. Every session on the same original queue reports the same entry: the hold stops
 /// tasks for all of them, not only for the session whose buffer is full.
+///
+/// The fields that identify the hold are required: without them there is nothing to show.
+/// `since` is detail, so an operator that leaves it out still parses.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueSplitHeldQueue {
@@ -116,8 +119,9 @@ pub struct QueueSplitHeldQueue {
     /// of this split or of another session's split on the same target, whose `scope` says
     /// whether the deployed workload or a session reads it.
     pub full_queue: String,
-    /// When the hold started.
-    pub since: Time,
+    /// When the hold started, when the operator says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Time>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
@@ -213,7 +217,9 @@ mod held_queues_wire_format {
                 queue: "order-checkout".to_owned(),
                 task_kind: "workflow".to_owned(),
                 full_queue: "mirrord-tmp-a-main-order-checkout".to_owned(),
-                since: Time(Timestamp::from_second(1_795_860_902).expect("valid timestamp")),
+                since: Some(Time(
+                    Timestamp::from_second(1_795_860_902).expect("valid timestamp"),
+                )),
             }],
             ..Default::default()
         };
@@ -236,5 +242,24 @@ mod held_queues_wire_format {
             status.held_queues.first().map(|held| held.since.clone())
         );
         assert!(since.is_some());
+
+        // A hold the operator reports without a start time still parses, and the field is
+        // not sent back.
+        let without_since = serde_json::json!({
+            "phase": "Ready",
+            "heldQueues": [{
+                "id": "orders",
+                "type": "Temporal",
+                "queue": "order-checkout",
+                "taskKind": "workflow",
+                "fullQueue": "mirrord-tmp-a-main-order-checkout",
+            }],
+        });
+        let parsed: QueueSplitStatus =
+            serde_json::from_value(without_since).expect("deserializes without `since`");
+        let held = parsed.held_queues.first().expect("the hold is kept");
+        assert_eq!(held.since, None);
+        let wire = serde_json::to_value(&parsed).expect("serializes");
+        assert!(wire.pointer("/heldQueues/0/since").is_none());
     }
 }

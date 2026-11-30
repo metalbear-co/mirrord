@@ -35,10 +35,7 @@ pub(crate) struct QueueSplitProgress<'a, P: Progress> {
     message: Option<String>,
     waiting_since: Option<Instant>,
     warned: bool,
-    /// Temporal queue ids the user asked to mirror, see [`mirror_requested`]. `None` turns
-    /// off every Temporal warning: a fresh copy's split is reported again by the connect that
-    /// follows, and warning in both stages would name each queue twice.
-    mirror_requested: Option<BTreeSet<String>>,
+    warnings: TemporalWarnings,
     /// Temporal task queues already warned about, so each is named once.
     warned_temporal: BTreeSet<String>,
     /// Held queues already warned about, so a hold that lasts across polls is named once.
@@ -52,12 +49,49 @@ pub(crate) struct QueueSplitProgress<'a, P: Progress> {
 /// part of the key.
 type HeldQueueKey = (String, String);
 
+/// Whether this stage prints the Temporal warnings: the mirror warning and the held queue
+/// warning. Each must reach the user once per session start, and a fresh copy's split is
+/// reported twice, by the copy wait and by the connect that follows, so one stage defers.
+pub(crate) enum TemporalWarnings {
+    /// Left to the connect that follows, which sees the same split.
+    Deferred,
+    /// Printed by this stage.
+    Printed {
+        /// Ids of the Temporal task queues the user asked to mirror, see [`mirror_requested`].
+        mirror_requested: BTreeSet<String>,
+        /// The config names a Temporal queue, so a mirror request or a hold can exist. Holds
+        /// are Temporal only, so without one there is no Temporal warning to miss.
+        temporal_configured: bool,
+    },
+}
+
+impl TemporalWarnings {
+    /// Prints the warnings `config` can produce.
+    pub(crate) fn printed(config: &SplitQueuesConfig) -> Self {
+        Self::Printed {
+            mirror_requested: mirror_requested(config),
+            temporal_configured: config.of_kind(QueueKind::Temporal).next().is_some(),
+        }
+    }
+
+    /// Whether a Temporal warning can be due in this stage.
+    fn may_warn(&self) -> bool {
+        matches!(
+            self,
+            Self::Printed {
+                temporal_configured: true,
+                ..
+            }
+        )
+    }
+}
+
 impl<'a, P: Progress> QueueSplitProgress<'a, P> {
     pub(crate) fn new(
         client: Client,
         namespace: &str,
         session: String,
-        mirror_requested: Option<BTreeSet<String>>,
+        warnings: TemporalWarnings,
         progress: &'a P,
     ) -> Self {
         Self {
@@ -68,7 +102,7 @@ impl<'a, P: Progress> QueueSplitProgress<'a, P> {
             message: None,
             waiting_since: None,
             warned: false,
-            mirror_requested,
+            warnings,
             warned_temporal: BTreeSet::new(),
             warned_held: BTreeSet::new(),
             available: true,
@@ -137,15 +171,14 @@ impl<'a, P: Progress> QueueSplitProgress<'a, P> {
 
         // Every split of the namespace stays in reach: a hold on this session's split can wait
         // on another session's queue, which only that session's split names.
-        let listed = splits;
-        let splits = listed
+        let own = splits
             .iter()
             .filter(|split| split.spec.session.eq_ignore_ascii_case(&self.session))
             .collect::<Vec<_>>();
-        self.warn_temporal_mirror(&splits);
-        self.warn_held_queues(&listed, &splits);
+        self.warn_temporal_mirror(&own);
+        self.warn_held_queues(&splits, &own);
 
-        let message = match SplitWait::of(splits) {
+        let message = match SplitWait::of(own) {
             SplitWait::Pods(message) => message,
             SplitWait::Done => {
                 if let Some(mut task) = self.task.take() {
@@ -180,14 +213,17 @@ impl<'a, P: Progress> QueueSplitProgress<'a, P> {
     /// Warns once per Temporal task queue the user asked to mirror. Temporal supports `steal`
     /// only, so the operator runs the queue as `steal` and the local worker takes tasks away from
     /// the deployed one; the user should hear that before the first task arrives.
-    fn warn_temporal_mirror(&mut self, splits: &[&QueueSplit]) {
-        let queues = splits
+    fn warn_temporal_mirror(&mut self, own: &[&QueueSplit]) {
+        let TemporalWarnings::Printed {
+            mirror_requested, ..
+        } = &self.warnings
+        else {
+            return;
+        };
+        let queues = own
             .iter()
             .filter_map(|split| split.status.as_ref())
             .flat_map(|status| &status.queues);
-        let Some(mirror_requested) = &self.mirror_requested else {
-            return;
-        };
         for id in temporal_mirror_requests(mirror_requested, queues) {
             if self.warned_temporal.insert(id.to_owned()) {
                 self.progress.warning(&temporal_mirror_warning(id));
@@ -195,16 +231,16 @@ impl<'a, P: Progress> QueueSplitProgress<'a, P> {
         }
     }
 
-    /// Warns once per held task queue and task kind on this session's `splits`. The hold stops
-    /// tasks for this session too, and the operator log is the only other place that says so.
-    /// `listed` are all the splits the view returned, which name the queue the hold waits on.
-    /// Like every report here this runs only while the session starts; a hold that begins
+    /// Warns once per held task queue and task kind on this session's `own` splits. The hold
+    /// stops tasks for this session too, and the operator log is the only other place that says
+    /// so. `listed` are all the splits the view returned, which name the queue the hold waits
+    /// on. Like every report here this runs only while the session starts; a hold that begins
     /// later shows in `mirrord queues status` on demand.
-    fn warn_held_queues(&mut self, listed: &[QueueSplit], splits: &[&QueueSplit]) {
-        if self.mirror_requested.is_none() {
+    fn warn_held_queues(&mut self, listed: &[QueueSplit], own: &[&QueueSplit]) {
+        if !self.warnings.may_warn() {
             return;
         }
-        for (key, warning) in held_queue_warnings(listed, splits) {
+        for (key, warning) in held_queue_warnings(listed, own) {
             if self.warned_held.insert(key) {
                 self.progress.warning(&warning);
             }
@@ -217,9 +253,11 @@ impl<'a, P: Progress> QueueSplitProgress<'a, P> {
     /// The caller finishes once the session is ready, which can happen before the first poll: a
     /// session joining a split that already runs is ready almost at once. Without this read it
     /// would miss the Temporal mirror warning and a held queue that was there from the start.
-    /// A stage that does not warn has nothing to gain from the read and skips it.
+    /// Both warnings are Temporal only, so a stage that defers them, or a config without a
+    /// Temporal queue, has nothing to gain from the read and skips it rather than spend up to
+    /// [`POLL_INTERVAL`] more on a slow API server.
     pub(crate) async fn finish(mut self) {
-        if self.mirror_requested.is_some() {
+        if self.warnings.may_warn() {
             self.poll().await;
         }
         if let Some(mut task) = self.task.take() {
@@ -228,16 +266,15 @@ impl<'a, P: Progress> QueueSplitProgress<'a, P> {
     }
 }
 
-/// Warnings due for the held queues of `splits`, keyed so the caller prints each hold once.
-/// A multi-cluster session has one split per cluster, each holding its own buffers; when two
-/// clusters hold the same queue for the same task kind, the key folds them into one warning,
-/// which names one cluster's full queue.
+/// Warnings due for the held queues of the session's `own` splits, keyed so the caller prints
+/// each hold once. A multi-cluster session has one split per cluster, each holding its own
+/// buffers; when two clusters hold the same queue for the same task kind, the key folds them
+/// into one warning, which names the full queue of the cluster listed last.
 fn held_queue_warnings(
     listed: &[QueueSplit],
-    splits: &[&QueueSplit],
+    own: &[&QueueSplit],
 ) -> BTreeMap<HeldQueueKey, String> {
-    splits
-        .iter()
+    own.iter()
         .flat_map(|split| {
             split
                 .status
@@ -254,15 +291,20 @@ fn held_queue_warnings(
 }
 
 /// Warning printed when the operator has paused `held.queue`, with `owner` saying whose queue
-/// the hold waits on, see [`full_queue_owner`].
+/// the hold waits on, see [`full_queue_owner`]. An operator that does not say when the hold
+/// started leaves the time out.
 fn held_queue_warning(held: &QueueSplitHeldQueue, owner: &str) -> String {
+    let since = held
+        .since
+        .as_ref()
+        .map(|since| format!(" since {}", since.0))
+        .unwrap_or_default();
     format!(
-        "Temporal task queue `{queue}` is paused for {kind} tasks since {since}: the buffer of \
+        "Temporal task queue `{queue}` is paused for {kind} tasks{since}: the buffer of \
          {owner} (`{full}`) is full, so no session on this task queue gets new {kind} tasks \
          until that buffer has room again",
         queue = held.queue,
         kind = held.task_kind,
-        since = held.since.0,
         full = held.full_queue,
     )
 }
@@ -315,7 +357,7 @@ pub fn temporal_mirror_warning(id: &str) -> String {
 /// Ids of the Temporal task queues `config` asks to mirror. `mirrord up` in mirror mode sends one
 /// `*` entry per broker, and the Temporal one covers every Temporal queue the operator resolves.
 /// A `*` entry for another broker says nothing about Temporal queues, so it does not count.
-pub(crate) fn mirror_requested(config: &SplitQueuesConfig) -> BTreeSet<String> {
+fn mirror_requested(config: &SplitQueuesConfig) -> BTreeSet<String> {
     config
         .of_kind(QueueKind::Temporal)
         .filter(|split| split.queue_mode == QueueMode::Mirror)
@@ -395,7 +437,8 @@ mod tests {
     };
 
     use super::{
-        HeldQueueKey, SplitWait, held_queue_warnings, mirror_requested, temporal_mirror_requests,
+        HeldQueueKey, SplitWait, TemporalWarnings, held_queue_warnings, mirror_requested,
+        temporal_mirror_requests,
     };
     use crate::crd::{
         queue_split::{
@@ -558,6 +601,28 @@ mod tests {
         assert_eq!(mirror_requested(&up_steal), BTreeSet::new());
     }
 
+    /// The last read at the end of session start, and the warnings it is for, are due only in
+    /// the stage that prints them and only when the config names a Temporal queue: a Kafka only
+    /// session has no hold and no mirror warning to miss, and `mirrord up` names every broker.
+    #[test]
+    fn temporal_warnings_are_due_only_with_a_temporal_queue() {
+        assert!(!TemporalWarnings::Deferred.may_warn());
+
+        let kafka_only =
+            SplitQueuesConfig::from_splits([QueueSplitConfig::new("orders", QueueKind::Kafka)]);
+        assert!(!TemporalWarnings::printed(&kafka_only).may_warn());
+
+        let with_temporal = SplitQueuesConfig::from_splits([
+            QueueSplitConfig::new("orders", QueueKind::Kafka),
+            QueueSplitConfig::new("tasks", QueueKind::Temporal),
+        ]);
+        assert!(TemporalWarnings::printed(&with_temporal).may_warn());
+
+        let key = EnvKey::Provided("session".to_owned());
+        let up = SplitQueuesConfig::all_wildcard_with_mode(&key, QueueMode::Steal);
+        assert!(TemporalWarnings::printed(&up).may_warn());
+    }
+
     /// A Temporal queue the user named with `queue_mode: mirror` is reported; a Temporal queue
     /// left at `steal` and a non-Temporal queue asked to mirror are not.
     #[test]
@@ -621,7 +686,9 @@ mod tests {
             queue: "order-checkout".to_owned(),
             task_kind: task_kind.to_owned(),
             full_queue: full_queue.to_owned(),
-            since: Time(Timestamp::from_second(1_795_860_902).expect("valid timestamp")),
+            since: Some(Time(
+                Timestamp::from_second(1_795_860_902).expect("valid timestamp"),
+            )),
         }
     }
 
@@ -631,10 +698,9 @@ mod tests {
             .expect("the hold is warned about")
     }
 
-    /// A hold is one warning per queue id and task kind, however many polls and clusters report
-    /// it, and the warning says whose queue is full: the deployed workload's, resolved from the
-    /// workload-scoped `tmpQueues`, or another session's, resolved from that session's own split,
-    /// which only the full listing holds.
+    /// A hold is one warning per queue id and task kind, and the warning says whose queue is
+    /// full: the deployed workload's, resolved from the workload-scoped `tmpQueues`, or another
+    /// session's, resolved from that session's own split, which only the full listing holds.
     #[test]
     fn held_queue_is_warned_once_naming_whose_queue_is_full() {
         let mine = split_of(
@@ -665,8 +731,7 @@ mod tests {
         );
         let listed = vec![mine.clone(), theirs];
 
-        // Two clusters report the same split: the key folds them.
-        let warnings = held_queue_warnings(&listed, &[&mine, &mine]);
+        let warnings = held_queue_warnings(&listed, &[&mine]);
         let keys = warnings.keys().cloned().collect::<Vec<_>>();
         assert_eq!(
             keys,
@@ -688,6 +753,48 @@ mod tests {
         assert!(
             activity.contains("the queue of session C3D4 of colleague"),
             "{activity}"
+        );
+    }
+
+    /// A multi-cluster session has one split per workload cluster, and each cluster holds the
+    /// task queue on its own buffer, so the two splits report the same hold with different full
+    /// queues. The key folds them into one warning, which names the full queue of the cluster
+    /// listed last, and a hold the operator reports without a start time is still warned about.
+    #[test]
+    fn holds_from_two_clusters_fold_into_one_warning() {
+        let east = split_of(
+            "A1B2",
+            "me",
+            QueueSplitStatus {
+                phase: "Ready".to_owned(),
+                tmp_queues: vec![tmp_queue("workload", "mirrord-tmp-east-order-checkout")],
+                held_queues: vec![held("workflow", "mirrord-tmp-east-order-checkout")],
+                ..Default::default()
+            },
+        );
+        let west = split_of(
+            "A1B2",
+            "me",
+            QueueSplitStatus {
+                phase: "Ready".to_owned(),
+                tmp_queues: vec![tmp_queue("workload", "mirrord-tmp-west-order-checkout")],
+                held_queues: vec![QueueSplitHeldQueue {
+                    since: None,
+                    ..held("workflow", "mirrord-tmp-west-order-checkout")
+                }],
+                ..Default::default()
+            },
+        );
+        let listed = vec![east.clone(), west.clone()];
+
+        let warnings = held_queue_warnings(&listed, &[&east, &west]);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            warning(&warnings, "workflow"),
+            "Temporal task queue `order-checkout` is paused for workflow tasks: the buffer of \
+             the queue the deployed workload reads from (`mirrord-tmp-west-order-checkout`) is \
+             full, so no session on this task queue gets new workflow tasks until that buffer \
+             has room again"
         );
     }
 

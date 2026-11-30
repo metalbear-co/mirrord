@@ -320,7 +320,7 @@ impl TmpQueueDetail {
 /// Fields of a held queue, shown together in the table's `DETAILS` cell. `queue`
 /// is the original task queue the operator is not polling, `tasks` which task
 /// kind is held, `full` the virtual queue whose buffer the hold waits on and
-/// `since` when the hold started.
+/// `since` when the hold started, left out when the operator does not say.
 #[derive(Display, EnumIter, Clone, Copy)]
 #[strum(serialize_all = "lowercase")]
 enum HeldQueueDetail {
@@ -336,7 +336,7 @@ impl HeldQueueDetail {
             Self::Queue => Some(held.queue.clone()),
             Self::Tasks => Some(held.task_kind.clone()),
             Self::Full => Some(held.full_queue.clone()),
-            Self::Since => Some(held.since.0.to_string()),
+            Self::Since => held.since.as_ref().map(|since| since.0.to_string()),
         }
     }
 }
@@ -640,7 +640,9 @@ mod tests {
             queue: "order-checkout".to_owned(),
             task_kind: "workflow".to_owned(),
             full_queue: "mirrord-tmp-a-main-order-checkout".to_owned(),
-            since: Time(Timestamp::from_second(1_795_860_902).expect("valid timestamp")),
+            since: Some(Time(
+                Timestamp::from_second(1_795_860_902).expect("valid timestamp"),
+            )),
         }];
 
         let table = held_queues_table(&split)
@@ -654,5 +656,24 @@ mod tests {
             ),
             "{table}"
         );
+
+        // A hold the operator reports without a start time leaves `since` out of the cell.
+        if let Some(held) = split
+            .status
+            .as_mut()
+            .and_then(|status| status.held_queues.first_mut())
+        {
+            held.since = None;
+        }
+        let table = held_queues_table(&split)
+            .expect("a held queue is listed")
+            .to_string();
+        assert!(
+            table.contains(
+                "queue=order-checkout tasks=workflow full=mirrord-tmp-a-main-order-checkout"
+            ),
+            "{table}"
+        );
+        assert!(!table.contains("since="), "{table}");
     }
 }
