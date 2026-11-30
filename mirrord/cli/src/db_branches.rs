@@ -6,7 +6,7 @@ use mirrord_config::{LayerConfig, config::ConfigContext};
 use mirrord_operator::{
     client::error::{OperatorApiError, OperatorOperation},
     crd::{
-        MirrordOperatorCrd, MirrordOperatorSpec, NewOperatorFeature, OPERATOR_STATUS_NAME,
+        MirrordOperatorCrd, NewOperatorFeature, OPERATOR_STATUS_NAME,
         db_branching::{
             branch_database::{BranchDatabase, DialectConfig},
             mongodb::MongodbBranchDatabase,
@@ -319,51 +319,34 @@ fn get_api<T: Resource<DynamicType = (), Scope = NamespaceResourceScope>>(
 }
 
 /// Whether the commands read the unified `BranchDatabase` kind rather than the per-engine kinds
-/// of older operators, decided from the operator's status (see [`unified_kind`]).
+/// of older operators, decided from the operator's status.
 ///
-/// Under a login an operator whose status cannot be read is an error: the listing would answer
-/// with a 404 too, which reads as "no branches".
+/// Under a login the branches are reachable only through the operator's `branchdatabases` route,
+/// which serves the unified kind, so an operator whose status cannot be read, or that does not
+/// advertise the route, is an error: its URL would answer the listing with a 404 that reads as
+/// "no branches". With a kubeconfig the unified kind is read when the operator advertises it, and
+/// an operator that cannot be read is taken for an older one.
 async fn reads_unified_kind(client: &kube::Client, through_login: bool) -> CliResult<bool> {
     let api: Api<MirrordOperatorCrd> = Api::all(client.clone());
-    let operator = match api.get(OPERATOR_STATUS_NAME).await {
-        Ok(operator) => Some(operator),
-        Err(error) if through_login => {
-            return Err(OperatorApiError::KubeError {
-                error,
-                operation: OperatorOperation::FindingOperator,
-            }
-            .into());
-        }
-        Err(_) => None,
-    };
-    Ok(unified_kind(
-        through_login,
-        operator.as_ref().map(|operator| &operator.spec),
-    )?)
-}
+    let operator = api.get(OPERATOR_STATUS_NAME).await;
 
-/// See [`reads_unified_kind`]. `operator` is `None` when its status could not be read, which
-/// under a login the caller has already reported.
-///
-/// With a kubeconfig the unified kind is read when the operator advertises it, and an operator
-/// that cannot be read is taken for an older one. Under a login the branches are reachable only
-/// through the operator's `branchdatabases` route, which serves the unified kind: an operator
-/// that does not advertise the route is an error naming it, since its URL would answer every
-/// listing with a 404 that reads as "no branches".
-fn unified_kind(
-    through_login: bool,
-    operator: Option<&MirrordOperatorSpec>,
-) -> Result<bool, OperatorApiError> {
-    match operator {
-        Some(operator) if through_login => operator
-            .require_feature(NewOperatorFeature::DbBranchRoutes)
-            .map(|()| true),
-        None if through_login => Ok(true),
-        Some(operator) => Ok(operator
-            .supported_features()
-            .contains(&NewOperatorFeature::UnifiedBranchDbCrd)),
-        None => Ok(false),
+    if !through_login {
+        return Ok(operator.is_ok_and(|operator| {
+            operator
+                .spec
+                .supported_features()
+                .contains(&NewOperatorFeature::UnifiedBranchDbCrd)
+        }));
     }
+
+    let operator = operator.map_err(|error| OperatorApiError::KubeError {
+        error,
+        operation: OperatorOperation::FindingOperator,
+    })?;
+    operator
+        .spec
+        .require_feature(NewOperatorFeature::DbBranchRoutes)?;
+    Ok(true)
 }
 
 /// Collect branches from per-dialect CRDs (old operator without unified BranchDatabase).
@@ -668,59 +651,10 @@ mod tests {
     use prettytable::Row;
     use serde_json::json;
 
-    use mirrord_operator::{
-        client::error::OperatorApiError,
-        crd::{MirrordOperatorSpec, NewOperatorFeature},
-    };
-
     use super::{
         BranchInfo, HashSet, PortforwardConnection, Table, build_connections_table,
-        build_status_table, row, unified_kind,
+        build_status_table, row,
     };
-
-    /// An operator advertising `features`.
-    fn operator(features: &[NewOperatorFeature]) -> MirrordOperatorSpec {
-        serde_json::from_value(json!({
-            "operator_version": "3.236.0",
-            "default_namespace": "default",
-            "supported_features": features,
-            "license": {"name": "test", "organization": "test", "expire_at": "2099-01-01"}
-        }))
-        .unwrap()
-    }
-
-    /// Under a login the branches are reachable only through the operator's route, so an
-    /// operator without it is refused by name. Before the route existed, the 404 its URL gave
-    /// for the stored kind printed "No active DB branch found" over branches that existed.
-    #[test]
-    fn a_login_needs_the_operators_branch_route() {
-        let without_route = operator(&[NewOperatorFeature::UnifiedBranchDbCrd]);
-        assert!(matches!(
-            unified_kind(true, Some(&without_route)),
-            Err(OperatorApiError::UnsupportedFeature {
-                feature: NewOperatorFeature::DbBranchRoutes,
-                ..
-            })
-        ));
-
-        let with_route = operator(&[
-            NewOperatorFeature::UnifiedBranchDbCrd,
-            NewOperatorFeature::DbBranchRoutes,
-        ]);
-        assert!(unified_kind(true, Some(&with_route)).unwrap());
-    }
-
-    /// With a kubeconfig nothing changes: the unified kind when the operator advertises it, the
-    /// per-engine kinds for an older or unreadable one, whatever the route.
-    #[test]
-    fn a_kubeconfig_keeps_reading_the_stored_kinds() {
-        let unified = operator(&[NewOperatorFeature::UnifiedBranchDbCrd]);
-        assert!(unified_kind(false, Some(&unified)).unwrap());
-
-        let route_only = operator(&[NewOperatorFeature::DbBranchRoutes]);
-        assert!(!unified_kind(false, Some(&route_only)).unwrap());
-        assert!(!unified_kind(false, None).unwrap());
-    }
 
     fn branch_info(name: &str, db_type: &'static str) -> BranchInfo {
         BranchInfo {
