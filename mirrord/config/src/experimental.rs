@@ -137,8 +137,7 @@ pub struct ExperimentalConfig {
     /// like libuv opt into doing syscalls by hand instead of through the libc export (for
     /// example, for `statx` or `close`).
     ///
-    /// Defaults to `true` in OSS.
-    /// Defaults to `false` in mfT.
+    /// Defaults to `true`.
     //
     // Libraries sometimes skip a libc export and make the syscall through `syscall(SYS_..., ...)`
     // instead, which none of the named hooks see. Known cases:
@@ -147,8 +146,8 @@ pub struct ExperimentalConfig {
     //   on remote files and `fs.fstatSync` described the local placeholder. It also closes fds
     //   this way in `copyfile`, which left the fd mapped, so the next local file that got its
     //   number read the remote file.
-    #[config(default = None)]
-    pub hook_libc_syscall: Option<bool>,
+    #[config(default = true)]
+    pub hook_libc_syscall: bool,
 
     /// ### _experimental_ old_glibc_support {#experimental-old_glibc_support}
     ///
@@ -241,9 +240,7 @@ impl CollectAnalytics for &ExperimentalConfig {
         analytics.add("browser_extension_config", self.browser_extension_config);
         analytics.add("non_blocking_tcp_connect", self.non_blocking_tcp_connect);
         analytics.add("dlopen_cgo", self.dlopen_cgo);
-        if let Some(hook_libc_syscall) = self.hook_libc_syscall {
-            analytics.add("hook_libc_syscall", hook_libc_syscall);
-        }
+        analytics.add("hook_libc_syscall", self.hook_libc_syscall);
         analytics.add("old_glibc_support", self.old_glibc_support);
         analytics.add("latency_transmit_delay", self.latency.transmit_delay);
         analytics.add("latency_receive_delay", self.latency.receive_delay);

@@ -3309,7 +3309,7 @@
         },
         "hook_libc_syscall": {
           "title": "_experimental_ hook_libc_syscall {#experimental-hook_libc_syscall}",
-          "description": "Hooks libc's generic `syscall` function on Linux, to handle scenarios where libraries\nlike libuv opt into doing syscalls by hand instead of through the libc export (for\nexample, for `statx` or `close`).\n\nDefaults to `true` in OSS.\nDefaults to `false` in mfT.",
+          "description": "Hooks libc's generic `syscall` function on Linux, to handle scenarios where libraries\nlike libuv opt into doing syscalls by hand instead of through the libc export (for\nexample, for `statx` or `close`).\n\nDefaults to `true`.",
           "type": [
             "boolean",
             "null"
