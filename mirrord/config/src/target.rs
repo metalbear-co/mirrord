@@ -111,7 +111,7 @@ pub fn make_simple_target_custom_schema(generator: &mut SchemaGenerator) -> Sche
 /// | statefulset | `{ "target": { "stateful_set": "statefulset-name", "container": "container-name" } }` |
 /// | service | `{ "target": { "service": "service-name", "container": "container-name" } }` |
 /// | label | `{ "target": { "labels": { "key": "value" }, "container": "container-name" } }` |
-/// | serverless | `{ "target": { "service": "service-name", "container": "replice-id" } }` |
+/// | serverless | `{ "target": { "serverless": "service-name", "container": "replica-id" } }` |
 ///
 /// Please note that:
 ///
@@ -223,7 +223,7 @@ pub struct TargetConfig {
     /// | service | mirrord Operator | `{ "service": "service-name", "container": "container-name" }` |
     /// | replicaset | mirrord Operator | `{ "replica_set": "replicaset-name", "container": "container-name" }` |
     /// | label | mirrord Operator | `{ "labels": { "app": "api", "tier": "web" }, "container": "api" }` |
-    /// | serverless | mirrord Cloud | `{ "service": "service-name", "container": "replace-id" }` |
+    /// | serverless | mirrord Cloud | `{ "serverless": "service-name", "container": "replica-id" }` |
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<Target>,
 
@@ -293,7 +293,8 @@ impl MirrordConfig for TargetFileConfig {
 
 /// Parses the segments after a target path's type prefix: the target's name and an optional
 /// `container/{name}` pair. Implementations stop there, and [`Target::from_str`] rejects any
-/// segment left over, so every kind gets the same end-of-path check.
+/// segment left over, so every kind gets the same end-of-path check. The exception is
+/// [`ServerlessTarget`], which takes the rest of the path as its replica id.
 trait FromSplit {
     fn from_split(split: &mut std::str::Split<char>) -> Result<Self>
     where
@@ -1053,11 +1054,27 @@ mod tests {
     #[rstest]
     #[case("pod/foo/container/bar/baz")]
     #[case("deployment/foo/container/bar/baz")]
-    #[case("serverless/foo/container/bar/baz")]
     fn target_path_rejects_trailing_segments(#[case] path: &str) {
         assert!(matches!(
             Target::from_str(path),
             Err(ConfigError::InvalidTargetPath(_))
         ));
+    }
+
+    /// An ECS replica id is its task ARN, which contains `/`.
+    #[test]
+    fn serverless_target_path_keeps_a_replica_id_with_slashes() {
+        let arn = "arn:aws:ecs:us-east-1:123456789012:task/my-cluster/0123abcd";
+        let path = format!("serverless/orders/container/{arn}");
+        let target = Target::from_str(&path).unwrap();
+
+        assert_eq!(
+            target,
+            Target::Serverless(serverless::ServerlessTarget {
+                serverless: "orders".to_owned(),
+                container: Some(arn.to_owned()),
+            })
+        );
+        assert_eq!(target.to_string(), path);
     }
 }
