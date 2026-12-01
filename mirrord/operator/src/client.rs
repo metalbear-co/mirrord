@@ -40,6 +40,7 @@ use mirrord_config::{
         },
         split_queues::{QueueKind, QueueSplit, SplitQueuesConfig},
     },
+    retry::StartupRetryConfig,
     target::{Target, TargetDisplay},
 };
 use mirrord_kube::{
@@ -130,6 +131,24 @@ const BAGGAGE_HEADER: &str = "baggage";
 
 /// Adds the `baggage` header every request in `config` will carry, so the operator it names
 /// serves them.
+/// Builds a client from `config` with the layers every mirrord client to the cluster or the
+/// operator carries: a request buffer, retries per `startup_retry`, and, when `through_login`, the
+/// [`LoginRoutesLayer`] that sends branch database requests to the operator's route for them.
+/// Building every such client here makes the reroute the default rather than a layer each
+/// builder has to remember.
+pub fn layered_client(
+    config: Config,
+    startup_retry: &StartupRetryConfig,
+    through_login: bool,
+) -> Result<Client, KubeApiError> {
+    Ok(ClientBuilder::try_from(config)
+        .map_err(KubeApiError::from)?
+        .with_layer(&BufferLayer::new(1024))
+        .with_layer(&RetryLayer::new(retry_policy_from_config(startup_retry)?))
+        .with_layer(&LoginRoutesLayer::new(through_login))
+        .build())
+}
+
 pub fn add_baggage_header(config: &mut Config, baggage: Option<&str>) -> OperatorApiResult<()> {
     if let Some(baggage) = baggage {
         config.headers.push((
@@ -488,15 +507,13 @@ impl OperatorApi<NoClientCert> {
         let login_url = access.login().map(|login| login.url.clone());
         let cluster_url = base_config.cluster_url.to_string();
 
-        let client = progress
-            .suspend(|| ClientBuilder::try_from(base_config.clone()))
-            .map_err(KubeApiError::from)?
-            .with_layer(&BufferLayer::new(1024))
-            .with_layer(&RetryLayer::new(retry_policy_from_config(
+        let client = progress.suspend(|| {
+            layered_client(
+                base_config.clone(),
                 &config.startup_retry,
-            )?))
-            .with_layer(&LoginRoutesLayer::new(login_url.is_some()))
-            .build();
+                login_url.is_some(),
+            )
+        })?;
 
         let operator: Result<MirrordOperatorCrd, _> =
             Api::all(client.clone()).get(OPERATOR_STATUS_NAME).await;
@@ -560,16 +577,11 @@ impl OperatorApi<NoClientCert> {
             Some(url) => Some(session_login(url).await?),
             None => None,
         };
+        let through_login = login.is_some();
         let (config, _) = Self::client_config_with(layer_config, login).await?;
 
-        Ok(ClientBuilder::try_from(config)
-            .map_err(KubeApiError::from)
-            .map_err(OperatorApiError::CreateKubeClient)?
-            .with_layer(&BufferLayer::new(1024))
-            .with_layer(&RetryLayer::new(retry_policy_from_config(
-                &layer_config.startup_retry,
-            )?))
-            .build())
+        layered_client(config, &layer_config.startup_retry, through_login)
+            .map_err(OperatorApiError::CreateKubeClient)
     }
 
     #[mirrord_macros::boxed_future]
@@ -666,19 +678,9 @@ impl OperatorApi<NoClientCert> {
             .headers
             .push((HeaderName::from_static(CLIENT_CERT_HEADER), header));
 
-        let client = progress
-            .suspend(|| ClientBuilder::try_from(config))
-            .map_err(KubeApiError::from)
-            .map_err(OperatorApiError::CreateKubeClient)?
-            .with_layer(&BufferLayer::new(1024))
-            .with_layer(&RetryLayer::new(
-                retry_policy_from_config(&layer_config.startup_retry)
-                    .map_err(OperatorApiError::from)?,
-            ))
-            .with_layer(&LoginRoutesLayer::new(through_login))
-            .build();
-
-        Ok(client)
+        progress
+            .suspend(|| layered_client(config, &layer_config.startup_retry, through_login))
+            .map_err(OperatorApiError::CreateKubeClient)
     }
 
     /// Prepares client [`Certificate`] to be sent in all subsequent requests to the operator.
@@ -3789,20 +3791,15 @@ impl OperatorApi<PreparedClientCert> {
             Some(url) => Some(session_login(url).await?),
             None => None,
         };
+        let through_login = login.is_some();
         let (mut config, _) = Self::client_config_with(layer_config, login).await?;
         let cert_header = Self::make_client_cert_header(&session.client_cert)?;
         config
             .headers
             .push((HeaderName::from_static(CLIENT_CERT_HEADER), cert_header));
 
-        Ok(ClientBuilder::try_from(config)
-            .map_err(KubeApiError::from)
-            .map_err(OperatorApiError::CreateKubeClient)?
-            .with_layer(&BufferLayer::new(1024))
-            .with_layer(&RetryLayer::new(retry_policy_from_config(
-                &layer_config.startup_retry,
-            )?))
-            .build())
+        layered_client(config, &layer_config.startup_retry, through_login)
+            .map_err(OperatorApiError::CreateKubeClient)
     }
 
     /// Makes a websocket connection to the target of the given [`OperatorSession`], reusing this

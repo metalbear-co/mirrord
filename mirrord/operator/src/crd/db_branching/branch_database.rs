@@ -5,7 +5,7 @@ use std::{
 };
 
 use k8s_openapi::ByteString;
-use kube::CustomResource;
+use kube::{CustomResource, Resource};
 use mirrord_config::feature::database_branches::{
     BranchItemCopyConfig, ClickhouseBranchCopyConfig, CockroachdbBranchCopyConfig,
     DynamodbBranchCopyConfig, MariadbBranchCopyConfig, MongodbBranchCopyConfig,
@@ -24,7 +24,7 @@ pub use super::core::{
     BranchDatabasePhase, BranchDatabaseStatus, ConnectionSource, ConnectionSourceKind, SessionInfo,
 };
 use super::core::{ExtraParamSet, IamAuthConfig};
-use crate::crd::session::KubeResourceTarget;
+use crate::crd::{MirrordOperatorCrd, session::KubeResourceTarget};
 
 #[derive(CustomResource, Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[kube(
@@ -1484,11 +1484,10 @@ impl From<BranchItemCopyConfig> for ItemCopyConfig {
 /// every namespace. The operator reads and writes the stored kind there on the caller's behalf,
 /// for CLIs logged in through SSO, whose URL reaches only the operator's own API group.
 pub fn branch_databases_api_path(namespace: Option<&str>) -> String {
+    let api_version = MirrordOperatorCrd::api_version(&());
     match namespace {
-        Some(namespace) => {
-            format!("/apis/operator.metalbear.co/v1/namespaces/{namespace}/branchdatabases")
-        }
-        None => "/apis/operator.metalbear.co/v1/branchdatabases".to_owned(),
+        Some(namespace) => format!("/apis/{api_version}/namespaces/{namespace}/branchdatabases"),
+        None => format!("/apis/{api_version}/branchdatabases"),
     }
 }
 

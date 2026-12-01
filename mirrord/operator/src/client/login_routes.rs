@@ -7,11 +7,10 @@
 //! RBAC check passed, so [`LoginRoutes`] only rewrites the path: the method, the query (`watch`,
 //! `resourceVersion`, selectors) and the body stay as the branch code built them.
 //!
-//! Only clients built with [`LoginRoutesLayer`] are rerouted: [`crate::client::OperatorApi`]'s
-//! clients and the CLI's `kube_client_and_access_from_layer_config`. A new login-capable client
-//! that reads or writes branch databases must add the layer too, or its requests get a 404 under
-//! a login. A subresource such as `/status` gets a 404 either way, since the operator does not
-//! serve it.
+//! Every client mirrord builds to the cluster or the operator gets this layer from
+//! [`crate::client::layered_client`], switched on when it reaches the operator through a login.
+//! A subresource such as `/status` is not rerouted and gets a 404 under a login, since the
+//! operator does not serve it.
 
 use std::task::{Context, Poll};
 

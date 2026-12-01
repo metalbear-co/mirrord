@@ -343,6 +343,8 @@ async fn reads_unified_kind(client: &kube::Client, through_login: bool) -> CliRe
         error,
         operation: OperatorOperation::FindingOperator,
     })?;
+    // The route serves the unified kind and nothing else, so an operator that advertises it
+    // reads the unified kind; `UnifiedBranchDbCrd` needs no check of its own here.
     operator
         .spec
         .require_feature(NewOperatorFeature::DbBranchRoutes)?;
