@@ -158,13 +158,12 @@ pub struct ExperimentalConfig {
     /// these instead of `fstat`. Without this hook they see the local placeholder of a remote
     /// file: an empty character device. In Node.js, `fs.copyFileSync` then copies nothing.
     ///
-    /// Defaults to `true` in OSS.
-    /// Defaults to `false` in mfT.
+    /// Defaults to `true`.
     //
     // COR-2032: Node.js linked against glibc 2.28 calls `__fxstat64` for `fstat`, and libuv's
     // `copyfile` sizes the copy from it, so `fs.copyFileSync` copied 0 bytes from remote files.
-    #[config(default = None)]
-    pub old_glibc_support: Option<bool>,
+    #[config(default = true)]
+    pub old_glibc_support: bool,
 
     /// ### _experimental_ latency {#experimental-latency}
     ///
@@ -245,9 +244,7 @@ impl CollectAnalytics for &ExperimentalConfig {
         if let Some(hook_libc_syscall) = self.hook_libc_syscall {
             analytics.add("hook_libc_syscall", hook_libc_syscall);
         }
-        if let Some(old_glibc_support) = self.old_glibc_support {
-            analytics.add("old_glibc_support", old_glibc_support);
-        }
+        analytics.add("old_glibc_support", self.old_glibc_support);
         analytics.add("latency_transmit_delay", self.latency.transmit_delay);
         analytics.add("latency_receive_delay", self.latency.receive_delay);
         analytics.add("applev", self.applev.is_some());

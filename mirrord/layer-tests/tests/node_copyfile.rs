@@ -19,8 +19,9 @@ mod common;
 pub use common::*;
 
 /// On Linux, libuv's `copyfile` sizes the copy with `fstat`, which official Node.js builds call
-/// as `__fxstat64`, and closes both files through libc's `syscall`. The config enables the hooks
-/// for both, so the layer sees the same requests as on macOS.
+/// as `__fxstat64`, and closes both files through libc's `syscall`. The layer hooks `__fxstat64`
+/// by default, and the config enables the `syscall` hook, so the layer sees the same requests as
+/// on macOS.
 #[rstest]
 #[tokio::test]
 async fn node_copyfile(config_dir: &Path) {
