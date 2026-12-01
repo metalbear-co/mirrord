@@ -411,6 +411,26 @@ impl BackgroundTask for AgentConnection {
     }
 }
 
+/// Whether a reconnect that failed with `error` is worth another attempt.
+///
+/// It isn't when the operator answered with an explicit 410, as the session is gone for good, or
+/// when the sessions-manager said that the replica a pinned session reconnects to is gone.
+fn can_retry_reconnect(error: &AgentConnectionError) -> bool {
+    match error {
+        AgentConnectionError::Operator(OperatorApiError::KubeError {
+            error: kube::Error::Api(error),
+            operation: OperatorOperation::WebsocketConnection,
+        }) => {
+            error.code != RECONNECT_NOT_POSSIBLE_CODE
+                || error.reason != RECONNECT_NOT_POSSIBLE_REASON
+        }
+        AgentConnectionError::SessionsManagerClient(
+            SessionsManagerClientError::PinnedReplicaGone,
+        ) => false,
+        _ => true,
+    }
+}
+
 impl RestartableBackgroundTask for AgentConnection {
     #[tracing::instrument(level = Level::INFO, skip(self, message_bus), ret)]
     async fn restart(
@@ -446,23 +466,6 @@ impl RestartableBackgroundTask for AgentConnection {
                     .factor(500)
                     .max_delay(Duration::from_secs(8))
                     .take(10);
-                // Unless the operator responded with explicit 410 (meaning that the session is
-                // permanently gone), or the sessions-manager said that the agent replica a pinned
-                // session reconnects to is gone, we can still retry.
-                let can_retry = |error: &AgentConnectionError| match error {
-                    AgentConnectionError::Operator(OperatorApiError::KubeError {
-                        error: kube::Error::Api(error),
-                        operation: OperatorOperation::WebsocketConnection,
-                    }) => {
-                        error.code != RECONNECT_NOT_POSSIBLE_CODE
-                            || error.reason != RECONNECT_NOT_POSSIBLE_REASON
-                    }
-                    AgentConnectionError::SessionsManagerClient(
-                        SessionsManagerClientError::PinnedReplicaGone,
-                    ) => false,
-                    _ => true,
-                };
-
                 let connection = RetryIf::start(
                     retry_strategy,
                     || async {
@@ -484,7 +487,7 @@ impl RestartableBackgroundTask for AgentConnection {
                                 );
                             })
                     },
-                    can_retry,
+                    can_retry_reconnect,
                 )
                 .await;
 
@@ -509,5 +512,32 @@ impl RestartableBackgroundTask for AgentConnection {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mirrord_sessions_manager_client::SessionsManagerClientError;
+
+    use super::{AgentConnectionError, can_retry_reconnect};
+
+    /// A session pinned to a task ends once the sessions-manager says the task is gone, rather
+    /// than reconnecting to another task that matches its selector.
+    #[test]
+    fn a_reconnect_stops_when_the_pinned_replica_is_gone() {
+        assert!(!can_retry_reconnect(
+            &AgentConnectionError::SessionsManagerClient(
+                SessionsManagerClientError::PinnedReplicaGone
+            )
+        ));
+    }
+
+    #[test]
+    fn a_reconnect_retries_other_sessions_manager_errors() {
+        assert!(can_retry_reconnect(
+            &AgentConnectionError::SessionsManagerClient(
+                SessionsManagerClientError::OperationTimeout
+            )
+        ));
     }
 }
