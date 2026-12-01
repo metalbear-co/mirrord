@@ -221,6 +221,7 @@ impl AgentClient {
 async fn opens_through_protected_symlink(#[future] kube_client: KubeClient) {
     let kube_client = kube_client.await;
     if operator_installed(&kube_client).await.unwrap() {
+        println!("skipped: a mirrord operator is installed, see the module doc");
         return;
     }
     let (pod, _guard) = target_pod(&kube_client).await;
@@ -248,6 +249,7 @@ async fn opens_through_protected_symlink(#[future] kube_client: KubeClient) {
 async fn paths_stay_in_target_root(#[future] kube_client: KubeClient) {
     let kube_client = kube_client.await;
     if operator_installed(&kube_client).await.unwrap() {
+        println!("skipped: a mirrord operator is installed, see the module doc");
         return;
     }
     let (pod, _guard) = target_pod(&kube_client).await;
