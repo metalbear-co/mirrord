@@ -184,13 +184,8 @@ jobs:
         if: ${{ matrix.target == 'x86_64-unknown-linux-gnu' }}
         continue-on-error: true
         run: cargo fmt --all -- --check
-      - name: operator crd check (run only on one platform)
-        id: operator_crd_check
-        if: ${{ matrix.target == 'x86_64-unknown-linux-gnu' }}
-        continue-on-error: true
-        run: cargo check -p mirrord-operator --features crd --keep-going --quiet
       - name: check all lint steps passed
-        if: ${{ !cancelled() && (steps.cargo_clippy.outcome == 'failure' || steps.cargo_fmt.outcome == 'failure' || steps.operator_crd_check.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.cargo_clippy.outcome == 'failure' || steps.cargo_fmt.outcome == 'failure') }}
         run: |
           echo "One or more cargo lint checks failed."
           exit 1

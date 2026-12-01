@@ -18,12 +18,10 @@ workspace = true
 
 [dependencies]
 mirrord-analytics = { path = "../analytics" }
-mirrord-command = { path = "../command", features = ["tokio"] }
+mirrord-command = { path = "../command" }
 mirrord-config = { path = "../config" }
 mirrord-kube = { path = "../kube" }
-mirrord-operator = { path = "../operator", default-features = false, features = [
-    "crd",
-] }
+mirrord-operator = { path = "../operator" }
 
 anyhow.workspace = true
 crossterm.workspace = true

@@ -6,11 +6,11 @@
 
 use std::{ops::Not, path::PathBuf};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Configures how a TLS client or server should authenticate itself.
-#[derive(Deserialize, Serialize, Clone, Debug)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Deserialize, Serialize, Clone, Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TlsAuthentication {
     /// Path to a PEM file containing a certificate chain to use.
@@ -27,8 +27,7 @@ pub struct TlsAuthentication {
 }
 
 /// A client certificate with its private key, see [`AgentClientConfig::identities`].
-#[derive(Deserialize, Serialize, Clone, Debug)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Deserialize, Serialize, Clone, Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TlsClientIdentity {
     /// Path to a PEM file containing the certificate chain.
@@ -45,8 +44,7 @@ pub struct TlsClientIdentity {
 }
 
 /// Configures how a TLS client should be verified.
-#[derive(Deserialize, Serialize, Clone, Debug)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Deserialize, Serialize, Clone, Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TlsClientVerification {
     /// Whether anonymous clients should be accepted.
@@ -75,8 +73,7 @@ pub struct TlsClientVerification {
 }
 
 /// Configures how a TLS server should be verified.
-#[derive(Deserialize, Serialize, Clone, Debug)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Deserialize, Serialize, Clone, Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TlsServerVerification {
     /// Whether to accept any certificate, regardless of its validity and who signed it.
@@ -107,8 +104,7 @@ pub struct TlsServerVerification {
 }
 
 /// Configures mirrord-agent's TLS server.
-#[derive(Deserialize, Serialize, Clone, Debug)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Deserialize, Serialize, Clone, Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentServerConfig {
     /// Configures how the server authenticates itself to the clients.
@@ -132,8 +128,7 @@ pub struct AgentServerConfig {
 ///
 /// The agent makes TLS connections to the original destination
 /// when passing through unmatched TLS traffic.
-#[derive(Deserialize, Serialize, Clone, Debug)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Deserialize, Serialize, Clone, Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentClientConfig {
     /// Configures how mirrord-agent authenticates itself to the original destination server.
@@ -161,8 +156,7 @@ pub struct AgentClientConfig {
 }
 
 /// Configures TLS setup for stealing traffic from some port.
-#[derive(Deserialize, Serialize, Clone, Debug)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Deserialize, Serialize, Clone, Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StealPortTlsConfig {
     /// Remote port to which this configuration applies.

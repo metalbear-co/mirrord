@@ -16,15 +16,8 @@ edition.workspace = true
 [lints]
 workspace = true
 
-[features]
-default = []
-async-logger = [
-    "dep:drain",
-    "dep:tokio-util"
-]
-
 [dependencies]
-mirrord-intproxy-protocol = { path = "../intproxy/protocol", features = ["codec", "codec-async"] }
+mirrord-intproxy-protocol = { path = "../intproxy/protocol" }
 mirrord-protocol = { path = "../protocol" }
 
 bincode.workspace = true
@@ -36,8 +29,8 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
-drain = { workspace = true, optional = true }
-tokio-util = { workspace = true, optional = true }
+drain.workspace = true
+tokio-util.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winapi.workspace = true

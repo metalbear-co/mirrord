@@ -35,19 +35,15 @@ tower.workspace = true
 tracing.workspace = true
 webpki-roots.workspace = true
 
-aws-config = { workspace = true, optional = true, features = [
+aws-config = { workspace = true,  features = [
   "behavior-version-latest",
   "default-https-client",
   "rt-tokio",
 ] }
-aws-credential-types = { workspace = true, optional = true }
-aws-sigv4 = { workspace = true, optional = true, features = ["sign-http", "http1"] }
-http = { workspace = true, optional = true }
-url = { workspace = true, optional = true }
-
-[features]
-# EKS IAM authentication: `iam_token` and the connections that refresh it.
-eks = ["dep:aws-config", "dep:aws-credential-types", "dep:aws-sigv4", "dep:http", "dep:url"]
+aws-credential-types.workspace = true
+aws-sigv4 = { workspace = true,  features = ["sign-http", "http1"] }
+http.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 mirrord-operator-websocket = { path = "../operator-websocket" }
