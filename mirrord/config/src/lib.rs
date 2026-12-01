@@ -2767,6 +2767,57 @@ mod tests {
         );
     }
 
+    /// The refused filters name the setting to correct, which `mirrord-cli` maps to its help.
+    #[rstest]
+    #[case::tags_on_a_deployment(
+        json!({ "target": { "path": "deployment/api", "tag_filter": { "id": "^1$" } }, "operator": true }),
+        "target.tag_filter"
+    )]
+    #[case::jq_on_a_deployment(
+        json!({ "target": { "path": "deployment/api", "jq_filter": "true" }, "operator": true }),
+        "target.jq_filter"
+    )]
+    #[case::operator_unset(
+        json!({ "target": { "path": "serverless/api", "tag_filter": { "id": "^1$" } } }),
+        "operator"
+    )]
+    #[case::operator_false(
+        json!({ "target": { "path": "serverless/api", "jq_filter": "true" }, "operator": false }),
+        "operator"
+    )]
+    #[case::empty_tags_alone(
+        json!({ "target": { "path": "serverless/api", "tag_filter": {} }, "operator": true }),
+        "target.tag_filter"
+    )]
+    fn verify_task_selector_refuses(#[case] config: serde_json::Value, #[case] expected: &str) {
+        let config: LayerFileConfig = serde_json::from_value(config).unwrap();
+        let error = config
+            .generate_config(&mut ConfigContext::default().strict_env(true))
+            .unwrap()
+            .verify_task_selector()
+            .unwrap_err();
+        assert!(
+            matches!(&error, ConfigError::ConflictAt { setting, .. } if setting == expected),
+            "{error}"
+        );
+    }
+
+    #[rstest]
+    #[case::tags(json!({ "path": "serverless/api", "tag_filter": { "id": "^1$" } }))]
+    #[case::empty_tags_with_jq(
+        json!({ "path": "serverless/api", "tag_filter": {}, "jq_filter": ".tags.id == \"1\"" })
+    )]
+    #[case::no_filters_on_a_deployment(json!({ "path": "deployment/api" }))]
+    fn verify_task_selector_accepts(#[case] target: serde_json::Value) {
+        let config: LayerFileConfig =
+            serde_json::from_value(json!({ "target": target, "operator": true })).unwrap();
+        config
+            .generate_config(&mut ConfigContext::default().strict_env(true))
+            .unwrap()
+            .verify_task_selector()
+            .unwrap();
+    }
+
     #[test]
     fn schema_file_exists() {
         let _ = File::open(SCHEMA_FILE_PATH).expect("Schema file doesn't exist!");
