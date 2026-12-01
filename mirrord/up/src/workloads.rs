@@ -30,25 +30,34 @@ pub trait OperatorTargets: Send + Sync {
     /// one is looked up where its session will run.
     fn default_namespace(&self) -> &str;
 
-    /// Every target the user may list in `namespace`.
-    fn targets<'a>(&'a self, namespace: &'a str) -> BoxFuture<'a, Result<Vec<Target>, UpError>>;
+    /// Every target the user may list in `namespace`, over a connection that accepts the
+    /// operator's certificate unverified when `accept_invalid_certificates` is set, as the
+    /// session of the service being looked up does.
+    fn targets<'a>(
+        &'a self,
+        namespace: &'a str,
+        accept_invalid_certificates: bool,
+    ) -> BoxFuture<'a, Result<Vec<Target>, UpError>>;
 
-    /// The namespaces the user may pick in the wizard, never empty.
-    fn namespaces(&self) -> BoxFuture<'_, Vec<String>>;
+    /// The namespaces the user may pick in the wizard, never empty, over the same kind of
+    /// connection as [`Self::targets`].
+    fn namespaces(&self, accept_invalid_certificates: bool) -> BoxFuture<'_, Vec<String>>;
 }
 
 /// The one cluster view a lookup or the wizard reads, picked from a [`WorkloadSource`].
 #[derive(Clone, Copy)]
 pub(crate) enum Lister<'a> {
     Kube(&'a kube::Client),
-    Operator(&'a dyn OperatorTargets),
+    /// The operator of the login, reached the way the session of the service being looked up
+    /// reaches it: accepting its certificate unverified when the `bool` is set.
+    Operator(&'a dyn OperatorTargets, bool),
 }
 
 impl Lister<'_> {
     pub(crate) fn default_namespace(&self) -> &str {
         match self {
             Self::Kube(client) => client.default_namespace(),
-            Self::Operator(targets) => targets.default_namespace(),
+            Self::Operator(targets, _) => targets.default_namespace(),
         }
     }
 
@@ -60,14 +69,21 @@ impl Lister<'_> {
     ) -> Result<Vec<String>, UpError> {
         match self {
             Self::Kube(client) => list_workloads(client, namespace, kinds).await,
-            Self::Operator(targets) => Ok(paths_by_kind(&targets.targets(namespace).await?, kinds)),
+            Self::Operator(targets, accept_invalid_certificates) => Ok(paths_by_kind(
+                &targets
+                    .targets(namespace, *accept_invalid_certificates)
+                    .await?,
+                kinds,
+            )),
         }
     }
 
     pub(crate) async fn namespaces(&self) -> Result<Vec<String>, UpError> {
         match self {
             Self::Kube(client) => list_namespaces(client).await,
-            Self::Operator(targets) => Ok(targets.namespaces().await),
+            Self::Operator(targets, accept_invalid_certificates) => {
+                Ok(targets.namespaces(*accept_invalid_certificates).await)
+            }
         }
     }
 }
@@ -109,7 +125,9 @@ mod tests {
     struct FakeOperator {
         targets: Vec<Target>,
         forbidden: bool,
-        asked: Mutex<Vec<String>>,
+        /// Each namespace asked about, with whether the connection accepted the certificate
+        /// unverified.
+        asked: Mutex<Vec<(String, bool)>>,
     }
 
     impl OperatorTargets for FakeOperator {
@@ -120,11 +138,12 @@ mod tests {
         fn targets<'a>(
             &'a self,
             namespace: &'a str,
+            accept_invalid_certificates: bool,
         ) -> BoxFuture<'a, Result<Vec<Target>, UpError>> {
             self.asked
                 .lock()
                 .expect("not poisoned")
-                .push(namespace.to_owned());
+                .push((namespace.to_owned(), accept_invalid_certificates));
             let listing = if self.forbidden {
                 Err(UpError::OperatorTargetsForbidden {
                     host: "mirrord.corp.example.com".to_owned(),
@@ -136,7 +155,7 @@ mod tests {
             futures::future::ready(listing).boxed()
         }
 
-        fn namespaces(&self) -> BoxFuture<'_, Vec<String>> {
+        fn namespaces(&self, _: bool) -> BoxFuture<'_, Vec<String>> {
             futures::future::ready(vec!["default".to_owned()]).boxed()
         }
     }
@@ -220,7 +239,10 @@ mod tests {
         assert_eq!(api.config.target.path, Some(target("deployment/api")));
         assert_eq!(api.config.target.namespace, None);
         // Only the service without a target was looked up, in the session's namespace.
-        assert_eq!(*operator.asked.lock().expect("not poisoned"), ["default"]);
+        assert_eq!(
+            *operator.asked.lock().expect("not poisoned"),
+            [("default".to_owned(), false)]
+        );
     }
 
     /// Without a terminal, a service the operator lists nothing for fails at once, naming the
@@ -309,5 +331,70 @@ mod tests {
 
         let other = Err(UpError::NoWorkloads("payments".to_owned()));
         assert!(crate::skip_forbidden_namespace(other, true).is_err());
+    }
+
+    /// Each service is looked up the way its session reaches the operator: `common` accepts
+    /// invalid certificates, so a service without a `config_patch` setting is listed over a
+    /// connection that does, while a service whose patch turns it off verifies the certificate.
+    /// The lookup has to succeed before the session starts, so it follows the same setting.
+    #[test]
+    fn each_service_is_looked_up_with_its_own_certificate_setting() {
+        let operator = Arc::new(FakeOperator {
+            targets: vec![target("deployment/api"), target("deployment/worker")],
+            ..Default::default()
+        });
+
+        resolve(
+            r#"
+            common:
+              accept_invalid_certificates: true
+            services:
+              api:
+                target: { namespace: inherits }
+                run: { command: [echo] }
+              worker:
+                target: { namespace: overrides }
+                run: { command: [echo] }
+                config_patch:
+                  accept_invalid_certificates: false
+            "#,
+            operator.clone(),
+        )
+        .expect("resolve the services");
+
+        let mut asked = operator.asked.lock().expect("not poisoned").clone();
+        asked.sort();
+        assert_eq!(
+            asked,
+            [
+                ("inherits".to_owned(), true),
+                ("overrides".to_owned(), false)
+            ]
+        );
+    }
+
+    /// A `config_patch` value wins over `common`, a `null` clears it, and a patch that leaves it
+    /// alone keeps `common`'s, as the patch merges into the session's config.
+    #[test]
+    fn a_config_patch_overrides_the_common_certificate_setting() {
+        let service = |patch: serde_json::Value| {
+            serde_json::from_value::<crate::ServiceConfig>(serde_json::json!({
+                "run": { "command": ["echo"] },
+                "config_patch": patch,
+            }))
+            .expect("a valid service")
+        };
+
+        let patched = service(serde_json::json!({ "accept_invalid_certificates": true }));
+        assert_eq!(patched.accept_invalid_certificates(None), Some(true));
+
+        let cleared = service(serde_json::json!({ "accept_invalid_certificates": null }));
+        assert_eq!(cleared.accept_invalid_certificates(Some(true)), None);
+
+        let untouched = service(serde_json::json!({ "env": {} }));
+        assert_eq!(
+            untouched.accept_invalid_certificates(Some(true)),
+            Some(true)
+        );
     }
 }

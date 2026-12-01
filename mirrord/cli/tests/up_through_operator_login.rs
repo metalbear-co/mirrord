@@ -6,21 +6,39 @@ use std::{
     ops::Not,
     path::Path,
     process::{Output, Stdio},
+    str::FromStr,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use axum::{
     Json, Router,
+    body::Body,
     extract::Request,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
 use chrono::{TimeDelta, Utc};
+use hyper::service::service_fn;
+use hyper_util::{
+    rt::{TokioExecutor, TokioIo},
+    server::conn::auto::Builder,
+};
 use mirrord_command::resolve_tokio_command;
-use mirrord_operator::sso::{OperatorLoginStore, OperatorLoginToken, StoredOperatorLogin};
+use mirrord_config::target::Target;
+use mirrord_operator::{
+    crd::{TargetCrd, TargetSpec},
+    sso::{OperatorLoginStore, OperatorLoginToken, StoredOperatorLogin},
+};
+use rustls::{
+    ServerConfig,
+    crypto::aws_lc_rs::default_provider,
+    pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, time::timeout};
+use tokio_rustls::TlsAcceptor;
+use tower::ServiceExt;
 
 /// One service with no `target.path`, so `mirrord up` has to look its workload up.
 const MISSING_TARGET: &str = concat!(
@@ -55,16 +73,71 @@ enum Targets {
     None,
     /// RBAC refuses the user `list` on targets there.
     Forbidden,
+    /// `deployment/api` only.
+    Api,
 }
 
-/// A fake operator on a loopback port that answers the target listing as `targets` says, and
-/// every other request with an empty list, and records every request.
+/// A fake operator on a loopback port, over plain HTTP, that answers the target listing as
+/// `targets` says, and every other request with an empty list, and records every request.
 async fn fake_operator(targets: Targets) -> (String, Requests, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let requests = Requests::default();
-    let recorded = requests.clone();
-    let router = Router::new().fallback(move |request: Request| {
+    let router = operator_router(targets, requests.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (url, requests, server)
+}
+
+/// [`fake_operator`] over HTTPS with a self-signed certificate, as an operator without a
+/// certificate from a trusted authority serves it. A client that verifies certificates refuses
+/// it, so its requests never reach the router.
+async fn fake_https_operator(targets: Targets) -> (String, Requests, tokio::task::JoinHandle<()>) {
+    // Several tests of this binary install it; the first one wins, and that is enough.
+    let _ = default_provider().install_default();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}", listener.local_addr().unwrap());
+    let requests = Requests::default();
+    let router = operator_router(targets, requests.clone());
+
+    let self_signed = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+    let certificate = CertificateDer::from_pem_slice(self_signed.cert.pem().as_bytes()).unwrap();
+    let key =
+        PrivateKeyDer::from_pem_slice(self_signed.signing_key.serialize_pem().as_bytes()).unwrap();
+    let mut tls = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate], key)
+        .unwrap();
+    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let acceptor = TlsAcceptor::from(Arc::new(tls));
+
+    let server = tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let acceptor = acceptor.clone();
+            let router = router.clone();
+            tokio::spawn(async move {
+                // A client that refuses the certificate ends the handshake here.
+                let Ok(stream) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let service = service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
+                    router.clone().oneshot(request.map(Body::new))
+                });
+                let _ = Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    (url, requests, server)
+}
+
+/// The routes of a fake operator: the target listing as `targets` says, every other request an
+/// empty list, each request recorded in `requests`.
+fn operator_router(targets: Targets, requests: Requests) -> Router {
+    let recorded = requests;
+    Router::new().fallback(move |request: Request| {
         let recorded = recorded.clone();
         async move {
             let header = |name: &str| {
@@ -80,15 +153,28 @@ async fn fake_operator(targets: Targets) -> (String, Requests, tokio::task::Join
                 authorization: header("authorization"),
                 baggage: header("baggage"),
             });
-            match targets {
-                Targets::Forbidden if path == TARGETS_PATH => forbidden(),
-                _ => Json(json!({"apiVersion": "v1", "kind": "List", "metadata": {}, "items": []}))
-                    .into_response(),
-            }
+            let items = match targets {
+                Targets::Forbidden if path == TARGETS_PATH => return forbidden(),
+                Targets::Api if path == TARGETS_PATH => vec![target_crd("deployment/api")],
+                _ => Vec::new(),
+            };
+            Json(json!({"apiVersion": "v1", "kind": "List", "metadata": {}, "items": items}))
+                .into_response()
         }
-    });
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    (url, requests, server)
+    })
+}
+
+/// The `Target` the operator lists for `path`, as JSON.
+fn target_crd(path: &str) -> Value {
+    let target = Target::from_str(path).unwrap();
+    serde_json::to_value(TargetCrd::new(
+        &TargetCrd::urlfied_name(&target),
+        TargetSpec {
+            target: target.into(),
+            image: None,
+        },
+    ))
+    .unwrap()
 }
 
 /// The `403` kube-apiserver answers a forbidden `list`, which the operator passes on.
@@ -147,6 +233,15 @@ fn save_login(home: &Path, url: &str, expires_in: TimeDelta) {
 /// kubeconfig that does not exist, without a terminal, as an IDE runs it, with [`BAGGAGE`] in its
 /// environment. The local UI is left on, so a run under a login shows that it skips it.
 async fn up_without_a_kubeconfig(home: &Path) -> Output {
+    up_file_without_a_kubeconfig(home, Path::new(MISSING_TARGET), &[]).await
+}
+
+/// [`up_without_a_kubeconfig`] on the up file at `up_file`, with `envs` added.
+async fn up_file_without_a_kubeconfig(
+    home: &Path,
+    up_file: &Path,
+    envs: &[(&str, &str)],
+) -> Output {
     let mut command = resolve_tokio_command(env!("CARGO_BIN_EXE_mirrord"));
     command
         .current_dir(home)
@@ -159,7 +254,10 @@ async fn up_without_a_kubeconfig(home: &Path) -> Output {
         .env("BAGGAGE", BAGGAGE)
         .env_remove("MIRRORD_KUBECONFIG")
         .env_remove("MIRRORD_CI_API_KEY")
-        .args(["up", "-f", MISSING_TARGET])
+        .envs(envs.iter().copied())
+        .arg("up")
+        .arg("-f")
+        .arg(up_file)
         .stdin(Stdio::null())
         .kill_on_drop(true);
 
@@ -266,5 +364,92 @@ async fn up_under_a_login_names_the_permission_a_forbidden_listing_lacks() {
             "your login to {host} may not list targets in namespace \"default\""
         )) && words.contains("`list` on `targets` in the `operator.metalbear.co` API group"),
         "`up` must name the missing permission; stderr: {words}"
+    );
+}
+
+/// The up file of the certificate tests: `api` has no `target.path`, so its workload is looked
+/// up through the operator, and `config_patch` is its whole patch, if any.
+fn up_file_for_api(home: &Path, config_patch: Option<Value>) -> std::path::PathBuf {
+    let api = match config_patch {
+        Some(config_patch) => {
+            json!({ "run": { "command": ["unused"] }, "config_patch": config_patch })
+        }
+        None => json!({ "run": { "command": ["unused"] } }),
+    };
+    let up = json!({ "common": { "telemetry": false }, "services": { "api": api } });
+    let path = home.join("mirrord-up.yaml");
+    std::fs::write(&path, serde_json::to_vec(&up).unwrap()).unwrap();
+    path
+}
+
+/// A service whose `config_patch` accepts invalid certificates has its workload looked up over a
+/// connection that accepts the operator's self-signed certificate, as its session would reach the
+/// operator, so the lookup that has to succeed before the session starts does.
+#[tokio::test]
+async fn up_looks_a_workload_up_with_the_services_own_certificate_setting() {
+    let home = tempfile::tempdir().unwrap();
+    let (url, requests, server) = fake_https_operator(Targets::Api).await;
+    save_login(home.path(), &url, TimeDelta::hours(1));
+    let up_file = up_file_for_api(
+        home.path(),
+        Some(json!({ "accept_invalid_certificates": true })),
+    );
+
+    let output = up_file_without_a_kubeconfig(home.path(), &up_file, &[]).await;
+    server.abort();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout.contains("api: using deployment/api"),
+        "the inferred target must be found through the self-signed operator; \
+         stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let requests = requests.lock().unwrap();
+    assert!(
+        requests.iter().any(|request| request.path == TARGETS_PATH),
+        "the targets must have been listed over TLS: {requests:?}"
+    );
+}
+
+/// The service's `config_patch` wins over the environment, as in its session: with
+/// `MIRRORD_ACCEPT_INVALID_CERTIFICATES=true` but the patch turning it off, the same operator's
+/// self-signed certificate is refused, and the lookup fails naming the listing, before anything
+/// reaches the operator.
+#[tokio::test]
+async fn up_verifies_the_certificate_when_the_services_patch_turns_accepting_off() {
+    let home = tempfile::tempdir().unwrap();
+    let (url, requests, server) = fake_https_operator(Targets::Api).await;
+    save_login(home.path(), &url, TimeDelta::hours(1));
+    let up_file = up_file_for_api(
+        home.path(),
+        Some(json!({ "accept_invalid_certificates": false })),
+    );
+
+    let output = up_file_without_a_kubeconfig(
+        home.path(),
+        &up_file,
+        &[("MIRRORD_ACCEPT_INVALID_CERTIFICATES", "true")],
+    )
+    .await;
+    server.abort();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let words = unwrapped(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success().not(), "{words}");
+    assert!(
+        stdout.contains("api: using").not(),
+        "nothing can be listed through a refused certificate; stdout:\n{stdout}"
+    );
+    assert!(
+        words.contains(&format!(
+            "failed to list targets in namespace \"default\" through your login to {}",
+            url.trim_start_matches("https://")
+        )),
+        "`up` must say the listing failed; stderr: {words}"
+    );
+    assert!(
+        requests.lock().unwrap().is_empty(),
+        "a verifying client sends nothing past the handshake"
     );
 }

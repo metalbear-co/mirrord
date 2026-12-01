@@ -565,11 +565,36 @@ async fn resolve_unresolved_workloads(
     }
 
     let mut clients = HashMap::new();
+    // What `common` and the environment set, which a service's `config_patch` can override.
+    let common_accept_invalid_certificates = match source {
+        WorkloadSource::Operator(_) => {
+            up_config
+                .common_layer_config(&mut ConfigContext::default())?
+                .accept_invalid_certificates
+        }
+        WorkloadSource::Kubeconfig => None,
+    };
 
     let mut map = HashMap::new();
     for unresolved_target in unresolved {
         let (lister, kube_context) = match source {
-            WorkloadSource::Operator(targets) => (Lister::Operator(targets.as_ref()), None),
+            // Looked up the way the service's session reaches the operator, so a certificate
+            // setting in its `config_patch` holds for the lookup that has to succeed first.
+            WorkloadSource::Operator(targets) => {
+                let accept_invalid_certificates = up_config
+                    .services
+                    .get(&unresolved_target.workload_name)
+                    .map_or(common_accept_invalid_certificates, |service| {
+                        service.accept_invalid_certificates(common_accept_invalid_certificates)
+                    });
+                (
+                    Lister::Operator(
+                        targets.as_ref(),
+                        accept_invalid_certificates.unwrap_or(false),
+                    ),
+                    None,
+                )
+            }
             WorkloadSource::Kubeconfig => {
                 let kube_context = up_context
                     .clone()

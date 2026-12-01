@@ -26,19 +26,41 @@ use crate::{
 
 /// The targets the operator of the login lists for the logged-in user, standing in for the
 /// cluster's workloads, which the login cannot read.
+///
+/// The services of a run may reach the operator with different certificate settings (one
+/// `config_patch` accepting a self-signed certificate), so there is one client for each setting,
+/// shared by the services that agree.
 struct LoginTargets {
-    client: kube::Client,
+    /// Verifies the operator's certificate.
+    verifying: kube::Client,
+    /// Accepts the operator's certificate unverified.
+    accepting: kube::Client,
     host: String,
+}
+
+impl LoginTargets {
+    fn client(&self, accept_invalid_certificates: bool) -> &kube::Client {
+        if accept_invalid_certificates {
+            &self.accepting
+        } else {
+            &self.verifying
+        }
+    }
 }
 
 impl OperatorTargets for LoginTargets {
     fn default_namespace(&self) -> &str {
-        self.client.default_namespace()
+        self.verifying.default_namespace()
     }
 
-    fn targets<'a>(&'a self, namespace: &'a str) -> BoxFuture<'a, Result<Vec<Target>, UpError>> {
+    fn targets<'a>(
+        &'a self,
+        namespace: &'a str,
+        accept_invalid_certificates: bool,
+    ) -> BoxFuture<'a, Result<Vec<Target>, UpError>> {
+        let client = self.client(accept_invalid_certificates).clone();
         Box::pin(async move {
-            match Api::<TargetCrd>::namespaced(self.client.clone(), namespace)
+            match Api::<TargetCrd>::namespaced(client, namespace)
                 .list(&ListParams::default())
                 .await
             {
@@ -58,16 +80,18 @@ impl OperatorTargets for LoginTargets {
         })
     }
 
-    fn namespaces(&self) -> BoxFuture<'_, Vec<String>> {
+    fn namespaces(&self, accept_invalid_certificates: bool) -> BoxFuture<'_, Vec<String>> {
+        let client = self.client(accept_invalid_certificates);
         Box::pin(namespaces_through_operator_route(
-            &self.client,
-            self.client.default_namespace(),
+            client,
+            client.default_namespace(),
         ))
     }
 }
 
 /// Where `mirrord up` looks up the services' workloads under `login`: the targets its operator
-/// lists, through a client built from the up file's common settings.
+/// lists, through clients built from the up file's common settings, one verifying the operator's
+/// certificate and one accepting it unverified, for the services whose sessions do.
 ///
 /// `None` when the login is gone by the time the client is built (a `mirrord logout` in
 /// between): the run then goes on through the kubeconfig, as its services will.
@@ -80,14 +104,27 @@ pub(super) async fn workload_source(
         // environment they do.
         .common_layer_config(&mut ConfigContext::default())
         .map_err(UpError::Validation)?;
-    let (client, access) = kube_client_and_access_from_layer_config(&config)
-        .await
-        .map_err(|error| UpCliError::Login(Box::new(error)))?;
-    let OperatorAccess::Login(..) = access else {
+    let client = |accept_invalid_certificates| {
+        let mut config = config.clone();
+        config.accept_invalid_certificates = Some(accept_invalid_certificates);
+        async move {
+            kube_client_and_access_from_layer_config(&config)
+                .await
+                .map_err(|error| UpCliError::Login(Box::new(error)))
+        }
+    };
+    // Each client reads the login store again, so a logout between them sends both through the
+    // kubeconfig, as the services will be.
+    let (verifying, verifying_access) = client(false).await?;
+    let (accepting, accepting_access) = client(true).await?;
+    let (OperatorAccess::Login(..), OperatorAccess::Login(..)) =
+        (verifying_access, accepting_access)
+    else {
         return Ok(None);
     };
     Ok(Some(WorkloadSource::Operator(Arc::new(LoginTargets {
-        client,
+        verifying,
+        accepting,
         host: login.host().to_owned(),
     }))))
 }
