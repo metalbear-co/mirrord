@@ -118,8 +118,6 @@ pub const APPEND_REMOTE_ARGV_ENV: &str = "MIRRORD_UP_APPEND_REMOTE_ARGV";
 
 /// The watch for a task-driven service's tasks, which the caller of [`launch`] opened.
 pub struct TaskWatch {
-    /// The sessions-manager session the watch registered under.
-    pub session_id: String,
     /// What the watch reports. Ends only after an error.
     pub tasks: BoxStream<'static, Result<TaskEvent, SessionsManagerClientError>>,
     /// Set when the service replaces its tasks (`replace_task`): how `mirrord up` reaches them to
