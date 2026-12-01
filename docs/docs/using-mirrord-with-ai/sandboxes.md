@@ -8,7 +8,7 @@ tags: ["enterprise"]
 
 # Run AI Sandbox Code Against Staging
 
-Many AI agents run their code in a remote sandbox, such as an E2B or Modal sandbox. The sandbox isolates the code from your machines and your cluster. It does not give the code the services, queues, and databases of your real environment. The agent then can only check that the code compiles and that the unit tests pass.
+Many AI agents run their code in a remote sandbox, such as an E2B, Modal, or Daytona sandbox. The sandbox isolates the code from your machines and your cluster. It does not give the code the services, queues, and databases of your real environment. The agent then can only check that the code compiles and that the unit tests pass.
 
 mirrord adds that connection. The sandbox runs the code, and mirrord in the sandbox connects the code to a target in your staging cluster. The agent can then test a change against the real APIs, queues, and databases. The process steals only the requests that carry its own session key, so other developers and agents continue to use staging.
 
@@ -16,6 +16,7 @@ This page holds the setup that all sandbox platforms share: the cluster access, 
 
 - [Test E2B Sandbox Code Against Staging](./e2b.md)
 - [Test Modal Sandbox Code Against Staging](./modal.md)
+- [Test Daytona Sandbox Code Against Staging](./daytona.md)
 
 ## How it works
 
@@ -242,13 +243,13 @@ Each script also has these constants. Change them to match your service:
 - `APP_PORT`: the port that the service listens on. It must be the port of the target container.
 - `EXPECTED`: a text that only the answer of the changed code contains, for example `"version": "sandbox"`. The answer of staging must not contain it.
 
-Then run the script for your platform. See [Test E2B Sandbox Code Against Staging](./e2b.md) or [Test Modal Sandbox Code Against Staging](./modal.md).
+Then run the script for your platform. See [Test E2B Sandbox Code Against Staging](./e2b.md), [Test Modal Sandbox Code Against Staging](./modal.md), or [Test Daytona Sandbox Code Against Staging](./daytona.md).
 
 ## Behavior and limits
 
 These limits apply on all platforms. Each platform page adds the limits of that platform.
 
-- **The platform must allow the layer.** mirrord loads its layer into the service with `LD_PRELOAD`. A sandbox with its own Linux kernel, such as an E2B sandbox or a Modal sandbox with `runtime="vm"`, behaves like a Linux VM. A gVisor sandbox, such as a Modal sandbox with the gVisor runtime, implements the Linux system calls itself, and a Python service does not work there. See [Test Modal Sandbox Code Against Staging](./modal.md).
+- **The platform must allow the layer.** mirrord loads its layer into the service with `LD_PRELOAD`. A sandbox with its own Linux kernel, such as an E2B sandbox or a Modal sandbox with `runtime="vm"`, behaves like a Linux VM. A Daytona container sandbox also runs on a Linux kernel, and the layer loads in it. A gVisor sandbox, such as a Modal sandbox with the gVisor runtime, implements the Linux system calls itself, and a Python service does not work there. See [Test Modal Sandbox Code Against Staging](./modal.md).
 - **The image needs glibc.** The mirrord Linux binary needs glibc. Images based on Alpine or another musl distribution do not work, also with `gcompat`. Use a Debian or Ubuntu image.
 - **mirrord runs on Linux x86_64 and aarch64 only.** The install script stops on other architectures.
 - **The sandbox must reach the Kubernetes API server.** mirrord connects to the Operator through the Kubernetes API, so the sandbox needs no other path into the cluster. If your API server accepts only some source addresses, add the egress addresses of the sandbox platform.
@@ -295,6 +296,7 @@ The sandbox needs to reach the Kubernetes API server. The check script on this p
 
 - [Test E2B Sandbox Code Against Staging](./e2b.md)
 - [Test Modal Sandbox Code Against Staging](./modal.md)
+- [Test Daytona Sandbox Code Against Staging](./daytona.md)
 - [Using mirrord with Cloud Agents](./cloud-agents.md)
 - [CI/CD Integration](../use-cases/mirrord-for-ci.md)
 - [Filtering Incoming Traffic](../using-mirrord/incoming-traffic/filter-incoming-traffic.md)
