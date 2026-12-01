@@ -3,6 +3,11 @@
 //! The layer only sends requests that a local process could make, but nothing stops a client from
 //! sending the agent anything at all, so the agent's guarantees have to hold for requests no
 //! layer would send. These tests send such requests, the way a broken or hostile client would.
+//!
+//! They spawn the agent themselves, as the CLI does without an operator, so they do nothing on a
+//! cluster with a mirrord operator installed, like `dirty_iptables::agent_exits_on_dirty_tables`.
+//! The operator's e2e suite runs this crate there as a user that may only start sessions through
+//! the operator, so Kubernetes refuses the agent Job these tests create.
 #![cfg(test)]
 
 use std::{path::PathBuf, time::Duration};
@@ -28,8 +33,9 @@ use rstest::rstest;
 use serde_json::json;
 
 use crate::utils::{
-    client::kube_client, random_string, resource_guard::ResourceGuard, watch::wait_until_pod_ready,
-    KubeClient, CONTAINER_NAME, PRESERVE_FAILED_ENV_NAME, TEST_RESOURCE_LABEL,
+    client::kube_client, operator_installed, random_string, resource_guard::ResourceGuard,
+    watch::wait_until_pod_ready, KubeClient, CONTAINER_NAME, PRESERVE_FAILED_ENV_NAME,
+    TEST_RESOURCE_LABEL,
 };
 
 /// A path that exists in the agent's filesystem and never in the target's: the agent's binary.
@@ -214,6 +220,9 @@ impl AgentClient {
 #[tokio::test]
 async fn opens_through_protected_symlink(#[future] kube_client: KubeClient) {
     let kube_client = kube_client.await;
+    if operator_installed(&kube_client).await.unwrap() {
+        return;
+    }
     let (pod, _guard) = target_pod(&kube_client).await;
     let mut agent = AgentClient::spawn(&pod).await;
 
@@ -238,6 +247,9 @@ async fn opens_through_protected_symlink(#[future] kube_client: KubeClient) {
 #[tokio::test]
 async fn paths_stay_in_target_root(#[future] kube_client: KubeClient) {
     let kube_client = kube_client.await;
+    if operator_installed(&kube_client).await.unwrap() {
+        return;
+    }
     let (pod, _guard) = target_pod(&kube_client).await;
     let mut agent = AgentClient::spawn(&pod).await;
 
