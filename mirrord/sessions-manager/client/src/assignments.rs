@@ -19,55 +19,20 @@ use crate::{
     transport::SessionsManagerTransport,
 };
 
-impl ControlPlaneSubscription for AssignmentSubscription {
-    type Output = ConnectionAssignment;
-
-    fn name(&self) -> &'static str {
-        match self {
-            Self::Agent { .. } => "agent assignments",
-            Self::Intproxy { .. } => "intproxy assignments",
-        }
-    }
-
-    async fn subscribe<T: SessionsManagerTransport>(
-        &self,
-        transport: &T,
-        scope: &ServiceScope,
-    ) -> Result<ControlPlaneEventStream, SessionsManagerClientError> {
-        transport.subscribe_assignments(scope, self, None).await
-    }
-
-    fn extract(
-        &self,
-        event: ControlPlaneEvent,
-    ) -> Result<Option<Self::Output>, SessionsManagerClientError> {
-        match event {
-            ControlPlaneEvent::Assignment(assignment) => Ok(Some(assignment)),
-            ControlPlaneEvent::Superseded => Err(SessionsManagerClientError::Superseded),
-            // A replica the user named may get an agent later, so the subscription registers
-            // again when the stream ends. See `AssignmentSubscriptionWithOptions` for the
-            // registrations that `gone` ends.
-            ControlPlaneEvent::Gone
-            | ControlPlaneEvent::Matched(_)
-            | ControlPlaneEvent::Ended(_)
-            | ControlPlaneEvent::Admission(_) => Ok(None),
-        }
-    }
-}
-
-/// Where an [`AssignmentSubscriptionWithOptions`] gets the value of
-/// [`SUBSCRIPTION_OPTIONS_HEADER`](mirrord_sessions_manager_protocol::SUBSCRIPTION_OPTIONS_HEADER)
-/// for each attempt.
-pub(crate) trait OptionsHeader {
-    /// The header value, as [`SubscriptionOptions::encode`] produces it, or [`None`] to send no
-    /// header.
-    fn header(&self) -> Option<String>;
-}
-
-/// Options encoded once, for a registration whose options never change.
-impl OptionsHeader for Option<String> {
-    fn header(&self) -> Option<String> {
-        self.clone()
+/// Reads an event the way every assignments subscription does.
+fn assignment(
+    event: ControlPlaneEvent,
+) -> Result<Option<ConnectionAssignment>, SessionsManagerClientError> {
+    match event {
+        ControlPlaneEvent::Assignment(assignment) => Ok(Some(assignment)),
+        ControlPlaneEvent::Superseded => Err(SessionsManagerClientError::Superseded),
+        // A replica the user named may get an agent later, so the subscription registers again
+        // when the stream ends. See `IntproxyAssignments::ends_when_gone` for the registrations
+        // that `gone` ends.
+        ControlPlaneEvent::Gone
+        | ControlPlaneEvent::Matched(_)
+        | ControlPlaneEvent::Ended(_)
+        | ControlPlaneEvent::Admission(_) => Ok(None),
     }
 }
 
@@ -82,11 +47,11 @@ impl SharedAgentOptions {
     pub(crate) fn new(options: AgentSubscriptionOptions) -> Self {
         Self(Arc::new(Mutex::new(options)))
     }
-}
 
-/// [`None`] when the options say nothing, so that such an agent subscribes exactly as agents that
-/// predate the header do.
-impl OptionsHeader for SharedAgentOptions {
+    /// The value of
+    /// [`SUBSCRIPTION_OPTIONS_HEADER`](mirrord_sessions_manager_protocol::SUBSCRIPTION_OPTIONS_HEADER).
+    /// [`None`] when the options say nothing, so that such an agent subscribes exactly as agents
+    /// that predate the header do.
     fn header(&self) -> Option<String> {
         // The options are plain data, replaced whole or field by field, so a panic while they
         // were locked can't leave them in a state worse than any other.
@@ -95,13 +60,49 @@ impl OptionsHeader for SharedAgentOptions {
     }
 }
 
-/// An assignments subscription that sends options in
-/// [`SUBSCRIPTION_OPTIONS_HEADER`](mirrord_sessions_manager_protocol::SUBSCRIPTION_OPTIONS_HEADER)
-/// on every attempt, reconnects included.
-pub(crate) struct AssignmentSubscriptionWithOptions<O = Option<String>> {
+/// An agent's assignments subscription, which sends the agent's current options on every
+/// attempt, reconnects included.
+pub(crate) struct AgentAssignments {
+    pub(crate) identity: AgentIdentity,
+    pub(crate) options: SharedAgentOptions,
+}
+
+impl ControlPlaneSubscription for AgentAssignments {
+    type Output = ConnectionAssignment;
+
+    fn name(&self) -> &'static str {
+        "agent assignments"
+    }
+
+    async fn subscribe<T: SessionsManagerTransport>(
+        &self,
+        transport: &T,
+        scope: &ServiceScope,
+    ) -> Result<ControlPlaneEventStream, SessionsManagerClientError> {
+        let subscription = AssignmentSubscription::Agent(self.identity.clone());
+        let options = self.options.header();
+        transport
+            .subscribe_assignments(scope, &subscription, options.as_deref())
+            .await
+    }
+
+    fn extract(
+        &self,
+        event: ControlPlaneEvent,
+    ) -> Result<Option<Self::Output>, SessionsManagerClientError> {
+        assignment(event)
+    }
+}
+
+/// An intproxy's assignments subscription, which sends the same options on every attempt,
+/// reconnects included.
+pub(crate) struct IntproxyAssignments {
+    /// Always [`AssignmentSubscription::Intproxy`].
     pub(crate) subscription: AssignmentSubscription,
-    /// Asked for the header value on every attempt.
-    pub(crate) options: O,
+    /// The value of
+    /// [`SUBSCRIPTION_OPTIONS_HEADER`](mirrord_sessions_manager_protocol::SUBSCRIPTION_OPTIONS_HEADER),
+    /// or [`None`] to send no header.
+    pub(crate) options: Option<String>,
     /// Set for a connection pinned to the task that its session's selection reached
     /// ([`SessionsManagerConnectInfo::assigned_replica`]). `gone` then ends the subscription with
     /// [`SessionsManagerClientError::PinnedReplicaGone`], since reconnecting can't bring that task
@@ -111,11 +112,11 @@ pub(crate) struct AssignmentSubscriptionWithOptions<O = Option<String>> {
     pub(crate) ends_when_gone: bool,
 }
 
-impl<O: OptionsHeader> ControlPlaneSubscription for AssignmentSubscriptionWithOptions<O> {
+impl ControlPlaneSubscription for IntproxyAssignments {
     type Output = ConnectionAssignment;
 
     fn name(&self) -> &'static str {
-        self.subscription.name()
+        "intproxy assignments"
     }
 
     async fn subscribe<T: SessionsManagerTransport>(
@@ -123,9 +124,8 @@ impl<O: OptionsHeader> ControlPlaneSubscription for AssignmentSubscriptionWithOp
         transport: &T,
         scope: &ServiceScope,
     ) -> Result<ControlPlaneEventStream, SessionsManagerClientError> {
-        let options = self.options.header();
         transport
-            .subscribe_assignments(scope, &self.subscription, options.as_deref())
+            .subscribe_assignments(scope, &self.subscription, self.options.as_deref())
             .await
     }
 
@@ -137,7 +137,7 @@ impl<O: OptionsHeader> ControlPlaneSubscription for AssignmentSubscriptionWithOp
             ControlPlaneEvent::Gone if self.ends_when_gone => {
                 Err(SessionsManagerClientError::PinnedReplicaGone)
             }
-            event => self.subscription.extract(event),
+            event => assignment(event),
         }
     }
 }
@@ -246,7 +246,7 @@ impl AssignmentRegistry {
 
 /// Filters replayed assignments from the agent control-plane subscription.
 pub(crate) struct DeduplicatingAssignmentSubscriber<T> {
-    subscriber: ControlPlaneSubscriber<AssignmentSubscriptionWithOptions<SharedAgentOptions>, T>,
+    subscriber: ControlPlaneSubscriber<AgentAssignments, T>,
     assignments: AssignmentRegistry,
     retry: RetryBudget,
 }
@@ -262,11 +262,7 @@ impl<T: SessionsManagerTransport> DeduplicatingAssignmentSubscriber<T> {
             subscriber: ControlPlaneSubscriber::new(
                 transport,
                 scope,
-                AssignmentSubscriptionWithOptions {
-                    subscription: AssignmentSubscription::Agent(identity),
-                    options,
-                    ends_when_gone: false,
-                },
+                AgentAssignments { identity, options },
                 true,
             ),
             assignments: AssignmentRegistry::default(),
