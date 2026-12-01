@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use crate::{
-    assignments::AssignmentSubscriptionWithOptions,
+    assignments::IntproxyAssignments,
     client::validate_scope,
     control_plane::subscriber::ControlPlaneSubscriber,
     credentials::LoginTokenSource,
@@ -182,7 +182,7 @@ impl<T: SessionsManagerTransport> IntproxyClient<T> {
         let mut assignments = ControlPlaneSubscriber::new(
             self.transport.clone(),
             self.scope.clone(),
-            AssignmentSubscriptionWithOptions {
+            IntproxyAssignments {
                 subscription: AssignmentSubscription::Intproxy {
                     identity: self.identity.clone(),
                     agent_replica_filter: self.replica_filter.clone(),
