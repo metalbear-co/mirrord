@@ -113,15 +113,9 @@ pub const SERVICE_NAME_ENV: &str = "MIRRORD_UP_SERVICE";
 /// to append the task's arguments to the command it runs.
 pub const APPEND_REMOTE_ARGV_ENV: &str = "MIRRORD_UP_APPEND_REMOTE_ARGV";
 
-/// Environment variable holding the sessions-manager session that the session of a task-driven
-/// service's task registers under: the session of the service's watch, which all of the service's
-/// sessions share. Each of them still gets a local session of its own.
-pub const TASK_SESSION_ID_ENV: &str = "MIRRORD_UP_TASK_SESSION_ID";
-
 /// The watch for a task-driven service's tasks, which the caller of [`launch`] opened.
 pub struct TaskWatch {
-    /// The sessions-manager session the watch registered under, shared by the sessions of the
-    /// service's tasks.
+    /// The sessions-manager session the watch registered under.
     pub session_id: String,
     /// What the watch reports. Ends only after an error.
     pub tasks: BoxStream<'static, Result<TaskEvent, SessionsManagerClientError>>,
@@ -1189,7 +1183,7 @@ fn task_commands(
     config.target.tag_filter = None;
     config.target.jq_filter = None;
 
-    let TaskWatch { session_id, tasks } = watch;
+    let TaskWatch { tasks, .. } = watch;
     let pre = pre_command(&run);
     let name = service_name.clone();
     let instance = move |replica: &ReplicaId| {
@@ -1199,9 +1193,7 @@ fn task_commands(
             container: Some(replica.to_string()),
         }));
         let mut session = session_command(&config, &service_name, &run, correlation_id, false)?;
-        session
-            .env(TASK_SESSION_ID_ENV, &session_id)
-            .env(APPEND_REMOTE_ARGV_ENV, "1");
+        session.env(APPEND_REMOTE_ARGV_ENV, "1");
         Ok(session)
     };
 

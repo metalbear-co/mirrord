@@ -42,7 +42,7 @@ use mirrord_sip::{
     sip_patch,
 };
 use mirrord_tls_util::SecureChannelSetup;
-use mirrord_up::{APPEND_REMOTE_ARGV_ENV, TASK_SESSION_ID_ENV};
+use mirrord_up::APPEND_REMOTE_ARGV_ENV;
 use serde::Serialize;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -933,13 +933,6 @@ impl MirrordExecution {
         // session ID chosen during connection setup or fall back to a local UUID.
         let session_id = match &connect_info {
             AgentConnectInfo::Operator(session) => format!("{:X}", session.id()),
-            // The sessions of a `mirrord up` task-driven service share their sessions-manager
-            // session, but each needs a local session of its own.
-            AgentConnectInfo::SessionsManager(_) | AgentConnectInfo::OperatorSessionsManager(_)
-                if std::env::var_os(TASK_SESSION_ID_ENV).is_some() =>
-            {
-                uuid::Uuid::new_v4().to_string()
-            }
             AgentConnectInfo::SessionsManager(connect_info)
             | AgentConnectInfo::OperatorSessionsManager(connect_info) => {
                 connect_info.user_session_id.clone()
