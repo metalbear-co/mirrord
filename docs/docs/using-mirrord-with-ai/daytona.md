@@ -36,7 +36,7 @@ The sandbox must reach the Kubernetes API server and `STAGING_URL`. On Tier 1 an
 {% endhint %}
 
 - **Network:** On Tier 3 and Tier 4, and after Daytona support gives network access, the sandbox has full internet access by default.
-- **Egress limits:** To limit egress, use `network_allow_list` with the CIDR of the Kubernetes API server and of `STAGING_URL`. Do not use `domain_allow_list`. With a domain allow list, Daytona intercepts HTTPS with its own CA, and the CA in the kubeconfig does not trust it.
+- **Egress limits:** To limit egress, use `network_allow_list` with the CIDRs of the Kubernetes API server, of `STAGING_URL`, and of the Git host of `APP_REPO`. Do not use `domain_allow_list`. With a domain allow list, Daytona intercepts HTTPS with its own CA, and the CA in the kubeconfig does not trust it.
 - **Egress addresses:** Daytona does not publish fixed egress addresses.
 - **Secrets:** Give the kubeconfig and the CI API key with `env_vars` ([Python SDK](https://www.daytona.io/docs/en/python-sdk/sync/daytona)). Do not use Daytona `secrets` for them. The environment variable of a Daytona secret holds a placeholder, and Daytona puts the real value only in outbound requests to allowed hosts. mirrord needs the real value in the sandbox.
 - **Stop:** Set `auto_stop_interval` in minutes. Daytona then stops the sandbox if the script stops before it deletes the sandbox.
@@ -99,13 +99,15 @@ try:
     for name in ("mirrord-up.yaml", "check.sh"):
         with open(name, "rb") as f:
             sandbox.fs.upload_file(f.read(), f"/tmp/{name}")
-    sandbox.process.exec(f"git clone --depth 1 {APP_REPO} /tmp/app", timeout=120)
+    # The && makes a clone error stop the command, and result shows the error.
     result = sandbox.process.exec(
-        f"cd /tmp/app && bash /tmp/check.sh {APP_CMD}", timeout=600
+        f"git clone --depth 1 {APP_REPO} /tmp/app"
+        f" && cd /tmp/app && bash /tmp/check.sh {APP_CMD}",
+        timeout=600,
     )
     print(result.result)
     if result.exit_code != 0:
-        raise SystemExit(f"check.sh failed with exit code {result.exit_code}")
+        raise SystemExit(f"the check failed with exit code {result.exit_code}")
 finally:
     daytona.delete(sandbox)
 ```
