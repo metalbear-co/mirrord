@@ -1059,9 +1059,10 @@ pub(crate) enum CliError {
         the code, only from the version that advertises multicluster code sync. Upgrade the \
         operator of the primary and of the Default cluster, or preview the service with `mirrord \
         preview up` instead. For the preview's pods in the other clusters to get the code too \
-        (the `replicas` preview mode), every workload cluster's operator needs the version that \
-        serves synced code to replicas; until then the preview runs on the Default cluster only, \
-        and its `preview-replicas-degraded` annotation names the cluster to upgrade.{GENERAL_HELP}"
+        (the `replicas` preview mode), the operator of the primary and of every workload cluster \
+        needs the version that serves synced code to replicas. Until then the preview runs on \
+        the Default cluster only, and the `preview-replicas-degraded` annotation of its \
+        `PreviewSession` on the primary says why.{GENERAL_HELP}"
     ))]
     PreviewSyncMultiCluster,
 
