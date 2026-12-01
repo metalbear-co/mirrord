@@ -50,15 +50,14 @@ pub struct ResolvedSplitConfigBranches {
     pub branch_ids: HashSet<String>,
 }
 
-/// Turns the operator's answer into inline branch entries under `session_key`, with
-/// `migrations` replacing the `migrations` of the entries they name.
+/// Turns the operator's answer into inline branch entries under `session_key`. The session's own
+/// `migrations` are put on them by [`apply_resolved_entries`].
 ///
 /// Each entry is parsed with this CLI's config version, so a setting the CLI does not know is
 /// an error naming the entry rather than a silently dropped field.
 pub fn entries_from_response(
     response: &ResolveSplitConfigDbBranchesResponse,
     session_key: &str,
-    migrations: Option<&SplitConfigMigrations>,
 ) -> Result<ResolvedSplitConfigBranches, OperatorApiError> {
     let split_configs = response.split_configs.join("`, `");
     let mut resolved = ResolvedSplitConfigBranches::default();
@@ -77,14 +76,6 @@ pub fn entries_from_response(
         })?;
         resolved.entries.push(config);
         resolved.branch_ids.insert(id);
-    }
-
-    // A workload without `dbBranches` gives no branches to run migrations on, and the session
-    // goes on without branches as it does without `migrations`.
-    if let Some(migrations) = migrations
-        && response.entries.is_empty().not()
-    {
-        replace_migrations(response, &mut resolved.entries, migrations)?;
     }
     Ok(resolved)
 }
@@ -188,12 +179,18 @@ pub fn apply_resolved_entries(
     layer_config: &mut LayerConfig,
     response: &ResolveSplitConfigDbBranchesResponse,
 ) -> Result<(ResolvedSplitConfigBranches, Vec<String>), OperatorApiError> {
-    let migrations = layer_config
+    let mut resolved = entries_from_response(response, layer_config.key.as_str())?;
+    // A workload without `dbBranches` gives no branches to run migrations on, and the session
+    // goes on without branches as it does without `migrations`.
+    if let Some(migrations) = layer_config
         .feature
         .db_branches
         .split_config_request()
-        .and_then(SplitConfigRequest::migrations);
-    let resolved = entries_from_response(response, layer_config.key.as_str(), migrations)?;
+        .and_then(SplitConfigRequest::migrations)
+        && response.entries.is_empty().not()
+    {
+        replace_migrations(response, &mut resolved.entries, migrations)?;
+    }
     layer_config
         .feature
         .db_branches
@@ -467,7 +464,7 @@ mod tests {
             split_configs: vec!["cake-maker".to_owned()],
             warnings: Vec::new(),
         };
-        let resolved = entries_from_response(&response, "a1b2c3", None).expect("entry parses");
+        let resolved = entries_from_response(&response, "a1b2c3").expect("entry parses");
         let [entry] = resolved.entries.as_slice() else {
             panic!(
                 "one entry resolves to one branch, got {:?}",
@@ -492,7 +489,7 @@ mod tests {
             split_configs: vec!["cake-maker".to_owned()],
             warnings: Vec::new(),
         };
-        let error = entries_from_response(&unknown, "a1b2c3", None)
+        let error = entries_from_response(&unknown, "a1b2c3")
             .expect_err("an unknown setting is an error")
             .to_string();
         assert!(
