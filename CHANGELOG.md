@@ -8,6 +8,45 @@ This project uses [*towncrier*](https://towncrier.readthedocs.io/) and the chang
 
 <!-- towncrier release notes start -->
 
+## [3.293.0](https://github.com/metalbear-co/mirrord/tree/3.293.0) - 2026-12-01
+
+
+### Added
+
+- Added `mirrord replay`, which lists the HTTP requests that a local session
+  received and sends them to your application again.
+- Added a Replay tab to the session view of `mirrord ui`, which lists the HTTP
+  requests of a local session and sends them to your application again.
+- `mirrord subscribe` takes `-n/--namespace` to stream the events of one
+  namespace, and `-A/--all-namespaces` to stream the events of every namespace.
+  The Events tab of `mirrord ui` gains a namespace picker, which starts at
+  every namespace, and two columns that show each event's namespace and target.
+
+
+### Changed
+
+- `mirrord mcp` now tells the agent to write a new config as a
+  `mirrord-up.yaml`, even for one service, and a `mirrord.json` only for the VS
+  Code or IntelliJ extension, `mirrord exec`, or an existing `mirrord.json`.
+- `mirrord subscribe` now streams the events of one namespace by default, with
+  or without `--key`: the one given with `-n/--namespace`, else
+  `target.namespace` from the mirrord config, else the kubeconfig's default
+  namespace. Pass `-A/--all-namespaces` to stream the events of every
+  namespace, as before.
+
+
+### Fixed
+
+- Fixed concurrent `mirrord ci start` and `mirrord ci container` sessions
+  waiting on each other, and on a `mirrord ci stop` that was stopping another
+  session, and failing when that wait took longer than 5 seconds. Each session
+  now keeps its state in its own directory, `mirrord-ci/<id>/` in the temporary
+  directory, and `mirrord ci stop` skips a session that another mirrord process
+  is using and warns about it instead of failing. When `mirrord ci stop` can't
+  stop something, its error now lists each process, process group and container
+  that it left running. `mirrord ci stop` doesn't stop sessions that an older
+  mirrord version started.
+
 ## [3.292.0](https://github.com/metalbear-co/mirrord/tree/3.292.0) - 2026-11-26
 
 
