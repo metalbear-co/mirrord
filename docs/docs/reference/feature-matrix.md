@@ -47,3 +47,5 @@ The columns reflect the different contexts in which a feature can be used:
 
 ## Didn't find what you are looking for?
 [Open a GitHub issue](https://github.com/metalbear-co/mirrord/issues) or reach out in the [mirrord Slack community](https://metalbearcommunity.slack.com/ssb/redirect) and tell us what you're working with, we prioritize based on demand.
+
+<!-- Checks that Greptile skips pull requests that only change docs. Not for merging. -->
