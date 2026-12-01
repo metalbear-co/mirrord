@@ -17,7 +17,8 @@ use mirrord_config::{
         copy_target::CopyTargetConfig,
         database_branches::{
             AllSplitConfigDbBranches, BranchCopyMode, DatabaseBranchesConfig, SplitConfigCopy,
-            SplitConfigDbBranches, SplitConfigRequest, SplitConfigRequestWithCopy,
+            SplitConfigDbBranches, SplitConfigMigrations, SplitConfigRequest,
+            SplitConfigRequestObject,
         },
         env::{EnvConfig, EnvFileConfig},
         network::incoming::{
@@ -692,6 +693,30 @@ pub struct ServiceConfig {
     #[serde(default)]
     pub(crate) ignore_ports: BTreeSet<u16>,
 
+    /// Migrations that replace those of the service's DB branches, keyed by the id of the
+    /// `dbBranches` entry on the workload's `MirrordSplitConfig`. Each value takes the shape of
+    /// [`feature.db_branches[].migrations`](https://metalbear.com/mirrord/docs/config/options#feature-db_branches-sql-migrations),
+    /// in any flavor, and a relative `path` is resolved against the directory that contains
+    /// `mirrord-up.yaml`. Entries without a key here keep their own `migrations`. For example:
+    ///
+    /// ```yaml
+    /// migrations:
+    ///   orders-pg:
+    ///     flavor: flyway
+    ///     path: ./migrations
+    /// ```
+    ///
+    /// When the workload has exactly one SQL entry, the value can be the migrations object
+    /// itself, without the entry id. A key that names no entry of the workload, or an entry
+    /// whose database runs no migrations, stops `mirrord up` before any service starts and lists
+    /// the workload's entries, as do two services that share a branch with different
+    /// migrations. The entry must set `name`, the database the migrations run against. Ignored,
+    /// with a message, when the service requests no DB branches in its mode or its
+    /// `config_patch` sets `feature.db_branches`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-mirrord-plan" = mirrord_config::plan::Plan::Team))]
+    pub(crate) migrations: Option<SplitConfigMigrations>,
+
     /// Don't launch this service unless it is named on the `mirrord up` command line, and don't
     /// preview it with `mirrord preview sync` unless `--image` or `MIRRORD_<SERVICE>_IMAGE` gives
     /// it an image. `mirrord preview up` ignores it: an image alone picks its services. Defaults
@@ -929,6 +954,20 @@ pub const SERVICE_LAYER_PATHS: &[(&str, &str)] = &[
 ];
 
 impl ServiceConfig {
+    /// Resolves the relative `path`s of [`Self::migrations`] against `config_directory`, the
+    /// directory of the `mirrord-up.yaml`, since the session reads them from the service's own
+    /// working directory.
+    pub(crate) fn resolve_migrations_paths(&mut self, config_directory: &Path) {
+        let migrations = match &mut self.migrations {
+            Some(SplitConfigMigrations::Only(migrations)) => vec![migrations],
+            Some(SplitConfigMigrations::ByEntry(by_entry)) => by_entry.values_mut().collect(),
+            None => Vec::new(),
+        };
+        for path in migrations.into_iter().filter_map(|m| m.path_mut()) {
+            *path = config_directory.join(&*path);
+        }
+    }
+
     /// The name of the mode this service runs in, unless `mirrord up --mode` overrides it.
     pub fn default_mode(&self) -> &str {
         &self.default_mode
@@ -998,9 +1037,10 @@ impl ServiceConfig {
         let single_workload = is_single_workload(cfg.target.path.as_ref());
         let all = || SplitConfigDbBranches::All(AllSplitConfigDbBranches::All);
         let copy = |mode| {
-            SplitConfigRequest::WithCopy(SplitConfigRequestWithCopy {
+            SplitConfigRequest::Object(SplitConfigRequestObject {
                 entries: all(),
-                copy: SplitConfigCopy { mode },
+                copy: Some(SplitConfigCopy { mode }),
+                migrations: None,
             })
         };
         let shares_traffic = matches!(mode.incoming(), ServiceMode::Split | ServiceMode::Mirror);
@@ -1016,6 +1056,16 @@ impl ServiceConfig {
             // Without the line, modes that share traffic with the original service branch.
             None if shares_traffic && single_workload => Some(SplitConfigRequest::Entries(all())),
             None => None,
+        };
+        let request = match (request, self.migrations.take()) {
+            (Some(request), Some(migrations)) => {
+                Some(SplitConfigRequest::Object(SplitConfigRequestObject {
+                    entries: all(),
+                    copy: request.copy_mode().map(|mode| SplitConfigCopy { mode }),
+                    migrations: Some(migrations),
+                }))
+            }
+            (request, _) => request,
         };
         let mut db_branches_origin = match (&request, mode.db_branching) {
             (None, _) => RequestOrigin::Config,
@@ -1983,6 +2033,11 @@ impl UpConfig {
                     }
                 }
                 let mode_name = svc.default_mode.clone();
+                let has_migrations = svc.migrations.is_some();
+                let patch_sets_branches = svc
+                    .config_patch
+                    .as_ref()
+                    .is_some_and(|patch| patch.pointer("/feature/db_branches").is_some());
                 let service = svc
                     .assemble(
                         &service_name,
@@ -1999,6 +2054,22 @@ impl UpConfig {
                         service: service_name.clone(),
                         source,
                     })?;
+                if kind == SessionKind::Up
+                    && has_migrations
+                    && service.db_branches_origin == RequestOrigin::Config
+                {
+                    if patch_sets_branches {
+                        eprintln!(
+                            "{service_name}: `migrations` is ignored, `config_patch` sets \
+                             `feature.db_branches`"
+                        );
+                    } else {
+                        eprintln!(
+                            "{service_name}: `migrations` is ignored, the service requests no DB \
+                             branches in mode `{mode_name}` with its target"
+                        );
+                    }
+                }
                 let serverless =
                     matches!(service.config.target.path, Some(Target::Serverless(_)));
                 if kind == SessionKind::Up
@@ -2289,6 +2360,7 @@ impl CollectAnalytics for &UpConfig {
         let mut count_config_patch: u32 = 0;
         let mut count_directory: u32 = 0;
         let mut count_pre_command: u32 = 0;
+        let mut count_migrations: u32 = 0;
 
         let mut count_exec: u32 = 0;
         let mut count_container: u32 = 0;
@@ -2309,6 +2381,7 @@ impl CollectAnalytics for &UpConfig {
                 run,
                 context,
                 config_patch,
+                migrations,
                 // `mirrord up` ignores them.
                 sync: _,
                 preview: _,
@@ -2352,6 +2425,9 @@ impl CollectAnalytics for &UpConfig {
             if run.pre_command.is_empty().not() {
                 count_pre_command += 1;
             }
+            if migrations.is_some() {
+                count_migrations += 1;
+            }
 
             match run.r#type {
                 RunType::Exec => count_exec += 1,
@@ -2370,6 +2446,7 @@ impl CollectAnalytics for &UpConfig {
         config_fields_used.add("config_patch", count_config_patch);
         config_fields_used.add("directory", count_directory);
         config_fields_used.add("pre_command", count_pre_command);
+        config_fields_used.add("migrations", count_migrations);
         analytics.add("config_fields_used", config_fields_used);
 
         let mut run_types = Analytics::default();
@@ -4279,7 +4356,8 @@ mod tests {
                     "context": 0,
                     "config_patch": 0,
                     "directory": 0,
-                    "pre_command": 0
+                    "pre_command": 0,
+                    "migrations": 0
                 },
                 "run_types": {
                     "exec": 1,

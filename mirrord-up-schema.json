@@ -792,6 +792,18 @@
           },
           "uniqueItems": true
         },
+        "migrations": {
+          "description": "Migrations that replace those of the service's DB branches, keyed by the id of the\n`dbBranches` entry on the workload's `MirrordSplitConfig`. Each value takes the shape of\n[`feature.db_branches[].migrations`](https://metalbear.com/mirrord/docs/config/options#feature-db_branches-sql-migrations),\nin any flavor, and a relative `path` is resolved against the directory that contains\n`mirrord-up.yaml`. Entries without a key here keep their own `migrations`. For example:\n\n```yaml\nmigrations:\n  orders-pg:\n    flavor: flyway\n    path: ./migrations\n```\n\nWhen the workload has exactly one SQL entry, the value can be the migrations object\nitself, without the entry id. A key that names no entry of the workload, or an entry\nwhose database runs no migrations, stops `mirrord up` before any service starts and lists\nthe workload's entries, as do two services that share a branch with different\nmigrations. The entry must set `name`, the database the migrations run against. Ignored,\nwith a message, when the service requests no DB branches in its mode or its\n`config_patch` sets `feature.db_branches`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SplitConfigMigrations"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-mirrord-plan": "team"
+        },
         "preview": {
           "description": "Preview environment settings of this service for `mirrord preview up`, which take\nprecedence over `common.preview` setting by setting.\n\n`mirrord up` ignores this.",
           "anyOf": [
@@ -903,6 +915,148 @@
         }
       },
       "additionalProperties": false
+    },
+    "SplitConfigMigrations": {
+      "description": "<!--${internal}-->\nMigrations that replace the `migrations` of requested SQL entries.",
+      "anyOf": [
+        {
+          "description": "The migrations of the only SQL entry the session gets.",
+          "$ref": "#/$defs/SqlBranchMigrationsConfig"
+        },
+        {
+          "description": "Migrations keyed by entry id.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SqlBranchMigrationsConfig"
+          }
+        }
+      ]
+    },
+    "SqlBranchMigrationsConfig": {
+      "description": "<!--${internal}-->\nRuns schema migrations on a SQL branch. Documented on [`DatabaseBranchConfig`].",
+      "oneOf": [
+        {
+          "description": "Apply migrations with [Flyway](https://documentation.red-gate.com/flyway).",
+          "type": "object",
+          "properties": {
+            "flavor": {
+              "type": "string",
+              "const": "flyway"
+            },
+            "image": {
+              "description": "Container image override for the migration runner.\n\nRequired with `locations`, which point inside this image.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "locations": {
+              "description": "Flyway locations inside `image` holding the migration files, for images with the\nSQL baked in (e.g. `filesystem:/flyway/sql`). Mutually exclusive with `path`.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "path": {
+              "description": "Local directory holding the migration files.\n\nA relative path is resolved against the working directory, or in `mirrord-up.yaml`\nagainst the directory that contains it. Mutually exclusive with `locations`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "flavor"
+          ]
+        },
+        {
+          "description": "Apply migrations with [Liquibase](https://docs.liquibase.com).",
+          "type": "object",
+          "properties": {
+            "changelog_file": {
+              "description": "Root changelog file, relative to `path` or to `search_path`.\n\nRecorded in `DATABASECHANGELOG`, so changing it re-runs every changeset.",
+              "type": "string"
+            },
+            "flavor": {
+              "type": "string",
+              "const": "liquibase"
+            },
+            "image": {
+              "description": "Container image override for the migration runner.\n\nRequired with `search_path`, which points inside this image.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "Local directory holding the changelog files.\n\nA relative path is resolved against the working directory, or in `mirrord-up.yaml`\nagainst the directory that contains it. Mutually exclusive with `search_path`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "search_path": {
+              "description": "Liquibase search path inside `image` holding the changelog files\n(e.g. `/liquibase/changelog`). Mutually exclusive with `path`.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "flavor",
+            "changelog_file"
+          ]
+        },
+        {
+          "description": "Run a user-provided image as the migration job (e.g. an app image whose setup\nscript runs the framework's migration command).",
+          "type": "object",
+          "properties": {
+            "args": {
+              "description": "Entrypoint args override for the migration container.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            },
+            "command": {
+              "description": "Entrypoint command override for the migration container.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            },
+            "env": {
+              "description": "Extra environment variables for the migration container. Values can reference the\ninjected `MIRRORD_DB_*` connection vars with Kubernetes `$(VAR)` expansion.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "flavor": {
+              "type": "string",
+              "const": "container"
+            },
+            "image": {
+              "description": "Full image reference for the migration container, including the tag.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "flavor",
+            "image"
+          ]
+        }
+      ]
     },
     "StatefulSetTarget": {
       "type": "object",

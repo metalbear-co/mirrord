@@ -175,7 +175,8 @@ pub enum SqlBranchMigrationsConfig {
     Flyway {
         /// Local directory holding the migration files.
         ///
-        /// Resolved relative to the working directory. Mutually exclusive with `locations`.
+        /// A relative path is resolved against the working directory, or in `mirrord-up.yaml`
+        /// against the directory that contains it. Mutually exclusive with `locations`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<PathBuf>,
         /// Container image override for the migration runner.
@@ -192,7 +193,8 @@ pub enum SqlBranchMigrationsConfig {
     Liquibase {
         /// Local directory holding the changelog files.
         ///
-        /// Resolved relative to the working directory. Mutually exclusive with `search_path`.
+        /// A relative path is resolved against the working directory, or in `mirrord-up.yaml`
+        /// against the directory that contains it. Mutually exclusive with `search_path`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<PathBuf>,
         /// Container image override for the migration runner.
@@ -228,6 +230,14 @@ pub enum SqlBranchMigrationsConfig {
 }
 
 impl SqlBranchMigrationsConfig {
+    /// The local directory of the migration files, for the flavors that read one.
+    pub fn path_mut(&mut self) -> Option<&mut PathBuf> {
+        match self {
+            Self::Flyway { path, .. } | Self::Liquibase { path, .. } => path.as_mut(),
+            Self::Container { .. } => None,
+        }
+    }
+
     fn verify(&self, database: &DatabaseSourceConfig) -> Result<(), ConfigError> {
         if database.name.is_none() {
             const MESSAGE: &str = "`feature.db_branches[].migrations` requires `feature.db_branches[].name` to be set.";
@@ -468,6 +478,21 @@ impl IamAuthConfig {
 /// }
 /// ```
 ///
+/// Every entry, with the `orders-pg` entry running these migrations instead of its own (any
+/// flavor of [`feature.db_branches[].migrations`](#feature-db_branches-sql-migrations)). When the
+/// workload has exactly one SQL entry, `migrations` can be the migrations object itself, without
+/// the entry id:
+/// ```json
+/// {
+///   "feature": {
+///     "db_branches": {
+///       "entries": "*",
+///       "migrations": { "orders-pg": { "flavor": "flyway", "path": "./migrations" } }
+///     }
+///   }
+/// }
+/// ```
+///
 /// With `"*"` or a list of ids the operator resolves the entries, and sessions started under
 /// the same key that point at the same entry share one branch (its id is the entry id plus the
 /// key). An id that matches no entry fails the session, naming the ids the workload has; a
@@ -479,6 +504,12 @@ impl IamAuthConfig {
 /// own database: the rest of its `copy` block and its additional databases stay as the entry
 /// defines them. The operator refuses a mode missing from the entry's `copy.allowedModes`, and
 /// ignores it for generic entries, which have no copy modes.
+///
+/// Requested `migrations` replace the `migrations` of the entries they name, and only of those.
+/// A key that names no requested entry, or one whose engine runs no migrations, fails the session
+/// and lists the requested entries; so does the form without an entry id when the requested
+/// entries hold no SQL entry or more than one. With no entries on the workload, `migrations` are
+/// ignored along with the request.
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize)]
 #[serde(untagged)]
 pub enum DatabaseBranchesConfig {
@@ -517,11 +548,11 @@ impl<'de> Deserialize<'de> for DatabaseBranchesConfig {
                     SplitConfigDbBranches::Ids(ids),
                 )))
             }
-            // Only an object with `entries` is the copy form, so a single inline entry written
+            // Only an object with `entries` is the object form, so a single inline entry written
             // without its list still gets the message naming every form.
             value @ serde_json::Value::Object(_) if value.get("entries").is_some() => {
                 serde_json::from_value(value)
-                    .map(|request| Self::FromSplitConfig(SplitConfigRequest::WithCopy(request)))
+                    .map(|request| Self::FromSplitConfig(SplitConfigRequest::Object(request)))
                     .map_err(D::Error::custom)
             }
             value @ serde_json::Value::Array(_) => serde_json::from_value(value)
@@ -529,7 +560,7 @@ impl<'de> Deserialize<'de> for DatabaseBranchesConfig {
                 .map_err(D::Error::custom),
             other => Err(D::Error::custom(format!(
                 "expected `\"*\"`, a list of MirrordSplitConfig entry ids, an object with \
-                 `entries` and `copy`, or a list of branch definitions, got {other}"
+                 `entries`, or a list of branch definitions, got {other}"
             ))),
         }
     }
@@ -558,24 +589,27 @@ pub enum AllSplitConfigDbBranches {
 
 /// <!--${internal}-->
 /// A session's request for `dbBranches` entries of the target's `MirrordSplitConfig`: just the
-/// entries, or the entries with a copy mode that replaces each one's own.
+/// entries, or the entries with settings that replace each one's own.
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize)]
 #[serde(untagged)]
 pub enum SplitConfigRequest {
     /// `"*"` or a list of entry ids.
     Entries(SplitConfigDbBranches),
-    /// `{ "entries": ..., "copy": { "mode": ... } }`.
-    WithCopy(SplitConfigRequestWithCopy),
+    /// `{ "entries": ..., "copy": { "mode": ... }, "migrations": ... }`.
+    Object(SplitConfigRequestObject),
 }
 
 /// <!--${internal}-->
 /// The object form of [`SplitConfigRequest`].
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SplitConfigRequestWithCopy {
+pub struct SplitConfigRequestObject {
     /// `"*"` or a list of entry ids.
     pub entries: SplitConfigDbBranches,
-    pub copy: SplitConfigCopy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<SplitConfigCopy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrations: Option<SplitConfigMigrations>,
 }
 
 /// <!--${internal}-->
@@ -587,12 +621,47 @@ pub struct SplitConfigCopy {
     pub mode: BranchCopyMode,
 }
 
+/// <!--${internal}-->
+/// Migrations that replace the `migrations` of requested SQL entries.
+#[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize)]
+#[serde(untagged)]
+pub enum SplitConfigMigrations {
+    /// The migrations of the only SQL entry the session gets.
+    Only(SqlBranchMigrationsConfig),
+    /// Migrations keyed by entry id.
+    ByEntry(BTreeMap<String, SqlBranchMigrationsConfig>),
+}
+
+/// Tells the two forms apart by `flavor`, which every migrations object has and an entry id map
+/// holds only as a key with an object value. An untagged enum would report a typo in either form
+/// as "data did not match any variant", losing serde's message naming the field to fix.
+impl<'de> Deserialize<'de> for SplitConfigMigrations {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value
+            .get("flavor")
+            .is_some_and(serde_json::Value::is_string)
+        {
+            serde_json::from_value(value)
+                .map(Self::Only)
+                .map_err(D::Error::custom)
+        } else {
+            serde_json::from_value(value)
+                .map(Self::ByEntry)
+                .map_err(D::Error::custom)
+        }
+    }
+}
+
 impl SplitConfigRequest {
     /// The entries asked for.
     pub fn entries(&self) -> &SplitConfigDbBranches {
         match self {
             Self::Entries(entries) => entries,
-            Self::WithCopy(request) => &request.entries,
+            Self::Object(request) => &request.entries,
         }
     }
 
@@ -600,7 +669,15 @@ impl SplitConfigRequest {
     pub fn copy_mode(&self) -> Option<BranchCopyMode> {
         match self {
             Self::Entries(_) => None,
-            Self::WithCopy(request) => Some(request.copy.mode),
+            Self::Object(request) => request.copy.map(|copy| copy.mode),
+        }
+    }
+
+    /// The migrations replacing those of some entries, if any.
+    pub fn migrations(&self) -> Option<&SplitConfigMigrations> {
+        match self {
+            Self::Entries(_) => None,
+            Self::Object(request) => request.migrations.as_ref(),
         }
     }
 }
@@ -1003,6 +1080,25 @@ impl DatabaseBranchConfig {
             DatabaseBranchConfig::Mssql(cfg) => cfg.migrations.as_ref(),
             DatabaseBranchConfig::Mysql(cfg) => cfg.migrations.as_ref(),
             DatabaseBranchConfig::Pg(cfg) => cfg.migrations.as_ref(),
+            DatabaseBranchConfig::Clickhouse(_)
+            | DatabaseBranchConfig::Dynamodb(_)
+            | DatabaseBranchConfig::Generic(_)
+            | DatabaseBranchConfig::Mongodb(_)
+            | DatabaseBranchConfig::Redis(_)
+            | DatabaseBranchConfig::S3(_)
+            | DatabaseBranchConfig::Spanner(_)
+            | DatabaseBranchConfig::Turbopuffer(_) => None,
+        }
+    }
+
+    /// The `migrations` slot of the SQL flavors that support them, `None` for the others.
+    pub fn migrations_mut(&mut self) -> Option<&mut Option<SqlBranchMigrationsConfig>> {
+        match self {
+            DatabaseBranchConfig::Cockroachdb(cfg) => Some(&mut cfg.migrations),
+            DatabaseBranchConfig::Mariadb(cfg) => Some(&mut cfg.migrations),
+            DatabaseBranchConfig::Mssql(cfg) => Some(&mut cfg.migrations),
+            DatabaseBranchConfig::Mysql(cfg) => Some(&mut cfg.migrations),
+            DatabaseBranchConfig::Pg(cfg) => Some(&mut cfg.migrations),
             DatabaseBranchConfig::Clickhouse(_)
             | DatabaseBranchConfig::Dynamodb(_)
             | DatabaseBranchConfig::Generic(_)

@@ -418,8 +418,8 @@ fn config_directory(config_path: &Path) -> std::io::Result<PathBuf> {
 
 /// Load and parse a `mirrord-up.yaml` configuration file for `mirrord preview up`, `mirrord
 /// preview sync`, `mirrord preview down` and `mirrord preview wake`, and resolve the local
-/// directories of each service's `sync.files` and the globs of its `sync.prepare.triggered_by`
-/// against the directory of the file.
+/// directories of each service's `sync.files`, the globs of its `sync.prepare.triggered_by` and
+/// the `path`s of its `migrations` against the directory of the file.
 ///
 /// Unlike [`load_up_config`], it doesn't check that the local paths exist. The `preview` commands
 /// never launch the services' local commands, so a `run.directory` that only exists on a
@@ -430,6 +430,10 @@ fn config_directory(config_path: &Path) -> std::io::Result<PathBuf> {
 pub fn load_preview_up_config(path: &Path, key: &EnvKey) -> Result<UpConfig, UpError> {
     let mut config = template(&std::fs::read_to_string(path)?, key)?;
     let config_directory = config_directory(path)?;
+
+    for service in config.services.values_mut() {
+        service.resolve_migrations_paths(&config_directory);
+    }
 
     for sync in config
         .services
@@ -452,7 +456,8 @@ pub fn load_preview_up_config(path: &Path, key: &EnvKey) -> Result<UpConfig, UpE
     Ok(config)
 }
 
-/// Load, parse, and resolve local paths in a `mirrord-up.yaml` configuration file.
+/// Load, parse, and resolve local paths (`run.directory`, `migrations` `path`s) in a
+/// `mirrord-up.yaml` configuration file.
 pub fn load_up_config(path: &Path, key: &EnvKey) -> Result<UpConfig, UpError> {
     let content = std::fs::read_to_string(path)?;
     let mut config = template(&content, key)?;
@@ -460,6 +465,7 @@ pub fn load_up_config(path: &Path, key: &EnvKey) -> Result<UpConfig, UpError> {
     let config_directory = config_directory(path)?;
 
     for (service, service_config) in &mut config.services {
+        service_config.resolve_migrations_paths(&config_directory);
         let Some(directory) = &mut service_config.run.directory else {
             continue;
         };

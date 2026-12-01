@@ -2769,7 +2769,7 @@
       ]
     },
     "DatabaseBranchesConfig": {
-      "description": "The branch databases a session runs with. Either defined here, or taken from the\n`dbBranches` entries a cluster admin put on the target's `MirrordSplitConfig`, so `mirrord\nexec` and `mirrord up` use one definition that does not drift.\n\nInline, using a connection URL:\n```json\n{\n  \"feature\": {\n    \"db_branches\": [\n      {\n        \"type\": \"mysql\",\n        \"connection\": {\n          \"url\": { \"type\": \"env\", \"variable\": \"DB_CONNECTION_URL\" }\n        }\n      }\n    ]\n  }\n}\n```\n\nInline, using individual connection params:\n```json\n{\n  \"feature\": {\n    \"db_branches\": [\n      {\n        \"type\": \"mysql\",\n        \"connection\": {\n          \"type\": \"env\",\n          \"params\": { \"host\": \"DB_HOST\", \"port\": \"DB_PORT\", \"database\": \"DB_NAME\" }\n        }\n      }\n    ]\n  }\n}\n```\n\nEvery `dbBranches` entry of the target's `MirrordSplitConfig`:\n```json\n{\n  \"feature\": {\n    \"db_branches\": \"*\"\n  }\n}\n```\n\nOnly the entries with these ids:\n```json\n{\n  \"feature\": {\n    \"db_branches\": [\"orders-pg\", \"sessions-redis\"]\n  }\n}\n```\n\nEvery entry, seeded with the `schema` copy mode instead of each entry's own `copy.mode`\n(`entries` takes `\"*\"` or a list of ids):\n```json\n{\n  \"feature\": {\n    \"db_branches\": { \"entries\": \"*\", \"copy\": { \"mode\": \"schema\" } }\n  }\n}\n```\n\nWith `\"*\"` or a list of ids the operator resolves the entries, and sessions started under\nthe same key that point at the same entry share one branch (its id is the entry id plus the\nkey). An id that matches no entry fails the session, naming the ids the workload has; a\nworkload with no `dbBranches` gives no branches and the session continues. An operator\nthat cannot resolve entries fails the session before it starts. Inline definitions always\nwin: with them, any `dbBranches` on the workload are ignored with a warning.\n\nA requested `copy.mode` replaces only the `copy.mode` of each entry, and only for the entry's\nown database: the rest of its `copy` block and its additional databases stay as the entry\ndefines them. The operator refuses a mode missing from the entry's `copy.allowedModes`, and\nignores it for generic entries, which have no copy modes.",
+      "description": "The branch databases a session runs with. Either defined here, or taken from the\n`dbBranches` entries a cluster admin put on the target's `MirrordSplitConfig`, so `mirrord\nexec` and `mirrord up` use one definition that does not drift.\n\nInline, using a connection URL:\n```json\n{\n  \"feature\": {\n    \"db_branches\": [\n      {\n        \"type\": \"mysql\",\n        \"connection\": {\n          \"url\": { \"type\": \"env\", \"variable\": \"DB_CONNECTION_URL\" }\n        }\n      }\n    ]\n  }\n}\n```\n\nInline, using individual connection params:\n```json\n{\n  \"feature\": {\n    \"db_branches\": [\n      {\n        \"type\": \"mysql\",\n        \"connection\": {\n          \"type\": \"env\",\n          \"params\": { \"host\": \"DB_HOST\", \"port\": \"DB_PORT\", \"database\": \"DB_NAME\" }\n        }\n      }\n    ]\n  }\n}\n```\n\nEvery `dbBranches` entry of the target's `MirrordSplitConfig`:\n```json\n{\n  \"feature\": {\n    \"db_branches\": \"*\"\n  }\n}\n```\n\nOnly the entries with these ids:\n```json\n{\n  \"feature\": {\n    \"db_branches\": [\"orders-pg\", \"sessions-redis\"]\n  }\n}\n```\n\nEvery entry, seeded with the `schema` copy mode instead of each entry's own `copy.mode`\n(`entries` takes `\"*\"` or a list of ids):\n```json\n{\n  \"feature\": {\n    \"db_branches\": { \"entries\": \"*\", \"copy\": { \"mode\": \"schema\" } }\n  }\n}\n```\n\nEvery entry, with the `orders-pg` entry running these migrations instead of its own (any\nflavor of [`feature.db_branches[].migrations`](#feature-db_branches-sql-migrations)). When the\nworkload has exactly one SQL entry, `migrations` can be the migrations object itself, without\nthe entry id:\n```json\n{\n  \"feature\": {\n    \"db_branches\": {\n      \"entries\": \"*\",\n      \"migrations\": { \"orders-pg\": { \"flavor\": \"flyway\", \"path\": \"./migrations\" } }\n    }\n  }\n}\n```\n\nWith `\"*\"` or a list of ids the operator resolves the entries, and sessions started under\nthe same key that point at the same entry share one branch (its id is the entry id plus the\nkey). An id that matches no entry fails the session, naming the ids the workload has; a\nworkload with no `dbBranches` gives no branches and the session continues. An operator\nthat cannot resolve entries fails the session before it starts. Inline definitions always\nwin: with them, any `dbBranches` on the workload are ignored with a warning.\n\nA requested `copy.mode` replaces only the `copy.mode` of each entry, and only for the entry's\nown database: the rest of its `copy` block and its additional databases stay as the entry\ndefines them. The operator refuses a mode missing from the entry's `copy.allowedModes`, and\nignores it for generic entries, which have no copy modes.\n\nRequested `migrations` replace the `migrations` of the entries they name, and only of those.\nA key that names no requested entry, or one whose engine runs no migrations, fails the session\nand lists the requested entries; so does the form without an entry id when the requested\nentries hold no SQL entry or more than one. With no entries on the workload, `migrations` are\nignored along with the request.",
       "anyOf": [
         {
           "description": "Branches defined in this config.",
@@ -6128,35 +6128,67 @@
         }
       ]
     },
+    "SplitConfigMigrations": {
+      "description": "<!--${internal}-->\nMigrations that replace the `migrations` of requested SQL entries.",
+      "anyOf": [
+        {
+          "description": "The migrations of the only SQL entry the session gets.",
+          "$ref": "#/$defs/SqlBranchMigrationsConfig"
+        },
+        {
+          "description": "Migrations keyed by entry id.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SqlBranchMigrationsConfig"
+          }
+        }
+      ]
+    },
     "SplitConfigRequest": {
-      "description": "<!--${internal}-->\nA session's request for `dbBranches` entries of the target's `MirrordSplitConfig`: just the\nentries, or the entries with a copy mode that replaces each one's own.",
+      "description": "<!--${internal}-->\nA session's request for `dbBranches` entries of the target's `MirrordSplitConfig`: just the\nentries, or the entries with settings that replace each one's own.",
       "anyOf": [
         {
           "description": "`\"*\"` or a list of entry ids.",
           "$ref": "#/$defs/SplitConfigDbBranches"
         },
         {
-          "description": "`{ \"entries\": ..., \"copy\": { \"mode\": ... } }`.",
-          "$ref": "#/$defs/SplitConfigRequestWithCopy"
+          "description": "`{ \"entries\": ..., \"copy\": { \"mode\": ... }, \"migrations\": ... }`.",
+          "$ref": "#/$defs/SplitConfigRequestObject"
         }
       ]
     },
-    "SplitConfigRequestWithCopy": {
+    "SplitConfigRequestObject": {
       "description": "<!--${internal}-->\nThe object form of [`SplitConfigRequest`].",
       "type": "object",
       "properties": {
         "copy": {
-          "$ref": "#/$defs/SplitConfigCopy"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SplitConfigCopy"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "entries": {
           "description": "`\"*\"` or a list of entry ids.",
           "$ref": "#/$defs/SplitConfigDbBranches"
+        },
+        "migrations": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SplitConfigMigrations"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
       "required": [
-        "entries",
-        "copy"
+        "entries"
       ]
     },
     "SplitQueuesConfig": {
@@ -6319,7 +6351,7 @@
               }
             },
             "path": {
-              "description": "Local directory holding the migration files.\n\nResolved relative to the working directory. Mutually exclusive with `locations`.",
+              "description": "Local directory holding the migration files.\n\nA relative path is resolved against the working directory, or in `mirrord-up.yaml`\nagainst the directory that contains it. Mutually exclusive with `locations`.",
               "type": [
                 "string",
                 "null"
@@ -6351,7 +6383,7 @@
               ]
             },
             "path": {
-              "description": "Local directory holding the changelog files.\n\nResolved relative to the working directory. Mutually exclusive with `search_path`.",
+              "description": "Local directory holding the changelog files.\n\nA relative path is resolved against the working directory, or in `mirrord-up.yaml`\nagainst the directory that contains it. Mutually exclusive with `search_path`.",
               "type": [
                 "string",
                 "null"

@@ -12,7 +12,9 @@ use std::{
 
 use kube::ResourceExt;
 use mirrord_config::{
-    LayerConfig, config::ConfigContext, feature::database_branches::DatabaseBranchConfig,
+    LayerConfig,
+    config::ConfigContext,
+    feature::database_branches::{DatabaseBranchConfig, SplitConfigMigrations, SplitConfigRequest},
 };
 
 use crate::{
@@ -48,13 +50,15 @@ pub struct ResolvedSplitConfigBranches {
     pub branch_ids: HashSet<String>,
 }
 
-/// Turns the operator's answer into inline branch entries under `session_key`.
+/// Turns the operator's answer into inline branch entries under `session_key`, with
+/// `migrations` replacing the `migrations` of the entries they name.
 ///
 /// Each entry is parsed with this CLI's config version, so a setting the CLI does not know is
 /// an error naming the entry rather than a silently dropped field.
 pub fn entries_from_response(
     response: &ResolveSplitConfigDbBranchesResponse,
     session_key: &str,
+    migrations: Option<&SplitConfigMigrations>,
 ) -> Result<ResolvedSplitConfigBranches, OperatorApiError> {
     let split_configs = response.split_configs.join("`, `");
     let mut resolved = ResolvedSplitConfigBranches::default();
@@ -74,7 +78,93 @@ pub fn entries_from_response(
         resolved.entries.push(config);
         resolved.branch_ids.insert(id);
     }
+
+    // A workload without `dbBranches` gives no branches to run migrations on, and the session
+    // goes on without branches as it does without `migrations`.
+    if let Some(migrations) = migrations
+        && response.entries.is_empty().not()
+    {
+        replace_migrations(response, &mut resolved.entries, migrations)?;
+    }
     Ok(resolved)
+}
+
+/// Puts `migrations` on the entries they name. `configs` are the parsed `response.entries`, in
+/// the same order.
+fn replace_migrations(
+    response: &ResolveSplitConfigDbBranchesResponse,
+    configs: &mut [DatabaseBranchConfig],
+    migrations: &SplitConfigMigrations,
+) -> Result<(), OperatorApiError> {
+    let ids = response.entries.iter().map(|entry| entry.id.as_str());
+    let split_configs = response.split_configs.join("`, `");
+
+    match migrations {
+        SplitConfigMigrations::Only(migrations) => {
+            let mut sql = ids
+                .zip(configs.iter_mut())
+                .filter_map(|(id, config)| Some((id, config.migrations_mut()?)))
+                .collect::<Vec<_>>();
+            if let [(_, slot)] = sql.as_mut_slice() {
+                **slot = Some(migrations.clone());
+                return Ok(());
+            }
+            let sql_entries = match sql.as_slice() {
+                [] => format!("MirrordSplitConfig `{split_configs}` defines no SQL entry"),
+                several => format!(
+                    "MirrordSplitConfig `{split_configs}` defines {}: `{}`",
+                    several.len(),
+                    several
+                        .iter()
+                        .map(|(id, _)| *id)
+                        .collect::<Vec<_>>()
+                        .join("`, `")
+                ),
+            };
+            Err(OperatorApiError::SplitConfigMigrationsNeedEntryId { sql_entries })
+        }
+        SplitConfigMigrations::ByEntry(by_entry) => {
+            for (id, migrations) in by_entry {
+                let entry_error = |problem| OperatorApiError::SplitConfigMigrationsEntry {
+                    id: id.clone(),
+                    problem,
+                    entries: entries_listing(response),
+                };
+                let Some(config) = ids
+                    .clone()
+                    .zip(configs.iter_mut())
+                    .find_map(|(entry_id, config)| (entry_id == id).then_some(config))
+                else {
+                    return Err(entry_error(
+                        "is not one of the entries the session asks for",
+                    ));
+                };
+                let Some(slot) = config.migrations_mut() else {
+                    return Err(entry_error("is of a database type that runs no migrations"));
+                };
+                *slot = Some(migrations.clone());
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The entries of `response`, which is never empty here, with their database types, for messages
+/// that name the ids a setting can refer to.
+fn entries_listing(response: &ResolveSplitConfigDbBranchesResponse) -> String {
+    let entries = response
+        .entries
+        .iter()
+        .map(|entry| {
+            let kind = entry.config.get("type").and_then(serde_json::Value::as_str);
+            format!("`{}` ({})", entry.id, kind.unwrap_or("unknown type"))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "the session's entries on MirrordSplitConfig `{}` are {entries}",
+        response.split_configs.join("`, `")
+    )
 }
 
 /// Writes the entries a `"*"` / ids request resolved to into `layer_config` as inline entries, so
@@ -89,7 +179,12 @@ pub fn apply_resolved_entries(
     layer_config: &mut LayerConfig,
     response: &ResolveSplitConfigDbBranchesResponse,
 ) -> Result<(ResolvedSplitConfigBranches, Vec<String>), OperatorApiError> {
-    let resolved = entries_from_response(response, layer_config.key.as_str())?;
+    let migrations = layer_config
+        .feature
+        .db_branches
+        .split_config_request()
+        .and_then(SplitConfigRequest::migrations);
+    let resolved = entries_from_response(response, layer_config.key.as_str(), migrations)?;
     layer_config
         .feature
         .db_branches
@@ -362,7 +457,7 @@ mod tests {
             split_configs: vec!["cake-maker".to_owned()],
             warnings: Vec::new(),
         };
-        let resolved = entries_from_response(&response, "a1b2c3").expect("entry parses");
+        let resolved = entries_from_response(&response, "a1b2c3", None).expect("entry parses");
         let [entry] = resolved.entries.as_slice() else {
             panic!(
                 "one entry resolves to one branch, got {:?}",
@@ -387,7 +482,7 @@ mod tests {
             split_configs: vec!["cake-maker".to_owned()],
             warnings: Vec::new(),
         };
-        let error = entries_from_response(&unknown, "a1b2c3")
+        let error = entries_from_response(&unknown, "a1b2c3", None)
             .expect_err("an unknown setting is an error")
             .to_string();
         assert!(

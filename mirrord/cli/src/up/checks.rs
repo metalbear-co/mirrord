@@ -325,6 +325,8 @@ pub(super) async fn check_db_branches(
     // Each branch (cluster, namespace, engine, branch id) and the copy mode every service asks it
     // for. Branch names carry the engine, so entries of two engines under one id are two branches.
     let mut branch_modes: BTreeMap<_, Vec<(Arc<str>, String)>> = BTreeMap::new();
+    // The same branches, with the migrations every service asks for, as JSON (`null` for none).
+    let mut branch_migrations: BTreeMap<_, Vec<(Arc<str>, String)>> = BTreeMap::new();
     for ((service, _, key), lookup) in requesting.into_iter().zip(lookups) {
         let (response, resolved) = match lookup {
             Ok(lookup) => lookup,
@@ -417,21 +419,26 @@ pub(super) async fn check_db_branches(
         }
 
         for entry in &resolved.entries {
-            if let (Some(branch), Some(mode)) = (
-                entry.base().and_then(|base| base.id.clone()),
-                entry_copy_modes(entry),
-            ) {
-                let engine = <&str>::from(DatabaseBranchEngine::from(entry));
+            let Some(branch) = entry.base().and_then(|base| base.id.clone()) else {
+                continue;
+            };
+            let engine = <&str>::from(DatabaseBranchEngine::from(entry));
+            let key = (
+                api.cluster_url().to_owned(),
+                namespace.clone(),
+                engine,
+                branch,
+            );
+            if let Some(mode) = entry_copy_modes(entry) {
                 branch_modes
-                    .entry((
-                        api.cluster_url().to_owned(),
-                        namespace.clone(),
-                        engine,
-                        branch,
-                    ))
+                    .entry(key.clone())
                     .or_default()
                     .push((service.service_name.clone(), mode));
             }
+            branch_migrations.entry(key).or_default().push((
+                service.service_name.clone(),
+                serde_json::to_string(&entry.migrations()).unwrap_or_default(),
+            ));
         }
         for entry in &response.entries {
             entry_namespaces
@@ -459,6 +466,23 @@ pub(super) async fn check_db_branches(
                     .join(", "),
             });
         }
+    }
+
+    for ((_, _, _, branch), requests) in branch_migrations {
+        if requests
+            .iter()
+            .map(|(_, migrations)| migrations)
+            .all_equal()
+        {
+            continue;
+        }
+        return Err(UpCliError::BranchMigrationsConflict {
+            branch,
+            services: requests
+                .iter()
+                .map(|(service, _)| format!("`{service}`"))
+                .join(", "),
+        });
     }
 
     for (entry, namespaces) in entry_namespaces {

@@ -179,6 +179,23 @@ pub enum OperatorApiError {
         error: String,
     },
 
+    /// A key of the requested `migrations` names no resolved entry, or an entry whose engine runs
+    /// no migrations. `entries` lists what the workload has.
+    #[error("`migrations` names the dbBranches entry `{id}`, which {problem}; {entries}")]
+    SplitConfigMigrationsEntry {
+        id: String,
+        problem: &'static str,
+        entries: String,
+    },
+
+    /// The requested `migrations` have no entry id, and the session did not get exactly one SQL
+    /// entry to apply them to.
+    #[error(
+        "`migrations` without an entry id applies to the workload's only SQL dbBranches entry, \
+         but {sql_entries}; key the migrations by entry id"
+    )]
+    SplitConfigMigrationsNeedEntryId { sql_entries: String },
+
     /// The entries resolved from the target's `MirrordSplitConfig` fail a check an inline
     /// `feature.db_branches` fails at config load, such as a connection variable that
     /// `feature.env.override` also sets.

@@ -152,6 +152,16 @@ pub enum UpCliError {
     ))]
     BranchCopyModeConflict { branch: String, requests: String },
 
+    /// Services that share a DB branch ask for it with different migrations. Each session applies
+    /// its own migrations to the branch when it starts, so the later ones would fail on, or
+    /// rewrite, the schema the first one built.
+    #[error("DB branch `{branch}` is requested with different migrations by: {services}")]
+    #[diagnostic(help(
+        "Services started under one key share the branch, so give them the same `migrations` in \
+         mirrord-up.yaml (or none, to keep the entry's own), or start them under different keys."
+    ))]
+    BranchMigrationsConflict { branch: String, services: String },
+
     /// The copy mode of a mode's `db_branching` line is missing from an entry's
     /// `copy.allowedModes`. The message comes from the operator and names the entry.
     #[error("{service}: {message}")]
@@ -437,6 +447,7 @@ impl From<&UpCliError> for ErrorCategory {
             | UpCliError::ModeDbBranchesUnservable { .. }
             | UpCliError::ModeCopyModeUnsupported { .. }
             | UpCliError::BranchCopyModeConflict { .. }
+            | UpCliError::BranchMigrationsConflict { .. }
             | UpCliError::ModeCopyModeNotAllowed { .. } => Self::DbBranching,
             UpCliError::ModeQueuesNoOperator { .. } | UpCliError::ModeQueuesUnsupported { .. } => {
                 Self::ConfigValidation

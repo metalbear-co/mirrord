@@ -20,7 +20,10 @@ use mirrord_config::{
     config::{ConfigContext, EnvKey},
     env_key::MIRRORD_ENV_KEY,
     feature::{
-        database_branches::{DatabaseBranchesConfig, SplitConfigDbBranches, SplitConfigRequest},
+        database_branches::{
+            DatabaseBranchesConfig, SplitConfigCopy, SplitConfigDbBranches, SplitConfigMigrations,
+            SplitConfigRequest, SplitConfigRequestObject,
+        },
         split_queues::SplitQueuesConfig,
     },
     util::GIT_BRANCH,
@@ -459,7 +462,7 @@ async fn prepare_service(
         let response = operator_api
             .lookup_split_config_db_branches(&config, &request)
             .await?;
-        let resolved = entries_from_response(&response, config.key.as_str())?;
+        let resolved = entries_from_response(&response, config.key.as_str(), request.migrations())?;
         let supported = operator_api.operator().spec.supported_features();
         let (branchable, off): (Vec<_>, Vec<_>) = response
             .entries
@@ -498,13 +501,31 @@ async fn prepare_service(
             config.feature.db_branches = if branchable.is_empty() {
                 DatabaseBranchesConfig::default()
             } else {
-                DatabaseBranchesConfig::FromSplitConfig(SplitConfigRequest::Entries(
-                    SplitConfigDbBranches::Ids(
-                        branchable
+                let ids = branchable
+                    .iter()
+                    .map(|(entry, _)| entry.id.clone())
+                    .collect::<Vec<_>>();
+                // The kept entries carry the requested migrations already, so keying each one's
+                // by id holds for the form without an id too, whose entry may be among those left.
+                let migrations = request.migrations().map(|_| {
+                    SplitConfigMigrations::ByEntry(
+                        response
+                            .entries
                             .iter()
-                            .map(|(entry, _)| entry.id.clone())
+                            .zip(&resolved.entries)
+                            .filter(|(entry, _)| ids.contains(&entry.id))
+                            .filter_map(|(entry, config)| {
+                                Some((entry.id.clone(), config.migrations()?.clone()))
+                            })
                             .collect(),
-                    ),
+                    )
+                });
+                DatabaseBranchesConfig::FromSplitConfig(SplitConfigRequest::Object(
+                    SplitConfigRequestObject {
+                        entries: SplitConfigDbBranches::Ids(ids),
+                        copy: request.copy_mode().map(|mode| SplitConfigCopy { mode }),
+                        migrations,
+                    },
                 ))
             };
         }

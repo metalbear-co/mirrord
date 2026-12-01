@@ -498,6 +498,28 @@ A session asks for every entry with `"*"`, or for some of them by id:
 * Each branch records the source it was copied from (host, port, database) in its status, as far as the operator can see it without reading Secrets. When two branches under one key were copied from the same database, the session that got the second one is told; if they were meant to be one branch, give both entries the same id.
 * The feature needs a mirrord Operator that resolves `dbBranches`; against an older one the session fails before it starts, naming the operator version.
 
+In `mirrord up`, a service can run its own [migrations](db-branching/migrations.md) on a branch instead of the entry's. `services.<name>.migrations` in `mirrord-up.yaml` is keyed by entry id, and each value takes any `migrations` flavor. A relative `path` resolves against the directory of `mirrord-up.yaml`, and mirrord uploads it from your machine:
+
+```yaml
+services:
+  cake-maker:
+    migrations:
+      orders-pg:
+        flavor: flyway
+        path: ./migrations
+```
+
+* Only the entries named under `migrations` change. The other entries keep their own `migrations`.
+* The entry must set `name`, the database the migrations run against.
+* When the workload has exactly one SQL entry, the value can be the migrations object itself, without the entry id.
+* A key that names no entry of the workload, or an entry whose database runs no migrations, stops `mirrord up` before any service starts and lists the workload's entries.
+* Services that point at the same entry share one branch, so they must ask for the same migrations; otherwise `mirrord up` stops before any service starts and names them.
+* `mirrord up` ignores `migrations`, and says so, for a service that requests no DB branches in its mode or whose `config_patch` sets `feature.db_branches`.
+
+{% hint style="info" %}
+`migrations` in `mirrord-up.yaml` requires mirrord CLI `3.293.0` or later.
+{% endhint %}
+
 ## Running With DB Branches
 
 1. Run your app with mirrord and set the `db_branches` field in [the mirrord configuration file](https://metalbear.com/mirrord/docs/config).
