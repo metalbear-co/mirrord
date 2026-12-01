@@ -181,7 +181,10 @@ pub enum OperatorApiError {
 
     /// A key of the requested `migrations` names no resolved entry, or an entry whose engine runs
     /// no migrations. `entries` lists what the workload has.
-    #[error("`migrations` names the dbBranches entry `{id}`, which {problem}; {entries}")]
+    #[error(
+        "`migrations` names the dbBranches entry `{id}`, which {problem}; {entries}. Key it by \
+         the id of an entry whose database runs migrations"
+    )]
     SplitConfigMigrationsEntry {
         id: String,
         problem: &'static str,
@@ -192,9 +195,12 @@ pub enum OperatorApiError {
     /// entry to apply them to.
     #[error(
         "`migrations` without an entry id applies to the workload's only SQL dbBranches entry, \
-         but {sql_entries}; key the migrations by entry id"
+         but {sql_entries}; {next_step}"
     )]
-    SplitConfigMigrationsNeedEntryId { sql_entries: String },
+    SplitConfigMigrationsNeedEntryId {
+        sql_entries: String,
+        next_step: &'static str,
+    },
 
     /// The entries resolved from the target's `MirrordSplitConfig` fail a check an inline
     /// `feature.db_branches` fails at config load, such as a connection variable that

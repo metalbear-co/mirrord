@@ -620,8 +620,8 @@ pub(crate) enum CliError {
     #[error("{0}")]
     #[diagnostic(help(
         "`migrations` (`services.<name>.migrations` in `mirrord-up.yaml`) replaces the migrations \
-         of the workload's SQL `dbBranches` entries on its MirrordSplitConfig. Key it by one of \
-         the SQL entry ids listed above, or remove it to keep each entry's own migrations."
+         of the workload's SQL `dbBranches` entries on its MirrordSplitConfig. Fix it as the \
+         message above says, or remove it to keep each entry's own migrations."
     ))]
     SplitConfigMigrations(String),
 

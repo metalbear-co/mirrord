@@ -109,19 +109,28 @@ fn replace_migrations(
                 **slot = Some(migrations.clone());
                 return Ok(());
             }
-            let sql_entries = match sql.as_slice() {
-                [] => format!("MirrordSplitConfig `{split_configs}` defines no SQL entry"),
-                several => format!(
-                    "MirrordSplitConfig `{split_configs}` defines {}: `{}`",
-                    several.len(),
-                    several
-                        .iter()
-                        .map(|(id, _)| *id)
-                        .collect::<Vec<_>>()
-                        .join("`, `")
+            let (sql_entries, next_step) = match sql.as_slice() {
+                [] => (
+                    format!("MirrordSplitConfig `{split_configs}` defines no SQL entry"),
+                    "remove `migrations`, no branch of this workload runs them",
+                ),
+                several => (
+                    format!(
+                        "MirrordSplitConfig `{split_configs}` defines {}: `{}`",
+                        several.len(),
+                        several
+                            .iter()
+                            .map(|(id, _)| *id)
+                            .collect::<Vec<_>>()
+                            .join("`, `")
+                    ),
+                    "key the migrations by entry id",
                 ),
             };
-            Err(OperatorApiError::SplitConfigMigrationsNeedEntryId { sql_entries })
+            Err(OperatorApiError::SplitConfigMigrationsNeedEntryId {
+                sql_entries,
+                next_step,
+            })
         }
         SplitConfigMigrations::ByEntry(by_entry) => {
             for (id, migrations) in by_entry {

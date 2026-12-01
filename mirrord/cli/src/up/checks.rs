@@ -18,7 +18,9 @@ use itertools::Itertools;
 use mirrord_analytics::NullReporter;
 use mirrord_config::{
     LayerConfig,
-    feature::database_branches::{DatabaseBranchEngine, DatabaseBranchesConfig},
+    feature::database_branches::{
+        DatabaseBranchEngine, DatabaseBranchesConfig, SplitConfigRequest,
+    },
     target::Target,
 };
 use mirrord_operator::{
@@ -109,8 +111,27 @@ fn drop_or_fail(service: &mut SubprocessCfg, reason: Unservable) -> Result<(), U
         "{}: {reason}, running against the source DB",
         service.service_name
     );
-    service.config.feature.db_branches = DatabaseBranchesConfig::default();
+    drop_request(service);
     Ok(())
+}
+
+/// Drops the service's DB branch request, saying so when it carried the service's own
+/// `migrations`, which go with it.
+fn drop_request(service: &mut SubprocessCfg) {
+    if service
+        .config
+        .feature
+        .db_branches
+        .split_config_request()
+        .and_then(SplitConfigRequest::migrations)
+        .is_some()
+    {
+        println!(
+            "{}: `migrations` is ignored, the service gets no DB branches",
+            service.service_name
+        );
+    }
+    service.config.feature.db_branches = DatabaseBranchesConfig::default();
 }
 
 /// Looks up the operator of every service that requests DB branching or splits queues, once per
@@ -259,7 +280,7 @@ pub(super) async fn check_db_branches(
                     "{}: {DEFAULT_DB_BRANCHES_UNSUPPORTED}",
                     service.service_name
                 );
-                service.config.feature.db_branches = DatabaseBranchesConfig::default();
+                drop_request(service);
             }
             _ => {}
         }
