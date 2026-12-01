@@ -372,6 +372,7 @@ mod preview;
 mod profile;
 mod queue_splitting;
 mod queues;
+mod replay;
 mod session;
 mod subscribe;
 mod teams;
@@ -1305,10 +1306,11 @@ fn main() -> miette::Result<()> {
                 ..
             } => {
                 let config = mirrord_config::util::read_resolved_config()?;
-                let shutdown_handler = internal_proxy::install_ci_shutdown_handler(mirrord_for_ci)?;
+                let shutdown_handler =
+                    internal_proxy::install_ci_shutdown_handler(mirrord_for_ci.is_some())?;
 
-                if mirrord_for_ci {
-                    MirrordCi::prepare_intproxy(&shutdown_handler).await?;
+                if let Some(session_dir) = mirrord_for_ci {
+                    MirrordCi::prepare_intproxy(&session_dir, &shutdown_handler).await?;
                 }
 
                 logging::init_intproxy_tracing_registry(&config).await?;
@@ -1382,6 +1384,8 @@ fn main() -> miette::Result<()> {
             Commands::Queues(args) => queues::queues_command(*args).await?,
             Commands::Fix(args) => fix::fix_command(args).await?,
             Commands::Login(args) => login::login_command(*args).await?,
+            Commands::Logout(args) => login::logout_command(*args).await?,
+            Commands::Whoami => login::whoami_command().await?,
             #[cfg(windows)]
             Commands::Attach(args) => {
                 let progress = ProgressTracker::from_env("mirrord attach");
@@ -1400,6 +1404,7 @@ fn main() -> miette::Result<()> {
                 tui,
             } => ui::wizard_command(args, no_telemetry, tui, watch, &user_data).await?,
             Commands::Chaos(args) => ui::chaos_command(args).await?,
+            Commands::Replay(args) => replay::replay_command(*args).await?,
             Commands::Session(args) => session::session_command(*args).await?,
             Commands::Kill(args) => session::kill_command(*args).await?,
             #[cfg(unix)]
