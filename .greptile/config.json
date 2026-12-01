@@ -1,5 +1,4 @@
 {
-  "effort": "apex",
   "disabledLabels": ["no-greptile"],
   "excludeAuthors": ["cubby-mb[bot]"],
   "rules": [
