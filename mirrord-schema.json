@@ -299,7 +299,7 @@
     },
     "use_proxy": {
       "title": "use_proxy {#root-use_proxy}",
-      "description": "When disabled, mirrord will remove `HTTP[S]_PROXY` env variables before\ndoing any network requests. This is useful when the system sets a proxy\nbut you don't want mirrord to use it.\nThis also applies to the mirrord process (as it just removes the env).\nIf the remote pod sets this env, the mirrord process will still use it.",
+      "description": "When disabled, mirrord will remove `HTTP[S]_PROXY` and `ALL_PROXY` env variables before\ndoing any network requests. This is useful when the system sets a proxy\nbut you don't want mirrord to use it.\nThis also applies to the mirrord process (as it just removes the env).\nIf the remote pod sets this env, the mirrord process will still use it.",
       "type": [
         "boolean",
         "null"
