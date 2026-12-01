@@ -40,6 +40,7 @@ use mirrord_config::{
     LayerConfig,
     config::{ConfigContext, ConfigError, EnvKey},
     feature::{
+        database_branches::DatabaseBranchConfig,
         network::incoming::tls_delivery::{
             LocalTlsDelivery, TlsClientCertSource, TlsDeliveryProtocol,
         },
@@ -52,7 +53,8 @@ use mirrord_kube::api::runtime::RuntimeDataProvider;
 use mirrord_operator::{
     client::{
         MaybeClientCert, NoClientCert, OperatorApi, check_targetless_db_branches,
-        connect_params::BranchDbNames, error::OperatorApiError, temporal_mirror_warning,
+        connect_params::BranchDbNames, error::OperatorApiError,
+        split_config_branches::entries_from_response, temporal_mirror_warning,
     },
     crd::{
         MirrordOperatorSpec, NewOperatorFeature, TARGET_NAMESPACE_ANNOTATION, TargetCrd,
@@ -525,6 +527,7 @@ impl PreparedPreview {
                     &layer_config.feature.db_branches,
                 )?;
             }
+            check_preview_branches(&operator_api, &layer_config, up_service.is_none()).await?;
 
             Ok::<(), CliError>(())
         };
@@ -827,13 +830,24 @@ impl PreparedPreview {
         // prepared before an existing preview under the same key is replaced: a lookup or
         // creation that fails must not have taken the running preview down first, and branches
         // are keyed by the session key, so the replacement attaches to the same ones.
+        //
+        // `prepare` refused the branches the operator can't carry in a preview, but a
+        // `MirrordSplitConfig` can gain one before the request resolves here, so the resolved
+        // branches are checked again rather than left for the operator's CRD to drop.
         let branch_db_names = if layer_config.feature.db_branches.is_empty() {
             BranchDbNames::default()
         } else {
-            match operator_api
+            let prepared = operator_api
                 .prepare_branch_dbs(&mut layer_config, None, &*progress)
                 .await
-            {
+                .and_then(|names| {
+                    require_preview_branch_features(
+                        &operator_api.operator().spec,
+                        layer_config.feature.db_branches.inline(),
+                    )?;
+                    Ok(names)
+                });
+            match prepared {
                 Ok(names) => names,
                 Err(error) => {
                     if let OperatorApiError::LocalFeatureNotLicensed { feature, .. } = &error {
@@ -2446,6 +2460,57 @@ fn release_name_hint(
         chart.chart.display(),
         plan.target_display,
     ))
+}
+
+/// The feature a preview needs to branch `branch` on top of its engine's own: a generic branch
+/// needs [`NewOperatorFeature::PreviewGenericDbBranches`]. Without it the operator's
+/// `PreviewSession` CRD drops generic branch names, so the preview would keep the source
+/// database's connection, and a `sync` rerun would never find the stored spec equal to its own
+/// and would replace the preview every time.
+fn preview_branch_feature(branch: &DatabaseBranchConfig) -> Option<NewOperatorFeature> {
+    matches!(branch, DatabaseBranchConfig::Generic(_))
+        .then_some(NewOperatorFeature::PreviewGenericDbBranches)
+}
+
+/// Fails with [`MirrordOperatorSpec::require_feature`]'s error for the first of `branches` the
+/// operator can't carry in a preview (see [`preview_branch_feature`]).
+fn require_preview_branch_features(
+    spec: &MirrordOperatorSpec,
+    branches: &[DatabaseBranchConfig],
+) -> Result<(), OperatorApiError> {
+    branches
+        .iter()
+        .filter_map(preview_branch_feature)
+        .try_for_each(|feature| spec.require_feature(feature))
+}
+
+/// Refuses, before the running preview is replaced, the branches the operator can't carry in a
+/// preview (see [`preview_branch_feature`]): the inline ones, and with `resolve_request` the ones
+/// a `"*"` / ids request resolves to. `mirrord preview up` and `mirrord preview sync` partition
+/// their request against the same rule before they prepare, so only `mirrord preview start`
+/// resolves it here, and only on an operator without `PreviewGenericDbBranches`.
+async fn check_preview_branches(
+    operator_api: &OperatorApi<NoClientCert>,
+    layer_config: &LayerConfig,
+    resolve_request: bool,
+) -> CliResult<()> {
+    let spec = &operator_api.operator().spec;
+    let db_branches = &layer_config.feature.db_branches;
+    require_preview_branch_features(spec, db_branches.inline())?;
+    if let Some(request) = db_branches.split_config_request()
+        && resolve_request
+        && spec
+            .supported_features()
+            .contains(&NewOperatorFeature::PreviewGenericDbBranches)
+            .not()
+    {
+        let response = operator_api
+            .lookup_split_config_db_branches(layer_config, request)
+            .await?;
+        let resolved = entries_from_response(&response, layer_config.key.as_str())?;
+        require_preview_branch_features(spec, &resolved.entries)?;
+    }
+    Ok(())
 }
 
 /// `--resource` compares against and builds from objects in the target's cluster, which the
