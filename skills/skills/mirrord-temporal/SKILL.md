@@ -286,7 +286,7 @@ If the user has the mirrord-config skill, point them there for the full mirrord.
 ### Proactive warnings
 - Vault-injected env vars → operator can't read them as env vars; move the task queue name into the pod template or a ConfigMap, or use a `podFile` source (operator 3.201.0+) to read it straight from the injected file.
 - Overlapping filters between teammates → the most recently started session wins a doubly-matched task.
-- Long local debugging pauses → buffered tasks accumulate up to the cap (128 of each kind on operator `3.241.0` or later), then the split stops polling that task queue for that kind until the local worker takes tasks or the session ends, so the deployed worker waits too; on earlier operators the buffer grows without limit unless `max_buffered_tasks` is set, and then overflow goes to the deployed worker's main queue.
+- Long local debugging pauses → buffered tasks accumulate up to the cap (128 of each kind on operator `3.241.0` or later), then the split stops polling that task queue for that kind until the local worker takes tasks or the session ends, so the deployed worker waits too; on earlier operators the buffer grows without limit unless `max_buffered_tasks` is set, and then overflow goes to the deployed worker's main queue, and new tasks are dropped once that queue is full.
 - Certificate rotation → picked up only by new splits, not running ones.
 - `drainTimeout: 0` / unset → immediate teardown; in-flight work may be lost.
 - Python worker with `grpc compression not supported` → the operator's Temporal proxy doesn't support gRPC compression, but `temporalio`'s Python SDK enables gzip by default. Disable it on the worker client, e.g. `grpc_compression=GrpcCompression.NONE` on `Client.connect`.
@@ -318,7 +318,7 @@ Present results as:
 
 **"Two of us need the same task queue"** → each developer sets their own filter; explain that a task matching both filters goes to the most recently started session.
 
-**"Tasks pile up while I'm on a breakpoint"** → on operator `3.241.0` or later the buffer stops at 128 of each kind and the split's polls of the task queue pause until the local worker takes tasks or the session ends (the operator logs `Virtual queue buffer is full, pausing polls of the original task queue`); `max_buffered_tasks` in a `queueConfig` property list raises or lowers that from the next split start or operator restart on. On earlier operators set `max_buffered_tasks` to cap the buffer; there, overflow goes back to the deployed worker.
+**"Tasks pile up while I'm on a breakpoint"** → on operator `3.241.0` or later the buffer stops at 128 of each kind and the split's polls of the task queue pause until the local worker takes tasks or the session ends (the operator logs `Virtual queue buffer is full, pausing polls of the original task queue`); `max_buffered_tasks` in a `queueConfig` property list raises or lowers that from the next split start or operator restart on. On earlier operators set `max_buffered_tasks` to cap the buffer; there, overflow goes back to the deployed worker, and new tasks are dropped once its main queue is full.
 
 ## What NOT to Do
 

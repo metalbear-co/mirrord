@@ -413,6 +413,9 @@ all: they wait in the environment's split queue/topic until the preview consumes
 nothing is lost either way. Temporal tasks for the preview wait in the operator, up to the
 [task buffer cap](../sharing-the-cluster/queue-splitting/temporal.md#per-queue-options) on
 operator `3.241.0` or later, and their Temporal timeouts keep running while the preview is idle.
+Once the preview's queue is at the cap, the split stops polling that task kind altogether, so the
+target's deployed worker gets none of those tasks either until the preview takes tasks again or
+ends.
 With [Kafka branching](../sharing-the-cluster/queue-splitting/kafka.md#kafka-branching),
 a message waiting on a branch topic the preview consumes starts the preview pods.
 
@@ -531,8 +534,9 @@ temporary queue and are consumed when the service scales back up, whose new pods
 split configuration already applied. For Temporal, unmatched tasks wait in operator memory
 instead, and once they reach the
 [task buffer cap](../sharing-the-cluster/queue-splitting/temporal.md#per-queue-options)
-(operator `3.241.0` or later) the operator stops polling that task queue for that task kind, the
-preview's matching tasks included, until the target takes tasks. With
+(operator `3.241.0` or later) the split stops polling that task queue for that task kind, the
+preview's matching tasks included, until the target takes tasks; another split on the same task
+queue keeps polling. With
 `operator.manageKedaScaledObjects` set, the split keeps the target at one replica.
 
 See [Autoscaled Targets with KEDA](../sharing-the-cluster/queue-splitting.md#autoscaled-targets-with-keda)
