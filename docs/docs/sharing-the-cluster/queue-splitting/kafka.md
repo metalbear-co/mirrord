@@ -423,7 +423,9 @@ operator:
   kafkaBranchConfig:
     brokerPod:
       # Any image configured through `KAFKA_` environment variables, like `apache/kafka`.
-      image: "docker.io/apache/kafka:4.4.0"
+      # Defaults to `docker.io/apache/kafka:4.4.0`. Setting it, even to that image, drops the
+      # default security context described below.
+      # image: "registry.example.com/kafka:4.4.0"
       imagePullSecrets:
         - name: kafka-registry
       annotations:
@@ -441,6 +443,28 @@ operator:
     brokerConfig:
       message.max.bytes: 10485760
 ```
+
+With the default image, the broker container runs as uid 1000, the image's `appuser`, as non-root, without privilege escalation, with every capability dropped and the `RuntimeDefault` seccomp profile, so a namespace that enforces the `restricted` Pod Security Standard admits it. `brokerPod.podSecurityContext` and `brokerPod.securityContext` set the broker pod's and container's security contexts, with the same meaning as on a [DB branch's `dbPod`](../db-branching.md#branch-pod-security): a field you set in `securityContext` wins over the default, and an `fsGroup` without `fsGroupChangePolicy` gets `OnRootMismatch`. A broker with a custom `image` gets only what you set, for example for an image whose user is uid 1001:
+
+```yaml
+operator:
+  kafkaBranchConfig:
+    brokerPod:
+      image: "registry.example.com/kafka:4.4.0"
+      podSecurityContext:
+        runAsUser: 1001
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+```
+
+{% hint style="info" %}
+The broker's default security context, `brokerPod.podSecurityContext` and `brokerPod.securityContext` require operator and Helm chart `3.240.0` or later.
+{% endhint %}
 
 ## Setting a filter
 
