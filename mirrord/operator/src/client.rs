@@ -129,13 +129,11 @@ pub use queue_split_progress::temporal_mirror_warning;
 
 const BAGGAGE_HEADER: &str = "baggage";
 
-/// Adds the `baggage` header every request in `config` will carry, so the operator it names
-/// serves them.
-/// Builds a client from `config` with the layers every mirrord client to the cluster or the
-/// operator carries: a request buffer, retries per `startup_retry`, and, when `through_login`, the
-/// [`LoginRoutesLayer`] that sends branch database requests to the operator's route for them.
-/// Building every such client here makes the reroute the default rather than a layer each
-/// builder has to remember.
+/// Builds a client from `config` with the layers mirrord's operator clients carry: a request
+/// buffer, retries per `startup_retry`, and, when `through_login`, the [`LoginRoutesLayer`] that
+/// sends branch database requests to the operator's route for them. [`OperatorApi`]'s clients,
+/// its session clients and the CLI's kube and profile clients are built here, so a new one built
+/// the same way gets the reroute without remembering the layer.
 pub fn layered_client(
     config: Config,
     startup_retry: &StartupRetryConfig,
@@ -149,6 +147,8 @@ pub fn layered_client(
         .build())
 }
 
+/// Adds the `baggage` header every request in `config` will carry, so the operator it names
+/// serves them.
 pub fn add_baggage_header(config: &mut Config, baggage: Option<&str>) -> OperatorApiResult<()> {
     if let Some(baggage) = baggage {
         config.headers.push((
