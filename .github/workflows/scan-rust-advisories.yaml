@@ -6,8 +6,9 @@ name: Scan Rust Advisories
 # dependency pull request fails on it, often during a release.
 #
 # Each advisory that fails `cargo deny check advisories` gets one open Linear issue (label
-# `vulnerability`), which later runs leave alone instead of filing again. The run itself stays
-# green when it files: it fails only when the scan or the filing breaks.
+# `vulnerability`), which later runs leave alone instead of filing again. Closing it once the fix
+# lands is manual: a run that no longer reports the advisory does not touch the issue. The run
+# itself stays green when it files: it fails only when the scan or the filing breaks.
 on:
   schedule:
     - cron: "17 */4 * * *"
@@ -82,6 +83,8 @@ jobs:
 
           # cargo-deny writes its summary record only when the check runs to the end. An error log,
           # or an error that is not an advisory, means part of the graph or database went unchecked.
+          # A yanked crate is only a warning under `deny.toml`; were `yanked` set to `deny`, its
+          # error would carry no advisory and fail the run here rather than be filed.
           complete=$(jq -r -s '
             any(.[]; .type == "summary")
             and (any(.[]; .type == "log" and .fields.level == "ERROR") | not)
@@ -165,17 +168,18 @@ jobs:
               fix="**Fix:** no patched release exists. Replace the crate, or add \`$id\` to the \`ignore\` list in \`deny.toml\` with the reason it does not affect us."
             fi
 
-            # A vulnerability is High; unmaintained, unsound and yanked crates are Normal.
+            # A vulnerability is High; unmaintained and unsound crates are Normal.
             priority=3
             if [ "$code" = vulnerability ]; then
               priority=2
             fi
 
-            description=$(printf '%s\n\n%s\n\n%s\n\n%s\n\n%s\n' \
+            description=$(printf '%s\n\n%s\n\n%s\n\n%s\n\n%s\n\n%s\n' \
               "\`cargo deny check advisories\` fails on \`main\` of \`$GITHUB_REPOSITORY\`, and so will every pull request that changes a dependency." \
               "**[$id](https://rustsec.org/advisories/$id.html)** ($code): $title" \
               "**Affected:** \`$package\` $versions" \
               "$fix" \
+              "Close this issue once the fix is on \`main\`. The scan does not close it, and files it again if the advisory still fails after it is closed." \
               "Found by $run_url")
 
             # shellcheck disable=SC2016 # GraphQL variables are not shell expansions
