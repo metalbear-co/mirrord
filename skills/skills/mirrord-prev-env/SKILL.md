@@ -96,6 +96,9 @@ mirrord preview status --failed    # list failed environments instead of active 
 # Print what a preview's pods have written (where a failure reason usually lives)
 mirrord preview logs --key alice-checkout-fix
 
+# Wake an idle preview and wait until its pods are ready
+mirrord preview wake -k alice-checkout-fix
+
 # Stop a preview by its environment key
 mirrord preview stop --key alice-checkout-fix
 
@@ -106,6 +109,8 @@ mirrord preview start -f mirrord.json -i myrepo/myapp:new-tag -k alice-checkout-
 If you omit `-k`, mirrord generates an environment key for you (shown in the output and via `mirrord preview status`).
 
 `mirrord preview logs` prints the same output `preview start` already shows when it gives up — pass `-t <target>` to pick one environment when several share a key. It covers failed environments too, retained for a short inspection window after the failure (not indefinitely), and requires mirrord **3.255.0+** and operator + Helm chart **3.205.0+** — an older operator can't serve the output.
+
+`mirrord preview wake` wakes every preview under the key (all namespaces, the kube contexts `preview down` uses) and waits until each one's pods are ready; one already running counts as ready. Run it before tests against a preview in [idle mode](https://metalbear.com/mirrord/docs/use-cases/preview-environments#auto-scaling-idle-mode) (`feature.preview.idle`), especially in CI, so the first requests don't wait for pods to start. While it runs, no preview under the key idles. Flags: `-k <key>` (else found the way `preview down` finds it), `--timeout <secs>` (default: the longest `wake_timeout_secs` of the previews, 90 for one that sets none), `--no-wait` (return once every preview is asked to wake). It fails when a preview fails or isn't ready in time, skips one a `mirrord exec` session pauses, and succeeds when there's nothing to wake. On multi-cluster, run it in the Primary cluster's context; with `mode: replicas` it also wakes the replicas on the other workload clusters. Requires mirrord **3.292.0+** and operator + Helm chart **3.239.0+**.
 
 Example `start` output:
 
@@ -534,6 +539,7 @@ The typical flow: on PR open/push, CI builds the image(s), pushes to a registry,
 
 ### CI best practices
 - **Set a TTL as a leak guard, not the primary cleanup.** The PR-close job is the primary cleanup; `ttl_mins`/`ttl_secs` just catches abandoned sessions. Set it comfortably longer than a typical review; each push (with `--force`) resets it. To make a preview live exactly as long as the PR, set `"ttl_mins": "infinite"` and rely on the close job — but then there's no leak guard if that job fails to run.
+- **Wake idle previews before tests** with `mirrord preview wake -k <key>`, so the first requests don't wait for the pods to start.
 - **Stop on PR close** with `action: stop` (or `mirrord preview stop -k <key> || true`) using the same key.
 - **Key per PR** (e.g. `pr-${{ github.event.pull_request.number }}`, or include the repo name) so concurrent PRs stay isolated.
 - **Use `concurrency`** (group per PR, `cancel-in-progress: true`).
@@ -552,6 +558,7 @@ The typical flow: on PR open/push, CI builds the image(s), pushes to a registry,
 | Preview pod never becomes "Ready" | Expected — the inserted readinessGate keeps it un-Ready so the Service doesn't route to it. Filtered traffic still reaches it via the headless service. |
 | Preview times out coming up | Increase `feature.preview.creation_timeout_secs` (CLI `--timeout`). |
 | Preview fails/times out for a reason in the application, not mirrord | `preview start` prints the last output from the preview pods alongside the error (missing config file, failed connection, stack trace). If it's scrolled off, `mirrord preview logs --key <key>` reprints it for as long as the failed session is retained (requires mirrord 3.255.0+, operator + chart 3.205.0+). |
+| First requests to an idle preview are slow or time out | Its pods start on the first matching request. Run `mirrord preview wake -k <key>` before the tests (requires mirrord 3.292.0+, operator + chart 3.239.0+). |
 | Preview environments linger | Set a TTL; to remove now: `mirrord preview stop --key <key>`. Check live ones with `mirrord preview status`. |
 | No `preview URL` / share link doesn't work | Link sharing needs `mirrord-share-ingress` installed with a `shareDomain` (see [Sharing a preview via a link](#sharing-a-preview-via-a-link)). A share host is minted regardless of `http_filter` — a custom filter still gets a link, it just additionally routes the injected baggage header alongside its own filter. |
 | Want to iterate locally against the same preview | Run `mirrord exec` with the same target + env key; the local session preempts the preview and the preview resumes when you stop. |
