@@ -360,6 +360,7 @@ pub fn same_source_warnings<'a>(
 mod tests {
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::MicroTime;
     use kube::api::ObjectMeta;
+    use mirrord_config::{LayerFileConfig, config::MirrordConfig};
 
     use super::*;
     use crate::crd::{
@@ -499,6 +500,62 @@ mod tests {
             "{error}"
         );
         assert!(error.contains("from_the_future"), "{error}");
+    }
+
+    /// `migrations` from the request are checked like the entry's own once they replace them, so
+    /// migrations without files to run stop the session before anything is created, and the same
+    /// migrations with a `path` pass.
+    #[test]
+    fn apply_resolved_entries_checks_the_requested_migrations() {
+        let response = ResolveSplitConfigDbBranchesResponse {
+            entries: vec![ResolvedSplitConfigDbBranch {
+                id: "orders-pg".to_owned(),
+                config: serde_json::json!({
+                    "type": "pg",
+                    "name": "orders",
+                    "connection": { "url": "DATABASE_URL" }
+                }),
+            }],
+            split_configs: vec!["cake-maker".to_owned()],
+            warnings: Vec::new(),
+        };
+        let config_with = |migrations: serde_json::Value| {
+            let mut config = LayerFileConfig::default()
+                .generate_config(&mut ConfigContext::default().strict_env(true))
+                .expect("default config generates");
+            config.feature.db_branches = serde_json::from_value(serde_json::json!({
+                "entries": "*",
+                "migrations": migrations
+            }))
+            .expect("a request with migrations parses");
+            config
+        };
+
+        let error = apply_resolved_entries(
+            &mut config_with(serde_json::json!({ "flavor": "flyway" })),
+            &response,
+        )
+        .expect_err("flyway without `path` or `locations` has nothing to run");
+        assert!(
+            matches!(error, OperatorApiError::ResolvedDbBranchesInvalid(_)),
+            "{error:?}"
+        );
+
+        let (resolved, _) = apply_resolved_entries(
+            &mut config_with(serde_json::json!({
+                "flavor": "flyway",
+                "path": "/repo/migrations"
+            })),
+            &response,
+        )
+        .expect("flyway with a `path` is valid");
+        assert!(
+            resolved
+                .entries
+                .first()
+                .and_then(DatabaseBranchConfig::migrations)
+                .is_some()
+        );
     }
 
     /// Attaching with the creator's copy mode is fine; a different mode is refused, naming the

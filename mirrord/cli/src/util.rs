@@ -1,6 +1,10 @@
 #[cfg(target_os = "macos")]
 use std::env;
-use std::{io, net::SocketAddr};
+use std::{
+    io,
+    net::SocketAddr,
+    path::{Component, Path, PathBuf},
+};
 
 #[cfg(not(target_os = "windows"))]
 use io::Write;
@@ -317,4 +321,30 @@ pub(crate) mod mirrord_dir {
     pub(crate) fn get_path() -> Option<PathBuf> {
         home_dir().map(|home| home.join(".mirrord"))
     }
+}
+
+/// `path` without its `.` components, and with each `..` component removed together with the
+/// component before it, without reading the file system. A `..` with no component before it to
+/// remove stays, so `../migrations` and `migrations` remain different paths.
+pub(crate) fn lexically_normal(path: &Path) -> PathBuf {
+    let mut normal = PathBuf::new();
+
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match normal.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    normal.pop();
+                }
+                // The parent of the root is the root.
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                Some(Component::ParentDir | Component::CurDir) | None => {
+                    normal.push(Component::ParentDir)
+                }
+            },
+            component => normal.push(component),
+        }
+    }
+
+    normal
 }
