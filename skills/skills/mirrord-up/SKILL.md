@@ -157,6 +157,7 @@ Applied to all services. Currently supported (map 1:1 to `mirrord.json` root opt
 - `operator`
 - `telemetry`
 - `context` (see [Context](#context) above)
+- `preview` (see [`preview`](#preview) below), used by `mirrord preview up` only
 
 ### `services`
 
@@ -219,6 +220,19 @@ Maps to `feature.network.incoming.http_filter`. Only applies in `split` and `mir
 #### `services.*.ignore_ports`
 
 Maps to `feature.network.incoming.ignore_ports`.
+
+#### `preview`
+
+Settings of the service's Preview Environment, for `mirrord preview up`. The block exists under `common`, for every service, and under a service, which takes precedence setting by setting. `mirrord up` ignores it. `autoscale` maps to `feature.preview.autoscale`: `false` (the default) runs 1 pod, `true` copies the target's `HorizontalPodAutoscaler` from 1 pod up to its maximum, and `{ min: 4, max: 12 }` or `{ max: 12 }` copies it within those bounds. Requires operator 3.240.0+ and CLI 3.292.0+.
+
+```yaml mirrord-up=services.*
+run:
+  command: ["node", "app.js"]
+preview:
+  autoscale: { min: 4, max: 12 }
+```
+
+A service with `sync` runs 1 pod whatever `common` says (its own `preview.autoscale` is an error). Under `common`, a service whose target has no autoscaler runs 1 pod, and `mirrord preview up` says so; under a service, such a target fails that service's preview. See the **mirrord-prev-env** skill.
 
 #### `services.*.config_patch`
 

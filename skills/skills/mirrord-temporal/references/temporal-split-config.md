@@ -60,17 +60,18 @@ Each `appConfig` field is a **list of sources**, same structure as other queue s
 
 The operator can only read env vars that are either defined directly in the pod template (`value`, or `valueFrom` via ConfigMap reference) or loaded from ConfigMaps via `envFrom`. Env vars injected at runtime (e.g. by Vault sidecars) are invisible to it this way — use a `podFile` source instead.
 
-### `spec.drainTimeout` (optional)
+### `spec.ttl` (optional)
 
-After the last session against a target ends, the operator keeps the split's temporary resources alive for the drain timeout so a new session can reuse them, then tears them down. It does **not** wait for in-flight work to finish first.
+When the last session against a target ends, the operator removes the split and restarts the deployed worker back onto the real task queue. Tasks still buffered for a session go to the main virtual task queue first. It does **not** wait for in-flight work to finish first.
 
-| `drainTimeout` (seconds) | Behavior |
+To keep the split for a time so a new session reuses it with no restart, set `spec.ttl` (seconds) on the `MirrordSplitConfig`. Requires mirrord operator **3.194.0+**.
+
+| `spec.ttl` (seconds) | Behavior |
 | --- | --- |
-| unset | Tear down as soon as the last session ends (same as `0`). |
-| `0` | Tear down immediately. In-flight work may be lost. |
-| `N` | Keep resources for up to `N` seconds, then tear down. |
+| `N` | Keep the split for up to `N` seconds. A session that starts in that time reuses it. |
+| `0` / unset | Remove the split as soon as the last session ends. |
 
-A `spec.drainTimeout` on the `MirrordSplitConfig` wins over the cluster-wide default.
+Temporal splitting has no drain step, so `spec.drainTimeout` has no effect on a Temporal split.
 
 ## Full example
 
