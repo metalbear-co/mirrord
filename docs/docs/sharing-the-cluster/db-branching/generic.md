@@ -452,7 +452,7 @@ Credentials for the branch side are the source params themselves: the empty bran
 ### Semantics to know
 
 * **The copy runs at most once per branch.** Unlike [migrations](migrations.md), it never re-runs when a Ready branch is reused by a new session, even if the new session's `copy` differs - re-running an arbitrary copy against populated data would duplicate it. Want a fresh copy? Use a new branch `id`.
-* **Failure fails the branch.** A non-zero exit marks the branch `Failed`, and the Job's own logs land in the error your session prints - make your copy script fail loudly. The Job runs once, with no retry: mirrord cannot tell a dropped connection from any other failure of your command, so if the copy should survive a short source outage, retry inside the script.
+* **Failure fails the branch.** A non-zero exit marks the branch `Failed`, and the Job's own logs land in the error your session prints - make your copy script fail loudly. The Job runs once, with no retry; if the copy should survive a short source outage, retry inside the script.
 * **Both timeouts must cover the copy.** [`creation_timeout_secs`](../db-branching.md#key-fields) (how long the CLI waits for Ready, default 60s) and `ttl_secs` both keep counting while the copy runs. The operator refreshes the branch's TTL clock when the Job starts, so `ttl_secs` needs to cover the copy itself - and `creation_timeout_secs` needs to cover pod boot *plus* the copy.
 * **NetworkPolicy**: the Job runs in the target's namespace and must reach both the source database and the branch pod's IP (the same constraint migration Jobs have).
 
