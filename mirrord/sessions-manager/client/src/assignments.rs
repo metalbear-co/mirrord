@@ -42,9 +42,11 @@ impl ControlPlaneSubscription for AssignmentSubscription {
         match event {
             ControlPlaneEvent::Assignment(assignment) => Ok(Some(assignment)),
             ControlPlaneEvent::Superseded => Err(SessionsManagerClientError::Superseded),
-            // A replica the user named may get an agent later, so the subscription registers
-            // again when the stream ends. See `AssignmentSubscriptionWithOptions` for the
-            // registrations that `gone` ends.
+            // A replica the user named may get an agent later, for example when its job still
+            // waits in a queue, so the subscription registers again when the stream ends. Each
+            // registration gets `gone` only after the sessions-manager's grace period (30 s in
+            // the operator), which paces the registrations. See
+            // `AssignmentSubscriptionWithOptions` for the registrations that `gone` ends.
             ControlPlaneEvent::Gone
             | ControlPlaneEvent::Matched(_)
             | ControlPlaneEvent::Ended(_)

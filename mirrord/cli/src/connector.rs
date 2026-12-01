@@ -12,6 +12,7 @@ use actix_codec::Decoder;
 use futures::{Sink, SinkExt, Stream, StreamExt};
 use k8s_openapi::api::core::v1::Pod;
 use kube::Api;
+use mirrord_intproxy::agent_conn::AgentConnectInfo;
 use mirrord_kube::api::kubernetes::AgentKubernetesConnectInfo;
 use mirrord_operator::{
     client::{
@@ -162,6 +163,35 @@ impl SessionsManagerConnector {
                     Some(Arc::new(StoredLogin)),
                 )?;
                 self.connect_with(transport).await
+            }
+        }
+    }
+
+    /// Keeps the session's later connections on `replica`, the one its first connection reached.
+    ///
+    /// Only a session with a selector is pinned, since several tasks may match it, and the
+    /// sessions-manager picks one per pairing. A session without one pairs as it always has.
+    pub(crate) fn pin(&mut self, replica: Option<ReplicaId>) {
+        if self.connect_info.agent_selector.is_none() {
+            return;
+        }
+        if replica.is_none() {
+            tracing::warn!(
+                "the sessions-manager paired the session by selector without naming the replica, \
+                 so its later connections may reach another matching task"
+            );
+        }
+        self.connect_info.assigned_replica = replica;
+    }
+
+    /// The connect info that the intproxy opens its own connections and reconnects with.
+    pub(crate) fn agent_connect_info(&self) -> AgentConnectInfo {
+        match self.route {
+            SessionsManagerRoute::Operator(_) => {
+                AgentConnectInfo::OperatorSessionsManager(self.connect_info.clone())
+            }
+            SessionsManagerRoute::Standalone(_) => {
+                AgentConnectInfo::SessionsManager(self.connect_info.clone())
             }
         }
     }
@@ -406,6 +436,8 @@ mod test {
     use http::{Request, Response, StatusCode};
     use kube::{Client, client::Body};
 
+    use mirrord_sessions_manager_client::{AgentSelector, ServiceScope};
+
     use super::*;
 
     /// A proxy between mirrord and the API server can reject the port-forward upgrade with a
@@ -444,5 +476,58 @@ mod test {
         );
         assert!(message.contains("500"), "{message}");
         assert!(message.contains("proxy rejected the upgrade"), "{message}");
+    }
+
+    /// The replica that the intproxy's connections register for, after the session's first
+    /// connection reached `first_replica`.
+    fn intproxy_replica(
+        agent_selector: Option<AgentSelector>,
+        first_replica: Option<ReplicaId>,
+    ) -> Option<ReplicaId> {
+        let (service, _handle) = tower_test::mock::pair::<Request<Body>, Response<Body>>();
+        let mut connector = SessionsManagerConnector {
+            connect_info: SessionsManagerConnectInfo {
+                scope: ServiceScope {
+                    environment: "staging".to_owned(),
+                    service: "api".to_owned(),
+                },
+                user_session_id: "session".to_owned(),
+                replica_filter: None,
+                agent_selector,
+                assigned_replica: None,
+                login_url: None,
+            },
+            route: SessionsManagerRoute::Operator(Client::new(service, "default")),
+            first_conn: None,
+        };
+        connector.pin(first_replica);
+
+        let AgentConnectInfo::OperatorSessionsManager(connect_info) =
+            connector.agent_connect_info()
+        else {
+            panic!("a session through the operator's sessions-manager reconnects through it");
+        };
+        connect_info.assigned_replica
+    }
+
+    /// Several tasks can match a selector, so the intproxy's connections, reconnects included,
+    /// must stay on the task whose environment the CLI fetched through the first connection.
+    #[tokio::test]
+    async fn a_session_with_a_selector_hands_its_replica_to_the_intproxy() {
+        let selector = AgentSelector {
+            tag_filter: Some([("company_id".to_owned(), "^1234$".to_owned())].into()),
+            jq_filter: None,
+        };
+        let replica = ReplicaId::new("task-a");
+        assert_eq!(
+            intproxy_replica(Some(selector), Some(replica.clone())),
+            Some(replica)
+        );
+    }
+
+    /// Without a selector, the session pairs as it did before selectors existed.
+    #[tokio::test]
+    async fn a_session_without_a_selector_is_not_pinned() {
+        assert_eq!(intproxy_replica(None, Some(ReplicaId::new("task-a"))), None);
     }
 }
