@@ -80,17 +80,21 @@ pub(super) struct EventsQuery {
     /// Also deliver queue messages that matched no session's filter.
     #[serde(default)]
     pub unmatched: bool,
+
+    /// The namespace whose events to stream. Absent means every namespace that the kube user may
+    /// see.
+    pub namespace: Option<String>,
 }
 
 /// Serves `GET /api/v2/operator/events`, streaming every live session's interception events for
-/// `context`.
+/// `context`, in `namespace` when the query names one.
 pub(super) async fn operator_events_sse(
     State(state): State<AppState>,
     Query(query): Query<EventsQuery>,
 ) -> Response {
     let (tx, rx) = sse_channel();
 
-    tokio::spawn(forward(state, query.context, query.unmatched, tx));
+    tokio::spawn(forward(state, query, tx));
 
     sse_response(rx)
 }
@@ -99,11 +103,12 @@ pub(super) async fn operator_events_sse(
 /// stream when it ends, until the subscriber goes away. A stream ended by a login change reopens
 /// at once, for the operator the daemon reaches now, and reports its reachability again even when
 /// it reads the same, so the page learns the feed moved.
-async fn forward(state: AppState, context: Option<String>, unmatched: bool, tx: SseSender) {
+async fn forward(state: AppState, query: EventsQuery, tx: SseSender) {
+    let context = query.context.as_deref();
     let mut reported = None;
 
     loop {
-        let status = Reachability::of(&fetch_operator(&state, context.as_deref()).await);
+        let status = Reachability::of(&fetch_operator(&state, context).await);
         let supported = status.supported;
 
         if reported.as_ref() != Some(&status) {
@@ -120,7 +125,7 @@ async fn forward(state: AppState, context: Option<String>, unmatched: bool, tx: 
         }
 
         let end = if supported {
-            stream_events(&state, context.as_deref(), unmatched, &tx).await
+            stream_events(&state, &query, &tx).await
         } else {
             StreamEnd::Ended
         };
@@ -153,16 +158,12 @@ enum StreamEnd {
     IdentityChanged,
 }
 
-/// Forwards every session's events until the operator closes the stream, the subscriber
-/// disconnects, or the login the stream was opened with stops being the active one (see
+/// Forwards the events of every session in `query.namespace` (every namespace when it's absent)
+/// until the operator closes the stream, the subscriber disconnects, or the login the stream was opened with stops being the active one (see
 /// [`identity_changed`]). The client and the key that later reads are compared against come
 /// from the same read of the login.
-async fn stream_events(
-    state: &AppState,
-    context: Option<&str>,
-    unmatched: bool,
-    tx: &SseSender,
-) -> StreamEnd {
+async fn stream_events(state: &AppState, query: &EventsQuery, tx: &SseSender) -> StreamEnd {
+    let context = query.context.as_deref();
     let login = match daemon_login().await {
         Ok(login) => login,
         Err(error) => {
@@ -180,9 +181,10 @@ async fn stream_events(
     };
     let options = EventStreamOptions {
         session_key_field: true,
-        unmatched,
+        unmatched: query.unmatched,
     };
-    let events = match operator_event_stream(&client, None, options).await {
+    let namespace = query.namespace.as_deref();
+    let events = match operator_event_stream(&client, None, namespace, options).await {
         Ok(events) => events,
         Err(error) => {
             warn!(?context, %error, "failed to open the operator event stream");
