@@ -413,7 +413,6 @@ async fn open_task_watch(
         .await
         .map_err(setup_error)?;
     let scope = serverless_scope(config, target).map_err(setup_error)?;
-    let session_id = Uuid::new_v4().to_string();
     let selector = AgentSelector {
         tag_filter: config.target.tag_filter.clone(),
         jq_filter: config.target.jq_filter.clone(),
@@ -421,7 +420,7 @@ async fn open_task_watch(
     let watcher = TaskWatcher::open(
         OperatorTransport::new(client),
         scope,
-        session_id.clone(),
+        Uuid::new_v4().to_string(),
         selector,
         false,
     )
@@ -432,7 +431,6 @@ async fn open_task_watch(
     })?;
 
     Ok(TaskWatch {
-        session_id,
         tasks: watcher.into_stream().boxed(),
     })
 }
