@@ -216,7 +216,7 @@ The operator puts all three on the branch database pod and on the pods of the br
 
 ## Branch Pod Security
 
-The containers that run the operator's image in a branch pod, the `copy-binary` init container and the Redis, DynamoDB and Spanner setup containers, run as non-root, without privilege escalation, with every capability dropped, the `RuntimeDefault` seccomp profile and a read-only root filesystem. They run as the operator image's user, uid 1000, unless the pod's security context names another. MSSQL's mssql-tools containers get the same settings but `runAsNonRoot`, and run as their image's user. The database image and the images of migration and copy Jobs keep their own defaults.
+The containers that run the operator's image in a branch pod, the `copy-binary` init container and the Redis, DynamoDB and Spanner setup containers, run as non-root, without privilege escalation, with every capability dropped, the `RuntimeDefault` seccomp profile and a read-only root filesystem. They run as the operator image's user, uid 1000, unless the pod's security context names another. MSSQL's mssql-tools containers get the same settings except `runAsNonRoot`, and run as their image's user. The database image and the images of migration and copy Jobs keep their own defaults.
 
 To run branches in a namespace that enforces the `restricted` Pod Security Standard, cluster admins set the rest with `dbPod.podSecurityContext` and `dbPod.securityContext` in the operator's Helm values. They take the same shapes as the fields of a pod spec:
 
@@ -225,7 +225,7 @@ To run branches in a namespace that enforces the `restricted` Pod Security Stand
 
 A field you set wins, and a field you leave unset keeps the operator's value; objects such as `capabilities` and `seccompProfile` are replaced whole. An `fsGroup` without `fsGroupChangePolicy` gets `OnRootMismatch`. The operator's own containers keep their `runAsNonRoot`: a pod-level `runAsUser: 0` leaves them on uid 1000, while a container-level `runAsUser: 0` also needs `runAsNonRoot: false`.
 
-For PostgreSQL, whose image runs as uid and gid 999:
+For PostgreSQL, whose `postgres` user is uid and gid 999, so the branch can run as it from the start:
 
 ```yaml
 operator:
@@ -246,15 +246,15 @@ operator:
 
 Other engines need their image's own uid:
 
-* **MSSQL:** set `podSecurityContext.runAsUser: 10001`, the `mssql` user of the SQL Server image, with `runAsNonRoot: true`, and add `NET_BIND_SERVICE` back after dropping `ALL` in `securityContext`: SQL Server fails to start without it. The mssql-tools containers then run as uid 10001 too; they set no `runAsNonRoot` of their own because mssql-tools images before operator `3.240.0` run as root.
-* **CockroachDB:** an `fsGroup` makes the [source TLS](db-branching/cockroachdb.md#source-tls-and-mutual-tls) client key group-readable, which the `cockroach` CLI refuses.
+* **MSSQL:** set `podSecurityContext.runAsUser: 10001`, the `mssql` user of the SQL Server image, with `runAsNonRoot: true`, and add `NET_BIND_SERVICE` back after dropping `ALL` in `securityContext`: SQL Server fails to start without it. The mssql-tools containers then run as uid 10001 too. The operator sets no `runAsNonRoot` on them: the default mssql-tools image follows the operator's version, but one set with the `MSSQL_TOOLS_IMAGE` variable in `operator.extraEnv` may be an older image that runs as root.
+* **CockroachDB:** a branch with [source TLS](db-branching/cockroachdb.md#source-tls-and-mutual-tls) can't run under the `restricted` standard yet. An `fsGroup` makes the client key group-readable, which the `cockroach` CLI refuses, and without one a non-root user can't read the key.
 
 `readOnlyRootFilesystem: true` breaks PostgreSQL, which writes its socket to `/run/postgresql`, and migration Jobs that unpack an archive into `/tmp/migrations`.
 
 As with scheduling, each engine has its own `<engine>BranchConfig` block, and only branches created after the change pick the settings up. A [profile](#branch-config-profiles) that leaves either field unset inherits it from the default `dbPod`.
 
 {% hint style="info" %}
-`dbPod.podSecurityContext` and `securityContext`, and the hardened operator containers, require operator and Helm chart `3.240.0` or later. Earlier operators don't apply the two fields: they log `branch config contains a key the operator does not recognize; it has no effect` for them in the default `dbPod`, and from `3.201.0` on fail branches whose profile sets them.
+`dbPod.podSecurityContext` and `securityContext`, and the hardened operator containers, require operator and Helm chart `3.240.0` or later. Earlier operators don't apply the two fields. From `3.201.0` on, they log `branch config contains a key the operator does not recognize; it has no effect` for them in the default `dbPod` and fail branches whose profile sets them; before `3.201.0`, they ignore them silently.
 {% endhint %}
 
 ## A Namespace per Key
