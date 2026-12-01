@@ -18,10 +18,10 @@ crate-type = ["cdylib"]
 
 [dependencies]
 mirrord-layer-macro = { path = "../layer/macro" }
-mirrord-layer-lib = { path = "../layer-lib", features = ["layer-hook-execution"] }
+mirrord-layer-lib = { path = "../layer-lib" }
 mirrord-protocol = { path = "../protocol" }
 mirrord-progress = { path = "../progress" }
-mirrord-intproxy-protocol = { path = "../intproxy/protocol", features = ["codec"] }
+mirrord-intproxy-protocol = { path = "../intproxy/protocol" }
 mirrord-config = { path = "../config" }
 socket2.workspace = true
 

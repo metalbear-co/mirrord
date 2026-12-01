@@ -35,7 +35,6 @@ pub fn resolve_command<S: AsRef<OsStr>>(program: S) -> Command {
 }
 
 /// [`resolve_command`] for [`tokio::process::Command`].
-#[cfg(feature = "tokio")]
 pub fn resolve_tokio_command<S: AsRef<OsStr>>(program: S) -> tokio::process::Command {
     resolve_command(program).into()
 }

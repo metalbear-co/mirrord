@@ -21,9 +21,7 @@ mirrord-config = { path = "../config" }
 mirrord-protocol = { path = "../protocol" }
 mirrord-layer-core = { path = "./core" }
 mirrord-layer-macro = { path = "./macro" }
-mirrord-intproxy-protocol = { path = "../intproxy/protocol", features = [
-  "codec",
-] }
+mirrord-intproxy-protocol = { path = "../intproxy/protocol" }
 mirrord-layer-lib = { path = "../layer-lib" }
 mirrord-progress = { path = "../progress" }
 
@@ -61,7 +59,7 @@ futures.workspace = true
 rstest.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-mirrord-layer-tests = { path = "../layer-tests", default-features = false }
+mirrord-layer-tests = { path = "../layer-tests" }
 mirrord-test-utils = { path = "../test-utils" }
 test-cdylib.workspace = true
 tokio = { workspace = true, features = [

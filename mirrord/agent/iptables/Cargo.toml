@@ -16,9 +16,6 @@ edition.workspace = true
 [lints]
 workspace = true
 
-[features]
-
-
 [target.'cfg(target_os = "linux")'.dependencies]
 iptables.workspace = true
 nix = { workspace = true, features = ["user"] }

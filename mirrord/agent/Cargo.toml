@@ -20,10 +20,10 @@ workspace = true
 mirrord-protocol = { path = "../protocol" }
 mirrord-protocol-io = { path = "../protocol-io" }
 mirrord-sessions-manager-client.workspace = true
-mirrord-cluster-auth = { workspace = true, features = ["eks"] }
+mirrord-cluster-auth.workspace = true
 mirrord-remote-layer-protocol.workspace = true
-mirrord-agent-env = { path = "./env", default-features = false }
-mirrord-jaq = { path = "../jaq", default-features = false }
+mirrord-agent-env = { path = "./env" }
+mirrord-jaq = { path = "../jaq" }
 mirrord-agent-iptables = { path = "./iptables" }
 mirrord-tls-util = { path = "../tls-util" }
 mirrord-nightly-polyfill = { path = "../nightly-polyfill" }
@@ -61,11 +61,11 @@ faccess.workspace = true
 bytes.workspace = true
 wildmatch.workspace = true
 enum_dispatch.workspace = true
-http-body-util = { workspace = true }
+http-body-util.workspace = true
 hyper = { workspace = true, features = ["full"] }
 hyper-util = { workspace = true, features = ["client", "client-legacy", "http1", "tokio"] }
 httparse.workspace = true
-fancy-regex = { workspace = true }
+fancy-regex.workspace = true
 tonic.workspace = true
 tower.workspace = true
 http.workspace = true

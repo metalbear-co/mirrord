@@ -16,18 +16,11 @@ edition.workspace = true
 [lints]
 workspace = true
 
-[features]
-default = ["cli-execution", "layer-hook-execution"]
-# CLI-specific process execution (for mirrord CLI spawning processes)
-cli-execution = []
-# Layer hook-specific process execution (for intercepted process creation)
-layer-hook-execution = []
-
 [dependencies]
 mirrord-config = { path = "../config" }
 mirrord-protocol = { path = "../protocol" }
 mirrord-progress = { path = "../progress" }
-mirrord-intproxy-protocol = { path = "../intproxy/protocol", features = ["codec"] }
+mirrord-intproxy-protocol = { path = "../intproxy/protocol" }
 mirrord-layer-macro = { path = "../layer/macro" }
 mirrord-console = { path = "../console" }
 
