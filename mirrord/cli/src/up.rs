@@ -442,7 +442,6 @@ async fn open_task_watch(
     });
 
     Ok(TaskWatch {
-        session_id,
         tasks: watcher.into_stream().boxed(),
         owners,
     })

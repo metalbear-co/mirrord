@@ -39,12 +39,12 @@ use tokio::{
 /// companion keeps a held task without an owner connection. Past it, the task has ended as lost.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The pause between two attempts to open an owner connection, and the first pause while one
-/// is reopened.
+/// The first pause between two attempts to open an owner connection, and the pause between two
+/// attempts to deliver an exit code.
 const OPEN_RETRY_DELAY: Duration = Duration::from_secs(1);
 
-/// The longest pause between two attempts to reopen an owner connection while the instance runs.
-const REOPEN_MAX_DELAY: Duration = Duration::from_secs(10);
+/// The longest pause between two attempts to open an owner connection.
+const OPEN_MAX_DELAY: Duration = Duration::from_secs(10);
 
 /// How long the companion has to confirm an exit code, by answering the [`ClientMessage::Ping`]
 /// sent after it, or by closing the connection.
@@ -105,8 +105,8 @@ impl TaskOwners {
         ));
 
         Owner {
-            opened: Some(opened_rx),
-            exit: Some(exit_tx),
+            opened_rx: Some(opened_rx),
+            exit_tx: Some(exit_tx),
             task,
         }
     }
@@ -116,10 +116,10 @@ impl TaskOwners {
 pub(crate) struct Owner {
     /// owner connection --the connection is open, and the companion takes the exit code-->
     /// supervision. [`None`] once read.
-    opened: Option<oneshot::Receiver<()>>,
+    opened_rx: Option<oneshot::Receiver<()>>,
     /// supervision --the exit code of the task's instance--> owner connection. [`None`] once
     /// sent. Dropped unsent, it ends the connection without a code.
-    exit: Option<oneshot::Sender<i32>>,
+    exit_tx: Option<oneshot::Sender<i32>>,
     task: JoinHandle<()>,
 }
 
@@ -127,20 +127,20 @@ impl Owner {
     /// Whether the connection opened: `Some(true)` once it did, `Some(false)` once it couldn't,
     /// and [`None`] while it is opening and after either was returned.
     pub(crate) fn opened(&mut self) -> Option<bool> {
-        let opened = match self.opened.as_mut()?.try_recv() {
+        let opened = match self.opened_rx.as_mut()?.try_recv() {
             Ok(()) => true,
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Closed) => false,
         };
-        self.opened = None;
+        self.opened_rx = None;
         Some(opened)
     }
 
     /// Ends the task with `code`, unless a code was sent already. A connection that is still
     /// opening sends it once open.
     pub(crate) fn report_exit(&mut self, code: i32) {
-        if let Some(exit) = self.exit.take() {
-            let _ = exit.send(code);
+        if let Some(exit_tx) = self.exit_tx.take() {
+            let _ = exit_tx.send(code);
         }
     }
 
@@ -151,14 +151,14 @@ impl Owner {
 
     /// Whether the connection is over after it was given a code, so nothing is left to wait for.
     pub(crate) fn is_done(&self) -> bool {
-        self.exit.is_none() && self.task.is_finished()
+        self.exit_tx.is_none() && self.task.is_finished()
     }
 
     /// Whether the connection gave up before it was given a code: it couldn't be opened, or once
     /// dropped, it couldn't be opened again before the companion ended the task as lost. The
     /// task's instance then has nothing left to run for.
     pub(crate) fn gave_up(&self) -> bool {
-        self.exit.is_some() && self.task.is_finished()
+        self.exit_tx.is_some() && self.task.is_finished()
     }
 
     /// Drops the connection without a code, for a task that is gone or was withdrawn.
@@ -194,7 +194,7 @@ enum OpenError {
     #[error("the companion didn't answer in time")]
     Timeout,
     /// The companion's mirrord-protocol version doesn't match [`REPLACED_TASK_EXIT_VERSION`].
-    #[error("the companion speaks mirrord-protocol {0}")]
+    #[error("the companion speaks mirrord-protocol {0}, which can't take the exit code")]
     Version(semver::Version),
 }
 
@@ -231,23 +231,12 @@ impl Link {
             awaiting_pongs: 0,
         }
     }
-
-    /// Handles a message of the companion that is neither a [`DaemonMessage::Pong`] nor the end
-    /// of the connection. Fails when the answer can't be sent.
-    async fn handle(&mut self, message: DaemonMessage) -> Result<(), OperatorConnectionError> {
-        if let DaemonMessage::OperatorPing(id) = message {
-            self.connection
-                .send(ClientMessage::OperatorPong(id))
-                .await?;
-        }
-        Ok(())
-    }
 }
 
-/// Runs the owner connection of one task until it delivered the code of `exit`, or `exit` is
-/// dropped.
+/// Runs the owner connection of one task until it delivered the code of `exit_rx`, or `exit_rx`
+/// is dropped.
 ///
-/// Reports on `opened` once the first connection is open. When it can't be opened, no instance
+/// Reports on `opened_tx` once the first connection is open. When it can't be opened, no instance
 /// starts, and the companion ends the task as lost. Once open, a connection that drops is opened
 /// again for up to [`OPEN_TIMEOUT`], the companion's grace for a task without an owner
 /// connection. When that passes, or the operator says the task is gone, the task has ended as
@@ -257,8 +246,8 @@ async fn own(
     transport: OperatorTransport,
     name: Arc<str>,
     ping: Duration,
-    opened: oneshot::Sender<()>,
-    mut exit: oneshot::Receiver<i32>,
+    opened_tx: oneshot::Sender<()>,
+    mut exit_rx: oneshot::Receiver<i32>,
 ) {
     let client = match IntproxyClient::with_transport(connect_info, transport) {
         Ok(client) => client,
@@ -267,34 +256,52 @@ async fn own(
             return;
         }
     };
-    let Some(link) = open(&client, &name, Instant::now() + OPEN_TIMEOUT).await else {
-        return;
+    let link = match open(&client, Instant::now() + OPEN_TIMEOUT).await {
+        Ok(link) => link,
+        Err(error) => {
+            eprintln!("{name}: failed to connect to the task: {error}");
+            return;
+        }
     };
     // The receiver is gone only when the task ended meanwhile.
-    let _ = opened.send(());
+    let _ = opened_tx.send(());
 
     let mut link = Some(link);
     let mut dropped_at = Instant::now();
     loop {
         let Some(current) = link.as_mut() else {
             tokio::select! {
-                code = &mut exit => {
+                code = &mut exit_rx => {
                     if let Ok(code) = code {
                         deliver(None, code, &client, &name).await;
                     }
                     return;
                 }
-                reopened = reopen(&client, &name, dropped_at + OPEN_TIMEOUT) => match reopened {
-                    Some(reopened) => {
+                reopened = open(&client, dropped_at + OPEN_TIMEOUT) => match reopened {
+                    Ok(reopened) => {
                         println!("{name}: reconnected to the task");
                         link = Some(reopened);
                         continue;
                     }
-                    None => return,
+                    Err(error) if error.is_gone() => {
+                        eprintln!(
+                            "{name}: the task was lost, as the operator says it is gone, so its \
+                             local process is stopped"
+                        );
+                        return;
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "{name}: the task was lost, as the connection to it didn't come back \
+                             within {} seconds, so its local process is stopped: {error}",
+                            OPEN_TIMEOUT.as_secs()
+                        );
+                        return;
+                    }
                 },
             }
         };
-        match keep_alive(current, &mut exit, ping).await {
+        match keep_alive(current, &mut exit_rx, ping).await {
             Event::Dropped(reason) => {
                 eprintln!("{name}: {reason}, reconnecting");
                 link = None;
@@ -314,12 +321,16 @@ async fn own(
 /// instance exits or the connection breaks. A ping still unanswered when the next one is due
 /// counts as the connection breaking: through the operator, a connection can stall without
 /// closing.
-async fn keep_alive(link: &mut Link, exit: &mut oneshot::Receiver<i32>, ping: Duration) -> Event {
+async fn keep_alive(
+    link: &mut Link,
+    exit_rx: &mut oneshot::Receiver<i32>,
+    ping: Duration,
+) -> Event {
     let mut ticks = tokio::time::interval_at(Instant::now() + ping, ping);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tokio::select! {
-            code = &mut *exit => return code.map_or(Event::Withdrawn, Event::Exit),
+            code = &mut *exit_rx => return code.map_or(Event::Withdrawn, Event::Exit),
             _ = ticks.tick() => {
                 if link.awaiting_pongs > 0 {
                     return Event::Dropped("the task didn't answer a ping in time");
@@ -339,11 +350,7 @@ async fn keep_alive(link: &mut Link, exit: &mut oneshot::Receiver<i32>, ping: Du
                 Some(Ok(DaemonMessage::Close(_))) | Some(Err(_)) | None => {
                     return Event::Dropped("lost the connection to the task");
                 }
-                Some(Ok(message)) => {
-                    if link.handle(message).await.is_err() {
-                        return Event::Dropped("lost the connection to the task");
-                    }
-                }
+                Some(Ok(_)) => {}
             },
         }
     }
@@ -362,10 +369,10 @@ async fn deliver(
     loop {
         let current = match link.take() {
             Some(current) => current,
-            None => match open(client, name, deadline).await {
-                Some(opened) => opened,
-                None => {
-                    eprintln!("{name}: failed to report the exit code to the task");
+            None => match open(client, deadline).await {
+                Ok(opened) => opened,
+                Err(error) => {
+                    eprintln!("{name}: failed to report the exit code to the task: {error}");
                     return;
                 }
             },
@@ -410,7 +417,7 @@ async fn report(mut link: Link, code: i32) -> Result<(), ReportError> {
                     }
                 }
                 Some(Ok(DaemonMessage::Close(_))) | None => return Ok(()),
-                Some(Ok(message)) => link.handle(message).await?,
+                Some(Ok(_)) => {}
                 Some(Err(error)) => return Err(ReportError::Connection(error)),
             }
         }
@@ -425,84 +432,25 @@ async fn report(mut link: Link, code: i32) -> Result<(), ReportError> {
     Ok(())
 }
 
-/// Opens a connection to the task, pinned, trying until `deadline`, and settles its
-/// mirrord-protocol version. [`None`] when it can't, and early when the companion is too old to
-/// take the exit code.
+/// Opens a connection to the task, pinned, and settles its mirrord-protocol version. Tries with a
+/// backoff capped at [`OPEN_MAX_DELAY`] until `deadline`, or until the operator says the task
+/// is gone, and then fails with the last attempt's error.
 async fn open(
     client: &IntproxyClient<OperatorTransport>,
-    name: &str,
     deadline: Instant,
-) -> Option<Link> {
-    loop {
-        let error = match open_once(client, deadline).await {
-            Ok(connection) => return Some(Link::new(connection)),
-            Err(OpenError::Version(version)) => {
-                too_old(name, &version);
-                return None;
-            }
-            Err(error) => error,
-        };
-        if error.is_gone() || Instant::now() + OPEN_RETRY_DELAY >= deadline {
-            eprintln!("{name}: failed to connect to the task: {error}");
-            return None;
-        }
-        tokio::time::sleep(OPEN_RETRY_DELAY).await;
-    }
-}
-
-/// Reopens a dropped connection to the task, pinned, with a backoff capped at
-/// [`REOPEN_MAX_DELAY`], until `deadline`, when the companion has ended the task as lost. The
-/// caller stops it once the instance exits.
-///
-/// [`None`] when the task is lost: `deadline` passed, or the operator says the task is gone. Also
-/// when the companion is too old to take the exit code. Says which, in one line.
-async fn reopen(
-    client: &IntproxyClient<OperatorTransport>,
-    name: &str,
-    deadline: Instant,
-) -> Option<Link> {
+) -> Result<Link, OpenError> {
     let mut delay = OPEN_RETRY_DELAY;
-    let mut reported = false;
     loop {
         let error = match open_once(client, deadline).await {
-            Ok(connection) => return Some(Link::new(connection)),
-            Err(OpenError::Version(version)) => {
-                too_old(name, &version);
-                return None;
-            }
+            Ok(connection) => return Ok(Link::new(connection)),
             Err(error) => error,
         };
-        if error.is_gone() {
-            eprintln!(
-                "{name}: the task was lost, as the operator says it is gone, so its local \
-                 process is stopped"
-            );
-            return None;
-        }
-        if Instant::now() + delay >= deadline {
-            eprintln!(
-                "{name}: the task was lost, as the connection to it didn't come back within {} \
-                 seconds, so its local process is stopped: {error}",
-                OPEN_TIMEOUT.as_secs()
-            );
-            return None;
-        }
-        if reported.not() {
-            reported = true;
-            eprintln!("{name}: failed to reconnect to the task, still trying: {error}");
+        if error.is_gone() || Instant::now() + delay >= deadline {
+            return Err(error);
         }
         tokio::time::sleep(delay).await;
-        delay = (delay * 2).min(REOPEN_MAX_DELAY);
+        delay = (delay * 2).min(OPEN_MAX_DELAY);
     }
-}
-
-/// Says that the task's companion is too old to take the exit code of a local process.
-fn too_old(name: &str, version: &semver::Version) {
-    eprintln!(
-        "{name}: the task's mirrord companion is too old to take the exit code of a local \
-         process (mirrord-protocol {version}), so no local process runs for it, and it ends as \
-         a lost session. Update the task's mirrord remote bootstrap."
-    );
 }
 
 /// One attempt of [`open`], with the version negotiation the intproxy does. The connection must
