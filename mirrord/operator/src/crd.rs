@@ -171,6 +171,8 @@ impl TryFrom<TargetCrd> for TargetConfig {
         Ok(TargetConfig {
             path: Some(Target::try_from(crd.spec.target)?),
             namespace: crd.metadata.namespace,
+            tag_filter: None,
+            jq_filter: None,
         })
     }
 }
@@ -1018,6 +1020,14 @@ pub enum NewOperatorFeature {
 
     ServerlessSessionsManager,
 
+    /// The operator-hosted sessions-manager reads `x-mirrord-subscription-options` on the
+    /// assignments subscriptions: it selects a serverless task by the tags of its AWS Batch job,
+    /// pins a session's later connections to the task its first one reached, lets `mirrord up`
+    /// watch every matching task, and replaces a task's own code with a developer's local
+    /// process. Gated so the CLI fails fast: an older operator ignores the header and pairs the
+    /// session with any task of the service.
+    ServerlessTaskSelection,
+
     /// Reporting is available on Free so locally rejected demand can be observed without granting
     /// permission to use the rejected feature.
     LicenseGateReporting,
@@ -1109,6 +1119,12 @@ pub enum NewOperatorFeature {
     /// reports its default wake timeout in [`MirrordOperatorSpec::preview_wake_timeout`].
     PreviewWake,
 
+    /// This operator's `PreviewSession` CRD carries `spec.dbBranching.genericBranchNames`, and
+    /// the operator points a preview's connection env at those branches. An older CRD drops the
+    /// field, so the preview would silently keep the source database, and the stored spec would
+    /// never match the one the CLI proposes, so a rerun could never reuse the preview.
+    PreviewGenericDbBranches,
+
     /// Serves the `queuereplays` resource of `mirrord replay messages` and `send-message`: the
     /// operator keeps the last SQS and Kafka messages that it routed to each session and
     /// publishes one to the session's output queue again.
@@ -1186,8 +1202,11 @@ impl NewOperatorFeature {
             | Self::PreviewAutoQueueSplitting
             | Self::PreviewCodeSync
             | Self::PreviewSpecResources
-            | Self::PreviewWake => Some("feature.preview"),
-            Self::LabelTargeting | Self::ServerlessSessionsManager => Some("target.path"),
+            | Self::PreviewWake
+            | Self::PreviewGenericDbBranches => Some("feature.preview"),
+            Self::LabelTargeting
+            | Self::ServerlessSessionsManager
+            | Self::ServerlessTaskSelection => Some("target.path"),
             Self::SsoLogin => Some("sso"),
             Self::MultiClusterPrimary
             | Self::MultiClusterRemote
@@ -1289,6 +1308,9 @@ impl Display for NewOperatorFeature {
             }
             NewOperatorFeature::PreviewCodeSync => "code sync in preview environments",
             NewOperatorFeature::PreviewWake => "waking preview environments",
+            NewOperatorFeature::PreviewGenericDbBranches => {
+                "generic DB branches in preview environments"
+            }
             NewOperatorFeature::QueueReplay => "queue message replay",
             NewOperatorFeature::MultiClusterQueueSplitRole => {
                 "one consumer cluster for multi-cluster queue splitting"
@@ -1321,6 +1343,7 @@ impl Display for NewOperatorFeature {
                 "db_branches resolved from the target's MirrordSplitConfig"
             }
             NewOperatorFeature::ServerlessSessionsManager => "serverless sessions-manager",
+            NewOperatorFeature::ServerlessTaskSelection => "serverless task selection",
             NewOperatorFeature::SsoLogin => "SSO login",
             NewOperatorFeature::KafkaBranching => "Kafka branching",
             NewOperatorFeature::DbBranchSecretManagerExtract => {
@@ -1425,8 +1448,12 @@ impl NewOperatorFeature {
             NewOperatorFeature::KafkaBranching => {
                 &["operator.kafkaSplitting", "operator.kafkaBranching"]
             }
+            NewOperatorFeature::PreviewGenericDbBranches => {
+                &["operator.previewEnv", "operator.genericBranching"]
+            }
             NewOperatorFeature::DbBranchDedicatedNamespace => &["operator.dbBranchNamespaces"],
-            NewOperatorFeature::ServerlessSessionsManager => &["operator.sessionsManager"],
+            NewOperatorFeature::ServerlessSessionsManager
+            | NewOperatorFeature::ServerlessTaskSelection => &["operator.sessionsManager"],
             NewOperatorFeature::SsoLogin => &["sso.enabled"],
             NewOperatorFeature::ProxyApi
             | NewOperatorFeature::ProfileRoutes
