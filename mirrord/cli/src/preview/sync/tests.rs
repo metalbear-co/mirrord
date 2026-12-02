@@ -946,13 +946,24 @@ async fn watch_reconnects_after_every_broken_connection() {
     sync.abort();
 }
 
+/// The 503 that an operator answers while what the sync needs isn't there yet, as the websocket's
+/// open sees it.
+fn not_ready() -> Stop {
+    let mut status =
+        kube::core::Status::failure("no copy of the preview yet", "ServiceUnavailable");
+    status.code = 503;
+    Stop::from(OperatorApiError::KubeError {
+        error: kube::Error::Api(Box::new(status)),
+        operation: OperatorOperation::WebsocketConnection,
+    })
+}
+
 /// A multi-cluster primary relays the sync to the cluster that runs the pod, and answers 503
 /// until the preview's copy is on that cluster, moments after the session is created. The CLI
 /// starts the sync right after creating the session, so its first connections meet that answer.
-/// It once gave up after one retry without `--watch`, which failed every multi-cluster
-/// `mirrord preview sync` that connected before the copy; the connection must be made again, with
-/// the growing wait, until the operator takes it, and the creation timeout ends a start that
-/// never gets through.
+/// Without `--watch`, the connection is made again, with the growing wait, until the operator
+/// takes it, more often than the one retry a broken connection gets; the creation timeout ends a
+/// start that never gets through.
 #[tokio::test]
 async fn a_start_connects_again_until_the_operator_takes_the_sync() {
     let local = tempfile::tempdir().unwrap();
@@ -971,9 +982,7 @@ async fn a_start_connects_again_until_the_operator_takes_the_sync() {
                 let left = refusals.load(Ordering::SeqCst);
                 if left > 0 {
                     refusals.store(left - 1, Ordering::SeqCst);
-                    return Err(Stop::Disconnected(Box::new(
-                        PreviewSyncError::Closed.into(),
-                    )));
+                    return Err(not_ready());
                 }
                 let (cli, operator) = tokio::io::duplex(1 << 20);
                 let (cli, operator) = tokio::join!(
@@ -1443,10 +1452,45 @@ async fn a_full_push_that_fails_to_pack_after_the_exchange_frees_the_pod() {
     );
 }
 
+/// Without `--watch`, a connection that breaks for any other reason than a 503 is retried once
+/// and then fails the sync: an operator that went away needn't hold the start until its timeout.
+#[tokio::test]
+async fn a_broken_connection_is_retried_once_without_watch() {
+    let local = tempfile::tempdir().unwrap();
+    write(local.path(), "app.js", "v1");
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let connect: Connect<DuplexStream> = Box::new({
+        let attempts = attempts.clone();
+        move || {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                Err(Stop::Disconnected(Box::new(
+                    PreviewSyncError::Closed.into(),
+                )))
+            })
+        }
+    });
+    let (driver, _activity) = SyncDriver::with_connect(
+        connect,
+        vec![entry(local.path())].into(),
+        HandledBy::Supervisor,
+        false,
+        ProgressTracker::null(),
+    )
+    .unwrap();
+
+    tokio::time::timeout(FRAME_TIMEOUT, driver.run())
+        .await
+        .expect("the sync ends after one retry");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
 /// A connection that the operator or the API server refuses with a 4xx, such as for a missing
 /// certificate, a refused license or a role without `previews/sync`, fails the sync with the
 /// reason at once. Retrying it would only print warnings, and during the start it would end in a
-/// timeout that hides the reason. A request timeout, a rate limit and a server error may pass.
+/// timeout that hides the reason. A request timeout, a rate limit and a server error may pass,
+/// and a 503 says to wait (see [`super::Stop::NotReady`]).
 #[test]
 fn a_refused_connection_isnt_retried() {
     let stop = |code| {
@@ -1461,7 +1505,8 @@ fn a_refused_connection_isnt_retried() {
     for code in [400, 401, 403, 404, 409] {
         assert!(matches!(stop(code), Stop::Fatal(_)), "{code}");
     }
-    for code in [408, 429, 500, 503] {
+    for code in [408, 429, 500, 502] {
         assert!(matches!(stop(code), Stop::Disconnected(_)), "{code}");
     }
+    assert!(matches!(stop(503), Stop::NotReady(_)));
 }
