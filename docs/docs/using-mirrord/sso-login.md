@@ -141,8 +141,6 @@ Once the IDE has read your logins, after a session or one of these actions, it a
 
 When a session needs a login that expired, the IDE shows the message from [When a login expires](#when-a-login-expires) with a **Log in** action that logs you in to that Operator again. Start the session again once you are logged in.
 
-This needs mirrord `3.294.0` or later, with the VS Code extension `3.76.0` or the IntelliJ plugin `3.84.0` or later.
-
 ## Where logins are kept
 
 Logins are kept in `~/.mirrord/auth.json`, readable by your user only. Each entry holds the Operator URL, your account, a token the Operator issued and the time it expires. The token is useless to another Operator. The Operator's admin can end every login at once by rotating the client secret of the mirrord application at the identity provider, updating the Kubernetes Secret that holds it and restarting every Operator replica: the Operator derives the key it signs tokens with from the secret at startup, so a replica still running on the old secret keeps accepting the old tokens. After that, a command fails with the message in the table below, and `mirrord logout --url` then `mirrord login --url` gets you a new login.
