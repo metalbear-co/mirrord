@@ -758,6 +758,22 @@ impl<C> OperatorApi<C>
 where
     C: ClientCertificateState,
 {
+    /// The client's `startup_retry` from `config`, for a connect's params, when the operator
+    /// reads it: only an operator that advertises [`NewOperatorFeature::ConnectParamsInHeader`]
+    /// does, and only to such an operator do the params go in a header (see
+    /// `make_operator_session`). In an older operator's query string its JSON would fail
+    /// the connect behind proxies that refuse percent-encoded JSON in a query.
+    fn connect_startup_retry<'config>(
+        &self,
+        config: &'config LayerConfig,
+    ) -> Option<&'config StartupRetryConfig> {
+        self.operator
+            .spec
+            .supported_features()
+            .contains(&NewOperatorFeature::ConnectParamsInHeader)
+            .then_some(&config.startup_retry)
+    }
+
     /// Returns the kubeconfig context from which this API's client was created.
     ///
     /// In-cluster clients do not have a named kubeconfig context.
@@ -2556,7 +2572,7 @@ impl OperatorApi<PreparedClientCert> {
                 session_ci_info.clone(),
                 layer_config.key.as_str(),
                 LocalShareRequest::from_config(layer_config),
-                &layer_config.startup_retry,
+                self.connect_startup_retry(layer_config),
             );
             let session = self.make_operator_session(
                 id,
@@ -2614,7 +2630,7 @@ impl OperatorApi<PreparedClientCert> {
                 Vec::new()
             };
 
-            let params = ConnectParams::new(
+            let mut params = ConnectParams::new(
                 layer_config,
                 branch_name.clone(),
                 branch_db_names.clone(),
@@ -2622,6 +2638,7 @@ impl OperatorApi<PreparedClientCert> {
                 up_session.map(|up| up.info.clone()),
                 layer_config.key.as_str(),
             );
+            params.startup_retry = self.connect_startup_retry(layer_config);
             let connect_url = Self::target_connect_url(use_proxy_api, &target, &params);
 
             let session = self.make_operator_session(
@@ -2762,7 +2779,7 @@ impl OperatorApi<PreparedClientCert> {
             session_ci_info,
             layer_config.key.as_str(),
             LocalShareRequest::from_config(layer_config),
-            &layer_config.startup_retry,
+            self.connect_startup_retry(layer_config),
         );
         let session_id = copied
             .status
@@ -2935,7 +2952,7 @@ impl OperatorApi<PreparedClientCert> {
                 session_ci_info.clone(),
                 layer_config.key.as_str(),
                 LocalShareRequest::from_config(layer_config),
-                &layer_config.startup_retry,
+                self.connect_startup_retry(layer_config),
             );
 
             self.make_operator_session(
@@ -2946,7 +2963,7 @@ impl OperatorApi<PreparedClientCert> {
                 layer_config.baggage.clone(),
             )
         } else {
-            let params = ConnectParams::new(
+            let mut params = ConnectParams::new(
                 layer_config,
                 branch_name,
                 branch_db_names.clone(),
@@ -2954,6 +2971,7 @@ impl OperatorApi<PreparedClientCert> {
                 up_session.map(|up| up.info),
                 layer_config.key.as_str(),
             );
+            params.startup_retry = self.connect_startup_retry(layer_config);
 
             let namespace = namespace
                 .as_deref()
@@ -3408,7 +3426,7 @@ impl OperatorApi<PreparedClientCert> {
         session_ci_info: Option<SessionCiInfo>,
         key: &str,
         local_share: Option<LocalShareRequest>,
-        startup_retry: &StartupRetryConfig,
+        startup_retry: Option<&StartupRetryConfig>,
     ) -> String {
         let unified_branch_db_names = branch_db_names.unified();
         let name = crd
@@ -3470,7 +3488,7 @@ impl OperatorApi<PreparedClientCert> {
             output_tmp_resources: Default::default(),
             key: Some(key),
             header_filter: None,
-            startup_retry: Some(startup_retry),
+            startup_retry,
         };
 
         if use_proxy {
@@ -4868,6 +4886,52 @@ mod test {
         }]);
 
         assert_eq!(disable_unsupported_auto_splits(&config, &[]), None);
+    }
+
+    /// A connect's params carry the client's `startup_retry` only to an operator that takes the
+    /// params in a header: in an older operator's query string its percent-encoded JSON would
+    /// fail every connect behind a proxy that refuses such a query, as GKE Connect Gateway does.
+    #[rstest]
+    #[case::query_only(&[], false)]
+    #[case::header(&["ConnectParamsInHeader"], true)]
+    #[tokio::test]
+    async fn startup_retry_goes_only_to_an_operator_taking_params_in_a_header(
+        #[case] features: &[&str],
+        #[case] sent: bool,
+    ) {
+        let spec = serde_json::from_value(serde_json::json!({
+            "operator_version": "3.240.0",
+            "default_namespace": "default",
+            "supported_features": features,
+            "license": {"name": "test", "organization": "test", "expire_at": "2099-01-01"}
+        }))
+        .unwrap();
+        let api = OperatorApi {
+            client: Client::new(
+                tower_test::mock::pair::<Request<Body>, Response<Body>>().0,
+                "default",
+            ),
+            client_cert: NoClientCert {
+                base_config: Config::new("https://127.0.0.1:9669".parse().unwrap()),
+            },
+            operator: MirrordOperatorCrd::new("operator", spec),
+            kube_context: None,
+            machine_id: None,
+            login_url: None,
+            cluster_url: "https://127.0.0.1:9669/".to_owned(),
+        };
+        let config = LayerFileConfig::default()
+            .generate_config(&mut ConfigContext::default().strict_env(true))
+            .expect("default config generates");
+
+        let mut params =
+            ConnectParams::new(&config, None, BranchDbNames::default(), None, None, "key");
+        params.startup_retry = api.connect_startup_retry(&config);
+        let params = params.to_string();
+
+        let params: HashMap<String, String> =
+            serde_urlencoded::from_str(&params).expect("the params are a query string");
+        assert_eq!(params.contains_key("startup_retry"), sent, "{params:?}");
     }
 
     const NAMESPACED_CREDENTIALS: &str =

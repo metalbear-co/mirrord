@@ -268,8 +268,13 @@ pub struct ConnectParams<'a> {
 
     /// The client's [`LayerConfig::startup_retry`]. An operator that makes connects of its own
     /// for the session, as a multi-cluster primary connecting to each member, retries a member
-    /// that cannot start the session yet as the client would retry it directly. An operator
-    /// that does not know this param ignores it.
+    /// that cannot start the session yet as the client would retry it directly.
+    ///
+    /// Sent only to an operator that advertises
+    /// [`NewOperatorFeature::ConnectParamsInHeader`](crate::crd::NewOperatorFeature::ConnectParamsInHeader),
+    /// which every operator that reads it does: the connect then carries its params in a header.
+    /// In an older operator's query string its percent-encoded JSON would fail the connect behind
+    /// proxies that refuse such a query, as GKE Connect Gateway does.
     #[serde(with = "force_json_ser", skip_serializing_if = "Option::is_none")]
     pub startup_retry: Option<&'a StartupRetryConfig>,
 }
@@ -461,6 +466,8 @@ impl BranchDbNames {
 }
 
 impl<'a> ConnectParams<'a> {
+    /// The params of a connect with the client's `config`. They carry no
+    /// [`Self::startup_retry`], which the caller sets when the operator reads it.
     pub fn new(
         config: &'a LayerConfig,
         branch_name: Option<String>,
@@ -543,7 +550,7 @@ impl<'a> ConnectParams<'a> {
                 .http_filter
                 .header_filter
                 .as_deref(),
-            startup_retry: Some(&config.startup_retry),
+            startup_retry: None,
         }
     }
 }
@@ -719,8 +726,10 @@ mod tests {
             max_retries: 4,
         };
 
-        let params = ConnectParams::new(&config, None, BranchDbNames::default(), None, None, "key")
-            .to_string();
+        let mut params =
+            ConnectParams::new(&config, None, BranchDbNames::default(), None, None, "key");
+        params.startup_retry = Some(&config.startup_retry);
+        let params = params.to_string();
 
         let params: HashMap<String, String> =
             serde_urlencoded::from_str(&params).expect("the params are a query string");
