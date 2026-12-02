@@ -30,7 +30,7 @@ You can also visit our [Trust Center](https://trust.metalbear.com) for an overvi
 
 ## I'm a Security Engineer evaluating mirrord for Teams, what do I need to know?
 
-* mirrord for Teams is completely on-prem. The only data sent to our cloud is license verification and usage metrics (see [details below](#what-data-does-the-mirrord-operator-send-to-metalbear-cloud)), which can be customized or disabled upon request. Usage metrics include developer usernames and session targets when identity sharing is on. It's ticked by default when an admin creates a key at app.metalbear.com, and a key that `mirrord operator install` creates keeps the organization's earlier choice. Your organization can turn it off to keep the metrics anonymized.
+* mirrord for Teams is completely on-prem. The only data sent to our cloud is license verification and usage metrics (see [details below](#what-data-does-the-mirrord-operator-send-to-metalbear-cloud)), which can be customized or disabled upon request. Usage metrics include developer usernames and session targets when identity sharing is on. It's ticked by default when an admin creates a key at app.metalbear.com, and a key that `mirrord operator install` creates keeps the organization's earlier choice. Your organization can turn it off to keep the metrics anonymized. With a signed Enterprise contract, MetalBear sets it instead, and your account manager changes it.
 * mirrord does not require root permissions on the user's machine.
 * mirrord for Teams uses Kubernetes RBAC, meaning it doesn't add a new attack vector to your cluster.
 * Communication between the mirrord client and the mirrord Operator takes place over your existing Kubernetes API. If you’ve configured your cluster to encrypt this communication (as is commonly done), then mirrord for Teams’ client-server communication is encrypted as well.
@@ -145,7 +145,7 @@ None of these fields identify an individual developer or a workload in your clus
 
 ### Sent only with identity sharing enabled
 
-Identity sharing is an organization-level setting. An organization admin chooses it when generating a [cloud API key](../getting-started/install-the-operator.md#cloud-api-key) at [app.metalbear.com](https://app.metalbear.com), where it is ticked by default, and can change it later for the current key on the same page. A key that `mirrord operator install` creates keeps the organization's earlier choice, and stays anonymized if the organization never made one. With it enabled, the Operator's events also carry, where applicable:
+Identity sharing is an organization-level setting. An organization admin chooses it when generating a [cloud API key](../getting-started/install-the-operator.md#cloud-api-key) at [app.metalbear.com](https://app.metalbear.com), where it is ticked by default, and can change it later for the current key on the same page. A key that `mirrord operator install` creates keeps the organization's earlier choice, and stays anonymized if the organization never made one. An organization with a signed Enterprise contract can't change it at app.metalbear.com: MetalBear sets it to what the contract covers, and every new key keeps that answer. Contact your account manager to turn it on or off. An Enterprise trial chooses for itself. With it enabled, the Operator's events also carry, where applicable:
 
 1. Kubernetes username of the client, as authenticated by your Kubernetes API server
 2. Display name of the local account and hostname of the client machine
