@@ -231,7 +231,13 @@ pub(crate) async fn list_queue_messages(info: &SessionInfo) -> CliResult<Vec<Kep
         .body(Vec::new())
         .map_err(|error| CliError::Replay(error.to_string()))?;
 
-    operator_request(info, request).await
+    operator_request(info, request, READ_TIMEOUT, || {
+        CliError::Replay(format!(
+            "the operator didn't list the queue messages within {} seconds",
+            READ_TIMEOUT.as_secs()
+        ))
+    })
+    .await
 }
 
 /// Publishes the queue message `id` that the operator kept for the session `info` to the
@@ -249,7 +255,14 @@ pub(crate) async fn replay_queue_message(
         .body(body)
         .map_err(|error| CliError::Replay(error.to_string()))?;
 
-    operator_request(info, request).await
+    operator_request(info, request, PUBLISH_TIMEOUT, || {
+        CliError::Replay(format!(
+            "the operator didn't answer within {} seconds, so it's unknown whether it published \
+             message {id} again; list the messages to see its replay count",
+            PUBLISH_TIMEOUT.as_secs()
+        ))
+    })
+    .await
 }
 
 /// The operator session key of the session `info`. Only sessions through the operator have one.
@@ -273,6 +286,15 @@ fn url_encoded(text: &str) -> String {
 /// How long building a kube client may take. Bounds an auth-exec plugin that blocks on an expired
 /// credential.
 const CLIENT_BUILD_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long the operator may take to answer a read, such as the list of kept messages. kube sets
+/// no read timeout, so an API server that accepts the connection and never answers would hang the
+/// call.
+const READ_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long the operator may take to publish a message again. The operator itself waits up to
+/// about 35 seconds for a Kafka broker to take the message.
+const PUBLISH_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Everything that [`build_client`] reads from a session, so that sessions share a cached client
 /// only when they would build the same one.
@@ -310,13 +332,21 @@ static OPERATOR_CLIENTS: LazyLock<Mutex<OperatorClients>> = LazyLock::new(Defaul
 
 /// Sends `request` to the operator of the session `info`, with the kubeconfig, context and
 /// baggage that the session uses, and returns the JSON response.
+///
+/// Returns `timed_out()` when the answer doesn't arrive whole within `timeout`.
 async fn operator_request<T: DeserializeOwned>(
     info: &SessionInfo,
     request: Request<Vec<u8>>,
+    timeout: Duration,
+    timed_out: impl FnOnce() -> CliError,
 ) -> CliResult<T> {
     let key = ClientKey::new(info);
     let client = operator_client(key.clone()).await?;
-    let text = client.request_text(request).await.map_err(|error| {
+    let Ok(answer) = tokio::time::timeout(timeout, client.request_text(request)).await else {
+        lock_clients().remove(&key);
+        return Err(timed_out());
+    };
+    let text = answer.map_err(|error| {
         // A stale CA, server address or credential fails every later request too, so the next
         // call builds the client again. The operator's own refusals keep it.
         if !matches!(&error, kube::Error::Api(response) if response.code != 401) {
@@ -348,10 +378,18 @@ async fn operator_client(key: ClientKey) -> CliResult<Client> {
             ))
         })??;
 
-    let operator = Api::<MirrordOperatorCrd>::all(client.clone())
-        .get(OPERATOR_STATUS_NAME)
-        .await
-        .map_err(|error| CliError::Replay(format!("couldn't read the operator: {error}")))?;
+    let operator = tokio::time::timeout(
+        READ_TIMEOUT,
+        Api::<MirrordOperatorCrd>::all(client.clone()).get(OPERATOR_STATUS_NAME),
+    )
+    .await
+    .map_err(|_| {
+        CliError::Replay(format!(
+            "the operator didn't answer within {} seconds",
+            READ_TIMEOUT.as_secs()
+        ))
+    })?
+    .map_err(|error| CliError::Replay(format!("couldn't read the operator: {error}")))?;
     operator
         .spec
         .require_feature(NewOperatorFeature::QueueReplay)?;
