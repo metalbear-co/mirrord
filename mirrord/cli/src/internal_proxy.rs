@@ -43,7 +43,7 @@ use mirrord_intproxy::{
 use mirrord_kube::api::kubernetes::resolve_kubeconfig_paths;
 use mirrord_operator::client::{NoClientCert, OperatorAccess, OperatorApi};
 use mirrord_protocol::{ClientMessage, DaemonMessage, LogLevel, LogMessage};
-use mirrord_session_monitor_protocol::SessionInfo;
+use mirrord_session_monitor_protocol::{SessionInfo, SessionOperatorAccess};
 #[cfg(not(target_os = "windows"))]
 use nix::sys::resource::{Resource, setrlimit};
 #[cfg(unix)]
@@ -190,9 +190,13 @@ pub(crate) fn install_ci_shutdown_handler(
 /// `@reporter`: a reference to the reporter for chaos metrics which will not prevent the session
 /// monitor from being cancelled. To skip reporting chaos metrics (for example in tests) use
 /// [`Weak::new()`].
+///
+/// `operator_login_url` is the operator login that the run started under, `None` for the
+/// kubeconfig.
 async fn start_session_monitor(
     config: &LayerConfig,
     is_operator: bool,
+    operator_login_url: Option<String>,
     reporter: Weak<RwLock<ChaosAnalyticsReporter>>,
     session_id: String,
     required_for_db_portforwards: bool,
@@ -238,11 +242,20 @@ async fn start_session_monitor(
         }
     };
 
-    let kubeconfig = resolve_kubeconfig_paths(config.kubeconfig.as_deref())
-        .inspect_err(|error| tracing::debug!(?error, "Failed to resolve the session's kubeconfig"))
-        .ok()
-        .flatten()
-        .and_then(|paths| paths.into_string().ok());
+    let operator_access = match operator_login_url {
+        Some(url) => Some(SessionOperatorAccess::Login { url }),
+        None => match resolve_kubeconfig_paths(config.kubeconfig.as_deref()) {
+            Ok(None) => Some(SessionOperatorAccess::Kubeconfig { files: None }),
+            Ok(Some(files)) => files
+                .into_string()
+                .ok()
+                .map(|files| SessionOperatorAccess::Kubeconfig { files: Some(files) }),
+            Err(error) => {
+                tracing::debug!(?error, "Failed to resolve the session's kubeconfig");
+                None
+            }
+        },
+    };
 
     let config_value = config_as_diff(config);
 
@@ -252,7 +265,7 @@ async fn start_session_monitor(
         target: target_name,
         namespace,
         context,
-        kubeconfig,
+        operator_access,
         started_at: humantime::format_rfc3339(std::time::SystemTime::now()).to_string(),
         mirrord_version: env!("CARGO_PKG_VERSION").to_owned(),
         is_operator,
@@ -378,6 +391,7 @@ pub(crate) async fn proxy(
     // We also perform initial ping pong round to ensure that k8s runtime actually made connection
     // with the agent (it's a must, because port forwarding may be done lazily).
     let is_operator = agent_connect_info.is_operator();
+    let operator_login_url = agent_connect_info.operator_login_url().map(str::to_owned);
     let mut agent_conn =
         connect_and_ping(&config, agent_connect_info.clone(), &mut analytics).await?;
     let local_session_id =
@@ -390,6 +404,7 @@ pub(crate) async fn proxy(
     let (monitor_tx, chaos_rx) = start_session_monitor(
         &config,
         is_operator,
+        operator_login_url,
         Arc::downgrade(&chaos_reporter),
         local_session_id.clone(),
         needs_db_portforwards,

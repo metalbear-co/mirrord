@@ -15,9 +15,12 @@ use std::{
 
 use http::{Request, StatusCode};
 use kube::{Api, Client};
-use mirrord_kube::api::kubernetes::create_kube_config;
+use mirrord_config::{
+    LayerFileConfig,
+    config::{ConfigContext, MirrordConfig},
+};
 use mirrord_operator::{
-    client::add_baggage_header,
+    client::{NoClientCert, OperatorApi},
     crd::{MirrordOperatorCrd, NewOperatorFeature, OPERATOR_STATUS_NAME},
 };
 use mirrord_session_monitor_client::{
@@ -26,7 +29,7 @@ use mirrord_session_monitor_client::{
 };
 use mirrord_session_monitor_protocol::{
     CapturedBody, CapturedRequest, CapturedRequestSummary, REPLAY_REQUESTS_ROUTE, ReplayOptions,
-    ReplayRun, SessionInfo,
+    ReplayRun, SessionInfo, SessionOperatorAccess,
 };
 use prettytable::{Table, format, row};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -300,16 +303,37 @@ const PUBLISH_TIMEOUT: Duration = Duration::from_secs(45);
 /// only when they would build the same one.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ClientKey {
-    kubeconfig: Option<String>,
+    access: SessionOperatorAccess,
     context: Option<String>,
     accept_invalid_certificates: Option<bool>,
     baggage: Option<String>,
 }
 
 impl ClientKey {
-    fn new(info: &SessionInfo) -> Self {
-        Self {
-            kubeconfig: info.kubeconfig.clone(),
+    /// Fails for a session that doesn't say how it reaches the operator, rather than reaching
+    /// the operator of this process's kubeconfig, which can be another cluster.
+    fn new(info: &SessionInfo) -> CliResult<Self> {
+        let access = match &info.operator_access {
+            Some(SessionOperatorAccess::Unknown) => {
+                return Err(CliError::Replay(
+                    "the session reaches the operator in a way that this mirrord version \
+                     doesn't know, use the mirrord version that started the session"
+                        .to_owned(),
+                ));
+            }
+            Some(access) => access.clone(),
+            None => {
+                return Err(CliError::Replay(format!(
+                    "the session was started by a mirrord version that doesn't record how it \
+                     reaches the operator, restart it with mirrord {} to replay its queue \
+                     messages",
+                    env!("CARGO_PKG_VERSION")
+                )));
+            }
+        };
+
+        Ok(Self {
+            access,
             context: info.context.clone(),
             accept_invalid_certificates: info
                 .config
@@ -320,7 +344,7 @@ impl ClientKey {
                 .get("baggage")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
-        }
+        })
     }
 }
 
@@ -330,8 +354,8 @@ type OperatorClients = HashMap<ClientKey, Client>;
 /// `mirrord ui` doesn't run the auth plugin of the kubeconfig on every poll.
 static OPERATOR_CLIENTS: LazyLock<Mutex<OperatorClients>> = LazyLock::new(Default::default);
 
-/// Sends `request` to the operator of the session `info`, with the kubeconfig, context and
-/// baggage that the session uses, and returns the JSON response.
+/// Sends `request` to the operator of the session `info`, through the kubeconfig or login,
+/// context and baggage that the session uses, and returns the JSON response.
 ///
 /// Returns `timed_out()` when the answer doesn't arrive whole within `timeout`.
 async fn operator_request<T: DeserializeOwned>(
@@ -340,7 +364,7 @@ async fn operator_request<T: DeserializeOwned>(
     timeout: Duration,
     timed_out: impl FnOnce() -> CliError,
 ) -> CliResult<T> {
-    let key = ClientKey::new(info);
+    let key = ClientKey::new(info)?;
     let client = operator_client(key.clone()).await?;
     let Ok(answer) = tokio::time::timeout(timeout, client.request_text(request)).await else {
         lock_clients().remove(&key);
@@ -401,14 +425,29 @@ async fn operator_client(key: ClientKey) -> CliResult<Client> {
 async fn build_client(key: &ClientKey) -> CliResult<Client> {
     let error = |error: &dyn std::fmt::Display| CliError::Replay(error.to_string());
 
-    let mut config = create_kube_config(None, key.kubeconfig.as_deref(), key.context.clone())
+    // The operator client of a run reads only these settings of its config.
+    let mut layer_config = LayerFileConfig::default()
+        .generate_config(&mut ConfigContext::default().strict_env(true))
+        .map_err(|e| error(&e))?;
+    layer_config.kube_context = key.context.clone();
+    layer_config.accept_invalid_certificates = key.accept_invalid_certificates;
+    layer_config.baggage = key.baggage.clone();
+    let login_url = match &key.access {
+        SessionOperatorAccess::Kubeconfig { files } => {
+            layer_config.kubeconfig = files.clone();
+            None
+        }
+        SessionOperatorAccess::Login { url } => Some(url.as_str()),
+        SessionOperatorAccess::Unknown => {
+            return Err(CliError::Replay(
+                "the session reaches the operator in an unknown way".to_owned(),
+            ));
+        }
+    };
+
+    let mut config = OperatorApi::<NoClientCert>::session_client_config(&layer_config, login_url)
         .await
         .map_err(|e| error(&e))?;
-
-    if let Some(accept) = key.accept_invalid_certificates {
-        config.accept_invalid_certs = accept;
-    }
-    add_baggage_header(&mut config, key.baggage.as_deref()).map_err(|e| error(&e))?;
     // kube retries every method on 429, 503 and 504, and a retried publish would send the
     // message again.
     config.default_retry = false;
@@ -714,7 +753,9 @@ mod tests {
             target: "targetless".to_owned(),
             namespace: None,
             context: Some("staging".to_owned()),
-            kubeconfig: Some("/home/user/.kube/config".to_owned()),
+            operator_access: Some(SessionOperatorAccess::Kubeconfig {
+                files: Some("/home/user/.kube/config".to_owned()),
+            }),
             started_at: String::new(),
             mirrord_version: String::new(),
             is_operator: true,
@@ -723,14 +764,31 @@ mod tests {
             config,
         };
 
-        let plain = ClientKey::new(&info(serde_json::json!({})));
-        let insecure = ClientKey::new(&info(
-            serde_json::json!({ "accept_invalid_certificates": true }),
-        ));
-        let baggage = ClientKey::new(&info(serde_json::json!({ "baggage": "user=a" })));
+        let key = |config: Value| ClientKey::new(&info(config)).unwrap();
+        let plain = key(serde_json::json!({}));
 
-        assert_ne!(plain, insecure);
-        assert_ne!(plain, baggage);
-        assert_eq!(plain, ClientKey::new(&info(serde_json::json!({}))));
+        assert_ne!(
+            plain,
+            key(serde_json::json!({ "accept_invalid_certificates": true }))
+        );
+        assert_ne!(plain, key(serde_json::json!({ "baggage": "user=a" })));
+        assert_eq!(plain, key(serde_json::json!({})));
+    }
+
+    #[test]
+    fn client_key_refuses_a_session_that_reaches_the_operator_in_an_unknown_way() {
+        let info: SessionInfo = serde_json::from_value(serde_json::json!({
+            "session_id": "session",
+            "target": "targetless",
+            "operator_access": { "via": "something_newer" },
+            "started_at": "",
+            "mirrord_version": "",
+            "is_operator": true,
+            "config": {},
+        }))
+        .unwrap();
+
+        assert_eq!(info.operator_access, Some(SessionOperatorAccess::Unknown));
+        assert!(ClientKey::new(&info).is_err());
     }
 }

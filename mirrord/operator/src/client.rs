@@ -244,6 +244,11 @@ impl OperatorSession {
     pub fn id(&self) -> u64 {
         self.id
     }
+
+    /// The operator login URL the session was prepared under, `None` for a kubeconfig.
+    pub fn login_url(&self) -> Option<&str> {
+        self.login_url.as_deref()
+    }
 }
 
 impl fmt::Debug for OperatorSession {
@@ -553,11 +558,7 @@ impl OperatorApi<NoClientCert> {
         layer_config: &LayerConfig,
         login_url: Option<&str>,
     ) -> OperatorApiResult<Client> {
-        let login = match login_url {
-            Some(url) => Some(session_login(url).await?),
-            None => None,
-        };
-        let (config, _) = Self::client_config_with(layer_config, login).await?;
+        let config = Self::session_client_config(layer_config, login_url).await?;
 
         Ok(ClientBuilder::try_from(config)
             .map_err(KubeApiError::from)
@@ -567,6 +568,23 @@ impl OperatorApi<NoClientCert> {
                 &layer_config.startup_retry,
             )?))
             .build())
+    }
+
+    /// The configuration of a client without a client certificate for the operator that a run
+    /// started under: the login of `login_url`, read from the store as [`Self::session_client`]
+    /// does, or the kubeconfig of `layer_config` when `None`.
+    pub async fn session_client_config(
+        layer_config: &LayerConfig,
+        login_url: Option<&str>,
+    ) -> OperatorApiResult<Config> {
+        let login = match login_url {
+            Some(url) => Some(session_login(url).await?),
+            None => None,
+        };
+
+        Self::client_config_with(layer_config, login)
+            .await
+            .map(|(config, _)| config)
     }
 
     #[mirrord_macros::boxed_future]

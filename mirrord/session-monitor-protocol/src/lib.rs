@@ -47,11 +47,10 @@ pub struct SessionInfo {
     /// context/namespace. `None` when it couldn't be resolved from the kubeconfig.
     #[serde(default)]
     pub context: Option<String>,
-    /// Kubeconfig files this session reads, in `KUBECONFIG` list format, each path expanded and
-    /// absolute. `None` when the session reads none, such as in a pod with an in-cluster
-    /// configuration, and in sessions of a mirrord version that doesn't record them.
+    /// How this session reaches the operator, so that another process can reach the same one.
+    /// `None` in sessions of a mirrord version that doesn't record it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kubeconfig: Option<String>,
+    pub operator_access: Option<SessionOperatorAccess>,
     pub started_at: String,
     pub mirrord_version: String,
     pub is_operator: bool,
@@ -60,6 +59,25 @@ pub struct SessionInfo {
     #[serde(default)]
     pub port_subscriptions: Vec<PortSubscription>,
     pub config: serde_json::Value,
+}
+
+/// How a session reaches the operator.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "via", rename_all = "snake_case")]
+pub enum SessionOperatorAccess {
+    /// Through the kube API server, with the session's kube context.
+    Kubeconfig {
+        /// The kubeconfig files that the session reads, in `KUBECONFIG` list format, each path
+        /// expanded and absolute. `None` when it reads none, such as in a pod with an in-cluster
+        /// configuration.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<String>,
+    },
+    /// Through the operator URL of a `mirrord login --url`.
+    Login { url: String },
+    /// A way that a newer mirrord version records.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Path of the captured requests routes in a session's HTTP API.
