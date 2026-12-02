@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use std::{fmt, net::SocketAddr, str::FromStr};
 
 use bincode::{Decode, Encode};
