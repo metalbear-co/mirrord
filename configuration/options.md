@@ -1,7 +1,7 @@
 ---
 title: Configuration Options
 date: 2023-05-17T12:59:39.000Z
-lastmod: 2026-11-26T00:00:00.000Z
+lastmod: 2026-12-02T00:00:00.000Z
 draft: false
 images: []
 menu:
@@ -687,8 +687,7 @@ Hooks libc's generic `syscall` function on Linux, to handle scenarios where libr
 like libuv opt into doing syscalls by hand instead of through the libc export (for
 example, for `statx` or `close`).
 
-Defaults to `true` in OSS.
-Defaults to `false` in mfT.
+Defaults to `true`.
 
 ### _experimental_ idle_local_http_connection_timeout {#experimental-idle_local_http_connection_timeout}
 
@@ -761,8 +760,7 @@ Binaries linked against glibc older than 2.33, such as the official Node.js buil
 these instead of `fstat`. Without this hook they see the local placeholder of a remote
 file: an empty character device. In Node.js, `fs.copyFileSync` then copies nothing.
 
-Defaults to `true` in OSS.
-Defaults to `false` in mfT.
+Defaults to `true`.
 
 ### _experimental_ sip_log_destination {#experimental-sip_log_destination}
 
@@ -5238,7 +5236,7 @@ The JSON configuration supports:
 | statefulset | `{ "target": { "stateful_set": "statefulset-name", "container": "container-name" } }` |
 | service | `{ "target": { "service": "service-name", "container": "container-name" } }` |
 | label | `{ "target": { "labels": { "key": "value" }, "container": "container-name" } }` |
-| serverless | `{ "target": { "service": "service-name", "container": "replice-id" } }` |
+| serverless | `{ "target": { "serverless": "service-name", "container": "replica-id" } }` |
 
 Please note that:
 
@@ -5358,7 +5356,7 @@ Supports:
 | service | mirrord Operator | `{ "service": "service-name", "container": "container-name" }` |
 | replicaset | mirrord Operator | `{ "replica_set": "replicaset-name", "container": "container-name" }` |
 | label | mirrord Operator | `{ "labels": { "app": "api", "tier": "web" }, "container": "api" }` |
-| serverless | mirrord Cloud | `{ "service": "service-name", "container": "replace-id" }` |
+| serverless | mirrord Cloud | `{ "serverless": "service-name", "container": "replica-id" }` |
 
 ## telemetry {#root-telemetry}
 Controls whether or not mirrord sends telemetry data to MetalBear cloud.
