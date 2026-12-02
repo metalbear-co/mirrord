@@ -8,6 +8,66 @@ This project uses [*towncrier*](https://towncrier.readthedocs.io/) and the chang
 
 <!-- towncrier release notes start -->
 
+## [3.293.0](https://github.com/metalbear-co/mirrord/tree/3.293.0) - 2026-12-02
+
+
+### Added
+
+- Added `mirrord replay`, which lists the HTTP requests that a local session
+  received and sends them to your application again.
+- Added a Replay tab to the session view of `mirrord ui`, which lists the HTTP
+  requests of a local session and sends them to your application again.
+- Added a `mirrord-replay` skill to `mirrord mcp`, which tells AI agents how to
+  replay a request that a session received.
+- `mirrord subscribe` takes `-n/--namespace` to stream the events of one
+  namespace, and `-A/--all-namespaces` to stream the events of every namespace.
+  The Events tab of `mirrord ui` gains a namespace picker, which starts at
+  every namespace, and two columns that show each event's namespace and target.
+
+
+### Changed
+
+- On Linux, `experimental.hook_libc_syscall` is now enabled by default for all
+  users.
+- On Linux, `experimental.old_glibc_support` is now enabled by default for all
+  users.
+- `mirrord mcp` now tells the agent to write a new config as a
+  `mirrord-up.yaml`, even for one service, and a `mirrord.json` only for the VS
+  Code or IntelliJ extension, `mirrord exec`, or an existing `mirrord.json`.
+- `mirrord subscribe` now streams the events of one namespace by default, with
+  or without `--key`: the one given with `-n/--namespace`, else
+  `target.namespace` from the mirrord config, else the kubeconfig's default
+  namespace. Pass `-A/--all-namespaces` to stream the events of every
+  namespace, as before.
+
+
+### Fixed
+
+- A serverless target path can pin an ECS task by its task ARN, the default
+  replica id, as in
+  `serverless/orders/container/arn:aws:ecs:us-east-1:123456789012:task/my-cluster/0123abcd`.
+  The ARN contains `/`, so mirrord rejected such a path, or before 3.291.2 kept
+  only the part of the ARN before its first `/`.
+- Fixed concurrent `mirrord ci start` and `mirrord ci container` sessions
+  waiting on each other, and on a `mirrord ci stop` that was stopping another
+  session, and failing when that wait took longer than 5 seconds. Each session
+  now keeps its state in its own directory, `mirrord-ci/<id>/` in the temporary
+  directory, and `mirrord ci stop` skips a session that another mirrord process
+  is using and warns about it instead of failing. When `mirrord ci stop` can't
+  stop something, its error now lists each process, process group and container
+  that it left running. `mirrord ci stop` doesn't stop sessions that an older
+  mirrord version started.
+- Fixed preview environments ignoring generic database branches: the preview
+  pod now connects to the branch instead of the source database, as a local
+  session does. On an operator that can't carry generic branches in previews, a
+  generic branch you configure is refused before anything changes, and the
+  generic branches that `mirrord preview up` and `mirrord preview sync` add by
+  default are skipped with a warning. The `DB BRANCHES` count on a preview card
+  in `mirrord tui` now includes S3, turbopuffer and generic branches, which it
+  used to leave out.
+- The configuration reference's JSON example for a serverless target uses the
+  `serverless` key. It used `service`, which targets a Kubernetes Service.
+
 ## [3.292.0](https://github.com/metalbear-co/mirrord/tree/3.292.0) - 2026-11-26
 
 
