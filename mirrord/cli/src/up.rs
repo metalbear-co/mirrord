@@ -5,6 +5,7 @@ use std::{
     io::{ErrorKind, IsTerminal},
     ops::Not,
     sync::Arc,
+    time::Duration,
 };
 
 use futures::StreamExt;
@@ -20,8 +21,8 @@ use mirrord_sessions_manager_client::{
     AgentSelector, OperatorTransport, SessionsManagerClientError, TaskWatcher,
 };
 use mirrord_up::{
-    InitError, ReadyTracker, SERVICE_NAME_ENV, ServiceMode, SubprocessCfg, TaskWatch, UpConfig,
-    UpError, UpListing, load_up_config, run_wizard,
+    InitError, ReadyTracker, SERVICE_NAME_ENV, ServiceMode, SubprocessCfg, TaskOwners, TaskWatch,
+    UpConfig, UpError, UpListing, load_up_config, run_wizard,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -413,25 +414,36 @@ async fn open_task_watch(
         .await
         .map_err(setup_error)?;
     let scope = serverless_scope(config, target).map_err(setup_error)?;
+    let session_id = Uuid::new_v4().to_string();
     let selector = AgentSelector {
         tag_filter: config.target.tag_filter.clone(),
         jq_filter: config.target.jq_filter.clone(),
     };
+    let transport = OperatorTransport::new(client);
     let watcher = TaskWatcher::open(
-        OperatorTransport::new(client),
-        scope,
-        Uuid::new_v4().to_string(),
+        transport.clone(),
+        scope.clone(),
+        session_id.clone(),
         selector,
-        false,
+        service.replace_task,
     )
     .await
     .map_err(|error| UpCliError::TaskWatch {
         service: service.service_name.clone(),
         error: Box::new(error),
     })?;
+    let owners = service.replace_task.then(|| {
+        TaskOwners::new(
+            transport,
+            scope,
+            session_id.clone(),
+            Duration::from_secs(config.internal_proxy.ping_interval.max(1)),
+        )
+    });
 
     Ok(TaskWatch {
         tasks: watcher.into_stream().boxed(),
+        owners,
     })
 }
 
@@ -520,6 +532,7 @@ impl From<&UpCliError> for ErrorCategory {
             | UpCliError::Up(UpError::NoInferredTarget { .. })
             | UpCliError::Up(UpError::TaskDrivenContainer { .. })
             | UpCliError::Up(UpError::TaskSelector { .. })
+            | UpCliError::Up(UpError::ReplaceWithoutSelector { .. })
             | UpCliError::Up(UpError::TaskDrivenTarget { .. })
             | UpCliError::Up(UpError::TaskDrivenPreview { .. })
             | UpCliError::Up(UpError::WindowsUnsupported(_)) => Self::ConfigValidation,
