@@ -26,7 +26,7 @@ pub use config::{
     TargetValidationError, UnknownMode, UpConfig, WindowsSupportError, preview_image_env,
 };
 use config::{ResolvedTarget, SessionKind, SpecifiedTarget, UnresolvedTarget, validate_targets};
-use futures::{TryStreamExt, future::BoxFuture};
+use futures::TryStreamExt;
 pub use init::{
     InitError, PickedService, PickedWorkload, RenderError, SkeletonError, detect_ports,
     list_workloads_for_mode, render_skeleton, run_wizard, service_name_for,
@@ -58,13 +58,16 @@ use uuid::Uuid;
 use yamlpatch::{Op, Patch, apply_yaml_patches};
 use yamlpath::{Document, route};
 
-use crate::kube_context::UpKubeContext;
+pub use workloads::{OperatorTargets, WorkloadSource};
+
+use crate::{kube_context::UpKubeContext, workloads::Lister};
 
 mod config;
 mod init;
 mod kube_context;
 mod list;
 mod process;
+mod workloads;
 
 /// Shared slot that [`launch`] fills with what the child sessions report while starting: the
 /// time it took for **all** of them to become ready, measured from process spawn, and the
@@ -168,24 +171,6 @@ pub enum UpError {
     #[diagnostic(transparent)]
     UnknownMode(#[from] UnknownMode),
 
-    /// The operator could not list a namespace's workloads while a service's target was being
-    /// inferred through a [`WorkloadLister`].
-    #[error(
-        "could not list the workloads of namespace `{namespace}` through the operator to infer a \
-         service's target: {reason}"
-    )]
-    #[diagnostic(help(
-        "Set `target.path` for the service in the mirrord-up file to skip the lookup. A 403 in the \
-         reason means your login may not list targets in `{namespace}`, which your admin grants; \
-         any other reason is about reaching the operator, so check the URL and your network."
-    ))]
-    OperatorWorkloadListing {
-        /// The namespace that was being listed.
-        namespace: String,
-        /// Why the listing failed, as the operator said.
-        reason: String,
-    },
-
     /// One or more services cannot use their resolved targets.
     #[error("target validation failed")]
     Mode(#[related] Vec<TargetValidationError>),
@@ -260,6 +245,36 @@ pub enum UpError {
         service: Arc<str>,
         /// Namespace the workload was looked up in.
         namespace: String,
+    },
+
+    /// The operator login may not list targets in the namespace a service's workload is looked
+    /// up in.
+    #[error("your login to {host} may not list targets in namespace \"{namespace}\"")]
+    #[diagnostic(help(
+        "Ask your mirrord admin for `list` on `targets` in the `operator.metalbear.co` API group \
+         in namespace \"{namespace}\", or set `target.path` for the service in mirrord-up.yaml."
+    ))]
+    OperatorTargetsForbidden {
+        /// The operator the login is to.
+        host: String,
+        /// Namespace the targets were listed in.
+        namespace: String,
+    },
+
+    /// Listing targets through the operator login failed for another reason than permissions.
+    #[error("failed to list targets in namespace \"{namespace}\" through your login to {host}")]
+    #[diagnostic(help(
+        "The cause is shown above. To run the service without looking its workload up, set \
+         `target.path` for it in mirrord-up.yaml."
+    ))]
+    OperatorTargets {
+        /// The operator the login is to.
+        host: String,
+        /// Namespace the targets were listed in.
+        namespace: String,
+        /// The failed request.
+        #[source]
+        source: Box<kube::Error>,
     },
 
     /// The only namespace that the user can pick has no workload that the user can list.
@@ -503,7 +518,7 @@ pub fn load_up_config(path: &Path, key: &EnvKey) -> Result<UpConfig, UpError> {
 /// Workload kinds considered when inferring a target from a service key, in
 /// match-priority order: when several kinds have a workload with the same
 /// name, the first kind here wins.
-pub const INFERRED_TARGET_TYPES: [TargetType; 4] = [
+const INFERRED_TARGET_TYPES: [TargetType; 4] = [
     TargetType::Deployment,
     TargetType::StatefulSet,
     TargetType::Rollout,
@@ -525,32 +540,20 @@ enum Resolution {
     Quiet,
 }
 
-/// Lists the workloads a service's target is inferred from, in place of reading the cluster with
-/// the kubeconfig: a CLI logged in to the operator through SSO reaches only the operator's API, so
-/// it lists the operator's targets instead.
-pub trait WorkloadLister: Send + Sync {
-    /// The namespace of a service whose config names none.
-    fn default_namespace(&self) -> &str;
-
-    /// Workload paths (`deployment/foo`, `pod/bar/container/baz`, ...) of the
-    /// [`INFERRED_TARGET_TYPES`] kinds in `namespace`, in that order.
-    fn list<'a>(&'a self, namespace: &'a str) -> BoxFuture<'a, Result<Vec<String>, UpError>>;
-}
-
 /// Resolve every service whose `target.path` is absent by looking the service
-/// key up in the cluster (see [`INFERRED_TARGET_TYPES`] for the search order),
-/// through `lister` when there is one, and with each service's kube context otherwise.
+/// key up in the cluster (see [`INFERRED_TARGET_TYPES`] for the search order).
 /// When no workload matches, [`Resolution::Prompt`] has a wizard let the user
 /// pick a different namespace and workload, or exit. Otherwise that fails.
 ///
-/// If the user has specified a kube context via `--context`, `config.services.*.context` or
-/// `config.common.context`, use this to resolve targets.
+/// With [`WorkloadSource::Kubeconfig`], the kube context the user specified via `--context`,
+/// `config.services.*.context` or `config.common.context` picks the cluster to look in. With
+/// [`WorkloadSource::Operator`], the operator lists the targets and contexts are not used.
 async fn resolve_unresolved_workloads(
     up_config: &UpConfig,
     config_path: &Path,
     up_context: UpKubeContext,
     resolution: Resolution,
-    lister: Option<&dyn WorkloadLister>,
+    source: &WorkloadSource,
 ) -> Result<HashMap<UnresolvedTarget, ResolvedTarget>, UpError> {
     let unresolved = up_config.unresolved_targets(up_context.clone());
 
@@ -562,25 +565,40 @@ async fn resolve_unresolved_workloads(
     }
 
     let mut clients = HashMap::new();
+    // What `common` and the environment set, which a service's `config_patch` can override.
+    let common_accept_invalid_certificates = match source {
+        WorkloadSource::Operator(_) => {
+            up_config
+                .common_layer_config(&mut ConfigContext::default())?
+                .accept_invalid_certificates
+        }
+        WorkloadSource::Kubeconfig => None,
+    };
 
     let mut map = HashMap::new();
     for unresolved_target in unresolved {
-        let kube_context = up_context
-            .clone()
-            .get_context(unresolved_target.kube_context.clone());
-        let name = &unresolved_target.workload_name;
-
-        let (client, namespace, workloads) = match lister {
-            Some(lister) => {
-                let namespace = unresolved_target
-                    .namespace
-                    .as_deref()
-                    .unwrap_or(lister.default_namespace())
-                    .to_owned();
-                let workloads = lister.list(&namespace).await?;
-                (None, namespace, workloads)
+        let (lister, kube_context) = match source {
+            // Looked up the way the service's session reaches the operator, so a certificate
+            // setting in its `config_patch` holds for the lookup that has to succeed first.
+            WorkloadSource::Operator(targets) => {
+                let accept_invalid_certificates = up_config
+                    .services
+                    .get(&unresolved_target.workload_name)
+                    .map_or(common_accept_invalid_certificates, |service| {
+                        service.accept_invalid_certificates(common_accept_invalid_certificates)
+                    });
+                (
+                    Lister::Operator(
+                        targets.as_ref(),
+                        accept_invalid_certificates.unwrap_or(false),
+                    ),
+                    None,
+                )
             }
-            None => {
+            WorkloadSource::Kubeconfig => {
+                let kube_context = up_context
+                    .clone()
+                    .get_context(unresolved_target.kube_context.clone());
                 let client = match clients.entry(kube_context.clone()) {
                     Entry::Occupied(client) => client.into_mut(),
                     Entry::Vacant(vacant_entry) => {
@@ -596,18 +614,29 @@ async fn resolve_unresolved_workloads(
                         vacant_entry.insert(client)
                     }
                 };
-                let namespace = unresolved_target
-                    .namespace
-                    .as_deref()
-                    .unwrap_or(client.default_namespace())
-                    .to_owned();
-                let workloads = list_workloads(client, &namespace, &INFERRED_TARGET_TYPES).await?;
-                (Some(&*client), namespace, workloads)
+                (Lister::Kube(client), kube_context)
             }
         };
-        let namespace = namespace.as_str();
-        let resolved = match (find_by_name(&workloads, name), client) {
-            (Some(path), _) => {
+
+        let name = &unresolved_target.workload_name;
+        let namespace = unresolved_target
+            .namespace
+            .as_deref()
+            .unwrap_or(lister.default_namespace());
+
+        let listing = lister.workloads(namespace, &INFERRED_TARGET_TYPES).await;
+        // In a terminal, a namespace the login may not list goes straight to the wizard, which
+        // offers the others; without one, the refusal ends the run with the permission it names.
+        let workloads = if resolution == Resolution::Prompt {
+            skip_forbidden_namespace(listing, true)?
+        } else {
+            Some(listing?)
+        };
+        let found = workloads
+            .as_deref()
+            .and_then(|workloads| find_by_name(workloads, name));
+        let resolved = match found {
+            Some(path) => {
                 if resolution != Resolution::Quiet {
                     println!("{name}: using {path}");
                 }
@@ -618,21 +647,23 @@ async fn resolve_unresolved_workloads(
                     },
                 }
             }
-            // Only `mirrord up` in a terminal prompts, and it never lists through an operator.
-            (None, Some(client)) if resolution == Resolution::Prompt => {
-                println!(
-                    "{name}: No workload named \"{name}\" found in namespace \"{namespace}\"{}.",
-                    kube_context
-                        .map(|context| format!(" using context \"{context}\""))
-                        .unwrap_or_default()
-                );
-                prompt_for_target(client, name, config_path).await?
-            }
-            (None, _) => {
+            None if resolution != Resolution::Prompt => {
                 return Err(UpError::NoInferredTarget {
                     service: name.clone(),
                     namespace: namespace.to_owned(),
                 });
+            }
+            None => {
+                // A skipped namespace has said why already.
+                if workloads.is_some() {
+                    println!(
+                        "{name}: No workload named \"{name}\" found in namespace \"{namespace}\"{}.",
+                        kube_context
+                            .map(|context| format!(" using context \"{context}\""))
+                            .unwrap_or_default()
+                    );
+                }
+                prompt_for_target(lister, name, config_path).await?
             }
         };
 
@@ -705,6 +736,23 @@ async fn list_namespaces(client: &kube::Client) -> Result<Vec<String>, UpError> 
     }
 }
 
+/// Skips a namespace the operator login may not list targets in when `another_namespace` can be
+/// picked: says why and returns `None`, so the wizard moves on, the way a kind the user may not
+/// list counts as empty through the kubeconfig ([`list_workloads`]). With no other namespace, the
+/// refusal stays the error, since it names the permission to ask for. Other failures stay errors.
+fn skip_forbidden_namespace(
+    listing: Result<Vec<String>, UpError>,
+    another_namespace: bool,
+) -> Result<Option<Vec<String>>, UpError> {
+    match listing {
+        Err(error @ UpError::OperatorTargetsForbidden { .. }) if another_namespace => {
+            println!("{error}.");
+            Ok(None)
+        }
+        listing => listing.map(Some),
+    }
+}
+
 /// First path in `workloads` whose workload name matches `name` (paths look
 /// like `kind/name[/container/c]`, so the name is the second segment).
 fn find_by_name<'w>(workloads: &'w [String], name: &str) -> Option<&'w str> {
@@ -736,7 +784,7 @@ async fn prompt<T: Send + 'static>(
 /// `config_path` (as `services.<service_name>.target`), so the next run uses it
 /// directly without asking again.
 async fn prompt_for_target(
-    client: &kube::Client,
+    lister: Lister<'_>,
     service_name: &str,
     config_path: &Path,
 ) -> Result<ResolvedTarget, UpError> {
@@ -750,9 +798,9 @@ async fn prompt_for_target(
         return Err(UpError::Exited);
     }
 
-    let namespaces = list_namespaces(client).await?;
+    let namespaces = lister.namespaces().await?;
     let PickedTarget::Workload { target, namespace } =
-        pick_workload(client, &namespaces, &INFERRED_TARGET_TYPES, false).await?
+        pick_workload(lister, &namespaces, &INFERRED_TARGET_TYPES, false).await?
     else {
         unreachable!("targetless is not offered");
     };
@@ -790,7 +838,7 @@ enum PickedTarget {
 /// target needs no workload, so the workload prompt still offers it, together
 /// with picking another namespace when there is one.
 async fn pick_workload(
-    client: &kube::Client,
+    lister: Lister<'_>,
     namespaces: &[String],
     kinds: &[TargetType],
     targetless: bool,
@@ -800,7 +848,7 @@ async fn pick_workload(
 
     let starting_cursor = namespaces
         .iter()
-        .position(|namespace| namespace == client.default_namespace())
+        .position(|namespace| namespace == lister.default_namespace())
         .unwrap_or_default();
     let can_pick_another = namespaces.len() > 1;
 
@@ -815,7 +863,9 @@ async fn pick_workload(
             .await?
         };
 
-        let mut options = list_workloads(client, &namespace, kinds).await?;
+        let mut options =
+            skip_forbidden_namespace(lister.workloads(&namespace, kinds).await, can_pick_another)?
+                .unwrap_or_default();
         if options.is_empty() {
             if targetless.not() && can_pick_another.not() {
                 return Err(UpError::NoWorkloads(namespace));
@@ -922,12 +972,14 @@ fn save_target(
 ///
 /// A service with no `target.path` and no workload named after it gets a wizard to pick its
 /// target when `interactive` is set, and fails with [`UpError::NoInferredTarget`] otherwise.
+/// `source` says where those workloads are looked up.
 pub async fn resolve_services(
     up_config: UpConfig,
     config_path: &Path,
     kube_context_arg: Option<Arc<str>>,
     key: &EnvKey,
     interactive: bool,
+    source: &WorkloadSource,
 ) -> Result<Vec<SubprocessCfg>, UpError> {
     let invocation_directory = std::env::current_dir()?;
     let config_directory = config_directory(config_path)?;
@@ -960,7 +1012,7 @@ pub async fn resolve_services(
         config_path,
         up_context.clone(),
         resolution,
-        None,
+        source,
     )
     .await?;
 
@@ -982,13 +1034,13 @@ pub async fn resolve_services(
 /// no preview with [`UpConfig::select_preview_images`] before calling this, and sets each
 /// config's `feature.preview.image` to the one it picked. A service without a target is
 /// assembled like any other; whether its preview can run is for the CLI's `prepare` to decide.
-/// With `lister`, targets are inferred from its listing instead of each service's kube context.
+/// Targets are looked up through `source`, the operator's target list under an operator login.
 pub async fn resolve_preview_services(
     up_config: UpConfig,
     config_path: &Path,
     kube_context_arg: Option<Arc<str>>,
     key: &EnvKey,
-    lister: Option<&dyn WorkloadLister>,
+    source: &WorkloadSource,
 ) -> Result<Vec<SubprocessCfg>, UpError> {
     let up_context = UpKubeContext {
         command_arg: kube_context_arg,
@@ -1000,7 +1052,7 @@ pub async fn resolve_preview_services(
         config_path,
         up_context.clone(),
         Resolution::Quiet,
-        lister,
+        source,
     )
     .await?;
 
