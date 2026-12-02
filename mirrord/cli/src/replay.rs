@@ -372,7 +372,12 @@ async fn build_client(key: &ClientKey) -> CliResult<Client> {
     }
     add_baggage_header(&mut config, key.baggage.as_deref()).map_err(|e| error(&e))?;
 
-    Client::try_from(config).map_err(|e| error(&e))
+    // Building the client runs the context's auth-exec plugin synchronously, which must not hold
+    // the runtime thread, or `CLIENT_BUILD_TIMEOUT` couldn't fire.
+    tokio::task::spawn_blocking(move || Client::try_from(config))
+        .await
+        .map_err(|e| error(&e))?
+        .map_err(|e| error(&e))
 }
 
 fn lock_clients() -> MutexGuard<'static, OperatorClients> {
