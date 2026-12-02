@@ -321,6 +321,13 @@ impl ClientKey {
                         .to_owned(),
                 ));
             }
+            Some(SessionOperatorAccess::Kubeconfig { files: None }) => {
+                return Err(CliError::Replay(
+                    "the session reads no kubeconfig file, as in a pod with an in-cluster \
+                     configuration, so there is no way to tell which operator it reaches"
+                        .to_owned(),
+                ));
+            }
             Some(access) => access.clone(),
             None => {
                 return Err(CliError::Replay(format!(
