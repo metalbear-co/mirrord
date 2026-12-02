@@ -257,13 +257,15 @@ pub(super) struct SyncActivity {
 }
 
 /// Opens a sync connection of the session, as many times as the sync needs one. A failure says
-/// whether a new connection may succeed ([`Stop::Disconnected`]) or not ([`Stop::Fatal`]).
+/// whether a new connection may succeed ([`Stop::Disconnected`], [`Stop::NotReady`]) or not
+/// ([`Stop::Fatal`]).
 pub(super) type Connect<S> = Box<
     dyn FnMut() -> Pin<Box<dyn Future<Output = Result<PreviewSyncConnection<S>, Stop>> + Send>>
         + Send,
 >;
 
-/// The first wait before `--watch` (and `mirrord preview wake`) connects again after the
+/// The first wait before connecting again: after the operator answered that the sync isn't ready
+/// yet (see [`Stop::NotReady`]), and under `--watch` (and `mirrord preview wake`) after the
 /// connection to the operator broke.
 pub(super) const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 
@@ -275,11 +277,12 @@ pub(super) const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
 /// the preview pod's sidecar, and with `--watch` pushes every change in between.
 ///
 /// A push that fails with an I/O error is retried once, with a new connection and a full push,
-/// and a rejection that would repeat fails the sync right away. A connection to the operator that
-/// breaks, or that the operator can't open yet, such as a multi-cluster primary whose default
-/// cluster has no copy of the preview for a moment, is made again and again, with a growing wait,
-/// for as long as the run lasts: the creation timeout bounds that during the start, and under
-/// `--watch` the developer does. The one retry becomes available again once a push is applied.
+/// and a rejection that would repeat fails the sync right away. A broken connection to the
+/// operator is retried once too, and under `--watch` again and again, with a growing wait, for as
+/// long as the run lasts. A connection that the operator answers with "not ready yet" (503), such
+/// as a multi-cluster primary whose default cluster has no copy of the preview for a moment, is
+/// made again with the growing wait in every mode, which the creation timeout bounds during the
+/// start. The one retry becomes available again once a push is applied.
 ///
 /// `S` is the stream under the connection's websocket, which tests replace.
 pub(super) struct SyncDriver<S> {
@@ -370,6 +373,11 @@ pub(super) enum Stop {
     /// The connection to the operator broke, or couldn't be made.
     Disconnected(Box<CliError>),
 
+    /// The operator answered that what the sync needs isn't there yet (503), such as a
+    /// multi-cluster primary whose default cluster has no copy of the preview for a moment after
+    /// the session was created. Connecting again is how the sync waits for it.
+    NotReady(Box<CliError>),
+
     /// A failure that a retry may not repeat: the sidecar failed to apply a push with an I/O
     /// error or wasn't ready for it, or the CLI couldn't list or pack a tree.
     Transient(Box<CliError>),
@@ -401,13 +409,35 @@ impl From<OperatorApiError> for Stop {
     /// start would fail with a timeout.
     fn from(error: OperatorApiError) -> Self {
         let refused = refused(&error);
+        let not_ready = answered_with(&error, 503);
 
         let error = Box::new(error.into());
         if refused {
             Stop::Fatal(error)
+        } else if not_ready {
+            Stop::NotReady(error)
         } else {
             Stop::Disconnected(error)
         }
+    }
+}
+
+/// Whether opening a preview's websocket failed with an answer of status `code`, in a `Status`
+/// body or as the bare status of a refused upgrade.
+fn answered_with(error: &OperatorApiError, code: u16) -> bool {
+    match error {
+        OperatorApiError::KubeError {
+            error: kube::Error::Api(status),
+            ..
+        } => status.code == code,
+        OperatorApiError::KubeError {
+            error:
+                kube::Error::UpgradeConnection(kube::client::UpgradeConnectionError::ProtocolSwitch(
+                    status,
+                )),
+            ..
+        } => status.as_u16() == code,
+        _ => false,
     }
 }
 
@@ -533,32 +563,41 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             }
 
             match stop {
-                // An operator restart or upgrade breaks the connection, under `--watch` at any
-                // time, and a multi-cluster primary can't relay the sync until the preview's copy
-                // is on the default cluster, which takes moments after the session is created.
-                // Connecting again counts as no progress, so the creation timeout still bounds
-                // a start whose operator never answers.
-                Stop::Disconnected(error) => {
-                    self.progress.warning(&format!(
-                        "{}; reconnecting in {} seconds to sync the code again",
-                        with_causes(&error),
-                        reconnect_delay.as_secs()
-                    ));
-                    tokio::time::sleep(reconnect_delay).await;
-                    reconnect_delay = (reconnect_delay * 2).min(MAX_RECONNECT_DELAY);
+                // A multi-cluster primary can't relay the sync until the preview's copy is on the
+                // default cluster, moments after the session is created, and under `--watch` an
+                // operator restart or upgrade breaks the connection at any time. Connecting again
+                // counts as no progress, so the creation timeout still bounds a start whose
+                // operator never gets ready.
+                Stop::NotReady(error) => {
+                    self.wait_to_reconnect(&error, &mut reconnect_delay).await;
                 }
-                Stop::Transient(error) if may_retry => {
+                Stop::Disconnected(error) if self.watcher.is_some() => {
+                    self.wait_to_reconnect(&error, &mut reconnect_delay).await;
+                }
+                Stop::Disconnected(error) | Stop::Transient(error) if may_retry => {
                     may_retry = false;
                     self.progress.warning(&format!(
                         "{}; reconnecting to sync the code again",
                         with_causes(&error)
                     ));
                 }
-                Stop::Transient(error) | Stop::Fatal(error) => {
+                Stop::Disconnected(error) | Stop::Transient(error) | Stop::Fatal(error) => {
                     return *error;
                 }
             }
         }
+    }
+
+    /// Says why the sync connects again, waits `delay`, and doubles it up to
+    /// [`MAX_RECONNECT_DELAY`] for the next time.
+    async fn wait_to_reconnect(&self, error: &CliError, delay: &mut Duration) {
+        self.progress.warning(&format!(
+            "{}; reconnecting in {} seconds to sync the code again",
+            with_causes(error),
+            delay.as_secs()
+        ));
+        tokio::time::sleep(*delay).await;
+        *delay = (*delay * 2).min(MAX_RECONNECT_DELAY);
     }
 
     /// Serves one connection: makes a full push whenever the operator pairs it, and with

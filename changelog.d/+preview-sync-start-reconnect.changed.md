@@ -1,1 +1,1 @@
-`mirrord preview sync` connects to the operator again, with a growing wait, when the connection breaks or isn't taken yet during the start, not only under `--watch`.
+`mirrord preview sync` connects again with a growing wait while the operator answers that the preview isn't ready for the sync yet, as a multi-cluster primary does for a moment after the session is created.
