@@ -213,7 +213,7 @@ Everything else behaves the same in both modes. Previews do not read [`consumerC
 
 A preview with [code sync](../use-cases/preview-environments-code-sync.md) gets its code on the Default cluster: the Primary relays `mirrord preview sync` to that cluster's pod. With `replicas`, the preview's pods on the other workload clusters fetch the code from that pod, and start once the first sync has landed there.
 
-Code sync to replicas needs mirrord operator `3.241.0` or later, with operator Helm chart `3.241.0` or later, on the Primary and on every workload cluster. Until then, a preview with code sync runs its pods on the Default cluster only, in `replicas` mode too. The `operator.metalbear.co/preview-replicas-degraded` annotation of the preview's `PreviewSession` on the Primary says why. When a workload cluster's operator is too old, it names that cluster. Before the first sync, it says the code hasn't reached the Default cluster yet, which is expected.
+Code sync to replicas needs mirrord operator `3.241.0` or later, with operator Helm chart `3.241.0` or later, on the Primary and on every workload cluster. Until the Primary and every workload cluster run those versions, a preview with code sync runs its pods on the Default cluster only, in `replicas` mode too. The `operator.metalbear.co/preview-replicas-degraded` annotation of the preview's `PreviewSession` on the Primary says why. When a workload cluster's operator is too old, it names that cluster. Before the first sync, it says the code hasn't reached the Default cluster yet, which is expected.
 
 Replicas on other clusters reach the branch database through a tunnel between the operators, initiated by the Primary. Workload clusters need no route to the Default cluster, and no cluster credentials are ever placed in your namespaces.
 
@@ -230,8 +230,8 @@ Use `replicas` when preview traffic enters through a load balancer spanning your
 * Every workload cluster must run the target. A multi-cluster session starts a child session on each workload cluster and fails if any of them cannot resolve the target, so clusters that run different services are not supported.
 * `multi_cluster: false` is not supported with `managementOnly: true`. See [Management-Only Mode](#management-only-mode).
 * The per-target RBAC check does not apply — see [Access Control](#access-control) and use [MirrordPolicy](../sharing-the-cluster/policies.md) to restrict operations per target.
-* With `replicas` and code sync, a preview pod that its own traffic wakes while the preview's pod on the Default cluster is idle gets no new code until that pod wakes too. `mirrord preview wake` wakes the preview on every cluster at once.
-* With `replicas`, code sync doesn't run on a target whose pods use `hostNetwork`: once the first sync reaches the Default cluster, the preview fails with that reason.
+* With `replicas` and code sync, a replica woken by traffic to its own cluster, while the Default cluster's pod is idle, keeps its old code until that pod wakes too. `mirrord preview wake` wakes the preview on every cluster at once.
+* With `replicas`, code sync doesn't run on a target whose pods use `hostNetwork`: once the first sync reaches the Default cluster, the preview fails with that reason. For such a target, an admin sets `operator.multiCluster.preview.mode` to `default-cluster` for the fleet, or the target is previewed without code sync, with `mirrord preview up`.
 
 ***
 
