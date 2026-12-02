@@ -40,6 +40,7 @@ use mirrord_intproxy::{
         chaos::{ChaosWatcherRx, ChaosWatcherTx, analytics::ChaosAnalyticsReporter},
     },
 };
+use mirrord_kube::api::kubernetes::resolve_kubeconfig_paths;
 use mirrord_operator::client::{NoClientCert, OperatorAccess, OperatorApi};
 use mirrord_protocol::{ClientMessage, DaemonMessage, LogLevel, LogMessage};
 use mirrord_session_monitor_protocol::SessionInfo;
@@ -237,6 +238,12 @@ async fn start_session_monitor(
         }
     };
 
+    let kubeconfig = resolve_kubeconfig_paths(config.kubeconfig.as_deref())
+        .inspect_err(|error| tracing::debug!(?error, "Failed to resolve the session's kubeconfig"))
+        .ok()
+        .flatten()
+        .and_then(|paths| paths.into_string().ok());
+
     let config_value = config_as_diff(config);
 
     let session_info = SessionInfo {
@@ -245,10 +252,7 @@ async fn start_session_monitor(
         target: target_name,
         namespace,
         context,
-        kubeconfig: config
-            .kubeconfig
-            .clone()
-            .or_else(|| std::env::var("KUBECONFIG").ok()),
+        kubeconfig,
         started_at: humantime::format_rfc3339(std::time::SystemTime::now()).to_string(),
         mirrord_version: env!("CARGO_PKG_VERSION").to_owned(),
         is_operator,

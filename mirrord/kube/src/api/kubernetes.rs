@@ -1,6 +1,8 @@
 use std::{
-    ffi::OsStr,
+    env,
+    ffi::{OsStr, OsString},
     ops::{Deref, Not},
+    path::{self, PathBuf},
 };
 
 use k8s_openapi::NamespaceResourceScope;
@@ -594,6 +596,46 @@ fn read_custom_kubeconfig(kubeconfig: &OsStr) -> Result<Option<Kubeconfig>> {
         .map(Some)
 }
 
+/// The kubeconfig files that [`create_kube_config`] reads outside a cluster: `kubeconfig`, else
+/// the files that `KUBECONFIG` lists, else `~/.kube/config`.
+///
+/// Returns them as one list in `KUBECONFIG` format, each path expanded and absolute, so that a
+/// process with another environment or working directory can read the same files. Returns
+/// [`None`] when none of them applies, as in a pod that reads its in-cluster configuration.
+pub fn resolve_kubeconfig_paths(kubeconfig: Option<&str>) -> Result<Option<OsString>> {
+    let expansion_error =
+        |error: &dyn std::fmt::Display| KubeApiError::ConfigPathExpansionError(error.to_string());
+
+    let listed = kubeconfig
+        .map(OsString::from)
+        .or_else(|| env::var_os("KUBECONFIG"))
+        .unwrap_or_default();
+    let mut paths = env::split_paths(&listed)
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|path| {
+            let path = path.to_string_lossy().into_owned();
+            let expanded = shellexpand::full(&path).map_err(|e| expansion_error(&e))?;
+            path::absolute(expanded.as_ref()).map_err(|e| expansion_error(&e))
+        })
+        .collect::<Result<Vec<PathBuf>>>()?;
+
+    if paths.is_empty() {
+        paths.extend(
+            env::home_dir()
+                .map(|home| home.join(".kube").join("config"))
+                .filter(|path| path.exists()),
+        );
+    }
+
+    if paths.is_empty() {
+        return Ok(None);
+    }
+
+    env::join_paths(paths)
+        .map(Some)
+        .map_err(|e| expansion_error(&e))
+}
+
 #[tracing::instrument(level = "trace", skip(client))]
 pub fn get_k8s_resource_api<K>(client: &Client, namespace: Option<&str>) -> Api<K>
 where
@@ -615,7 +657,7 @@ mod tests {
 
     use super::{
         KubeEnvironment, create_kube_config_with_context, read_custom_kubeconfig,
-        resolve_kube_context, resolve_kube_environment,
+        resolve_kube_context, resolve_kube_environment, resolve_kubeconfig_paths,
     };
 
     fn kubeconfig_with_current_context(context: Option<&str>) -> NamedTempFile {
@@ -760,5 +802,21 @@ mod tests {
         assert_eq!(environment.context.as_deref(), Some("malbork"));
         assert_eq!(environment.cluster.as_deref(), Some("jan-sobieski"));
         assert_eq!(environment.namespace.as_deref(), Some("krzyzacy"));
+    }
+
+    #[test]
+    fn resolve_kubeconfig_paths_expands_and_absolutizes_each_file() {
+        let home = std::env::home_dir().unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let listed = join_paths(["~/a/config", "b/config"]).unwrap();
+
+        let resolved = resolve_kubeconfig_paths(Some(listed.to_str().unwrap()))
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            std::env::split_paths(&resolved).collect::<Vec<_>>(),
+            [home.join("a/config"), cwd.join("b/config")]
+        );
     }
 }

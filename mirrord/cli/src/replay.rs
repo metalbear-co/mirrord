@@ -14,10 +14,7 @@ use std::{
 };
 
 use http::{Request, StatusCode};
-use kube::{
-    Api, Client,
-    config::{KubeConfigOptions, Kubeconfig},
-};
+use kube::{Api, Client};
 use mirrord_kube::api::kubernetes::create_kube_config;
 use mirrord_operator::{
     client::add_baggage_header,
@@ -365,33 +362,10 @@ async fn operator_client(key: ClientKey) -> CliResult<Client> {
 
 async fn build_client(key: &ClientKey) -> CliResult<Client> {
     let error = |error: &dyn std::fmt::Display| CliError::Replay(error.to_string());
-    let options = KubeConfigOptions {
-        context: key.context.clone(),
-        ..Default::default()
-    };
 
-    // The session read this kubeconfig, which can list several files, like `KUBECONFIG`.
-    let mut config = match &key.kubeconfig {
-        Some(paths) => {
-            let mut files = std::env::split_paths(paths)
-                .filter(|path| !path.as_os_str().is_empty())
-                .map(Kubeconfig::read_from);
-            let first = files
-                .next()
-                .ok_or_else(|| CliError::Replay("the session's kubeconfig is empty".to_owned()))?
-                .map_err(|e| error(&e))?;
-            let merged = files
-                .try_fold(first, |merged, next| merged.merge(next?))
-                .map_err(|e| error(&e))?;
-
-            kube::Config::from_custom_kubeconfig(merged, &options)
-                .await
-                .map_err(|e| error(&e))?
-        }
-        None => create_kube_config(None, None::<&str>, key.context.clone())
-            .await
-            .map_err(|e| error(&e))?,
-    };
+    let mut config = create_kube_config(None, key.kubeconfig.as_deref(), key.context.clone())
+        .await
+        .map_err(|e| error(&e))?;
 
     if let Some(accept) = key.accept_invalid_certificates {
         config.accept_invalid_certs = accept;

@@ -47,8 +47,9 @@ pub struct SessionInfo {
     /// context/namespace. `None` when it couldn't be resolved from the kubeconfig.
     #[serde(default)]
     pub context: Option<String>,
-    /// Kubeconfig this session reads: the `kubeconfig` option, else the `KUBECONFIG` variable it
-    /// started with, which can list several files. `None` means the default `~/.kube/config`.
+    /// Kubeconfig files this session reads, in `KUBECONFIG` list format, each path expanded and
+    /// absolute. `None` when the session reads none, such as in a pod with an in-cluster
+    /// configuration, and in sessions of a mirrord version that doesn't record them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kubeconfig: Option<String>,
     pub started_at: String,
