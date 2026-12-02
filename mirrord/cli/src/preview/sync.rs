@@ -589,8 +589,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
     }
 
     /// Says why the sync connects again, waits `delay`, and doubles it up to
-    /// [`MAX_RECONNECT_DELAY`] for the next time.
-    async fn wait_to_reconnect(&self, error: &CliError, delay: &mut Duration) {
+    /// [`MAX_RECONNECT_DELAY`] for the next time. Takes `&mut self` because the driver's future is
+    /// spawned, and `&Self` isn't `Send`: [`Connect`] is `Send` but not `Sync`.
+    async fn wait_to_reconnect(&mut self, error: &CliError, delay: &mut Duration) {
         self.progress.warning(&format!(
             "{}; reconnecting in {} seconds to sync the code again",
             with_causes(error),
