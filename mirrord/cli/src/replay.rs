@@ -371,6 +371,9 @@ async fn build_client(key: &ClientKey) -> CliResult<Client> {
         config.accept_invalid_certs = accept;
     }
     add_baggage_header(&mut config, key.baggage.as_deref()).map_err(|e| error(&e))?;
+    // kube retries every method on 429, 503 and 504, and a retried publish would send the
+    // message again.
+    config.default_retry = false;
 
     // Building the client runs the context's auth-exec plugin synchronously, which must not hold
     // the runtime thread, or `CLIENT_BUILD_TIMEOUT` couldn't fire.
