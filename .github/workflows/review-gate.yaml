@@ -25,7 +25,7 @@ on:
   pull_request_review:
     types: [submitted, dismissed]
   pull_request_review_comment:
-    types: [edited, deleted]
+    types: [created, edited, deleted]
 
 permissions:
   contents: read
@@ -54,9 +54,10 @@ jobs:
 
   gate:
     needs: remember-deleted-finding
+    # Runs when that job succeeded or was skipped, never when the label could not be added.
     # Review events on a fork's pull request get a read-only token, and a fork is never approved.
     if: >-
-      !cancelled() && (
+      !cancelled() && needs.remember-deleted-finding.result != 'failure' && (
       (github.event.pull_request && (github.event_name == 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository))
       || (github.event.issue.pull_request && contains(fromJSON('["greptile-apps[bot]", "qodo-code-review[bot]"]'), github.event.comment.user.login)))
     runs-on: ubuntu-24.04

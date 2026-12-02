@@ -73,7 +73,7 @@ module.exports = async ({ github, context, core }) => {
   })
 }
 
-/** Approves `commit` with the app's token in `github`. */
+/** Its own workflow step, so that the app's token is minted only for a commit the gate has cleared. */
 module.exports.approve = async ({ github, context }, commit) => {
   const { owner, repo, number } = context.issue
   await github.rest.pulls.createReview({ owner, repo, pull_number: number, commit_id: commit, event: 'APPROVE', body: `${APPROVAL} approved on the AI reviews alone. Greptile and Qodo reviewed this commit and the pull request meets every rule of the gate.` })
