@@ -221,7 +221,11 @@ pub async fn start_api_server(
 
     tokio::spawn(update_session_info_from_events(state.clone(), monitor_rx));
 
-    let app = Router::new()
+    serve_session(&sessions_dir, &session_id, router(state), shutdown).await
+}
+
+fn router(state: AppState) -> Router {
+    Router::new()
         .route("/health", get(health))
         .route("/info", get(info))
         .route("/events", get(events))
@@ -229,9 +233,30 @@ pub async fn start_api_server(
         .nest("/chaos/rules/", chaos_router())
         .nest(REPLAY_REQUESTS_ROUTE, replay_router())
         .layer(TraceLayer::new_for_http())
-        .with_state(state);
+        .with_state(state)
+}
 
-    serve_session(&sessions_dir, &session_id, app, shutdown).await
+/// The routes of the API, without its transport, for a session that records into `monitor_tx`.
+#[cfg(test)]
+pub(crate) fn test_router(monitor_tx: MonitorTx) -> Router {
+    let session_info = serde_json::from_value(serde_json::json!({
+        "session_id": "test",
+        "target": "deployment/web",
+        "started_at": "2020-01-01T00:00:00Z",
+        "mirrord_version": "0.0.0-test",
+        "is_operator": false,
+        "config": {},
+    }))
+    .unwrap();
+
+    router(AppState {
+        session_info: Arc::new(RwLock::new(session_info)),
+        replay_store: monitor_tx.replay_store().cloned().unwrap(),
+        monitor_tx,
+        shutdown: CancellationToken::new(),
+        chaos_tx: ChaosWatcherTx::new(tokio::sync::watch::channel(Default::default()).0),
+        reporter: Weak::new(),
+    })
 }
 
 async fn serve_session(

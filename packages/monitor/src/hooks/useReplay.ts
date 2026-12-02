@@ -1,15 +1,62 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { api } from '../api'
 import type {
   CapturedRequest,
   CapturedRequestSummary,
   ReplayRun,
+  SessionInfo,
 } from '../types'
 
 // The session has no event for a captured request, so the list is refetched.
 const POLL_INTERVAL_MS = 2500
-// The session keeps this many replays of each request.
+// The replays that the session keeps of each request, `MAX_KEPT_REPLAYS` in the intproxy's
+// `replay.rs`. Only the merge of a replay's answer uses it, not the check for a stale request.
 const KEPT_REPLAYS = 5
+
+// The replay that waits for the application. Each one holds a connection for as long as the
+// application takes, and the browser has six per server, next to the page's event streams. So
+// only one replay waits at a time, or they would leave no connection for the other calls. Kept
+// outside the hook, because a replay goes on after its session view closes.
+let waitingReplay: {
+  sessionId: string
+  requestId: number
+  abort: AbortController
+} | null = null
+const waitingReplayListeners = new Set<() => void>()
+
+function setWaitingReplay(replay: typeof waitingReplay) {
+  waitingReplay = replay
+  waitingReplayListeners.forEach((listener) => {
+    listener()
+  })
+}
+
+function subscribeWaitingReplay(listener: () => void) {
+  waitingReplayListeners.add(listener)
+  return () => {
+    waitingReplayListeners.delete(listener)
+  }
+}
+
+/**
+ * Cancels the replay that waits if its session ended. The application can go on without answering
+ * it, so it would keep the replays of every other session from starting.
+ */
+export function cancelReplayOfEndedSession(sessions: SessionInfo[]) {
+  if (
+    waitingReplay !== null &&
+    !sessions.some((s) => s.session_id === waitingReplay?.sessionId)
+  ) {
+    waitingReplay.abort.abort()
+  }
+}
 
 export interface UseReplay {
   requests: CapturedRequestSummary[]
@@ -23,6 +70,8 @@ export interface UseReplay {
   select: (id: number | null) => void
   /** Whether a replay of the selected request waits for the application. */
   sending: boolean
+  /** Whether a replay of another request waits, so that no other one can start. */
+  otherReplayWaits: boolean
   /** Why the last replay of the selected request failed. */
   sendError: string | null
   send: () => Promise<void>
@@ -33,24 +82,23 @@ function message(err: unknown): string {
 }
 
 /**
- * Whether `detail` holds exactly the replays that the session keeps of a request that was
- * replayed `replayCount` times: the latest ones, without a gap.
+ * Whether `detail` holds the latest replays of a request that was replayed `replayCount` times,
+ * without a gap.
  */
-function holdsKeptReplays(
+function holdsLatestReplays(
   detail: CapturedRequest,
   replayCount: number,
 ): boolean {
-  const kept = Math.min(replayCount, KEPT_REPLAYS)
-  const first = replayCount - kept + 1
+  const first = replayCount - detail.replays.length + 1
 
   return (
-    detail.replays.length === kept &&
+    (replayCount === 0 || detail.replays.length > 0) &&
     detail.replays.every((run, index) => run.number === first + index)
   )
 }
 
 /** Whether the list shows something about a request that its loaded detail doesn't have yet. */
-function isStale(
+export function isStale(
   detail: CapturedRequest,
   summary: CapturedRequestSummary,
 ): boolean {
@@ -58,7 +106,7 @@ function isStale(
     detail.status !== summary.status ||
     detail.duration_ms !== summary.duration_ms ||
     // A replay that was made elsewhere, or whose answer was dropped, is missing from the detail.
-    !holdsKeptReplays(detail, summary.replay_count) ||
+    !holdsLatestReplays(detail, summary.replay_count) ||
     detail.not_replayable !== summary.not_replayable ||
     detail.body_size !== summary.body_size
   )
@@ -68,7 +116,10 @@ function isStale(
  * Adds the replay `run` to `request`. A refresh of the request can arrive before the answer to
  * the replay does, so the request can already hold the run, or a later one.
  */
-function withRun(request: CapturedRequest, run: ReplayRun): CapturedRequest {
+export function withRun(
+  request: CapturedRequest,
+  run: ReplayRun,
+): CapturedRequest {
   const replays = [
     ...request.replays.filter((kept) => kept.number !== run.number),
     run,
@@ -81,6 +132,40 @@ function withRun(request: CapturedRequest, run: ReplayRun): CapturedRequest {
     replay_count: Math.max(request.replay_count, run.number),
     replays,
   }
+}
+
+function sameSummary(
+  a: CapturedRequestSummary,
+  b: CapturedRequestSummary,
+): boolean {
+  const keys = Object.keys(b) as (keyof CapturedRequestSummary)[]
+  return (
+    keys.length === Object.keys(a).length &&
+    keys.every((key) => a[key] === b[key])
+  )
+}
+
+/**
+ * Returns `next` with each summary that didn't change replaced by the one in `current`, and
+ * `current` itself when nothing changed, so that the rows that didn't change skip rendering.
+ */
+export function reuseUnchanged(
+  current: CapturedRequestSummary[],
+  next: CapturedRequestSummary[],
+): CapturedRequestSummary[] {
+  const byId = new Map(current.map((summary) => [summary.id, summary]))
+  let changed = current.length !== next.length
+  const merged = next.map((summary, index) => {
+    const previous = byId.get(summary.id)
+    if (previous === undefined || !sameSummary(previous, summary)) {
+      changed = true
+      return summary
+    }
+    if (current[index] !== previous) changed = true
+    return previous
+  })
+
+  return changed ? merged : current
 }
 
 /** A replay of one request that waits for the application, or why the last one failed. */
@@ -96,8 +181,8 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
   const [selected, setSelected] = useState<CapturedRequest | null>(null)
   const [selectedError, setSelectedError] = useState<string | null>(null)
 
-  // Tracked per request, so that a replay that waits on a breakpoint doesn't disable the button
-  // of another request or show its error there.
+  // Tracked per request, so that a replay shows its progress and its error only at the request it
+  // belongs to.
   const [sendStates, setSendStates] = useState<
     Record<number, SendState | undefined>
   >({})
@@ -120,6 +205,10 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
   // dropped, because it can arrive after a newer one.
   const detailFetchRef = useRef<object | null>(null)
 
+  // The requests whose replay was merged into them and that weren't loaded from the session
+  // since. A merge can miss replays made elsewhere, so they are loaded again until that works.
+  const mergedRef = useRef(new Set<number>())
+
   useEffect(() => {
     setRequests([])
     setLoadError(false)
@@ -128,6 +217,7 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
     setSelected(null)
     setSelectedError(null)
     setSendStates({})
+    mergedRef.current.clear()
     switchCountRef.current += 1
   }, [sessionId])
 
@@ -146,6 +236,11 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
         if (!isCurrent()) return
 
         // An answer that was read before a replay finished must not hide that replay again.
+        const loaded = selectedRef.current
+        if (loaded?.id === id && loaded.replay_count > request.replay_count) {
+          return
+        }
+        mergedRef.current.delete(id)
         setSelected((current) =>
           current?.id === id && current.replay_count > request.replay_count
             ? current
@@ -171,7 +266,7 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
         if (cancelled) return
 
         const next = listed ?? []
-        setRequests(next)
+        setRequests((current) => reuseUnchanged(current, next))
         setUnsupported(listed === null)
         setLoadError(false)
 
@@ -184,7 +279,9 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
         if (
           openId !== null &&
           summary &&
-          (detail === null || isStale(detail, summary)) &&
+          (detail === null ||
+            isStale(detail, summary) ||
+            mergedRef.current.has(openId)) &&
           detailFetchRef.current === null
         ) {
           void loadSelected(openId)
@@ -226,7 +323,7 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
 
   const send = useCallback(async () => {
     const id = selectedIdRef.current
-    if (id === null) return
+    if (id === null || waitingReplay !== null) return
 
     const setSendState = (state: SendState | undefined) =>
       setSendStates((states) => ({ ...states, [id]: state }))
@@ -235,22 +332,37 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
     const switched = () => switchCountRef.current !== switchCount
 
     setSendState('sending')
+    const abort = new AbortController()
+    setWaitingReplay({ sessionId, requestId: id, abort })
     try {
-      const run = await api.replayRequest(sessionId, id)
+      const run = await api.replayRequest(sessionId, id, abort.signal)
       if (switched()) return
 
       setSelected((request) =>
         request?.id === id ? withRun(request, run) : request,
       )
       setSendState(undefined)
+      // The merge shows the run at once, but it can't add the replays made elsewhere meanwhile,
+      // so the request is loaded again, now and on each poll until that works.
+      mergedRef.current.add(id)
+      if (selectedIdRef.current === id) void loadSelected(id)
     } catch (err) {
       if (switched()) return
       setSendState({ error: message(err) })
+    } finally {
+      setWaitingReplay(null)
     }
-  }, [sessionId])
+  }, [sessionId, loadSelected])
 
   const sendState = selectedId === null ? undefined : sendStates[selectedId]
-  const sending = sendState === 'sending'
+  const waiting = useSyncExternalStore(
+    subscribeWaitingReplay,
+    () => waitingReplay,
+  )
+  const sending =
+    sendState === 'sending' ||
+    (waiting?.sessionId === sessionId && waiting.requestId === selectedId)
+  const otherReplayWaits = waiting !== null && !sending
   const sendError = typeof sendState === 'object' ? sendState.error : null
 
   // The same object while nothing changed, so that the pane can skip rendering.
@@ -264,6 +376,7 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
       selectedError,
       select,
       sending,
+      otherReplayWaits,
       sendError,
       send,
     }),
@@ -276,6 +389,7 @@ export function useReplay(sessionId: string, active: boolean): UseReplay {
       selectedError,
       select,
       sending,
+      otherReplayWaits,
       sendError,
       send,
     ],

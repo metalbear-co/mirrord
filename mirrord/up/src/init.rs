@@ -38,6 +38,7 @@ use crate::{
     PickedTarget, UpError,
     config::{CommonConfig, ServiceConfig, ServiceMode, UpConfig},
     list_namespaces, list_workloads, pick_workload, prompt,
+    workloads::Lister,
 };
 
 mod modes;
@@ -229,7 +230,7 @@ async fn prompt_target(
     existing: &[PickedService],
 ) -> Result<(String, PickedTarget), InitError> {
     let picked = pick_workload(
-        &cluster.client,
+        Lister::Kube(&cluster.client),
         &cluster.namespaces,
         mode.target_kinds(),
         mode.allows_targetless(),
@@ -636,6 +637,7 @@ mod tests {
             context: Some("popper-deskpop".into()),
             config_patch: None,
             sync: None,
+            preview: None,
         }
     }
 
@@ -648,6 +650,7 @@ mod tests {
                 telemetry: None,
                 context: None,
                 baggage: Some("mirrord-session=abc".into()),
+                preview: None,
             },
             modes: Default::default(),
             services: [("api".into(), sample_service())].into_iter().collect(),
@@ -710,6 +713,7 @@ mod tests {
             context: None,
             config_patch: None,
             sync: None,
+            preview: None,
         };
         let cfg = UpConfig {
             common: CommonConfig::default(),
@@ -762,6 +766,7 @@ mod tests {
             context: None,
             config_patch: None,
             sync: None,
+            preview: None,
         };
         let cfg = UpConfig {
             common: CommonConfig::default(),
@@ -812,6 +817,7 @@ mod tests {
             context: None,
             config_patch: None,
             sync: None,
+            preview: None,
         };
         let cfg = UpConfig {
             common: CommonConfig::default(),
