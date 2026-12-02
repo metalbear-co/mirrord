@@ -1917,7 +1917,7 @@ fn read_migration_archive(path: &std::path::Path) -> Result<ByteString, Operator
 fn build_migration_archive(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     let mut files = Vec::new();
 
-    for entry in WalkDir::new(path) {
+    for entry in WalkDir::new(path).follow_links(true) {
         let entry = entry.map_err(std::io::Error::from)?;
 
         if !entry.file_type().is_file() {
