@@ -368,13 +368,13 @@ function ReplayPane({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {queue && <QueueMessages queue={queue} />}
-      {replay.loadError && (
-        <p className="text-meta text-destructive shrink-0 px-3.5 pt-2">
-          {s.loadFailed}
-        </p>
-      )}
       <div className="min-h-0 flex-1 overflow-y-auto">
+        {queue && <QueueMessages queue={queue} />}
+        {replay.loadError && (
+          <p className="text-meta text-destructive px-3.5 pt-2">
+            {s.loadFailed}
+          </p>
+        )}
         {newestFirst.map((request) => (
           <MemoRequestRow
             key={request.id}

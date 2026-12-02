@@ -87,7 +87,7 @@ function QueueMessages({ queue }: { queue: UseQueueReplay }) {
   )
 
   return (
-    <section className="border-border shrink-0 border-b">
+    <section className="border-border border-b">
       <div className="text-title text-foreground px-3 pb-1 pt-2">{s.title}</div>
       {queue.loadError ? (
         <p className="text-meta text-muted-foreground break-words px-3 pb-2">
