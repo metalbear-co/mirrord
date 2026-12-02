@@ -317,15 +317,21 @@ async fn operator_request<T: DeserializeOwned>(
     info: &SessionInfo,
     request: Request<Vec<u8>>,
 ) -> CliResult<T> {
-    let client = operator_client(ClientKey::new(info)).await?;
-    let text = client
-        .request_text(request)
-        .await
-        .map_err(|error| match error {
+    let key = ClientKey::new(info);
+    let client = operator_client(key.clone()).await?;
+    let text = client.request_text(request).await.map_err(|error| {
+        // A stale CA, server address or credential fails every later request too, so the next
+        // call builds the client again. The operator's own refusals keep it.
+        if !matches!(&error, kube::Error::Api(response) if response.code != 401) {
+            lock_clients().remove(&key);
+        }
+
+        match error {
             // The operator says why it refused, for example that queue replay is off.
             kube::Error::Api(response) => CliError::Replay(response.message),
             error => CliError::Replay(error.to_string()),
-        })?;
+        }
+    })?;
 
     serde_json::from_str(&text).map_err(|error| CliError::Replay(error.to_string()))
 }
