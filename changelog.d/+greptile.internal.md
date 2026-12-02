@@ -1,1 +1,0 @@
-Updated Greptile review rules.
