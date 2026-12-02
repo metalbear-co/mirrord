@@ -1917,8 +1917,19 @@ fn read_migration_archive(path: &std::path::Path) -> Result<ByteString, Operator
 fn build_migration_archive(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     let mut files = Vec::new();
 
-    for entry in WalkDir::new(path) {
-        let entry = entry.map_err(std::io::Error::from)?;
+    for entry in WalkDir::new(path).follow_links(true) {
+        let entry = match entry {
+            Ok(entry) => entry,
+            // Editors leave broken links as lock files, like Emacs's `.#V1__init.sql`, and a
+            // link can point back at a directory above it. Neither holds a migration.
+            Err(error)
+                if error.depth() > 0 && error.path().is_some_and(|link| link.is_symlink()) =>
+            {
+                tracing::warn!(%error, "Skipping a migration link that can't be followed");
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
 
         if !entry.file_type().is_file() {
             continue;
