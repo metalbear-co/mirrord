@@ -2,8 +2,8 @@
 use std::{fmt, time::Duration};
 
 use mirrord_test_utils::{
+    TestProcess, node, python,
     run_command::{run_exec_targetless, run_exec_with_target},
-    TestProcess,
 };
 
 pub mod env;
@@ -40,20 +40,11 @@ pub enum Application {
     PythonFastApiHTTPIPv6,
     NodeHTTP,
     NodeHTTP2,
-    /// Can run as both HTTP and HTTPS server, listens on port 80.
-    ///
-    /// Env:
-    /// * `SERVER_TLS_CERT`: path to a PEM file with certificate chain to use
-    /// * `SERVER_TLS_KEY`: path to a PEM file with a private key matching the certificate
-    ///
-    /// Pass both `SERVER_CERT` and `SERVER_KEY` to enable HTTPS mode.
-    GoHTTP(GoVersion),
     CurlToKubeApi,
     CurlToKubeApiOverIpv6,
     PythonCloseSocket,
     PythonCloseSocketKeepConnection,
     RustWebsockets,
-    RustSqs,
     /// Tries to open files in the remote target, but these operations should succeed or fail based
     /// on mirrord `FsPolicy`.
     ///
@@ -64,12 +55,7 @@ pub enum Application {
     IntproxyChild,
 }
 
-/// Resolves an app path (relative to the `tests` directory) against the configured app root.
 ///
-/// The test apps are referenced by paths relative to the `tests` directory, which works when the
-/// suite runs from this repo. `MIRRORD_TESTS_APP_ROOT` points at that directory when it is
-/// elsewhere: the operator suite sets it to the mirrord checkout staged in the E2E runner image, so
-/// these apps resolve there instead of in the operator's own checkout. Unset, paths are returned
 /// unchanged.
 pub(crate) fn app_path(relative: &str) -> String {
     match std::env::var("MIRRORD_TESTS_APP_ROOT") {
@@ -133,9 +119,6 @@ impl Application {
                     app_path("node-e2e/fspolicy/test_operator_fs_policy.mjs"),
                 ]
             }
-            Application::GoHTTP(go_version) => {
-                vec![app_path(&format!("go-e2e/{go_version}.go_test_app"))]
-            }
             Application::CurlToKubeApi => ["curl", "https://kubernetes/api", "--insecure"]
                 .map(String::from)
                 .to_vec(),
@@ -144,8 +127,6 @@ impl Application {
                     .map(String::from)
                     .to_vec()
             }
-            Application::RustWebsockets => vec![app_path("../target/debug/rust-websockets")],
-            Application::RustSqs => vec![app_path("../target/debug/rust-sqs-printer")],
             Application::IntproxyChild => vec![app_path("intproxy_child/out.c_test_app")],
         }
     }

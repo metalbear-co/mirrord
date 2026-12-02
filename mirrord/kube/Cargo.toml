@@ -16,18 +16,9 @@ edition.workspace = true
 [lints]
 workspace = true
 
-[features]
-default = []
-# Enables connecting to the agent pod with plain TCP.
-incluster = []
-# Enables connecting to the agent pod with kube's portforwarder.
-portforward = [
-  "dep:tokio-retry"
-]
-
 [dependencies]
 mirrord-macros = { path = "../macros" }
-mirrord-agent-env = { path = "../agent/env", features = ["k8s-openapi"] }
+mirrord-agent-env = { path = "../agent/env" }
 mirrord-config = { path = "../config"}
 mirrord-progress = { path = "../progress" }
 
@@ -43,7 +34,7 @@ shellexpand.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-tokio-retry = { workspace = true, optional = true }
+tokio-retry.workspace = true
 tower = { workspace = true, features = ["retry"] }
 itertools.workspace = true
 

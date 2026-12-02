@@ -18,12 +18,10 @@ workspace = true
 
 [dependencies]
 mirrord-analytics = { path = "../analytics" }
-mirrord-command = { path = "../command", features = ["tokio"] }
+mirrord-command = { path = "../command" }
 mirrord-config = { path = "../config" }
 mirrord-kube = { path = "../kube" }
-mirrord-operator = { path = "../operator", default-features = false, features = [
-    "crd",
-] }
+mirrord-operator = { path = "../operator" }
 
 anyhow.workspace = true
 crossterm.workspace = true
@@ -36,6 +34,7 @@ mirrord-session-monitor-client.workspace = true
 mirrord-session-monitor-protocol.workspace = true
 portable-pty.workspace = true
 ratatui.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde-saphyr.workspace = true

@@ -21,9 +21,7 @@ mirrord-config-derive = { path = "./derive" }
 mirrord-command = { path = "../command" }
 mirrord-analytics = { path = "../analytics" }
 mirrord-protocol = { path = "../protocol" }
-# We don't need the `eval` feature here because we only want to compile
-# the `jaq` code to verify its validity, but we don't need to run it here.
-mirrord-jaq = { path = "../jaq", default-features = false}
+mirrord-jaq = { path = "../jaq" }
 
 clap = { workspace = true, features = ["derive"] }
 itertools.workspace = true
@@ -56,7 +54,7 @@ semver.workspace = true
 wildmatch.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-str-win = { path = "../str-win" }
+mirrord-str-win = { path = "../str-win" }
 
 [dev-dependencies]
 rstest.workspace = true

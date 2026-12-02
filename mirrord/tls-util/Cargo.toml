@@ -16,8 +16,6 @@ edition.workspace = true
 [lints]
 workspace = true
 
-[features]
-
 [dependencies]
 http.workspace = true
 pem.workspace = true

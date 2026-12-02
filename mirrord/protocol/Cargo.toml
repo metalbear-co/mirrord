@@ -29,8 +29,8 @@ serde_json_path_macros.workspace = true
 tracing.workspace = true
 hyper = { workspace = true, features = ["client"] }
 http-serde.workspace = true
-http-body-util = { workspace = true }
-fancy-regex = { workspace = true }
+http-body-util.workspace = true
+fancy-regex.workspace = true
 socket2.workspace = true
 semver = { workspace = true, features = ["serde"] }
 derive_more = { workspace = true, features = [
@@ -44,16 +44,13 @@ uuid = { workspace = true, features = ["v4"] }
 mirrord-macros = { path = "../macros" }
 strum.workspace = true
 strum_macros.workspace = true
-mirrord-jaq = { path = "../jaq", default-features = false }
+mirrord-jaq = { path = "../jaq" }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { workspace = true, features = ["fs"] }
-
-[features]
-windows_build = []
 
 [lib]
 doctest = false

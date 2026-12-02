@@ -4,17 +4,14 @@
 
 `mirrord-operator` is the crate that both the CLI and operator depend on for shared types:
 
-- `feature = "crd"`: the Rust types that define CRD specs and statuses, including `schemars` schema generation.
-- `feature = "client"`: the operator API client used by the CLI to check operator status, create/connect sessions, and
-create some CRDs.
+- `crd`: the Rust types that define CRD specs and statuses, including `schemars` schema generation.
+- `client`: the operator API client used by the CLI to check operator status, create/connect sessions, and create some
+  CRDs.
 
 ## Command Reference
 
 ```bash
-CARGO_BUILD_WARNINGS=deny cargo clippy -p mirrord-operator --all-targets --all-features --keep-going -- -Wclippy::indexing_slicing
-
-# CI also checks the `crd` feature on its own
-cargo check -p mirrord-operator --features crd
+CARGO_BUILD_WARNINGS=deny cargo clippy -p mirrord-operator --all-targets --keep-going -- -Wclippy::indexing_slicing
 ```
 
 ## Modifying a CRD

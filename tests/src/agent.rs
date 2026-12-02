@@ -34,7 +34,7 @@ use serde_json::json;
 
 use crate::utils::{
     client::kube_client, operator_installed, random_string, resource_guard::ResourceGuard,
-    watch::wait_until_pod_ready, KubeClient, CONTAINER_NAME, PRESERVE_FAILED_ENV_NAME,
+    watch::wait_until_pod_ready, AgentMode, KubeClient, CONTAINER_NAME, PRESERVE_FAILED_ENV_NAME,
     TEST_RESOURCE_LABEL,
 };
 
@@ -111,14 +111,14 @@ async fn target_pod(kube_client: &KubeClient) -> (String, ResourceGuard) {
 struct AgentClient(Connection<Client>);
 
 impl AgentClient {
-    async fn spawn(pod: &str) -> Self {
+    async fn spawn(pod: &str, agent_mode: AgentMode) -> Self {
         let config: LayerConfig = serde_json::from_value::<LayerFileConfig>(json!({
             "target": {
                 "path": format!("pod/{pod}/container/{CONTAINER_NAME}"),
                 "namespace": "default",
             },
             "agent": {
-                "ephemeral": cfg!(feature = "ephemeral"),
+                "ephemeral": matches!(agent_mode, AgentMode::Ephemeral),
                 // The agent that CI builds and loads into the cluster, as in `run_exec`.
                 // `MIRRORD_AGENT_IMAGE` overrides it.
                 "image": "test",
@@ -215,17 +215,19 @@ impl AgentClient {
 ///
 /// Reproduces only on a node with `fs.protected_symlinks` set, which is the default on most
 /// distributions, so the test fails without it rather than pass without covering anything.
-#[cfg_attr(not(any(feature = "ephemeral", feature = "job")), ignore)]
 #[rstest]
 #[tokio::test]
-async fn opens_through_protected_symlink(#[future] kube_client: KubeClient) {
+async fn opens_through_protected_symlink(
+    #[future] kube_client: KubeClient,
+    #[values(AgentMode::Job, AgentMode::Ephemeral)] agent_mode: AgentMode,
+) {
     let kube_client = kube_client.await;
     if operator_installed(&kube_client).await.unwrap() {
         println!("skipped: a mirrord operator is installed, see the module doc");
         return;
     }
     let (pod, _guard) = target_pod(&kube_client).await;
-    let mut agent = AgentClient::spawn(&pod).await;
+    let mut agent = AgentClient::spawn(&pod, agent_mode).await;
 
     let sysctl = agent
         .open(None, "/proc/sys/fs/protected_symlinks")
@@ -243,17 +245,19 @@ async fn opens_through_protected_symlink(#[future] kube_client: KubeClient) {
 }
 
 /// No path in a request reaches past the target's root, however the client builds it.
-#[cfg_attr(not(any(feature = "ephemeral", feature = "job")), ignore)]
 #[rstest]
 #[tokio::test]
-async fn paths_stay_in_target_root(#[future] kube_client: KubeClient) {
+async fn paths_stay_in_target_root(
+    #[future] kube_client: KubeClient,
+    #[values(AgentMode::Job, AgentMode::Ephemeral)] agent_mode: AgentMode,
+) {
     let kube_client = kube_client.await;
     if operator_installed(&kube_client).await.unwrap() {
         println!("skipped: a mirrord operator is installed, see the module doc");
         return;
     }
     let (pod, _guard) = target_pod(&kube_client).await;
-    let mut agent = AgentClient::spawn(&pod).await;
+    let mut agent = AgentClient::spawn(&pod, agent_mode).await;
 
     let root = agent.open(None, "/").await.unwrap();
     let tmp = agent.open(None, "/tmp").await.unwrap();

@@ -8,13 +8,10 @@ use serde_saphyr as _;
 #[cfg(test)]
 use tempfile as _;
 
-#[cfg(feature = "client")]
 pub mod client;
 
-#[cfg(feature = "crd")]
 pub mod crd;
 
-#[cfg(feature = "crd")]
 pub mod preview_template;
 
 pub mod sync;

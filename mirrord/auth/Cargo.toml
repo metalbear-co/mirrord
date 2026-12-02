@@ -16,41 +16,24 @@ edition.workspace = true
 [lints]
 workspace = true
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
-[features]
-default = ["client"]
-client = [
-	"dep:flate2",
-	"dep:fs4",
-	"dep:k8s-openapi",
-	"dep:kube",
-	"dep:reqwest",
-	"dep:serde-saphyr",
-	"dep:thiserror",
-	"dep:tokio",
-	"dep:tracing",
-	"dep:whoami",
-]
-
 [dependencies]
 base64.workspace = true
 bincode.workspace = true
 chrono.workspace = true
 derive_more = { workspace = true, features = ["eq"] }
-whoami = { workspace = true, optional = true }
+whoami.workspace = true
 pem.workspace = true
-flate2 = { workspace = true, optional = true }
-fs4 = { workspace = true, optional = true }
-k8s-openapi = { workspace = true, optional = true }
-kube = { workspace = true, optional = true }
+flate2.workspace = true
+fs4.workspace = true
+k8s-openapi.workspace = true
+kube.workspace = true
 serde.workspace = true
-serde-saphyr = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["fs", "time"], optional = true  }
-thiserror = { workspace = true, optional = true }
+serde-saphyr.workspace = true
+tokio = { workspace = true, features = ["fs", "time"] }
+thiserror.workspace = true
 x509-certificate.workspace = true
-reqwest = { workspace = true, optional = true }
-tracing = { workspace = true, optional = true }
+reqwest.workspace = true
+tracing.workspace = true
 
 
 [dev-dependencies]

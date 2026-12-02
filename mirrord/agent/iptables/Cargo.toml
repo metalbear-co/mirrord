@@ -13,8 +13,8 @@ categories.workspace = true
 publish.workspace = true
 edition.workspace = true
 
-[features]
-
+[lints]
+workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 iptables.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "mirrord"
+name = "mirrord-cli"
 version.workspace = true
 authors.workspace = true
 description.workspace = true
@@ -16,21 +16,19 @@ edition.workspace = true
 [lints]
 workspace = true
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
 [dependencies]
 mirrord-macros = { path = "../macros" }
-mirrord-console = { path = "../console", features = ["async-logger"] }
-mirrord-operator = { path = "../operator", features = ["client"] }
+mirrord-console = { path = "../console" }
+mirrord-operator = { path = "../operator" }
 mirrord-intproxy-protocol = { path = "../intproxy/protocol" }
-mirrord-progress = { path = "../progress", features = ["implementations"] }
-mirrord-kube = { path = "../kube", features = ["portforward"] }
+mirrord-progress = { path = "../progress" }
+mirrord-kube = { path = "../kube" }
 mirrord-config = { path = "../config" }
 mirrord-up = { path = "../up" }
 mirrord-tui = { path = "../tui" }
 mirrord-mcp = { path = "../mcp" }
 mirrord-protocol = { path = "../protocol" }
-mirrord-command = { path = "../command", features = ["tokio"] }
+mirrord-command = { path = "../command" }
 mirrord-analytics = { path = "../analytics" }
 mirrord-intproxy = { path = "../intproxy" }
 mirrord-vpn = { path = "../vpn" }
@@ -82,6 +80,7 @@ regex.workspace = true
 mid.workspace = true
 uuid.workspace = true
 fs4.workspace = true
+tempfile.workspace = true
 hex.workspace = true
 tower = { workspace = true, features = ["retry"] }
 ci_info.workspace = true
@@ -94,7 +93,7 @@ whoami.workspace = true
 base64.workspace = true
 rand.workspace = true
 axum = { workspace = true, features = ["ws"] }
-axum-extra = { workspace = true }
+axum-extra.workspace = true
 rust-embed.workspace = true
 notify.workspace = true
 dunce.workspace = true
@@ -108,9 +107,9 @@ bytes.workspace = true
 sha2.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
-mirrord-layer-lib = { path = "../layer-lib", features = ["cli-execution"] }
-utils-win = { path = "../utils-win" }
-stork = { workspace = true }
+mirrord-layer-lib = { path = "../layer-lib" }
+mirrord-utils-win = { path = "../utils-win" }
+stork.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 nix = { workspace = true, features = ["process", "resource", "signal", "user"] }
@@ -121,6 +120,9 @@ mirrord-sip = { path = "../sip" }
 [target.'cfg(target_os = "linux")'.dependencies]
 xmas-elf.workspace = true
 
+[[bin]]
+name = "mirrord"
+path = "src/main.rs"
 
 [dev-dependencies]
 rstest.workspace = true
@@ -137,6 +139,3 @@ tokio-tungstenite.workspace = true
 [target.'cfg(unix)'.dev-dependencies]
 flate2.workspace = true
 tar.workspace = true
-
-[features]
-windows_build = []

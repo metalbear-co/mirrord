@@ -18,10 +18,10 @@ crate-type = ["cdylib"]
 
 [dependencies]
 mirrord-layer-macro = { path = "../layer/macro" }
-mirrord-layer-lib = { path = "../layer-lib", features = ["layer-hook-execution"] }
+mirrord-layer-lib = { path = "../layer-lib" }
 mirrord-protocol = { path = "../protocol" }
 mirrord-progress = { path = "../progress" }
-mirrord-intproxy-protocol = { path = "../intproxy/protocol", features = ["codec"] }
+mirrord-intproxy-protocol = { path = "../intproxy/protocol" }
 mirrord-config = { path = "../config" }
 socket2.workspace = true
 
@@ -35,8 +35,8 @@ once_cell.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winapi.workspace = true
-str-win = { path = "../str-win" }
-utils-win = { path = "../utils-win" }
+mirrord-str-win = { path = "../str-win" }
+mirrord-utils-win = { path = "../utils-win" }
 minhook-detours-rs.workspace = true
 windows-strings.workspace = true
 

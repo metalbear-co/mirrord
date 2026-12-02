@@ -16,18 +16,11 @@ edition.workspace = true
 [lints]
 workspace = true
 
-[features]
-default = ["cli-execution", "layer-hook-execution"]
-# CLI-specific process execution (for mirrord CLI spawning processes)
-cli-execution = []
-# Layer hook-specific process execution (for intercepted process creation)
-layer-hook-execution = []
-
 [dependencies]
 mirrord-config = { path = "../config" }
 mirrord-protocol = { path = "../protocol" }
 mirrord-progress = { path = "../progress" }
-mirrord-intproxy-protocol = { path = "../intproxy/protocol", features = ["codec"] }
+mirrord-intproxy-protocol = { path = "../intproxy/protocol" }
 mirrord-layer-macro = { path = "../layer/macro" }
 mirrord-console = { path = "../console" }
 
@@ -55,8 +48,8 @@ mirrord-sip = { path = "../sip" }
 exec.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-str-win = { path = "../str-win" }
-utils-win = { path = "../utils-win" }
+mirrord-str-win = { path = "../str-win" }
+mirrord-utils-win = { path = "../utils-win" }
 winapi.workspace = true
 stork.workspace = true
 strum.workspace = true

@@ -16,24 +16,19 @@ edition.workspace = true
 [lints]
 workspace = true
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
 [dependencies]
 mirrord-protocol = { path = "../../protocol" }
 
 bincode.workspace = true
-bytes = { workspace = true, optional = true }
-futures = { workspace = true, optional = true }
-thiserror = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true }
-tokio-util = { workspace = true, optional = true }
+bytes.workspace = true
+futures.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-nix = { workspace = true, optional = true, features = ["fs"] }
+nix = { workspace = true,  features = ["fs"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }
 
-[features]
-codec = ["dep:thiserror", "dep:bytes", "dep:nix"]
-codec-async = ["codec", "dep:bytes", "dep:futures", "dep:tokio", "dep:tokio-util"]
