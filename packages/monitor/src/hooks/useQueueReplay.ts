@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { api } from '../api'
 import type { KeptQueueMessage } from '../types'
 
@@ -15,6 +21,28 @@ export interface UseQueueReplay {
   send: (id: number) => Promise<void>
 }
 
+/**
+ * The message that each session publishes again, by session id. Kept outside the hook, so that a
+ * publish that still runs when its session is shown again keeps the other publishes off.
+ */
+const publishing = new Map<string, number>()
+const publishingListeners = new Set<() => void>()
+
+function setPublishing(sessionId: string, id: number | null) {
+  if (id === null) publishing.delete(sessionId)
+  else publishing.set(sessionId, id)
+  publishingListeners.forEach((listener) => {
+    listener()
+  })
+}
+
+function subscribePublishing(listener: () => void) {
+  publishingListeners.add(listener)
+  return () => {
+    publishingListeners.delete(listener)
+  }
+}
+
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
@@ -29,7 +57,6 @@ export function useQueueReplay(
 ): UseQueueReplay {
   const [messages, setMessages] = useState<KeptQueueMessage[]>([])
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [sendingId, setSendingId] = useState<number | null>(null)
   const [sendError, setSendError] = useState<{
     id: number
     detail: string
@@ -50,7 +77,6 @@ export function useQueueReplay(
     shownRef.current = ''
     setMessages([])
     setLoadError(null)
-    setSendingId(null)
     setSendError(null)
   }, [sessionId])
 
@@ -103,9 +129,10 @@ export function useQueueReplay(
 
   const send = useCallback(
     async (id: number) => {
+      if (publishing.has(sessionId)) return
       const visit = visitRef.current
       const left = () => visitRef.current !== visit
-      setSendingId(id)
+      setPublishing(sessionId, id)
       setSendError(null)
       try {
         await api.replayQueueMessage(sessionId, id)
@@ -115,10 +142,15 @@ export function useQueueReplay(
         if (left()) return
         setSendError({ id, detail: message(err) })
       } finally {
-        if (!left()) setSendingId(null)
+        setPublishing(sessionId, null)
       }
     },
     [sessionId, load],
+  )
+
+  const sendingId = useSyncExternalStore(
+    subscribePublishing,
+    () => publishing.get(sessionId) ?? null,
   )
 
   return { messages, loadError, sendingId, sendError, send }
