@@ -4,9 +4,7 @@
   "humanLabel": "needs-human-review",
   "protected": [
     ".github",
-    ".greptile",
     ".gitmodules",
-    ".pr_agent.toml",
     ".cargo/",
     ".config/",
     "scripts/",
