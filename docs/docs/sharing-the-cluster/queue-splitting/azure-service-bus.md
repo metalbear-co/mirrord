@@ -383,11 +383,15 @@ In the Topic/Subscription model, the operator creates one subscription on your t
 1. While the session runs, the subscription or queue has no expiry, so it survives any quiet period - including preview environments that scale to zero while idle.
 2. When the session ends, the operator sets its `AutoDeleteOnIdle` to 5 minutes (the Azure minimum). If the session ended uncleanly, the operator does the same when it recovers.
 3. Azure removes it about 5 minutes after the last client activity. Every receive counts as activity, so an app that still reads it after the session ended keeps it until the app stops.
-4. Whenever a split starts or a session joins one, the operator also looks through the Service Bus namespace for leftovers it no longer tracks: `mirrord-s-*` subscriptions that accept every message, which is how frameworks like MassTransit and NServiceBus recreate a subscription they could not find, and the subscriptions and temporary queues it created itself. It recognizes its own by the `UserMetadata` it writes on them, `mirrord-operator cluster=<id> operator=<marker>`. A leftover that accepts every message loses that rule, and each leftover gets the 5-minute expiry.
+4. Whenever a split starts or a session joins one, the operator also looks through the Service Bus namespace for leftovers it no longer tracks:
+   * `mirrord-s-*` subscriptions older than a minute that accept every message, which is how frameworks like MassTransit and NServiceBus recreate a subscription they could not find, or that have no rule left. They lose the accept-all rule and get the 5-minute expiry.
+   * the subscriptions and temporary queues it created itself. It recognizes them by the `UserMetadata` it writes on them, `mirrord-operator cluster=<id> operator=<marker>`, and gives them the 5-minute expiry.
+
+   It leaves alone anything another operator marked, since that may be one of its live sessions.
 
 The operator sets an expiry instead of deleting, because a framework that is still running would recreate a missing subscription or queue with its own long expiry, outside anything the operator tracks.
 
-Operator releases before 3.240.0 did not write the `UserMetadata`, so the operator does not touch the subscriptions and queues they left, except the ones that accept every message. Delete the others by hand once.
+Operator releases up to 3.240.0 did not write the `UserMetadata`, so of the subscriptions and queues they left the operator only cleans up the `mirrord-s-*` subscriptions that accept every message or have no rule. Delete the others by hand once.
 {% endstep %}
 {% endstepper %}
 
@@ -480,6 +484,6 @@ Check that:
 
 ### Temporary queues are not being cleaned up
 
-After all splitting sessions end, the operator deletes the shared temporary queues and gives each session's queue the 5-minute expiry described in [Temporary subscription cleanup](#temporary-subscription-cleanup), so a session queue lasts until 5 minutes after the last app reading it stops. If they linger longer, check that the operator has `Manage` rights on the Service Bus namespace and that the operator pod is running. Queues and `mirrord-s-*` subscriptions left by operator releases before 3.240.0 carry no `UserMetadata`, so the operator leaves them alone (see [Temporary subscription cleanup](#temporary-subscription-cleanup)); delete them by hand once. You can also set `drainTimeout` in the `MirrordSplitConfig` to control how long fallback queues are kept alive after sessions end.
+After all splitting sessions end, the operator deletes the shared temporary queues and gives each session's queue the 5-minute expiry described in [Temporary subscription cleanup](#temporary-subscription-cleanup), so a session queue lasts until 5 minutes after the last app reading it stops. A shared queue that target pods may still read gets the same expiry instead of a delete. If queues linger longer, check that the operator has `Manage` rights on the Service Bus namespace and that the operator pod is running. Queues left by operator releases up to 3.240.0 carry no `UserMetadata`, so the operator does not clean them up; delete them by hand once. You can also set `drainTimeout` in the `MirrordSplitConfig` to control how long fallback queues are kept alive after sessions end.
 
 For compatibility with older operator releases and the legacy `containers` spelling, see [Selecting Containers](../queue-splitting.md#selecting-containers).
