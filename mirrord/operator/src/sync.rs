@@ -24,10 +24,11 @@ mod tests;
 /// The version of the protocol, which the sidecar sends after [`SYNC_HELLO`].
 pub const SYNC_PROTOCOL_VERSION: u8 = 1;
 
-/// The first two bytes that a sync sidecar sends on a gateway connection.
+/// The first two bytes that a sync sidecar sends on a gateway connection to its operator's sync hub.
 ///
-/// The DB sidecar sends the length of a branch name there, and no branch name is this long, so the
-/// gateway tells the two kinds of sidecar apart by these bytes.
+/// The DB sidecar sends the length of a branch name there, which the gateway bounds far below
+/// both this and [`FOLLOW_HELLO`], so these two values tell the gateway which kind of sidecar
+/// opened the connection, and a sync sidecar's which of the two jobs.
 pub const SYNC_HELLO: u16 = 0xFFFF;
 
 /// The first two bytes that a sync sidecar sends on a gateway connection that follows the pod of
