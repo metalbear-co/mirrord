@@ -35,13 +35,18 @@ export function useQueueReplay(
     detail: string
   } | null>(null)
 
-  const sessionIdRef = useRef(sessionId)
-  sessionIdRef.current = sessionId
+  // Counts the session switches, so that an answer for a session that was left, even one that
+  // is shown again, changes nothing.
+  const visitRef = useRef(0)
+  // Orders the list fetches, so that a list that a poll fetched before a publish doesn't replace
+  // the one fetched after it.
+  const fetchCountRef = useRef(0)
+  const appliedFetchRef = useRef(0)
 
-  // The last list shown, as JSON, so that a poll that changes nothing doesn't render again.
   const shownRef = useRef('')
 
   useEffect(() => {
+    visitRef.current += 1
     shownRef.current = ''
     setMessages([])
     setLoadError(null)
@@ -50,10 +55,16 @@ export function useQueueReplay(
   }, [sessionId])
 
   const load = useCallback(async (): Promise<boolean> => {
-    const requested = sessionId
+    const visit = visitRef.current
+    fetchCountRef.current += 1
+    const fetchNumber = fetchCountRef.current
+    const outdated = () =>
+      visitRef.current !== visit || appliedFetchRef.current > fetchNumber
+
     try {
-      const listed = await api.listQueueMessages(requested)
-      if (sessionIdRef.current !== requested) return true
+      const listed = await api.listQueueMessages(sessionId)
+      if (outdated()) return true
+      appliedFetchRef.current = fetchNumber
       const json = JSON.stringify(listed)
       if (json !== shownRef.current) {
         shownRef.current = json
@@ -62,14 +73,13 @@ export function useQueueReplay(
       setLoadError(null)
       return true
     } catch (err) {
-      if (sessionIdRef.current !== requested) return true
+      if (outdated()) return true
+      appliedFetchRef.current = fetchNumber
       setLoadError(message(err))
       return false
     }
   }, [sessionId])
 
-  // Each poll starts after the last one ended, so slow answers never pile up. After a failure,
-  // such as queue replay being off on the operator, it waits longer.
   useEffect(() => {
     if (!active) return
     let stopped = false
@@ -93,18 +103,19 @@ export function useQueueReplay(
 
   const send = useCallback(
     async (id: number) => {
-      const requested = sessionId
+      const visit = visitRef.current
+      const left = () => visitRef.current !== visit
       setSendingId(id)
       setSendError(null)
       try {
-        await api.replayQueueMessage(requested, id)
-        if (sessionIdRef.current !== requested) return
+        await api.replayQueueMessage(sessionId, id)
+        if (left()) return
         await load()
       } catch (err) {
-        if (sessionIdRef.current !== requested) return
+        if (left()) return
         setSendError({ id, detail: message(err) })
       } finally {
-        if (sessionIdRef.current === requested) setSendingId(null)
+        if (!left()) setSendingId(null)
       }
     },
     [sessionId, load],
