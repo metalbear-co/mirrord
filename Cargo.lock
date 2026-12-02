@@ -4398,7 +4398,7 @@ dependencies = [
 [[package]]
 name = "kube"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f#2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f"
+source = "git+https://github.com/metalbear-co/kube.git?rev=2f4495f302d102df1234743b16ca41af619b5cc5#2f4495f302d102df1234743b16ca41af619b5cc5"
 dependencies = [
  "k8s-openapi",
  "kube-client",
@@ -4410,7 +4410,7 @@ dependencies = [
 [[package]]
 name = "kube-client"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f#2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f"
+source = "git+https://github.com/metalbear-co/kube.git?rev=2f4495f302d102df1234743b16ca41af619b5cc5#2f4495f302d102df1234743b16ca41af619b5cc5"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -4447,7 +4447,7 @@ dependencies = [
 [[package]]
 name = "kube-core"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f#2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f"
+source = "git+https://github.com/metalbear-co/kube.git?rev=2f4495f302d102df1234743b16ca41af619b5cc5#2f4495f302d102df1234743b16ca41af619b5cc5"
 dependencies = [
  "derive_more",
  "form_urlencoded",
@@ -4465,7 +4465,7 @@ dependencies = [
 [[package]]
 name = "kube-derive"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f#2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f"
+source = "git+https://github.com/metalbear-co/kube.git?rev=2f4495f302d102df1234743b16ca41af619b5cc5#2f4495f302d102df1234743b16ca41af619b5cc5"
 dependencies = [
  "darling 0.23.0",
  "proc-macro2",
@@ -4478,7 +4478,7 @@ dependencies = [
 [[package]]
 name = "kube-runtime"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f#2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f"
+source = "git+https://github.com/metalbear-co/kube.git?rev=2f4495f302d102df1234743b16ca41af619b5cc5#2f4495f302d102df1234743b16ca41af619b5cc5"
 dependencies = [
  "ahash",
  "async-broadcast",
@@ -5704,7 +5704,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-protocol"
-version = "1.30.3"
+version = "1.31.0"
 dependencies = [
  "actix-codec",
  "bincode",
@@ -5852,6 +5852,7 @@ dependencies = [
 name = "mirrord-sessions-manager-protocol"
 version = "3.292.0"
 dependencies = [
+ "base64 0.22.1",
  "http 1.5.0",
  "http-serde",
  "secrecy",
