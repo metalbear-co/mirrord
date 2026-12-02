@@ -4954,6 +4954,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "const-random",
+ "crossterm",
  "dotenvy",
  "drain",
  "dunce",
