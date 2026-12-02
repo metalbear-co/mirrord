@@ -842,7 +842,7 @@ pub(super) fn login_context(login: &OperatorLogin) -> String {
 /// operator's full URL and a fingerprint of the token, so a `mirrord login` again to the same
 /// operator, which mints a new token, gets a new client instead of the one holding the old token.
 /// The fingerprint never leaves the process.
-pub(super) fn login_client_key(login: &OperatorLogin) -> String {
+pub(crate) fn login_client_key(login: &OperatorLogin) -> String {
     let mut token = DefaultHasher::new();
     login.token.expose_secret().hash(&mut token);
     format!("{LOGIN_CONTEXT_PREFIX}{}#{:x}", login.url, token.finish())

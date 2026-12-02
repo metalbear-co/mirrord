@@ -20,7 +20,7 @@ use mirrord_config::{
     config::{ConfigContext, MirrordConfig},
 };
 use mirrord_operator::{
-    client::{NoClientCert, OperatorApi},
+    client::{NoClientCert, OperatorApi, session_login},
     crd::{MirrordOperatorCrd, NewOperatorFeature, OPERATOR_STATUS_NAME},
 };
 use mirrord_session_monitor_client::{
@@ -40,6 +40,7 @@ use crate::{
     config::{ReplayArgs, ReplayFormat, ReplaySubcommand},
     error::CliError,
     session::load_sessions,
+    ui::server::login_client_key,
 };
 
 /// The entrypoint for the `replay` command.
@@ -355,7 +356,12 @@ impl ClientKey {
     }
 }
 
-type OperatorClients = HashMap<ClientKey, Client>;
+/// A [`ClientKey`] with the fingerprint of the login token that the client carries, for a session
+/// that reaches the operator through a login, so that a `mirrord login` again or a
+/// `mirrord logout` doesn't leave a client with the old token in the cache.
+type CacheKey = (ClientKey, Option<String>);
+
+type OperatorClients = HashMap<CacheKey, Client>;
 
 /// Kube clients for the operators that serve `queuereplays`, so that the Replay tab of
 /// `mirrord ui` doesn't run the auth plugin of the kubeconfig on every poll.
@@ -371,7 +377,7 @@ async fn operator_request<T: DeserializeOwned>(
     timeout: Duration,
     timed_out: impl FnOnce() -> CliError,
 ) -> CliResult<T> {
-    let key = ClientKey::new(info)?;
+    let key = cache_key(ClientKey::new(info)?).await?;
     let client = operator_client(key.clone()).await?;
     let Ok(answer) = tokio::time::timeout(timeout, client.request_text(request)).await else {
         lock_clients().remove(&key);
@@ -394,13 +400,27 @@ async fn operator_request<T: DeserializeOwned>(
     serde_json::from_str(&text).map_err(|error| CliError::Replay(error.to_string()))
 }
 
+/// `key` with the fingerprint of the login that a client for it would carry now.
+async fn cache_key(key: ClientKey) -> CliResult<CacheKey> {
+    let login = match &key.access {
+        SessionOperatorAccess::Login { url } => Some(login_client_key(
+            &session_login(url)
+                .await
+                .map_err(|error| CliError::Replay(error.to_string()))?,
+        )),
+        _ => None,
+    };
+
+    Ok((key, login))
+}
+
 /// A client built for `key`, once its operator says that it serves `queuereplays`.
-async fn operator_client(key: ClientKey) -> CliResult<Client> {
+async fn operator_client(key: CacheKey) -> CliResult<Client> {
     if let Some(client) = lock_clients().get(&key).cloned() {
         return Ok(client);
     }
 
-    let client = tokio::time::timeout(CLIENT_BUILD_TIMEOUT, build_client(&key))
+    let client = tokio::time::timeout(CLIENT_BUILD_TIMEOUT, build_client(&key.0))
         .await
         .map_err(|_| {
             CliError::Replay(format!(
