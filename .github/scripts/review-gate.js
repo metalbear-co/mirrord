@@ -1,10 +1,13 @@
-// Review gate, shadow mode: would this pull request qualify for approval on the AI
-// reviews alone? The answer is posted as a neutral "Review gate" check and changes
-// nothing else. The policy (limits and path lists) is .github/review-gate.json.
+// Review gate: does this pull request qualify for approval on the AI reviews alone?
+// The answer is posted as a neutral "Review gate" check. In enforce mode a cleared
+// pull request is also approved by the cubby-mb app; in shadow mode nothing else
+// happens. The policy (limits and path lists) is .github/review-gate.json.
 //
 // `collect` reads the pull request through the GitHub API, `judge` turns what it read
 // into the list of reasons a human review is needed (empty means cleared), and the
-// export posts the check. No code from the pull request runs here.
+// export posts the check and withdraws approvals that no longer hold. `approve` runs
+// as a separate workflow step with the app's token. No code from the pull request runs
+// here.
 'use strict'
 
 // The two reviewers. `login` is the author login GraphQL reports for the app, `rest`
@@ -15,33 +18,65 @@ const GREPTILE = { login: 'greptile-apps', summary: '<!-- greptile_summary -->',
 const QODO = { login: 'qodo-code-review', rest: 'qodo-code-review[bot]', summary: '<h3>Code Review by Qodo</h3>', blocking: /badge\/(High|Medium)-/, known: /badge\/(High|Medium|Low)-/ }
 // Greptile ends its summary with its confidence that the change is safe to merge, 0 to 5.
 const CONFIDENCE = /<!-- greptile_confidence_score:(\d) -->/g
+// The gate's approvals are the reviews by this app that start with this text. Other
+// workflows approve through the same app.
+const APPROVER = 'cubby-mb[bot]'
+const APPROVAL = 'Review gate:'
 
 module.exports = async ({ github, context, core }) => {
   const { owner, repo, number } = context.issue
-  const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number })
+  const enforce = process.env.REVIEW_GATE_MODE === 'enforce'
+  let pr, reasons
+  const evaluate = async () => {
+    pr = (await github.rest.pulls.get({ owner, repo, pull_number: number })).data
+    try {
+      reasons = judge(await collect(github, { owner, repo, pr }), require('../review-gate.json'))
+    } catch (error) {
+      reasons = [`the gate could not evaluate it: ${error.message}`]
+    }
+    return enforce && pr.state === 'open' && reasons.length === 0
+  }
+  let cleared = await evaluate()
   if (pr.state !== 'open') return core.info('Not open; nothing to do.')
 
-  let reasons
-  try {
-    reasons = judge(await collect(github, { owner, repo, pr }), require('../review-gate.json'))
-  } catch (error) {
-    reasons = [`the gate could not evaluate it: ${error.message}`]
+  // An approval by the gate stands only for the head commit, while that commit is cleared,
+  // in enforce mode. Every run withdraws the others with the workflow token, so withdrawing
+  // never depends on the app.
+  const stands = (review) => cleared && review.commit_id === pr.head.sha
+  const approvals = (await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 }))
+    .filter((r) => r.user?.login === APPROVER && r.state === 'APPROVED' && r.body?.startsWith(APPROVAL))
+  // A bot posts its summary a few seconds before its inline findings, so a pull request
+  // about to be approved is judged again once they have had time to arrive.
+  if (cleared && !approvals.some(stands)) {
+    await new Promise((resolve) => setTimeout(resolve, 30000))
+    cleared = await evaluate()
   }
-  const cleared = reasons.length === 0
-  const verdict = cleared
+  for (const review of approvals.filter((r) => !stands(r))) {
+    await github.rest.pulls.dismissReview({ owner, repo, pull_number: number, review_id: review.id, message: `${APPROVAL} this approval no longer holds, see the Review gate check.` })
+  }
+  // Names the commit for the workflow's approve step.
+  if (cleared && !approvals.some(stands)) core.setOutput('approve', pr.head.sha)
+
+  const verdict = reasons.length === 0
     ? 'This pull request could be approved on the AI reviews alone.'
     : `This pull request needs a human review:\n- ${reasons.join('\n- ')}`
   core.info(verdict)
-  // Neutral never blocks a merge. The title is the same for every verdict, so the check
-  // steers no reviewer; the verdict is on the details page and in the external id.
+  // Neutral never blocks a merge. In shadow mode the title is the same for every verdict,
+  // so the check steers no reviewer; the verdict is on the details page and in the external id.
   await github.rest.checks.create({
     owner, repo, name: 'Review gate', head_sha: pr.head.sha, status: 'completed', conclusion: 'neutral',
-    external_id: `pr=${number};cleared=${cleared ? 1 : 0}`,
+    external_id: `pr=${number};cleared=${reasons.length === 0 ? 1 : 0}`,
     output: {
-      title: 'shadow mode, see details',
+      title: !enforce ? 'shadow mode, see details' : cleared ? 'cleared on the AI reviews' : 'needs a human review',
       summary: verdict.slice(0, 60000),
     },
   })
+}
+
+/** Approves `commit` with the app's token in `github`. */
+module.exports.approve = async ({ github, context }, commit) => {
+  const { owner, repo, number } = context.issue
+  await github.rest.pulls.createReview({ owner, repo, pull_number: number, commit_id: commit, event: 'APPROVE', body: `${APPROVAL} approved on the AI reviews alone. Greptile and Qodo reviewed this commit and the pull request meets every rule of the gate.` })
 }
 
 /** Everything `judge` needs, read from the GitHub API. */
@@ -112,6 +147,7 @@ function judge({ pr, authorCanWrite, events, reviews, files, comments, findings,
     [happened('base_ref_changed'), 'its base branch was changed since it was opened'],
     [happened('labeled', (e) => e.label.name === policy.humanLabel), `someone asked for a human review with the \`${policy.humanLabel}\` label`],
     [reviews.some((r) => person(r) && r.state === 'CHANGES_REQUESTED') || happened('review_dismissed', (e) => e.dismissed_review.state === 'changes_requested'), 'a person requested changes'],
+    [happened('review_dismissed', (e) => e.actor?.type === 'User' && e.dismissed_review.state === 'approved'), 'a person dismissed an approval'],
     [files.length !== pr.changed_files, 'GitHub did not list all of its changed files'],
     [protectedFiles.length, `it touches a protected path: ${list(protectedFiles)}`],
     [opaque.length, `it changes files with no visible diff: ${list(opaque)}`],

@@ -1,11 +1,18 @@
-# Review gate, shadow mode: reports as a neutral "Review gate" check whether a pull
-# request would qualify for approval on the AI reviews alone. It approves nothing.
-# The rules are in .github/scripts/review-gate.js and the policy (limits and path
-# lists) in .github/review-gate.json.
+# Review gate: reports as a neutral "Review gate" check whether a pull request
+# qualifies for approval on the AI reviews alone. The rules are in
+# .github/scripts/review-gate.js and the policy (limits and path lists) in
+# .github/review-gate.json.
 #
-# Both triggers run this file from the default branch, and the job checks out the
-# script and the policy from the default branch too, so a pull request cannot change
-# the rules that judge it. Nothing from the pull request is checked out or executed.
+# The repository variable REVIEW_GATE_MODE selects the mode. Unset or `shadow`: the
+# check only. `enforce`: a cleared pull request is also approved by the cubby-mb app.
+# Every run, in both modes, withdraws an approval by the gate that no longer holds.
+# The gate never merges.
+#
+# The job checks out the script and the policy from the default branch, and nothing
+# from the pull request is checked out or executed. The pull request and comment
+# triggers also run this file from the default branch. The review triggers run it
+# from the pull request's merge commit; a pull request that changes this file is
+# never cleared, because .github is a protected path.
 name: Review gate
 
 on:
@@ -13,19 +20,45 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited, labeled]
   # Greptile and Qodo end a review by posting or editing a summary comment.
   issue_comment:
-    types: [created, edited]
+    types: [created, edited, deleted]
+  # A review can add findings or request changes after the gate approved.
+  pull_request_review:
+    types: [submitted, dismissed]
+  pull_request_review_comment:
+    types: [edited, deleted]
 
 permissions:
   contents: read
   checks: write
   issues: read
-  pull-requests: read
+  # Withdrawing an approval is dismissing a review.
+  pull-requests: write
 
 jobs:
-  gate:
+  # Nothing in the API remembers a deleted inline finding, so the human-review label
+  # (`humanLabel` in the policy) records it. No concurrency group: a waiting run in a
+  # group can be replaced by a newer one, and this must not be lost.
+  remember-deleted-finding:
     if: >-
-      github.event.pull_request
-      || (github.event.issue.pull_request && contains(fromJSON('["greptile-apps[bot]", "qodo-code-review[bot]"]'), github.event.comment.user.login))
+      github.event_name == 'pull_request_review_comment' && github.event.action == 'deleted'
+      && github.event.comment.user.type == 'Bot' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -f 'labels[]=needs-human-review'
+
+  gate:
+    needs: remember-deleted-finding
+    # Review events on a fork's pull request get a read-only token, and a fork is never approved.
+    if: >-
+      !cancelled() && (
+      (github.event.pull_request && (github.event_name == 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository))
+      || (github.event.issue.pull_request && contains(fromJSON('["greptile-apps[bot]", "qodo-code-review[bot]"]'), github.event.comment.user.login)))
     runs-on: ubuntu-24.04
     # One run at a time per pull request; a queued run judges it from scratch.
     concurrency:
@@ -41,6 +74,27 @@ jobs:
             .github/review-gate.json
           sparse-checkout-cone-mode: false
 
-      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+      - id: gate
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          REVIEW_GATE_MODE: ${{ vars.REVIEW_GATE_MODE }}
         with:
           script: await require('./.github/scripts/review-gate.js')({ github, context, core })
+
+      # The gate step sets `approve` to the head commit only in enforce mode, for a cleared
+      # pull request it has not approved yet. The app's token exists only in these two steps.
+      - id: app
+        if: steps.gate.outputs.approve
+        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3.0.0
+        with:
+          app-id: ${{ secrets.CUBBY_CLIENT_ID }}
+          private-key: ${{ secrets.CUBBY_PRIVATE_KEY }}
+          permission-pull-requests: write
+
+      - if: steps.gate.outputs.approve
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          COMMIT: ${{ steps.gate.outputs.approve }}
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: await require('./.github/scripts/review-gate.js').approve({ github, context }, process.env.COMMIT)
