@@ -137,7 +137,7 @@ crate.unit_tests(
 
 crate.integration_tests(
     data = glob(["tests/testdata/**"]),
-    target_compatible_with = UNIX_ONLY,
+    tests = {"ci_credentials": {"target_compatible_with": UNIX_ONLY}},
 )
 
 # Universal macOS CLI ------------------------------------------------------------------------------
