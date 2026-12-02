@@ -10,7 +10,7 @@ use mirrord_config::{
     feature::{FeatureConfig, network::incoming::IncomingMode},
     util::VecOrSingle,
 };
-use mirrord_kube::error::KubeApiError;
+use mirrord_kube::{error::KubeApiError, retry::retry_policy_from_config};
 use mirrord_operator::{
     client::{NoClientCert, OperatorAccess, OperatorApi, layered_client},
     crd::{
@@ -238,12 +238,10 @@ async fn fetch_profile(
 ) -> Result<ProfileFetchResult, CliError> {
     let (config, access) = OperatorApi::<NoClientCert>::base_client_config(layer_config).await?;
 
-    let client = layered_client(
-        config,
-        &layer_config.startup_retry,
-        access.login().is_some(),
-    )
-    .map_err(fetch_error)?;
+    let retry = retry_policy_from_config(&layer_config.startup_retry)
+        .map_err(KubeApiError::from)
+        .map_err(fetch_error)?;
+    let client = layered_client(config, retry, access.login().is_some()).map_err(fetch_error)?;
 
     let fetched = match access {
         OperatorAccess::Kubeconfig { .. } => match profile_identifier {

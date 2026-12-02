@@ -9,10 +9,12 @@
 //!
 //! Clients built by [`crate::client::layered_client`] carry this layer, switched on when they
 //! reach the operator through a login: [`crate::client::OperatorApi`]'s clients, its session
-//! clients and the CLI's kube and profile clients. Clients built elsewhere lack it: `mirrord up`,
-//! `mirrord operator setup` and the `mirrord ui` daemon do not touch branch databases, and the TUI
-//! lists branch databases with its own kubeconfig client, which does not go through a login. A
-//! TUI that reaches the operator through a login needs its client from `layered_client` too.
+//! clients and the CLI's kube and profile clients. Every session's branch databases go through
+//! `OperatorApi`, the sessions of `mirrord up`'s services included, so they work under a login.
+//! Clients built elsewhere lack the layer: the ones `mirrord up`, `mirrord operator setup` and the
+//! `mirrord ui` daemon build themselves do not touch branch databases, and the TUI lists branch
+//! databases with its own kubeconfig client, which does not go through a login. Any of these that
+//! reads or writes branch databases through a login needs its client from `layered_client` too.
 //! A subresource such as `/status` is not rerouted and gets a 404 under a login, since the
 //! operator does not serve it.
 

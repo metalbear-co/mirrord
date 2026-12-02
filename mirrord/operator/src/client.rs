@@ -17,7 +17,7 @@ use k8s_openapi::{
 use kube::{
     Api, Client, Config, Resource, ResourceExt,
     api::{ApiResource, DynamicObject, GroupVersionKind, ListParams, PostParams},
-    client::ClientBuilder,
+    client::{ClientBuilder, retry::RetryPolicy},
 };
 use login_routes::LoginRoutesLayer;
 use mirrord_analytics::{
@@ -40,7 +40,6 @@ use mirrord_config::{
         },
         split_queues::{QueueKind, QueueSplit, SplitQueuesConfig},
     },
-    retry::StartupRetryConfig,
     target::{Target, TargetDisplay},
 };
 use mirrord_kube::{
@@ -130,19 +129,20 @@ pub use queue_split_progress::temporal_mirror_warning;
 const BAGGAGE_HEADER: &str = "baggage";
 
 /// Builds a client from `config` with the layers mirrord's operator clients carry: a request
-/// buffer, retries per `startup_retry`, and, when `through_login`, the [`LoginRoutesLayer`] that
+/// buffer, retries per `retry`, and, when `through_login`, the [`LoginRoutesLayer`] that
 /// sends branch database requests to the operator's route for them. [`OperatorApi`]'s clients,
 /// its session clients and the CLI's kube and profile clients are built here, so a new one built
-/// the same way gets the reroute without remembering the layer.
+/// the same way gets the reroute without remembering the layer. Callers build `retry` from
+/// `startup_retry` themselves, so each keeps the error it reports for an invalid retry config.
 pub fn layered_client(
     config: Config,
-    startup_retry: &StartupRetryConfig,
+    retry: RetryPolicy,
     through_login: bool,
 ) -> Result<Client, KubeApiError> {
     Ok(ClientBuilder::try_from(config)
         .map_err(KubeApiError::from)?
         .with_layer(&BufferLayer::new(1024))
-        .with_layer(&RetryLayer::new(retry_policy_from_config(startup_retry)?))
+        .with_layer(&RetryLayer::new(retry))
         .with_layer(&LoginRoutesLayer::new(through_login))
         .build())
 }
@@ -507,13 +507,9 @@ impl OperatorApi<NoClientCert> {
         let login_url = access.login().map(|login| login.url.clone());
         let cluster_url = base_config.cluster_url.to_string();
 
-        let client = progress.suspend(|| {
-            layered_client(
-                base_config.clone(),
-                &config.startup_retry,
-                login_url.is_some(),
-            )
-        })?;
+        let retry = retry_policy_from_config(&config.startup_retry)?;
+        let client =
+            progress.suspend(|| layered_client(base_config.clone(), retry, login_url.is_some()))?;
 
         let operator: Result<MirrordOperatorCrd, _> =
             Api::all(client.clone()).get(OPERATOR_STATUS_NAME).await;
@@ -579,9 +575,9 @@ impl OperatorApi<NoClientCert> {
         };
         let through_login = login.is_some();
         let (config, _) = Self::client_config_with(layer_config, login).await?;
+        let retry = retry_policy_from_config(&layer_config.startup_retry)?;
 
-        layered_client(config, &layer_config.startup_retry, through_login)
-            .map_err(OperatorApiError::CreateKubeClient)
+        layered_client(config, retry, through_login).map_err(OperatorApiError::CreateKubeClient)
     }
 
     #[mirrord_macros::boxed_future]
@@ -678,8 +674,10 @@ impl OperatorApi<NoClientCert> {
             .headers
             .push((HeaderName::from_static(CLIENT_CERT_HEADER), header));
 
+        let retry = retry_policy_from_config(&layer_config.startup_retry)?;
+
         progress
-            .suspend(|| layered_client(config, &layer_config.startup_retry, through_login))
+            .suspend(|| layered_client(config, retry, through_login))
             .map_err(OperatorApiError::CreateKubeClient)
     }
 
@@ -3797,9 +3795,9 @@ impl OperatorApi<PreparedClientCert> {
         config
             .headers
             .push((HeaderName::from_static(CLIENT_CERT_HEADER), cert_header));
+        let retry = retry_policy_from_config(&layer_config.startup_retry)?;
 
-        layered_client(config, &layer_config.startup_retry, through_login)
-            .map_err(OperatorApiError::CreateKubeClient)
+        layered_client(config, retry, through_login).map_err(OperatorApiError::CreateKubeClient)
     }
 
     /// Makes a websocket connection to the target of the given [`OperatorSession`], reusing this
