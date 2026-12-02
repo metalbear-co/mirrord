@@ -45,7 +45,15 @@ load(":nextest.bzl", "rust_nextest_test")
 # A string label in these macros names a target of the repository whose BUILD file calls them, so
 # the targets of this repository and of its dependencies are `Label`s.
 
-RUSTC_FLAGS = ["-Dwarnings"] + select({
+# Line tables give backtraces file names and line numbers, and build and link faster than full debug
+# info. `-c opt` builds leave them out: their binaries are stripped, and with debug info rustc runs
+# `dsymutil` after each Apple link, which the Linux machines that build the macOS release don't have.
+LINE_TABLES_FLAGS = select({
+    Label("//bazel:fastbuild"): ["-Cdebuginfo=line-tables-only"],
+    "//conditions:default": [],
+})
+
+RUSTC_FLAGS = ["-Dwarnings"] + LINE_TABLES_FLAGS + select({
     # MSVC builds link with `lld-link`, which rejects the flag below.
     Label("@llvm//constraints/windows/abi:msvc"): [],
     # rustc links through clang with `-nodefaultlibs`, so clang warns that the llvm toolchain's

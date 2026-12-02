@@ -6,6 +6,12 @@ load("@rules_python//python:py_test.bzl", "py_test")
 load(":compatibility.bzl", "LINUX_ONLY")
 
 config_setting(
+    name = "fastbuild",
+    values = {"compilation_mode": "fastbuild"},
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
     name = "opt",
     values = {"compilation_mode": "opt"},
     visibility = ["//visibility:public"],
