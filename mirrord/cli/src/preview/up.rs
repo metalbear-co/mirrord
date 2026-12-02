@@ -44,8 +44,8 @@ use mirrord_up::{
 
 use super::{
     PreparedPreview, StopMode, create_preview_api, load_manifests, manifest_sources,
-    preview_namespace, preview_stop, report_local_feature_gate, sync, sync::ServiceSync,
-    sync_task_error,
+    preview_branch_feature, preview_namespace, preview_stop, report_local_feature_gate, sync,
+    sync::ServiceSync, sync_task_error,
 };
 use crate::{
     config::{
@@ -476,8 +476,13 @@ async fn prepare_service(
         let (branchable, off): (Vec<_>, Vec<_>) = response
             .entries
             .iter()
-            .zip(resolved.entries.iter().map(required_branching_feature))
-            .partition(|(_, feature)| feature.is_none_or(|feature| supported.contains(&feature)));
+            .zip(resolved.entries.iter().map(|entry| {
+                required_branching_feature(entry)
+                    .into_iter()
+                    .chain(preview_branch_feature(entry))
+                    .find(|feature| supported.contains(feature).not())
+            }))
+            .partition(|(_, feature)| feature.is_none());
 
         if off.is_empty().not() {
             if default_db_branches.not() {

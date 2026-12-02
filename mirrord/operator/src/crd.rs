@@ -1018,6 +1018,14 @@ pub enum NewOperatorFeature {
 
     ServerlessSessionsManager,
 
+    /// The operator-hosted sessions-manager reads `x-mirrord-subscription-options` on the
+    /// assignments subscriptions: it selects a serverless task by the tags of its AWS Batch job,
+    /// pins a session's later connections to the task its first one reached, lets `mirrord up`
+    /// watch every matching task, and replaces a task's own code with a developer's local
+    /// process. Gated so the CLI fails fast: an older operator ignores the header and pairs the
+    /// session with any task of the service.
+    ServerlessTaskSelection,
+
     /// Reporting is available on Free so locally rejected demand can be observed without granting
     /// permission to use the rejected feature.
     LicenseGateReporting,
@@ -1116,6 +1124,12 @@ pub enum NewOperatorFeature {
     /// operator, which is the only way a CLI logged in through SSO reaches them.
     PreviewSessionRoutes,
 
+    /// This operator's `PreviewSession` CRD carries `spec.dbBranching.genericBranchNames`, and
+    /// the operator points a preview's connection env at those branches. An older CRD drops the
+    /// field, so the preview would silently keep the source database, and the stored spec would
+    /// never match the one the CLI proposes, so a rerun could never reuse the preview.
+    PreviewGenericDbBranches,
+
     /// This variant is what a client sees when the operator includes a feature the client is not
     /// yet aware of, because it was introduced in a version newer than the client's.
     #[schemars(skip)]
@@ -1189,8 +1203,11 @@ impl NewOperatorFeature {
             | Self::PreviewCodeSync
             | Self::PreviewSpecResources
             | Self::PreviewWake
-            | Self::PreviewSessionRoutes => Some("feature.preview"),
-            Self::LabelTargeting | Self::ServerlessSessionsManager => Some("target.path"),
+            | Self::PreviewSessionRoutes
+            | Self::PreviewGenericDbBranches => Some("feature.preview"),
+            Self::LabelTargeting
+            | Self::ServerlessSessionsManager
+            | Self::ServerlessTaskSelection => Some("target.path"),
             Self::SsoLogin => Some("sso"),
             Self::MultiClusterPrimary
             | Self::MultiClusterRemote
@@ -1294,6 +1311,9 @@ impl Display for NewOperatorFeature {
             NewOperatorFeature::PreviewSessionRoutes => {
                 "preview sessions served by the operator API"
             }
+            NewOperatorFeature::PreviewGenericDbBranches => {
+                "generic DB branches in preview environments"
+            }
             NewOperatorFeature::MultiClusterQueueSplitRole => {
                 "one consumer cluster for multi-cluster queue splitting"
             }
@@ -1325,6 +1345,7 @@ impl Display for NewOperatorFeature {
                 "db_branches resolved from the target's MirrordSplitConfig"
             }
             NewOperatorFeature::ServerlessSessionsManager => "serverless sessions-manager",
+            NewOperatorFeature::ServerlessTaskSelection => "serverless task selection",
             NewOperatorFeature::SsoLogin => "SSO login",
             NewOperatorFeature::KafkaBranching => "Kafka branching",
             NewOperatorFeature::DbBranchSecretManagerExtract => {
@@ -1429,8 +1450,12 @@ impl NewOperatorFeature {
             NewOperatorFeature::KafkaBranching => {
                 &["operator.kafkaSplitting", "operator.kafkaBranching"]
             }
+            NewOperatorFeature::PreviewGenericDbBranches => {
+                &["operator.previewEnv", "operator.genericBranching"]
+            }
             NewOperatorFeature::DbBranchDedicatedNamespace => &["operator.dbBranchNamespaces"],
-            NewOperatorFeature::ServerlessSessionsManager => &["operator.sessionsManager"],
+            NewOperatorFeature::ServerlessSessionsManager
+            | NewOperatorFeature::ServerlessTaskSelection => &["operator.sessionsManager"],
             NewOperatorFeature::SsoLogin => &["sso.enabled"],
             NewOperatorFeature::ProxyApi
             | NewOperatorFeature::ProfileRoutes
