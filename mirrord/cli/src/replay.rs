@@ -277,11 +277,38 @@ fn url_encoded(text: &str) -> String {
 /// credential.
 const CLIENT_BUILD_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Kube clients by kubeconfig and context.
-type OperatorClients = HashMap<(Option<String>, Option<String>), Client>;
+/// Everything that [`build_client`] reads from a session, so that sessions share a cached client
+/// only when they would build the same one.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ClientKey {
+    kubeconfig: Option<String>,
+    context: Option<String>,
+    accept_invalid_certificates: Option<bool>,
+    baggage: Option<String>,
+}
 
-/// Kube clients for the operators that serve `queuereplays`, by kubeconfig and context, so that
-/// the Replay tab of `mirrord ui` doesn't run the auth plugin of the kubeconfig on every poll.
+impl ClientKey {
+    fn new(info: &SessionInfo) -> Self {
+        Self {
+            kubeconfig: info.kubeconfig.clone(),
+            context: info.context.clone(),
+            accept_invalid_certificates: info
+                .config
+                .get("accept_invalid_certificates")
+                .and_then(Value::as_bool),
+            baggage: info
+                .config
+                .get("baggage")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        }
+    }
+}
+
+type OperatorClients = HashMap<ClientKey, Client>;
+
+/// Kube clients for the operators that serve `queuereplays`, so that the Replay tab of
+/// `mirrord ui` doesn't run the auth plugin of the kubeconfig on every poll.
 static OPERATOR_CLIENTS: LazyLock<Mutex<OperatorClients>> = LazyLock::new(Default::default);
 
 /// Sends `request` to the operator of the session `info`, with the kubeconfig, context and
@@ -290,7 +317,7 @@ async fn operator_request<T: DeserializeOwned>(
     info: &SessionInfo,
     request: Request<Vec<u8>>,
 ) -> CliResult<T> {
-    let client = operator_client(info).await?;
+    let client = operator_client(ClientKey::new(info)).await?;
     let text = client
         .request_text(request)
         .await
@@ -303,15 +330,13 @@ async fn operator_request<T: DeserializeOwned>(
     serde_json::from_str(&text).map_err(|error| CliError::Replay(error.to_string()))
 }
 
-/// A client for the operator of the session `info`, once the operator says that it serves
-/// `queuereplays`.
-async fn operator_client(info: &SessionInfo) -> CliResult<Client> {
-    let key = (info.kubeconfig.clone(), info.context.clone());
+/// A client built for `key`, once its operator says that it serves `queuereplays`.
+async fn operator_client(key: ClientKey) -> CliResult<Client> {
     if let Some(client) = lock_clients().get(&key).cloned() {
         return Ok(client);
     }
 
-    let client = tokio::time::timeout(CLIENT_BUILD_TIMEOUT, build_client(info))
+    let client = tokio::time::timeout(CLIENT_BUILD_TIMEOUT, build_client(&key))
         .await
         .map_err(|_| {
             CliError::Replay(format!(
@@ -332,15 +357,15 @@ async fn operator_client(info: &SessionInfo) -> CliResult<Client> {
     Ok(client)
 }
 
-async fn build_client(info: &SessionInfo) -> CliResult<Client> {
+async fn build_client(key: &ClientKey) -> CliResult<Client> {
     let error = |error: &dyn std::fmt::Display| CliError::Replay(error.to_string());
     let options = KubeConfigOptions {
-        context: info.context.clone(),
+        context: key.context.clone(),
         ..Default::default()
     };
 
     // The session read this kubeconfig, which can list several files, like `KUBECONFIG`.
-    let mut config = match &info.kubeconfig {
+    let mut config = match &key.kubeconfig {
         Some(paths) => {
             let mut files = std::env::split_paths(paths)
                 .filter(|path| !path.as_os_str().is_empty())
@@ -357,23 +382,15 @@ async fn build_client(info: &SessionInfo) -> CliResult<Client> {
                 .await
                 .map_err(|e| error(&e))?
         }
-        None => create_kube_config(None, None::<&str>, info.context.clone())
+        None => create_kube_config(None, None::<&str>, key.context.clone())
             .await
             .map_err(|e| error(&e))?,
     };
 
-    if let Some(accept) = info
-        .config
-        .get("accept_invalid_certificates")
-        .and_then(Value::as_bool)
-    {
+    if let Some(accept) = key.accept_invalid_certificates {
         config.accept_invalid_certs = accept;
     }
-    add_baggage_header(
-        &mut config,
-        info.config.get("baggage").and_then(Value::as_str),
-    )
-    .map_err(|e| error(&e))?;
+    add_baggage_header(&mut config, key.baggage.as_deref()).map_err(|e| error(&e))?;
 
     Client::try_from(config).map_err(|e| error(&e))
 }
@@ -661,5 +678,33 @@ mod tests {
 
         assert_eq!(json, r#""a\u007fb\u009bc\u202ed\u001be""#);
         assert_eq!(serde_json::from_str::<String>(&json).unwrap(), text);
+    }
+
+    #[test]
+    fn client_key_tells_apart_sessions_with_other_certificate_checks_or_baggage() {
+        let info = |config: Value| SessionInfo {
+            session_id: "session".to_owned(),
+            key: None,
+            target: "targetless".to_owned(),
+            namespace: None,
+            context: Some("staging".to_owned()),
+            kubeconfig: Some("/home/user/.kube/config".to_owned()),
+            started_at: String::new(),
+            mirrord_version: String::new(),
+            is_operator: true,
+            processes: Vec::new(),
+            port_subscriptions: Vec::new(),
+            config,
+        };
+
+        let plain = ClientKey::new(&info(serde_json::json!({})));
+        let insecure = ClientKey::new(&info(
+            serde_json::json!({ "accept_invalid_certificates": true }),
+        ));
+        let baggage = ClientKey::new(&info(serde_json::json!({ "baggage": "user=a" })));
+
+        assert_ne!(plain, insecure);
+        assert_ne!(plain, baggage);
+        assert_eq!(plain, ClientKey::new(&info(serde_json::json!({}))));
     }
 }
