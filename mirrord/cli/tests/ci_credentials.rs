@@ -229,6 +229,7 @@ impl Fixture {
             "port-forward",
             "--config-file",
             "mirrord.toml",
+            "--disable-version-check",
             "-L",
             "127.0.0.1:80",
         ]);
@@ -418,7 +419,7 @@ async fn malformed_ci_key_does_not_fall_back_to_ordinary_credentials(#[case] api
 #[tokio::test]
 async fn port_forward_uses_ci_key_only_when_provided(#[case] with_key: bool) {
     let fixture = Fixture::new(json!({
-        "supported_features": ["ExtendableUserCredentials", "KeylessCi"]
+        "supported_features": ["ExtendableUserCredentials"]
     }))
     .await;
     let key_pair = KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
@@ -442,7 +443,7 @@ async fn port_forward_uses_ci_key_only_when_provided(#[case] with_key: bool) {
 
     let requests = fixture.requests.lock().await;
     assert!(requests.unexpected.is_empty(), "{:?}", requests.unexpected);
-    let [(_, sent_certificate)] = requests.connections.as_slice() else {
+    let [(ci_info, sent_certificate)] = requests.connections.as_slice() else {
         panic!("expected one connection: {:?}", requests.connections);
     };
     if with_key {
@@ -451,5 +452,6 @@ async fn port_forward_uses_ci_key_only_when_provided(#[case] with_key: bool) {
     } else {
         assert_eq!(requests.credential_kinds, ["regular"]);
         assert_eq!(Some(sent_certificate), requests.issued_certificate.as_ref());
+        assert!(ci_info.is_null(), "{ci_info}");
     }
 }
