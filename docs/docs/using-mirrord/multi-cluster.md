@@ -213,7 +213,7 @@ Everything else behaves the same in both modes. Previews do not read [`consumerC
 
 A preview with [code sync](../use-cases/preview-environments-code-sync.md) gets its code on the Default cluster: the Primary relays `mirrord preview sync` to that cluster's pod. With `replicas`, the preview's pods on the other workload clusters fetch the code from that pod, and start once the first sync has landed there.
 
-Code sync to replicas needs mirrord operator `3.240.0` or later, with operator Helm chart `3.240.0` or later, on the Primary and on every workload cluster. Until then, a preview with code sync runs its pods on the Default cluster only, in `replicas` mode too. The `operator.metalbear.co/preview-replicas-degraded` annotation of the preview's `PreviewSession` on the Primary says why. When a workload cluster's operator is too old, it names that cluster. Before the first sync, it says the code hasn't reached the Default cluster yet, which is expected.
+Code sync to replicas needs mirrord operator `3.241.0` or later, with operator Helm chart `3.241.0` or later, on the Primary and on every workload cluster. Until then, a preview with code sync runs its pods on the Default cluster only, in `replicas` mode too. The `operator.metalbear.co/preview-replicas-degraded` annotation of the preview's `PreviewSession` on the Primary says why. When a workload cluster's operator is too old, it names that cluster. Before the first sync, it says the code hasn't reached the Default cluster yet, which is expected.
 
 Replicas on other clusters reach the branch database through a tunnel between the operators, initiated by the Primary. Workload clusters need no route to the Default cluster, and no cluster credentials are ever placed in your namespaces.
 

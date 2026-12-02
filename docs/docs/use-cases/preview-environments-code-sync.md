@@ -23,9 +23,9 @@ This feature is available to users on the Enterprise pricing plan.
 * A StorageClass for the code volume. On a cluster without a default StorageClass, your administrator sets one in the Helm values, or stores the code on an `emptyDir` instead (see [Operator Setup](#operator-setup)).
 * Linux or macOS for the CLI.
 * An image that can run your code. By default, the preview runs the image of the target's container, so that image needs the tools that your `prepare` and `run` commands use, such as `node` and `npm`.
-* One preview pod per cluster. Leave `feature.preview.replicas` at `1`, the default.
+* One preview pod per cluster. Leave `feature.preview.replicas`, the number of preview pods, at `1`, the default.
 * A target other than a CronJob.
-* On a [multi-cluster](../using-mirrord/multi-cluster-setup.md) operator, mirrord `3.293.0` or later, and mirrord operator `3.240.0` or later with operator Helm chart `3.240.0` or later on the Primary and on the Default cluster, which runs the preview pod that your code is synced to. In the `replicas` [preview mode](../using-mirrord/multi-cluster.md#preview-environments-in-multi-cluster), the preview's pods on the other workload clusters get the code from that pod, which needs those versions on every workload cluster too.
+* On a [multi-cluster](../using-mirrord/multi-cluster-setup.md) operator, mirrord `3.294.0` or later, and mirrord operator `3.241.0` or later with operator Helm chart `3.241.0` or later on the Primary and on the Default cluster, which runs the preview pod that your code is synced to. When `operator.multiCluster.preview.mode` is `replicas` (see [preview modes](../using-mirrord/multi-cluster.md#preview-environments-in-multi-cluster)), the preview's pods on the other workload clusters get the code from that pod, which needs those versions on every workload cluster too. The Kubernetes and StorageClass requirements above apply to every cluster that runs a preview pod.
 
 ## Examples
 
