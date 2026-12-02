@@ -387,7 +387,7 @@ In the Topic/Subscription model, the operator creates one subscription on your t
    * `mirrord-s-*` subscriptions older than a minute that accept every message, which is how frameworks like MassTransit and NServiceBus recreate a subscription they could not find, or that have no rule left. They lose the accept-all rule and get the 5-minute expiry.
    * the subscriptions and temporary queues it created itself. It recognizes them by the `UserMetadata` it writes on them, `mirrord-operator cluster=<id> operator=<marker>`, and gives them the 5-minute expiry.
 
-   It leaves alone anything another operator marked, since that may be one of its live sessions.
+   It leaves alone anything another operator marked, since that may be one of its live sessions. That includes leftovers of an operator that no longer runs while the Service Bus namespace stays, such as one on a replaced cluster or one reinstalled with a different `OPERATOR_ISOLATION_MARKER`. Delete those by hand.
 
 The operator sets an expiry instead of deleting, because a framework that is still running would recreate a missing subscription or queue with its own long expiry, outside anything the operator tracks.
 
