@@ -17,23 +17,41 @@ export interface UseQueueReplay {
   loadError: string | null
   /** The message being published again, if any. */
   sendingId: number | null
-  sendError: { id: number; detail: string } | null
+  sendError: PublishError | null
   send: (id: number) => Promise<void>
 }
 
+/** Why publishing message `id` again failed. */
+export interface PublishError {
+  id: number
+  detail: string
+}
+
 /**
- * The message that each session publishes again, by session id. Kept outside the hook, so that a
- * publish that still runs when its session is shown again keeps the other publishes off.
+ * The message that each session publishes again, and why its last publish failed, by session id.
+ * Kept outside the hook, so that a session shown again still has its publish that runs, which
+ * keeps the other publishes off, and the outcome of one that ended while it was hidden.
  */
 const publishing = new Map<string, number>()
+const publishErrors = new Map<string, PublishError>()
 const publishingListeners = new Set<() => void>()
+
+function notifyPublishing() {
+  publishingListeners.forEach((listener) => {
+    listener()
+  })
+}
 
 function setPublishing(sessionId: string, id: number | null) {
   if (id === null) publishing.delete(sessionId)
   else publishing.set(sessionId, id)
-  publishingListeners.forEach((listener) => {
-    listener()
-  })
+  notifyPublishing()
+}
+
+function setPublishError(sessionId: string, error: PublishError | null) {
+  if (error === null) publishErrors.delete(sessionId)
+  else publishErrors.set(sessionId, error)
+  notifyPublishing()
 }
 
 function subscribePublishing(listener: () => void) {
@@ -57,10 +75,6 @@ export function useQueueReplay(
 ): UseQueueReplay {
   const [messages, setMessages] = useState<KeptQueueMessage[]>([])
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [sendError, setSendError] = useState<{
-    id: number
-    detail: string
-  } | null>(null)
 
   // Counts the session switches, so that an answer for a session that was left, even one that
   // is shown again, changes nothing.
@@ -77,7 +91,6 @@ export function useQueueReplay(
     shownRef.current = ''
     setMessages([])
     setLoadError(null)
-    setSendError(null)
   }, [sessionId])
 
   const load = useCallback(async (): Promise<boolean> => {
@@ -133,14 +146,13 @@ export function useQueueReplay(
       const visit = visitRef.current
       const left = () => visitRef.current !== visit
       setPublishing(sessionId, id)
-      setSendError(null)
+      setPublishError(sessionId, null)
       try {
         await api.replayQueueMessage(sessionId, id)
         if (left()) return
         await load()
       } catch (err) {
-        if (left()) return
-        setSendError({ id, detail: message(err) })
+        setPublishError(sessionId, { id, detail: message(err) })
       } finally {
         setPublishing(sessionId, null)
       }
@@ -151,6 +163,11 @@ export function useQueueReplay(
   const sendingId = useSyncExternalStore(
     subscribePublishing,
     () => publishing.get(sessionId) ?? null,
+  )
+
+  const sendError = useSyncExternalStore(
+    subscribePublishing,
+    () => publishErrors.get(sessionId) ?? null,
   )
 
   return { messages, loadError, sendingId, sendError, send }
