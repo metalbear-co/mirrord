@@ -141,7 +141,7 @@ Once the IDE has read your logins, after a session or one of these actions, it a
 
 When a session needs a login that expired, the IDE shows the message from [When a login expires](#when-a-login-expires) with a **Log in** action that logs you in to that Operator again. Start the session again once you are logged in.
 
-This needs mirrord `3.293.0` or later, with the VS Code extension `3.76.0` or the IntelliJ plugin `3.84.0` or later.
+This needs mirrord `3.294.0` or later, with the VS Code extension `3.76.0` or the IntelliJ plugin `3.84.0` or later.
 
 ## Where logins are kept
 
