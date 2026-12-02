@@ -68,7 +68,7 @@ File-based licenses (`.pem` certificates) are not supported for Team subscriptio
 
 ## Telemetry
 
-Team and Free licenses require telemetry, which is used for seat tracking and subscription management. On the Enterprise plan, it's optional. See [What data does the mirrord Operator send to MetalBear cloud?](security.md#what-data-does-the-mirrord-operator-send-to-metalbear-cloud).
+Team and Free licenses require telemetry, which is used for seat tracking, subscription management, and monitoring Operator stability between releases. On the Enterprise plan, it's optional. See [What data does the mirrord Operator send to MetalBear cloud?](security.md#what-data-does-the-mirrord-operator-send-to-metalbear-cloud).
 
 ## Sessions
 
