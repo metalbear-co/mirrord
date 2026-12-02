@@ -269,44 +269,75 @@ impl<'a, P: Progress> QueueSplitProgress<'a, P> {
 /// Warnings due for the held queues of the session's `own` splits, keyed so the caller prints
 /// each hold once. A multi-cluster session has one split per cluster, each holding its own
 /// buffers; when two clusters hold the same queue for the same task kind, the key folds them
-/// into one warning, which names the full queue of the cluster listed last.
+/// into one warning, which names every full queue and whose it is, since the clusters can
+/// wait on different workers.
 fn held_queue_warnings(
     listed: &[QueueSplit],
     own: &[&QueueSplit],
 ) -> BTreeMap<HeldQueueKey, String> {
-    own.iter()
-        .flat_map(|split| {
-            split
-                .status
-                .iter()
-                .flat_map(|status| &status.held_queues)
-                .map(move |held| (split, held))
-        })
-        .map(|(split, held)| {
-            let key = (held.id.clone(), held.task_kind.clone());
+    let mut waits = BTreeMap::<HeldQueueKey, Vec<(&QueueSplitHeldQueue, String)>>::new();
+    for split in own {
+        for held in split.status.iter().flat_map(|status| &status.held_queues) {
             let owner = full_queue_owner(held, &split.spec, listed);
-            (key, held_queue_warning(held, &owner))
-        })
+            waits
+                .entry((held.id.clone(), held.task_kind.clone()))
+                .or_default()
+                .push((held, owner));
+        }
+    }
+
+    waits
+        .into_iter()
+        .filter_map(|(key, waits)| Some((key, held_queue_warning(&waits)?)))
         .collect()
 }
 
-/// Warning printed when the operator has paused `held.queue`, with `owner` saying whose queue
-/// the hold waits on, see [`full_queue_owner`]. An operator that does not say when the hold
-/// started leaves the time out.
-fn held_queue_warning(held: &QueueSplitHeldQueue, owner: &str) -> String {
-    let since = held
-        .since
-        .as_ref()
+/// Warning printed when the operator has paused a task queue, from every report of that hold:
+/// each full queue with `owner` saying whose it is, see [`full_queue_owner`], and the earliest
+/// start time. An operator that does not say when the hold started leaves the time out. `None`
+/// when there is no report.
+fn held_queue_warning(waits: &[(&QueueSplitHeldQueue, String)]) -> Option<String> {
+    let (held, _) = waits.first()?;
+    let since = waits
+        .iter()
+        .filter_map(|(held, _)| held.since.as_ref())
+        .min_by_key(|since| since.0)
         .map(|since| format!(" since {}", since.0))
         .unwrap_or_default();
-    format!(
-        "Temporal task queue `{queue}` is paused for {kind} tasks{since}: the buffer of \
-         {owner} (`{full}`) is full, so no session on this task queue gets new {kind} tasks \
-         until that buffer has room again",
+
+    let mut by_owner = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for (held, owner) in waits {
+        by_owner
+            .entry(owner.as_str())
+            .or_default()
+            .insert(held.full_queue.as_str());
+    }
+    let several = by_owner.len() > 1 || by_owner.values().any(|queues| queues.len() > 1);
+    let full = by_owner
+        .iter()
+        .map(|(owner, queues)| {
+            let queues = queues
+                .iter()
+                .map(|queue| format!("`{queue}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{owner} ({queues})")
+        })
+        .collect::<Vec<_>>()
+        .join(" and ");
+    let (buffers, are, room) = if several {
+        ("buffers", "are", "those buffers have")
+    } else {
+        ("buffer", "is", "that buffer has")
+    };
+
+    Some(format!(
+        "Temporal task queue `{queue}` is paused for {kind} tasks{since}: the {buffers} of \
+         {full} {are} full, so no session on this task queue gets new {kind} tasks until \
+         {room} room again",
         queue = held.queue,
         kind = held.task_kind,
-        full = held.full_queue,
-    )
+    ))
 }
 
 /// Describes who reads the virtual queue `held` waits on, so the user knows whose worker has to
@@ -757,9 +788,10 @@ mod tests {
     }
 
     /// A multi-cluster session has one split per workload cluster, and each cluster holds the
-    /// task queue on its own buffer, so the two splits report the same hold with different full
-    /// queues. The key folds them into one warning, which names the full queue of the cluster
-    /// listed last, and a hold the operator reports without a start time is still warned about.
+    /// task queue on its own buffer, so the splits report the same hold with different full
+    /// queues, which can belong to different workers. The key folds them into one warning that
+    /// names every full queue and whose it is, with the earliest start time, and a hold the
+    /// operator reports without a start time does not drop the time the other cluster gave.
     #[test]
     fn holds_from_two_clusters_fold_into_one_warning() {
         let east = split_of(
@@ -778,23 +810,53 @@ mod tests {
             QueueSplitStatus {
                 phase: "Ready".to_owned(),
                 tmp_queues: vec![tmp_queue("workload", "mirrord-tmp-west-order-checkout")],
-                held_queues: vec![QueueSplitHeldQueue {
-                    since: None,
-                    ..held("workflow", "mirrord-tmp-west-order-checkout")
-                }],
+                held_queues: vec![
+                    QueueSplitHeldQueue {
+                        since: None,
+                        ..held("workflow", "mirrord-tmp-west-order-checkout")
+                    },
+                    held("activity", "mirrord-tmp-c3d4-order-checkout"),
+                ],
                 ..Default::default()
             },
         );
-        let listed = vec![east.clone(), west.clone()];
+        let north = split_of(
+            "A1B2",
+            "me",
+            QueueSplitStatus {
+                phase: "Ready".to_owned(),
+                held_queues: vec![held("activity", "mirrord-tmp-north-order-checkout")],
+                ..Default::default()
+            },
+        );
+        let theirs = split_of(
+            "C3D4",
+            "colleague",
+            QueueSplitStatus {
+                phase: "Ready".to_owned(),
+                tmp_queues: vec![tmp_queue("session", "mirrord-tmp-c3d4-order-checkout")],
+                ..Default::default()
+            },
+        );
+        let listed = vec![east.clone(), west.clone(), north.clone(), theirs];
 
-        let warnings = held_queue_warnings(&listed, &[&east, &west]);
-        assert_eq!(warnings.len(), 1);
+        let warnings = held_queue_warnings(&listed, &[&east, &west, &north]);
+        assert_eq!(warnings.len(), 2);
         assert_eq!(
             warning(&warnings, "workflow"),
-            "Temporal task queue `order-checkout` is paused for workflow tasks: the buffer of \
-             the queue the deployed workload reads from (`mirrord-tmp-west-order-checkout`) is \
-             full, so no session on this task queue gets new workflow tasks until that buffer \
-             has room again"
+            "Temporal task queue `order-checkout` is paused for workflow tasks since \
+             2026-11-28T10:15:02Z: the buffers of the queue the deployed workload reads from \
+             (`mirrord-tmp-east-order-checkout`, `mirrord-tmp-west-order-checkout`) are full, so \
+             no session on this task queue gets new workflow tasks until those buffers have \
+             room again"
+        );
+        assert_eq!(
+            warning(&warnings, "activity"),
+            "Temporal task queue `order-checkout` is paused for activity tasks since \
+             2026-11-28T10:15:02Z: the buffers of a virtual task queue \
+             (`mirrord-tmp-north-order-checkout`) and the queue of session C3D4 of colleague \
+             (`mirrord-tmp-c3d4-order-checkout`) are full, so no session on this task queue \
+             gets new activity tasks until those buffers have room again"
         );
     }
 
