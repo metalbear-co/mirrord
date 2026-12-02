@@ -127,11 +127,14 @@ pub(crate) async fn resolve_layer_config(
     Ok(config)
 }
 
-/// Removes `HTTP_PROXY` and `https_proxy` from the environment
+/// Sets `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` (in any case) to an empty string.
 pub(crate) fn remove_proxy_env() {
     for (key, _val) in std::env::vars() {
         let lower_key = key.to_lowercase();
-        if lower_key == "http_proxy" || lower_key == "https_proxy" {
+        if matches!(
+            lower_key.as_str(),
+            "http_proxy" | "https_proxy" | "all_proxy"
+        ) {
             // we set instead of unset since this way extension
             // will be able to propogate it as well.
             // TODO: Audit that the environment access only happens in single-threaded code.
