@@ -30,10 +30,14 @@ A topic with duplicate detection can't be split: the re-published copies keep th
 
 In both models, if the filters defined by two users both match some message, one of the users will receive the message at random.
 
-From mirrord operator `3.241.0`, the temporary queues and per-session subscriptions require sessions when the queue or subscription they stand in for does; their other settings are Service Bus's defaults. The operator's own temporary subscription that captures incoming messages in the Topic/Subscription model never requires sessions. So queues and subscriptions that require sessions can be split: messages keep their session id, and the messages of each session keep their order. In the queue model, the operator forwards up to 8 sessions of a queue at once; see [Per-queue options](azure-service-bus.md#per-queue-options).
+From mirrord operator `3.241.0`, the temporary queues and per-session subscriptions require sessions when the queue or subscription they stand in for does; their other settings are Service Bus's defaults. The operator's own temporary subscription that captures incoming messages in the Topic/Subscription model never requires sessions. So queues and subscriptions that require sessions can be split: messages keep their session id, and the messages of each session keep their order within each reader. The operator routes each message on its own, so a session whose messages match different filters is spread over several readers; a filter on a property that stays the same within a session, or on `session_id` in a `jq_filter` (mirrord operator `3.241.0` or later), keeps each session with one reader. In the queue model, the operator forwards up to 8 sessions of a queue at once; see [Per-queue options](azure-service-bus.md#per-queue-options).
 
 {% hint style="info" %}
 Session state is not copied: the temporary queues and subscriptions start without it.
+{% endhint %}
+
+{% hint style="warning" %}
+End the splits of queues and subscriptions that require sessions before you downgrade the operator below `3.241.0`: an older operator can delete such a split's temporary queue with the messages still unread in it.
 {% endhint %}
 
 The diagram below shows the two-pass routing used by the Topic/Subscription model: the operator first reads raw messages from a temporary ingest subscription, stamps a routing marker, and re-publishes each copy to the same topic, where native subscription rules deliver it to the matching session subscription or to the deployed application.
@@ -307,7 +311,7 @@ queues:
 
 Options for a single queue live in a `MirrordPropertyList` referenced by the queue entry's `queueConfig`, resolved like `clientConfig`:
 
-* `max_concurrent_sessions` - for a queue that requires sessions, how many of its sessions the operator forwards at once, each on a connection of its own. An integer from `1` to `100`; defaults to `8`. A larger value is capped at `100`, and an invalid one is ignored, with a warning in the operator logs. The operator reads it only for queues that require sessions. Requires mirrord operator `3.241.0` or later.
+* `max_concurrent_sessions` - for a queue that requires sessions, how many of its sessions the operator forwards at once, each on a connection of its own, plus up to as many for sending. An integer from `1` to `100`; defaults to `8`. A larger value is capped at `100`, and an invalid one is ignored, with a warning in the operator logs. The operator reads it only for queues that require sessions. Requires mirrord operator `3.241.0` or later.
 
   The operator holds each session until it goes quiet: it releases the session once a receive comes back without a message after waiting for one (at most 5 seconds), when receiving from it or renewing its lock fails, or when no splitting session needs the queue anymore. There is no maximum time it holds a busy session, so with more sessions receiving messages without pause than `max_concurrent_sessions`, the others wait until one goes quiet. Raise `max_concurrent_sessions` if that happens.
 
