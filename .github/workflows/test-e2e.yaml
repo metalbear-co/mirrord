@@ -198,10 +198,11 @@ jobs:
       - uses: ./.github/actions/provide-ci-runner
         with:
           built: ${{ inputs.runner_image_built }}
+      # The IPv6 tests never open the UI, so the CLI embeds no frontend build.
       - name: Build the mirrord CLI
         uses: ./.github/actions/run-in-ci-runner
         with:
-          command: cargo xtask build-cli
+          command: cargo xtask build-cli --no-ui
       # Same artifact-polling dance as the main e2e job - the agent image is built by a
       # sibling job running concurrently with this one.
       - name: download image
