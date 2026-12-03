@@ -791,13 +791,14 @@ async fn a_push_into_a_pod_without_a_supervisor_counts_as_handled_once_applied()
     let mut operator = next_connection(&mut operators).await;
     operator.pair_and_apply(1).await;
 
-    let applied = *tokio::time::timeout(
+    let applied = tokio::time::timeout(
         FRAME_TIMEOUT,
         activity.wait_for(|activity| activity.first_push.is_some()),
     )
     .await
     .expect("the push wasn't applied in time")
-    .unwrap();
+    .unwrap()
+    .clone();
     assert_eq!(applied.first_push, Some(1));
     assert_eq!(applied.handled, Some(1));
 
