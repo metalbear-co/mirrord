@@ -83,18 +83,34 @@ jobs:
       - run: python -m pip install --break-system-packages flask fastapi uvicorn[standard]
       # setup-go resolves "1.25" to the newest 1.25 patch in the runner's tool cache, so those patch
       # versions go into the Go apps' cache key. The image version doesn't: images roll out over
-      # days, and runs alternating between two images would miss on every switch. The filter below
-      # lists the same Go versions as the setup-go steps; change them together.
+      # days, and runs alternating between two images would miss on every switch.
+      #
+      # A version missing from the tool cache is one setup-go downloads, which the key wouldn't name,
+      # so then the job skips the cache and builds. The list below matches the setup-go steps; change
+      # them together.
       - name: Go versions on the runner
         id: go-versions
         run: |
-          $versions = Get-ChildItem (Join-Path $env:RUNNER_TOOL_CACHE "go") -Directory |
-            ForEach-Object Name | Where-Object { $_ -match '^1\.(25|26|27)\.' } | Sort-Object
+          $toolCache = Join-Path $env:RUNNER_TOOL_CACHE "go"
+          $installed = @(Get-ChildItem $toolCache -Directory -ErrorAction SilentlyContinue | ForEach-Object Name)
+          $versions = @()
+          $missing = @()
+          foreach ($minor in "1.25", "1.26", "1.27") {
+            $found = @($installed -like "$minor.*" | Sort-Object)
+            if ($found) { $versions += $found } else { $missing += $minor }
+          }
           "versions=$($versions -join '-')" >> $env:GITHUB_OUTPUT
+          if ($missing) {
+            "::notice::The runner's tool cache lacks Go $($missing -join ', '), so the Go apps cache is skipped."
+            "cacheable=false" >> $env:GITHUB_OUTPUT
+          } else {
+            "cacheable=true" >> $env:GITHUB_OUTPUT
+          }
       # The tests run only the built `*.go_test_app` binaries, never the Go toolchain, so a hit
       # skips Go entirely (about 3 minutes). The key covers everything a build reads.
       - name: Go apps cache
         id: go-cache
+        if: steps.go-versions.outputs.cacheable == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mirrord/layer-tests/tests/**/*.go_test_app
@@ -135,7 +151,7 @@ jobs:
       # Saved right after the builds, so a test failing later in the job doesn't lose them. At
       # about 56 MB, saving it from every branch costs the repo's cache storage little.
       - name: Save Go apps cache
-        if: steps.go-cache.outputs.cache-hit != 'true'
+        if: steps.go-versions.outputs.cacheable == 'true' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mirrord/layer-tests/tests/**/*.go_test_app
