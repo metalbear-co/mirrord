@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -23,6 +24,8 @@
 ///    position moves by one page.
 /// 4. The whole file, with and without an offset, reading the pipe empty after every call. Checks
 ///    that what comes out of the pipe matches the file byte for byte.
+/// 5. From a stream socket, which cannot seek, into a pipe with one free page. Checks that one page
+///    is sent and the rest stays in the socket, so pipe and socket together give back the payload.
 ///
 /// The pipe is filled one page at a time, so freeing one page leaves exactly one page of room.
 /// Only Linux accepts a pipe as the `sendfile` output, so elsewhere the app does nothing.
@@ -160,6 +163,34 @@ static void copy_whole_file(int source, int pipe_read, int pipe_write, unsigned 
   free(received);
 }
 
+static void partial_socket_to_pipe(int pipe_read, int pipe_write, unsigned char *chunk)
+{
+  int sockets[2];
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+  assert(write(sockets[0], source_data, 2 * page) == (ssize_t)(2 * page));
+  fill_pipe_but_one_page(pipe_read, pipe_write, chunk);
+
+  ssize_t result = sendfile(pipe_write, sockets[1], NULL, 2 * page);
+
+  // The sent page is the last one in the pipe, so it is what the drain leaves in `received`.
+  unsigned char *received = malloc(2 * page);
+  assert(received != NULL);
+  drain_pipe(pipe_read, received);
+  assert(fcntl(sockets[1], F_SETFL, O_NONBLOCK) == 0);
+  ssize_t left = read(sockets[1], received + page, 2 * page);
+  if (result != (ssize_t)page || left != (ssize_t)page)
+  {
+    fprintf(stderr, "socket to pipe: sendfile returned %zd, left in socket %zd\n", result, left);
+  }
+  assert(result == (ssize_t)page);
+  assert(left == (ssize_t)page);
+  assert(memcmp(received, source_data, 2 * page) == 0);
+
+  free(received);
+  close(sockets[0]);
+  close(sockets[1]);
+}
+
 int main()
 {
   page = (size_t)sysconf(_SC_PAGESIZE);
@@ -196,6 +227,7 @@ int main()
   partial_write_without_offset(source, pipe_read, pipe_write, chunk);
   copy_whole_file(source, pipe_read, pipe_write, chunk, 1);
   copy_whole_file(source, pipe_read, pipe_write, chunk, 0);
+  partial_socket_to_pipe(pipe_read, pipe_write, chunk);
 
   free(chunk);
   free(source_data);

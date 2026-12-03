@@ -41,6 +41,7 @@ use crate::{
     close_layer_fd,
     common::CheckedInto,
     file::{
+        OPEN_FILES,
         open_dirs::OPEN_DIRS,
         ops::{access, lseek, open, read, write},
     },
@@ -267,6 +268,14 @@ pub(super) unsafe extern "C" fn sendfile_detour(
     count: size_t,
 ) -> ssize_t {
     unsafe {
+        // Emulating loses unsent bytes when `in_fd` cannot seek, so it is left to remote fds.
+        if DetourGuard::is_held()
+            || OPEN_FILES
+                .lock()
+                .is_ok_and(|files| !files.contains_key(&in_fd) && !files.contains_key(&out_fd))
+        {
+            return FN_SENDFILE(out_fd, in_fd, offset, count);
+        }
         let offset = offset.as_mut();
 
         match sendfile_impl(in_fd, out_fd, offset.as_deref().copied(), count) {
