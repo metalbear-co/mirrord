@@ -12,6 +12,7 @@ import QueueMessages from './QueueMessages'
 import { strings } from '../../strings'
 import JsonHighlight from '../JsonHighlight'
 import { TONES, statusTone } from '../SubscribeEventsTable'
+import { visible } from './visible'
 
 function StatusChip({ status }: { status: number | null }) {
   if (status === null) {
@@ -50,22 +51,6 @@ function isDeeperThan(value: unknown, depth: number): boolean {
     value !== null &&
     (depth === 0 ||
       Object.values(value).some((child) => isDeeperThan(child, depth - 1)))
-  )
-}
-
-// The marks, embeddings, overrides and isolates of the Unicode bidirectional algorithm.
-const DIRECTION_CHANGES = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
-const HEX = 16
-
-/**
- * Returns `text` with the characters that change the direction of text escaped, as
- * `mirrord replay` prints them, because they would show the text in another order than the bytes
- * that a replay sends.
- */
-function visible(text: string): string {
-  return text.replace(
-    DIRECTION_CHANGES,
-    (c) => `\\u{${c.codePointAt(0)?.toString(HEX)}}`,
   )
 }
 

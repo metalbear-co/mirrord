@@ -4,6 +4,7 @@ import { Button } from '@metalbear/ui'
 import type { KeptQueueMessage } from '../../types'
 import type { UseQueueReplay } from '../../hooks/useQueueReplay'
 import { strings } from '../../strings'
+import { visible } from './visible'
 
 /** The queue or topic of a message, and its id: the SQS message id or Kafka `partition@offset`. */
 function describe(message: KeptQueueMessage): { queue: string; id: string } {
@@ -34,7 +35,7 @@ function MessageRow({
     <div className="border-border flex flex-col gap-1 border-b px-3 py-2">
       <div className="flex items-center gap-2">
         <span className="text-body text-foreground min-w-0 flex-1 truncate font-mono">
-          {name}
+          {visible(name)}
         </span>
         {message.replay_count > 0 && (
           <span className="text-meta text-primary flex shrink-0 items-center gap-1 font-semibold">
@@ -63,11 +64,11 @@ function MessageRow({
         )}
       </div>
       <div className="text-meta text-muted-foreground truncate font-mono">
-        {id} {message.body_preview}
+        {visible(id)} {visible(message.body_preview)}
       </div>
       {message.not_replayable !== undefined && (
         <p className="text-meta text-muted-foreground">
-          {s.cantReplay(message.not_replayable)}
+          {s.cantReplay(visible(message.not_replayable))}
         </p>
       )}
       {error && (
