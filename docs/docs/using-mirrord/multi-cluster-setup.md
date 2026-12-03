@@ -566,6 +566,12 @@ For previews that use database branching:
 
 `operator.multiCluster.preview.maxTunnelStreams` (default `256`) limits how many database connections all the preview replicas in one workload cluster can hold open to branch databases at the same time. It does not limit previews or branches - only open connections. A connection is one entry in an app's database pool: 20 running previews whose apps each pool 10 connections hold 200, and an idle preview holds none because its pods are gone. The default is sized well above what typical setups hold open at once; raise it if you run more. At the limit, new connections fail and the database driver retries; running connections are unaffected.
 
+For previews that use [code sync](../use-cases/preview-environments-code-sync.md) in this mode:
+
+* **They need newer versions than the ones above:** the operator and chart on the Primary and on every workload cluster (see [Preview Environments in Multi-Cluster](multi-cluster.md#preview-environments-in-multi-cluster)), and mirrord (see the code sync [Requirements](../use-cases/preview-environments-code-sync.md#requirements)).
+* **Each workload cluster's chart sets the `operator.preview.codeSync` values.**
+* **Code sync doesn't run on targets whose pods use `hostNetwork`.** See [Limitations](multi-cluster.md#limitations).
+
 ## RBAC — How Permissions Work
 
 When the Primary operator connects to a downstream cluster, it needs permissions to list targets, create sessions, run health checks, and more. These permissions are set up automatically by the Helm chart on each downstream cluster.
