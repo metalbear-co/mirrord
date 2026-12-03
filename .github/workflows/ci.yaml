@@ -106,12 +106,15 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
+      # The local actions in `.github/actions/` run inside the test jobs, so a change to them runs
+      # the jobs too.
       - name: get CI changes
         id: changed-ci
         uses: metalbear-co/changed-files@db1aaf2ad42e3c3035f04afd76630172ef6743eb
         with:
           files: |
             .github/workflows/**
+            .github/actions/**
       - name: get changed flaky report files
         id: changed-flaky-report
         uses: metalbear-co/changed-files@db1aaf2ad42e3c3035f04afd76630172ef6743eb
