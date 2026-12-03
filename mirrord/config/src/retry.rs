@@ -26,6 +26,10 @@ use crate::config::source::MirrordConfigSource;
 ///   }
 /// }
 /// ```
+// Not a doc comment, which would reach the configuration reference: this type's serde shape is
+// a wire contract with the mirrord Operator. Its fields are sent to the operator, by these
+// names, as the `startup_retry` connect param, which the operator reads into this same type, so
+// a field added here must keep older CLIs' JSON readable, as with `#[serde(default)]` on it.
 #[derive(MirrordConfig, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[config(map_to = "StartupRetryFileConfig", derive = "JsonSchema, Serialize")]
 #[cfg_attr(test, config(derive = "PartialEq, Eq"))]
