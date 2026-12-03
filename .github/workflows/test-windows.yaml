@@ -29,10 +29,15 @@ jobs:
           components: rustfmt, clippy
           target: x86_64-pc-windows-msvc
           rustflags: ""
+      # Saved from `main` only. Every run can read `main`'s cache, but a pull request's saves serve
+      # only its own later pushes, and a merge queue's serve no one. Their saves, up to 1.5 GB each,
+      # push `main`'s cache out of the repo's 10 GB cache storage within hours, and the next runs
+      # then build every dependency from scratch.
       - name: Rust cache
         uses: metalbear-co/rust-cache@d49d62d59c5755dd81754c833186b84a82f895fe # v2.9.1+1
         with:
           shared-key: mirrord
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: |
           cd mirrord/layer-tests/tests/apps/issue1123
           rustc issue1123.rs --out-dir target
