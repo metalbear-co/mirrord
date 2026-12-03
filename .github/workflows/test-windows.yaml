@@ -29,7 +29,6 @@ jobs:
       - uses: metalbear-co/setup-rust-toolchain@a8d42d5aa259519dac1faeee20e37c1fb43453a3
         with:
           cache: false
-          components: rustfmt, clippy
           target: x86_64-pc-windows-msvc
           rustflags: ""
       # rust-cache hashes every installed toolchain into its key, including the image's own
@@ -195,7 +194,6 @@ jobs:
       - uses: metalbear-co/setup-rust-toolchain@a8d42d5aa259519dac1faeee20e37c1fb43453a3
         with:
           cache: false
-          components: rustfmt, clippy
           target: x86_64-pc-windows-msvc
           rustflags: ""
       # The same three setup steps as in `windows-tests`; see the comments there.
