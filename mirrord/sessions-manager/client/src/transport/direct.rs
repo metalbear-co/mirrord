@@ -268,10 +268,13 @@ impl DirectTransport {
 }
 
 impl SessionsManagerTransport for DirectTransport {
+    /// Ignores `subscription_options`: only the operator-hosted sessions-manager reads them, and
+    /// the standalone and MetalBear Cloud sessions-managers select no tasks by their tags.
     async fn subscribe_assignments(
         &self,
         scope: &ServiceScope,
         subscription: &AssignmentSubscription,
+        _subscription_options: Option<&str>,
     ) -> Result<ControlPlaneEventStream, SessionsManagerClientError> {
         let deadline = Instant::now() + RESPONSE_HEADER_TIMEOUT;
         let endpoint = self
@@ -397,6 +400,9 @@ mod tests {
                 },
                 user_session_id: "session".to_owned(),
                 replica_filter: None,
+                agent_selector: None,
+                assigned_replica: None,
+                login_url: None,
             },
             transport,
         )
