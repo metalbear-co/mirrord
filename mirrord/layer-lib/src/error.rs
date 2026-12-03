@@ -42,9 +42,12 @@ mod ignore_codes {
     ///
     /// Prefer using [`is_ignored_code`] instead of relying on this constant.
     #[cfg(unix)]
-    const IGNORE_ERROR_CODES: [i32; 5] = [
+    const IGNORE_ERROR_CODES: [i32; 6] = [
         libc::EINPROGRESS,
         libc::EAFNOSUPPORT,
+        // Go 1.24 and later open a Multipath TCP socket before they listen, to find out whether
+        // the kernel supports MPTCP, and a kernel without it refuses the socket with this code.
+        libc::EPROTONOSUPPORT,
         libc::EADDRINUSE,
         libc::EPERM,
         // Some sockets (e.g. the loopback IPC sockets that Turbopack's Node workers use) reject
