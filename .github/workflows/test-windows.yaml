@@ -61,7 +61,9 @@ jobs:
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
           node-version: 24
-      - run: npm install express
+      # The Node test apps need only the root's `express` and `portfinder`. Without
+      # `--workspaces=false`, npm also installs the frontend packages: 629 packages instead of 67.
+      - run: npm install --workspaces=false --no-audit --no-fund
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
       - run: python -m pip install --break-system-packages flask fastapi uvicorn[standard]
       # Caching the module downloads costs more on this runner than it saves: the restore and save
