@@ -169,6 +169,7 @@ mod tests {
     use chrono::{TimeDelta, Utc};
     use mirrord_config::config::EnvKey;
     use mirrord_operator::sso::OperatorLoginToken;
+    use mirrord_up::{OutputFormat, Printer};
 
     use super::*;
 
@@ -197,6 +198,7 @@ mod tests {
             &key,
             false,
             &WorkloadSource::Kubeconfig,
+            &Printer::new(OutputFormat::Text),
         )
         .await
         .expect("assemble the services")

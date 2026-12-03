@@ -113,7 +113,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{INFERRED_TARGET_TYPES, load_up_config, resolve_services};
+    use crate::{INFERRED_TARGET_TYPES, OutputFormat, Printer, load_up_config, resolve_services};
 
     fn target(path: &str) -> Target {
         Target::from_str(path).expect("a valid target path")
@@ -181,6 +181,7 @@ mod tests {
             &key,
             false,
             &WorkloadSource::Operator(operator),
+            &Printer::new(OutputFormat::Text),
         ))
     }
 
