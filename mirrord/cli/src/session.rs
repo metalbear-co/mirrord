@@ -7,7 +7,9 @@ use kube::{Api, api::ListParams};
 use mirrord_analytics::NullReporter;
 use mirrord_config::{LayerConfig, config::ConfigContext};
 use mirrord_operator::{
-    client::{MaybeClientCert, NoClientCert, OperatorApi, error::OperatorOperation},
+    client::{
+        MaybeClientCert, NoClientCert, OperatorAccess, OperatorApi, error::OperatorOperation,
+    },
     crd::{Session as OperatorStatusSession, SessionCrd, escape_field_selector_value},
 };
 use mirrord_progress::{NullProgress, messages::AGENT_OPERATOR_HINT};
@@ -267,7 +269,7 @@ async fn merged_sessions(
     Ok((rows, operator_not_found))
 }
 
-async fn load_sessions() -> Result<Vec<SessionConnection>, CliError> {
+pub(crate) async fn load_sessions() -> Result<Vec<SessionConnection>, CliError> {
     let sessions_dir = sessions_dir()
         .ok_or_else(|| CliError::Session("could not determine home directory".to_owned()))?;
     let mut sessions = Vec::new();
@@ -314,12 +316,14 @@ async fn load_remote_sessions(
     let current_namespace = match (common.all_namespaces, &layer_config.target.namespace) {
         (true, _) => None,
         (false, Some(namespace)) => Some(namespace.clone()),
-        (false, None) => Some(
-            crate::kube::kube_client_from_layer_config(&layer_config)
-                .await?
-                .default_namespace()
-                .to_owned(),
-        ),
+        // A login names no namespace, so it lists everywhere the operator lets this user see,
+        // where a kubeconfig has a current namespace to fall back on.
+        (false, None) => {
+            match OperatorApi::<NoClientCert>::base_client_config(&layer_config).await? {
+                (_, OperatorAccess::Login(_)) => None,
+                (config, OperatorAccess::Kubeconfig { .. }) => Some(config.default_namespace),
+            }
+        }
     };
 
     let progress = NullProgress {};
