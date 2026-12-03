@@ -8,6 +8,8 @@ tags:
 
 This page covers queue splitting for [Azure Service Bus](https://azure.microsoft.com/en-us/products/service-bus). For the general concepts and the message filter reference shared by all queue services, see the [Queue Splitting overview](../queue-splitting.md).
 
+For a walkthrough with a sample app, see the [tutorial](../../tutorials/queues/how-to-test-azure-service-bus-consumers.md).
+
 {% hint style="info" %}
 Queue splitting for Azure Service Bus requires mirrord operator `3.170.0` or later and mirrord CLI `3.221.0` or later.
 {% endhint %}
@@ -18,9 +20,25 @@ Azure Service Bus supports two messaging models - **Queues** (point-to-point) an
 
 **Queue model** When the first mirrord splitting session starts, two temporary queues are created (one for the target deployed in the cluster, one for the user's local application), and the mirrord operator routes messages according to the [user's filter](azure-service-bus.md#setting-a-filter). Routing is based on the AMQP application properties set on each message. If a second user then starts a session on the same queue, a third temporary queue is created for their local application, and the operator includes the new queue and filter in the routing logic.
 
-**Topic/Subscription model** Here the operator splits the topic using native Service Bus subscription rules, without creating a temporary topic and without restarting the deployed application (so it works with frameworks like MassTransit that choose their own topic names). The operator adds a temporary subscription on the original topic to capture incoming messages, reads them, evaluates the [user's filter](azure-service-bus.md#setting-a-filter), and re-publishes each message to the same topic with a routing marker. Native subscription rules then deliver each copy to the right place: messages matching a user's filter go to a temporary per-session subscription that their local application reads, while everything else goes to the deployed application's own subscription, which is left untouched. When re-publishing, the operator preserves the message body, application properties, and the standard system fields (message id, correlation id, subject, content type, and so on). Each additional user who starts a session on the same topic gets their own per-session subscription and filter.
+**Topic/Subscription model** Here the operator splits the topic using native Service Bus subscription rules, without creating a temporary topic and without restarting the deployed application (so it works with frameworks like MassTransit that choose their own topic names). The operator adds a temporary subscription on the original topic to capture incoming messages, reads them, evaluates the [user's filter](azure-service-bus.md#setting-a-filter), and re-publishes each message to the same topic with a routing marker. Native subscription rules then deliver each copy to the right place: messages matching a user's filter go to a temporary per-session subscription that their local application reads, while everything else goes to the deployed application's own subscription, which is left untouched. When re-publishing, the operator preserves the message body, application properties, and the standard system fields (message id, correlation id, subject, content type, session id, and so on). Each additional user who starts a session on the same topic gets their own per-session subscription and filter.
+
+Other subscriptions on a split topic receive the operator's re-published copies as well as the original messages. The copies carry the `mirrord_route` application property, which the originals don't, so a subscription can leave them out by adding `AND mirrord_route IS NULL` to each of its SQL filter rules. A subscription with only the accept-all `$Default` rule has no filter to extend: replace that rule with a SQL rule `mirrord_route IS NULL`. A correlation filter can't express that condition, so replace it with a SQL rule that combines its own conditions with `AND mirrord_route IS NULL`.
+
+{% hint style="warning" %}
+A topic with duplicate detection can't be split: the re-published copies keep the original message id, so the topic would drop every one of them as a duplicate. From mirrord operator `3.241.0`, a session that splits such a topic fails at start, before the operator changes anything on the topic, with ``topic `<topic>` detects duplicate messages, so its split would drop every copy the operator sends back to it, and it can't be split``.
+{% endhint %}
 
 In both models, if the filters defined by two users both match some message, one of the users will receive the message at random.
+
+From mirrord operator `3.241.0`, the temporary queues and per-session subscriptions require sessions when the queue or subscription they stand in for does; their other settings are Service Bus's defaults. The operator's own temporary subscription that captures incoming messages in the Topic/Subscription model never requires sessions. So queues and subscriptions that require sessions can be split: messages keep their session id, and the messages of each session keep their order within each reader. The operator routes each message on its own, so a session whose messages match different filters is spread over several readers; a filter on a property that stays the same within a session, or on `session_id` in a `jq_filter` (mirrord operator `3.241.0` or later), keeps each session with one reader. In the queue model, the operator forwards up to 8 sessions of a queue at once; see [Per-queue options](azure-service-bus.md#per-queue-options).
+
+{% hint style="info" %}
+Session state is not copied: the temporary queues and subscriptions start without it.
+{% endhint %}
+
+{% hint style="warning" %}
+End the splits of queues and subscriptions that require sessions before you downgrade the operator below `3.241.0`: an older operator can delete such a split's temporary queue with the messages still unread in it.
+{% endhint %}
 
 The diagram below shows the two-pass routing used by the Topic/Subscription model: the operator first reads raw messages from a temporary ingest subscription, stamps a routing marker, and re-publishes each copy to the same topic, where native subscription rules deliver it to the matching session subscription or to the deployed application.
 
@@ -289,6 +307,35 @@ queues:
         - env: SERVICE_BUS_QUEUE_NAME
 ```
 
+#### Per-queue options
+
+Options for a single queue live in a `MirrordPropertyList` referenced by the queue entry's `queueConfig`, resolved like `clientConfig`:
+
+* `max_concurrent_sessions` - for a queue that requires sessions, how many of its sessions the operator forwards at once, each on a connection of its own, plus up to as many for sending. An integer from `1` to `100`; defaults to `8`. A larger value is capped at `100`, and an invalid one is ignored, with a warning in the operator logs. The operator reads it only for queues that require sessions. Requires mirrord operator `3.241.0` or later.
+
+  The operator holds each session until it goes quiet: it releases the session once a receive comes back without a message after waiting for one (at most 5 seconds), when receiving from it or renewing its lock fails, or when no splitting session needs the queue anymore. There is no maximum time it holds a busy session, so with more sessions receiving messages without pause than `max_concurrent_sessions`, the others wait until one goes quiet. Raise `max_concurrent_sessions` if that happens.
+
+```yaml
+apiVersion: mirrord.metalbear.co/v1
+kind: MirrordPropertyList
+metadata:
+  name: orders-queue-settings
+  namespace: meme
+spec:
+  properties:
+    - name: max_concurrent_sessions
+      value: "16"
+---
+# In the MirrordSplitConfig:
+queues:
+  - id: orders-queue
+    kind: azureServiceBus
+    queueConfig: orders-queue-settings
+    appConfig:
+      queue:
+        - env: SERVICE_BUS_QUEUE_NAME
+```
+
 #### Wildcard queue ID
 
 You can use `*` as a queue ID in the mirrord config to apply a filter to all queues defined in the `MirrordSplitConfig`:
@@ -343,7 +390,7 @@ spec:
 
 #### Drain timeout
 
-After all splitting sessions end, the operator will wait for the fallback subscription to drain before deleting temporary resources. In the queue model, scheduled messages hold the drain until they are due and the workload consumes them. Deferred messages don't, because the workload may never retrieve them. Two settings control how long it waits:
+After all splitting sessions end, the operator will wait for the fallback subscription to drain before deleting temporary resources. In the queue model, scheduled messages hold the drain until they are due and the workload consumes them. Deferred messages don't, because the workload may never retrieve them, except in a queue or subscription that requires sessions (mirrord operator `3.241.0` or later), where they hold the drain like any other message: a deferred message the workload never retrieves then holds it until the message expires or is removed, so set `drainTimeout` for such a queue or subscription. The operator checks such a queue or subscription by its message counts. If it can't read them for 10 minutes, it stops waiting, logs a warning, and tears the split down: a temporary queue is deleted with any messages left in it, while the deployed application's own subscription is kept with its messages. The Service Bus emulator reports no message counts: there, the drain of such a queue always takes 10 minutes, or `drainTimeout` if shorter. Two settings control how long it waits:
 
 | Setting                                         | Unit    | Scope      | Effect                                                                         |
 | ----------------------------------------------- | ------- | ---------- | ------------------------------------------------------------------------------ |
@@ -473,8 +520,18 @@ Check that:
 * **Workload Identity / Managed Identity**: verify the managed identity has the **Azure Service Bus Data Owner** role on the namespace. Check that AKS Workload Identity is properly configured and the operator's service account has the correct annotations.
 * **Service Principal**: verify that `tenant_id`, `client_id`, and `client_secret` are all present in the `MirrordPropertyList` and that the app registration has the correct role assignment.
 
+### The split fails with "Service Bus refused to let the forwarder receive from"
+
+From mirrord operator `3.241.0`, when Service Bus refuses the operator's receiver for good, the split fails at once with ``the forwarder of queue `<queue ID>` stopped: Service Bus refused to let the forwarder receive from `<entity>` ``, followed by Service Bus's own reason. Check the reason:
+
+* **Resource not found**: the queue, or the topic or subscription, was deleted while the split ran.
+* **Permission denied**: the credentials lack the `Listen` claim on the entity.
+* **Operation not allowed on this entity**: the entity doesn't allow the receiver, for example a receiver that doesn't take sessions on a queue that requires them.
+
+A queue, topic, or subscription that doesn't exist in the namespace the `MirrordPropertyList` points at when the split starts fails the split at once, before the operator receives anything. For a queue, the error ends with ``broker error: resource not found: `<queue>` does not exist``. For a topic or subscription, it includes ``broker error: resource not found: topic `<topic>` or its subscription `<subscription>` was not found``, followed by what to check and Service Bus's own answer.
+
 ### Temporary queues are not being cleaned up
 
-After all splitting sessions end, the operator deletes temporary queues. If they linger, check that the operator has `Manage` rights on the Service Bus namespace and that the operator pod is running. You can also set `drainTimeout` in the `MirrordSplitConfig` to control how long fallback queues are kept alive after sessions end.
+After all splitting sessions end, the operator deletes temporary queues. If they linger, check that the operator has `Manage` rights on the Service Bus namespace and that the operator pod is running. You can also set `drainTimeout` in the `MirrordSplitConfig` to control how long fallback queues are kept alive after sessions end. For a queue or subscription that requires sessions, the operator waits until it can read the message counts and they are zero. If it can't read them for 10 minutes, it logs `Could not read the message counts of an Azure Service Bus queue that requires sessions` (or `subscription`) and tears the split down anyway, deleting a temporary queue with any messages left in it.
 
 For compatibility with older operator releases and the legacy `containers` spelling, see [Selecting Containers](../queue-splitting.md#selecting-containers).

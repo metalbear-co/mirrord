@@ -12,6 +12,7 @@ use actix_codec::Decoder;
 use futures::{Sink, SinkExt, Stream, StreamExt};
 use k8s_openapi::api::core::v1::Pod;
 use kube::Api;
+use mirrord_intproxy::agent_conn::AgentConnectInfo;
 use mirrord_kube::api::kubernetes::AgentKubernetesConnectInfo;
 use mirrord_operator::{
     client::{
@@ -24,7 +25,7 @@ use mirrord_operator_websocket::connection::OperatorConnection;
 use mirrord_protocol::{ClientCodec, ClientMessage, DaemonMessage};
 use mirrord_protocol_api::client::{ClientConfig, ClientError, MirrordClient, ProtocolConnector};
 use mirrord_sessions_manager_client::{
-    DirectTransport, IntproxyClient, OperatorTransport, SessionsManagerClientError,
+    DirectTransport, IntproxyClient, OperatorTransport, ReplicaId, SessionsManagerClientError,
     SessionsManagerConnectInfo, SessionsManagerEndpoint, SessionsManagerTransport,
 };
 use tokio::io::DuplexStream;
@@ -125,8 +126,9 @@ pub(crate) struct DirectConnector {
 /// The first connection is established while the session is set up, so its wait for an agent
 /// shows up in the progress, and is parked in [`Self::first_conn`], to be handed out on the first
 /// [`connect`](AgentConnector::connect) call. Any later call opens a fresh, one-shot data plane
-/// connection to the room. There is no reconnect support: once a connection to the room fails,
-/// the session is over, same as [`DirectConnector`].
+/// connection to the room, which for a session with a selector is on the replica the first one
+/// reached ([`SessionsManagerConnectInfo::assigned_replica`]). There is no reconnect support: once
+/// a connection to the room fails, the session is over, same as [`DirectConnector`].
 pub(crate) struct SessionsManagerConnector {
     pub(crate) connect_info: SessionsManagerConnectInfo,
     pub(crate) route: SessionsManagerRoute,
@@ -142,11 +144,14 @@ pub(crate) enum SessionsManagerRoute {
 }
 
 impl SessionsManagerConnector {
+    /// Also returns the replica of the agent the connection was paired with, when the
+    /// sessions-manager names it.
+    ///
     /// Takes `&mut self` only to keep the future [`Send`], since [`Self::first_conn`] isn't
     /// [`Sync`].
     pub(crate) async fn connect(
         &mut self,
-    ) -> Result<OperatorConnection, SessionsManagerClientError> {
+    ) -> Result<(OperatorConnection, Option<ReplicaId>), SessionsManagerClientError> {
         match &self.route {
             SessionsManagerRoute::Operator(client) => {
                 self.connect_with(OperatorTransport::new(client.clone()))
@@ -162,11 +167,40 @@ impl SessionsManagerConnector {
         }
     }
 
+    /// Keeps the session's later connections on `replica`, the one its first connection reached.
+    ///
+    /// Only a session with a selector is pinned, since several tasks may match it, and the
+    /// sessions-manager picks one per pairing. A session without one pairs as it always has.
+    pub(crate) fn pin(&mut self, replica: Option<ReplicaId>) {
+        if self.connect_info.agent_selector.is_none() {
+            return;
+        }
+        if replica.is_none() {
+            tracing::warn!(
+                "the sessions-manager paired the session by selector without naming the replica, \
+                 so its later connections may reach another matching task"
+            );
+        }
+        self.connect_info.assigned_replica = replica;
+    }
+
+    /// The connect info that the intproxy opens its own connections and reconnects with.
+    pub(crate) fn agent_connect_info(&self) -> AgentConnectInfo {
+        match self.route {
+            SessionsManagerRoute::Operator(_) => {
+                AgentConnectInfo::OperatorSessionsManager(self.connect_info.clone())
+            }
+            SessionsManagerRoute::Standalone(_) => {
+                AgentConnectInfo::SessionsManager(self.connect_info.clone())
+            }
+        }
+    }
+
     /// Generic over the transport because [`SessionsManagerTransport`] isn't object-safe.
     async fn connect_with<T: SessionsManagerTransport>(
         &mut self,
         transport: T,
-    ) -> Result<OperatorConnection, SessionsManagerClientError> {
+    ) -> Result<(OperatorConnection, Option<ReplicaId>), SessionsManagerClientError> {
         let client = IntproxyClient::with_transport(self.connect_info.clone(), transport)?;
         Box::pin(client.connect(Duration::from_mins(10))).await
     }
@@ -379,7 +413,7 @@ impl ProtocolConnector for AgentConnector {
             AgentConnector::SessionsManager(sessions_manager) => {
                 let conn = match sessions_manager.first_conn.take() {
                     Some(conn) => conn,
-                    None => Box::new(sessions_manager.connect().await?),
+                    None => Box::new(sessions_manager.connect().await?.0),
                 };
 
                 Ok(AgentConnection::SessionsManager(conn))
@@ -401,6 +435,8 @@ impl ProtocolConnector for AgentConnector {
 mod test {
     use http::{Request, Response, StatusCode};
     use kube::{Client, client::Body};
+
+    use mirrord_sessions_manager_client::{AgentSelector, ServiceScope};
 
     use super::*;
 
@@ -440,5 +476,58 @@ mod test {
         );
         assert!(message.contains("500"), "{message}");
         assert!(message.contains("proxy rejected the upgrade"), "{message}");
+    }
+
+    /// The replica that the intproxy's connections register for, after the session's first
+    /// connection reached `first_replica`.
+    fn intproxy_replica(
+        agent_selector: Option<AgentSelector>,
+        first_replica: Option<ReplicaId>,
+    ) -> Option<ReplicaId> {
+        let (service, _handle) = tower_test::mock::pair::<Request<Body>, Response<Body>>();
+        let mut connector = SessionsManagerConnector {
+            connect_info: SessionsManagerConnectInfo {
+                scope: ServiceScope {
+                    environment: "staging".to_owned(),
+                    service: "api".to_owned(),
+                },
+                user_session_id: "session".to_owned(),
+                replica_filter: None,
+                agent_selector,
+                assigned_replica: None,
+                login_url: None,
+            },
+            route: SessionsManagerRoute::Operator(Client::new(service, "default")),
+            first_conn: None,
+        };
+        connector.pin(first_replica);
+
+        let AgentConnectInfo::OperatorSessionsManager(connect_info) =
+            connector.agent_connect_info()
+        else {
+            panic!("a session through the operator's sessions-manager reconnects through it");
+        };
+        connect_info.assigned_replica
+    }
+
+    /// Several tasks can match a selector, so the intproxy's connections, reconnects included,
+    /// must stay on the task whose environment the CLI fetched through the first connection.
+    #[tokio::test]
+    async fn a_session_with_a_selector_hands_its_replica_to_the_intproxy() {
+        let selector = AgentSelector {
+            tag_filter: Some([("company_id".to_owned(), "^1234$".to_owned())].into()),
+            jq_filter: None,
+        };
+        let replica = ReplicaId::new("task-a");
+        assert_eq!(
+            intproxy_replica(Some(selector), Some(replica.clone())),
+            Some(replica)
+        );
+    }
+
+    /// Without a selector, the session pairs as it did before selectors existed.
+    #[tokio::test]
+    async fn a_session_without_a_selector_is_not_pinned() {
+        assert_eq!(intproxy_replica(None, Some(ReplicaId::new("task-a"))), None);
     }
 }
