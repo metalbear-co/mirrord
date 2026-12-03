@@ -53,7 +53,7 @@ Each user session gets its own **session virtual task queue**; the operator rout
 **Step 1: Load reference files**
 
 - `references/temporal-property-list.md` — `MirrordPropertyList` field spec for Temporal: connection properties, TLS/mTLS, Temporal Cloud
-- `references/temporal-split-config.md` — `MirrordSplitConfig` field spec for `kind: temporal` queues, per-queue options, drain timeout
+- `references/temporal-split-config.md` — `MirrordSplitConfig` field spec for `kind: temporal` queues, per-queue options, `spec.ttl`
 
 Always read the relevant reference for any resource you generate.
 
@@ -154,7 +154,7 @@ Rules:
 - `appConfig.temporalAddress` (optional) names the env var holding the frontend address — the operator patches it so the worker connects to the operator's proxy. `appConfig.temporalNamespace` (optional) names the env var holding the Temporal namespace.
 - Each `appConfig` field uses the same source structure as other queue services: `env`, `envLike`, `volume` (read from a file mounted from a ConfigMap volume instead of an env var — operator **3.198.0+**), `podFile` (read from a file that exists only inside the running pods, e.g. Vault- or CSI-injected, with no ConfigMap/Secret behind it — operator **3.201.0+**), `fallback`, `valueSelector`, `valuePattern`, `containerNames` (legacy spelling `containers` still works — don't set both on the same entry).
 - Per-queue Temporal options (`max_buffered_tasks`) live in a separate `MirrordPropertyList` referenced by the queue's `queueConfig`.
-- `spec.drainTimeout` (seconds) keeps the split's temporary resources alive after the last session ends so a new session can reuse them; unset or `0` tears down immediately. It does **not** wait for in-flight work.
+- `spec.ttl` (seconds) keeps the split in place after the last session ends so a new session can reuse it with no restart (operator **3.194.0+**); unset or `0` removes it as soon as the last session ends. It does **not** wait for in-flight work. Temporal splitting has no drain step, so `spec.drainTimeout` has no effect.
 - A queue entry can set `keyJqFilter` (a jq program returning a task's session key, matched against each session's `key`) so a session with no filter of its own on that queue still gets only its own tasks. Add `enforceFilter: true` next to it to refuse sessions that set their own filter on the queue. Requires mirrord **3.283.0+** and operator **3.230.0+**.
 
 ```yaml crd
@@ -209,6 +209,8 @@ Supported `message_filter` keys — each maps a key to a regex, and **all** spec
 - `workflow_id` — the workflow ID
 - `workflow_type` — the workflow type name
 - `activity_type` — the activity type name
+
+The operator applies the filter to each task, not to each workflow. A `workflow_id` filter matches both the workflow tasks and the activity tasks of a workflow, because both carry the workflow ID. An `activity_type` filter matches activity tasks only, so the workflow tasks of the same workflow go to the deployed worker.
 - `header.<name>` — a Temporal header value (e.g. `header.x-user`)
 - any other key — matched against a Temporal search attribute of that name
 
@@ -288,8 +290,8 @@ If the user has the mirrord-config skill, point them there for the full mirrord.
 - Overlapping filters between teammates → the most recently started session wins a doubly-matched task.
 - Long local debugging pauses → buffered tasks accumulate; suggest capping with `max_buffered_tasks` (overflow goes to the deployed worker's main queue).
 - Certificate rotation → picked up only by new splits, not running ones.
-- `drainTimeout: 0` / unset → immediate teardown; in-flight work may be lost.
-- Python worker with `grpc compression not supported` → the operator's Temporal proxy doesn't support gRPC compression, but `temporalio`'s Python SDK enables gzip by default. Disable it on the worker client, e.g. `grpc_compression=GrpcCompression.NONE` on `Client.connect`.
+- `spec.ttl` `0` / unset → the split is removed as soon as the last session ends; in-flight work may be lost.
+- Python worker with `grpc compression not supported` → operators earlier than **3.205.0** don't support gRPC compression, but `temporalio`'s Python SDK enables gzip by default. Upgrade the operator to 3.205.0+ (gzip and deflate are accepted), or on an earlier operator disable compression on the worker client, e.g. `grpc_compression=GrpcCompression.NONE` on `Client.connect`.
 
 Present results as:
 ```

@@ -233,6 +233,24 @@ mirrord preview diff -t deployment/app --resource ./k8s/
 
 Requires CLI **3.266.0+** and operator **3.213.0+** (an older operator makes the CLI refuse `--resource` rather than falling back silently), and isn't supported yet with a management-only multi-cluster operator (the target lives in another cluster than the one the CLI talks to).
 
+## Autoscaling like the target
+
+Requires operator **3.240.0+** and CLI **3.292.0+**. A preview runs a fixed number of pods by default: 1, or `feature.preview.replicas`. When the target is scaled by a `HorizontalPodAutoscaler`, the operator can copy that autoscaler (metrics, thresholds, scaling behavior) onto the preview's pods. It's off by default; turn it on with `feature.preview.autoscale`:
+
+```json mirrord=feature.preview
+{
+  "autoscale": { "min": 4, "max": 12 }
+}
+```
+
+- `"autoscale": true` copies the target's autoscaler, scaling from 1 pod up to the target's maximum.
+- `{ "min": 4, "max": 12 }` (or `{ "max": 12 }`) copies it within these bounds. `min` is 1 when unset, `max` is the target's maximum when unset, and `1 <= min <= max` must hold.
+- `autoscale` and `replicas` can't both be set.
+- The copy keeps `Resource`, `ContainerResource` and `Pods` metrics. `Object` and `External` metrics are left out, and a target whose autoscaler has only those counts as having none. Preview pods are never `Ready`, which the autoscaler treats as still starting for CPU utilization, so a CPU-based autoscaler doesn't scale the preview yet; memory and custom pod metrics do.
+- A target without an autoscaler fails the environment, naming the target. With [idle mode](#preview-config-mirrordjson), an idle environment still scales to zero, and a woken one starts at `min` pods.
+- `mirrord preview start` prints the bounds (`* autoscale 4-12`) once the preview is ready, and prints a hint when the target autoscales but the preview doesn't.
+- In `mirrord-up.yaml`, the same setting is `preview.autoscale`, under `common` or per service (see the **mirrord-up** skill) and is used by `mirrord preview up`.
+
 ## Targeting by label
 
 A preview can target every pod a label selector matches, instead of one workload — requires operator **3.213.0+** and CLI **3.266.0+**. A single preview session takes traffic from every matching pod. Queue splitting and DB branching aren't supported when the target is a label selector.

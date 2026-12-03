@@ -1,6 +1,6 @@
 ---
 name: mirrord-operator
-description: Help users install and configure the mirrord Operator for team/enterprise environments. Use when users ask about operator setup, Helm installation, cloud API key or license configuration, air-gapped/offline licensing, enabling features (queue splitting, DB branching, preview environments, multi-cluster), internal registries, OpenShift/GKE Autopilot, RBAC, or multi-user mirrord deployments. Also use when an AI agent hits a Team or Enterprise feature on a cluster with no license and needs to offer the user a trial (agent-started trial; the trial is Enterprise tier).
+description: Help users install and configure the mirrord Operator for team/enterprise environments. Use when users ask about operator setup, Helm installation, cloud API key or license configuration, air-gapped/offline licensing, enabling features (queue splitting, DB branching, preview environments, multi-cluster), internal registries, OpenShift/GKE Autopilot/EKS with an overlay CNI, RBAC, or multi-user mirrord deployments. Also use when an AI agent hits a Team or Enterprise feature on a cluster with no license and needs to offer the user a trial (agent-started trial; the trial is Enterprise tier).
 metadata:
   author: MetalBear
   version: "2.26"
@@ -14,7 +14,7 @@ Help users install and operate the mirrord Operator — the persistent Kubernete
 - **Install / upgrade** the operator via Helm
 - **Authenticate** it with a cloud API key (default) or a license (key / offline PEM / license server)
 - **Enable features** (queue splitting, DB branching, preview environments, multi-cluster)
-- **Configure** registries, TLS, RBAC, and platform specifics (OpenShift, GKE Autopilot)
+- **Configure** registries, TLS, RBAC, and platform specifics (OpenShift, GKE Autopilot, EKS with an overlay CNI)
 - **Troubleshoot** operator issues
 
 ## Why the Operator?
@@ -82,7 +82,7 @@ Check these before installing — most install failures trace back to one of the
 - **Permissions:** the Helm chart creates cluster-scoped objects (CRDs, ClusterRoles, an APIService, a PriorityClass for agent pods). Whoever runs `helm install` needs permission to create these — in most clusters, the `cluster-admin` role.
 - **Nodes:** Operator and agent images are built for `linux/amd64` and `linux/arm64`. Nodes where agents run need **Linux kernel 5.4+** and a containerd, CRI-O, or Docker runtime — most features work on older kernels, but traffic stealing can be unreliable before 5.4. An agent for a target runs on that target pod's node; a targetless agent can run on any node.
 - **Network:**
-  - **API server → Operator:** the Kubernetes API server must reach the Operator pods over TCP on `operator.port` (443 by default) through the APIService. Private clusters often need a firewall rule for this (see [`mirrord operator status` fails with `503` on GKE](references/troubleshooting.md#mirrord-operator-status-fails-with-503-service-unavailable-on-gke)).
+  - **API server → Operator:** the Kubernetes API server must reach the Operator pods over TCP on `operator.port` (443 by default) through the APIService. Private clusters often need a firewall rule for this (see [`mirrord operator status` fails with `503` on GKE](references/troubleshooting.md#mirrord-operator-status-fails-with-503-service-unavailable-on-gke)). If the API server can't reach pod IP addresses, as on EKS with an overlay CNI such as Calico, see [EKS with an overlay CNI](#platform-notes).
   - **Operator → MetalBear:** a cloud-connected Operator calls `app.metalbear.com` (license) and `analytics.metalbear.com` (telemetry). Team and Free licenses require telemetry — if it's unreachable for more than an hour, new sessions are blocked; Enterprise telemetry is optional. A cluster with no outbound access needs an Enterprise license certificate or a self-hosted license server — see [Air-gapped / offline](#air-gapped--offline-enterprise).
   - **Image pulls:** nodes pull operator/agent images from `ghcr.io/metalbear-co`, plus other public images for some features (e.g. DB branch engine images). See [Using an Internal Registry](#using-an-internal-registry-optional) if nodes can't reach these registries.
 - **Resources:** the Operator runs as one pod by default; agent pods run only while a session uses them. See [Footprint & Agent Resources](#footprint--agent-resources).
@@ -209,18 +209,17 @@ This endpoint needs no authentication and no credit card. The response describes
 
 ## Air-gapped / offline (Enterprise)
 
-Air-gapped clusters can't reach the cloud to exchange an API key for a license, so they use an offline **license certificate** or a self-hosted **license server**.
+Air-gapped clusters can't reach the cloud to exchange an API key for a license, so they use an offline **license certificate** or a self-hosted **license server**. A certificate is enough for a single cluster (each cluster's Operator counts seats on its own, no dashboard); use the license server when you run several clusters and want one seat count and a dashboard. Usage telemetry is on by default and Enterprise can turn it off with `operator.disableTelemetries: true`; on a license-server setup, Operators still report usage to your server. Before installing, copy the Operator chart (`helm pull metalbear/mirrord-operator`, or `helm pull oci://ghcr.io/metalbear-co/mirrord-operator`), the Operator and agent images, and any feature images to your own registry (see [Using an Internal Registry](#using-an-internal-registry-optional)), and install from your copy. Full guide: [Air-gapped Clusters](https://metalbear.com/mirrord/docs/managing-mirrord/air-gapped).
 
-- **License PEM inline** — paste the certificate as a YAML literal block under `license.file.secret.data`:
+- **License PEM inline** — paste the certificate as a YAML literal block under `license.file.data`:
   ```yaml helm-values
   license:
     file:
-      secret:
-        data:
-          license.pem: |
-            -----BEGIN CERTIFICATE-----
-            <contents of your license.pem>
-            -----END CERTIFICATE-----
+      data:
+        license.pem: |
+          -----BEGIN CERTIFICATE-----
+          <contents of your license.pem>
+          -----END CERTIFICATE-----
   ```
 - **License PEM via Secret** — reference the Secret name with `license.pemRef` (doesn't require the secret to exist yet). **Install the chart first** (creates the `mirrord` namespace), then create the Secret in it:
   ```bash
@@ -228,7 +227,8 @@ Air-gapped clusters can't reach the cloud to exchange an API key for a license, 
     --namespace mirrord --from-file=license.pem=/path/to/license.pem
   ```
   The operator pod waits for the Secret to appear and starts automatically once it's created — no restart needed. (To create the Secret first instead, the `mirrord` namespace must already exist and be Helm-managed, or `helm install` will fail to adopt it.)
-- **License server** (fully self-hosted) — set `license.licenseServer: http://mirrord-operator-license-server.mirrord.svc`. Here the **license key** is the shared secret the operator uses to authenticate to your server (a value you choose), and remains required.
+  To renew, replace the certificate (in values and `helm upgrade`, or replace the Secret); the Operator picks it up with no restart.
+- **License server** (fully self-hosted) — set `license.licenseServer: http://mirrord-operator-license-server.mirrord.svc`. Here the **license key** is the shared secret the operator uses to authenticate to your server (a value you choose), and remains required. Set `license.key`, or reference a Secret with `license.keyRef` (data key `OPERATOR_LICENSE_KEY`, created after installing the chart). Point the license server's `server.image` at the Operator image in your registry (it runs the same image). If the Operator goes in the same namespace as the license server (`mirrord` by default), also set `createNamespace: false`, since Helm can't adopt a namespace into a second release. If the license server is unreachable, Operators refuse new sessions after their hourly license check fails. When renewing the license server's certificate, restart it (`kubectl rollout restart deployment/mirrord-license-server --namespace mirrord`), because it reads the certificate only at startup.
 
 > Air-gapped is Enterprise-only. Don't suggest the free/self-serve trial for offline clusters — the trial license needs connectivity to mirrord's telemetry endpoints.
 
@@ -294,6 +294,13 @@ Some features allocate more for a session: [copy target](https://metalbear.com/m
       - "mirrord/mirrord-agent/*"
   ```
   If some configs still produce non-matching agent pods, merge `agent.annotations.cloud.google.com/generate-allowlist: "true"` into values to get the exact `WorkloadAllowlist` embedded in the operator's error logs.
+- **EKS with an overlay CNI (e.g. Calico)** — the control plane can't reach pod IP addresses, so the `v1.operator.metalbear.co` APIService reports `FailedDiscoveryCheck` with `Address is not allowed`, and mirrord says `mirrord operator was not found in the cluster.` (or `finding operator failed with ApiError: service unavailable` when the config sets `operator: true`). Run the Operator on the host network, which needs chart `3.240.0`+. `mirrord operator install` uses chart defaults, so install with Helm and set:
+  ```yaml helm-values
+  operator:
+    hostNetwork: true
+    port: 8443
+  ```
+  Set `operator.port` to a free port of 1024 or higher (avoid 10250 and 9443 on EKS), keep both values in the values file of every `helm upgrade` (an upgrade that resets `operator.hostNetwork` silently moves the Operator back to the pod network), allow the control plane to reach the nodes on that port in the node security group, and use a namespace that allows host-network pods (Pod Security `baseline` and `restricted` reject them). The Temporal proxy port (7233) and the metrics port (9000) don't authenticate clients, so allow them in the security group only from where they're needed. Check with `kubectl get apiservice v1.operator.metalbear.co` showing `True` under `AVAILABLE`. Leave `hostNetwork` off on EKS with the Amazon VPC CNI and on OpenShift.
 - **Alternate port** — if the operator can't bind 443, set `operator.port` (e.g. `3000` / `8443`) and ensure nodes can reach it.
 
 ## RBAC / multi-user access

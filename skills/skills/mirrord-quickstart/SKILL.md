@@ -56,19 +56,21 @@ If kubectl fails, help them configure it first.
 mirrord --version
 ```
 
+The extensions download the mirrord binary they need. Install the CLI too to run `mirrord` commands yourself, such as `mirrord ui` or the MCP server. Full guide: [Use mirrord in your IDE](https://metalbear.com/mirrord/docs/getting-started/use-mirrord-in-your-ide).
+
 ### VS Code Extension
 
 1. Open VS Code Extensions (Cmd/Ctrl+Shift+X)
 2. Search "mirrord"
 3. Install "mirrord" by MetalBear
-4. Look for mirrord icon in status bar
+4. Look for the mirrord button with a circle in the status bar
 
 ### IntelliJ Plugin
 
-1. Open Settings → Plugins → Marketplace
+1. Open Settings (Preferences on macOS) → Plugins → Marketplace
 2. Search "mirrord"
 3. Install and restart IDE
-4. Find mirrord in navigation toolbar
+4. Find the mirrord icon in the navigation toolbar
 
 ## First Session
 
@@ -94,10 +96,12 @@ To keep the session's settings in a file, write a `mirrord-up.yaml` with the **m
 
 ### IDE approach
 
-1. Enable mirrord (click status bar icon / toolbar button)
-2. Select target pod when prompted
-3. Run/debug your application normally
+1. Enable mirrord (VS Code: click **mirrord** in the status bar, the circle fills in; JetBrains: click **Enable/Disable mirrord** in the navigation toolbar)
+2. Run/debug your application normally
+3. Select the target when prompted (VS Code: **Select Another Namespace** shows targets in another namespace)
 4. mirrord intercepts and connects automatically
+
+The target list shows Kubernetes workloads only. For a workload outside Kubernetes, such as an Amazon ECS task, set its `serverless/` target in a config file (see the **mirrord-beyond** skill). In some JetBrains projects, such as Java projects that use the IntelliJ build system, the plugin can't show the target dialog and cancels the run: set the target in the config file instead.
 
 ## Verification
 

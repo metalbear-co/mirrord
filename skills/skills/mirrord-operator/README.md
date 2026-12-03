@@ -8,7 +8,7 @@ This skill helps AI agents:
 - **Install / upgrade** the mirrord operator via Helm (`metalbear/mirrord-operator`)
 - **Authenticate** it — cloud API key (default), license key, or air-gapped PEM / license server
 - **Enable features** — queue splitting, DB branching, preview environments, multi-cluster
-- **Configure** internal registries, TLS, RBAC, OpenShift, and GKE Autopilot
+- **Configure** internal registries, TLS, RBAC, OpenShift, GKE Autopilot, and EKS with an overlay CNI
 - **Troubleshoot** operator issues
 
 ## Example prompts
