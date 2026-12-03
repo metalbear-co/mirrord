@@ -22,11 +22,13 @@ Temporal has no native way to "split" a task queue, so the mirrord operator does
 
 ![Temporal queue splitting full system flow](../../.gitbook/assets/temporal-full-flow.svg)
 
-When a Temporal splitting session starts, the operator starts polling the real task queue itself, buffering the tasks it receives in memory. It then patches the deployed worker to poll a **main virtual task queue** instead of the real one, and to talk to an operator-hosted Temporal proxy instead of the real Temporal frontend. The proxy serves polls for the virtual queues from the buffered tasks, while forwarding everything else (task completions, heartbeats, and so on) to the real frontend unchanged.
+When a Temporal splitting session starts, the operator starts polling the real task queue itself, buffering the tasks it receives in memory. It then patches the deployed worker to poll a **main virtual task queue** instead of the real one, and to talk to an operator-hosted Temporal proxy instead of the real Temporal frontend. The proxy serves polls for the virtual queues from the buffered tasks, while forwarding everything else (task completions, heartbeats, and so on) to the real frontend.
 
 Each user who starts a session gets their own **session virtual task queue**. The operator evaluates the user's filter against each task and routes matching tasks to that user's session queue; everything else goes to the main virtual queue that the deployed worker reads. If a session ends with tasks still buffered for it, those tasks overflow back to the main queue so they are not lost.
 
 If two users' filters both match the same task, only one of them gets it: the task goes to whichever of those sessions started most recently.
+
+An app whose Temporal client reads the same address and task queue settings as its worker starts workflows, schedules and standalone activities through the proxy, on its virtual queue. With mirrord operator `3.241.0` or later, the proxy puts the real task queue back in those starts, so they run on the real task queue and the filters route them like any other task. Such a workflow start does not use eager start: its first task goes through the filters too. With an earlier operator, start workflows, schedules and activities on the real task queue name.
 
 The operator applies the filter to each task, not to each workflow. A `workflow_id` filter matches the workflow tasks and the activity tasks of a workflow, because both carry the workflow ID. An `activity_type` filter matches activity tasks only, so the workflow tasks of the same workflow go to the deployed worker.
 
