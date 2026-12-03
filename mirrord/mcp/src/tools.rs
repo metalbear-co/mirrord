@@ -1,8 +1,8 @@
 //! The tools served by `mirrord mcp`.
 //!
-//! Adding a tool takes a `#[tool]` method in the router below and a variant in
-//! [`McpTool`](crate::telemetry::McpTool); telemetry for every call is handled by
-//! [`McpServer::call_tool`](rmcp::ServerHandler::call_tool).
+//! Adding a tool takes a `#[tool]` method in the router below.
+//! [`McpServer::call_tool`](rmcp::ServerHandler::call_tool) reports every call with the name of
+//! its tool.
 
 use rmcp::{
     Json,

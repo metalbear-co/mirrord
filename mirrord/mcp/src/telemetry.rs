@@ -1,13 +1,13 @@
 //! Usage reporting for `mirrord mcp`, sent through the CLI's regular analytics reporter so the
 //! events carry the same `machine_id` and AI agent detection as every other mirrord event.
 //!
-//! [`AnalyticValue`](mirrord_analytics::AnalyticValue) deliberately has no string variant, so
-//! everything identifying (tool names, client names, outcomes) is sent as a `u32` from the
-//! `#[repr(u32)]` enums below. Tool arguments and config content are never reported.
+//! Tools, client names and outcomes are sent as a `u32` from the `#[repr(u32)]` enums below. A
+//! tool is also reported by its name, which the server defines. Tool arguments and config content
+//! are never reported.
 
 use std::time::Duration;
 
-use mirrord_analytics::{AnalyticsReporter, ReportTarget, Reporter};
+use mirrord_analytics::{AnalyticsReporter, ReportTarget, Reporter, SanitizedString};
 use rmcp::{
     ErrorData,
     model::{CallToolResponse, ErrorCode, Implementation},
@@ -48,11 +48,17 @@ impl McpTelemetry {
         }
     }
 
-    /// Reports `mcp_tool_called` for one finished `tools/call`.
-    pub(crate) fn tool_called(&self, tool: McpTool, outcome: ToolOutcome, duration: Duration) {
+    /// Reports `mcp_tool_called` for one finished `tools/call`. `name` is the name of the called
+    /// tool as the server defines it, or `None` when the server serves no such tool.
+    pub(crate) fn tool_called(&self, name: Option<&str>, outcome: ToolOutcome, duration: Duration) {
+        let tool: McpTool = name.and_then(|name| name.parse().ok()).unwrap_or_default();
+
         let mut reporter = self.reporter(ReportTarget::McpToolCalled);
         let analytics = reporter.get_mut();
         analytics.add("mcp_tool", tool as u32);
+        if let Some(name) = name {
+            analytics.add("mcp_tool_name", SanitizedString::new_plaintext(name));
+        }
         analytics.add("mcp_tool_outcome", outcome as u32);
         analytics.add(
             "duration_ms",
@@ -66,13 +72,17 @@ impl McpTelemetry {
     }
 }
 
-/// The tools served by `mirrord mcp`. Every tool registered in the router needs a variant here,
-/// parsed from its MCP name (the variant name in snake case).
+/// The number that `mcp_tool` reports for a tool, parsed from the tool's MCP name (the variant
+/// name in snake case).
+///
+/// A tool needs no variant here, because every tool is also reported as `mcp_tool_name`. The
+/// variants keep the reports of these tools comparable with the reports of mirrord versions that
+/// send no name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, EnumString)]
 #[strum(serialize_all = "snake_case")]
 #[repr(u32)]
-pub(crate) enum McpTool {
-    /// A name the server does not serve.
+enum McpTool {
+    /// A tool without a variant, or a name that the server doesn't serve.
     #[default]
     #[strum(disabled)]
     Unknown = 0,

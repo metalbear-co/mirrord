@@ -35,7 +35,7 @@ use thiserror::Error;
 pub use crate::telemetry::McpTelemetry;
 use crate::{
     corpus::{PAGES, SKILLS},
-    telemetry::{McpTool, ToolOutcome},
+    telemetry::ToolOutcome,
     tools::explain_config_option::read_option,
 };
 
@@ -171,7 +171,12 @@ impl ServerHandler for McpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let tool: McpTool = request.name.parse().unwrap_or_default();
+        // Taken from the server's own definition, so that a report never carries a name that a
+        // client made up.
+        let tool_name = self
+            .tool_router
+            .get(&request.name)
+            .map(|definition| definition.name.as_ref());
         let started_at = Instant::now();
 
         let result = self
@@ -180,7 +185,7 @@ impl ServerHandler for McpServer {
             .await;
 
         self.telemetry
-            .tool_called(tool, ToolOutcome::of(&result), started_at.elapsed());
+            .tool_called(tool_name, ToolOutcome::of(&result), started_at.elapsed());
         result
     }
 

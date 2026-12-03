@@ -12,6 +12,12 @@ Types of data sent:
 
 When there's an error, we send the name of the error (out of a hard-coded list, so there's no risk of any sensitive data being sent).
 
+## `mirrord mcp`
+
+`mirrord mcp` sends one anonymous event when an MCP client connects. The event has which client it is, out of a fixed list, and the version of the client. `mirrord mcp` also sends one event for each tool call, with the name of the tool, how the call ended and how long it took. No tool argument or result is included, and a call to a tool that `mirrord mcp` doesn't have reports no name.
+
+`mirrord mcp` reads no mirrord config file. To disable its events, use the environment variable below.
+
 ## `mirrord up`
 
 `mirrord up` emits one additional anonymous event per invocation summarizing the multi-service configuration: the number of services, which YAML fields are populated and across how many services, which run types (`exec` / `container`) are used, whether a custom `--key` was provided, the success/failure outcome, and (on failure) a coarse error category (`config_validation` / `service_crash` / `internal_error`). No service names, config values, target paths, or command arguments are included.
@@ -53,7 +59,7 @@ Alternatively, in the wizard, it is disabled via command-line flag:
 mirrord wizard --telemetry=false
 ```
 
-For `mirrord operator install` and `mirrord operator uninstall`, it is disabled via environment variable:
+For `mirrord operator install`, `mirrord operator uninstall` and `mirrord mcp`, it is disabled via environment variable:
 
 ```bash
 MIRRORD_TELEMETRY=false mirrord operator install
