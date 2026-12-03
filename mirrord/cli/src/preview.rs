@@ -3,7 +3,8 @@
 //! The CLI is responsible for creating `PreviewSession` resources and watching their status —
 //! all actual work (pod creation, agent spawning, traffic routing) is done by the operator.
 //! The `start` command creates a CR and watches for the status to reach `Ready`, the `status`
-//! command lists existing sessions, and the `stop` command deletes them.
+//! command lists existing sessions, and the `stop` command deletes them. The `wake` command (see
+//! [`wake`]) asks the operator to wake idle sessions and waits until they are ready.
 
 use std::{
     borrow::Cow,
@@ -39,6 +40,7 @@ use mirrord_config::{
     LayerConfig,
     config::{ConfigContext, ConfigError, EnvKey},
     feature::{
+        database_branches::DatabaseBranchConfig,
         network::incoming::tls_delivery::{
             LocalTlsDelivery, TlsClientCertSource, TlsDeliveryProtocol,
         },
@@ -51,16 +53,18 @@ use mirrord_kube::api::runtime::RuntimeDataProvider;
 use mirrord_operator::{
     client::{
         MaybeClientCert, NoClientCert, OperatorApi, check_targetless_db_branches,
-        connect_params::BranchDbNames, error::OperatorApiError, temporal_mirror_warning,
+        connect_params::BranchDbNames, error::OperatorApiError,
+        split_config_branches::entries_from_response, temporal_mirror_warning,
     },
     crd::{
         MirrordOperatorSpec, NewOperatorFeature, TARGET_NAMESPACE_ANNOTATION, TargetCrd,
         preview::{
-            PreviewCronJobConfig, PreviewDbBranchingConfig, PreviewEnvVarsConfig,
-            PreviewIdleConfig, PreviewIncomingConfig, PreviewLabelFilter, PreviewPodLogs,
-            PreviewQueueSplittingConfig, PreviewSecretMountFile, PreviewSession,
-            PreviewSessionPhase, PreviewSessionSpec, PreviewSyncStatus, PreviewTlsClientAuth,
-            PreviewTlsClientAuthFromTarget, PreviewTlsDelivery,
+            PreviewAutoscaleConfig, PreviewAutoscalingStatus, PreviewCronJobConfig,
+            PreviewDbBranchingConfig, PreviewEnvVarsConfig, PreviewIdleConfig,
+            PreviewIncomingConfig, PreviewLabelFilter, PreviewPodLogs, PreviewQueueSplittingConfig,
+            PreviewSecretMountFile, PreviewSession, PreviewSessionPhase, PreviewSessionSpec,
+            PreviewSyncStatus, PreviewTlsClientAuth, PreviewTlsClientAuthFromTarget,
+            PreviewTlsDelivery,
             view::{PreviewEnv, PreviewMessageKind},
         },
         session::{KubeResourceTarget, PodSetTarget, SessionTarget},
@@ -87,6 +91,7 @@ mod multicluster;
 pub(crate) mod resources;
 mod sync;
 mod up;
+mod wake;
 
 /// Handle commands related to preview environments: `mirrord preview ...`
 #[mirrord_macros::boxed_future]
@@ -125,6 +130,9 @@ pub(crate) async fn preview_command(
             preview_stop(&common, stop_args, StopMode::Stop, watch, user_data).await
         }
         PreviewCommand::Down => up::preview_down(&common, watch, user_data).await,
+        PreviewCommand::Wake(wake_args) => {
+            wake::preview_wake(&common, wake_args, watch, user_data).await
+        }
         PreviewCommand::Logs(logs_args) => preview_logs(&common, logs_args, watch, user_data).await,
         PreviewCommand::Diff(diff_args) => preview_diff(&common, diff_args, watch, user_data).await,
     }
@@ -171,7 +179,7 @@ async fn preview_start(
     );
 
     let (operator_api, api) =
-        create_preview_api(&layer_config, false, &progress, &mut analytics).await?;
+        create_preview_api(&layer_config, false, &[], &progress, &mut analytics).await?;
 
     let (summary, _) = PreparedPreview::prepare(
         layer_config,
@@ -191,6 +199,7 @@ async fn preview_start(
 
     progress.success(Some("preview environment created successfully"));
     summary.report(&progress);
+    summary.report_scaling(&progress, "`feature.preview.autoscale` in mirrord.json");
 
     Ok(())
 }
@@ -203,9 +212,51 @@ struct PreviewSummary {
     share_host: Option<String>,
     /// The session started idle, its pods boot on first traffic.
     idle: bool,
+    /// The session's target, as the user named it.
+    target: String,
+    /// How the operator resolved the session's scaling, `None` while an older operator doesn't
+    /// report it or the session runs no preview pods.
+    autoscaling: Option<PreviewAutoscalingStatus>,
+    /// Whether the session asked to copy the target's autoscaler.
+    autoscale_requested: bool,
+    /// The pod count of a session that runs a fixed number of pods.
+    fixed_replicas: i32,
 }
 
 impl PreviewSummary {
+    /// Reports how the session's pods scale: the bounds of the preview's own autoscaler, or, for
+    /// a target that autoscales while the preview runs a fixed number of pods, how to make the
+    /// preview follow it. `autoscale_option` names the option to set in the config file the
+    /// session was started from.
+    fn report_scaling(&self, progress: &ProgressTracker, autoscale_option: &str) {
+        let Some(autoscaling) = &self.autoscaling else {
+            return;
+        };
+
+        let pods = match self.fixed_replicas {
+            1 => "1 pod".to_owned(),
+            replicas => format!("{replicas} pods"),
+        };
+        match (autoscaling.preview, autoscaling.target) {
+            (Some(preview), _) => progress
+                .subtask(&format!(
+                    "autoscale {}-{}",
+                    preview.min_replicas, preview.max_replicas
+                ))
+                .success(None),
+            (None, Some(target)) => progress.info(&format!(
+                "{} autoscales in the cluster ({target}). Its preview runs {pods}. To match, set \
+                 {autoscale_option}.",
+                self.target
+            )),
+            (None, None) if self.autoscale_requested => progress.info(&format!(
+                "{} has no autoscaler in the cluster. Its preview runs {pods}.",
+                self.target
+            )),
+            (None, None) => {}
+        }
+    }
+
     /// Reports the session's key, namespace, name and preview URL on `progress`, one task each.
     fn report(&self, progress: &ProgressTracker) {
         // These lines are parsed by the github action to generate its outputs, so please update
@@ -283,6 +334,7 @@ fn drop_pod_settings(layer_config: &mut LayerConfig, auto_queue_splitting: &mut 
     layer_config.feature.kafka_branch = false;
     layer_config.feature.preview.image = None;
     layer_config.feature.preview.replicas = PreviewSessionSpec::default_replicas();
+    layer_config.feature.preview.autoscale = None;
     layer_config.feature.preview.labels = Default::default();
     layer_config.feature.preview.secret_mounts.clear();
     layer_config.feature.preview.config_mounts.clear();
@@ -426,6 +478,15 @@ impl PreparedPreview {
                 check_sync(sync, &operator_api.operator().spec)?;
             }
 
+            // An older operator's CRD would drop `spec.autoscale` and run a fixed number of
+            // pods without a word, so refuse before the running preview is replaced.
+            if layer_config.feature.preview.autoscale_range().is_some() {
+                operator_api
+                    .operator()
+                    .spec
+                    .require_feature(NewOperatorFeature::PreviewAutoscale)?;
+            }
+
             if let Some(Target::Label(label_target)) = &layer_config.target.path {
                 operator_api
                     .operator()
@@ -466,6 +527,7 @@ impl PreparedPreview {
                     &layer_config.feature.db_branches,
                 )?;
             }
+            check_preview_branches(&operator_api, &layer_config, up_service.is_none()).await?;
 
             Ok::<(), CliError>(())
         };
@@ -678,6 +740,15 @@ impl PreparedPreview {
             target: session_target,
             ttl_secs: layer_config.feature.preview.resolved_ttl_secs(),
             replicas: layer_config.feature.preview.replicas,
+            // Whether a target without an autoscaler is tolerated is decided by the caller:
+            // `mirrord preview up` tolerates it for an `autoscale` that comes from `common`.
+            autoscale: layer_config.feature.preview.autoscale_range().map(|range| {
+                PreviewAutoscaleConfig {
+                    min_replicas: range.min,
+                    max_replicas: range.max,
+                    target_autoscaler_optional: None,
+                }
+            }),
             incoming,
             queue_splitting: PreviewQueueSplittingConfig::from_config(
                 &layer_config.feature.split_queues,
@@ -750,18 +821,33 @@ impl PreparedPreview {
             sync,
         } = self;
 
+        // Read before `spec` goes to the operator.
+        let autoscale_requested = spec.autoscale.is_some();
+        let fixed_replicas = spec.replicas;
+
         // Label targets with branches were rejected in `prepare`, so an empty config is the only
         // way a label target gets here and it skips branch preparation entirely. The branches are
         // prepared before an existing preview under the same key is replaced: a lookup or
         // creation that fails must not have taken the running preview down first, and branches
         // are keyed by the session key, so the replacement attaches to the same ones.
+        //
+        // `prepare` refused the branches the operator can't carry in a preview, but a
+        // `MirrordSplitConfig` can gain one before the request resolves here, so the resolved
+        // branches are checked again rather than left for the operator's CRD to drop.
         let branch_db_names = if layer_config.feature.db_branches.is_empty() {
             BranchDbNames::default()
         } else {
-            match operator_api
+            let prepared = operator_api
                 .prepare_branch_dbs(&mut layer_config, None, &*progress)
                 .await
-            {
+                .and_then(|names| {
+                    require_preview_branch_features(
+                        &operator_api.operator().spec,
+                        layer_config.feature.db_branches.inline(),
+                    )?;
+                    Ok(names)
+                });
+            match prepared {
                 Ok(names) => names,
                 Err(error) => {
                     if let OperatorApiError::LocalFeatureNotLicensed { feature, .. } = &error {
@@ -918,6 +1004,7 @@ impl PreparedPreview {
         let Started {
             share_host,
             idle,
+            autoscaling,
             sync_task,
         } = wait_until_started(
             &api,
@@ -978,6 +1065,10 @@ impl PreparedPreview {
             session_name,
             share_host,
             idle,
+            target: config_target.to_string(),
+            autoscaling,
+            autoscale_requested,
+            fixed_replicas,
         };
 
         Ok((summary, sync_task))
@@ -991,6 +1082,9 @@ struct Started {
 
     /// Whether the session started idle, see `feature.preview.idle.start_idle`.
     idle: bool,
+
+    /// How the operator resolved the session's scaling, when it reports it.
+    autoscaling: Option<PreviewAutoscalingStatus>,
 
     /// With `watch_files`, the task of the session's sync, which keeps pushing the changes.
     sync_task: Option<SyncTask>,
@@ -1088,7 +1182,7 @@ async fn wait_until_started(
     // session can turn `Ready` before the supervisor in the preview pod is done with the first
     // push, so the loop also waits for that, which the creation timeout bounds too.
     let mut started = None;
-    let (share_host, idle) = loop {
+    let (share_host, idle, autoscaling) = loop {
         // The `Ready` of a reused session predates the push, and the volume holds the push
         // before the supervisor ran `prepare` and restarted the app, so the first push only
         // counts once the preview pod is done with it, as `SyncActivity::handled` says: once the
@@ -1180,13 +1274,21 @@ async fn wait_until_started(
                                     started = None;
                                 }
                                 PreviewSessionPhase::Ready => {
-                                    started = Some((status.share_host.clone(), false));
+                                    started = Some((
+                                        status.share_host.clone(),
+                                        false,
+                                        status.autoscaling,
+                                    ));
                                 }
                                 // Sessions started with `feature.preview.idle.start_idle` never
                                 // pass through `Ready` on creation — `Idle` is their terminal
                                 // success state (pods boot on first traffic).
                                 PreviewSessionPhase::Idle => {
-                                    started = Some((status.share_host.clone(), true));
+                                    started = Some((
+                                        status.share_host.clone(),
+                                        true,
+                                        status.autoscaling,
+                                    ));
                                 }
                                 PreviewSessionPhase::Failed => {
                                     let error = session_failed(
@@ -1240,6 +1342,7 @@ async fn wait_until_started(
     Ok(Started {
         share_host,
         idle,
+        autoscaling,
         sync_task,
     })
 }
@@ -1470,7 +1573,7 @@ impl ProgressDeadline {
     fn new(timeout: Duration) -> Self {
         Self {
             timeout,
-            at: Some(tokio::time::Instant::now() + timeout),
+            at: Some(deadline_after(timeout)),
             progress: 0,
         }
     }
@@ -1478,7 +1581,7 @@ impl ProgressDeadline {
     /// Starts the timeout again, unless it doesn't run.
     fn on_progress(&mut self) {
         if self.at.is_some() {
-            self.at = Some(tokio::time::Instant::now() + self.timeout);
+            self.at = Some(deadline_after(self.timeout));
         }
     }
 
@@ -1491,7 +1594,7 @@ impl ProgressDeadline {
         if activity.busy {
             self.at = None;
         } else if progressed || self.at.is_none() {
-            self.at = Some(tokio::time::Instant::now() + self.timeout);
+            self.at = Some(deadline_after(self.timeout));
         }
     }
 
@@ -1502,6 +1605,16 @@ impl ProgressDeadline {
             None => std::future::pending().await,
         }
     }
+}
+
+/// The longest that a `mirrord preview` command waits for anything, which a `--timeout` or a
+/// preview's `wake_timeout_secs` may exceed: no deadline that far off can be told from none.
+const MAX_WAIT: Duration = Duration::from_secs(30 * 365 * 24 * 60 * 60);
+
+/// When a wait of `timeout` that starts now ends, or [`MAX_WAIT`] from now for a longer
+/// `timeout`, which an [`Instant`](tokio::time::Instant) may not hold.
+fn deadline_after(timeout: Duration) -> tokio::time::Instant {
+    tokio::time::Instant::now() + timeout.min(MAX_WAIT)
 }
 
 /// Deletes the session `session_name`, whose start failed with `error`, and fails `subtask`.
@@ -1551,6 +1664,7 @@ async fn preview_status(
     let (operator_api, api) = create_preview_api(
         &layer_config,
         args.all_namespaces,
+        &[],
         &progress,
         &mut analytics,
     )
@@ -1678,6 +1792,20 @@ async fn preview_status(
                 Some(PreviewSessionPhase::Paused) => "paused".to_owned(),
                 Some(PreviewSessionPhase::Unknown) => "unknown".to_owned(),
                 None => "pending".to_owned(),
+            };
+            // The preview's own autoscaler, when the operator created one. An idle or paused
+            // session keeps it, dormant, so the bounds show in every phase that has them.
+            let status = match session
+                .status
+                .as_ref()
+                .and_then(|status| status.autoscaling)
+                .and_then(|autoscaling| autoscaling.preview)
+            {
+                Some(range) => format!(
+                    "{status}, autoscale {}-{}",
+                    range.min_replicas, range.max_replicas
+                ),
+                None => status,
             };
 
             // Multicluster detail from the previews view, best-effort (older operators do
@@ -1829,6 +1957,7 @@ async fn preview_logs(
     let (operator_api, api) = create_preview_api(
         &layer_config,
         args.all_namespaces,
+        &[],
         &progress,
         &mut analytics,
     )
@@ -1989,6 +2118,7 @@ async fn preview_stop(
     let (operator_api, api) = create_preview_api(
         &layer_config,
         args.all_namespaces,
+        &[],
         &progress,
         &mut analytics,
     )
@@ -2139,7 +2269,7 @@ async fn preview_diff(
     );
 
     let (operator_api, _) =
-        create_preview_api(&layer_config, false, &progress, &mut analytics).await?;
+        create_preview_api(&layer_config, false, &[], &progress, &mut analytics).await?;
     // Nothing is sent to the operator, so an operator without `PreviewSpecResources` can still
     // show what would change.
     reject_management_only(&operator_api.operator().spec)?;
@@ -2330,6 +2460,57 @@ fn release_name_hint(
         chart.chart.display(),
         plan.target_display,
     ))
+}
+
+/// The feature a preview needs to branch `branch` on top of its engine's own: a generic branch
+/// needs [`NewOperatorFeature::PreviewGenericDbBranches`]. Without it the operator's
+/// `PreviewSession` CRD drops generic branch names, so the preview would keep the source
+/// database's connection, and a `sync` rerun would never find the stored spec equal to its own
+/// and would replace the preview every time.
+fn preview_branch_feature(branch: &DatabaseBranchConfig) -> Option<NewOperatorFeature> {
+    matches!(branch, DatabaseBranchConfig::Generic(_))
+        .then_some(NewOperatorFeature::PreviewGenericDbBranches)
+}
+
+/// Fails with [`MirrordOperatorSpec::require_feature`]'s error for the first of `branches` the
+/// operator can't carry in a preview (see [`preview_branch_feature`]).
+fn require_preview_branch_features(
+    spec: &MirrordOperatorSpec,
+    branches: &[DatabaseBranchConfig],
+) -> Result<(), OperatorApiError> {
+    branches
+        .iter()
+        .filter_map(preview_branch_feature)
+        .try_for_each(|feature| spec.require_feature(feature))
+}
+
+/// Refuses, before the running preview is replaced, the branches the operator can't carry in a
+/// preview (see [`preview_branch_feature`]): the inline ones, and with `resolve_request` the ones
+/// a `"*"` / ids request resolves to. `mirrord preview up` and `mirrord preview sync` partition
+/// their request against the same rule before they prepare, so only `mirrord preview start`
+/// resolves it here, and only on an operator without `PreviewGenericDbBranches`.
+async fn check_preview_branches(
+    operator_api: &OperatorApi<NoClientCert>,
+    layer_config: &LayerConfig,
+    resolve_request: bool,
+) -> CliResult<()> {
+    let spec = &operator_api.operator().spec;
+    let db_branches = &layer_config.feature.db_branches;
+    require_preview_branch_features(spec, db_branches.inline())?;
+    if let Some(request) = db_branches.split_config_request()
+        && resolve_request
+        && spec
+            .supported_features()
+            .contains(&NewOperatorFeature::PreviewGenericDbBranches)
+            .not()
+    {
+        let response = operator_api
+            .lookup_split_config_db_branches(layer_config, request)
+            .await?;
+        let resolved = entries_from_response(&response, layer_config.key.as_str())?;
+        require_preview_branch_features(spec, &resolved.entries)?;
+    }
+    Ok(())
 }
 
 /// `--resource` compares against and builds from objects in the target's cluster, which the
@@ -2609,9 +2790,6 @@ impl KeyMatcher<'_> {
     }
 }
 
-/// Connects to the operator, validates the license and checks that the `PreviewEnv` feature is
-/// supported, then returns the operator API and a `PreviewSession` API handle scoped to the
-/// appropriate namespace(s).
 /// Resolves the configured secret mounts. The raw file contents go into `secret_values` keyed
 /// `k0`, `k1`, ... for the operator's `previewsecretmounts` endpoint; the returned per-file
 /// references (path + `Secret` key) go on the `PreviewSession` spec. The `Secret` name is in
@@ -2763,9 +2941,14 @@ fn read_tls_client_auth_file(path: &Path) -> CliResult<Vec<u8>> {
     })
 }
 
+/// Connects to the operator, validates the license and checks that the operator supports
+/// preview environments and every feature in `required` that the command needs on top of them,
+/// then returns the operator API and a `PreviewSession` API handle scoped to the appropriate
+/// namespace(s).
 async fn create_preview_api(
     config: &LayerConfig,
     all_namespaces: bool,
+    required: &[NewOperatorFeature],
     progress: &ProgressTracker,
     analytics: &mut AnalyticsReporter,
 ) -> CliResult<(OperatorApi<NoClientCert>, Api<PreviewSession>)> {
@@ -2780,10 +2963,9 @@ async fn create_preview_api(
 
     operator_api.check_license_validity(progress)?;
 
-    if let Err(error) = operator_api
-        .operator()
-        .spec
-        .require_feature(NewOperatorFeature::PreviewEnv)
+    if let Err(error) = std::iter::once(NewOperatorFeature::PreviewEnv)
+        .chain(required.iter().copied())
+        .try_for_each(|feature| operator_api.operator().spec.require_feature(feature))
     {
         subtask.failure(None);
         if let OperatorApiError::LocalFeatureNotLicensed { feature, .. } = &error {
@@ -3590,5 +3772,24 @@ mod tests {
             QueueSplit::new("other", QueueKind::Temporal),
         ]);
         assert_eq!(temporal_mirror_requested(&config), ["tasks"]);
+    }
+
+    /// A `--timeout` of `mirrord preview start` or `mirrord preview wake`, or a preview's
+    /// `wake_timeout_secs`, too long for a deadline waits as long as a command ever waits, rather
+    /// than overflowing, from the start and after each progress.
+    #[test]
+    fn a_huge_timeout_waits_the_longest() {
+        let before = tokio::time::Instant::now();
+
+        assert!(deadline_after(Duration::from_secs(u64::MAX)) >= before + MAX_WAIT);
+
+        let mut deadline = ProgressDeadline::new(Duration::MAX);
+        assert!(deadline.at.is_some_and(|at| at >= before + MAX_WAIT));
+        deadline.on_progress();
+        deadline.on_activity(&sync::SyncActivity {
+            progress: 1,
+            ..Default::default()
+        });
+        assert!(deadline.at.is_some_and(|at| at >= before + MAX_WAIT));
     }
 }

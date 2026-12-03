@@ -299,7 +299,7 @@
     },
     "use_proxy": {
       "title": "use_proxy {#root-use_proxy}",
-      "description": "When disabled, mirrord will remove `HTTP[S]_PROXY` env variables before\ndoing any network requests. This is useful when the system sets a proxy\nbut you don't want mirrord to use it.\nThis also applies to the mirrord process (as it just removes the env).\nIf the remote pod sets this env, the mirrord process will still use it.",
+      "description": "When disabled, mirrord will remove `HTTP[S]_PROXY` and `ALL_PROXY` env variables before\ndoing any network requests. This is useful when the system sets a proxy\nbut you don't want mirrord to use it.\nThis also applies to the mirrord process (as it just removes the env).\nIf the remote pod sets this env, the mirrord process will still use it.",
       "type": [
         "boolean",
         "null"
@@ -3309,7 +3309,7 @@
         },
         "hook_libc_syscall": {
           "title": "_experimental_ hook_libc_syscall {#experimental-hook_libc_syscall}",
-          "description": "Hooks libc's generic `syscall` function on Linux, to handle scenarios where libraries\nlike libuv opt into doing syscalls by hand instead of through the libc export (for\nexample, for `statx` or `close`).\n\nDefaults to `true` in OSS.\nDefaults to `false` in mfT.",
+          "description": "Hooks libc's generic `syscall` function on Linux, to handle scenarios where libraries\nlike libuv opt into doing syscalls by hand instead of through the libc export (for\nexample, for `statx` or `close`).\n\nDefaults to `true`.",
           "type": [
             "boolean",
             "null"
@@ -3357,7 +3357,7 @@
         },
         "old_glibc_support": {
           "title": "_experimental_ old_glibc_support {#experimental-old_glibc_support}",
-          "description": "Hooks `__fxstat` and `__fxstat64` on Linux.\n\nBinaries linked against glibc older than 2.33, such as the official Node.js builds, call\nthese instead of `fstat`. Without this hook they see the local placeholder of a remote\nfile: an empty character device. In Node.js, `fs.copyFileSync` then copies nothing.\n\nDefaults to `true` in OSS.\nDefaults to `false` in mfT.",
+          "description": "Hooks `__fxstat` and `__fxstat64` on Linux.\n\nBinaries linked against glibc older than 2.33, such as the official Node.js builds, call\nthese instead of `fstat`. Without this hook they see the local placeholder of a remote\nfile: an empty character device. In Node.js, `fs.copyFileSync` then copies nothing.\n\nDefaults to `true`.",
           "type": [
             "boolean",
             "null"
@@ -5228,6 +5228,40 @@
       ],
       "x-mirrord-plan": "oss"
     },
+    "PreviewAutoscaleConfig": {
+      "description": "Whether, and within which bounds, a preview copies its target's `HorizontalPodAutoscaler`.\n\nEither a flag (`true` copies the target's autoscaler from 1 pod to its maximum) or a range\nwith optional `min` and `max` bounds, which is how a range is set in `mirrord-up.yaml` too.",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/PreviewAutoscaleRange"
+        }
+      ]
+    },
+    "PreviewAutoscaleRange": {
+      "description": "The bounds a preview's copied autoscaler scales within. Both are optional: `min` falls back\nto 1 pod and `max` to the target autoscaler's maximum.",
+      "type": "object",
+      "properties": {
+        "max": {
+          "description": "The most pods the preview scales up to. The target autoscaler's maximum when unset.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "min": {
+          "description": "The fewest pods the preview runs while it isn't idle. 1 when unset.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        }
+      },
+      "additionalProperties": false
+    },
     "PreviewCronJobFileConfig": {
       "description": "CronJob-target settings for preview sessions.\n\n```json\n{\n  \"target\": \"cronjob/nightly-scan\",\n  \"feature\": {\n    \"preview\": {\n      \"image\": \"myrepo/scan:pr-4821\",\n      \"cronjob\": {\n        \"schedule\": \"*/30 * * * *\"\n      }\n    }\n  }\n}\n```",
       "type": "object",
@@ -5255,6 +5289,18 @@
       "description": "Controls the lifetime and creation behavior of preview sessions.\n\n```json\n{\n  \"feature\": {\n    \"preview\": {\n      \"image\": \"my-registry/my-app:latest\",\n      \"ttl_mins\": 60,\n      \"creation_timeout_secs\": 60\n    }\n  }\n}\n```",
       "type": "object",
       "properties": {
+        "autoscale": {
+          "title": "feature.preview.autoscale {#feature-preview-autoscale}",
+          "description": "Scale the preview pods the way the target scales: the operator copies the target's\n`HorizontalPodAutoscaler` (metrics, thresholds and scaling behavior) onto the preview's\npods, so a preview under load grows and shrinks like the service it previews.\n\n- `false`, or unset: the preview runs a fixed number of pods\n  ([`replicas`](#feature-preview-replicas), 1 by default).\n- `true`: copy the target's autoscaler, scaling from 1 pod up to the target's maximum.\n- `{ \"min\": 4, \"max\": 12 }`, or `{ \"max\": 12 }`: copy the target's autoscaler with\n  these bounds. `min` is 1 when unset, `max` is the target's maximum when unset, and\n  `1 <= min <= max` must hold.\n\nCannot be combined with `replicas`. A target without an autoscaler fails the preview.\nWith [idle mode](#feature-preview-idle), an idle preview still scales to zero pods, and\na woken preview starts at `min` pods and lets the autoscaler take over from there.\n\n```json\n{\n  \"feature\": {\n    \"preview\": {\n      \"autoscale\": { \"min\": 4, \"max\": 12 }\n    }\n  }\n}\n```",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PreviewAutoscaleConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "config_mounts": {
           "title": "feature.preview.config_mounts {#feature-preview-config_mounts}",
           "description": "Files to mount into the preview pod at session start.\n\nEach entry projects a single file at an absolute path inside the\ncontainer's filesystem, without shadowing the surrounding directory's\nother contents. Useful for overriding individual config files\n(`/etc/app/config.yaml`, `/etc/nginx/conf.d/custom.conf`, ...) without\nrebuilding the image.\n\nFiles are read once at session creation and never refreshed — re-run\n`mirrord preview start` with the same `key` to change them.\n\n`config_mounts` is not a confidentiality boundary: the `payload` is\nstored on the `PreviewSession` resource and is visible to anyone with\n`get` permission on it. Do not put credentials or secrets here.\n\nEach entry sources its content one of two ways:\n- **Inline:** set `type` (`\"text\"` or `\"binary\"`) and `payload` directly.\n- **From file:** set `from_file` to a path on the local filesystem. The file is read at\n  session creation time; valid UTF-8 contents are sent as `\"text\"`, anything else is\n  base64-encoded and sent as `\"binary\"`. The local path is not transmitted to the operator.\n\n`payload`/`type` and `from_file` are mutually exclusive on a single entry.\n\n```json\n{\n  \"feature\": {\n    \"preview\": {\n      \"config_mounts\": [\n        {\n          \"mount_at\": \"/etc/app/config.yaml\",\n          \"type\": \"text\",\n          \"payload\": \"server:\\n  listen: 8080\\n\"\n        },\n        {\n          \"mount_at\": \"/usr/local/bin/probe\",\n          \"from_file\": \"./build/probe\"\n        }\n      ]\n    }\n  }\n}\n```\n\n##### Implementation\n\nEach session creates one `ConfigMap` owned by the `PreviewSession`,\nholding all mount payloads. The ConfigMap is mounted into the preview pod\nwith one per-file `subPath` bind per entry, so each mount overlays a\nsingle path without shadowing the surrounding directory. An entry inside\na ConfigMap, Secret, downward API, or projected volume the container\nalready mounts is projected into that volume instead. The ConfigMap is\ngarbage-collected automatically when the session ends.\n\nBecause both the `PreviewSession` resource and the generated `ConfigMap`\nlive in etcd, the **combined size of all `payload` payloads in a single\nsession is bound by Kubernetes' ~1 MiB per-object limit**. For `\"text\"`\npayloads that's roughly 1 MiB of content; for `\"binary\"`, base64\ninflates the encoded form by ~33%, leaving roughly 750 KiB of raw bytes.\nExceeding the limit causes the apiserver to reject the session at\ncreation time.",
@@ -6134,7 +6180,7 @@
               },
               "jq_filter": {
                 "title": "feature.split_queues.{}.jq_filter {#feature-split_queues-queue_id-jq_filter}",
-                "description": "When this field is specified, for each message, the jq filter runs on a JSON\nrepresentation of the message. If the jq program outputs `true`, that\nmessage is considered as matching the filter. Combined with `filter` or\n`message_filter`, a message must match both.\n\nFor **SQS**, [an SQS `Message` object](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_Message.html)\nis used.\n\nFor **GCP Pub/Sub**, the JSON representation of [`PubsubMessage`](https://cloud.google.com/pubsub/docs/reference/rest/v1/PubsubMessage)\nis used.\n\nFor **Kafka**, an object with `topic`, `partition`, `offset`, `timestamp`, `key`,\n`payload`, and `headers` fields is used. `key`, `payload`, and header values are UTF-8\nstrings, or base64-encoded when not valid UTF-8. With `payload_protobuf` set, the\nobject additionally has a `payload_decoded` field holding the payload decoded from\nprotobuf.\n\nFor **RabbitMQ**, an object with `headers` (the AMQP basic-properties headers table),\n`properties`, and `payload` fields is used. The `payload` and header values are UTF-8\nstrings, or base64-encoded when not valid UTF-8.\n\nFor **Azure Service Bus**, an object with `body`, `application_properties`,\n`message_id`, `content_type`, and `subject` fields is used.\n\nFor **Redis Pub/Sub**, the message payload parsed as JSON is used. Messages whose\npayload is not valid JSON never match.\n\nFor **Temporal**, an object the operator builds for each task is used. Every object has\na `task_type` field, set to either `\"activity\"` or `\"workflow\"`. Activity tasks also\ncarry `workflow_namespace`, `workflow_id`, `run_id`, `workflow_type`, `activity_type`,\n`activity_id`, `attempt`, `header`, and `input` (an array of the decoded arguments).\nWorkflow tasks also carry `workflow_id`, `run_id`, `workflow_type`, `attempt`,\n`task_queue`, `cron_schedule`, `identity`, `first_execution_run_id`, `header`,\n`search_attributes`, `memo`, and `input`.\n\nFor **BullMQ**, the job's `data` field parsed as JSON is used. Jobs whose `data` is not\nvalid JSON never match.\n\nFor **NATS** and **NATSPubSub**, an object with `subject`, `headers`, and `payload`\nfields is used. `payload` is the message body parsed as JSON when the body is JSON, and\na string otherwise (base64-encoded when not valid UTF-8). Unlike `NATS` (JetStream),\ncore NATS pub/sub stores nothing, so delivery to the local application is best-effort:\nmessages published while the split is being set up or torn down are not replayed.\n\nThis can be used to filter messages based on their body content, for example.\n\nThis filter, for example, will tell mirrord to only make available to this local\napplication messages with a json in the message body, with a `customer_email` field\nthat contains \"metalbear.com\": `\".Body | fromjson | .customer_email |\ntest(\\\"metalbear\\\\\\\\.com\\\")\"`",
+                "description": "When this field is specified, for each message, the jq filter runs on a JSON\nrepresentation of the message. If the jq program outputs `true`, that\nmessage is considered as matching the filter. Combined with `filter` or\n`message_filter`, a message must match both.\n\nFor **SQS**, [an SQS `Message` object](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_Message.html)\nis used.\n\nFor **GCP Pub/Sub**, the JSON representation of [`PubsubMessage`](https://cloud.google.com/pubsub/docs/reference/rest/v1/PubsubMessage)\nis used.\n\nFor **Kafka**, an object with `topic`, `partition`, `offset`, `timestamp`, `key`,\n`payload`, and `headers` fields is used. `key`, `payload`, and header values are UTF-8\nstrings, or base64-encoded when not valid UTF-8. With `payload_protobuf` set, the\nobject additionally has a `payload_decoded` field holding the payload decoded from\nprotobuf.\n\nFor **RabbitMQ**, an object with `headers` (the AMQP basic-properties headers table),\n`properties`, and `payload` fields is used. The `payload` and header values are UTF-8\nstrings, or base64-encoded when not valid UTF-8.\n\nFor **Azure Service Bus**, an object with `body`, `application_properties`,\n`message_id`, `session_id`, `content_type`, and `subject` fields is used. `session_id` needs\nmirrord operator 3.241.0 or later.\n\nFor **Redis Pub/Sub**, the message payload parsed as JSON is used. Messages whose\npayload is not valid JSON never match.\n\nFor **Temporal**, an object the operator builds for each task is used. Every object has\na `task_type` field, set to either `\"activity\"` or `\"workflow\"`. Activity tasks also\ncarry `workflow_namespace`, `workflow_id`, `run_id`, `workflow_type`, `activity_type`,\n`activity_id`, `attempt`, `header`, and `input` (an array of the decoded arguments).\nWorkflow tasks also carry `workflow_id`, `run_id`, `workflow_type`, `attempt`,\n`task_queue`, `cron_schedule`, `identity`, `first_execution_run_id`, `header`,\n`search_attributes`, `memo`, and `input`.\n\nFor **BullMQ**, the job's `data` field parsed as JSON is used. Jobs whose `data` is not\nvalid JSON never match.\n\nFor **NATS** and **NATSPubSub**, an object with `subject`, `headers`, and `payload`\nfields is used. `payload` is the message body parsed as JSON when the body is JSON, and\na string otherwise (base64-encoded when not valid UTF-8). Unlike `NATS` (JetStream),\ncore NATS pub/sub stores nothing, so delivery to the local application is best-effort:\nmessages published while the split is being set up or torn down are not replayed.\n\nThis can be used to filter messages based on their body content, for example.\n\nThis filter, for example, will tell mirrord to only make available to this local\napplication messages with a json in the message body, with a `customer_email` field\nthat contains \"metalbear.com\": `\".Body | fromjson | .customer_email |\ntest(\\\"metalbear\\\\\\\\.com\\\")\"`",
                 "type": [
                   "string",
                   "null"
@@ -6196,7 +6242,7 @@
               },
               "jq_filter": {
                 "title": "feature.split_queues.{}.jq_filter {#feature-split_queues-queue_id-jq_filter}",
-                "description": "When this field is specified, for each message, the jq filter runs on a JSON\nrepresentation of the message. If the jq program outputs `true`, that\nmessage is considered as matching the filter. Combined with `filter` or\n`message_filter`, a message must match both.\n\nFor **SQS**, [an SQS `Message` object](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_Message.html)\nis used.\n\nFor **GCP Pub/Sub**, the JSON representation of [`PubsubMessage`](https://cloud.google.com/pubsub/docs/reference/rest/v1/PubsubMessage)\nis used.\n\nFor **Kafka**, an object with `topic`, `partition`, `offset`, `timestamp`, `key`,\n`payload`, and `headers` fields is used. `key`, `payload`, and header values are UTF-8\nstrings, or base64-encoded when not valid UTF-8. With `payload_protobuf` set, the\nobject additionally has a `payload_decoded` field holding the payload decoded from\nprotobuf.\n\nFor **RabbitMQ**, an object with `headers` (the AMQP basic-properties headers table),\n`properties`, and `payload` fields is used. The `payload` and header values are UTF-8\nstrings, or base64-encoded when not valid UTF-8.\n\nFor **Azure Service Bus**, an object with `body`, `application_properties`,\n`message_id`, `content_type`, and `subject` fields is used.\n\nFor **Redis Pub/Sub**, the message payload parsed as JSON is used. Messages whose\npayload is not valid JSON never match.\n\nFor **Temporal**, an object the operator builds for each task is used. Every object has\na `task_type` field, set to either `\"activity\"` or `\"workflow\"`. Activity tasks also\ncarry `workflow_namespace`, `workflow_id`, `run_id`, `workflow_type`, `activity_type`,\n`activity_id`, `attempt`, `header`, and `input` (an array of the decoded arguments).\nWorkflow tasks also carry `workflow_id`, `run_id`, `workflow_type`, `attempt`,\n`task_queue`, `cron_schedule`, `identity`, `first_execution_run_id`, `header`,\n`search_attributes`, `memo`, and `input`.\n\nFor **BullMQ**, the job's `data` field parsed as JSON is used. Jobs whose `data` is not\nvalid JSON never match.\n\nFor **NATS** and **NATSPubSub**, an object with `subject`, `headers`, and `payload`\nfields is used. `payload` is the message body parsed as JSON when the body is JSON, and\na string otherwise (base64-encoded when not valid UTF-8). Unlike `NATS` (JetStream),\ncore NATS pub/sub stores nothing, so delivery to the local application is best-effort:\nmessages published while the split is being set up or torn down are not replayed.\n\nThis can be used to filter messages based on their body content, for example.\n\nThis filter, for example, will tell mirrord to only make available to this local\napplication messages with a json in the message body, with a `customer_email` field\nthat contains \"metalbear.com\": `\".Body | fromjson | .customer_email |\ntest(\\\"metalbear\\\\\\\\.com\\\")\"`",
+                "description": "When this field is specified, for each message, the jq filter runs on a JSON\nrepresentation of the message. If the jq program outputs `true`, that\nmessage is considered as matching the filter. Combined with `filter` or\n`message_filter`, a message must match both.\n\nFor **SQS**, [an SQS `Message` object](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_Message.html)\nis used.\n\nFor **GCP Pub/Sub**, the JSON representation of [`PubsubMessage`](https://cloud.google.com/pubsub/docs/reference/rest/v1/PubsubMessage)\nis used.\n\nFor **Kafka**, an object with `topic`, `partition`, `offset`, `timestamp`, `key`,\n`payload`, and `headers` fields is used. `key`, `payload`, and header values are UTF-8\nstrings, or base64-encoded when not valid UTF-8. With `payload_protobuf` set, the\nobject additionally has a `payload_decoded` field holding the payload decoded from\nprotobuf.\n\nFor **RabbitMQ**, an object with `headers` (the AMQP basic-properties headers table),\n`properties`, and `payload` fields is used. The `payload` and header values are UTF-8\nstrings, or base64-encoded when not valid UTF-8.\n\nFor **Azure Service Bus**, an object with `body`, `application_properties`,\n`message_id`, `session_id`, `content_type`, and `subject` fields is used. `session_id` needs\nmirrord operator 3.241.0 or later.\n\nFor **Redis Pub/Sub**, the message payload parsed as JSON is used. Messages whose\npayload is not valid JSON never match.\n\nFor **Temporal**, an object the operator builds for each task is used. Every object has\na `task_type` field, set to either `\"activity\"` or `\"workflow\"`. Activity tasks also\ncarry `workflow_namespace`, `workflow_id`, `run_id`, `workflow_type`, `activity_type`,\n`activity_id`, `attempt`, `header`, and `input` (an array of the decoded arguments).\nWorkflow tasks also carry `workflow_id`, `run_id`, `workflow_type`, `attempt`,\n`task_queue`, `cron_schedule`, `identity`, `first_execution_run_id`, `header`,\n`search_attributes`, `memo`, and `input`.\n\nFor **BullMQ**, the job's `data` field parsed as JSON is used. Jobs whose `data` is not\nvalid JSON never match.\n\nFor **NATS** and **NATSPubSub**, an object with `subject`, `headers`, and `payload`\nfields is used. `payload` is the message body parsed as JSON when the body is JSON, and\na string otherwise (base64-encoded when not valid UTF-8). Unlike `NATS` (JetStream),\ncore NATS pub/sub stores nothing, so delivery to the local application is best-effort:\nmessages published while the split is being set up or torn down are not replayed.\n\nThis can be used to filter messages based on their body content, for example.\n\nThis filter, for example, will tell mirrord to only make available to this local\napplication messages with a json in the message body, with a `customer_email` field\nthat contains \"metalbear.com\": `\".Body | fromjson | .customer_email |\ntest(\\\"metalbear\\\\\\\\.com\\\")\"`",
                 "type": [
                   "string",
                   "null"
@@ -6488,6 +6534,14 @@
         {
           "type": "object",
           "properties": {
+            "jq_filter": {
+              "description": "Selects the task of a serverless target with a jq program run on\n`{\"tags\": {\"<name>\": \"<value>\", ...}}`, the tags of its AWS Batch job. The task matches\nwhen the program outputs `true`. Needs `operator: true`.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-mirrord-plan": "enterprise"
+            },
             "namespace": {
               "type": [
                 "string",
@@ -6507,6 +6561,17 @@
                   "type": "string"
                 }
               ]
+            },
+            "tag_filter": {
+              "description": "Selects the task of a serverless target by the tags of its AWS Batch job: a mapping of\ntag names to regexes, all of which the task's tags must match. Needs `operator: true`.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": {
+                "type": "string"
+              },
+              "x-mirrord-plan": "enterprise"
             }
           },
           "additionalProperties": false
