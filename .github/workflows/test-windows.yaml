@@ -37,15 +37,18 @@ jobs:
         run: rustup toolchain uninstall stable
       # Dependencies build without debug info: smaller objects to link and a smaller cache. Our own
       # crates keep their line tables; only dependency frames in a backtrace lose their line
-      # numbers. CI only: developers keep the repo's `.cargo/config.toml` as it is.
+      # numbers. CI only: the job edits its own checkout, and developers keep the file as it is.
+      #
+      # It runs before rust-cache, which hashes `.cargo/config.toml` into its key, but only into the
+      # exact key: a run still restores the older entry as a partial hit. So a change here also gets
+      # a new `prefix-key` (default `v0-rust`) on the Rust cache steps, or the next entry carries
+      # both builds.
       - name: No debug info for dependencies
         run: |
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
-          New-Item -ItemType Directory -Force $cargoHome | Out-Null
           @'
           [profile.dev.package."*"]
           debug = false
-          '@ | Add-Content -Path (Join-Path $cargoHome "config.toml") -Encoding utf8
+          '@ | Add-Content -Path .cargo/config.toml -Encoding utf8
       # Saved from `main` only. Every run can read `main`'s cache, but a pull request's saves serve
       # only its own later pushes, and a merge queue's serve no one. Their saves, up to 1.5 GB each,
       # push `main`'s cache out of the repo's 10 GB cache storage within hours, and the next runs
@@ -54,10 +57,6 @@ jobs:
         uses: metalbear-co/rust-cache@d49d62d59c5755dd81754c833186b84a82f895fe # v2.9.1+1
         with:
           shared-key: mirrord
-          # rust-cache doesn't hash `$CARGO_HOME/config.toml` into its key, so the dependency
-          # profile above doesn't either. Bump this whenever that profile changes, or the job
-          # restores builds it can't use.
-          prefix-key: v1-rust
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: |
           cd mirrord/layer-tests/tests/apps/issue1123
@@ -174,19 +173,15 @@ jobs:
         run: rustup toolchain uninstall stable
       - name: No debug info for dependencies
         run: |
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
-          New-Item -ItemType Directory -Force $cargoHome | Out-Null
           @'
           [profile.dev.package."*"]
           debug = false
-          '@ | Add-Content -Path (Join-Path $cargoHome "config.toml") -Encoding utf8
+          '@ | Add-Content -Path .cargo/config.toml -Encoding utf8
       # Its own key: this job builds a different set of crates, and two jobs saving one key race.
-      # `prefix-key` moves with the one in `windows-tests`.
       - name: Rust cache
         uses: metalbear-co/rust-cache@d49d62d59c5755dd81754c833186b84a82f895fe # v2.9.1+1
         with:
           shared-key: mirrord-windows-unit
-          prefix-key: v1-rust
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The CLI embeds the layer DLL at compile time (`include_bytes!` on `MIRRORD_LAYER_FILE`), so
       # the layer must exist before `-p mirrord` compiles.
