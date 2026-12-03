@@ -141,7 +141,7 @@ To grant a group every namespace instead, bind it to the `mirrord-operator-user`
 
 A logged-in CLI reaches database branches through the Operator's own API, as `branchdatabases` in the `operator.metalbear.co` group. The Operator checks RBAC on that resource and then acts on the branch with its own account.
 
-From Operator `3.241.0`, the chart grants this resource in the `mirrord-operator-user` and `mirrord-operator-ci` ClusterRoles and in every per-namespace Role that `roleNamespaces` creates, next to the same resource in `dbs.mirrord.metalbear.co`. `mirrord-operator-user-basic` carries neither rule. Like the `dbs.mirrord.metalbear.co` rule, it is granted only while database branching is on, that is when at least one `operator.<engine>Branching` value (for example `operator.pgBranching`) is `true`.
+The chart grants this resource in the `mirrord-operator-user` and `mirrord-operator-ci` ClusterRoles and in every per-namespace Role that `roleNamespaces` creates, next to the same resource in `dbs.mirrord.metalbear.co`. `mirrord-operator-user-basic` carries neither rule. Like the `dbs.mirrord.metalbear.co` rule, it is granted only while database branching is on, that is when at least one `operator.<engine>Branching` value (for example `operator.pgBranching`) is `true`.
 
 If you bind your own roles instead, give SSO users this rule in every namespace where they create, list or destroy branches:
 
