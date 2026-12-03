@@ -16,6 +16,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
+  # The layer half: the test apps, the layer and CLI builds, and the layer integration tests.
   windows-tests:
     runs-on: windows-latest
     env:
@@ -153,6 +154,47 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           cargo nextest run -p mirrord-layer-tests --no-default-features
+
+  # The unit tests need none of the test apps, so they run beside `windows-tests` on their own
+  # runner.
+  windows-unit-tests:
+    runs-on: windows-latest
+    env:
+      MIRRORD_LAYER_FILE: ${{ github.workspace }}/target/debug/mirrord_layer_win.dll
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: metalbear-co/setup-rust-toolchain@a8d42d5aa259519dac1faeee20e37c1fb43453a3
+        with:
+          cache: false
+          components: rustfmt, clippy
+          target: x86_64-pc-windows-msvc
+          rustflags: ""
+      # The same three setup steps as in `windows-tests`; see the comments there.
+      - name: Remove the image's Rust toolchain
+        run: rustup toolchain uninstall stable
+      - name: No debug info for dependencies
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
+          New-Item -ItemType Directory -Force $cargoHome | Out-Null
+          @'
+          [profile.dev.package."*"]
+          debug = false
+          '@ | Add-Content -Path (Join-Path $cargoHome "config.toml") -Encoding utf8
+      # Its own key: this job builds a different set of crates, and two jobs saving one key race.
+      # `prefix-key` moves with the one in `windows-tests`.
+      - name: Rust cache
+        uses: metalbear-co/rust-cache@d49d62d59c5755dd81754c833186b84a82f895fe # v2.9.1+1
+        with:
+          shared-key: mirrord-windows-unit
+          prefix-key: v1-rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The CLI embeds the layer DLL at compile time (`include_bytes!` on `MIRRORD_LAYER_FILE`), so
+      # the layer must exist before `-p mirrord` compiles.
+      - name: build layer
+        run: cargo build -p mirrord-layer-win
+      - uses: metalbear-co/install-action@c127aaa0fa8c555cbfb72bfa29b29a692d25d267 # v2.75.16
+        with:
+          tool: cargo-nextest
       # One call for every unit-tested crate: each cargo call resolves its own features, so separate
       # calls compiled the shared workspace crates (`mirrord-protocol`, `mirrord-config`, ...) once
       # per call.
