@@ -32,6 +32,9 @@
   * [Configure AI Agents to Use mirrord](using-mirrord-with-ai/the-meta-prompt.md)
   * [Agent-Started Trials](using-mirrord-with-ai/agent-started-trials.md)
   * [Using mirrord with Cloud Agents](using-mirrord-with-ai/cloud-agents.md)
+  * [Run AI Sandbox Code Against Staging](using-mirrord-with-ai/sandboxes.md)
+    * [Test E2B Sandbox Code Against Staging](using-mirrord-with-ai/e2b.md)
+    * [Test Modal Sandbox Code Against Staging](using-mirrord-with-ai/modal.md)
 
 ## Using mirrord
 
@@ -67,6 +70,7 @@
 * [Targeting Pods by Label](using-mirrord/targeting-pods-by-label.md)
 * [Local UI](using-mirrord/local-ui.md)
 * [Subscribing to Events](using-mirrord/subscribe.md)
+* [Replaying Requests](using-mirrord/replay.md)
 * [Logging in with SSO](using-mirrord/sso-login.md)
 
 ## Sharing the Cluster

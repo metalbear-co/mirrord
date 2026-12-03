@@ -214,6 +214,53 @@ The operator puts all three on the branch database pod and on the pods of the br
 `dbPod.tolerations`, `nodeSelector` and `affinity` require operator and Helm chart `3.230.0` or later. Earlier operators log `branch config contains a key the operator does not recognize; it has no effect` for them and schedule branch pods without any of the three.
 {% endhint %}
 
+## Branch Pod Security
+
+The containers that run the operator's image in a branch pod, the `copy-binary` init container and the Redis, DynamoDB and Spanner setup containers, run as non-root, without privilege escalation, with every capability dropped, the `RuntimeDefault` seccomp profile and a read-only root filesystem. They run as the operator image's user, uid 1000, unless the pod's security context names another. MSSQL's mssql-tools containers get the same settings except `runAsNonRoot`, and run as their image's user. The database image and the images of migration and copy Jobs keep their own defaults.
+
+To run branches in a namespace that enforces the `restricted` Pod Security Standard, cluster admins set the rest with `dbPod.podSecurityContext` and `dbPod.securityContext` in the operator's Helm values. They take the same shapes as the fields of a pod spec:
+
+* `podSecurityContext` goes on the branch database pod and on the pods of its migration and copy Jobs. On the branch pod it is laid over the context the engine sets for its data volume (an `fsGroup` on MSSQL and DynamoDB); a Job pod gets the admin's context alone.
+* `securityContext` goes on every container of those pods, init containers and sidecars included, laid over each container's own.
+
+A field you set wins, and a field you leave unset keeps the operator's value; objects such as `capabilities` and `seccompProfile` are replaced whole. An `fsGroup` without `fsGroupChangePolicy` gets `OnRootMismatch`. The operator's own containers keep their `runAsNonRoot`: a pod-level `runAsUser: 0` leaves them on uid 1000, while a container-level `runAsUser: 0` also needs `runAsNonRoot: false`.
+
+For PostgreSQL, whose `postgres` user is uid and gid 999, so the branch can run as it from the start:
+
+```yaml
+operator:
+  pgBranchConfig:
+    dbPod:
+      podSecurityContext:
+        runAsUser: 999
+        runAsGroup: 999
+        runAsNonRoot: true
+        fsGroup: 999
+        # Only for the stock Liquibase image: see below.
+        supplementalGroups: [1001]
+        seccompProfile:
+          type: RuntimeDefault
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+```
+
+Migration Jobs get the same pod context, so the migration container runs as uid 999 too. The stock Flyway image works as it. The stock Liquibase image keeps its install in a directory only its own group, 1001, can read, so it needs `supplementalGroups: [1001]`. A migration image of your own has to work as uid 999.
+
+Other engines need their image's own uid:
+
+* **MSSQL:** set `podSecurityContext.runAsUser: 10001`, the `mssql` user of the SQL Server image, with `runAsNonRoot: true`, and add `NET_BIND_SERVICE` back after dropping `ALL` in `securityContext`: SQL Server fails to start without it. The mssql-tools containers then run as uid 10001 too. The operator sets no `runAsNonRoot` on them: the default mssql-tools image follows the operator's version, but one set with the `MSSQL_TOOLS_IMAGE` variable in `operator.extraEnv` may be an older image that runs as root.
+* **CockroachDB:** the operator mounts [source TLS](db-branching/cockroachdb.md#source-tls-and-mutual-tls) files readable by root only, so a non-root branch needs an `fsGroup` to read them. That works for a CA certificate alone, but a branch whose source TLS uses a client key can't run under the `restricted` standard yet: the `fsGroup` makes the key group-readable, which the `cockroach` CLI refuses.
+
+`readOnlyRootFilesystem: true` breaks PostgreSQL, which writes its socket to `/run/postgresql`, and migration Jobs that unpack an archive into `/tmp/migrations`.
+
+As with scheduling, each engine has its own `<engine>BranchConfig` block, and only branches created after the change pick the settings up. A [profile](#branch-config-profiles) that leaves either field out inherits it whole from the default `dbPod`. A profile that sets it replaces it whole: the field-by-field rule above is only between these settings and the operator's own, so a profile that sets only `fsGroup` loses the default's `runAsNonRoot` and `seccompProfile`, and a `restricted` namespace rejects its pods.
+
+{% hint style="info" %}
+`dbPod.podSecurityContext` and `securityContext`, and the hardened operator containers, require operator and Helm chart `3.240.0` or later. Earlier operators don't apply the two fields. From `3.201.0` on, they log `branch config contains a key the operator does not recognize; it has no effect` for them in the default `dbPod` and fail branches whose profile sets them; before `3.201.0`, they ignore them silently.
+{% endhint %}
+
 ## A Namespace per Key
 
 By default, a branch pod runs in the same namespace as the session's target. Setting `namespace: true` on a branch runs it in a namespace of its own instead, named after the session key: `mirrord-<key>` by default. This is useful when you want everything a developer's session created in one place, to see it, to put a quota on it, or to clean it up in one go.
@@ -483,7 +530,7 @@ A branch selects it by name, and needs no image, registry, or pull secret of its
 
 Branches that set no `profile` run with the default `dbPod`, so existing configs are unaffected. Naming a profile the operator does not define fails the session with an error listing the profiles that exist, rather than falling back to the default.
 
-A profile is a complete `dbPod`, not a patch on the default one: fields it leaves unset fall back to the operator's built-in defaults, not to the values in the default `dbPod`. So a profile that sets only `resources` runs the operator's default image, not the registry configured in the default `dbPod`.
+A profile is a complete `dbPod`, not a patch on the default one: fields it leaves unset fall back to the operator's built-in defaults, not to the values in the default `dbPod`. So a profile that sets only `resources` runs the operator's default image, not the registry configured in the default `dbPod`. The exceptions are `allowedImages`, `copyDeadlineSecs`, `podSecurityContext` and `securityContext`, which a profile inherits from the default `dbPod` when it leaves them unset.
 
 Besides pod settings, a profile can carry source-side defaults for the copy connection: `sourceSslmode` and `sourceTlsPropertyList` for engines with source TLS, and `sourceConfigMap` for apps whose connection details live in a ConfigMap-mounted config file (see [ConfigMap Source](db-branching/connection.md#configmap-source)).
 
@@ -493,7 +540,7 @@ When a profile pins `image.registry`, the tag still comes from the branch's `ver
 
 ### Profiles and `allowedImages`
 
-`allowedImages` is the one field a profile inherits, because leaving it unset means "any image is allowed" (except for [copy-on-write](#copy-on-write-branches) branches with their own `image`, which need it set) - a profile added for an unrelated reason should not quietly widen which images branches may run:
+A profile inherits `allowedImages` when it leaves it unset, because leaving it unset means "any image is allowed" (except for [copy-on-write](#copy-on-write-branches) branches with their own `image`, which need it set) - a profile added for an unrelated reason should not quietly widen which images branches may run:
 
 | `allowedImages` in the profile | Images the branch may run |
 | --- | --- |

@@ -372,6 +372,7 @@ mod preview;
 mod profile;
 mod queue_splitting;
 mod queues;
+mod replay;
 mod session;
 mod subscribe;
 mod teams;
@@ -1144,13 +1145,14 @@ async fn port_forward(
     result?;
 
     let branch_name = GIT_BRANCH.clone();
+    let mirrord_for_ci = MirrordCi::new(CiCommonArgs::default())?;
 
     let mut connector = create_and_connect(
         &mut config,
         &mut progress,
         &mut analytics,
         branch_name,
-        None,
+        mirrord_for_ci.api_key().map(|_| &mirrord_for_ci),
         None,
     )
     .await?
@@ -1403,6 +1405,7 @@ fn main() -> miette::Result<()> {
                 tui,
             } => ui::wizard_command(args, no_telemetry, tui, watch, &user_data).await?,
             Commands::Chaos(args) => ui::chaos_command(args).await?,
+            Commands::Replay(args) => replay::replay_command(*args).await?,
             Commands::Session(args) => session::session_command(*args).await?,
             Commands::Kill(args) => session::kill_command(*args).await?,
             #[cfg(unix)]
