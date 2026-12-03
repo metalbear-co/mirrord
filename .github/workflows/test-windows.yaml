@@ -34,6 +34,17 @@ jobs:
       # the key, and the first runs on the new image build every dependency from scratch.
       - name: Remove the image's Rust toolchain
         run: rustup toolchain uninstall stable
+      # Dependencies build without debug info: smaller objects to link and a smaller cache. Our own
+      # crates keep their line tables; only dependency frames in a backtrace lose their line
+      # numbers. CI only: developers keep the repo's `.cargo/config.toml` as it is.
+      - name: No debug info for dependencies
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
+          New-Item -ItemType Directory -Force $cargoHome | Out-Null
+          @'
+          [profile.dev.package."*"]
+          debug = false
+          '@ | Add-Content -Path (Join-Path $cargoHome "config.toml") -Encoding utf8
       # Saved from `main` only. Every run can read `main`'s cache, but a pull request's saves serve
       # only its own later pushes, and a merge queue's serve no one. Their saves, up to 1.5 GB each,
       # push `main`'s cache out of the repo's 10 GB cache storage within hours, and the next runs
@@ -42,6 +53,10 @@ jobs:
         uses: metalbear-co/rust-cache@d49d62d59c5755dd81754c833186b84a82f895fe # v2.9.1+1
         with:
           shared-key: mirrord
+          # rust-cache doesn't hash `$CARGO_HOME/config.toml` into its key, so the dependency
+          # profile above doesn't either. Bump this whenever that profile changes, or the job
+          # restores builds it can't use.
+          prefix-key: v1-rust
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: |
           cd mirrord/layer-tests/tests/apps/issue1123
