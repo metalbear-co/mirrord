@@ -5318,7 +5318,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-debug-hold"
-version = "3.292.0"
+version = "3.293.0"
 dependencies = [
  "libc",
  "mirrord-command",
