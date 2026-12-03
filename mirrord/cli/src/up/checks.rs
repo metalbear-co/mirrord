@@ -633,9 +633,9 @@ async fn usable_operator(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     #[cfg(unix)]
-    use std::os::unix::fs::symlink;
-    use std::{fs, path::PathBuf};
+    use std::{fs, os::unix::fs::symlink};
 
     use super::*;
 
