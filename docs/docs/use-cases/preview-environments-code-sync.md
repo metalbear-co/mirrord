@@ -25,7 +25,7 @@ This feature is available to users on the Enterprise pricing plan.
 * An image that can run your code. By default, the preview runs the image of the target's container, so that image needs the tools that your `prepare` and `run` commands use, such as `node` and `npm`.
 * One preview pod. Leave `feature.preview.replicas`, the number of preview pods, at `1`, the default.
 * A target other than a CronJob.
-* On a [multi-cluster](../using-mirrord/multi-cluster-setup.md) operator, mirrord `3.294.0` or later, and mirrord operator `3.241.0` or later with operator Helm chart `3.241.0` or later on the Primary and on the Default cluster. The preview pod runs on the Default cluster, whatever `operator.multiCluster.preview.mode` [sets](../using-mirrord/multi-cluster.md#preview-environments-in-multi-cluster), so the Kubernetes and StorageClass requirements above apply to the Default cluster.
+* On a [multi-cluster](../using-mirrord/multi-cluster-setup.md) operator, mirrord `3.294.0` or later, and mirrord operator `3.241.0` or later with operator Helm chart `3.241.0` or later on the Primary and on the Default cluster. The preview pod runs on the Default cluster, whatever `operator.multiCluster.preview.mode` [sets](../using-mirrord/multi-cluster.md#preview-environments-in-multi-cluster), so the Kubernetes and StorageClass requirements above, and the `operator.preview.codeSync` values of [Operator Setup](#operator-setup), apply to the Default cluster, since its operator reads its own.
 
 ## Examples
 
