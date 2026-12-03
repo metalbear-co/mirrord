@@ -7,7 +7,7 @@
 use std::sync::OnceLock;
 
 use minhook_detours_rs::guard::DetourGuard;
-use mirrord_config::debug_hold::dotnet_ports::{
+use mirrord_debug_hold::env::dotnet_ports::{
     self, COMPLUS_DIAGNOSTIC_PORTS, DOTNET_DIAGNOSTIC_PORTS,
 };
 use mirrord_layer_lib::{

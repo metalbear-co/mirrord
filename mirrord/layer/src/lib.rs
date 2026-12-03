@@ -96,9 +96,9 @@ use load::ExecuteArgs;
 #[cfg(doc)]
 use mirrord_config::feature::fs::FsConfig;
 use mirrord_config::{
-    LayerConfig, MIRRORD_LAYER_INTPROXY_ADDR, debug_hold::dotnet_ports,
-    feature::env::mapper::EnvVarsRemapper,
+    LayerConfig, MIRRORD_LAYER_INTPROXY_ADDR, feature::env::mapper::EnvVarsRemapper,
 };
+use mirrord_debug_hold::env::dotnet_ports;
 use mirrord_intproxy_protocol::NewSessionRequest;
 #[cfg(target_os = "linux")]
 use mirrord_layer_lib::detour::DetourExt;

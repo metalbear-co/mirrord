@@ -21,12 +21,9 @@ use uuid::Uuid;
 use super::PortError;
 use crate::{
     Gate, GateError, HeldProcess, HoldError, HoldOutcome, ReleaseGate,
+    env::dotnet_ports::SOCKET_PREFIX,
     unix::{PrivateDir, private_dir, runtime_dir},
 };
-
-/// How the socket's name starts. `mirrord_config::debug_hold::dotnet_ports` recognizes it, in the
-/// private `mirrord-debug-<uid>` directory, to drop a stale entry of an outer `mirrord up`.
-const SOCKET_PREFIX: &str = "dotnet-";
 
 /// The size of `sockaddr_un`'s `sun_path`, its terminating NUL included.
 const SUN_PATH: usize = if cfg!(target_os = "macos") { 104 } else { 108 };

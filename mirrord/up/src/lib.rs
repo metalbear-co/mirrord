@@ -41,11 +41,13 @@ use mirrord_command::resolve_tokio_command;
 use mirrord_config::{
     MIRRORD_DEBUG_DOTNET_PORT, MIRRORD_DEBUG_HOLD,
     config::{ConfigContext, ConfigError, EnvKey},
-    debug_hold::{self, dotnet_ports},
     target::{Target, TargetType},
     util::GIT_BRANCH,
 };
-use mirrord_debug_hold::runtime::dotnet::DiagnosticPort;
+use mirrord_debug_hold::{
+    env::{self, dotnet_ports},
+    runtime::dotnet::DiagnosticPort,
+};
 use mirrord_kube::{
     api::kubernetes::{create_kube_config, seeker::KubeResourceSeeker},
     error::KubeApiError,
@@ -1139,7 +1141,7 @@ fn service_commands(
                     name: service_name.clone(),
                     source,
                 })?;
-                cmd.env(MIRRORD_DEBUG_HOLD, debug_hold::REQUESTED)
+                cmd.env(MIRRORD_DEBUG_HOLD, env::REQUESTED)
                     .env(MIRRORD_DEBUG_DOTNET_PORT, port.address());
                 Some(port)
             } else {
@@ -1417,15 +1419,9 @@ services:
         assert_eq!(
             holds,
             HashMap::from([
-                (
-                    "api".to_owned(),
-                    Some(Some(debug_hold::REQUESTED.to_owned()))
-                ),
+                ("api".to_owned(), Some(Some(env::REQUESTED.to_owned()))),
                 ("web".to_owned(), Some(None)),
-                (
-                    "worker".to_owned(),
-                    Some(Some(debug_hold::REQUESTED.to_owned()))
-                ),
+                ("worker".to_owned(), Some(Some(env::REQUESTED.to_owned()))),
             ]),
             "only the services `--debug` names may wait for an IDE to release them"
         );

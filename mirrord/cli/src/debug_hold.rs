@@ -1,6 +1,6 @@
 //! `mirrord exec`'s part of the debug hold: reading `mirrord up`'s request, deciding what holds
 //! the program, and what the program gets of it. How the hold travels is in
-//! [`mirrord_config::debug_hold`].
+//! [`mirrord_debug_hold::env`].
 //!
 //! Two triggers can hold a debugged program, and `exec` picks one per program, from its image
 //! ([`decide`]):
@@ -21,11 +21,14 @@
 use std::path::Path;
 
 use dotnot::DotnetKind;
-use mirrord_config::debug_hold::{
-    self, MIRRORD_DEBUG_DOTNET_PORT, MIRRORD_DEBUG_HOLD, MIRRORD_LAYER_DEBUG_HOLD,
-    dotnet_ports::{self, COMPLUS_DIAGNOSTIC_PORTS, DOTNET_DIAGNOSTIC_PORTS},
+use mirrord_config::{MIRRORD_DEBUG_DOTNET_PORT, MIRRORD_DEBUG_HOLD, MIRRORD_LAYER_DEBUG_HOLD};
+use mirrord_debug_hold::{
+    DotnetImage, Fallback, Plan, Trigger,
+    env::{
+        dotnet_ports::{self, COMPLUS_DIAGNOSTIC_PORTS, DOTNET_DIAGNOSTIC_PORTS},
+        requested,
+    },
 };
-use mirrord_debug_hold::{DotnetImage, Fallback, Plan, Trigger};
 
 use crate::process_env::{self, ProcessEnv};
 
@@ -45,7 +48,7 @@ pub(crate) enum ExecHold {
 impl ExecHold {
     /// Reads `mirrord up`'s request from this process's environment.
     pub(crate) fn from_env() -> Self {
-        if debug_hold::requested_in_env() {
+        if std::env::var_os(MIRRORD_DEBUG_HOLD).is_some_and(|value| requested(&value)) {
             Self::Requested {
                 dotnet_port: std::env::var(MIRRORD_DEBUG_DOTNET_PORT)
                     .ok()
@@ -302,6 +305,7 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    use mirrord_debug_hold::env::REQUESTED;
     use rstest::rstest;
 
     use super::*;
@@ -323,7 +327,7 @@ mod tests {
         // port, a stale pid for a layer, and a stale port of an outer `mirrord up`, as `exec`
         // inherited them.
         let mut env = process_env::from_entries([
-            (MIRRORD_DEBUG_HOLD, debug_hold::REQUESTED.to_owned()),
+            (MIRRORD_DEBUG_HOLD, REQUESTED.to_owned()),
             (MIRRORD_DEBUG_DOTNET_PORT, PORT.to_owned()),
             (MIRRORD_LAYER_DEBUG_HOLD, "4242".to_owned()),
             (

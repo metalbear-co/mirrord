@@ -9,7 +9,7 @@ use std::{io, os::fd::BorrowedFd};
 
 use libc::c_int;
 #[cfg(unix)]
-use mirrord_config::debug_hold::dotnet_ports;
+use mirrord_debug_hold::env::dotnet_ports;
 use mirrord_intproxy_protocol::{
     NetProtocol, OutgoingConnectRequest, OutgoingConnectRequestMetadata, OutgoingConnectResponse,
 };
