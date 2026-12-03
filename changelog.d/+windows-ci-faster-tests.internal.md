@@ -1,1 +1,1 @@
-The Windows tests cache the Go test apps, skip unneeded npm packages and dependency debug info, and run the unit tests in a parallel job.
+The Windows tests cache the Go test apps, skip unneeded npm packages and dependency debug info, and run the unit tests in a parallel job. The macOS tests cache their Go test apps too, the test jobs time out when they hang, and the flaky test report now covers Windows, macOS and the end-to-end tests.
