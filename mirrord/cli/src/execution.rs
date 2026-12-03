@@ -19,12 +19,13 @@ use mirrord_command::resolve_tokio_command;
 use mirrord_config::MIRRORD_LAYER_CRASH_REPORTING;
 use mirrord_config::{
     LayerConfig, MIRRORD_LAYER_INTPROXY_ADDR, MIRRORD_LAYER_TARGET_CONTAINER_PORTS,
-    MIRRORD_TEST_INTPROXY_ADDR, config::ConfigError, debug_hold::dotnet_ports,
+    MIRRORD_TEST_INTPROXY_ADDR, config::ConfigError,
     external_proxy::MIRRORD_EXTPROXY_TLS_SETUP_PEM, feature::env::mapper::EnvVarsRemapper,
     util::GIT_BRANCH,
 };
 #[cfg(windows)]
 use mirrord_config::{MIRRORD_CRASH_EPHEMERAL_DIR, MIRRORD_LAYER_CRASH_MONITOR_ADDR};
+use mirrord_debug_hold::env::dotnet_ports;
 use mirrord_intproxy::agent_conn::AgentConnectInfo;
 use mirrord_operator::client::{OperatorSession, SessionShareReadError, SessionShareReader};
 use mirrord_progress::{
@@ -869,8 +870,10 @@ impl MirrordExecution {
             resolve_tokio_command(std::env::current_exe().map_err(CliError::CliPathError)?);
         proxy_command.arg("intproxy");
 
-        if mirrord_for_ci.is_some() {
-            proxy_command.arg("--mirrord-for-ci");
+        if let Some(mirrord_for_ci) = mirrord_for_ci {
+            proxy_command
+                .arg("--mirrord-for-ci")
+                .arg(mirrord_for_ci.session_dir());
         }
 
         proxy_command
@@ -1158,9 +1161,8 @@ fn session_log_directory(configured: Option<&OsStr>) -> Option<(String, bool)> {
 mod tests {
     use std::collections::HashMap;
 
-    use mirrord_config::{
-        LayerConfig, config::ConfigContext, debug_hold::dotnet_ports::DOTNET_DIAGNOSTIC_PORTS,
-    };
+    use mirrord_config::{LayerConfig, config::ConfigContext};
+    use mirrord_debug_hold::env::dotnet_ports::DOTNET_DIAGNOSTIC_PORTS;
     use rstest::rstest;
 
     use super::{CrashReporting, MIRRORD_LAYER_CRASH_REPORTING, MirrordExecution};

@@ -11,7 +11,6 @@ pub mod agent;
 pub mod ci;
 pub mod config;
 pub mod container;
-pub mod debug_hold;
 pub mod env_key;
 pub mod experimental;
 pub mod external_proxy;
@@ -25,7 +24,13 @@ pub mod target;
 pub mod template;
 pub mod util;
 
-use std::{collections::HashMap, ffi::OsStr, io::Read, ops::Not, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ffi::OsStr,
+    io::Read,
+    ops::Not,
+    path::Path,
+};
 
 use base64::prelude::*;
 use config::{ConfigContext, ConfigError, MirrordConfig};
@@ -119,14 +124,14 @@ pub const MIRRORD_LAYER_READY: &str = "MIRRORD_LAYER_READY";
 /// own code runs, until an IDE releases it. `mirrord up --debug` sets it on each named service's
 /// `mirrord exec`, and only `exec` reads it.
 ///
-/// Experimental, like `--debug`. [`debug_hold`] has how the hold travels on.
+/// Experimental, like `--debug`. `mirrord_debug_hold::env` has how the hold travels on.
 pub const MIRRORD_DEBUG_HOLD: &str = "MIRRORD_DEBUG_HOLD";
 
 /// Environment variable asking the layer to hold the program for a debugger: the pid of the one
 /// process whose layer holds. Linux and macOS `mirrord exec` sets it to its own pid, which
 /// `execve` hands to the program, and the layer removes it.
 ///
-/// Experimental, like `--debug`. [`debug_hold`] has how the hold travels.
+/// Experimental, like `--debug`. `mirrord_debug_hold::env` has how the hold travels.
 pub const MIRRORD_LAYER_DEBUG_HOLD: &str = "MIRRORD_LAYER_DEBUG_HOLD";
 
 /// Environment variable handing `mirrord exec` the address of the .NET diagnostic port that
@@ -135,7 +140,7 @@ pub const MIRRORD_LAYER_DEBUG_HOLD: &str = "MIRRORD_LAYER_DEBUG_HOLD";
 /// runtime in the program's tree pauses at its startup until an IDE releases it. Only `exec`
 /// reads it, and the program never gets it.
 ///
-/// Experimental, like `--debug`. [`debug_hold`] has how the hold travels.
+/// Experimental, like `--debug`. `mirrord_debug_hold::env` has how the hold travels.
 pub const MIRRORD_DEBUG_DOTNET_PORT: &str = "MIRRORD_DEBUG_DOTNET_PORT";
 
 /// Environment variable controlling Windows layer crash reporting.
@@ -569,7 +574,7 @@ pub struct LayerConfig {
 
     /// ## use_proxy {#root-use_proxy}
     ///
-    /// When disabled, mirrord will remove `HTTP[S]_PROXY` env variables before
+    /// When disabled, mirrord will remove `HTTP[S]_PROXY` and `ALL_PROXY` env variables before
     /// doing any network requests. This is useful when the system sets a proxy
     /// but you don't want mirrord to use it.
     /// This also applies to the mirrord process (as it just removes the env).
@@ -1113,6 +1118,55 @@ impl LayerConfig {
         Ok(())
     }
 
+    /// Verifies `target.tag_filter` and `target.jq_filter`.
+    ///
+    /// Only the sessions-manager hosted by the operator selects tasks by their tags. The
+    /// standalone and MetalBear Cloud ones would pair the session with any task of the service,
+    /// so the filters are refused unless `operator` is `true`. Whether the regexes and the jq
+    /// program are valid is left to the operator, which compiles them and refuses the session
+    /// with a message naming the filter.
+    pub fn verify_task_selector(&self) -> Result<(), ConfigError> {
+        let TargetConfig {
+            path,
+            tag_filter,
+            jq_filter,
+            ..
+        } = &self.target;
+        let setting = match (tag_filter, jq_filter) {
+            (None, None) => return Ok(()),
+            (Some(_), _) => "target.tag_filter",
+            (None, Some(_)) => "target.jq_filter",
+        };
+
+        if matches!(path, Some(Target::Serverless(_))).not() {
+            return Err(ConfigError::ConflictAt {
+                setting: setting.into(),
+                message: format!("`{setting}` is supported only with serverless targets."),
+            });
+        }
+
+        if self.operator != Some(true) {
+            return Err(ConfigError::ConflictAt {
+                setting: "operator".into(),
+                message: format!(
+                    "`{setting}` needs the sessions-manager hosted by the mirrord operator, \
+                     selected with `operator` set to `true`."
+                ),
+            });
+        }
+
+        if tag_filter.as_ref().is_some_and(BTreeMap::is_empty) && jq_filter.is_none() {
+            return Err(ConfigError::ConflictAt {
+                setting: setting.into(),
+                message: "`target.tag_filter` is empty, so it would match every task: name at \
+                          least one tag, or remove it."
+                    .to_owned(),
+            });
+        }
+
+        Ok(())
+    }
+
     /// Verifies that there are no conflicting settings in this config.
     ///
     /// Fills the given [`ConfigContext`] with warnings.
@@ -1490,6 +1544,8 @@ impl LayerConfig {
                 ));
             }
         }
+
+        self.verify_task_selector()?;
 
         self.feature.split_queues.verify(context)?;
 
@@ -2360,6 +2416,8 @@ mod tests {
                     container: None,
                 })),
                 namespace: Some("default".to_owned()),
+                tag_filter: None,
+                jq_filter: None,
             }),
             skip_processes: None,
             skip_extra_build_tools: None,
@@ -2708,6 +2766,57 @@ mod tests {
             ),
             "{error}"
         );
+    }
+
+    /// The refused filters name the setting to correct, which `mirrord-cli` maps to its help.
+    #[rstest]
+    #[case::tags_on_a_deployment(
+        json!({ "target": { "path": "deployment/api", "tag_filter": { "id": "^1$" } }, "operator": true }),
+        "target.tag_filter"
+    )]
+    #[case::jq_on_a_deployment(
+        json!({ "target": { "path": "deployment/api", "jq_filter": "true" }, "operator": true }),
+        "target.jq_filter"
+    )]
+    #[case::operator_unset(
+        json!({ "target": { "path": "serverless/api", "tag_filter": { "id": "^1$" } } }),
+        "operator"
+    )]
+    #[case::operator_false(
+        json!({ "target": { "path": "serverless/api", "jq_filter": "true" }, "operator": false }),
+        "operator"
+    )]
+    #[case::empty_tags_alone(
+        json!({ "target": { "path": "serverless/api", "tag_filter": {} }, "operator": true }),
+        "target.tag_filter"
+    )]
+    fn verify_task_selector_refuses(#[case] config: serde_json::Value, #[case] expected: &str) {
+        let config: LayerFileConfig = serde_json::from_value(config).unwrap();
+        let error = config
+            .generate_config(&mut ConfigContext::default().strict_env(true))
+            .unwrap()
+            .verify_task_selector()
+            .unwrap_err();
+        assert!(
+            matches!(&error, ConfigError::ConflictAt { setting, .. } if setting == expected),
+            "{error}"
+        );
+    }
+
+    #[rstest]
+    #[case::tags(json!({ "path": "serverless/api", "tag_filter": { "id": "^1$" } }))]
+    #[case::empty_tags_with_jq(
+        json!({ "path": "serverless/api", "tag_filter": {}, "jq_filter": ".tags.id == \"1\"" })
+    )]
+    #[case::no_filters_on_a_deployment(json!({ "path": "deployment/api" }))]
+    fn verify_task_selector_accepts(#[case] target: serde_json::Value) {
+        let config: LayerFileConfig =
+            serde_json::from_value(json!({ "target": target, "operator": true })).unwrap();
+        config
+            .generate_config(&mut ConfigContext::default().strict_env(true))
+            .unwrap()
+            .verify_task_selector()
+            .unwrap();
     }
 
     #[test]

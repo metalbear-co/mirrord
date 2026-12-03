@@ -372,6 +372,7 @@ mod preview;
 mod profile;
 mod queue_splitting;
 mod queues;
+mod replay;
 mod session;
 mod subscribe;
 mod teams;
@@ -1156,13 +1157,14 @@ async fn port_forward(
     result?;
 
     let branch_name = GIT_BRANCH.clone();
+    let mirrord_for_ci = MirrordCi::new(CiCommonArgs::default())?;
 
     let mut connector = create_and_connect(
         &mut config,
         &mut progress,
         &mut analytics,
         branch_name,
-        None,
+        mirrord_for_ci.api_key().map(|_| &mirrord_for_ci),
         None,
     )
     .await?
@@ -1317,10 +1319,11 @@ fn main() -> miette::Result<()> {
                 ..
             } => {
                 let config = mirrord_config::util::read_resolved_config()?;
-                let shutdown_handler = internal_proxy::install_ci_shutdown_handler(mirrord_for_ci)?;
+                let shutdown_handler =
+                    internal_proxy::install_ci_shutdown_handler(mirrord_for_ci.is_some())?;
 
-                if mirrord_for_ci {
-                    MirrordCi::prepare_intproxy(&shutdown_handler).await?;
+                if let Some(session_dir) = mirrord_for_ci {
+                    MirrordCi::prepare_intproxy(&session_dir, &shutdown_handler).await?;
                 }
 
                 logging::init_intproxy_tracing_registry(&config).await?;
@@ -1414,6 +1417,7 @@ fn main() -> miette::Result<()> {
                 tui,
             } => ui::wizard_command(args, no_telemetry, tui, watch, &user_data).await?,
             Commands::Chaos(args) => ui::chaos_command(args).await?,
+            Commands::Replay(args) => replay::replay_command(*args).await?,
             Commands::Session(args) => session::session_command(*args).await?,
             Commands::Kill(args) => session::kill_command(*args).await?,
             #[cfg(unix)]

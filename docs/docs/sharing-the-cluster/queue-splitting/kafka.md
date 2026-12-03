@@ -423,9 +423,11 @@ operator:
   kafkaBranchConfig:
     brokerPod:
       # Any image configured through `KAFKA_` environment variables, like `apache/kafka`.
-      image: "docker.io/apache/kafka:4.4.0"
-      imagePullSecrets:
-        - name: kafka-registry
+      # Defaults to `docker.io/apache/kafka:4.4.0`. Setting it, even to that image, drops the
+      # default security context described below.
+      # image: "registry.example.com/kafka:4.4.0"
+      # imagePullSecrets:
+      #   - name: kafka-registry
       annotations:
         karpenter.sh/do-not-disrupt: "true"
       # The broker's JVM heap is at most half its memory limit.
@@ -441,6 +443,32 @@ operator:
     brokerConfig:
       message.max.bytes: 10485760
 ```
+
+With the default image, the broker container runs as uid 1000, the image's `appuser`, as non-root, without privilege escalation, with every capability dropped and the `RuntimeDefault` seccomp profile, so a namespace that enforces the `restricted` Pod Security Standard admits it. `brokerPod.podSecurityContext` and `brokerPod.securityContext` set the broker pod's and container's security contexts, with the same meaning as on a [DB branch's `dbPod`](../db-branching.md#branch-pod-security): a field you set in `securityContext` wins over the default, and an `fsGroup` without `fsGroupChangePolicy` gets `OnRootMismatch`. One difference: the default sets the broker's user on its container, so with the default image only `securityContext.runAsUser` changes it, not `podSecurityContext.runAsUser`.
+
+A broker with a custom `image` gets only what you set. A mirror of the default image still needs uid 1000, the `appuser` that owns the install directory the broker writes its config to, so keep the hardening by setting it yourself:
+
+```yaml
+operator:
+  kafkaBranchConfig:
+    brokerPod:
+      image: "registry.example.com/kafka:4.4.0"
+      imagePullSecrets:
+        - name: kafka-registry
+      podSecurityContext:
+        runAsUser: 1000
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+```
+
+{% hint style="info" %}
+The broker's default security context, `brokerPod.podSecurityContext` and `brokerPod.securityContext` require operator and Helm chart `3.240.0` or later.
+{% endhint %}
 
 ## Setting a filter
 

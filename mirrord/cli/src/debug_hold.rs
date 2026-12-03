@@ -1,6 +1,6 @@
 //! `mirrord exec`'s part of the debug hold: reading `mirrord up`'s request, deciding what holds
 //! the program, and what the program gets of it. How the hold travels is in
-//! [`mirrord_config::debug_hold`].
+//! [`mirrord_debug_hold::env`].
 //!
 //! Two triggers can hold a debugged program, and `exec` picks one per program, from its image
 //! ([`decide`]):
@@ -21,11 +21,14 @@
 use std::path::Path;
 
 use dotnot::DotnetKind;
-use mirrord_config::debug_hold::{
-    self, MIRRORD_DEBUG_DOTNET_PORT, MIRRORD_DEBUG_HOLD, MIRRORD_LAYER_DEBUG_HOLD,
-    dotnet_ports::{self, COMPLUS_DIAGNOSTIC_PORTS, DOTNET_DIAGNOSTIC_PORTS},
+use mirrord_config::{MIRRORD_DEBUG_DOTNET_PORT, MIRRORD_DEBUG_HOLD, MIRRORD_LAYER_DEBUG_HOLD};
+use mirrord_debug_hold::{
+    DotnetImage, Fallback, Plan, Trigger,
+    env::{
+        dotnet_ports::{self, COMPLUS_DIAGNOSTIC_PORTS, DOTNET_DIAGNOSTIC_PORTS},
+        requested,
+    },
 };
-use mirrord_debug_hold::{DotnetImage, Fallback, Plan, Trigger};
 
 use crate::process_env::{self, ProcessEnv};
 
@@ -35,21 +38,33 @@ pub(crate) enum ExecHold {
     /// Hold the program before its own code runs, until an IDE releases it: `mirrord up --debug`
     /// named this service.
     Requested {
-        /// The diagnostic port `mirrord up` serves for the service, if it serves one.
-        dotnet_port: Option<String>,
+        /// The runtime pause `mirrord up` serves for the service, if it serves one.
+        pause: Option<RuntimePause>,
     },
     /// Run the program as usual.
     NotRequested,
 }
 
+/// A runtime's startup pause that `mirrord up` serves for a debugged service. A program of that
+/// runtime is held at the pause, once its runtime starts, rather than at its own start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RuntimePause {
+    /// The .NET runtime's: the diagnostic port each .NET runtime in the program's tree pauses on.
+    Dotnet {
+        /// The port's address, as `mirrord up` handed it in [`MIRRORD_DEBUG_DOTNET_PORT`].
+        port: String,
+    },
+}
+
 impl ExecHold {
     /// Reads `mirrord up`'s request from this process's environment.
     pub(crate) fn from_env() -> Self {
-        if debug_hold::requested_in_env() {
+        if std::env::var_os(MIRRORD_DEBUG_HOLD).is_some_and(|value| requested(&value)) {
             Self::Requested {
-                dotnet_port: std::env::var(MIRRORD_DEBUG_DOTNET_PORT)
+                pause: std::env::var(MIRRORD_DEBUG_DOTNET_PORT)
                     .ok()
-                    .filter(|port| !port.is_empty()),
+                    .filter(|port| !port.is_empty())
+                    .map(|port| RuntimePause::Dotnet { port }),
             }
         } else {
             Self::NotRequested
@@ -65,13 +80,13 @@ impl ExecHold {
     /// Decides what holds `root`, the program's image, with `env` the environment it will get.
     /// `None` when no hold was asked for.
     pub(crate) fn plan(&self, root: &Path, env: &ProcessEnv) -> Option<Plan> {
-        let Self::Requested { dotnet_port } = self else {
+        let Self::Requested { pause } = self else {
             return None;
         };
         let kind = dotnot::classify(root).map_err(|error| error.to_string());
         let (trigger, dotnet, fallback) = decide(
             kind,
-            DiagnosticPort::of(dotnet_port.as_deref()),
+            DiagnosticPort::of(pause.as_ref()),
             &Diagnostics::of(env),
         );
         let (fallback, note) = fallback.unzip();
@@ -99,7 +114,7 @@ impl ExecHold {
 
         match self {
             Self::Requested {
-                dotnet_port: Some(port),
+                pause: Some(RuntimePause::Dotnet { port }),
             } => {
                 let merged = dotnet_ports::merge(
                     process_env::get(env, DOTNET_DIAGNOSTIC_PORTS),
@@ -110,7 +125,7 @@ impl ExecHold {
             }
             // An entry of an outer `mirrord up` names a port nobody may serve any more, which
             // would pause a runtime forever.
-            Self::Requested { dotnet_port: None } | Self::NotRequested => {
+            Self::Requested { pause: None } | Self::NotRequested => {
                 for name in [DOTNET_DIAGNOSTIC_PORTS, COMPLUS_DIAGNOSTIC_PORTS] {
                     let kept =
                         process_env::get(env, name).map(dotnet_ports::without_mirrord_entries);
@@ -214,10 +229,10 @@ enum DiagnosticPort {
 }
 
 impl DiagnosticPort {
-    /// Reads `address`, the port `mirrord up` handed to this `exec`, if any.
-    fn of(address: Option<&str>) -> Self {
-        match address {
-            Some(_) => Self::Served,
+    /// Reads `pause`, the runtime pause `mirrord up` handed to this `exec`, if any.
+    fn of(pause: Option<&RuntimePause>) -> Self {
+        match pause {
+            Some(RuntimePause::Dotnet { .. }) => Self::Served,
             None => Self::NotServed,
         }
     }
@@ -302,6 +317,7 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    use mirrord_debug_hold::env::REQUESTED;
     use rstest::rstest;
 
     use super::*;
@@ -323,7 +339,7 @@ mod tests {
         // port, a stale pid for a layer, and a stale port of an outer `mirrord up`, as `exec`
         // inherited them.
         let mut env = process_env::from_entries([
-            (MIRRORD_DEBUG_HOLD, debug_hold::REQUESTED.to_owned()),
+            (MIRRORD_DEBUG_HOLD, REQUESTED.to_owned()),
             (MIRRORD_DEBUG_DOTNET_PORT, PORT.to_owned()),
             (MIRRORD_LAYER_DEBUG_HOLD, "4242".to_owned()),
             (
@@ -347,7 +363,9 @@ mod tests {
 
     fn requested_with_port() -> ExecHold {
         ExecHold::Requested {
-            dotnet_port: Some(PORT.to_owned()),
+            pause: Some(RuntimePause::Dotnet {
+                port: PORT.to_owned(),
+            }),
         }
     }
 

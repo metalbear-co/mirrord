@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 use base64::prelude::*;
 use libc::{c_char, c_int};
-use mirrord_config::debug_hold::dotnet_ports::{
+use mirrord_debug_hold::env::dotnet_ports::{
     self, COMPLUS_DIAGNOSTIC_PORTS, DOTNET_DIAGNOSTIC_PORTS,
 };
 #[cfg(not(target_os = "macos"))]

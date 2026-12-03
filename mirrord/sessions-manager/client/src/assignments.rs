@@ -32,16 +32,73 @@ impl ControlPlaneSubscription for AssignmentSubscription {
         transport: &T,
         scope: &ServiceScope,
     ) -> Result<ControlPlaneEventStream, SessionsManagerClientError> {
-        transport.subscribe_assignments(scope, self).await
+        transport.subscribe_assignments(scope, self, None).await
     }
 
     fn extract(
         &self,
         event: ControlPlaneEvent,
-    ) -> Result<Self::Output, SessionsManagerClientError> {
+    ) -> Result<Option<Self::Output>, SessionsManagerClientError> {
         match event {
-            ControlPlaneEvent::Assignment(assignment) => Ok(assignment),
+            ControlPlaneEvent::Assignment(assignment) => Ok(Some(assignment)),
             ControlPlaneEvent::Superseded => Err(SessionsManagerClientError::Superseded),
+            // A replica the user named may get an agent later, for example when its job still
+            // waits in a queue, so the subscription registers again when the stream ends. Each
+            // registration gets `gone` only after the sessions-manager's grace period (30 s in
+            // the operator), which paces the registrations. See
+            // `AssignmentSubscriptionWithOptions` for the registrations that `gone` ends.
+            ControlPlaneEvent::Gone
+            | ControlPlaneEvent::Matched(_)
+            | ControlPlaneEvent::Ended(_)
+            | ControlPlaneEvent::Admission(_) => Ok(None),
+        }
+    }
+}
+
+/// An assignments subscription that sends options in
+/// [`SUBSCRIPTION_OPTIONS_HEADER`](mirrord_sessions_manager_protocol::SUBSCRIPTION_OPTIONS_HEADER)
+/// on every attempt, reconnects included.
+pub(crate) struct AssignmentSubscriptionWithOptions {
+    pub(crate) subscription: AssignmentSubscription,
+    /// The header value, as
+    /// [`SubscriptionOptions::encode`](mirrord_sessions_manager_protocol::SubscriptionOptions::encode)
+    /// produces it, or [`None`] to send no header.
+    pub(crate) options: Option<String>,
+    /// Set for a connection pinned to the task that its session's selection reached
+    /// ([`SessionsManagerConnectInfo::assigned_replica`]). `gone` then ends the subscription with
+    /// [`SessionsManagerClientError::PinnedReplicaGone`], since reconnecting can't bring that task
+    /// back.
+    ///
+    /// [`SessionsManagerConnectInfo::assigned_replica`]: crate::SessionsManagerConnectInfo::assigned_replica
+    pub(crate) ends_when_gone: bool,
+}
+
+impl ControlPlaneSubscription for AssignmentSubscriptionWithOptions {
+    type Output = ConnectionAssignment;
+
+    fn name(&self) -> &'static str {
+        self.subscription.name()
+    }
+
+    async fn subscribe<T: SessionsManagerTransport>(
+        &self,
+        transport: &T,
+        scope: &ServiceScope,
+    ) -> Result<ControlPlaneEventStream, SessionsManagerClientError> {
+        transport
+            .subscribe_assignments(scope, &self.subscription, self.options.as_deref())
+            .await
+    }
+
+    fn extract(
+        &self,
+        event: ControlPlaneEvent,
+    ) -> Result<Option<Self::Output>, SessionsManagerClientError> {
+        match event {
+            ControlPlaneEvent::Gone if self.ends_when_gone => {
+                Err(SessionsManagerClientError::PinnedReplicaGone)
+            }
+            event => self.subscription.extract(event),
         }
     }
 }

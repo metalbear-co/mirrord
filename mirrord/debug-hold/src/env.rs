@@ -1,38 +1,38 @@
-//! The debug hold's hops. Each has its own variable and one reader, and nothing goes further.
+//! The debug hold's hops, and what each variable carries. Each has its own variable and one
+//! reader, and nothing goes further. The variables' names are `mirrord_config`'s, with mirrord's
+//! other variables; their values are made and read here.
 //!
-//! 1. [`MIRRORD_DEBUG_HOLD`]`=1`: `mirrord up --debug <svc>` asks that service's `mirrord exec` to
-//!    hold the program it starts. Only `exec` reads it, and the program never gets it.
+//! 1. `MIRRORD_DEBUG_HOLD=1`: `mirrord up --debug <svc>` asks that service's `mirrord exec` to hold
+//!    the program it starts ([`REQUESTED`]). Only `exec` reads it, and the program never gets it.
 //! 2. That `exec` hands the hold on, by platform:
 //!    - Windows: `exec` creates the program and stays its parent, so it holds the program itself,
 //!      from outside. The program gets nothing.
 //!    - Linux and macOS: `exec` replaces itself with the program through `execve`, so no `exec`
 //!      code is left to hold it, and the program's own layer holds instead. The program gets
-//!      [`MIRRORD_LAYER_DEBUG_HOLD`]`=<exec's pid>`, which `execve` keeps, so only that process
-//!      matches.
-//! 3. [`MIRRORD_DEBUG_DOTNET_PORT`]`=<address>`: `mirrord up` serves a .NET diagnostic port for
-//!    each debugged service, and hands its address to that service's `exec`. `exec` merges it into
-//!    the program's `DOTNET_DiagnosticPorts` ([`dotnet_ports::merge`]), which every .NET runtime
-//!    in the program's tree inherits and pauses on at its startup. A child whose creator hands it
-//!    an explicit environment gets the entry from the creator's layer instead
+//!      `MIRRORD_LAYER_DEBUG_HOLD=<exec's pid>` ([`layer_pid`]), which `execve` keeps, so only
+//!      that process matches.
+//! 3. `MIRRORD_DEBUG_DOTNET_PORT=<address>`: `mirrord up` serves a .NET diagnostic port for each
+//!    debugged service, and hands its address to that service's `exec`. `exec` merges it into the
+//!    program's `DOTNET_DiagnosticPorts` ([`dotnet_ports::merge`]), which every .NET runtime in
+//!    the program's tree inherits and pauses on at its startup. A child whose creator hands it an
+//!    explicit environment gets the entry from the creator's layer instead
 //!    ([`dotnet_ports::forwarded`]). The program never gets the mirrord variable itself.
 //!
 //! Two names rather than two values of one: a `mirrord exec` the program starts reads only
-//! [`MIRRORD_DEBUG_HOLD`], so nothing the program's layer is told can make that `exec` hold too,
+//! `MIRRORD_DEBUG_HOLD`, so nothing the program's layer is told can make that `exec` hold too,
 //! with no IDE waiting for it.
 
 use std::{collections::HashMap, ffi::OsStr};
 
-pub use crate::{MIRRORD_DEBUG_DOTNET_PORT, MIRRORD_DEBUG_HOLD, MIRRORD_LAYER_DEBUG_HOLD};
-
-/// The value of [`MIRRORD_DEBUG_HOLD`] that asks for a hold. Any other is no request.
+/// The value of `MIRRORD_DEBUG_HOLD` that asks for a hold. Any other is no request.
 pub const REQUESTED: &str = "1";
 
-/// Whether this process's environment carries `mirrord up`'s request.
-pub fn requested_in_env() -> bool {
-    std::env::var_os(MIRRORD_DEBUG_HOLD).is_some_and(|value| value == REQUESTED)
+/// Whether `value`, of `MIRRORD_DEBUG_HOLD`, is `mirrord up`'s request.
+pub fn requested(value: &OsStr) -> bool {
+    value == REQUESTED
 }
 
-/// The pid a value of [`MIRRORD_LAYER_DEBUG_HOLD`] names: decimal digits only, anything else is
+/// The pid a value of `MIRRORD_LAYER_DEBUG_HOLD` names: decimal digits only, anything else is
 /// `None`.
 pub fn layer_pid(value: &OsStr) -> Option<u32> {
     let value = value.to_str()?;

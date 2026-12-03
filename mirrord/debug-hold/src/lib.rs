@@ -22,9 +22,14 @@ pub use line::{
     HeldProcess, LINE_VERSION, PLAN_PREFIX, Plan, RuntimeFacts, Trigger,
 };
 
+pub mod env;
 mod line;
+/// The runtimes' own startup pauses, which `mirrord up` serves, one module per runtime. A program
+/// whose runtime pauses on one is held there ([`Trigger::Runtime`]), rather than at its start.
 #[cfg(feature = "runtime-pause")]
-pub mod runtime;
+pub mod runtime {
+    pub mod dotnet;
+}
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]

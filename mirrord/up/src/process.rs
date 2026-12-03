@@ -14,7 +14,7 @@ use std::{
 use mirrord_analytics::{UP_DB_BRANCHES_REPORT_PREFIX, UpSessionDbBranch};
 use mirrord_debug_hold::{
     ANNOUNCEMENT_PREFIX, ENDED_PREFIX, PLAN_PREFIX, Trigger,
-    runtime::{DiagnosticPort, Report},
+    runtime::dotnet::{DiagnosticPort, Report},
 };
 #[cfg(test)]
 use mirrord_progress::messages::SESSION_READY_MESSAGE;

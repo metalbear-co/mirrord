@@ -26,11 +26,9 @@ use winapi::{
 };
 
 use super::PortError;
-use crate::{Gate, HeldProcess, HoldError, HoldOutcome, ReleaseGate};
-
-/// How the pipe's name starts. `mirrord_config::debug_hold::dotnet_ports` recognizes it, to drop a
-/// stale entry of an outer `mirrord up`.
-const PIPE_PREFIX: &str = "mirrord-dotnet-";
+use crate::{
+    Gate, HeldProcess, HoldError, HoldOutcome, ReleaseGate, env::dotnet_ports::PIPE_PREFIX,
+};
 
 /// How long to wait before trying again to create a pipe instance, without which a runtime that
 /// connects waits until one exists.
