@@ -19,6 +19,8 @@ jobs:
   # The layer half: the test apps, the layer and CLI builds, and the layer integration tests.
   windows-tests:
     runs-on: windows-latest
+    # Well above the slowest of 11 `main` runs (30.5 min, all in one job), so only a hung job hits it.
+    timeout-minutes: 45
     env:
       MIRRORD_TESTS_USE_BINARY: ${{ github.workspace }}/target/debug/mirrord.exe
       MIRRORD_LAYER_FILE: ${{ github.workspace }}/target/debug/mirrord_layer_win.dll
@@ -174,6 +176,7 @@ jobs:
   # runner.
   windows-unit-tests:
     runs-on: windows-latest
+    timeout-minutes: 45
     env:
       MIRRORD_LAYER_FILE: ${{ github.workspace }}/target/debug/mirrord_layer_win.dll
     steps:

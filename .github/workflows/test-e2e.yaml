@@ -31,6 +31,8 @@ env:
 jobs:
   e2e:
     runs-on: ${{ inputs.runner }}
+    # About twice the slowest of 11 `main` runs (15.5 min, `e2e-ipv6`), so only a hung job hits it.
+    timeout-minutes: 30
     strategy:
       matrix:
         include:
@@ -154,6 +156,7 @@ jobs:
   # out - it needs IPv6 internet egress, which kind on a runner does not have.
   e2e-ipv6:
     runs-on: ${{ inputs.runner }}
+    timeout-minutes: 30
     name: e2e (ipv6 kind cluster)
     env:
       MIRRORD_AGENT_RUST_LOG: "warn,mirrord=debug"

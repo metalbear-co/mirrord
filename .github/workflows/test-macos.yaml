@@ -18,6 +18,8 @@ env:
 jobs:
   macos-tests:
     runs-on: blacksmith-6vcpu-macos-latest
+    # About three times the slowest of 11 `main` runs (10.9 min), so only a hung job hits it.
+    timeout-minutes: 30
     env:
       MIRRORD_LAYER_FILE: ${{ github.workspace }}/target/universal-apple-darwin/debug/libmirrord_layer.dylib
       MIRRORD_LAYER_FILE_MACOS_ARM64: ${{ github.workspace }}/target/debug/libmirrord_layer.dylib
