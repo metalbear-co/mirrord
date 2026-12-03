@@ -61,10 +61,26 @@ pub struct SessionInfo {
     pub config: serde_json::Value,
 }
 
-/// How a session reaches the operator.
+/// How a session reaches the operator, and the settings of its operator client that don't come
+/// from the kubeconfig or login.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SessionOperatorAccess {
+    #[serde(flatten)]
+    pub route: OperatorRoute,
+
+    /// The session's resolved `accept_invalid_certificates`, from its config file or environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_invalid_certificates: Option<bool>,
+
+    /// The session's resolved `baggage`, from its config file or environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baggage: Option<String>,
+}
+
+/// The way that a session reaches the operator.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "via", rename_all = "snake_case")]
-pub enum SessionOperatorAccess {
+pub enum OperatorRoute {
     /// Through the kube API server, with the session's kube context.
     Kubeconfig {
         /// The kubeconfig files that the session reads, in `KUBECONFIG` list format, each path

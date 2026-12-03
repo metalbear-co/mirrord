@@ -28,12 +28,11 @@ use mirrord_session_monitor_client::{
     sessions_dir,
 };
 use mirrord_session_monitor_protocol::{
-    CapturedBody, CapturedRequest, CapturedRequestSummary, REPLAY_REQUESTS_ROUTE, ReplayOptions,
-    ReplayRun, SessionInfo, SessionOperatorAccess,
+    CapturedBody, CapturedRequest, CapturedRequestSummary, OperatorRoute, REPLAY_REQUESTS_ROUTE,
+    ReplayOptions, ReplayRun, SessionInfo, SessionOperatorAccess,
 };
 use prettytable::{Table, format, row};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
 
 use crate::{
     CliResult,
@@ -306,8 +305,6 @@ const PUBLISH_TIMEOUT: Duration = Duration::from_secs(45);
 struct ClientKey {
     access: SessionOperatorAccess,
     context: Option<String>,
-    accept_invalid_certificates: Option<bool>,
-    baggage: Option<String>,
 }
 
 impl ClientKey {
@@ -315,14 +312,20 @@ impl ClientKey {
     /// the operator of this process's kubeconfig, which can be another cluster.
     fn new(info: &SessionInfo) -> CliResult<Self> {
         let access = match &info.operator_access {
-            Some(SessionOperatorAccess::Unknown) => {
+            Some(SessionOperatorAccess {
+                route: OperatorRoute::Unknown,
+                ..
+            }) => {
                 return Err(CliError::Replay(
                     "the session reaches the operator in a way that this mirrord version \
                      doesn't know, use the mirrord version that started the session"
                         .to_owned(),
                 ));
             }
-            Some(SessionOperatorAccess::Kubeconfig { files: None }) => {
+            Some(SessionOperatorAccess {
+                route: OperatorRoute::Kubeconfig { files: None },
+                ..
+            }) => {
                 return Err(CliError::Replay(
                     "the session reads no kubeconfig file, as in a pod with an in-cluster \
                      configuration, so there is no way to tell which operator it reaches"
@@ -343,15 +346,6 @@ impl ClientKey {
         Ok(Self {
             access,
             context: info.context.clone(),
-            accept_invalid_certificates: info
-                .config
-                .get("accept_invalid_certificates")
-                .and_then(Value::as_bool),
-            baggage: info
-                .config
-                .get("baggage")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
         })
     }
 }
@@ -402,8 +396,8 @@ async fn operator_request<T: DeserializeOwned>(
 
 /// `key` with the fingerprint of the login that a client for it would carry now.
 async fn cache_key(key: ClientKey) -> CliResult<CacheKey> {
-    let login = match &key.access {
-        SessionOperatorAccess::Login { url } => Some(login_client_key(
+    let login = match &key.access.route {
+        OperatorRoute::Login { url } => Some(login_client_key(
             &session_login(url)
                 .await
                 .map_err(|error| CliError::Replay(error.to_string()))?,
@@ -457,15 +451,16 @@ async fn build_client(key: &ClientKey) -> CliResult<Client> {
         .generate_config(&mut ConfigContext::default().strict_env(true))
         .map_err(|e| error(&e))?;
     layer_config.kube_context = key.context.clone();
-    layer_config.accept_invalid_certificates = key.accept_invalid_certificates;
-    layer_config.baggage = key.baggage.clone();
-    let login_url = match &key.access {
-        SessionOperatorAccess::Kubeconfig { files } => {
-            layer_config.kubeconfig = files.clone();
+    layer_config.accept_invalid_certificates = key.access.accept_invalid_certificates;
+    layer_config.baggage = key.access.baggage.clone();
+    let login_url = match &key.access.route {
+        OperatorRoute::Kubeconfig { files } => {
+            // The recorded paths are already expanded, and the loader expands `kubeconfig` again.
+            layer_config.kubeconfig = files.as_ref().map(|files| files.replace('$', "$$"));
             None
         }
-        SessionOperatorAccess::Login { url } => Some(url.as_str()),
-        SessionOperatorAccess::Unknown => {
+        OperatorRoute::Login { url } => Some(url.as_str()),
+        OperatorRoute::Unknown => {
             return Err(CliError::Replay(
                 "the session reaches the operator in an unknown way".to_owned(),
             ));
@@ -774,32 +769,33 @@ mod tests {
 
     #[test]
     fn client_key_tells_apart_sessions_with_other_certificate_checks_or_baggage() {
-        let info = |config: Value| SessionInfo {
+        let info = |accept_invalid_certificates, baggage: Option<&str>| SessionInfo {
             session_id: "session".to_owned(),
             key: None,
             target: "targetless".to_owned(),
             namespace: None,
             context: Some("staging".to_owned()),
-            operator_access: Some(SessionOperatorAccess::Kubeconfig {
-                files: Some("/home/user/.kube/config".to_owned()),
+            operator_access: Some(SessionOperatorAccess {
+                route: OperatorRoute::Kubeconfig {
+                    files: Some("/home/user/.kube/config".to_owned()),
+                },
+                accept_invalid_certificates,
+                baggage: baggage.map(str::to_owned),
             }),
             started_at: String::new(),
             mirrord_version: String::new(),
             is_operator: true,
             processes: Vec::new(),
             port_subscriptions: Vec::new(),
-            config,
+            config: serde_json::json!({}),
         };
 
-        let key = |config: Value| ClientKey::new(&info(config)).unwrap();
-        let plain = key(serde_json::json!({}));
+        let key = |accept, baggage| ClientKey::new(&info(accept, baggage)).unwrap();
+        let plain = key(None, None);
 
-        assert_ne!(
-            plain,
-            key(serde_json::json!({ "accept_invalid_certificates": true }))
-        );
-        assert_ne!(plain, key(serde_json::json!({ "baggage": "user=a" })));
-        assert_eq!(plain, key(serde_json::json!({})));
+        assert_ne!(plain, key(Some(true), None));
+        assert_ne!(plain, key(None, Some("user=a")));
+        assert_eq!(plain, key(None, None));
     }
 
     #[test]
@@ -815,7 +811,10 @@ mod tests {
         }))
         .unwrap();
 
-        assert_eq!(info.operator_access, Some(SessionOperatorAccess::Unknown));
+        assert_eq!(
+            info.operator_access.clone().map(|access| access.route),
+            Some(OperatorRoute::Unknown)
+        );
         assert!(ClientKey::new(&info).is_err());
     }
 }

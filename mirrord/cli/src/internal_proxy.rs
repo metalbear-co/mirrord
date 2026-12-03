@@ -43,7 +43,7 @@ use mirrord_intproxy::{
 use mirrord_kube::api::kubernetes::resolve_kubeconfig_paths;
 use mirrord_operator::client::{NoClientCert, OperatorAccess, OperatorApi};
 use mirrord_protocol::{ClientMessage, DaemonMessage, LogLevel, LogMessage};
-use mirrord_session_monitor_protocol::{SessionInfo, SessionOperatorAccess};
+use mirrord_session_monitor_protocol::{OperatorRoute, SessionInfo, SessionOperatorAccess};
 #[cfg(not(target_os = "windows"))]
 use nix::sys::resource::{Resource, setrlimit};
 #[cfg(unix)]
@@ -242,20 +242,25 @@ async fn start_session_monitor(
         }
     };
 
-    let operator_access = match operator_login_url {
-        Some(url) => Some(SessionOperatorAccess::Login { url }),
+    let operator_route = match operator_login_url {
+        Some(url) => Some(OperatorRoute::Login { url }),
         None => match resolve_kubeconfig_paths(config.kubeconfig.as_deref()) {
-            Ok(None) => Some(SessionOperatorAccess::Kubeconfig { files: None }),
+            Ok(None) => Some(OperatorRoute::Kubeconfig { files: None }),
             Ok(Some(files)) => files
                 .into_string()
                 .ok()
-                .map(|files| SessionOperatorAccess::Kubeconfig { files: Some(files) }),
+                .map(|files| OperatorRoute::Kubeconfig { files: Some(files) }),
             Err(error) => {
                 tracing::debug!(?error, "Failed to resolve the session's kubeconfig");
                 None
             }
         },
     };
+    let operator_access = operator_route.map(|route| SessionOperatorAccess {
+        route,
+        accept_invalid_certificates: config.accept_invalid_certificates,
+        baggage: config.baggage.clone(),
+    });
 
     let config_value = config_as_diff(config);
 
