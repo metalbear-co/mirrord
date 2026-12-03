@@ -12,6 +12,24 @@ Types of data sent:
 
 When there's an error, we send the name of the error (out of a hard-coded list, so there's no risk of any sensitive data being sent).
 
+## Commands
+
+Each run of a mirrord command sends one anonymous event with the name of the command, such as `exec` or `operator status`. The name comes from a fixed list of mirrord's own commands. No argument, flag value, path or config value is included.
+
+The command doesn't wait for the event. It starts a separate `mirrord report-command` process, which sends the event in the background and exits after 5 seconds at the latest.
+
+These runs send no such event:
+- a command that mirrord's help hides: mostly commands that mirrord itself and the IDE extensions run, and a few commands that are alpha, deprecated or not supported on the platform, such as `mirrord vpn`
+- a `mirrord` process that mirrord itself started: each service that `mirrord up` runs, and the daemon of `mirrord ui`
+- `mirrord completions` and `mirrord up list`, which are made for shells and IDE extensions to run in the background. A person who runs them sends no event either.
+- a run whose config file isn't a regular file, such as a config on standard input (`-f -`) or from a pipe (`-f <(...)`)
+- a run on Windows: mirrord sends this event on Linux and macOS only
+
+The event is off when one of these turns telemetry off:
+- `MIRRORD_TELEMETRY=false`, or `--no-telemetry` on a command that has the flag
+- the config file that `-f` or `MIRRORD_CONFIG_FILE` names, as described below. A file that can't be read or isn't a valid config also turns the event off.
+- the `mirrord-up.yaml` of the working directory, with `common.telemetry: false`, unless `-f` names another `mirrord-up.yaml`. This holds for every command, because mirrord sends the event without knowing which files the command reads. A `mirrord-up.yaml` that can't be read or isn't valid also turns the event off.
+
 ## `mirrord mcp`
 
 `mirrord mcp` sends one anonymous event when an MCP client connects. The event has which client it is, out of a fixed list, and the version of the client. `mirrord mcp` also sends one event for each tool call, with the name of the tool, how the call ended and how long it took. No tool argument or result is included, and a call to a tool that `mirrord mcp` doesn't have reports no name.
@@ -53,13 +71,13 @@ Telemetry can be disabled by specifying the following in the mirrord config file
 {"telemetry": false}
 ```
 
-Alternatively, in the wizard, it is disabled via command-line flag:
+Alternatively, on the commands that have the flag, such as `mirrord exec` and `mirrord wizard`, it is disabled via command-line flag:
 
 ```bash
-mirrord wizard --telemetry=false
+mirrord wizard --no-telemetry
 ```
 
-For `mirrord operator install`, `mirrord operator uninstall` and `mirrord mcp`, it is disabled via environment variable:
+The environment variable `MIRRORD_TELEMETRY=false` also turns off the event of each command that the "Commands" section describes. For `mirrord operator install`, `mirrord operator uninstall` and `mirrord mcp`, which read no mirrord config file, it is the only way to disable telemetry:
 
 ```bash
 MIRRORD_TELEMETRY=false mirrord operator install

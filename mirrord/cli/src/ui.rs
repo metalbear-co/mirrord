@@ -61,11 +61,8 @@ mod wizard;
 
 const MAX_EVENTS_PER_SESSION: usize = 500;
 
-pub(crate) use daemon::{DaemonClient, ensure_daemon, ui_stop};
-use daemon::{
-    MIRRORD_SERVER_PORT_ENV_NAME, ServerDetails, TOKEN_HEADER_NAME, stop_daemon, ui_run_server,
-    ui_start,
-};
+pub(crate) use daemon::{DaemonClient, MIRRORD_SERVER_PORT_ENV_NAME, ensure_daemon, ui_stop};
+use daemon::{ServerDetails, TOKEN_HEADER_NAME, stop_daemon, ui_run_server, ui_start};
 
 #[derive(Debug, Error, Diagnostic)]
 pub enum UiCliError {

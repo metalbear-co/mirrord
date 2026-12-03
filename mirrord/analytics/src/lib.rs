@@ -371,13 +371,16 @@ pub enum ReportTarget {
     MissingX86Binaries,
     /// One run of `mirrord preview up`, or of `mirrord preview sync`, which reports `sync`.
     PreviewUp,
+    /// One run of a CLI command.
+    CliCommand,
 }
 
 /// Header the client sets to tell the analytics-server which event a report is.
 ///
-/// The server maps each known value to its own PostHog event name. A *missing* header is taken as
-/// a client session, for older CLIs; an *unrecognized* one is rejected with 400, so every value
-/// here has to exist server-side before a build that sends it ships.
+/// The server derives the PostHog event name from the value, so `mcp-tool-called` becomes
+/// `mirrord_mcp_tool_called_v1`. Only `client-session` keeps its older name, `client_session_v1`.
+/// A missing header is taken as a client session, for older CLIs. A value that is empty, longer
+/// than 64 bytes or has anything but lowercase letters, digits and hyphens is rejected with 400.
 pub const EVENT_KIND_HEADER: &str = "x-mirrord-event-kind";
 
 impl ReportTarget {
@@ -393,6 +396,7 @@ impl ReportTarget {
             ReportTarget::OperatorUninstall => "operator-uninstall",
             ReportTarget::MissingX86Binaries => "missing-x86-binaries",
             ReportTarget::PreviewUp => "preview-up",
+            ReportTarget::CliCommand => "cli-command",
         }
     }
 }
@@ -792,7 +796,7 @@ mod tests {
         );
     }
 
-    /// These values are registered on the analytics server, which rejects unknown ones.
+    /// The analytics server derives the PostHog event names from these values.
     #[test]
     fn mcp_event_kinds() {
         assert_eq!(
@@ -802,7 +806,7 @@ mod tests {
         assert_eq!(ReportTarget::McpToolCalled.event_kind(), "mcp-tool-called");
     }
 
-    /// These values are registered on the analytics server, which rejects unknown ones.
+    /// The analytics server derives the PostHog event names from these values.
     #[test]
     fn operator_event_kinds() {
         assert_eq!(

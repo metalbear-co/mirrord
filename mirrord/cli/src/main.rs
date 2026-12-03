@@ -268,8 +268,9 @@ use std::{ffi::CString, os::unix::ffi::OsStrExt};
 #[cfg(target_os = "macos")]
 use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use clap_complete::generate;
+use command_telemetry::CommandReport;
 use config::*;
 use connection::create_and_connect;
 use container::{container_command, container_ext_command};
@@ -327,6 +328,7 @@ use which::which;
 mod attach;
 mod browser;
 mod ci;
+mod command_telemetry;
 mod config;
 mod connection;
 mod connector;
@@ -1227,7 +1229,16 @@ fn main() -> miette::Result<()> {
         return result;
     }
 
-    let cli = Cli::parse();
+    let (cli, command_report) = {
+        let mut cli_definition = Cli::command();
+        let mut matches = cli_definition.get_matches_mut();
+        // Before `from_arg_matches_mut`, which takes the values out of `matches`.
+        let command_report = CommandReport::from_matches(&cli_definition, &matches);
+        let cli = Cli::from_arg_matches_mut(&mut matches)
+            .unwrap_or_else(|error| error.format(&mut cli_definition).exit());
+
+        (cli, command_report)
+    };
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1247,6 +1258,10 @@ fn main() -> miette::Result<()> {
             .await
             .inspect_err(|fail| trace!(?fail, "Failed initializing `UserData`!"))
             .unwrap_or_default();
+        if let Some(command_report) = command_report {
+            command_report.send_detached(user_data.machine_id());
+        }
+
         match cli.commands {
             Commands::Exec(args) => {
                 if ci_api_key_available()?.is_some() {
@@ -1425,6 +1440,11 @@ fn main() -> miette::Result<()> {
                     process_pid,
                 );
             }
+            Commands::ReportCommand {
+                command,
+                machine_id,
+                config_file,
+            } => command_telemetry::run_sender(&command, config_file.as_deref(), machine_id, watch),
             Commands::PrintSchema => {
                 let schema = schemars::schema_for!(LayerFileConfig);
                 println!("{}", serde_json::to_string_pretty(&schema).unwrap());
