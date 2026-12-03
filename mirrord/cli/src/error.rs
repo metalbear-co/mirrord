@@ -1570,7 +1570,8 @@ impl From<OperatorApiError> for CliError {
                 Self::SplitConfigDbBranches(error.to_string())
             }
             error @ (OperatorApiError::SplitConfigMigrationsEntry { .. }
-            | OperatorApiError::SplitConfigMigrationsNeedEntryId { .. }) => {
+            | OperatorApiError::SplitConfigMigrationsNeedEntryId { .. }
+            | OperatorApiError::SplitConfigMigrationsInvalid { .. }) => {
                 Self::SplitConfigMigrations(error.to_string())
             }
             OperatorApiError::BranchCopyModeMismatch {

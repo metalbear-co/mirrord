@@ -19,8 +19,7 @@ use mirrord_analytics::NullReporter;
 use mirrord_config::{
     LayerConfig,
     feature::database_branches::{
-        DatabaseBranchConfig, DatabaseBranchEngine, DatabaseBranchesConfig, SplitConfigRequest,
-        SqlBranchMigrationsConfig,
+        DatabaseBranchEngine, DatabaseBranchesConfig, SplitConfigRequest,
     },
     target::Target,
 };
@@ -41,7 +40,6 @@ use super::UpCliError;
 use crate::{
     connection::{OperatorAvailability, operator_availability, report_local_feature_gate},
     error::CliError,
-    util::lexically_normal,
 };
 
 /// The operator each service would use, by the settings that pick it ([`OperatorKey`]), for the
@@ -120,20 +118,21 @@ fn drop_or_fail(service: &mut SubprocessCfg, reason: Unservable) -> Result<(), U
 /// Drops the service's DB branch request, saying so when it carried the service's own
 /// `migrations`, which go with it.
 fn drop_request(service: &mut SubprocessCfg) {
-    if service
-        .config
-        .feature
-        .db_branches
+    if let Some(ignored) = drop_db_branches(&mut service.config.feature.db_branches) {
+        println!("{}: {ignored}", service.service_name);
+    }
+}
+
+/// Drops a DB branch request, returning what to tell the user when it carried the service's own
+/// `migrations`, which go with it. `mirrord up`, `mirrord preview up` and `mirrord preview sync`
+/// drop requests their operator can't serve this way.
+pub(crate) fn drop_db_branches(db_branches: &mut DatabaseBranchesConfig) -> Option<&'static str> {
+    let had_migrations = db_branches
         .split_config_request()
         .and_then(SplitConfigRequest::migrations)
-        .is_some()
-    {
-        println!(
-            "{}: `migrations` is ignored, the service gets no DB branches",
-            service.service_name
-        );
-    }
-    service.config.feature.db_branches = DatabaseBranchesConfig::default();
+        .is_some();
+    *db_branches = DatabaseBranchesConfig::default();
+    had_migrations.then_some("`migrations` is ignored, the service gets no DB branches")
 }
 
 /// Looks up the operator of every service that requests DB branching or splits queues, once per
@@ -345,9 +344,9 @@ pub(super) async fn check_db_branches(
     // branch is named for its namespace and lives in its cluster, so each pair is one branch. The
     // cluster is the API server URL, since two kube contexts can name one cluster.
     let mut entry_namespaces: BTreeMap<String, BTreeMap<_, Vec<Arc<str>>>> = BTreeMap::new();
-    // Each branch and the copy mode every service asks it for.
-    let mut branch_modes: BTreeMap<BranchKey, Vec<(Arc<str>, String)>> = BTreeMap::new();
-    let mut branch_migrations = BranchMigrations::default();
+    // Each branch (cluster, namespace, engine, branch id) and the copy mode every service asks it
+    // for. Branch names carry the engine, so entries of two engines under one id are two branches.
+    let mut branch_modes: BTreeMap<_, Vec<(Arc<str>, String)>> = BTreeMap::new();
     for ((service, _, key), lookup) in requesting.into_iter().zip(lookups) {
         let (response, resolved) = match lookup {
             Ok(lookup) => lookup,
@@ -440,16 +439,21 @@ pub(super) async fn check_db_branches(
         }
 
         for entry in &resolved.entries {
-            let Some(key) = branch_key(api.cluster_url(), &namespace, entry) else {
-                continue;
-            };
-            if let Some(mode) = entry_copy_modes(entry) {
+            if let (Some(branch), Some(mode)) = (
+                entry.base().and_then(|base| base.id.clone()),
+                entry_copy_modes(entry),
+            ) {
+                let engine = <&str>::from(DatabaseBranchEngine::from(entry));
                 branch_modes
-                    .entry(key.clone())
+                    .entry((
+                        api.cluster_url().to_owned(),
+                        namespace.clone(),
+                        engine,
+                        branch,
+                    ))
                     .or_default()
                     .push((service.service_name.clone(), mode));
             }
-            branch_migrations.add(key, service.service_name.clone(), entry.migrations());
         }
         for entry in &response.entries {
             entry_namespaces
@@ -478,8 +482,6 @@ pub(super) async fn check_db_branches(
             });
         }
     }
-
-    branch_migrations.check()?;
 
     for (entry, namespaces) in entry_namespaces {
         if namespaces.len() < 2 {
@@ -513,84 +515,6 @@ pub(super) async fn check_db_branches(
     }
 
     Ok(requested.into_iter().chain(inline).collect())
-}
-
-/// A DB branch, as (cluster, namespace, engine, branch id). Branch names carry the engine, so
-/// entries of two engines under one id are two branches. The cluster is the API server URL, since
-/// two kube contexts can name one cluster.
-pub(crate) type BranchKey = (String, String, &'static str, String);
-
-/// The branch `entry` lands on in `namespace` of `cluster`, `None` for an entry without a branch
-/// id.
-pub(crate) fn branch_key(
-    cluster: &str,
-    namespace: &str,
-    entry: &DatabaseBranchConfig,
-) -> Option<BranchKey> {
-    let branch = entry.base()?.id.clone()?;
-    let engine = <&str>::from(DatabaseBranchEngine::from(entry));
-    Some((cluster.to_owned(), namespace.to_owned(), engine, branch))
-}
-
-/// A service and the migrations it asks a branch for, `None` for none.
-type ServiceMigrations = (Arc<str>, Option<SqlBranchMigrationsConfig>);
-
-/// The migrations every service asks each branch for. Each session applies its own migrations to
-/// the branch when it starts, so the later ones would fail on, or rewrite, the schema the first
-/// one built: `mirrord up`, `mirrord preview up` and `mirrord preview sync` refuse a branch asked
-/// for with different migrations before any session starts.
-#[derive(Debug, Default)]
-pub(crate) struct BranchMigrations(BTreeMap<BranchKey, Vec<ServiceMigrations>>);
-
-impl BranchMigrations {
-    /// Records that `service` asks `branch` for `migrations`. An absolute local `path`, which is
-    /// what `mirrord-up.yaml` paths become, is compared as the file system resolves it, symlinks
-    /// included: `/repo/api/../migrations` through a linked `api` is another directory than
-    /// `/repo/migrations`. A relative one, which each session reads from its own directory, and
-    /// one that doesn't resolve (the session fails on it) are compared lexically normalized, so
-    /// `./migrations` and `./api/../migrations` are one directory.
-    pub(crate) fn add(
-        &mut self,
-        branch: BranchKey,
-        service: Arc<str>,
-        migrations: Option<&SqlBranchMigrationsConfig>,
-    ) {
-        let migrations = migrations.cloned().map(|mut migrations| {
-            if let Some(path) = migrations.path_mut() {
-                *path = path
-                    .is_absolute()
-                    .then(|| dunce::canonicalize(&*path).ok())
-                    .flatten()
-                    .unwrap_or_else(|| lexically_normal(path));
-            }
-            migrations
-        });
-        self.0
-            .entry(branch)
-            .or_default()
-            .push((service, migrations));
-    }
-
-    /// Refuses the first branch whose services ask for different migrations.
-    pub(crate) fn check(self) -> Result<(), UpCliError> {
-        for ((_, _, _, branch), requests) in self.0 {
-            if requests
-                .iter()
-                .map(|(_, migrations)| migrations)
-                .all_equal()
-            {
-                continue;
-            }
-            return Err(UpCliError::BranchMigrationsConflict {
-                branch,
-                services: requests
-                    .iter()
-                    .map(|(service, _)| format!("`{service}`"))
-                    .join(", "),
-            });
-        }
-        Ok(())
-    }
 }
 
 /// The settings that decide which operator a session finds and whether it has to use it, so
@@ -628,99 +552,5 @@ async fn usable_operator(
         OperatorAvailability::Disabled => Ok(Err(NoOperator::Disabled)),
         OperatorAvailability::NotInstalled => Ok(Err(NoOperator::NotInstalled)),
         OperatorAvailability::LicenseInvalid(_) => Ok(Err(NoOperator::LicenseInvalid)),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-    #[cfg(unix)]
-    use std::{fs, os::unix::fs::symlink};
-
-    use super::*;
-
-    fn flyway(path: &str) -> SqlBranchMigrationsConfig {
-        SqlBranchMigrationsConfig::Flyway {
-            path: Some(PathBuf::from(path)),
-            image: None,
-            locations: Vec::new(),
-        }
-    }
-
-    fn branch() -> BranchKey {
-        (
-            "https://cluster".to_owned(),
-            "bakery".to_owned(),
-            "pg",
-            "orders-pg-a1b2c3".to_owned(),
-        )
-    }
-
-    /// Two spellings of one directory ask for the same migrations, while a `..` that leaves the
-    /// directory still names another one.
-    #[test]
-    fn branch_migrations_compare_normalized_paths() {
-        let mut same = BranchMigrations::default();
-        same.add(branch(), "orders".into(), Some(&flyway("./migrations")));
-        same.add(
-            branch(),
-            "billing".into(),
-            Some(&flyway("./api/../migrations")),
-        );
-        assert!(same.check().is_ok());
-
-        let mut different = BranchMigrations::default();
-        different.add(branch(), "orders".into(), Some(&flyway("migrations")));
-        different.add(branch(), "billing".into(), Some(&flyway("../migrations")));
-        let error = different.check().expect_err("two directories conflict");
-        let UpCliError::BranchMigrationsConflict { branch, services } = error else {
-            panic!("unexpected error {error:?}");
-        };
-        assert_eq!(branch, "orders-pg-a1b2c3");
-        assert_eq!(services, "`orders`, `billing`");
-    }
-
-    /// `api/../migrations` through a symlinked `api` reads the directory next to the link's
-    /// target, not the `migrations` next to the link, so the two are different migrations.
-    #[cfg(unix)]
-    #[test]
-    fn branch_migrations_follow_symlinks() {
-        let root = tempfile::tempdir().expect("temp dir");
-        let repo = root.path().join("repo");
-        let shared = root.path().join("shared");
-        for dir in [
-            repo.join("migrations"),
-            shared.join("api"),
-            shared.join("migrations"),
-        ] {
-            fs::create_dir_all(dir).expect("create dir");
-        }
-        symlink(shared.join("api"), repo.join("api")).expect("symlink");
-
-        let mut migrations = BranchMigrations::default();
-        migrations.add(
-            branch(),
-            "orders".into(),
-            Some(&flyway(&repo.join("migrations").to_string_lossy())),
-        );
-        migrations.add(
-            branch(),
-            "billing".into(),
-            Some(&flyway(&repo.join("api/../migrations").to_string_lossy())),
-        );
-        assert!(migrations.check().is_err());
-
-        let mut linked = BranchMigrations::default();
-        linked.add(
-            branch(),
-            "orders".into(),
-            Some(&flyway(&shared.join("api").to_string_lossy())),
-        );
-        linked.add(
-            branch(),
-            "billing".into(),
-            Some(&flyway(&repo.join("api").to_string_lossy())),
-        );
-        assert!(linked.check().is_ok());
     }
 }

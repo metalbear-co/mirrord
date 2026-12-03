@@ -180,16 +180,22 @@ pub enum OperatorApiError {
     },
 
     /// A key of the requested `migrations` names no resolved entry, or an entry whose engine runs
-    /// no migrations. `entries` lists what the workload has.
+    /// no migrations. `entries` lists the session's entries: all the workload has for `"*"`, only
+    /// the requested ones for a list of ids.
     #[error(
-        "`migrations` names the dbBranches entry `{id}`, which {problem}; {entries}. Key it by \
-         the id of an entry whose database runs migrations"
+        "`migrations` names the dbBranches entry `{id}`, which {problem}; {entries}; {next_step}"
     )]
     SplitConfigMigrationsEntry {
         id: String,
         problem: &'static str,
         entries: String,
+        next_step: &'static str,
     },
+
+    /// The requested `migrations` of an entry fail the checks an inline entry's migrations get,
+    /// or their local `path` can't be uploaded.
+    #[error("the `migrations` for the dbBranches entry `{id}` can't be used: {error}")]
+    SplitConfigMigrationsInvalid { id: String, error: String },
 
     /// The requested `migrations` have no entry id, and the session did not get exactly one SQL
     /// entry to apply them to.

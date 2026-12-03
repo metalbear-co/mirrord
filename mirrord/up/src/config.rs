@@ -16,9 +16,8 @@ use mirrord_config::{
         FeatureFileConfig,
         copy_target::CopyTargetConfig,
         database_branches::{
-            AllSplitConfigDbBranches, BranchCopyMode, DatabaseBranchesConfig, SplitConfigCopy,
+            AllSplitConfigDbBranches, BranchCopyMode, DatabaseBranchesConfig,
             SplitConfigDbBranches, SplitConfigMigrations, SplitConfigRequest,
-            SplitConfigRequestObject,
         },
         env::{EnvConfig, EnvFileConfig},
         network::incoming::{
@@ -706,12 +705,14 @@ pub struct ServiceConfig {
     /// ```
     ///
     /// When the workload has exactly one SQL entry, the value can be the migrations object
-    /// itself, without the entry id. A key that names no entry of the workload, or an entry
-    /// whose database runs no migrations, stops `mirrord up` before any service starts and lists
-    /// the workload's entries, as do two services that share a branch with different
-    /// migrations. The entry must set `name`, the database the migrations run against. Ignored,
-    /// with a message, when the service requests no DB branches in its mode or its
-    /// `config_patch` sets `feature.db_branches`.
+    /// itself, without the entry id. A key that names no entry of the workload, an entry whose
+    /// database runs no migrations, a `path` that can't be uploaded, or `migrations` on a workload
+    /// without `dbBranches` stop `mirrord up`, `mirrord preview up` and `mirrord preview sync`
+    /// before any service starts. The entry must set `name`, the database the migrations run
+    /// against. Services that share a branch may ask for different migrations: a session that
+    /// reuses the branch runs the ones it doesn't have yet, and one that conflicts with them
+    /// fails that session only. Ignored, with a message, when the service requests no DB
+    /// branches in its mode or its `config_patch` sets `feature.db_branches`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-mirrord-plan" = mirrord_config::plan::Plan::Team))]
     pub(crate) migrations: Option<SplitConfigMigrations>,
@@ -982,6 +983,8 @@ impl ServiceConfig {
     /// For [`SessionKind::Preview`], the config is for the service's `mirrord preview up` or
     /// `mirrord preview sync` session instead: it is assembled without `env`, and `mode` is the
     /// `split` mode whatever the service's `default_mode`.
+    ///
+    /// Also returns why the service's `migrations` are ignored, when they are.
     #[allow(clippy::too_many_arguments)]
     fn assemble(
         mut self,
@@ -993,7 +996,7 @@ impl ServiceConfig {
         up_context: UpKubeContext,
         invocation_directory: Option<&Path>,
         kind: SessionKind,
-    ) -> Result<SubprocessCfg, ConfigPatchErrorKind> {
+    ) -> Result<(SubprocessCfg, Option<String>), ConfigPatchErrorKind> {
         let preview = kind == SessionKind::Preview;
         if preview {
             self.default_mode = ServiceMode::Split.into();
@@ -1037,13 +1040,7 @@ impl ServiceConfig {
         // branch. Branches set in the base config, or by `config_patch` below, take precedence.
         let single_workload = is_single_workload(cfg.target.path.as_ref());
         let all = || SplitConfigDbBranches::All(AllSplitConfigDbBranches::All);
-        let copy = |mode| {
-            SplitConfigRequest::Object(SplitConfigRequestObject {
-                entries: all(),
-                copy: Some(SplitConfigCopy { mode }),
-                migrations: None,
-            })
-        };
+        let copy = |mode| SplitConfigRequest::new(all(), Some(mode), None);
         let shares_traffic = matches!(mode.incoming(), ServiceMode::Split | ServiceMode::Mirror);
         let request = match mode.db_branching {
             _ if cfg.feature.db_branches.is_empty().not() => None,
@@ -1058,14 +1055,26 @@ impl ServiceConfig {
             None if shares_traffic && single_workload => Some(SplitConfigRequest::Entries(all())),
             None => None,
         };
-        let request = match (request, self.migrations.take()) {
-            (Some(request), Some(migrations)) => {
-                Some(SplitConfigRequest::Object(SplitConfigRequestObject {
-                    entries: all(),
-                    copy: request.copy_mode().map(|mode| SplitConfigCopy { mode }),
-                    migrations: Some(migrations),
-                }))
+        let patch_sets_db_branches = self
+            .config_patch
+            .as_ref()
+            .is_some_and(|patch| patch.pointer("/feature/db_branches").is_some());
+        // Why the service's own `migrations` don't reach its session, for the message that says
+        // so: they ride on the request, which a `config_patch` setting `feature.db_branches`
+        // replaces.
+        let ignored_migrations = match (&request, &self.migrations) {
+            (_, None) => None,
+            _ if patch_sets_db_branches => {
+                Some("`config_patch` sets `feature.db_branches`".to_owned())
             }
+            (None, Some(_)) => Some(format!(
+                "the service requests no DB branches in mode `{}` with its target",
+                self.default_mode
+            )),
+            (Some(_), Some(_)) => None,
+        };
+        let request = match (request, self.migrations.take()) {
+            (Some(request), Some(migrations)) => Some(request.with_migrations(migrations)),
             (request, _) => request,
         };
         let mut db_branches_origin = match (&request, mode.db_branching) {
@@ -1093,7 +1102,7 @@ impl ServiceConfig {
 
             // A patch that sets `db_branches` or `split_queues` decides them itself, `[]`
             // included, so whatever it holds afterwards was asked for by the user.
-            if patch.pointer("/feature/db_branches").is_some() {
+            if patch_sets_db_branches {
                 db_branches_origin = RequestOrigin::Config;
                 // The merge would otherwise go into an object form key by key.
                 cfg.feature.db_branches = DatabaseBranchesConfig::default();
@@ -1149,7 +1158,7 @@ impl ServiceConfig {
             };
         }
 
-        Ok(SubprocessCfg {
+        let service = SubprocessCfg {
             config: cfg,
             service_name: service_name.clone(),
             run: self.run,
@@ -1159,7 +1168,8 @@ impl ServiceConfig {
             db_branches_origin,
             queues_origin,
             autoscale_origin,
-        })
+        };
+        Ok((service, ignored_migrations))
     }
 
     /// The mirrord config `mirrord up` merges this service's `config_patch` into, as JSON, but
@@ -1722,7 +1732,7 @@ impl UpConfig {
             let Ok(mode) = ModeConfig::named(&self.modes, &service.default_mode) else {
                 continue;
             };
-            let subprocess = match service.clone().assemble(
+            let (subprocess, _) = match service.clone().assemble(
                 service_name,
                 base.clone(),
                 &mode,
@@ -2065,12 +2075,7 @@ impl UpConfig {
                     }
                 }
                 let mode_name = svc.default_mode.clone();
-                let has_migrations = svc.migrations.is_some();
-                let patch_sets_branches = svc
-                    .config_patch
-                    .as_ref()
-                    .is_some_and(|patch| patch.pointer("/feature/db_branches").is_some());
-                let service = svc
+                let (service, ignored_migrations) = svc
                     .assemble(
                         &service_name,
                         base_config.clone(),
@@ -2086,21 +2091,8 @@ impl UpConfig {
                         service: service_name.clone(),
                         source,
                     })?;
-                if kind == SessionKind::Up
-                    && has_migrations
-                    && service.db_branches_origin == RequestOrigin::Config
-                {
-                    if patch_sets_branches {
-                        eprintln!(
-                            "{service_name}: `migrations` is ignored, `config_patch` sets \
-                             `feature.db_branches`"
-                        );
-                    } else {
-                        eprintln!(
-                            "{service_name}: `migrations` is ignored, the service requests no DB \
-                             branches in mode `{mode_name}` with its target"
-                        );
-                    }
+                if let Some(reason) = ignored_migrations {
+                    eprintln!("{service_name}: `migrations` is ignored, {reason}");
                 }
                 let serverless =
                     matches!(service.config.target.path, Some(Target::Serverless(_)));
@@ -3238,6 +3230,173 @@ mod tests {
         assert_eq!(
             service.config.feature.db_branches.is_empty(),
             branches.not()
+        );
+    }
+
+    /// `services.<name>.migrations` paths resolve against the directory of `mirrord-up.yaml` in
+    /// both forms, and a flavor without a `path` is left as it is.
+    #[test]
+    fn resolve_migrations_paths_joins_the_config_directory() {
+        let mut config = parse(
+            r#"
+            services:
+              only:
+                target:
+                  path: "deployment/web"
+                migrations: { flavor: flyway, path: ./migrations }
+                run:
+                  command: ["echo"]
+              keyed:
+                target:
+                  path: "deployment/api"
+                migrations:
+                  orders-pg: { flavor: liquibase, path: db, changelog_file: changelog.xml }
+                  users-pg: { flavor: container, image: "example.com/migrate:1" }
+                run:
+                  command: ["echo"]
+            "#,
+        );
+        let directory = Path::new("/repo");
+        for service in config.services.values_mut() {
+            service.resolve_migrations_paths(directory);
+        }
+
+        let path_of = |service: &str, entry: Option<&str>| {
+            let migrations = config
+                .services
+                .get(service)
+                .and_then(|service| service.migrations.as_ref());
+            let migrations = match (migrations, entry) {
+                (Some(SplitConfigMigrations::Only(migrations)), None) => migrations,
+                (Some(SplitConfigMigrations::ByEntry(by_entry)), Some(id)) => {
+                    by_entry.get(id).expect("the entry is keyed")
+                }
+                other => panic!("unexpected migrations {other:?}"),
+            };
+            migrations.path().map(Path::to_path_buf)
+        };
+        assert_eq!(path_of("only", None), Some(directory.join("./migrations")));
+        assert_eq!(
+            path_of("keyed", Some("orders-pg")),
+            Some(directory.join("db"))
+        );
+        assert_eq!(path_of("keyed", Some("users-pg")), None);
+    }
+
+    /// The copy mode of the mode's `db_branching` line stays on the request that carries the
+    /// service's `migrations`, which asks for every entry as before.
+    #[test]
+    fn migrations_keep_the_mode_copy_mode() {
+        let config = only_config(
+            r#"
+            modes:
+              seeded:
+                db_branching: schema
+            services:
+              svc:
+                default_mode: seeded
+                target:
+                  path: "deployment/web"
+                migrations: { flavor: container, image: "example.com/migrate:1" }
+                run:
+                  command: ["echo"]
+            "#,
+        );
+
+        let request = config
+            .feature
+            .db_branches
+            .split_config_request()
+            .expect("the mode requests DB branches");
+        assert_eq!(request.copy_mode(), Some(BranchCopyMode::Schema));
+        assert!(matches!(
+            request.entries(),
+            SplitConfigDbBranches::All(AllSplitConfigDbBranches::All)
+        ));
+        assert!(matches!(
+            request.migrations(),
+            Some(SplitConfigMigrations::Only(_))
+        ));
+    }
+
+    /// The service's `migrations` ride on its DB branch request, so they are ignored, with the
+    /// reason, when its mode requests no branches or its `config_patch` sets
+    /// `feature.db_branches`, and reach the request otherwise. A preview session gets the
+    /// reason too, naming the `split` mode it runs in.
+    #[rstest]
+    #[case::requested(SessionKind::Up, "split", "", None)]
+    #[case::no_branches(
+        SessionKind::Up,
+        "replace",
+        "",
+        Some("the service requests no DB branches in mode `replace` with its target")
+    )]
+    #[case::patched(
+        SessionKind::Up,
+        "split",
+        "config_patch: { feature: { db_branches: [] } }",
+        Some("`config_patch` sets `feature.db_branches`")
+    )]
+    #[case::preview_requested(SessionKind::Preview, "replace", "", None)]
+    #[case::preview_patched(
+        SessionKind::Preview,
+        "replace",
+        "config_patch: { feature: { db_branches: [] } }",
+        Some("`config_patch` sets `feature.db_branches`")
+    )]
+    fn migrations_are_ignored_without_a_request(
+        #[case] kind: SessionKind,
+        #[case] mode: &str,
+        #[case] patch: &str,
+        #[case] reason: Option<&str>,
+    ) {
+        let config = parse(&format!(
+            r#"
+            services:
+              svc:
+                default_mode: {mode}
+                target:
+                  path: "deployment/web"
+                migrations: {{ flavor: container, image: "example.com/migrate:1" }}
+                {patch}
+                run:
+                  command: ["echo"]
+            "#,
+        ));
+        let base = config
+            .common
+            .base_config(&mut ConfigContext::default().strict_env(true))
+            .unwrap();
+        let (name, service) = config.services.into_iter().next().expect("one service");
+        // As `assemble_services` picks it: a preview session runs as `split` whatever the mode.
+        let mode_name = match kind {
+            SessionKind::Up => &*service.default_mode,
+            SessionKind::Preview => <&str>::from(ServiceMode::Split),
+        };
+        let mode = ModeConfig::named(&config.modes, mode_name).unwrap();
+
+        let (service, ignored) = service
+            .assemble(
+                &name,
+                base,
+                &mode,
+                EnvKey::Provided("key".to_owned()),
+                &mut HashMap::new(),
+                UpKubeContext::default(),
+                None,
+                kind,
+            )
+            .unwrap();
+        assert_eq!(ignored.as_deref(), reason);
+        assert_eq!(
+            service
+                .config
+                .feature
+                .db_branches
+                .split_config_request()
+                .and_then(SplitConfigRequest::migrations)
+                .is_some(),
+            reason.is_none()
         );
     }
 

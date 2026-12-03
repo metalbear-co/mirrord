@@ -9,7 +9,7 @@ use std::{
     future::Future,
     io,
     ops::Not,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
@@ -46,10 +46,7 @@ use tokio::{
     sync::{Notify, watch},
 };
 
-use crate::{
-    error::{CliError, CliResult},
-    util::lexically_normal,
-};
+use crate::error::{CliError, CliResult};
 
 // `mirrord preview sync` refuses to run on Windows, so its tests only run elsewhere.
 #[cfg(all(test, unix))]
@@ -196,6 +193,24 @@ fn container_glob(glob: &Path, entries: &[SyncEntry]) -> Option<String> {
         })
         .max_by_key(|(depth, _, _)| *depth)
         .map(|(_, remote, under_local)| format!("{remote}/{}", under_local.to_string_lossy()))
+}
+
+/// `path` without its `.` components, and with each `..` component removed together with the
+/// component before it, without reading the file system.
+fn lexically_normal(path: &Path) -> PathBuf {
+    let mut normal = PathBuf::new();
+
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normal.pop();
+            }
+            component => normal.push(component),
+        }
+    }
+
+    normal
 }
 
 /// What tells the CLI that the preview pod is done with a push.

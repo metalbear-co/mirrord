@@ -90,7 +90,7 @@ Mind the interaction with `copy.mode`: Flyway refuses to migrate a schema that a
 
 | Field | Description |
 | --- | --- |
-| `path` | Local directory of migration files, resolved relative to your working directory. Mutually exclusive with `locations`. |
+| `path` | Local directory of migration files, resolved relative to your working directory. In [`services.<name>.migrations`](../db-branching.md#branches-defined-on-the-workload) of `mirrord-up.yaml`, resolved relative to the directory of that file, and in a `mirrord up` service's `config_patch`, relative to its `run.directory` when set. Mutually exclusive with `locations`. |
 | `locations` | Flyway locations inside `image` holding the migration files, for images with the SQL baked in. Mutually exclusive with `path`, and requires `image`. |
 | `image` | Migration runner image. Optional with `path` (defaults to `flyway/flyway:13` from operator `3.232.0`, `flyway/flyway:12` on `3.182.0` through `3.231.0`), required with `locations`. |
 
@@ -144,7 +144,7 @@ Liquibase starts from a single root changelog rather than scanning a directory, 
 | Field | Description |
 | --- | --- |
 | `changelog_file` | Root changelog file, resolved inside the search root. Recorded in `DATABASECHANGELOG`, so changing it re-runs every changeset. |
-| `path` | Local directory of changelog files, resolved relative to your working directory. Mutually exclusive with `search_path`. |
+| `path` | Local directory of changelog files, resolved relative to your working directory. In [`services.<name>.migrations`](../db-branching.md#branches-defined-on-the-workload) of `mirrord-up.yaml`, resolved relative to the directory of that file, and in a `mirrord up` service's `config_patch`, relative to its `run.directory` when set. Mutually exclusive with `search_path`. |
 | `search_path` | Liquibase search path inside `image`. Mutually exclusive with `path`, and requires `image`. |
 | `image` | Migration runner image. Optional with `path` (defaults to `liquibase/liquibase:4.33`), required with `search_path`. |
 

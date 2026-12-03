@@ -196,6 +196,8 @@ Services in `split` and `mirror` mode get a branch of every database defined und
 
 When the operator can't branch, or the workload defines no branches, the service runs against the source databases. Services in `replace` mode get no branches. To change this, set [`db_branching`](#custom-modes) on a mode.
 
+From mirrord CLI `3.294.0`, a service can run its own [migrations](../sharing-the-cluster/db-branching/migrations.md) on a branch instead of the entry's: set `services.<name>.migrations`, keyed by entry id. A service with `migrations` on a workload that defines no branches stops the run instead of running against the source databases. [Branches Defined on the Workload](../sharing-the-cluster/db-branching.md#branches-defined-on-the-workload) covers the field.
+
 ### Serverless targets
 
 {% hint style="info" %}
