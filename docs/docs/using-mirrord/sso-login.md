@@ -84,7 +84,7 @@ The namespace list needs an Operator of version `3.239.0` or later. With an olde
 
 ### Running mirrord up
 
-`mirrord up` runs the services of your `mirrord-up.yaml` through the login, with no kubeconfig on the machine. Each service is a session of its own under your SSO user, as with `mirrord exec`. A service without `target.path` is looked up by its name among the targets the Operator lets you list in its namespace, which is `default` unless the service sets `target.namespace`.
+`mirrord up` runs the services of your `mirrord-up.yaml` through the login, with no kubeconfig on the machine. This needs mirrord `3.294.0` or later. Each service is a session of its own under your SSO user, as with `mirrord exec`. A service without `target.path` is looked up by its name among the targets the Operator lets you list in its namespace, which is `default` unless the service sets `target.namespace`.
 
 A `context` in the up file, in a service or on the command line picks a kubeconfig context, so it has no effect while you are logged in. `mirrord up` says so once and runs every service against the Operator:
 
