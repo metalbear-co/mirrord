@@ -54,18 +54,22 @@ jobs:
       # Every nextest call writes `target/nextest/default/junit.xml`, so each one moves its report
       # aside before the next call overwrites it. The job uploads them all at the end.
       #
-      # One call for the three crates: each cargo call resolves its own features, so separate calls
-      # compiled the workspace crates they share once per call.
+      # One nextest call per crate. A single call unifies rustls's crypto features across the three
+      # crates, and rustls then can't pick a crypto provider on its own, so intproxy's TLS tests
+      # panic ("Could not automatically determine the process-level CryptoProvider").
       #
       # The only place `mirrord-tui`'s tests run on macOS, and so the only place its macOS-specific
       # process lookup (`proc_pidinfo`, where Linux reads `/proc`) is executed rather than merely
       # compiled. The pty tests need a real terminal-capable `/bin/sh`, which the runner has.
       - name: mirrord-sip, mirrord-intproxy and mirrord-tui UT
         run: |
-          cargo nextest run -p mirrord-sip -p mirrord-intproxy -p mirrord-tui || status=$?
           mkdir -p "$RUNNER_TEMP/nextest-junit"
-          mv target/nextest/default/junit.xml "$RUNNER_TEMP/nextest-junit/unit.xml" || true
-          exit "${status:-0}"
+          status=0
+          for crate in mirrord-sip mirrord-intproxy mirrord-tui; do
+            cargo nextest run -p "$crate" || status=$?
+            mv target/nextest/default/junit.xml "$RUNNER_TEMP/nextest-junit/$crate.xml" || true
+          done
+          exit "$status"
       - run: |
           cd mirrord/layer-tests/tests/apps/issue1123
           rustc issue1123.rs --out-dir target
