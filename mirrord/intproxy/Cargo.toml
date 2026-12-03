@@ -51,6 +51,7 @@ strum_macros.workspace = true
 tokio-retry.workspace = true
 tokio-rustls.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
+url.workspace = true
 uuid.workspace = true
 anyhow.workspace = true
 prettytable-rs.workspace = true
@@ -81,6 +82,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "test-util"] }
 tokio-util = { workspace = true }
 assert-json-diff.workspace = true
+tower = { workspace = true, features = ["util"] }
 
 [lib]
 doctest = false
