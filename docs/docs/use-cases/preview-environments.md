@@ -411,7 +411,7 @@ environment's filter arrives, it is **held** while the pods start and answered b
 once ready - the caller just sees a slower first response. Queue messages don't need holding at
 all: they wait in the environment's split queue/topic until the preview consumes them, so
 nothing is lost either way. Temporal tasks for the preview wait in the operator, up to the
-[task buffer cap](../sharing-the-cluster/queue-splitting/temporal.md#per-queue-options) on
+[task buffer cap](../sharing-the-cluster/queue-splitting/temporal.md#task-buffer-cap) on
 operator `3.241.0` or later, and their Temporal timeouts keep running while the preview is idle.
 Once the preview's queue is at the cap, the split stops polling that task queue for that task
 kind, so the target's deployed worker gets none of those tasks either until the preview takes
@@ -533,7 +533,7 @@ Matching messages reach the preview pod right away; unmatched ones wait on the t
 temporary queue and are consumed when the service scales back up, whose new pods start with the
 split configuration already applied. For Temporal, unmatched tasks wait in operator memory
 instead, and once they reach the
-[task buffer cap](../sharing-the-cluster/queue-splitting/temporal.md#per-queue-options)
+[task buffer cap](../sharing-the-cluster/queue-splitting/temporal.md#task-buffer-cap)
 (operator `3.241.0` or later) the split stops polling that task queue for that task kind, the
 preview's matching tasks included, until the target takes tasks; another split on the same task
 queue keeps polling. With
