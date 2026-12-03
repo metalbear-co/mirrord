@@ -516,7 +516,7 @@ fn real_runtime() -> Option<RealApp> {
         std::fs::create_dir_all(directory).expect("the scratch directory is writable");
     }
     let fixture =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime/testdata/hello");
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime/dotnet/testdata/hello");
     for file in [
         "Hello.csproj",
         "Program.cs",

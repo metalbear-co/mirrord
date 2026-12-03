@@ -45,7 +45,7 @@ use mirrord_config::{
     target::{Target, TargetType},
     util::GIT_BRANCH,
 };
-use mirrord_debug_hold::runtime::DiagnosticPort;
+use mirrord_debug_hold::runtime::dotnet::DiagnosticPort;
 use mirrord_kube::{
     api::kubernetes::{create_kube_config, seeker::KubeResourceSeeker},
     error::KubeApiError,
@@ -214,7 +214,7 @@ pub enum UpError {
         name: Arc<str>,
         /// Why creating the port failed.
         #[source]
-        source: mirrord_debug_hold::runtime::PortError,
+        source: mirrord_debug_hold::runtime::dotnet::PortError,
     },
 
     /// The `run.pre_command` of the only service left to start could not be spawned.
