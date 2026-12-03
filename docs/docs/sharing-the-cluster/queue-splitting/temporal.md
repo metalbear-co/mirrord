@@ -28,7 +28,7 @@ Each user who starts a session gets their own **session virtual task queue**. Th
 
 If two users' filters both match the same task, only one of them gets it: the task goes to whichever of those sessions started most recently.
 
-An app whose Temporal client reads the same address and task queue settings as its worker starts workflows, schedules and standalone activities through the proxy, on its virtual queue. With mirrord operator `3.241.0` or later, the proxy puts the real task queue back in those starts, so they run on the real task queue and the filters route them like any other task. Such a workflow start does not use eager start: its first task goes through the filters too. With an earlier operator, start workflows, schedules and activities on the real task queue name.
+An app whose Temporal client reads the same address and task queue settings as its worker starts workflows, schedules and standalone activities through the proxy, on its virtual queue. With mirrord operator `3.241.0` or later, the proxy puts the real task queue back in those starts, so they run on the real task queue and the filters route them like any other task. Such a workflow start does not use eager start: its first task goes through the filters too. With an earlier operator, have your client name the real task queue when it starts workflows, schedules and standalone activities.
 
 The operator applies the filter to each task, not to each workflow. A `workflow_id` filter matches the workflow tasks and the activity tasks of a workflow, because both carry the workflow ID. An `activity_type` filter matches activity tasks only, so the workflow tasks of the same workflow go to the deployed worker.
 
