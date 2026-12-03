@@ -236,6 +236,8 @@ operator:
         runAsGroup: 999
         runAsNonRoot: true
         fsGroup: 999
+        # Only for the stock Liquibase image: see below.
+        supplementalGroups: [1001]
         seccompProfile:
           type: RuntimeDefault
       securityContext:
@@ -244,14 +246,16 @@ operator:
           drop: ["ALL"]
 ```
 
+Migration Jobs get the same pod context, so the migration container runs as uid 999 too. The stock Flyway image works as it. The stock Liquibase image keeps its install in a directory only its own group, 1001, can read, so it needs `supplementalGroups: [1001]`. A migration image of your own has to work as uid 999.
+
 Other engines need their image's own uid:
 
 * **MSSQL:** set `podSecurityContext.runAsUser: 10001`, the `mssql` user of the SQL Server image, with `runAsNonRoot: true`, and add `NET_BIND_SERVICE` back after dropping `ALL` in `securityContext`: SQL Server fails to start without it. The mssql-tools containers then run as uid 10001 too. The operator sets no `runAsNonRoot` on them: the default mssql-tools image follows the operator's version, but one set with the `MSSQL_TOOLS_IMAGE` variable in `operator.extraEnv` may be an older image that runs as root.
-* **CockroachDB:** a branch with [source TLS](db-branching/cockroachdb.md#source-tls-and-mutual-tls) can't run under the `restricted` standard yet. An `fsGroup` makes the client key group-readable, which the `cockroach` CLI refuses, and without one a non-root user can't read the key.
+* **CockroachDB:** the operator mounts [source TLS](db-branching/cockroachdb.md#source-tls-and-mutual-tls) files readable by root only, so a non-root branch needs an `fsGroup` to read them. That works for a CA certificate alone, but a branch whose source TLS uses a client key can't run under the `restricted` standard yet: the `fsGroup` makes the key group-readable, which the `cockroach` CLI refuses.
 
 `readOnlyRootFilesystem: true` breaks PostgreSQL, which writes its socket to `/run/postgresql`, and migration Jobs that unpack an archive into `/tmp/migrations`.
 
-As with scheduling, each engine has its own `<engine>BranchConfig` block, and only branches created after the change pick the settings up. A [profile](#branch-config-profiles) that leaves either field unset inherits it from the default `dbPod`.
+As with scheduling, each engine has its own `<engine>BranchConfig` block, and only branches created after the change pick the settings up. A [profile](#branch-config-profiles) that leaves either field out inherits it whole from the default `dbPod`. A profile that sets it replaces it whole: the field-by-field rule above is only between these settings and the operator's own, so a profile that sets only `fsGroup` loses the default's `runAsNonRoot` and `seccompProfile`, and a `restricted` namespace rejects its pods.
 
 {% hint style="info" %}
 `dbPod.podSecurityContext` and `securityContext`, and the hardened operator containers, require operator and Helm chart `3.240.0` or later. Earlier operators don't apply the two fields. From `3.201.0` on, they log `branch config contains a key the operator does not recognize; it has no effect` for them in the default `dbPod` and fail branches whose profile sets them; before `3.201.0`, they ignore them silently.
