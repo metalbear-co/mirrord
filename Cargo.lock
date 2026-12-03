@@ -2936,9 +2936,9 @@ dependencies = [
 
 [[package]]
 name = "frida-gum"
-version = "0.17.2"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a4ffcfcc922bd2bfb5d26944358fa0d4b98953641f66f24f165d13b37c187ca"
+checksum = "cd5efd85d460937270f47accc16c632b414e1b670d5172dbdafc837b9bcd589a"
 dependencies = [
  "bitflags 2.13.1",
  "cstr_core",
@@ -2952,9 +2952,9 @@ dependencies = [
 
 [[package]]
 name = "frida-gum-sys"
-version = "0.17.2"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60d15c21c07ff23c47c1348d074cd2f694787a192636e5160bb118c493041953"
+checksum = "0d5f936b2f6290bede23c6424b69bff7b8adc949101aba7c57b95754d198e526"
 dependencies = [
  "bindgen",
  "cc",
@@ -4398,7 +4398,7 @@ dependencies = [
 [[package]]
 name = "kube"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=2f4495f302d102df1234743b16ca41af619b5cc5#2f4495f302d102df1234743b16ca41af619b5cc5"
+source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
 dependencies = [
  "k8s-openapi",
  "kube-client",
@@ -4410,7 +4410,7 @@ dependencies = [
 [[package]]
 name = "kube-client"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=2f4495f302d102df1234743b16ca41af619b5cc5#2f4495f302d102df1234743b16ca41af619b5cc5"
+source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -4447,7 +4447,7 @@ dependencies = [
 [[package]]
 name = "kube-core"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=2f4495f302d102df1234743b16ca41af619b5cc5#2f4495f302d102df1234743b16ca41af619b5cc5"
+source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
 dependencies = [
  "derive_more",
  "form_urlencoded",
@@ -4465,7 +4465,7 @@ dependencies = [
 [[package]]
 name = "kube-derive"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=2f4495f302d102df1234743b16ca41af619b5cc5#2f4495f302d102df1234743b16ca41af619b5cc5"
+source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
 dependencies = [
  "darling 0.23.0",
  "proc-macro2",
@@ -4478,7 +4478,7 @@ dependencies = [
 [[package]]
 name = "kube-runtime"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=2f4495f302d102df1234743b16ca41af619b5cc5#2f4495f302d102df1234743b16ca41af619b5cc5"
+source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
 dependencies = [
  "ahash",
  "async-broadcast",
@@ -5464,6 +5464,7 @@ name = "mirrord-layer-core"
 version = "3.293.0"
 dependencies = [
  "frida-gum",
+ "frida-gum-sys",
  "libc",
  "mirrord-layer-lib",
  "tracing",
