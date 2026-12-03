@@ -1077,10 +1077,11 @@ pub(crate) enum CliError {
 
     #[error("A preview environment with `sync` can't run on this multicluster operator")]
     #[diagnostic(help(
-        "A multicluster operator runs the preview's pod in its Default cluster, and relays the \
-        sync there only from the version that advertises multicluster code sync. Upgrade the \
-        operator of the primary and of the Default cluster, or preview the service with `mirrord \
-        preview up` instead.{GENERAL_HELP}"
+        "This primary operator doesn't relay the sync to the Default cluster, whose preview pod \
+        runs the code, so the preview isn't created. Upgrade the operator of the primary and of \
+        the Default cluster to the version that advertises multicluster code sync, and in the \
+        `replicas` preview mode the operator of every workload cluster too, or preview the \
+        service with `mirrord preview up` instead.{GENERAL_HELP}"
     ))]
     PreviewSyncMultiCluster,
 
