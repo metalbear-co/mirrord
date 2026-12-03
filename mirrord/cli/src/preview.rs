@@ -1192,7 +1192,7 @@ async fn wait_until_started(
         let first_push_handled = match &mut activity {
             None => true,
             Some(activity) => {
-                let activity = *activity.borrow_and_update();
+                let activity = activity.borrow_and_update().clone();
                 deadline.on_activity(&activity);
                 match activity.first_push {
                     Some(first_push) if activity.handled >= Some(first_push) => {
@@ -1232,11 +1232,17 @@ async fn wait_until_started(
                 let logs = fetch_preview_logs_best_effort(client, session_namespace, session_name)
                     .await;
 
-                let paused = activity
+                let (paused, not_ready) = activity
                     .as_ref()
-                    .is_some_and(|activity| activity.borrow().paused);
+                    .map(|activity| {
+                        let activity = activity.borrow();
+                        (activity.paused, activity.not_ready.clone())
+                    })
+                    .unwrap_or_default();
                 let error = if paused {
                     CliError::PreviewSyncPaused { logs }
+                } else if let Some(reason) = not_ready {
+                    CliError::PreviewSyncNotReady { reason, logs }
                 } else {
                     CliError::PreviewTimeout { logs }
                 };

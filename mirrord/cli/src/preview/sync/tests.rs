@@ -720,7 +720,7 @@ async fn the_activity_reports_busy_work_and_counts_progress() {
             .await
             .expect("the activity didn't change")
             .unwrap();
-        *activity.borrow_and_update()
+        activity.borrow_and_update().clone()
     };
 
     operator
@@ -961,7 +961,7 @@ fn not_ready() -> Stop {
 /// A multi-cluster primary relays the sync to the cluster that runs the pod, and answers 503
 /// until the preview's copy is on that cluster, moments after the session is created. The CLI
 /// starts the sync right after creating the session, so its first connections meet that answer.
-/// Without `--watch`, the connection is made again, with the growing wait, until the operator
+/// Without `--watch`, the connection is made again, every `NOT_READY_POLL`, until the operator
 /// takes it, more often than the one retry a broken connection gets; the creation timeout ends a
 /// start that never gets through.
 #[tokio::test]
@@ -1509,4 +1509,95 @@ fn a_refused_connection_isnt_retried() {
         assert!(matches!(stop(code), Stop::Disconnected(_)), "{code}");
     }
     assert!(matches!(stop(503), Stop::NotReady(_)));
+
+    // The API server's own plain-text 503, while the operator's pod restarts or its APIService
+    // has no endpoints, has no `Status` body, so it is a broken connection, retried once without
+    // `--watch`, and not the operator's "not ready yet".
+    let bare = Stop::from(OperatorApiError::KubeError {
+        error: kube::Error::UpgradeConnection(
+            kube::client::UpgradeConnectionError::ProtocolSwitch(
+                http::StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ),
+        operation: OperatorOperation::WebsocketConnection,
+    });
+    assert!(matches!(bare, Stop::Disconnected(_)));
+}
+
+/// While the operator answers "not ready yet", the sync asks again every `NOT_READY_POLL`, not
+/// with the doubling wait of a broken connection, so a Default cluster that gets the preview's
+/// copy late in the creation timeout is still noticed in time. The last answer stays in the
+/// activity for the timeout to report, and a connection the operator takes clears it.
+#[tokio::test(start_paused = true)]
+async fn a_start_that_isnt_ready_polls_and_keeps_the_reason() {
+    let local = tempfile::tempdir().unwrap();
+    write(local.path(), "app.js", "v1");
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    // Four refusals take 8 s at the fixed poll and 1 + 2 + 4 + 8 = 15 s with the doubling wait,
+    // which also outlasts `next_connection`'s timeout.
+    let refusals = 4;
+    let (operators, mut operators_rx) = mpsc::unbounded_channel();
+    let connect: Connect<DuplexStream> = Box::new({
+        let attempts = attempts.clone();
+        move || {
+            let operators = operators.clone();
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                if attempt < refusals {
+                    return Err(not_ready());
+                }
+                let (cli, operator) = tokio::io::duplex(1 << 20);
+                let (cli, operator) = tokio::join!(
+                    WebSocketStream::from_raw_socket(cli, Role::Client, None),
+                    WebSocketStream::from_raw_socket(operator, Role::Server, None),
+                );
+                let _ = operators.send(Operator {
+                    socket: operator,
+                    held: BTreeMap::new(),
+                });
+                Ok(PreviewSyncConnection::new(cli))
+            })
+        }
+    });
+    let (driver, mut activity) = SyncDriver::with_connect(
+        connect,
+        vec![entry(local.path())].into(),
+        HandledBy::Supervisor,
+        false,
+        ProgressTracker::null(),
+    )
+    .unwrap();
+    let started = tokio::time::Instant::now();
+    let sync = tokio::spawn(driver.run());
+
+    tokio::time::timeout(
+        FRAME_TIMEOUT,
+        activity.wait_for(|activity| {
+            activity
+                .not_ready
+                .as_deref()
+                .is_some_and(|reason| reason.contains("no copy of the preview yet"))
+        }),
+    )
+    .await
+    .expect("the activity doesn't say why the sync waits")
+    .unwrap();
+
+    let operator = next_connection(&mut operators_rx).await;
+    let waited = started.elapsed();
+    assert!(
+        waited <= super::NOT_READY_POLL * refusals as u32,
+        "the sync waited {waited:?} for {refusals} refusals"
+    );
+    tokio::time::timeout(
+        FRAME_TIMEOUT,
+        activity.wait_for(|activity| activity.not_ready.is_none()),
+    )
+    .await
+    .expect("the activity still says the sync waits after the operator took it")
+    .unwrap();
+
+    drop(operator);
+    sync.abort();
 }

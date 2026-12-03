@@ -225,7 +225,7 @@ pub(super) enum HandledBy {
 
 /// What the sync of a session did so far, which `mirrord preview sync` reads while it waits for the
 /// session, to tell progress from a stall.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct SyncActivity {
     /// The generation that the first push since the operator paired the CLI with the preview
     /// pod made, once the volume holds it. A new pairing can reach a new volume, such as an
@@ -254,6 +254,11 @@ pub(super) struct SyncActivity {
     /// Whether the operator unpaired the CLI because a `mirrord exec` session paused the
     /// preview, so the preview pod applies no push until that session ends.
     pub(super) paused: bool,
+
+    /// The operator's answer that the sync isn't ready yet (see [`Stop::NotReady`]) while it is
+    /// the latest thing the operator answered, so that a start that times out says why. A
+    /// connection the operator takes, or a failure of another kind, clears it.
+    pub(super) not_ready: Option<String>,
 }
 
 /// Opens a sync connection of the session, as many times as the sync needs one. A failure says
@@ -264,10 +269,15 @@ pub(super) type Connect<S> = Box<
         + Send,
 >;
 
-/// The first wait before connecting again: after the operator answered that the sync isn't ready
-/// yet (see [`Stop::NotReady`]), and under `--watch` (and `mirrord preview wake`) after the
+/// The first wait before connecting again under `--watch` (and `mirrord preview wake`) after the
 /// connection to the operator broke.
 pub(super) const RECONNECT_DELAY: Duration = Duration::from_secs(1);
+
+/// How often the sync asks again while the operator answers that it isn't ready yet (see
+/// [`Stop::NotReady`]). A fixed poll, not the growing wait of a broken connection: the answer
+/// usually clears a few seconds after the session is created, and the creation timeout (60 s by
+/// default) has to leave room for more than a handful of attempts.
+const NOT_READY_POLL: Duration = Duration::from_secs(2);
 
 /// The longest wait before connecting again, which the wait doubles up to.
 pub(super) const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
@@ -279,10 +289,10 @@ pub(super) const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
 /// A push that fails with an I/O error is retried once, with a new connection and a full push,
 /// and a rejection that would repeat fails the sync right away. A broken connection to the
 /// operator is retried once too, and under `--watch` again and again, with a growing wait, for as
-/// long as the run lasts. A connection that the operator answers with "not ready yet" (503), such
-/// as a multi-cluster primary whose default cluster has no copy of the preview for a moment, is
-/// made again with the growing wait in every mode, which the creation timeout bounds during the
-/// start. The one retry becomes available again once a push is applied.
+/// long as the run lasts. A connection that the operator answers with "not ready yet" (a 503
+/// `Status`), such as a multi-cluster primary whose default cluster has no copy of the preview for
+/// a moment, is made again every [`NOT_READY_POLL`] in every mode, which the creation timeout
+/// bounds during the start. The one retry becomes available again once a push is applied.
 ///
 /// `S` is the stream under the connection's websocket, which tests replace.
 pub(super) struct SyncDriver<S> {
@@ -373,9 +383,9 @@ pub(super) enum Stop {
     /// The connection to the operator broke, or couldn't be made.
     Disconnected(Box<CliError>),
 
-    /// The operator answered that what the sync needs isn't there yet (503), such as a
-    /// multi-cluster primary whose default cluster has no copy of the preview for a moment after
-    /// the session was created. Connecting again is how the sync waits for it.
+    /// The operator answered that what the sync needs isn't there yet (503 with a `Status` body),
+    /// such as a multi-cluster primary whose default cluster has no copy of the preview for a
+    /// moment after the session was created. Connecting again is how the sync waits for it.
     NotReady(Box<CliError>),
 
     /// A failure that a retry may not repeat: the sidecar failed to apply a push with an I/O
@@ -409,7 +419,7 @@ impl From<OperatorApiError> for Stop {
     /// start would fail with a timeout.
     fn from(error: OperatorApiError) -> Self {
         let refused = refused(&error);
-        let not_ready = answered_with(&error, 503);
+        let not_ready = not_ready(&error);
 
         let error = Box::new(error.into());
         if refused {
@@ -422,23 +432,18 @@ impl From<OperatorApiError> for Stop {
     }
 }
 
-/// Whether opening a preview's websocket failed with an answer of status `code`, in a `Status`
-/// body or as the bare status of a refused upgrade.
-fn answered_with(error: &OperatorApiError, code: u16) -> bool {
-    match error {
+/// Whether the operator answered that the sync isn't ready yet: a 503 with a `Status` body. The
+/// API server answers a plain-text 503 itself while the operator's pod restarts or its APIService
+/// has no endpoints, which reaches the CLI as a bare refused upgrade and is a broken connection
+/// like any other.
+fn not_ready(error: &OperatorApiError) -> bool {
+    matches!(
+        error,
         OperatorApiError::KubeError {
             error: kube::Error::Api(status),
             ..
-        } => status.code == code,
-        OperatorApiError::KubeError {
-            error:
-                kube::Error::UpgradeConnection(kube::client::UpgradeConnectionError::ProtocolSwitch(
-                    status,
-                )),
-            ..
-        } => status.as_u16() == code,
-        _ => false,
-    }
+        } if status.code == 503
+    )
 }
 
 /// Whether opening a preview's websocket failed with an answer that no new connection changes.
@@ -545,7 +550,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
         loop {
             let applied_before = self.applied_pushes;
             let stop = match (self.connect)().await {
-                Ok(connection) => self.serve(connection).await,
+                Ok(connection) => {
+                    self.activity
+                        .send_if_modified(|activity| activity.not_ready.take().is_some());
+                    self.serve(connection).await
+                }
                 Err(stop) => stop,
             };
 
@@ -562,6 +571,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                 reconnect_delay = RECONNECT_DELAY;
             }
 
+            // A failure of another kind ends the wait for the operator, so a start that times out
+            // later doesn't name an answer that no longer holds.
+            if matches!(stop, Stop::NotReady(_)).not() {
+                self.activity
+                    .send_if_modified(|activity| activity.not_ready.take().is_some());
+            }
+
             match stop {
                 // A multi-cluster primary can't relay the sync until the preview's copy is on the
                 // default cluster, moments after the session is created, and under `--watch` an
@@ -569,7 +585,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                 // counts as no progress, so the creation timeout still bounds a start whose
                 // operator never gets ready.
                 Stop::NotReady(error) => {
-                    self.wait_to_reconnect(&error, &mut reconnect_delay).await;
+                    self.wait_until_ready(&error).await;
                 }
                 Stop::Disconnected(error) if self.watcher.is_some() => {
                     self.wait_to_reconnect(&error, &mut reconnect_delay).await;
@@ -586,6 +602,28 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                 }
             }
         }
+    }
+
+    /// Says why the sync asks again the first time the operator answers that it isn't ready, and
+    /// whenever the answer changes, records it for a start that times out, and waits
+    /// [`NOT_READY_POLL`]. Takes `&mut self` for the same reason as
+    /// [`Self::wait_to_reconnect`].
+    async fn wait_until_ready(&mut self, error: &CliError) {
+        let reason = with_causes(error);
+        let changed = self.activity.send_if_modified(|activity| {
+            if activity.not_ready.as_ref() == Some(&reason) {
+                return false;
+            }
+            activity.not_ready = Some(reason.clone());
+            true
+        });
+        if changed {
+            self.progress.warning(&format!(
+                "{reason}; asking again every {} seconds until the operator takes the sync",
+                NOT_READY_POLL.as_secs()
+            ));
+        }
+        tokio::time::sleep(NOT_READY_POLL).await;
     }
 
     /// Says why the sync connects again, waits `delay`, and doubles it up to

@@ -1,1 +1,1 @@
-`mirrord preview sync` connects again with a growing wait while the operator answers that the preview isn't ready for the sync yet, as a multi-cluster primary does for a moment after the session is created.
+`mirrord preview sync` asks again every 2 seconds while the operator answers that the preview isn't ready for the sync yet, as a multi-cluster primary does for a moment after the session is created, and a start that times out meanwhile says what the operator answered.

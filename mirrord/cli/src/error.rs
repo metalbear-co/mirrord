@@ -1079,8 +1079,7 @@ pub(crate) enum CliError {
     #[diagnostic(help(
         "This primary operator doesn't relay the sync to the Default cluster, whose preview pod \
         runs the code, so the preview isn't created. Upgrade the operator of the primary and of \
-        the Default cluster to the version that advertises multicluster code sync, and in the \
-        `replicas` preview mode the operator of every workload cluster too, or preview the \
+        the Default cluster to the version that advertises multicluster code sync, or preview the \
         service with `mirrord preview up` instead.{GENERAL_HELP}"
     ))]
     PreviewSyncMultiCluster,
@@ -1168,6 +1167,25 @@ pub(crate) enum CliError {
         ended."
     ))]
     PreviewSyncPaused {
+        /// Output of the preview's pods as of the moment the CLI gave up.
+        logs: Vec<PreviewPodLogs>,
+    },
+
+    #[error(
+        "Preview environment creation timed out while the operator wasn't ready to take the \
+        sync: {reason}{}",
+        format_preview_logs(logs)
+    )]
+    #[diagnostic(help(
+        "The operator answered that the preview isn't ready for the sync until the CLI gave up. \
+        On a multicluster operator, the primary relays the sync once it has copied the preview \
+        to the Default cluster, and the Default cluster's operator still had no copy. Check the \
+        primary operator's logs for why the copy wasn't created. You can increase the timeout \
+        with `feature.preview.creation_timeout_secs` in your config file.{GENERAL_HELP}"
+    ))]
+    PreviewSyncNotReady {
+        /// The operator's last answer, with its causes.
+        reason: String,
         /// Output of the preview's pods as of the moment the CLI gave up.
         logs: Vec<PreviewPodLogs>,
     },
