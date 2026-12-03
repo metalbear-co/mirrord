@@ -380,7 +380,8 @@ pub struct QueueSplit {
     /// strings, or base64-encoded when not valid UTF-8.
     ///
     /// For **Azure Service Bus**, an object with `body`, `application_properties`,
-    /// `message_id`, `content_type`, and `subject` fields is used.
+    /// `message_id`, `session_id`, `content_type`, and `subject` fields is used. `session_id` needs
+    /// mirrord operator 3.241.0 or later.
     ///
     /// For **Redis Pub/Sub**, the message payload parsed as JSON is used. Messages whose
     /// payload is not valid JSON never match.
