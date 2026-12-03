@@ -1221,11 +1221,15 @@ impl Drop for LayerManagedProcess {
 #[cfg(test)]
 mod tests {
     use std::{
+        convert::Infallible,
         ffi::CString,
         io::{BufRead, BufReader, ErrorKind, PipeReader, PipeWriter, Write},
         net::TcpListener,
         os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-        sync::{Arc, Mutex},
+        sync::{
+            Arc, Mutex,
+            mpsc::{self, Receiver, Sender},
+        },
         thread::JoinHandle,
         time::{Duration, Instant},
     };
@@ -1260,6 +1264,9 @@ mod tests {
         Ready,
         /// Signals readiness only after the launcher's usual timeout, as a layer that waited for a
         /// debugger.
+        ///
+        /// Load-library only: under APC and IAT its payload loads after the resume that
+        /// [`Recorder`] holds.
         LateReady,
         /// Signals failure, as a layer whose `DllMain` gave up.
         Failed,
@@ -1305,6 +1312,7 @@ mod tests {
     }
 
     struct Launched {
+        method: InjectionMethod,
         result: Result<LayerManagedProcess, LaunchError>,
         /// A handle of the test's own, duplicated at creation, so the child's exit code can be
         /// read after the launcher closed its handles. `None` when nothing was created.
@@ -1322,10 +1330,11 @@ mod tests {
     impl Launched {
         /// The child's exit code, once it has exited.
         fn exit_code(&self) -> u32 {
+            let method = self.method;
             let process = self
                 .process
                 .as_ref()
-                .expect("the child was created")
+                .unwrap_or_else(|| panic!("{method}: the child was created"))
                 .as_raw_handle()
                 .cast();
             let mut code = 0;
@@ -1333,12 +1342,12 @@ mod tests {
                 assert_eq!(
                     WaitForSingleObject(process, 10_000),
                     WAIT_OBJECT_0,
-                    "the child exits"
+                    "{method}: the child exits"
                 );
                 assert_ne!(
                     GetExitCodeProcess(process, &mut code),
                     0,
-                    "read the exit code"
+                    "{method}: read the exit code"
                 );
             }
             code
@@ -1346,8 +1355,40 @@ mod tests {
     }
 
     /// Keeps what the launcher reports, so a test can tell which path it took.
-    #[derive(Clone, Default)]
-    struct Recorder(Arc<Mutex<Vec<String>>>);
+    ///
+    /// Its first report waits for the fake layer's thread to end: with APC and IAT the launcher
+    /// reports right before resuming the program, which could otherwise exit, and the launcher
+    /// drop its events, before the fake layer set its event.
+    #[derive(Clone)]
+    struct Recorder {
+        reported: Arc<Mutex<Vec<String>>>,
+        /// [`fake_layer`] thread --its end (nothing is sent)--> [`Recorder`]
+        fake_layer_end_rx: Arc<Mutex<Option<Receiver<Infallible>>>>,
+    }
+
+    impl Recorder {
+        fn new(fake_layer_end_rx: Receiver<Infallible>) -> Self {
+            Self {
+                reported: Default::default(),
+                fake_layer_end_rx: Arc::new(Mutex::new(Some(fake_layer_end_rx))),
+            }
+        }
+
+        fn report(&self, message: &str) {
+            if let Some(fake_layer_end_rx) = self
+                .fake_layer_end_rx
+                .lock()
+                .expect("fake layer end")
+                .take()
+            {
+                let _ = fake_layer_end_rx.recv();
+            }
+            self.reported
+                .lock()
+                .expect("progress")
+                .push(message.to_owned());
+        }
+    }
 
     impl mirrord_progress::Progress for Recorder {
         fn subtask(&self, _: &str) -> Self {
@@ -1355,14 +1396,11 @@ mod tests {
         }
 
         fn success(&mut self, message: Option<&str>) {
-            self.0
-                .lock()
-                .expect("progress")
-                .push(message.unwrap_or_default().to_owned());
+            self.report(message.unwrap_or_default());
         }
 
         fn print(&self, message: &str) {
-            self.0.lock().expect("progress").push(message.to_owned());
+            self.report(message);
         }
     }
 
@@ -1393,6 +1431,12 @@ mod tests {
         }
 
         fn run(self) -> Launched {
+            assert!(
+                !matches!(self.layer, Layer::LateReady)
+                    || self.method == InjectionMethod::LoadLibrary,
+                "a late layer needs load-library: under {} the payload loads after a report held for it",
+                self.method
+            );
             let mut environment = self.environment;
             environment.set(MIRRORD_LAYER_FILE_ENV, self.payload.clone());
             // Keeps `add_mirrord_env_vars` from reaching for a layer setup these tests do not have.
@@ -1401,8 +1445,16 @@ mod tests {
                 environment.set(MIRRORD_LAYER_WAIT_FOR_DEBUGGER, setting.to_owned());
             }
 
+            let method = self.method;
             let child_pid = Arc::new(Mutex::new(None::<u32>));
-            let fake_layer = fake_layer(self.layer, &self.payload, Arc::clone(&child_pid));
+            let (fake_layer_end_tx, fake_layer_end_rx) = mpsc::channel();
+            let recorder = Recorder::new(fake_layer_end_rx);
+            let fake_layer = fake_layer(
+                self.layer,
+                &self.payload,
+                Arc::clone(&child_pid),
+                fake_layer_end_tx,
+            );
             // The launcher announces the hold on the pipe's write end, and the IDE reads it.
             let mut ide: Option<(JoinHandle<Option<String>>, PipeWriter)> = self.hold.map(|ide| {
                 let (announcements, announce_to) = std::io::pipe().expect("pipe");
@@ -1485,7 +1537,6 @@ mod tests {
             } else {
                 0
             };
-            let recorder = Recorder::default();
             let result = LayerManagedProcess::execute_with_closure(
                 &self.parent,
                 Some(environment),
@@ -1501,15 +1552,22 @@ mod tests {
                 }),
                 Some(recorder.clone()),
             );
-            fake_layer.join().expect("fake layer");
+            let progress = recorder.reported.lock().expect("progress").clone();
+            if fake_layer.join().is_err() {
+                panic!(
+                    "{method}: the fake layer failed (its panic is above), and the launch returned \
+                     {:?} after reporting {progress:?}",
+                    result.as_ref().map(|_| ()).map_err(ToString::to_string)
+                );
+            }
             // Closing the write end ends the IDE's read when nothing was announced.
             let announcement = ide.and_then(|(fake_ide, announce_to)| {
                 drop(announce_to);
                 fake_ide.join().expect("fake IDE")
             });
-            let progress = recorder.0.lock().expect("progress").clone();
 
             Launched {
+                method,
                 result,
                 process: duplicate,
                 creations,
@@ -1527,6 +1585,7 @@ mod tests {
         layer: Layer,
         payload: &str,
         child_pid: Arc<Mutex<Option<u32>>>,
+        fake_layer_end_tx: Sender<Infallible>,
     ) -> JoinHandle<()> {
         // How the payload shows up in the child's module list: `...\version.dll`.
         let loaded_payload = Path::new(payload)
@@ -1534,6 +1593,8 @@ mod tests {
             .map(|name| format!(r"\{}", name.to_string_lossy().to_lowercase()))
             .expect("the payload is a file");
         std::thread::spawn(move || {
+            // Dropped when this thread ends, even on a panic.
+            let _fake_layer_end_tx = fake_layer_end_tx;
             if let Layer::Silent = layer {
                 return;
             }
@@ -1561,7 +1622,7 @@ mod tests {
                 }
                 assert!(
                     Instant::now() < deadline,
-                    "the parent never created its events"
+                    "{name:?} never existed while this thread looked for it"
                 );
                 std::thread::sleep(Duration::from_millis(5));
             };
@@ -1791,8 +1852,12 @@ mod tests {
                 launched.progress, reported,
                 "{method}: the layer was injected"
             );
-            assert_eq!(launched.creations, 1);
-            assert!(launched.result.is_ok(), "{method}: launch");
+            assert_eq!(launched.creations, 1, "{method}");
+            assert!(
+                launched.result.is_ok(),
+                "{method}: launch: {:?}",
+                launched.result.as_ref().err().map(ToString::to_string)
+            );
             assert_eq!(launched.exit_code(), RAN, "{method}");
         }
     }
@@ -1803,9 +1868,10 @@ mod tests {
             let launched = Launch::new(method, Layer::Failed).run();
             assert!(
                 launched.result.is_ok(),
-                "a failed layer is not a failed launch"
+                "{method}: a failed layer is not a failed launch: {:?}",
+                launched.result.as_ref().err().map(ToString::to_string)
             );
-            assert_eq!(launched.creations, 1);
+            assert_eq!(launched.creations, 1, "{method}");
             assert_eq!(launched.exit_code(), RAN, "{method}");
         }
     }
