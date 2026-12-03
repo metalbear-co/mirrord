@@ -51,6 +51,9 @@ jobs:
       - uses: metalbear-co/install-action@c127aaa0fa8c555cbfb72bfa29b29a692d25d267 # v2.75.16
         with:
           tool: cargo-nextest
+      # Every nextest call writes `target/nextest/default/junit.xml`, so each one moves its report
+      # aside before the next call overwrites it. The job uploads them all at the end.
+      #
       # One call for the three crates: each cargo call resolves its own features, so separate calls
       # compiled the workspace crates they share once per call.
       #
@@ -58,7 +61,11 @@ jobs:
       # process lookup (`proc_pidinfo`, where Linux reads `/proc`) is executed rather than merely
       # compiled. The pty tests need a real terminal-capable `/bin/sh`, which the runner has.
       - name: mirrord-sip, mirrord-intproxy and mirrord-tui UT
-        run: cargo nextest run -p mirrord-sip -p mirrord-intproxy -p mirrord-tui
+        run: |
+          cargo nextest run -p mirrord-sip -p mirrord-intproxy -p mirrord-tui || status=$?
+          mkdir -p "$RUNNER_TEMP/nextest-junit"
+          mv target/nextest/default/junit.xml "$RUNNER_TEMP/nextest-junit/unit.xml" || true
+          exit "${status:-0}"
       - run: |
           cd mirrord/layer-tests/tests/apps/issue1123
           rustc issue1123.rs --out-dir target
@@ -152,9 +159,27 @@ jobs:
         with:
           tool: cargo-nextest
       - name: mirrord layer integration tests
-        run: cargo nextest run -p mirrord-layer-tests --no-default-features
+        run: |
+          cargo nextest run -p mirrord-layer-tests --no-default-features || status=$?
+          mkdir -p "$RUNNER_TEMP/nextest-junit"
+          mv target/nextest/default/junit.xml "$RUNNER_TEMP/nextest-junit/layer-tests.xml" || true
+          exit "${status:-0}"
       - name: mirrord layer unit tests
-        run: cargo nextest run -p mirrord-layer
+        run: |
+          cargo nextest run -p mirrord-layer || status=$?
+          mkdir -p "$RUNNER_TEMP/nextest-junit"
+          mv target/nextest/default/junit.xml "$RUNNER_TEMP/nextest-junit/layer.xml" || true
+          exit "${status:-0}"
+      # nextest retries a failing test, so a green run can hide a flaky one. `ci.yaml` merges the
+      # `nextest-junit-*` artifacts on `main` for the flaky test report.
+      - name: Upload the test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: nextest-junit-macos-tests-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nextest-junit
+          if-no-files-found: ignore
+          retention-days: 30
       - name: save intproxy logs
         continue-on-error: true
         if: ${{ always() }}

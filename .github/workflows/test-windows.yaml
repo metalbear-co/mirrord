@@ -171,6 +171,17 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           cargo nextest run -p mirrord-layer-tests --no-default-features
+      # nextest retries a failing test, so a green run can hide a flaky one. `ci.yaml` merges the
+      # `nextest-junit-*` artifacts on `main` for the flaky test report. Each job here makes one
+      # nextest call, so its report is still where nextest wrote it.
+      - name: Upload the test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: nextest-junit-windows-tests-${{ github.run_attempt }}
+          path: target/nextest/default/junit.xml
+          if-no-files-found: ignore
+          retention-days: 30
 
   # The unit tests need none of the test apps, so they run beside `windows-tests` on their own
   # runner.
@@ -216,3 +227,12 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           cargo nextest run -p mirrord -p mirrord-layer-win -p mirrord-layer-lib -p mirrord-command -p mirrord-up -p mirrord-mcp -p mirrord-intproxy -p mirrord-sessions-manager-client
+      # See the same step in `windows-tests`.
+      - name: Upload the test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: nextest-junit-windows-unit-tests-${{ github.run_attempt }}
+          path: target/nextest/default/junit.xml
+          if-no-files-found: ignore
+          retention-days: 30

@@ -125,11 +125,18 @@ jobs:
         run: |
           kubectl create namespace argo-rollouts
           kubectl apply -n argo-rollouts -f https://github.com/argoproj/argo-rollouts/releases/download/v1.9.1/install.yaml
-      - name: Run all E2E tests
+      # Two steps rather than one command, because `run-in-ci-runner` collects the JUnit report of
+      # each step for the flaky test report, and a second nextest call in the same step overwrites
+      # the first one's.
+      - name: Run job E2E tests
         uses: ./.github/actions/run-in-ci-runner
         with:
           command: >-
-            cargo xtask test-e2e --binary target/debug/mirrord --layer target/debug/libmirrord_layer.so -- --no-default-features --features job --test-threads=6 &&
+            cargo xtask test-e2e --binary target/debug/mirrord --layer target/debug/libmirrord_layer.so -- --no-default-features --features job --test-threads=6
+      - name: Run ephemeral E2E tests
+        uses: ./.github/actions/run-in-ci-runner
+        with:
+          command: >-
             cargo xtask test-e2e --binary target/debug/mirrord --layer target/debug/libmirrord_layer.so -- --no-default-features --features ephemeral --test-threads=6
       # Runs after the other tests, which would use the operator that these tests install.
       - name: Run operator install E2E tests
