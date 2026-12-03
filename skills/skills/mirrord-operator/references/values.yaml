@@ -507,8 +507,7 @@ operator:
       # Stay on `default-cluster` when:
       #   - previews are exercised via their share link or requests you steer yourself -
       #     that traffic enters one cluster anyway, so extra replicas would sit unused
-      #   - queue splitting is the main feature and none of the split queues is Temporal
-      #     (Temporal tasks reach a default-cluster preview from the Default cluster only)
+      #   - queue splitting is the main feature (its coverage is identical either way)
       #   - you want the smallest footprint: one pod, no DB tunnel
       mode: default-cluster
 
