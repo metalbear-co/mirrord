@@ -543,8 +543,12 @@ type ServiceMigrations = (Arc<str>, Option<SqlBranchMigrationsConfig>);
 pub(crate) struct BranchMigrations(BTreeMap<BranchKey, Vec<ServiceMigrations>>);
 
 impl BranchMigrations {
-    /// Records that `service` asks `branch` for `migrations`. The local `path` is compared
-    /// lexically normalized, so `./migrations` and `./api/../migrations` are one directory.
+    /// Records that `service` asks `branch` for `migrations`. An absolute local `path`, which is
+    /// what `mirrord-up.yaml` paths become, is compared as the file system resolves it, symlinks
+    /// included: `/repo/api/../migrations` through a linked `api` is another directory than
+    /// `/repo/migrations`. A relative one, which each session reads from its own directory, and
+    /// one that doesn't resolve (the session fails on it) are compared lexically normalized, so
+    /// `./migrations` and `./api/../migrations` are one directory.
     pub(crate) fn add(
         &mut self,
         branch: BranchKey,
@@ -553,7 +557,11 @@ impl BranchMigrations {
     ) {
         let migrations = migrations.cloned().map(|mut migrations| {
             if let Some(path) = migrations.path_mut() {
-                *path = lexically_normal(path);
+                *path = path
+                    .is_absolute()
+                    .then(|| dunce::canonicalize(&*path).ok())
+                    .flatten()
+                    .unwrap_or_else(|| lexically_normal(path));
             }
             migrations
         });
@@ -625,7 +633,9 @@ async fn usable_operator(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    use std::{fs, path::PathBuf};
 
     use super::*;
 
@@ -668,5 +678,49 @@ mod tests {
         };
         assert_eq!(branch, "orders-pg-a1b2c3");
         assert_eq!(services, "`orders`, `billing`");
+    }
+
+    /// `api/../migrations` through a symlinked `api` reads the directory next to the link's
+    /// target, not the `migrations` next to the link, so the two are different migrations.
+    #[cfg(unix)]
+    #[test]
+    fn branch_migrations_follow_symlinks() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let repo = root.path().join("repo");
+        let shared = root.path().join("shared");
+        for dir in [
+            repo.join("migrations"),
+            shared.join("api"),
+            shared.join("migrations"),
+        ] {
+            fs::create_dir_all(dir).expect("create dir");
+        }
+        symlink(shared.join("api"), repo.join("api")).expect("symlink");
+
+        let mut migrations = BranchMigrations::default();
+        migrations.add(
+            branch(),
+            "orders".into(),
+            Some(&flyway(&repo.join("migrations").to_string_lossy())),
+        );
+        migrations.add(
+            branch(),
+            "billing".into(),
+            Some(&flyway(&repo.join("api/../migrations").to_string_lossy())),
+        );
+        assert!(migrations.check().is_err());
+
+        let mut linked = BranchMigrations::default();
+        linked.add(
+            branch(),
+            "orders".into(),
+            Some(&flyway(&shared.join("api").to_string_lossy())),
+        );
+        linked.add(
+            branch(),
+            "billing".into(),
+            Some(&flyway(&repo.join("api").to_string_lossy())),
+        );
+        assert!(linked.check().is_ok());
     }
 }

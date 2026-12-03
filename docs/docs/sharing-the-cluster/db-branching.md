@@ -516,10 +516,6 @@ services:
 * Services that point at the same entry share one branch, so they must ask for the same migrations; otherwise `mirrord up` stops before any service starts and names them.
 * `mirrord up` ignores `migrations`, and says so, for a service that requests no DB branches in its mode or whose `config_patch` sets `feature.db_branches`.
 
-{% hint style="info" %}
-`migrations` in `mirrord-up.yaml` requires mirrord CLI `3.293.0` or later.
-{% endhint %}
-
 ## Running With DB Branches
 
 1. Run your app with mirrord and set the `db_branches` field in [the mirrord configuration file](https://metalbear.com/mirrord/docs/config).
