@@ -138,15 +138,10 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           cargo nextest run -p mirrord-layer-tests --no-default-features
-      - name: run UT
+      # One call for every unit-tested crate: each cargo call resolves its own features, so separate
+      # calls compiled the shared workspace crates (`mirrord-protocol`, `mirrord-config`, ...) once
+      # per call.
+      - name: unit tests
         run: |
           $ErrorActionPreference = "Stop"
-          cargo nextest run -p mirrord -p mirrord-layer-win -p mirrord-layer-lib -p mirrord-command -p mirrord-up -p mirrord-mcp
-      - name: mirrord intproxy UT
-        run: |
-          $ErrorActionPreference = "Stop"
-          cargo nextest run -p mirrord-intproxy
-      - name: mirrord sessions-manager client UT
-        run: |
-          $ErrorActionPreference = "Stop"
-          cargo nextest run -p mirrord-sessions-manager-client
+          cargo nextest run -p mirrord -p mirrord-layer-win -p mirrord-layer-lib -p mirrord-command -p mirrord-up -p mirrord-mcp -p mirrord-intproxy -p mirrord-sessions-manager-client
