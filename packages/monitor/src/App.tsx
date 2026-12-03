@@ -26,6 +26,7 @@ import { api } from './api'
 import { selectKubeContext, useKubeContexts } from './contextStore'
 import { collectEvents } from './eventsStore'
 import { useNamespaces } from './namespacesStore'
+import { cancelReplayOfEndedSession } from './hooks/useReplay'
 import { useTelemetryPref } from './hooks/useTelemetryPref'
 import { strings } from './strings'
 import {
@@ -164,6 +165,7 @@ export default function App({
         .then((data) => {
           if (cancelled) return
           setSessions(data)
+          cancelReplayOfEndedSession(data)
           setConnected(true)
         })
         .catch((err: unknown) => {
