@@ -101,7 +101,7 @@ cargo fmt
 `.github/workflows/ci.yaml` runs on pull requests into `main` that aren't drafts, and in the merge queue. A pull
 request into a branch its `pull_request` trigger doesn't list gets it only as part of a GitHub stack, from the first
 push after it joins. Its `plan` job picks the other jobs from the changed paths, and a change under
-`.github/workflows/` runs nearly every one.
+`.github/workflows/` or `.github/actions/` runs nearly every one.
 
 - `ci` (the `ci-success` job) is the only required check. It and `lint-success` only collect the jobs they need, so
   when either fails, read the job under it that failed.
