@@ -1,7 +1,7 @@
 ---
 title: Configuration Options
 date: 2023-05-17T12:59:39.000Z
-lastmod: 2026-12-02T00:00:00.000Z
+lastmod: 2026-12-03T00:00:00.000Z
 draft: false
 images: []
 menu:
@@ -4699,7 +4699,8 @@ For **RabbitMQ**, an object with `headers` (the AMQP basic-properties headers ta
 strings, or base64-encoded when not valid UTF-8.
 
 For **Azure Service Bus**, an object with `body`, `application_properties`,
-`message_id`, `content_type`, and `subject` fields is used.
+`message_id`, `session_id`, `content_type`, and `subject` fields is used. `session_id` needs
+mirrord operator 3.241.0 or later.
 
 For **Redis Pub/Sub**, the message payload parsed as JSON is used. Messages whose
 payload is not valid JSON never match.
@@ -5322,6 +5323,25 @@ Setup with a namespace for a targetless run:
 The setup above will result in a session without any target.
 Remote outgoing traffic and DNS will be done from the `bear-namespace` namespace.
 
+### target.jq_filter {#target-jq_filter}
+
+Selects the task a [serverless](#target-path) session attaches to with a jq program, run
+on the tags of the task's AWS Batch job, as `{"tags": {"<name>": "<value>", ...}}`. A task
+matches when the program outputs `true`.
+
+```json
+{
+  "operator": true,
+  "target": {
+    "path": "serverless/report-generator",
+    "jq_filter": ".tags.company_id == \"1234\" and .tags.priority != \"low\""
+  }
+}
+```
+
+Combined with [`target.tag_filter`](#target-tag_filter), a task must match both. Otherwise
+behaves as `tag_filter` does.
+
 ### target.namespace {#target-namespace}
 
 Namespace where the target lives.
@@ -5358,6 +5378,33 @@ Supports:
 | label | mirrord Operator | `{ "labels": { "app": "api", "tier": "web" }, "container": "api" }` |
 | serverless | mirrord Cloud | `{ "serverless": "service-name", "container": "replica-id" }` |
 
+### target.tag_filter {#target-tag_filter}
+
+Selects the task a [serverless](#target-path) session attaches to by the tags of its AWS
+Batch job: a mapping of tag names to regexes. A task matches when its job has every named
+tag, each with a value its regex matches.
+
+mirrord waits for a matching task when none runs yet. Among several matching tasks, it
+attaches to the one with the lowest replica id. The whole session stays on that task,
+reconnects included: when the task ends, the session ends with it. A task whose tags the
+operator could not read never matches.
+
+```json
+{
+  "operator": true,
+  "target": {
+    "path": "serverless/report-generator",
+    "tag_filter": { "company_id": "^1234$" }
+  }
+}
+```
+
+Combined with [`target.jq_filter`](#target-jq_filter), a task must match both. An empty
+mapping matches every task, so it is accepted only together with `jq_filter`.
+
+Needs `operator: true`, and an operator that hosts the sessions-manager and selects tasks
+by their tags. The operator reads the tags with `batch:DescribeJobs` on its own role.
+
 ## telemetry {#root-telemetry}
 Controls whether or not mirrord sends telemetry data to MetalBear cloud.
 Telemetry sent doesn't contain personal identifiers or any data that
@@ -5375,7 +5422,7 @@ Only relevant for use with the operator. For more details, read the [docs on mon
 
 ## use_proxy {#root-use_proxy}
 
-When disabled, mirrord will remove `HTTP[S]_PROXY` env variables before
+When disabled, mirrord will remove `HTTP[S]_PROXY` and `ALL_PROXY` env variables before
 doing any network requests. This is useful when the system sets a proxy
 but you don't want mirrord to use it.
 This also applies to the mirrord process (as it just removes the env).
