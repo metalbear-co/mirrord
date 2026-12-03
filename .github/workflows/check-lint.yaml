@@ -166,6 +166,12 @@ jobs:
           cache: false
           components: rustfmt, clippy
           target: ${{ matrix.target }}
+      # rust-cache hashes every installed toolchain into its key, including the image's own
+      # `stable`, which this repo never uses. With it installed, each Windows image update changes
+      # the key, and the next runs build every dependency from scratch, as in `test-windows.yaml`.
+      - name: Remove the image's Rust toolchain
+        if: runner.os == 'Windows'
+        run: rustup toolchain uninstall stable
       # On Windows, saved from `main` only, like `test-windows.yaml`: saves from other branches fill
       # the repo's GitHub cache storage and evict `main`'s caches. The Blacksmith runners store their
       # caches apart from it, so they keep saving from every branch.

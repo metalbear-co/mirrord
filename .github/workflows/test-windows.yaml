@@ -29,6 +29,11 @@ jobs:
           components: rustfmt, clippy
           target: x86_64-pc-windows-msvc
           rustflags: ""
+      # rust-cache hashes every installed toolchain into its key, including the image's own
+      # `stable`, which this repo never uses. With it installed, each runner image update changes
+      # the key, and the first runs on the new image build every dependency from scratch.
+      - name: Remove the image's Rust toolchain
+        run: rustup toolchain uninstall stable
       # Saved from `main` only. Every run can read `main`'s cache, but a pull request's saves serve
       # only its own later pushes, and a merge queue's serve no one. Their saves, up to 1.5 GB each,
       # push `main`'s cache out of the repo's 10 GB cache storage within hours, and the next runs
