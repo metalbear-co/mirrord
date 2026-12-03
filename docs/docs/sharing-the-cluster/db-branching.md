@@ -498,7 +498,7 @@ A session asks for every entry with `"*"`, or for some of them by id:
 * Each branch records the source it was copied from (host, port, database) in its status, as far as the operator can see it without reading Secrets. When two branches under one key were copied from the same database, the session that got the second one is told; if they were meant to be one branch, give both entries the same id.
 * The feature needs a mirrord Operator that resolves `dbBranches`; against an older one the session fails before it starts, naming the operator version.
 
-In `mirrord up`, a service can run its own [migrations](db-branching/migrations.md) on a branch instead of the entry's. `services.<name>.migrations` in `mirrord-up.yaml` is keyed by entry id, and each value takes any `migrations` flavor. A relative `path` resolves against the directory of `mirrord-up.yaml`, and mirrord uploads it from your machine:
+In `mirrord up`, from mirrord CLI `3.294.0`, a service can run its own [migrations](db-branching/migrations.md) on a branch instead of the entry's. `services.<name>.migrations` in `mirrord-up.yaml` is keyed by entry id, and each value takes any `migrations` flavor. A relative `path` resolves against the directory of `mirrord-up.yaml`, and mirrord uploads it from your machine:
 
 ```yaml
 services:
