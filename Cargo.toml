@@ -57,6 +57,7 @@ resolver = "2"
 
 [workspace.metadata.cargo-shear]
 ignored = [
+    "frida-gum-sys",
     "serde_json_path_macros",
     "strum",
 ]
@@ -72,7 +73,7 @@ ignored-paths = [
 # latest commits on rustls suppress certificate verification
 [workspace.package]
 edition = "2024"
-version = "3.293.0"
+version = "3.294.0"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/metalbear/mirrord"
@@ -142,7 +143,12 @@ exec = "0.3"
 faccess = "0.2"
 fancy-regex = { version = "0.14" }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-frida-gum = { version = "0.17", features = ["auto-download", "std"] }
+# Pinned to Frida core 17.5.1 because of https://github.com/frida/frida-gum/issues/1128, fixed in
+# Frida core 17.23.2 by https://github.com/frida/frida-gum/commit/25bd66f4300a495f1007e17f2ddb0d98735ec0cc.
+# frida-gum-sys decides the Frida core version (its `FRIDA_VERSION` file), so it is pinned too.
+# Upgrade both when a frida-gum-sys release ships Frida core >= 17.23.2.
+frida-gum = { version = "=0.17.1", features = ["auto-download", "std"] }
+frida-gum-sys = "=0.17.1"
 fs4 = { version = "0.13", features = ["tokio", "sync"], default-features = false }
 futures = "0.3"
 futures-util = "0.3"
