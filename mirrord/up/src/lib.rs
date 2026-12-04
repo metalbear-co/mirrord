@@ -1034,11 +1034,13 @@ pub async fn resolve_services(
 /// no preview with [`UpConfig::select_preview_images`] before calling this, and sets each
 /// config's `feature.preview.image` to the one it picked. A service without a target is
 /// assembled like any other; whether its preview can run is for the CLI's `prepare` to decide.
+/// Targets are looked up through `source`, the operator's target list under an operator login.
 pub async fn resolve_preview_services(
     up_config: UpConfig,
     config_path: &Path,
     kube_context_arg: Option<Arc<str>>,
     key: &EnvKey,
+    source: &WorkloadSource,
 ) -> Result<Vec<SubprocessCfg>, UpError> {
     let up_context = UpKubeContext {
         command_arg: kube_context_arg,
@@ -1050,8 +1052,7 @@ pub async fn resolve_preview_services(
         config_path,
         up_context.clone(),
         Resolution::Quiet,
-        // `mirrord preview` does not run through an operator login yet.
-        &WorkloadSource::Kubeconfig,
+        source,
     )
     .await?;
 
