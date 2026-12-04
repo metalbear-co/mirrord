@@ -709,10 +709,10 @@ pub struct ServiceConfig {
     /// database runs no migrations, a `path` that can't be uploaded, or `migrations` on a workload
     /// without `dbBranches` stop `mirrord up`, `mirrord preview up` and `mirrord preview sync`
     /// before any service starts. The entry must set `name`, the database the migrations run
-    /// against. Services that share a branch may ask for different migrations: a session that
-    /// reuses the branch runs the ones it doesn't have yet, and one that conflicts with them
-    /// fails that session only. A `config_patch` that sets `feature.db_branches` to `"*"` or a
-    /// list of entry ids gets them too. Ignored, with a message, when the service requests no DB
+    /// against. Give services that share a branch the same migrations: they start together, and
+    /// one session can then end up with another's migrations, or fail with its error. A
+    /// `config_patch` that sets `feature.db_branches` to `"*"` or a list of entry ids gets them
+    /// too. Ignored, with a message, when the service requests no DB
     /// branches, when its `config_patch` defines `feature.db_branches` inline, and when the
     /// request sets `migrations` itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]

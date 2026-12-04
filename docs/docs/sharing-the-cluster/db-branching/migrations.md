@@ -37,6 +37,8 @@ When your session starts a branch whose config has `migrations`:
 
 When a session reuses an existing branch with a changed migration set, the operator runs a new Job for the delta. A migration that conflicts with one already applied (for example, an edited already-applied Flyway file or Liquibase changeset) fails your session only; the branch stays usable for other sessions.
 
+Two sessions that start on one branch at the same time with different migrations don't each get their own. While one session's Job runs, the other can replace the migration set, and then a session can start with the other's migrations instead of its own, or fail with the other's error. Give sessions that share a branch the same migrations, or start them one after another.
+
 The `flavor` field selects what the Job runs. Pick by where your migrations live:
 
 | Your migrations are... | Use |
