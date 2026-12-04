@@ -1172,7 +1172,8 @@ impl NewOperatorFeature {
             | Self::NatsPubSubQueueSplitting
             | Self::AzureServiceBusQueueSplitting
             | Self::QueueSplittingWithComposedFilters
-            | Self::SplitConfigQueueFilters => Some("feature.split_queues"),
+            | Self::SplitConfigQueueFilters
+            | Self::QueueReplay => Some("feature.split_queues"),
             Self::KafkaBranching => Some("feature.kafka_branch"),
             Self::MySqlBranching
             | Self::PgBranching
@@ -1230,7 +1231,6 @@ impl NewOperatorFeature {
             | Self::DiagnosticPing
             | Self::SessionReadyCondition
             | Self::SubscribeEventOptions
-            | Self::QueueReplay
             | Self::KeylessCi
             | Self::LicenseGateReporting
             | Self::ProfileRoutes
