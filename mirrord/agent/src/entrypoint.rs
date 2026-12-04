@@ -790,6 +790,13 @@ impl ClientConnectionHandler {
             ClientMessage::ShareLink(update) => {
                 self.share_links.update(update);
             }
+            // The agent replaces no task, so it has nothing to end with the code.
+            ClientMessage::ReplacedTaskExit(code) => {
+                debug!(
+                    client_id = self.id,
+                    code, "ignoring the exit code of a replaced task"
+                );
+            }
         }
 
         Ok(true)

@@ -22,7 +22,7 @@ export default function JsonHighlight({ value }: { value: unknown }) {
     parts.push({ kind: 'plain', text: text.slice(last), start: last })
 
   return (
-    <pre className="text-meta whitespace-pre-wrap break-all font-mono leading-relaxed">
+    <pre className="text-meta whitespace-pre-wrap font-mono leading-relaxed [overflow-wrap:anywhere]">
       <code data-language="json">
         {parts.map((p) => {
           if (p.kind === 'key')
