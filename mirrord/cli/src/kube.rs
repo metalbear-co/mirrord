@@ -4,7 +4,7 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-use kube::{Resource, api::ListParams, client::ClientBuilder};
+use kube::{Resource, api::ListParams};
 use mirrord_config::LayerConfig;
 use mirrord_kube::{
     api::kubernetes::{KubeEnvironment, resolve_kube_environment},
@@ -12,12 +12,11 @@ use mirrord_kube::{
     retry::retry_policy_from_config,
 };
 use mirrord_operator::{
-    client::{NoClientCert, OperatorAccess, OperatorApi},
+    client::{NoClientCert, OperatorAccess, OperatorApi, layered_client},
     sso::OperatorLogin,
 };
 use mirrord_progress::Progress;
 use serde::de::DeserializeOwned;
-use tower::{buffer::BufferLayer, retry::RetryLayer};
 
 use crate::error::CliError;
 
@@ -42,16 +41,9 @@ pub(crate) async fn kube_client_and_access_from_layer_config(
 ) -> Result<(kube::Client, OperatorAccess), CliError> {
     let (config, access) = OperatorApi::<NoClientCert>::base_client_config(layer_config).await?;
 
-    let client = ClientBuilder::try_from(config)
+    let client = retry_policy_from_config(&layer_config.startup_retry)
         .map_err(KubeApiError::from)
-        .and_then(|builder| {
-            Ok(builder
-                .with_layer(&BufferLayer::new(1024))
-                .with_layer(&RetryLayer::new(retry_policy_from_config(
-                    &layer_config.startup_retry,
-                )?))
-                .build())
-        })
+        .and_then(|retry| layered_client(config, retry, access.login().is_some()))
         .map_err(|error| {
             CliError::friendlier_error_or_else(error, CliError::CreateKubeApiFailed)
         })?;
