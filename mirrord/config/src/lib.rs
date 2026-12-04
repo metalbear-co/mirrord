@@ -566,7 +566,7 @@ pub struct LayerConfig {
 
     /// ## use_proxy {#root-use_proxy}
     ///
-    /// When disabled, mirrord will remove `HTTP[S]_PROXY` env variables before
+    /// When disabled, mirrord will remove `HTTP[S]_PROXY` and `ALL_PROXY` env variables before
     /// doing any network requests. This is useful when the system sets a proxy
     /// but you don't want mirrord to use it.
     /// This also applies to the mirrord process (as it just removes the env).
@@ -585,11 +585,11 @@ pub struct LayerConfig {
     /// When patching is skipped, mirrord will no longer be able to load into
     /// the process and its child processes.
     ///
-    /// Defaults to `{ "skip_sip": "git" }`
+    /// Defaults to `{ "skip_sip": ["git", "/usr/sbin/networksetup"] }`
     ///
     /// When specified, the given value will replace the default list rather than
     /// being added to.
-    #[config(env = "MIRRORD_SKIP_SIP", default = VecOrSingle::Single("git".to_owned()), plan = Oss)]
+    #[config(env = "MIRRORD_SKIP_SIP", default = VecOrSingle::Multiple(vec!["git".to_owned(), "/usr/sbin/networksetup".to_owned()]), plan = Oss)]
     pub skip_sip: VecOrSingle<String>,
 
     /// ## startup_retry {#root-startup_retry}
