@@ -495,7 +495,7 @@ python3 producer.py bob 1 60
 [deployed] order_id=60 user=bob
 ```
 
-Press `Ctrl+C` in the `alice` terminal. This is the last session on the queue. The operator then waits for the deployed consumer to read all messages in its temporary queue. It waits up to `drainTimeout` (60 seconds in this demo). After that, it deletes the temporary queue of the deployed consumer, gives alice's temporary queue the 5-minute idle expiry, and puts the deployed consumer back on the `orders` queue.
+Press `Ctrl+C` in the `alice` terminal. The operator gives alice's temporary queue the 5-minute idle expiry right away. This is the last session on the queue, so the operator then waits for the deployed consumer to read all messages in its temporary queue. It waits up to `drainTimeout` (60 seconds in this demo). After that, it deletes the temporary queue of the deployed consumer and puts the deployed consumer back on the `orders` queue.
 
 The operator restarts the pods of the Deployment again. Run the `kubectl logs --follow` command again. The new pod reads the original queue:
 

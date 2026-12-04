@@ -406,20 +406,20 @@ Whichever value applies is then interpreted as:
 
 #### Temporary resource name template
 
-You can customize the naming format of temporary queues/topics created by the operator:
+In the Queue model, you can customize the naming format of the temporary queues the operator creates. The Topic/Subscription model names its subscriptions on its own and ignores the template.
 
 ```yaml
 spec:
   tmpNameTemplate: "mirrord-tmp-{{RANDOM}}{{FALLBACK}}{{ORIGINAL}}"
 ```
 
-The template must contain all three placeholders:
+The template can use these placeholders:
 
-* `{{RANDOM}}` - random alphabetic characters for uniqueness.
+* `{{RANDOM}}` (required) - random alphabetic characters, so that every split and session gets a queue of its own. From mirrord operator `3.241.0`, a template without it is rejected, because an ended session's queue stays until Azure removes it, and the next session could not create its own queue with the same name. Add `{{RANDOM}}` to such a template before you upgrade.
 * `{{FALLBACK}}` - resolves to `-main-` for the fallback queue or `-` for user queues.
-* `{{ORIGINAL}}` - name of the original queue/topic being split.
+* `{{ORIGINAL}}` - name of the original queue being split.
 
-Azure Service Bus resource names can be up to 260 characters. If the rendered name exceeds this limit, the original portion is truncated with a hash suffix.
+From the same version, a template with any other placeholder is rejected. Azure Service Bus queue names can be up to 260 characters, so a template is also rejected when, with its placeholders filled in, it does not fit. If a rendered name exceeds the limit, the original portion is truncated with a hash suffix.
 
 #### Temporary subscription and queue cleanup
 
