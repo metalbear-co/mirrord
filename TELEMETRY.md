@@ -16,18 +16,20 @@ When there's an error, we send the name of the error (out of a hard-coded list, 
 
 Each run of a mirrord command sends one anonymous event with the name of the command, such as `exec` or `operator status`. The name comes from a fixed list of mirrord's own commands. No argument, flag value, path or config value is included.
 
-The command doesn't wait for the event. It starts a separate `mirrord report-command` process, which sends the event in the background and exits after 5 seconds at the latest.
+The command doesn't send the event itself, so it doesn't wait for it. It adds the event to the file `~/.mirrord/command-reports.jsonl`. A separate `mirrord report-command` process, which the commands that run within the same second share, removes the file about a second later, sends its events, and exits after 6 seconds at the latest.
+
+Next to each event, the file holds the working directory of the run and the paths of its config files. They are not sent: `mirrord report-command` reads those config files to see whether one of them turns telemetry off.
 
 These runs send no such event:
 - a command that mirrord's help hides: mostly commands that mirrord itself and the IDE extensions run, and a few commands that are alpha, deprecated or not supported on the platform, such as `mirrord vpn`
 - a `mirrord` process that mirrord itself started: each service that `mirrord up` runs, and the daemon of `mirrord ui`
 - `mirrord completions` and `mirrord up list`, which are made for shells and IDE extensions to run in the background. A person who runs them sends no event either.
-- a run whose config file isn't a regular file, such as a config on standard input (`-f -`) or from a pipe (`-f <(...)`)
+- a run whose config file only the command itself can read, such as a config on standard input (`-f -`) or from a pipe (`-f <(...)`)
 - a run on Windows: mirrord sends this event on Linux and macOS only
 
 The event is off when one of these turns telemetry off:
 - `MIRRORD_TELEMETRY=false`, or `--no-telemetry` on a command that has the flag
-- the config file that `-f` or `MIRRORD_CONFIG_FILE` names, as described below. A file that can't be read or isn't a valid config also turns the event off.
+- the config file that `-f` or `MIRRORD_CONFIG_FILE` names, as described below. A file that can't be read or isn't a valid config also turns the event off. For this event, `MIRRORD_TELEMETRY=true` doesn't override the file.
 - the `mirrord-up.yaml` of the working directory, with `common.telemetry: false`, unless `-f` names another `mirrord-up.yaml`. This holds for every command, because mirrord sends the event without knowing which files the command reads. A `mirrord-up.yaml` that can't be read or isn't valid also turns the event off.
 
 ## `mirrord mcp`

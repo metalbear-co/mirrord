@@ -582,6 +582,19 @@ impl AnalyticsReporter {
         let report = self.as_report();
         send_analytics(report, self.target).await
     }
+
+    /// Serializes this report instead of sending it, for a [`ReportClient`] to send later,
+    /// possibly from another process. This reporter then sends nothing when it is dropped.
+    ///
+    /// Returns `None` when this reporter is disabled.
+    pub fn into_serialized(mut self) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+
+        self.enabled = false;
+        serde_json::to_string(&self.as_report()).ok()
+    }
 }
 
 impl Reporter for AnalyticsReporter {
@@ -692,6 +705,43 @@ async fn send_analytics(
         .await?
         .error_for_status()?;
     Ok(())
+}
+
+/// Sends reports that [`AnalyticsReporter::into_serialized`] returned.
+///
+/// One client sends any number of reports and keeps its connections open between them, so only
+/// the first report waits for a connection to [`ANALYTICS_ENDPOINT`].
+#[derive(Debug)]
+pub struct ReportClient(reqwest::Client);
+
+impl ReportClient {
+    /// Each report that this client sends times out after [`ANALYTICS_TIMEOUT`].
+    pub fn new() -> Result<Self, reqwest::Error> {
+        reqwest::Client::builder()
+            .timeout(ANALYTICS_TIMEOUT)
+            .build()
+            .map(Self)
+    }
+
+    /// Sends `report`, which [`AnalyticsReporter::into_serialized`] returned for a reporter of
+    /// `target`.
+    #[tracing::instrument(level = Level::TRACE, skip(self))]
+    pub async fn send_serialized(
+        &self,
+        target: ReportTarget,
+        report: String,
+    ) -> Result<(), reqwest::Error> {
+        self.0
+            .post(ANALYTICS_ENDPOINT)
+            .header(EVENT_KIND_HEADER, target.event_kind())
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(report)
+            .send()
+            .await?
+            .error_for_status()?;
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]

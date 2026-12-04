@@ -722,6 +722,8 @@ async fn run_process_with_mirrord<P: Progress>(
                 progress.success(Some(SESSION_READY_MESSAGE));
             }
 
+            command_telemetry::wait_for_sender_start();
+
             // The execve hook is not yet active and does not hijack this call.
             let errno = nix::unistd::execve(&path, args.as_slice(), env.as_slice())
                 .expect_err("call to execve cannot succeed");
@@ -1259,7 +1261,7 @@ fn main() -> miette::Result<()> {
             .inspect_err(|fail| trace!(?fail, "Failed initializing `UserData`!"))
             .unwrap_or_default();
         if let Some(command_report) = command_report {
-            command_report.send_detached(user_data.machine_id());
+            command_report.queue(user_data.machine_id(), watch.clone());
         }
 
         match cli.commands {
@@ -1440,11 +1442,7 @@ fn main() -> miette::Result<()> {
                     process_pid,
                 );
             }
-            Commands::ReportCommand {
-                command,
-                machine_id,
-                config_file,
-            } => command_telemetry::run_sender(&command, config_file.as_deref(), machine_id, watch),
+            Commands::ReportCommand => command_telemetry::run_sender().await,
             Commands::PrintSchema => {
                 let schema = schemars::schema_for!(LayerFileConfig);
                 println!("{}", serde_json::to_string_pretty(&schema).unwrap());
@@ -1453,6 +1451,8 @@ fn main() -> miette::Result<()> {
 
         Ok(())
     });
+
+    command_telemetry::wait_for_sender_start();
 
     rt.block_on(async move {
         tokio::time::timeout(Duration::from_secs(10), signal.drain())

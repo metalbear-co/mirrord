@@ -35,7 +35,6 @@ use mirrord_layer_lib::process::windows::injection::{
 use strum_macros::Display;
 use thiserror::Error;
 use url::Url;
-use uuid::Uuid;
 
 use crate::{
     config::{ci::CiArgs, global_config::GlobalConfigArgs},
@@ -403,30 +402,15 @@ pub(super) enum Commands {
         process_pid: Option<u32>,
     },
 
-    /// Sends the usage report of one run of a command.
+    /// Sends the usage reports of commands, from the queue file that is its standard input.
     ///
-    /// mirrord starts it detached for each run that it reports, so that the run doesn't wait for
-    /// the report.
+    /// The command that queues a report in a queue file that has no sender starts it detached, so
+    /// that no command waits for a report.
     ///
     /// It must stay hidden: a hidden command isn't reported, which keeps this command from
     /// starting itself again.
     #[command(hide = true, name = crate::command_telemetry::REPORT_COMMAND)]
-    ReportCommand {
-        /// The names of the command and its subcommands, such as `operator status`.
-        command: String,
-
-        /// The machine ID of the user who ran the command.
-        ///
-        /// The command passes its own ID, so that this report has the ID of the command's other
-        /// reports even when `~/.mirrord/data.json` can't be written, because each process then
-        /// makes up its own ID.
-        #[arg(long)]
-        machine_id: Uuid,
-
-        /// The file that the run named with `-f`.
-        #[arg(long)]
-        config_file: Option<PathBuf>,
-    },
+    ReportCommand,
 
     /// Print mirrord config JSON schema to stdout.
     ///
