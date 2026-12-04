@@ -379,8 +379,11 @@ async fn operator_request<T: DeserializeOwned>(
     };
     let text = answer.map_err(|error| {
         // A stale CA, server address or credential fails every later request too, so the next
-        // call builds the client again. The operator's own refusals keep it.
-        if !matches!(&error, kube::Error::Api(response) if response.code != 401) {
+        // call builds the client again. Only an answer of the operator itself, which a 401 is
+        // not, keeps the client.
+        let operator_answered =
+            matches!(&error, kube::Error::Api(response) if response.code != 401);
+        if !operator_answered {
             lock_clients().remove(&key);
         }
 
