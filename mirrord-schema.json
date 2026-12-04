@@ -244,7 +244,7 @@
     },
     "skip_sip": {
       "title": "skip_sip {#root-skip_sip}",
-      "description": "Allows mirrord to skip patching (macOS SIP) unwanted processes.\n\nWhen patching is skipped, mirrord will no longer be able to load into\nthe process and its child processes.\n\nDefaults to `{ \"skip_sip\": \"git\" }`\n\nWhen specified, the given value will replace the default list rather than\nbeing added to.",
+      "description": "Allows mirrord to skip patching (macOS SIP) unwanted processes.\n\nWhen patching is skipped, mirrord will no longer be able to load into\nthe process and its child processes.\n\nDefaults to `{ \"skip_sip\": [\"git\", \"/usr/sbin/networksetup\", \"/usr/bin/pbcopy\",\n\"/usr/bin/pbpaste\", \"/usr/bin/codesign\", \"/usr/sbin/kextstat\", \"/usr/bin/kmutil\",\n\"/usr/bin/profiles\"] }`\n\nWhen specified, the given value will replace the default list rather than\nbeing added to.",
       "anyOf": [
         {
           "$ref": "#/$defs/VecOrSingle"
