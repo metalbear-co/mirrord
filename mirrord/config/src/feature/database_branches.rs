@@ -1150,8 +1150,8 @@ impl DatabaseBranchConfig {
         sql_migrations_slot!(self, &mut)
     }
 
-    /// Whether the flavor runs `migrations`, set or not.
-    pub fn runs_migrations(&self) -> bool {
+    /// Whether the flavor takes `migrations`, set or not.
+    pub fn supports_migrations(&self) -> bool {
         sql_migrations_slot!(self, &).is_some()
     }
 

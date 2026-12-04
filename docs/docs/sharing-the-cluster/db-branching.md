@@ -545,7 +545,7 @@ A session asks for every entry with `"*"`, or for some of them by id:
 * Each branch records the source it was copied from (host, port, database) in its status, as far as the operator can see it without reading Secrets. When two branches under one key were copied from the same database, the session that got the second one is told; if they were meant to be one branch, give both entries the same id.
 * The feature needs a mirrord Operator that resolves `dbBranches`; against an older one the session fails before it starts, naming the operator version.
 
-In `mirrord up`, `mirrord preview up` and `mirrord preview sync`, from mirrord CLI `3.294.0`, a service can run its own [migrations](db-branching/migrations.md) on a branch instead of the entry's. `services.<name>.migrations` in `mirrord-up.yaml` is keyed by entry id, and each value takes any `migrations` flavor. A relative `path` resolves against the directory of `mirrord-up.yaml`, and mirrord uploads it from your machine:
+In `mirrord up`, `mirrord preview up` and `mirrord preview sync`, from mirrord CLI `3.295.0`, a service can run its own [migrations](db-branching/migrations.md) on a branch instead of the entry's. `services.<name>.migrations` in `mirrord-up.yaml` is keyed by entry id, and each value takes any `migrations` flavor. A relative `path` resolves against the directory of `mirrord-up.yaml`, and mirrord uploads it from your machine:
 
 ```yaml
 services:
@@ -561,7 +561,7 @@ services:
 * When the workload has exactly one SQL entry, the value can be the migrations object itself, without the entry id.
 * These stop the run before any service starts, and the message says what to fix: a key that names no entry of the workload, an entry whose database runs no migrations, a `path` that is missing or over the upload limit, and `migrations` on a workload with no `dbBranches`.
 * Services that point at the same entry share one branch, and each session applies its own migrations to it. A session that reuses the branch runs only the migrations it doesn't have yet, and one whose migrations conflict with those already applied fails on its own, as [Schema Migrations](db-branching/migrations.md#how-it-works) describes.
-* `migrations` is ignored, with a message, for a service that requests no DB branches in its mode or whose `config_patch` sets `feature.db_branches`.
+* A service whose `config_patch` sets `feature.db_branches` to `"*"` or a list of entry ids still gets its `migrations` on those branches. `migrations` is ignored, with a message, for a service that requests no DB branches, whose `config_patch` defines `feature.db_branches` inline, or whose request sets `migrations` itself.
 
 A single session asks for the same with `migrations` next to `entries` in `feature.db_branches`, where `copy` can be left out. There a relative `path` resolves against the directory the session runs in:
 

@@ -192,6 +192,17 @@ pub enum OperatorApiError {
         next_step: &'static str,
     },
 
+    /// The requested `migrations` name an entry whose database has no `name`, which migrations
+    /// run against. Only the `MirrordSplitConfig` can set it, so the user can't fix it in their
+    /// own config.
+    #[error(
+        "`migrations` names the dbBranches entry `{id}`, which sets no database `name` on \
+         MirrordSplitConfig `{split_configs}`, and migrations need one; ask the \
+         MirrordSplitConfig owner to set `name` on the entry, or remove the `migrations` for \
+         `{id}`"
+    )]
+    SplitConfigMigrationsEntryWithoutName { id: String, split_configs: String },
+
     /// The requested `migrations` of an entry fail the checks an inline entry's migrations get,
     /// or their local `path` can't be uploaded.
     #[error("the `migrations` for the dbBranches entry `{id}` can't be used: {error}")]

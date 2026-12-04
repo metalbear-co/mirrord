@@ -1571,7 +1571,8 @@ impl From<OperatorApiError> for CliError {
             }
             error @ (OperatorApiError::SplitConfigMigrationsEntry { .. }
             | OperatorApiError::SplitConfigMigrationsNeedEntryId { .. }
-            | OperatorApiError::SplitConfigMigrationsInvalid { .. }) => {
+            | OperatorApiError::SplitConfigMigrationsInvalid { .. }
+            | OperatorApiError::SplitConfigMigrationsEntryWithoutName { .. }) => {
                 Self::SplitConfigMigrations(error.to_string())
             }
             OperatorApiError::BranchCopyModeMismatch {

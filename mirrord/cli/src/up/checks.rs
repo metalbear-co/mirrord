@@ -28,7 +28,7 @@ use mirrord_operator::{
         NoClientCert, OperatorApi,
         error::OperatorApiError,
         required_branching_feature,
-        split_config_branches::{apply_resolved_entries, entry_copy_modes},
+        split_config_branches::{MigrationPaths, apply_resolved_entries, entry_copy_modes},
     },
     crd::NewOperatorFeature,
 };
@@ -334,7 +334,11 @@ pub(super) async fn check_db_branches(
             // The session applies the answer to its config the same way. Applied to a copy
             // here, it rejects what the session would (e.g. an env override clashing with a
             // branch's connection variable), before any session starts.
-            let (resolved, _) = apply_resolved_entries(&mut service.config.clone(), &response)?;
+            let (resolved, _) = apply_resolved_entries(
+                &mut service.config.clone(),
+                &response,
+                MigrationPaths::AbsoluteOnly,
+            )?;
             Ok::<_, OperatorApiError>((response, resolved))
         }
     }))

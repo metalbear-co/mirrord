@@ -711,8 +711,10 @@ pub struct ServiceConfig {
     /// before any service starts. The entry must set `name`, the database the migrations run
     /// against. Services that share a branch may ask for different migrations: a session that
     /// reuses the branch runs the ones it doesn't have yet, and one that conflicts with them
-    /// fails that session only. Ignored, with a message, when the service requests no DB
-    /// branches in its mode or its `config_patch` sets `feature.db_branches`.
+    /// fails that session only. A `config_patch` that sets `feature.db_branches` to `"*"` or a
+    /// list of entry ids gets them too. Ignored, with a message, when the service requests no DB
+    /// branches, when its `config_patch` defines `feature.db_branches` inline, and when the
+    /// request sets `migrations` itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-mirrord-plan" = mirrord_config::plan::Plan::Team))]
     pub(crate) migrations: Option<SplitConfigMigrations>,
@@ -1059,24 +1061,6 @@ impl ServiceConfig {
             .config_patch
             .as_ref()
             .is_some_and(|patch| patch.pointer("/feature/db_branches").is_some());
-        // Why the service's own `migrations` don't reach its session, for the message that says
-        // so: they ride on the request, which a `config_patch` setting `feature.db_branches`
-        // replaces.
-        let ignored_migrations = match (&request, &self.migrations) {
-            (_, None) => None,
-            _ if patch_sets_db_branches => {
-                Some("`config_patch` sets `feature.db_branches`".to_owned())
-            }
-            (None, Some(_)) => Some(format!(
-                "the service requests no DB branches in mode `{}` with its target",
-                self.default_mode
-            )),
-            (Some(_), Some(_)) => None,
-        };
-        let request = match (request, self.migrations.take()) {
-            (Some(request), Some(migrations)) => Some(request.with_migrations(migrations)),
-            (request, _) => request,
-        };
         let mut db_branches_origin = match (&request, mode.db_branching) {
             (None, _) => RequestOrigin::Config,
             (Some(_), None) => RequestOrigin::Default,
@@ -1109,6 +1093,30 @@ impl ServiceConfig {
             }
             cfg = apply_config_patch(cfg, patch, &key, invocation_directory)?;
         }
+
+        // The service's own `migrations` go on the `"*"` / ids request it ends up with, whether
+        // its mode, the shared config or its `config_patch` made it, unless that request sets
+        // `migrations` itself. Otherwise they are ignored, with the reason for the message.
+        let ignored_migrations = match (self.migrations.take(), &cfg.feature.db_branches) {
+            (None, _) => None,
+            (Some(_), DatabaseBranchesConfig::FromSplitConfig(request))
+                if request.migrations().is_some() =>
+            {
+                Some("`feature.db_branches` sets `migrations` itself".to_owned())
+            }
+            (Some(migrations), DatabaseBranchesConfig::FromSplitConfig(request)) => {
+                let request = request.clone().with_migrations(migrations);
+                cfg.feature.db_branches = DatabaseBranchesConfig::FromSplitConfig(request);
+                None
+            }
+            (Some(_), DatabaseBranchesConfig::Inline(_)) if patch_sets_db_branches => {
+                Some("`config_patch` defines `feature.db_branches` inline".to_owned())
+            }
+            (Some(_), DatabaseBranchesConfig::Inline(_)) => Some(format!(
+                "the service requests no DB branches in mode `{}` with its target",
+                self.default_mode
+            )),
+        };
 
         // A preview without a target runs no pod to receive traffic. The mode comes from the
         // `split` mode every preview session runs as, not from the service, so it goes back to
@@ -3320,9 +3328,10 @@ mod tests {
     }
 
     /// The service's `migrations` ride on its DB branch request, so they are ignored, with the
-    /// reason, when its mode requests no branches or its `config_patch` sets
-    /// `feature.db_branches`, and reach the request otherwise. A preview session gets the
-    /// reason too, naming the `split` mode it runs in.
+    /// reason, when its mode requests no branches, its `config_patch` defines
+    /// `feature.db_branches` inline, or the request sets `migrations` itself. They reach the
+    /// request otherwise, a patched `"*"` / ids request included, even in a mode that requests
+    /// no branches. A preview session gets the reason too, naming the `split` mode it runs in.
     #[rstest]
     #[case::requested(SessionKind::Up, "split", "", None)]
     #[case::no_branches(
@@ -3331,20 +3340,42 @@ mod tests {
         "",
         Some("the service requests no DB branches in mode `replace` with its target")
     )]
-    #[case::patched(
+    #[case::patched_inline(
         SessionKind::Up,
         "split",
         "config_patch: { feature: { db_branches: [] } }",
-        Some("`config_patch` sets `feature.db_branches`")
+        Some("`config_patch` defines `feature.db_branches` inline")
+    )]
+    #[case::patched_ids(
+        SessionKind::Up,
+        "split",
+        r#"config_patch: { feature: { db_branches: ["orders-pg"] } }"#,
+        None
+    )]
+    #[case::patched_all_without_mode_request(
+        SessionKind::Up,
+        "replace",
+        r#"config_patch: { feature: { db_branches: "*" } }"#,
+        None
+    )]
+    #[case::patched_own_migrations(
+        SessionKind::Up,
+        "split",
+        r#"config_patch:
+                  feature:
+                    db_branches:
+                      entries: "*"
+                      migrations: { flavor: container, image: "example.com/migrate:2" }"#,
+        Some("`feature.db_branches` sets `migrations` itself")
     )]
     #[case::preview_requested(SessionKind::Preview, "replace", "", None)]
-    #[case::preview_patched(
+    #[case::preview_patched_inline(
         SessionKind::Preview,
         "replace",
         "config_patch: { feature: { db_branches: [] } }",
-        Some("`config_patch` sets `feature.db_branches`")
+        Some("`config_patch` defines `feature.db_branches` inline")
     )]
-    fn migrations_are_ignored_without_a_request(
+    fn migrations_reach_the_request_or_are_ignored(
         #[case] kind: SessionKind,
         #[case] mode: &str,
         #[case] patch: &str,
@@ -3388,14 +3419,16 @@ mod tests {
             )
             .unwrap();
         assert_eq!(ignored.as_deref(), reason);
+        // The service's own migrations are the ones with `migrate:1`.
+        let image = service
+            .config
+            .feature
+            .db_branches
+            .split_config_request()
+            .and_then(SplitConfigRequest::migrations)
+            .map(|migrations| serde_json::to_value(migrations).unwrap()["image"].clone());
         assert_eq!(
-            service
-                .config
-                .feature
-                .db_branches
-                .split_config_request()
-                .and_then(SplitConfigRequest::migrations)
-                .is_some(),
+            image == Some(serde_json::Value::from("example.com/migrate:1")),
             reason.is_none()
         );
     }

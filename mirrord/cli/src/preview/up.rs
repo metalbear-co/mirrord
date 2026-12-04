@@ -32,7 +32,7 @@ use mirrord_operator::{
     client::{
         error::OperatorApiError,
         required_branching_feature,
-        split_config_branches::{apply_resolved_entries, entries_with_migrations},
+        split_config_branches::{MigrationPaths, apply_resolved_entries, entries_with_migrations},
     },
     crd::NewOperatorFeature,
     sync::UnpairReason,
@@ -466,7 +466,8 @@ async fn prepare_service(
             .lookup_split_config_db_branches(&config, &request)
             .await?;
         // The requested migrations go on the entries before any is dropped below, so a key that
-        // names no entry fails whatever the operator has off.
+        // names no entry fails whatever the operator has off. They are checked further down, on
+        // the entries kept.
         let resolved = entries_with_migrations(&response, &config)?;
         let supported = operator_api.operator().spec.supported_features();
         let (branchable, off): (Vec<_>, Vec<_>) = response
@@ -541,9 +542,10 @@ async fn prepare_service(
         }
 
         // Checked as the session checks them, on the entries it gets, so an entry dropped above
-        // isn't held to checks its session never runs.
+        // isn't held to checks its session never runs. This command runs in the directory the
+        // session does, so a relative migrations `path` (one a `config_patch` sets) is read too.
         if config.feature.db_branches.split_config_request().is_some() {
-            apply_resolved_entries(&mut config.clone(), &response)?;
+            apply_resolved_entries(&mut config.clone(), &response, MigrationPaths::All)?;
         }
     }
 
