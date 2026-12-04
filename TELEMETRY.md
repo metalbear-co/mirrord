@@ -14,27 +14,28 @@ When there's an error, we send the name of the error (out of a hard-coded list, 
 
 ## Commands
 
-Each run of a mirrord command sends one anonymous event with the name of the command, such as `exec` or `operator status`. The name comes from a fixed list of mirrord's own commands. No argument, flag value, path or config value is included.
+For each run of a mirrord command, mirrord sends one anonymous event with the name of the command, such as `exec` or `operator status`. The name comes from a fixed list of mirrord's own commands. No argument, flag value, path or config value is included.
 
-The command doesn't send the event itself, so it doesn't wait for it. It adds the event to the file `~/.mirrord/command-reports.jsonl`. A separate `mirrord report-command` process, which the commands that run within the same second share, removes the file about a second later, sends its events, and exits after 6 seconds at the latest.
+The command doesn't send the event itself, so it doesn't wait for it. It adds the event to the file `~/.mirrord/command-reports.jsonl`, which holds only the events, the time at which each was added, and up to where the file has been sent. A separate `mirrord report-command` process, which the commands that run within the same second share, removes the file about a second later, sends its events, and exits about 6 seconds after it started at the latest.
 
-Next to each event, the file holds the working directory of the run and the paths of its config files. They are not sent: `mirrord report-command` reads those config files to see whether one of them turns telemetry off.
+mirrord sends these events on a best-effort basis. An event is lost when `mirrord report-command` is stopped before it sends the event, or when it can't reach the server in time.
 
 These runs send no such event:
 - a command that mirrord's help hides: mostly commands that mirrord itself and the IDE extensions run, and a few commands that are alpha, deprecated or not supported on the platform, such as `mirrord vpn`
-- a `mirrord` process that mirrord itself started: each service that `mirrord up` runs, and the daemon of `mirrord ui`
+- a `mirrord` process that mirrord itself started: each service that `mirrord up` runs, the daemon of `mirrord ui`, and the commands that `mirrord tui` runs
 - `mirrord completions` and `mirrord up list`, which are made for shells and IDE extensions to run in the background. A person who runs them sends no event either.
 - a run whose config file only the command itself can read, such as a config on standard input (`-f -`) or from a pipe (`-f <(...)`)
 - a run on Windows: mirrord sends this event on Linux and macOS only
+- a run with a limit on the size of the files that it writes (`ulimit -f`), or with `~/.mirrord` on a file system that doesn't support file locks
 
-The event is off when one of these turns telemetry off:
+The command decides whether the event is off before it adds the event to the file. The event is off when one of these turns telemetry off:
 - `MIRRORD_TELEMETRY=false`, or `--no-telemetry` on a command that has the flag
-- the config file that `-f` or `MIRRORD_CONFIG_FILE` names, as described below. A file that can't be read or isn't a valid config also turns the event off. For this event, `MIRRORD_TELEMETRY=true` doesn't override the file.
-- the `mirrord-up.yaml` of the working directory, with `common.telemetry: false`, unless `-f` names another `mirrord-up.yaml`. This holds for every command, because mirrord sends the event without knowing which files the command reads. A `mirrord-up.yaml` that can't be read or isn't valid also turns the event off.
+- the mirrord config file that `-f` or `MIRRORD_CONFIG_FILE` names, as described below. A file that can't be read or isn't a valid config also turns the event off. As for the events of a session, `MIRRORD_TELEMETRY=true` overrides the file.
+- for `mirrord up` and `mirrord preview`, `common.telemetry: false` in the `mirrord-up.yaml` that `-f` names, or in the one of the working directory when `-f` names none. A `mirrord-up.yaml` that can't be read or isn't valid also turns the event off.
 
 ## `mirrord mcp`
 
-`mirrord mcp` sends one anonymous event when an MCP client connects. The event has which client it is, out of a fixed list, and the version of the client. `mirrord mcp` also sends one event for each tool call, with the name of the tool, how the call ended and how long it took. No tool argument or result is included, and a call to a tool that `mirrord mcp` doesn't have reports no name.
+`mirrord mcp` sends one anonymous event when an MCP client connects. The event has which client it is, out of a fixed list, and, when the version of the client is a semantic version, its major, minor and patch numbers. `mirrord mcp` also sends one event for each tool call, with the name of the tool, how the call ended and how long it took. No tool argument or result is included, and a call to a tool that `mirrord mcp` doesn't have reports no name.
 
 `mirrord mcp` reads no mirrord config file. To disable its events, use the environment variable below.
 

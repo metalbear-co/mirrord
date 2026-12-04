@@ -722,7 +722,7 @@ async fn run_process_with_mirrord<P: Progress>(
                 progress.success(Some(SESSION_READY_MESSAGE));
             }
 
-            command_telemetry::wait_for_sender_start();
+            command_telemetry::wait_for_sender_detach();
 
             // The execve hook is not yet active and does not hijack this call.
             let errno = nix::unistd::execve(&path, args.as_slice(), env.as_slice())
@@ -1215,6 +1215,15 @@ fn main() -> miette::Result<()> {
     #[cfg(target_os = "windows")]
     utils_win::diagnostics::stack::report_stack_overflows();
 
+    // Not a command of the CLI, because it must run before anything else here.
+    #[cfg(unix)]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == command_telemetry::REPORT_COMMAND)
+    {
+        command_telemetry::sender::run();
+    }
+
     rustls::crypto::CryptoProvider::install_default(rustls::crypto::aws_lc_rs::default_provider())
         .expect("Failed to install crypto provider");
 
@@ -1442,7 +1451,6 @@ fn main() -> miette::Result<()> {
                     process_pid,
                 );
             }
-            Commands::ReportCommand => command_telemetry::run_sender().await,
             Commands::PrintSchema => {
                 let schema = schemars::schema_for!(LayerFileConfig);
                 println!("{}", serde_json::to_string_pretty(&schema).unwrap());
@@ -1452,7 +1460,7 @@ fn main() -> miette::Result<()> {
         Ok(())
     });
 
-    command_telemetry::wait_for_sender_start();
+    command_telemetry::wait_for_queued_report();
 
     rt.block_on(async move {
         tokio::time::timeout(Duration::from_secs(10), signal.drain())

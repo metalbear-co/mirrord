@@ -402,16 +402,6 @@ pub(super) enum Commands {
         process_pid: Option<u32>,
     },
 
-    /// Sends the usage reports of commands, from the queue file that is its standard input.
-    ///
-    /// The command that queues a report in a queue file that has no sender starts it detached, so
-    /// that no command waits for a report.
-    ///
-    /// It must stay hidden: a hidden command isn't reported, which keeps this command from
-    /// starting itself again.
-    #[command(hide = true, name = crate::command_telemetry::REPORT_COMMAND)]
-    ReportCommand,
-
     /// Print mirrord config JSON schema to stdout.
     ///
     /// Used by IDE plugins. IDEs can use the schema to improve config editing experience.

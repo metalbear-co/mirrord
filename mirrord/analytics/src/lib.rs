@@ -709,8 +709,8 @@ async fn send_analytics(
 
 /// Sends reports that [`AnalyticsReporter::into_serialized`] returned.
 ///
-/// One client sends any number of reports and keeps its connections open between them, so only
-/// the first report waits for a connection to [`ANALYTICS_ENDPOINT`].
+/// One client sends any number of reports and can reuse its connections between them, so that
+/// not every report waits for a new connection to [`ANALYTICS_ENDPOINT`].
 #[derive(Debug)]
 pub struct ReportClient(reqwest::Client);
 
