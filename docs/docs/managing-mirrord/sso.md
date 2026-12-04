@@ -139,6 +139,30 @@ RBAC for SSO users is the same as for any Kubernetes user. See [How do I configu
 
 To grant a group every namespace instead, bind it to the `mirrord-operator-user` ClusterRole, as in the [RBAC examples](security.md#how-do-i-configure-role-based-access-control-for-mirrord-for-teams). Users still need `get` on the workloads they target, the same as without SSO.
 
+A logged-in CLI reaches database branches through the Operator's own API, as `branchdatabases` in the `operator.metalbear.co` group. The Operator checks RBAC on that resource and then acts on the branch with its own account.
+
+From Operator `3.241.0`, the chart grants this resource in the `mirrord-operator-user` and `mirrord-operator-ci` ClusterRoles and in every per-namespace Role that `roleNamespaces` creates, next to the same resource in `dbs.mirrord.metalbear.co`. `mirrord-operator-user-basic` carries neither rule. Like the `dbs.mirrord.metalbear.co` rule, it is granted only while database branching is on, that is when at least one `operator.<engine>Branching` value (for example `operator.pgBranching`) is `true`.
+
+If you bind your own roles instead, give SSO users this rule in every namespace where they create, list or destroy branches:
+
+```yaml
+- apiGroups:
+    - operator.metalbear.co
+  resources:
+    - branchdatabases
+  verbs:
+    - get
+    - list
+    - create
+    - watch
+    - delete
+    - patch
+```
+
+`mirrord db-branches status -A` lists branches across every namespace, which RBAC checks cluster-wide, so it needs `list` on this resource in a ClusterRole bound with a ClusterRoleBinding; a RoleBinding never satisfies a cluster-wide check. `mirrord db-branches destroy -A --all` and `destroy -A <names>` list the same way and then delete each branch in its own namespace, so they also need `delete` on this resource in every namespace that holds the branches.
+
+A role that grants every resource in `operator.metalbear.co` includes this one too; see the note on [wildcard roles](security.md#how-do-i-configure-role-based-access-control-for-mirrord-for-teams).
+
 ## Sessions and seats
 
 From Operator `3.236.0`, an SSO login is the same person as a kubeconfig login with the same Kubernetes username, everywhere mirrord names or counts users:
