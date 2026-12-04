@@ -141,7 +141,7 @@ To grant a group every namespace instead, bind it to the `mirrord-operator-user`
 
 ## Preview environments
 
-From Operator `3.241.0` and mirrord `3.294.0`, every `mirrord preview` command reaches preview sessions through the Operator's own API, whether the developer logs in through SSO or uses a kubeconfig. An older mirrord still writes the `PreviewSession` resource directly and records no creator, so none of the checks below runs for its previews. The chart's `mirrord-operator-user` roles grant it. A custom role that gives developers preview environments needs this rule next to its `previewsessions` rule in the `preview.mirrord.metalbear.co` group, because the Kubernetes API authorizes the Operator's API on its own:
+From Operator `3.241.0` and mirrord `3.295.0`, every `mirrord preview` command reaches preview sessions through the Operator's own API, whether the developer logs in through SSO or uses a kubeconfig. An older mirrord still writes the `PreviewSession` resource directly and records no creator, so none of the checks below runs for its previews. The chart's `mirrord-operator-user` roles grant it. A custom role that gives developers preview environments needs this rule next to its `previewsessions` rule in the `preview.mirrord.metalbear.co` group, because the Kubernetes API authorizes the Operator's API on its own:
 
 ```yaml
 - apiGroups:
