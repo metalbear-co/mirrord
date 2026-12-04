@@ -246,10 +246,16 @@ async fn start_session_monitor(
         Some(url) => Some(OperatorRoute::Login { url }),
         None => match resolve_kubeconfig_paths(config.kubeconfig.as_deref()) {
             Ok(None) => Some(OperatorRoute::Kubeconfig { files: None }),
-            Ok(Some(files)) => files
-                .into_string()
-                .ok()
-                .map(|files| OperatorRoute::Kubeconfig { files: Some(files) }),
+            Ok(Some(files)) => match files.into_string() {
+                Ok(files) => Some(OperatorRoute::Kubeconfig { files: Some(files) }),
+                Err(files) => {
+                    tracing::debug!(
+                        ?files,
+                        "The session's kubeconfig paths are not valid UTF-8 and can't be recorded"
+                    );
+                    None
+                }
+            },
             Err(error) => {
                 tracing::debug!(?error, "Failed to resolve the session's kubeconfig");
                 None

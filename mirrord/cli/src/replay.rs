@@ -335,10 +335,10 @@ impl ClientKey {
             Some(access) => access.clone(),
             None => {
                 return Err(CliError::Replay(format!(
-                    "the session was started by a mirrord version that doesn't record how it \
-                     reaches the operator, restart it with mirrord {} to replay its queue \
-                     messages",
-                    env!("CARGO_PKG_VERSION")
+                    "the session doesn't record how it reaches the operator: a mirrord version \
+                     older than {version} started it, or the path of its kubeconfig could not \
+                     be recorded. Restart it with mirrord {version} to replay its queue messages",
+                    version = env!("CARGO_PKG_VERSION")
                 )));
             }
         };
