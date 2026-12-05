@@ -12,6 +12,33 @@ Types of data sent:
 
 When there's an error, we send the name of the error (out of a hard-coded list, so there's no risk of any sensitive data being sent).
 
+## Commands
+
+For each run of a mirrord command, mirrord sends one anonymous event with the name of the command, such as `exec` or `operator status`. The name comes from a fixed list of mirrord's own commands. No argument, flag value, path or config value is included.
+
+The command doesn't send the event itself, so it doesn't wait for it. It adds the event to the file `~/.mirrord/command-reports.jsonl`, which holds only the events, the time at which each was added, and up to where the file has been sent. A separate `mirrord report-command` process, which the commands that run within the same second share, removes the file about a second later, sends its events, and exits about 6 seconds after it started at the latest.
+
+mirrord sends these events on a best-effort basis. An event is lost when `mirrord report-command` is stopped before it sends the event, or when it can't reach the server in time.
+
+These runs send no such event:
+- a command that mirrord's help hides: mostly commands that mirrord itself and the IDE extensions run, and a few commands that are alpha, deprecated or not supported on the platform, such as `mirrord vpn`
+- a `mirrord` process that mirrord itself started: each service that `mirrord up` runs, the daemon of `mirrord ui`, and the commands that `mirrord tui` runs
+- `mirrord completions` and `mirrord up list`, which are made for shells and IDE extensions to run in the background. A person who runs them sends no event either.
+- a run whose config file only the command itself can read, such as a config on standard input (`-f -`) or from a pipe (`-f <(...)`)
+- a run on Windows: mirrord sends this event on Linux and macOS only
+- a run with a limit on the size of the files that it writes (`ulimit -f`), or with `~/.mirrord` on a file system that doesn't support file locks
+
+The command decides whether the event is off before it adds the event to the file. The event is off when one of these turns telemetry off:
+- `MIRRORD_TELEMETRY=false`, or `--no-telemetry` on a command that has the flag
+- the mirrord config file that `-f` or `MIRRORD_CONFIG_FILE` names, as described below. A file that can't be read or isn't a valid config also turns the event off. As for the events of a session, `MIRRORD_TELEMETRY=true` overrides the file.
+- for `mirrord up` and `mirrord preview`, `common.telemetry: false` in the `mirrord-up.yaml` that `-f` names, or in the one of the working directory when `-f` names none. A `mirrord-up.yaml` that can't be read or isn't valid also turns the event off.
+
+## `mirrord mcp`
+
+`mirrord mcp` sends one anonymous event when an MCP client connects. The event has which client it is, out of a fixed list, and, when the version of the client is a semantic version, its major, minor and patch numbers. `mirrord mcp` also sends one event for each tool call, with the name of the tool, how the call ended and how long it took. No tool argument or result is included, and a call to a tool that `mirrord mcp` doesn't have reports no name.
+
+`mirrord mcp` reads no mirrord config file. To disable its events, use the environment variable below.
+
 ## `mirrord up`
 
 `mirrord up` emits one additional anonymous event per invocation summarizing the multi-service configuration: the number of services, which YAML fields are populated and across how many services, which run types (`exec` / `container`) are used, whether a custom `--key` was provided, the success/failure outcome, and (on failure) a coarse error category (`config_validation` / `service_crash` / `internal_error`). No service names, config values, target paths, or command arguments are included.
@@ -47,13 +74,13 @@ Telemetry can be disabled by specifying the following in the mirrord config file
 {"telemetry": false}
 ```
 
-Alternatively, in the wizard, it is disabled via command-line flag:
+Alternatively, on the commands that have the flag, such as `mirrord exec` and `mirrord wizard`, it is disabled via command-line flag:
 
 ```bash
-mirrord wizard --telemetry=false
+mirrord wizard --no-telemetry
 ```
 
-For `mirrord operator install` and `mirrord operator uninstall`, it is disabled via environment variable:
+The environment variable `MIRRORD_TELEMETRY=false` also turns off the event of each command that the "Commands" section describes. For `mirrord operator install`, `mirrord operator uninstall` and `mirrord mcp`, which read no mirrord config file, it is the only way to disable telemetry:
 
 ```bash
 MIRRORD_TELEMETRY=false mirrord operator install

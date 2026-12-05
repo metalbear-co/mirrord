@@ -30,6 +30,10 @@ mod widgets;
 use app::App;
 pub use telemetry::Session as TelemetrySession;
 
+/// Environment variable that the interface sets for the `mirrord` commands that it runs, so that
+/// they aren't reported as commands that the user ran.
+pub const STARTED_BY_TUI_ENV: &str = "MIRRORD_STARTED_BY_TUI";
+
 /// Runs the interface until the user quits.
 ///
 /// Deliberately does *not* install a tracing subscriber: the caller owns global process state, and

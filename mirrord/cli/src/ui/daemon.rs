@@ -95,7 +95,7 @@ pub(super) const TOKEN_HEADER_NAME: &str = "x-auth-token";
 ///
 /// Its presence tells `mirrord ui` to run the long-lived HTTP server instead of the foreground
 /// startup path. If the user does not specify a port, startup uses [`UI_DEFAULT_PORT`].
-pub(super) const MIRRORD_SERVER_PORT_ENV_NAME: &str = "MIRRORD_SPAWNED_SERVER_PORT";
+pub(crate) const MIRRORD_SERVER_PORT_ENV_NAME: &str = "MIRRORD_SPAWNED_SERVER_PORT";
 
 /// Keeps `~/.mirrord/ui.lock` exclusively locked for the lifetime of the local daemon.
 ///
