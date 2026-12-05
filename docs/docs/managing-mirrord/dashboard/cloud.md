@@ -29,7 +29,7 @@ The onboarding in the app does these steps for you and checks each one. To set i
 
 1. Sign in at [app.metalbear.com](https://app.metalbear.com) (or create your organization).
 
-2. Generate a cloud API key (organization admins only, under **API Keys**). Identity sharing is pre-ticked: with it on, the dashboard shows real usernames and service names instead of hashes. It's your organization's choice; turn it off to keep telemetry anonymized.
+2. Generate a cloud API key (organization admins only, under **API Keys**). Identity sharing is pre-ticked: with it on, the dashboard shows real usernames and service names instead of hashes. It's your organization's choice; turn it off to keep telemetry anonymized. With a signed Enterprise contract, the page shows your organization's answer instead of the checkbox, and your account manager changes it.
 
    Copy the key when it appears. It's only shown once, and regenerating replaces the current key.
 
