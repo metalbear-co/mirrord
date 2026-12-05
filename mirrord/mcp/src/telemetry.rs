@@ -81,6 +81,9 @@ pub(crate) enum McpTool {
     GetSkill = 3,
     SearchDocs = 4,
     ReadDoc = 5,
+    ListCapturedRequests = 6,
+    GetCapturedRequest = 7,
+    ReplayRequest = 8,
 }
 
 /// How a `tools/call` ended.
@@ -191,6 +194,15 @@ mod tests {
         assert_eq!("get_skill".parse(), Ok(McpTool::GetSkill));
         assert_eq!("search_docs".parse(), Ok(McpTool::SearchDocs));
         assert_eq!("read_doc".parse(), Ok(McpTool::ReadDoc));
+        assert_eq!(
+            "list_captured_requests".parse(),
+            Ok(McpTool::ListCapturedRequests)
+        );
+        assert_eq!(
+            "get_captured_request".parse(),
+            Ok(McpTool::GetCapturedRequest)
+        );
+        assert_eq!("replay_request".parse(), Ok(McpTool::ReplayRequest));
         assert!("unknown".parse::<McpTool>().is_err());
         assert!("no_such_tool".parse::<McpTool>().is_err());
     }

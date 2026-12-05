@@ -5603,6 +5603,8 @@ dependencies = [
  "jsonschema",
  "mirrord-analytics",
  "mirrord-config",
+ "mirrord-session-monitor-client",
+ "mirrord-session-monitor-protocol",
  "mirrord-up",
  "rmcp",
  "rstest",

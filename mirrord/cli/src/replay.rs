@@ -5,32 +5,30 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use http::StatusCode;
-use mirrord_session_monitor_client::{
-    SessionClient, SessionError, find_session_endpoint, sessions_dir,
-};
+use mirrord_session_monitor_client::replay::{self, ReplayError};
 use mirrord_session_monitor_protocol::{
-    CapturedBody, CapturedRequest, CapturedRequestSummary, REPLAY_REQUESTS_ROUTE, ReplayOptions,
-    ReplayRun,
+    CapturedBody, CapturedRequest, CapturedRequestSummary, ReplayOptions, ReplayRun,
 };
 use prettytable::{Table, format, row};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::Serialize;
 
 use crate::{
     CliResult,
     config::{ReplayArgs, ReplayFormat, ReplaySubcommand},
     error::CliError,
-    session::load_sessions,
 };
 
 /// The entrypoint for the `replay` command.
 #[mirrord_macros::boxed_future]
 pub(crate) async fn replay_command(args: ReplayArgs) -> CliResult<()> {
-    let client = session_client(args.session_id.as_deref()).await?;
+    let client = replay::connect(args.session_id.as_deref())
+        .await
+        .map_err(replay_error)?
+        .client;
 
     match args.command {
         ReplaySubcommand::List => {
-            let requests: Vec<CapturedRequestSummary> = get(&client, REPLAY_REQUESTS_ROUTE).await?;
+            let requests = client.captured_requests().await.map_err(replay_error)?;
 
             match args.format {
                 ReplayFormat::Json => print_json(&requests)?,
@@ -39,8 +37,7 @@ pub(crate) async fn replay_command(args: ReplayArgs) -> CliResult<()> {
         }
 
         ReplaySubcommand::Show { id } => {
-            let request: CapturedRequest =
-                get(&client, format!("{REPLAY_REQUESTS_ROUTE}/{id}")).await?;
+            let request = client.captured_request(id).await.map_err(replay_error)?;
 
             match args.format {
                 ReplayFormat::Json => print_json(&request)?,
@@ -55,27 +52,22 @@ pub(crate) async fn replay_command(args: ReplayArgs) -> CliResult<()> {
         } => {
             let options = replay_options(&headers, &remove_headers)?;
 
-            let response = client
-                .post(format!("{REPLAY_REQUESTS_ROUTE}/{id}/replay"))
-                .json(&options)
-                .send()
+            let run = client
+                .replay_request(id, &options)
                 .await
                 .map_err(replay_error)?;
-            let run: ReplayRun = response.json().await.map_err(replay_error)?;
 
             match args.format {
                 ReplayFormat::Json => print_json(&run)?,
                 ReplayFormat::Pretty => {
                     // The session can drop the request while the replay runs, to make room for
                     // newer ones. The response of the replay is still worth printing.
-                    let original =
-                        get::<Vec<CapturedRequestSummary>>(&client, REPLAY_REQUESTS_ROUTE)
-                            .await
-                            .ok()
-                            .and_then(|requests| {
-                                requests.into_iter().find(|request| request.id == id)
-                            })
-                            .map(|request| request.status.zip(request.duration_ms));
+                    let original = client
+                        .captured_requests()
+                        .await
+                        .ok()
+                        .and_then(|requests| requests.into_iter().find(|request| request.id == id))
+                        .map(|request| request.status.zip(request.duration_ms));
 
                     print_run(id, original, &run);
                 }
@@ -86,91 +78,34 @@ pub(crate) async fn replay_command(args: ReplayArgs) -> CliResult<()> {
     Ok(())
 }
 
-/// Returns a client for the local session `session_id`, or for the only running local session
-/// when `session_id` is `None`.
-async fn session_client(session_id: Option<&str>) -> CliResult<SessionClient> {
-    if let Some(session_id) = session_id {
-        let sessions_dir = sessions_dir()
-            .ok_or_else(|| CliError::Replay("could not determine home directory".to_owned()))?;
+/// Returns the options that set the `headers`, each in `NAME: VALUE` format, and remove the
+/// headers named in `remove_headers`.
+fn replay_options(headers: &[String], remove_headers: &[String]) -> CliResult<ReplayOptions> {
+    let set = headers
+        .iter()
+        .map(|header| {
+            header.split_once(':').ok_or_else(|| {
+                CliError::Replay(format!("header `{header}` is not in `NAME: VALUE` format"))
+            })
+        })
+        .collect::<CliResult<Vec<_>>>()?;
 
-        return find_session_endpoint(&sessions_dir, session_id)
-            .map(SessionClient::new)
-            .ok_or_else(|| CliError::Replay(format!("no local session has id `{session_id}`")));
-    }
+    replay::replay_options(set, remove_headers.iter().map(String::as_str)).map_err(replay_error)
+}
 
-    let mut sessions = load_sessions().await?;
-    match sessions.len() {
-        0 => Err(CliError::Replay(
-            "no local mirrord session is running".to_owned(),
-        )),
-        1 => Ok(sessions.swap_remove(0).client),
-        _ => {
+fn replay_error(error: ReplayError) -> CliError {
+    match error {
+        ReplayError::SeveralSessions(sessions) => {
             let ids = sessions
                 .iter()
-                .map(|session| session.info.session_id.as_str())
+                .map(|session| session.session_id.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
 
-            Err(CliError::Replay(format!(
+            CliError::Replay(format!(
                 "several local sessions are running, pass `--session-id` with one of: {ids}"
-            )))
+            ))
         }
-    }
-}
-
-/// Returns the options that set the `headers`, each in `NAME: VALUE` format, and remove the
-/// headers named in `remove_headers`.
-///
-/// The options hold one value for each header, so a header named twice is an error, whether in
-/// another case or once in each list.
-fn replay_options(headers: &[String], remove_headers: &[String]) -> CliResult<ReplayOptions> {
-    let set = headers.iter().map(|header| {
-        let (name, value) = header.split_once(':').ok_or_else(|| {
-            CliError::Replay(format!("header `{header}` is not in `NAME: VALUE` format"))
-        })?;
-
-        Ok::<_, CliError>((name, Some(value.trim().to_owned())))
-    });
-    let removed = remove_headers.iter().map(|name| Ok((name.as_str(), None)));
-
-    let mut options = ReplayOptions::default();
-    for change in set.chain(removed) {
-        let (name, value) = change?;
-        // Header names are not case-sensitive.
-        let key = name.trim().to_ascii_lowercase();
-        if options.headers.insert(key, value).is_some() {
-            return Err(CliError::Replay(format!(
-                "header `{}` is given more than once, and a replay can only set it to one value \
-                or remove it",
-                name.trim()
-            )));
-        }
-    }
-
-    Ok(options)
-}
-
-async fn get<T: DeserializeOwned>(client: &SessionClient, path: impl Into<String>) -> CliResult<T> {
-    let response = client.get(path).send().await.map_err(replay_error)?;
-
-    response.json().await.map_err(replay_error)
-}
-
-fn replay_error(error: SessionError) -> CliError {
-    match error {
-        // The session API of a mirrord version without replay answers the replay routes with an
-        // empty 404.
-        SessionError::Upstream { status, body }
-            if status == StatusCode::NOT_FOUND && body.is_empty() =>
-        {
-            CliError::Replay(
-                "the session was started by a mirrord version that doesn't keep requests"
-                    .to_owned(),
-            )
-        }
-
-        // The session says why it refused, for example that the request can't be replayed.
-        SessionError::Upstream { body, .. } if !body.is_empty() => CliError::Replay(body),
 
         error => CliError::Replay(error.to_string()),
     }

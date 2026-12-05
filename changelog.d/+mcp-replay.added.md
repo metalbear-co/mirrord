@@ -1,0 +1,1 @@
+Added the `list_captured_requests`, `get_captured_request` and `replay_request` tools to `mirrord mcp`, so that an AI agent can list the HTTP requests of a local session and send one to your application again.
