@@ -18,7 +18,9 @@ use itertools::Itertools;
 use mirrord_analytics::NullReporter;
 use mirrord_config::{
     LayerConfig,
-    feature::database_branches::{DatabaseBranchEngine, DatabaseBranchesConfig},
+    feature::database_branches::{
+        DatabaseBranchEngine, DatabaseBranchesConfig, SplitConfigRequest,
+    },
     target::Target,
 };
 use mirrord_operator::{
@@ -26,7 +28,9 @@ use mirrord_operator::{
         NoClientCert, OperatorApi,
         error::OperatorApiError,
         required_branching_feature,
-        split_config_branches::{apply_resolved_entries, entry_copy_modes},
+        split_config_branches::{
+            MigrationPaths, apply_resolved_entries, entries_with_migrations, entry_copy_modes,
+        },
     },
     crd::NewOperatorFeature,
 };
@@ -109,8 +113,28 @@ fn drop_or_fail(service: &mut SubprocessCfg, reason: Unservable) -> Result<(), U
         "{}: {reason}, running against the source DB",
         service.service_name
     );
-    service.config.feature.db_branches = DatabaseBranchesConfig::default();
+    drop_request(service);
     Ok(())
+}
+
+/// Drops the service's DB branch request, saying so when it carried the service's own
+/// `migrations`, which go with it.
+fn drop_request(service: &mut SubprocessCfg) {
+    if let Some(ignored) = drop_db_branches(&mut service.config.feature.db_branches) {
+        println!("{}: {ignored}", service.service_name);
+    }
+}
+
+/// Drops a DB branch request, returning what to tell the user when it carried the service's own
+/// `migrations`, which go with it. `mirrord up`, `mirrord preview up` and `mirrord preview sync`
+/// drop requests their operator can't serve this way.
+pub(crate) fn drop_db_branches(db_branches: &mut DatabaseBranchesConfig) -> Option<&'static str> {
+    let had_migrations = db_branches
+        .split_config_request()
+        .and_then(SplitConfigRequest::migrations)
+        .is_some();
+    *db_branches = DatabaseBranchesConfig::default();
+    had_migrations.then_some("`migrations` is ignored, the service gets no DB branches")
 }
 
 /// Looks up the operator of every service that requests DB branching or splits queues, once per
@@ -259,7 +283,7 @@ pub(super) async fn check_db_branches(
                     "{}: {DEFAULT_DB_BRANCHES_UNSUPPORTED}",
                     service.service_name
                 );
-                service.config.feature.db_branches = DatabaseBranchesConfig::default();
+                drop_request(service);
             }
             _ => {}
         }
@@ -309,10 +333,7 @@ pub(super) async fn check_db_branches(
             let response = api
                 .lookup_split_config_db_branches(&service.config, request)
                 .await?;
-            // The session applies the answer to its config the same way. Applied to a copy
-            // here, it rejects what the session would (e.g. an env override clashing with a
-            // branch's connection variable), before any session starts.
-            let (resolved, _) = apply_resolved_entries(&mut service.config.clone(), &response)?;
+            let resolved = entries_with_migrations(&response, &service.config)?;
             Ok::<_, OperatorApiError>((response, resolved))
         }
     }))
@@ -415,6 +436,20 @@ pub(super) async fn check_db_branches(
             drop_or_fail(service, Unservable::Unsupported(feature))?;
             continue;
         }
+
+        // The session applies the answer to its config the same way. Applied to a copy here, it
+        // rejects what the session would (an env override clashing with a branch's connection
+        // variable, the service's own `migrations`), before any session starts. It runs after
+        // the drop above, so a dropped request's `migrations` are ignored, not checked.
+        apply_resolved_entries(
+            &mut service.config.clone(),
+            &response,
+            MigrationPaths::AbsoluteOnly,
+        )
+        .map_err(|error| UpCliError::DbBranches {
+            service: service.service_name.clone(),
+            error: Box::new(error.into()),
+        })?;
 
         for entry in &resolved.entries {
             if let (Some(branch), Some(mode)) = (

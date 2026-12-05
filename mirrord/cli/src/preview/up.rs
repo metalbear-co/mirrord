@@ -10,7 +10,7 @@
 //! first, and none is started unless every one passed its checks, so an invalid service never
 //! leaves the others replaced. A session that fails to start doesn't stop the others.
 
-use std::{io::ErrorKind, ops::Not, path::Path, sync::Arc};
+use std::{collections::BTreeMap, io::ErrorKind, ops::Not, path::Path, sync::Arc};
 
 use futures::future::{join_all, try_join_all};
 use itertools::Itertools;
@@ -20,15 +20,20 @@ use mirrord_config::{
     config::{ConfigContext, EnvKey},
     env_key::MIRRORD_ENV_KEY,
     feature::{
-        database_branches::{DatabaseBranchesConfig, SplitConfigDbBranches, SplitConfigRequest},
+        database_branches::{
+            DatabaseBranchesConfig, SplitConfigDbBranches, SplitConfigMigrations,
+            SplitConfigRequest,
+        },
         split_queues::SplitQueuesConfig,
     },
     util::GIT_BRANCH,
 };
 use mirrord_operator::{
     client::{
-        active_operator_login, error::OperatorApiError, required_branching_feature,
-        split_config_branches::entries_from_response,
+        active_operator_login,
+        error::OperatorApiError,
+        required_branching_feature,
+        split_config_branches::{MigrationPaths, apply_resolved_entries, entries_with_migrations},
     },
     crd::NewOperatorFeature,
     sync::UnpairReason,
@@ -51,7 +56,7 @@ use crate::{
     },
     data::{GlobalConfig, UserData},
     error::{CliError, CliResult, GENERAL_HELP},
-    up::checks::{DEFAULT_DB_BRANCHES_UNSUPPORTED, resolves_default_db_branches},
+    up::checks::{DEFAULT_DB_BRANCHES_UNSUPPORTED, drop_db_branches, resolves_default_db_branches},
 };
 
 /// Handle `mirrord preview up` or `mirrord preview sync`, which `run` names, reporting one
@@ -461,14 +466,19 @@ async fn prepare_service(
     // A request the user set fails in `prepare` instead, as it does for `mirrord preview start`.
     if default_db_branches && resolves_default_db_branches(&operator_api).not() {
         progress.warning(DEFAULT_DB_BRANCHES_UNSUPPORTED);
-        config.feature.db_branches = DatabaseBranchesConfig::default();
+        if let Some(ignored) = drop_db_branches(&mut config.feature.db_branches) {
+            progress.warning(ignored);
+        }
     }
 
     if let Some(request) = config.feature.db_branches.split_config_request().cloned() {
-        let response = operator_api
+        let mut response = operator_api
             .lookup_split_config_db_branches(&config, &request)
             .await?;
-        let resolved = entries_from_response(&response, config.key.as_str())?;
+        // The requested migrations go on the entries before any is dropped below, so a key that
+        // names no entry fails whatever the operator has off. They are checked further down, on
+        // the entries kept.
+        let resolved = entries_with_migrations(&response, &config)?;
         // A default `"*"` that matches nothing asks for no branches, which is what a preview
         // without any needs to say: under an operator login, a request left in place would be
         // refused as branches the login cannot reach.
@@ -515,18 +525,43 @@ async fn prepare_service(
                     )))
                     .join(", ")
             ));
-            config.feature.db_branches = if branchable.is_empty() {
-                DatabaseBranchesConfig::default()
+            let kept = branchable
+                .iter()
+                .map(|(entry, _)| entry.id.clone())
+                .collect::<Vec<_>>();
+            if kept.is_empty() {
+                if let Some(ignored) = drop_db_branches(&mut config.feature.db_branches) {
+                    progress.warning(ignored);
+                }
             } else {
-                DatabaseBranchesConfig::FromSplitConfig(SplitConfigRequest::Entries(
-                    SplitConfigDbBranches::Ids(
-                        branchable
-                            .iter()
-                            .map(|(entry, _)| entry.id.clone())
-                            .collect(),
-                    ),
-                ))
-            };
+                // Only the user's own migrations, of the entries left. The others keep theirs.
+                let (migrations, dropped): (BTreeMap<_, _>, BTreeMap<_, _>) = resolved
+                    .migrations
+                    .into_iter()
+                    .partition(|(id, _)| kept.contains(id));
+                for id in dropped.keys() {
+                    progress.warning(&format!(
+                        "`migrations` for `{id}` is ignored, its database is not branched"
+                    ));
+                }
+                config.feature.db_branches =
+                    DatabaseBranchesConfig::FromSplitConfig(SplitConfigRequest::new(
+                        SplitConfigDbBranches::Ids(kept.clone()),
+                        request.copy_mode(),
+                        migrations
+                            .is_empty()
+                            .not()
+                            .then_some(SplitConfigMigrations::ByEntry(migrations)),
+                    ));
+            }
+            response.entries.retain(|entry| kept.contains(&entry.id));
+        }
+
+        // Checked as the session checks them, on the entries it gets, so an entry dropped above
+        // isn't held to checks its session never runs. This command runs in the directory the
+        // session does, so a relative migrations `path` (one a `config_patch` sets) is read too.
+        if config.feature.db_branches.split_config_request().is_some() {
+            apply_resolved_entries(&mut config.clone(), &response, MigrationPaths::All)?;
         }
     }
 
