@@ -31,7 +31,7 @@ use mirrord_config::{
 };
 use mirrord_intproxy::session_monitor::chaos::rules::{ChaosRule, ChaosRuleRequest};
 use mirrord_session_monitor_client::{
-    Response, SessionClient, SessionError, session_endpoints, sessions_dir,
+    Response, SessionClient, SessionError, find_session_endpoint, sessions_dir,
 };
 #[cfg(unix)]
 use nix::errno::Errno;
@@ -55,6 +55,7 @@ mod chaos;
 mod daemon;
 pub(crate) mod db_portforwards;
 mod error;
+mod replay;
 pub mod server;
 mod wizard;
 
@@ -203,13 +204,19 @@ pub async fn ui_command(
     command: Option<UiSubcommand>,
     open_path: &str,
 ) -> Result<(), UiCliError> {
-    // Inherited by the daemon, which reads its baggage from the environment.
+    // Inherited by the daemon, which reads its baggage and certificate setting from the
+    // environment.
     if let Some(config_file) = &config_file {
         let mut context =
             ConfigContext::default().override_env(LayerConfig::FILE_PATH_ENV, config_file);
-        if let Some(baggage) = LayerConfig::resolve(&mut context)?.baggage {
+        let config = LayerConfig::resolve(&mut context)?;
+        if let Some(baggage) = config.baggage {
             // SAFETY: single-threaded at this point, before the daemon is spawned.
             unsafe { env::set_var("MIRRORD_BAGGAGE", baggage) };
+        }
+        if config.accept_invalid_certificates == Some(true) {
+            // SAFETY: as above.
+            unsafe { env::set_var(server::ACCEPT_INVALID_CERTIFICATES_ENV, "true") };
         }
     }
 
@@ -292,14 +299,9 @@ pub async fn chaos_command(args: ChaosArgs) -> Result<(), UiCliError> {
         )
     })?;
 
-    let client = if let Some((_id, endpoint)) = session_endpoints(&sessions_dir)
-        .iter()
-        .find(|(id, _)| id == args.session_id())
-    {
-        SessionClient::new(endpoint.clone())
-    } else {
-        return Err(ChaosApiError::SessionNotFound(args.session_id().to_owned()))?;
-    };
+    let client = find_session_endpoint(&sessions_dir, args.session_id())
+        .map(SessionClient::new)
+        .ok_or_else(|| ChaosApiError::SessionNotFound(args.session_id().to_owned()))?;
 
     let new_rules: Option<Vec<ChaosRuleRequest>> = if args.expects_rule() {
         let string_input = if let Some(file_path) = args.file_path() {
