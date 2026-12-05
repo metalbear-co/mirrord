@@ -25,6 +25,7 @@ use mirrord_config::{
 };
 use mirrord_kube::error::KubeApiError;
 use mirrord_progress::Progress;
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tracing::Level;
 use uuid::Uuid;
@@ -43,7 +44,7 @@ use crate::{
         },
         core::{
             BranchDatabasePhase, ConnectionParamsSpec, ConnectionSource as CrdConnectionSource,
-            IamAuthConfig as CrdIamAuthConfig, MigrationPhase,
+            IamAuthConfig as CrdIamAuthConfig, MigrationPhase, MigrationRun,
         },
         mongodb::{MongodbBranchDatabase, MongodbBranchDatabaseSpec},
         mysql::{MysqlBranchDatabase, MysqlBranchDatabaseSpec},
@@ -1442,11 +1443,7 @@ pub(crate) fn branch_failed_error<K: ResourceExt>(
 /// starts a new run on the same branch, so that comes first. Deleting the branch is only offered
 /// as a reset, because it takes the data away from everyone sharing it.
 fn branch_migrations_failed_error(branch: &BranchDatabase, reason: &str) -> OperatorApiError {
-    let branch_failed = branch
-        .status
-        .as_ref()
-        .is_some_and(|status| status.phase == BranchDatabasePhase::Failed);
-    if branch_failed {
+    if branch_failed(branch) {
         return branch_failed_error(OperatorOperation::DbBranching, branch, Some(reason));
     }
 
@@ -1960,7 +1957,13 @@ fn build_migration_archive(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
 
 /// Applies a session's migrations to a branch it is about to use.
 ///
-/// Patches the desired migrations onto the branch and waits for the operator to run them.
+/// Patches the desired migrations onto the branch and waits for the operator to run them. Sessions
+/// that share a branch can replace its migrations while another session's run is still pending,
+/// and the operator records only the run of the migrations the branch holds at its latest
+/// generation. When the recorded run ran other migrations, this session has no result of its own,
+/// so it sets its migrations again and waits for that run, until `timeout` ends. Each round gives
+/// a result to at least the session whose migrations the branch held last, so sessions that keep
+/// replacing each other's migrations each get one, as long as `timeout` allows.
 ///
 /// A failure surfaces here so the session doesn't start against a schema it couldn't build.
 pub async fn ensure_branch_migrations<P: Progress>(
@@ -1977,57 +1980,176 @@ pub async fn ensure_branch_migrations<P: Progress>(
         .ok_or(KubeApiError::missing_field(branch, ".metadata.name"))?;
 
     let mut subtask = progress.subtask("applying branch migrations");
+    let mut replaced = false;
 
-    let patch = Patch::Merge(serde_json::json!({ "spec": { "migrations": migrations } }));
+    // Patches count against `timeout` too: each retry is a new patch, so a session that keeps
+    // finding another session's run must not go on writing to the branch after its time is up.
+    let applied = async {
+        let mut stored = branch.spec.migrations.clone();
 
-    let patched = api
-        .patch(&name, &PatchParams::default(), &patch)
-        .await
-        .map_err(|error| OperatorApiError::KubeError {
-            error,
-            operation: OperatorOperation::DbBranching,
-        })?;
+        loop {
+            let patched = api
+                .patch(
+                    &name,
+                    &PatchParams::default(),
+                    &migrations_patch(migrations, stored.as_ref()),
+                )
+                .await
+                .map_err(|error| OperatorApiError::KubeError {
+                    error,
+                    operation: OperatorOperation::DbBranching,
+                })?;
 
-    let generation = patched.meta().generation.unwrap_or(0);
+            // Another session's patch landed between the read of `stored` and this patch, and
+            // left keys this one has to clear. Each pass clears them, so only a new write repeats
+            // it.
+            if has_keys_beyond(&json!(patched.spec.migrations), &json!(migrations)) {
+                stored = patched.spec.migrations;
+                continue;
+            }
 
-    let settled = await_condition(api.clone(), &name, move |db: Option<&BranchDatabase>| {
-        db.and_then(|db| db.status.as_ref())
-            .and_then(|status| status.migrations.as_ref())
-            .is_some_and(|run| {
-                run.observed_generation >= generation
-                    && matches!(
-                        run.phase,
-                        MigrationPhase::Succeeded | MigrationPhase::Failed
-                    )
+            let generation = patched.meta().generation.unwrap_or(0);
+            let db = await_condition(api.clone(), &name, move |db: Option<&BranchDatabase>| {
+                db.is_none_or(|db| {
+                    branch_failed(db)
+                        || finished_run_of_current_migrations(db)
+                            .is_some_and(|run| run.observed_generation >= generation)
+                })
             })
-    });
+            .await
+            .map_err(|error| OperatorApiError::BranchCreationFailed {
+                operation: OperatorOperation::DbBranching,
+                message: format!("failed waiting for branch migrations: {error}"),
+            })?
+            .ok_or_else(|| OperatorApiError::BranchCreationFailed {
+                operation: OperatorOperation::DbBranching,
+                message: format!(
+                    "branch database `{name}` was deleted before its migrations finished; start \
+                     the session again to create a new branch"
+                ),
+            })?;
 
-    let db = tokio::time::timeout(timeout, settled)
-        .await
-        .map_err(|_| OperatorApiError::OperationTimeout {
-            operation: OperatorOperation::DbBranching,
-        })?
-        .map_err(|error| OperatorApiError::BranchCreationFailed {
-            operation: OperatorOperation::DbBranching,
-            message: format!("failed waiting for branch migrations: {error}"),
-        })?;
+            // The stored set, not `migrations`: both sides are what the cluster holds, read
+            // through the same type.
+            let own_run = finished_run_of_current_migrations(&db)
+                .filter(|_| db.spec.migrations == patched.spec.migrations);
 
-    if let Some(db) = db.as_ref()
-        && let Some(run) = db
-            .status
-            .as_ref()
-            .and_then(|status| status.migrations.as_ref())
-        && run.phase == MigrationPhase::Failed
-    {
-        return Err(branch_migrations_failed_error(
-            db,
-            run.error.as_deref().unwrap_or("branch migrations failed"),
-        ));
-    }
+            match own_run {
+                Some(run) if run.phase == MigrationPhase::Failed => {
+                    return Err(branch_migrations_failed_error(
+                        &db,
+                        run.error.as_deref().unwrap_or("branch migrations failed"),
+                    ));
+                }
+                // A failed branch runs no more migrations, so setting them again cannot help, and
+                // a succeeded run does not make it usable.
+                _ if branch_failed(&db) => {
+                    return Err(branch_failed_error(
+                        OperatorOperation::DbBranching,
+                        &db,
+                        db.status
+                            .as_ref()
+                            .and_then(|status| status.error.as_deref()),
+                    ));
+                }
+                Some(_) => return Ok::<(), OperatorApiError>(()),
+                None => {
+                    subtask.info(&format!(
+                        "another session replaced the migrations of branch database `{name}` \
+                         before a run of yours finished, so yours are set again"
+                    ));
+                    replaced = true;
+                    stored = db.spec.migrations;
+                }
+            }
+        }
+    };
+
+    let outcome = tokio::time::timeout(timeout, applied).await;
+
+    outcome.map_err(|_| match replaced {
+        // The replacement is the likely cause, so the error names it.
+        true => OperatorApiError::BranchCreationFailed {
+            operation: OperatorOperation::DbBranching,
+            message: format!(
+                "another session sharing branch database `{name}` replaced its migrations, and \
+                 a run of this session's did not finish within {} seconds. Give the sessions \
+                 that share the branch the same migrations, or raise `creation_timeout_secs`",
+                timeout.as_secs()
+            ),
+        },
+        false => OperatorApiError::OperationTimeout {
+            operation: OperatorOperation::DbBranching,
+        },
+    })??;
 
     subtask.success(Some("branch migrations applied"));
 
     Ok(())
+}
+
+/// The merge patch that leaves `spec.migrations` equal to `migrations`.
+///
+/// A JSON merge patch keeps every key it leaves out, nested ones such as `env` entries too, so
+/// each key of the `stored` set that `migrations` doesn't have is set to `null`. Without that,
+/// another session's `locations`, `command` or `env` entries would stay on the branch next to
+/// this session's set.
+fn migrations_patch(migrations: &MigrationsSpec, stored: Option<&MigrationsSpec>) -> Patch<Value> {
+    let mut value = json!(migrations);
+
+    if let (Value::Object(own), Value::Object(stored)) = (&mut value, json!(stored)) {
+        clear_missing_keys(own, &stored);
+    }
+
+    Patch::Merge(json!({ "spec": { "migrations": value } }))
+}
+
+/// Sets each key of `stored` that `own` doesn't have to `null`, descending into the maps both
+/// have.
+fn clear_missing_keys(own: &mut Map<String, Value>, stored: &Map<String, Value>) {
+    for (key, stored_value) in stored {
+        match (own.get_mut(key), stored_value) {
+            (Some(Value::Object(own)), Value::Object(stored)) => clear_missing_keys(own, stored),
+            (Some(_), _) => {}
+            (None, _) => {
+                own.insert(key.clone(), Value::Null);
+            }
+        }
+    }
+}
+
+/// Whether `stored` has a key that `own` doesn't, at any depth of the maps both have.
+fn has_keys_beyond(stored: &Value, own: &Value) -> bool {
+    let (Value::Object(stored), Value::Object(own)) = (stored, own) else {
+        return false;
+    };
+    stored.iter().any(|(key, stored_value)| {
+        own.get(key)
+            .is_none_or(|own_value| has_keys_beyond(stored_value, own_value))
+    })
+}
+
+/// Whether the operator marked the branch `Failed`.
+fn branch_failed(db: &BranchDatabase) -> bool {
+    db.status
+        .as_ref()
+        .is_some_and(|status| status.phase == BranchDatabasePhase::Failed)
+}
+
+/// The branch's migration run, once it has finished, when it ran the migrations the branch holds
+/// now.
+///
+/// The operator builds each run's Job from the branch it read and records the run under that
+/// read's `metadata.generation`, so a run recorded for the current generation ran exactly the
+/// current `spec.migrations`.
+fn finished_run_of_current_migrations(db: &BranchDatabase) -> Option<&MigrationRun> {
+    let run = db.status.as_ref()?.migrations.as_ref()?;
+    let current = run.observed_generation == db.meta().generation.unwrap_or(0);
+    let finished = matches!(
+        run.phase,
+        MigrationPhase::Succeeded | MigrationPhase::Failed
+    );
+    (current && finished).then_some(run)
 }
 
 #[derive(Debug, Clone)]
