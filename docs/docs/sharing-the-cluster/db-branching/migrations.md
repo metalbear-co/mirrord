@@ -37,6 +37,8 @@ When your session starts a branch whose config has `migrations`:
 
 When a session reuses an existing branch with a changed migration set, the operator runs a new Job for the delta. A migration that conflicts with one already applied (for example, an edited already-applied Flyway file or Liquibase changeset) fails your session only; the branch stays usable for other sessions.
 
+Sessions that share a branch can start at the same time with different migrations. From mirrord CLI `3.295.0`, each session waits for the result of its own migrations: when the run that finishes ran another session's migrations, the session sets its own again, prints a line saying so, and waits for that run. When another session replaced the migrations and the session's own run doesn't finish within `creation_timeout_secs`, the session fails and says so.
+
 The `flavor` field selects what the Job runs. Pick by where your migrations live:
 
 | Your migrations are... | Use |
