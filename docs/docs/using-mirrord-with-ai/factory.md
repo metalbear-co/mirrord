@@ -3,7 +3,7 @@ title: Test Factory Droid Changes Against Staging
 description: Let Factory Droids run the code they change against the real services in your shared staging Kubernetes cluster with mirrord, on a laptop, in Factory cloud computers, and in CI.
 draft: false
 toc: true
-tags: ["team", "enterprise"]
+tags: ["enterprise"]
 ---
 
 # Test Factory Droid Changes Against Staging
