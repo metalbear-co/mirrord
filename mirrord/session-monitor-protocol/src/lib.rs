@@ -47,6 +47,10 @@ pub struct SessionInfo {
     /// context/namespace. `None` when it couldn't be resolved from the kubeconfig.
     #[serde(default)]
     pub context: Option<String>,
+    /// How this session reaches the operator, so that another process can reach the same one.
+    /// `None` in sessions of a mirrord version that doesn't record it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_access: Option<SessionOperatorAccess>,
     pub started_at: String,
     pub mirrord_version: String,
     pub is_operator: bool,
@@ -55,6 +59,41 @@ pub struct SessionInfo {
     #[serde(default)]
     pub port_subscriptions: Vec<PortSubscription>,
     pub config: serde_json::Value,
+}
+
+/// How a session reaches the operator, and the settings of its operator client that don't come
+/// from the kubeconfig or login.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SessionOperatorAccess {
+    #[serde(flatten)]
+    pub route: OperatorRoute,
+
+    /// The session's resolved `accept_invalid_certificates`, from its config file or environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_invalid_certificates: Option<bool>,
+
+    /// The session's resolved `baggage`, from its config file or environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baggage: Option<String>,
+}
+
+/// The way that a session reaches the operator.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "via", rename_all = "snake_case")]
+pub enum OperatorRoute {
+    /// Through the kube API server, with the session's kube context.
+    Kubeconfig {
+        /// The kubeconfig files that the session reads, in `KUBECONFIG` list format, each path
+        /// expanded and absolute. `None` when it reads none, such as in a pod with an in-cluster
+        /// configuration.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<String>,
+    },
+    /// Through the operator URL of a `mirrord login --url`.
+    Login { url: String },
+    /// A way that a newer mirrord version records.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Path of the captured requests routes in a session's HTTP API.
