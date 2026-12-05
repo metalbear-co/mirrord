@@ -8,9 +8,9 @@ tags: ["enterprise"]
 
 # Test Claude Ship Pull Requests Against Staging
 
-[Claude Ship](https://code.claude.com/docs/en/claude-ship) reviews, fixes, and approves pull requests on GitHub. Claude Code Review reads the diff and the code around it. PR Steward reads failed checks and review comments, and pushes fixes. Claude Approvals decides who must approve. No part of Claude Ship runs the change against the services, queues, and databases that it talks to. A change can pass review and still fail when it meets the deployed services.
+[Claude Ship](https://code.claude.com/docs/en/claude-ship) takes a GitHub pull request through review, fixes, and approval. It reads the diff and the code around it, but it does not run the change in the environment that the change deploys to. A change can pass review and still fail in staging.
 
-This guide adds that part with a pull request check that uses mirrord. The check starts the changed services on the CI runner. mirrord runs each process as if it were the service's pod in staging: the process gets the pod's environment, and its outgoing calls leave from the pod. A test sends requests with the run's session key to the staging endpoint, and mirrord sends the requests and queue messages with that key to the changed services. In effect, the check tests the modified services in staging without needing to build or deploy anything.
+This guide adds that part with a pull request check that uses mirrord. The check starts the changed services on the CI runner. mirrord runs each process as if it were the service's pod in staging: the process gets the pod's environment, and its outgoing calls leave from the pod. A test sends requests with the run's session key to the services in staging, and mirrord sends the requests and queue messages with that key to the changed services. In effect, the check tests the modified services in staging without needing to build or deploy anything.
 
 When the check fails, PR Steward reads the real failure, pushes a fix, and the check runs again on the fix. Other agents keep using staging at the same time, because each run uses its own session key.
 
@@ -28,38 +28,53 @@ Claude Approvals decides who must approve a pull request, and whether Claude can
 This guide targets services in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
 {% endhint %}
 
-## The example repository
-
-[metalbear-co/claude-ship-demo](https://github.com/metalbear-co/claude-ship-demo) is a small shop with the check in place. Every file on this page comes from it. `orders` takes an order, reserves the items with a call to `stock`, writes the order to Postgres, and sends an event to the Kafka topic `orders`. `shipping` consumes the topic and writes the shipment. The check runs `orders` and `shipping` from the pull request, and uses the deployed `stock`, Postgres, and Kafka:
-
-![The example shop, and the services that the check runs from the pull request](../.gitbook/assets/claude-ship-example-app.svg)
-
-To see the check work before you add it to your own repository, follow the README of the example. It deploys the shop to a test cluster, and opens a pull request that passes review but fails the check. Then PR Steward fixes the pull request, and the check passes.
-
-The steps that follow add the check to your own repository. Each step names the file of the example that it uses.
-
 ## Prerequisites
 
 - A Claude Team or Enterprise organization with Claude Ship, and the Claude GitHub App on the repository (see [Set up Claude Ship](https://code.claude.com/docs/en/claude-ship#set-up-claude-ship)).
 - The mirrord Operator in the staging cluster, on the Enterprise plan or the 7-day trial. The check needs a CI API key, and only the Enterprise plan has CI API keys. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md).
 - A Kubernetes API server that GitHub-hosted runners can reach. The test reaches the services through a port forward, so the services need no public endpoint.
 - Services that forward the `baggage` header on their HTTP calls and queue messages, so that the session key reaches every hop. See [Header propagation](../sharing-the-cluster/header-propagation.md).
-- For services that consume a queue: [queue splitting](../sharing-the-cluster/queue-splitting.md) for the queue, set up in the Operator. The example uses [Kafka](../sharing-the-cluster/queue-splitting/kafka.md), with the split config in `k8s/mirrord/`.
+
+The examples on this page use two services of a small shop: `orders`, which serves HTTP, and `shipping`, which consumes the Kafka topic `orders`. Change the names, the namespace, and the commands for your services. For a complete repository with the check in place, see [metalbear-co/claude-ship-demo](https://github.com/metalbear-co/claude-ship-demo).
 
 ## 1. Give the workflow access to staging
 
 The workflow needs a Kubernetes identity and a CI API key. Sessions with a CI API key are machine sessions, and they do not take seats.
 
-1. Make a service account for the workflow. The example has one in `k8s/ci/github-ci.yaml`. It binds the `mirrord-operator-ci` ClusterRole, which comes with the Operator, and the `edit` ClusterRole in the namespace of the services. `edit` lets the workflow target the deployments and forward a port. For other ways to grant the access, see [Cluster Access for CI](../use-cases/preview-environments-in-ci.md#cluster-access-for-ci).
+1. Make a service account for the workflow, bind it to the `mirrord-operator-ci` ClusterRole, and store a kubeconfig for it, base64-encoded, as the repository secret `KUBECONFIG_DATA`. See [Cluster Access for CI](../use-cases/preview-environments-in-ci.md#cluster-access-for-ci).
 
-   ```sh
-   kubectl apply -f k8s/ci/github-ci.yaml
-   ```
+2. Let the service account find the targets and forward a port to the service that the test calls. Use the name of your service account:
 
-2. Store a kubeconfig for the service account, base64-encoded, as the repository secret `KUBECONFIG_DATA`. The script `scripts/ci-kubeconfig.sh` of the example prints it from the service account token:
-
-   ```sh
-   scripts/ci-kubeconfig.sh | gh secret set KUBECONFIG_DATA
+   ```yaml
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: Role
+   metadata:
+     name: mirrord-ci-targets
+     namespace: staging
+   rules:
+     - apiGroups: ["apps"]
+       resources: ["deployments"]
+       verbs: ["get"]
+     - apiGroups: [""]
+       resources: ["pods", "services"]
+       verbs: ["get", "list"]
+     - apiGroups: [""]
+       resources: ["pods/portforward"]
+       verbs: ["create"]
+   ---
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: RoleBinding
+   metadata:
+     name: mirrord-ci-targets
+     namespace: staging
+   roleRef:
+     apiGroup: rbac.authorization.k8s.io
+     kind: Role
+     name: mirrord-ci-targets
+   subjects:
+     - kind: ServiceAccount
+       name: preview-ci
+       namespace: staging
    ```
 
 3. Make a CI API key, and store it as the repository secret `MIRRORD_CI_API_KEY`:
@@ -80,7 +95,7 @@ services:
   orders:
     target:
       path: deployment/orders
-      namespace: shop
+      namespace: staging
     run:
       directory: ../services/orders
       command: ["node", "index.js"]
@@ -88,15 +103,15 @@ services:
   shipping:
     target:
       path: deployment/shipping
-      namespace: shop
+      namespace: staging
     run:
       directory: ../services/shipping
       command: ["node", "index.js"]
 ```
 
 - Each service runs in `split` mode by default: mirrord steals the requests whose `baggage` header has `mirrord-session=<key>`, and the deployed service keeps all other requests.
-- `shipping` gets only the Kafka messages whose headers carry the same key, when the Operator has a split config for it. All other messages go to the deployed `shipping`.
 - `run.directory` is relative to the directory of the file.
+- If a service consumes a queue, set up [queue splitting](../sharing-the-cluster/queue-splitting.md) for it in the Operator. Then the service gets only the messages with the run's key. The shop uses [Kafka](../sharing-the-cluster/queue-splitting/kafka.md).
 - Services that the file does not list keep running in staging. The changed services call them there.
 
 ## 3. Add the check
@@ -171,7 +186,7 @@ jobs:
       # the forward uses another port.
       - name: Place an order and wait until it ships
         run: |
-          kubectl -n shop port-forward service/orders 18080:80 > /tmp/port-forward.log 2>&1 &
+          kubectl -n staging port-forward service/orders 18080:80 > /tmp/port-forward.log 2>&1 &
           for i in $(seq 1 30); do grep -q "Forwarding from" /tmp/port-forward.log && break; sleep 1; done
           ORDERS_URL=http://localhost:18080 node test/e2e.mjs
 
@@ -202,7 +217,7 @@ jobs:
 
 Change the services, the readiness lines, the port forward, and the log lines for your services.
 
-- The test, `test/e2e.mjs`, sends every request with the header `baggage: mirrord-session=$SESSION_KEY`.
+- The test sends every request with the header `baggage: mirrord-session=$SESSION_KEY`.
 - The test sends its requests through a port forward to the deployed `orders`. mirrord sends the requests with the key to the local `orders`. The local `orders` listens on port 8080, so the forward uses another local port. If your staging has an ingress that the runner can reach, send the test there instead.
 - The deployed services also pass the test. The step "Check that the pull request's services handled the order" fails the check when the changed services did not get the request or the message. Make each service log one line for each request or message that it handles, with the `baggage` value.
 - The step "Show the output of mirrord up and the services" puts the output of the changed services in the check's log. PR Steward reads it.
@@ -213,7 +228,7 @@ If the test changes or deletes data that other people need, give each run its ow
 
 ## 4. Tell Claude what the check does
 
-Code Review and PR Steward read `CLAUDE.md` files in the repository. Add a section that explains the check. This is the section in the `CLAUDE.md` of the example:
+Code Review and PR Steward read `CLAUDE.md` files in the repository. Add a section that explains the check, for example:
 
 ```markdown
 ## The E2E check
@@ -243,13 +258,13 @@ Name the services that the check does not run from the pull request. A change to
 
 ## 5. Require the check
 
-1. In the repository settings, add a ruleset on the default branch. Require a pull request, and require the status check `E2E (mirrord up)`. The README of the example has a `gh api` command that adds the ruleset.
+1. In the repository settings, add a ruleset on the default branch. Require a pull request, and require the status check `E2E (mirrord up)`.
 2. Do not put the Claude GitHub App on the bypass list.
 3. In the Claude organization settings, add the repository to Claude Ship. Set PR Steward to run on every pull request, or only when someone comments `@claude steward`.
 
 ## 6. Open a pull request
 
-The example has a change that fails the check, in `demo/reserve-cart-in-one-call.patch`. A run looks like this:
+In the shop, a run looks like this:
 
 1. The pull request changes `orders` to reserve a whole cart with one call to a new `POST /stock/reserve` endpoint, and adds the endpoint to `stock` in the same pull request.
 2. The check starts the new `orders` with `mirrord up`. The deployed `stock` does not have the new endpoint yet, so the order fails with `502`, and the check fails.
@@ -296,7 +311,7 @@ PR Steward can run on a self-hosted runner in your network, with the mirrord CLI
 
 ## See also
 
-- [The example repository](https://github.com/metalbear-co/claude-ship-demo)
+- [metalbear-co/claude-ship-demo](https://github.com/metalbear-co/claude-ship-demo), the complete example repository
 - [mirrord for CI](../use-cases/mirrord-for-ci.md)
 - [Using mirrord with Cloud Agents](./cloud-agents.md)
 - [Test Claude Code Changes Against Staging](./claude-code.md)
