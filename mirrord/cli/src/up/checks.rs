@@ -18,7 +18,9 @@ use itertools::Itertools;
 use mirrord_analytics::NullReporter;
 use mirrord_config::{
     LayerConfig,
-    feature::database_branches::{DatabaseBranchEngine, DatabaseBranchesConfig},
+    feature::database_branches::{
+        DatabaseBranchConfig, DatabaseBranchEngine, DatabaseBranchesConfig,
+    },
     target::Target,
 };
 use mirrord_operator::{
@@ -38,6 +40,7 @@ use super::UpCliError;
 use crate::{
     connection::{OperatorAvailability, operator_availability, report_local_feature_gate},
     error::CliError,
+    preview::target_namespace,
 };
 
 /// The operator each service would use, by the settings that pick it ([`OperatorKey`]), for the
@@ -215,6 +218,84 @@ pub(crate) fn resolves_default_db_branches(operator: &OperatorApi<NoClientCert>)
         .contains(&NewOperatorFeature::DbBranchesFromSplitConfig)
 }
 
+/// Each DB branch the services of one run resolve to, with the copy mode every service asks it
+/// for.
+#[derive(Default)]
+pub(crate) struct BranchCopyModes(BTreeMap<BranchKey, Vec<(Arc<str>, String)>>);
+
+/// One DB branch: a branch name mixes in its target's namespace and carries the engine, and the
+/// branch lives in its cluster, so one entry id in two namespaces, or with two engines, is two
+/// branches.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct BranchKey {
+    /// The API server URL, since two kube contexts can name one cluster.
+    cluster: String,
+    namespace: String,
+    engine: &'static str,
+    branch: String,
+}
+
+impl BranchCopyModes {
+    /// Records the copy modes `service` asks for on `entries`, the branches its request resolved
+    /// to in `namespace` of `api`'s cluster. An entry that leaves the mode to the operator isn't
+    /// compared.
+    pub(crate) fn add(
+        &mut self,
+        service: &Arc<str>,
+        api: &OperatorApi<NoClientCert>,
+        namespace: &str,
+        entries: &[DatabaseBranchConfig],
+    ) {
+        for entry in entries {
+            let (Some(branch), Some(mode)) = (
+                entry.base().and_then(|base| base.id.clone()),
+                entry_copy_modes(entry),
+            ) else {
+                continue;
+            };
+            let engine = <&str>::from(DatabaseBranchEngine::from(entry));
+            self.0
+                .entry(BranchKey {
+                    cluster: api.cluster_url().to_owned(),
+                    namespace: namespace.to_owned(),
+                    engine,
+                    branch,
+                })
+                .or_default()
+                .push((service.clone(), mode));
+        }
+    }
+
+    /// The branches asked for with different copy modes.
+    ///
+    /// The first service to create the branch builds it with its mode, and the others fail when
+    /// they attach to it, while the rest of the run's services may already be up. The callers know
+    /// every request resolved from a `MirrordSplitConfig` before any service starts, so they stop
+    /// on a conflict before any of them.
+    pub(crate) fn conflicts(self) -> Vec<CopyModeConflict> {
+        self.0
+            .into_iter()
+            .filter(|(_, requests)| requests.iter().map(|(_, mode)| mode).all_equal().not())
+            .map(|(key, requests)| CopyModeConflict {
+                branch: key.branch,
+                requests,
+            })
+            .collect()
+    }
+}
+
+/// A DB branch that services of one run ask for with different copy modes.
+#[derive(Debug, Error)]
+#[error(
+    "DB branch `{branch}` is requested with different copy modes: {}",
+    .requests.iter().map(|(service, modes)| format!("`{service}` {modes}")).join(", ")
+)]
+pub(crate) struct CopyModeConflict {
+    pub(crate) branch: String,
+    /// Each service asking for the branch, with the copy modes it asks for.
+    pub(crate) requests: Vec<(Arc<str>, String)>,
+}
+
 /// Asks the operator what each service requesting DB branching gets, printing it, before any
 /// service starts.
 ///
@@ -322,9 +403,7 @@ pub(super) async fn check_db_branches(
     // branch is named for its namespace and lives in its cluster, so each pair is one branch. The
     // cluster is the API server URL, since two kube contexts can name one cluster.
     let mut entry_namespaces: BTreeMap<String, BTreeMap<_, Vec<Arc<str>>>> = BTreeMap::new();
-    // Each branch (cluster, namespace, engine, branch id) and the copy mode every service asks it
-    // for. Branch names carry the engine, so entries of two engines under one id are two branches.
-    let mut branch_modes: BTreeMap<_, Vec<(Arc<str>, String)>> = BTreeMap::new();
+    let mut branch_modes = BranchCopyModes::default();
     for ((service, _, key), lookup) in requesting.into_iter().zip(lookups) {
         let (response, resolved) = match lookup {
             Ok(lookup) => lookup,
@@ -382,13 +461,7 @@ pub(super) async fn check_db_branches(
             .get(&key)
             .and_then(|operator| operator.as_ref().ok())
             .expect("requesting services have a usable operator");
-        let namespace = service
-            .config
-            .target
-            .namespace
-            .as_deref()
-            .unwrap_or(api.client().default_namespace())
-            .to_owned();
+        let namespace = target_namespace(api, &service.config).to_owned();
 
         if response.entries.is_empty() {
             let target = service
@@ -416,23 +489,7 @@ pub(super) async fn check_db_branches(
             continue;
         }
 
-        for entry in &resolved.entries {
-            if let (Some(branch), Some(mode)) = (
-                entry.base().and_then(|base| base.id.clone()),
-                entry_copy_modes(entry),
-            ) {
-                let engine = <&str>::from(DatabaseBranchEngine::from(entry));
-                branch_modes
-                    .entry((
-                        api.cluster_url().to_owned(),
-                        namespace.clone(),
-                        engine,
-                        branch,
-                    ))
-                    .or_default()
-                    .push((service.service_name.clone(), mode));
-            }
-        }
+        branch_modes.add(&service.service_name, api, &namespace, &resolved.entries);
         for entry in &response.entries {
             entry_namespaces
                 .entry(entry.id.clone())
@@ -443,22 +500,8 @@ pub(super) async fn check_db_branches(
         }
     }
 
-    // The first service to start creates the branch with its mode, and the others fail when they
-    // attach to it, after some have already started. Every request is known here, so the run
-    // stops before any of them.
-    for ((_, _, _, branch), requests) in branch_modes {
-        let mut modes = requests.iter().map(|(_, mode)| mode);
-        let first = modes.next();
-        if modes.any(|mode| Some(mode) != first) {
-            return Err(UpCliError::BranchCopyModeConflict {
-                branch,
-                requests: requests
-                    .iter()
-                    .map(|(service, modes)| format!("`{service}` {modes}"))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            });
-        }
+    if let Some(conflict) = branch_modes.conflicts().into_iter().next() {
+        return Err(UpCliError::BranchCopyModeConflict(conflict));
     }
 
     for (entry, namespaces) in entry_namespaces {

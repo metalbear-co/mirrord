@@ -244,6 +244,7 @@ Every service is checked first. If any check fails, the command exits non-zero a
 * a `MIRRORD_<SERVICE>_IMAGE` variable maps to two services, for example `user-auth-service` and `user_auth_service`
 * a previewed service has `target: none`, or a target that can't be found. `mirrord preview up` never prompts for one.
 * two previewed services have the same target in the same namespace
+* two previewed services share a [database branch](../sharing-the-cluster/db-branching.md#branches-defined-on-the-workload) and ask for it with different copy modes
 * a `config_patch` is invalid, or requests a feature the operator doesn't support
 
 ### Results
