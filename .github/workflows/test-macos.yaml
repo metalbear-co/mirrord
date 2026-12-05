@@ -18,6 +18,8 @@ env:
 jobs:
   macos-tests:
     runs-on: blacksmith-6vcpu-macos-latest
+    # About three times the slowest of 11 `main` runs (10.9 min), so only a hung job hits it.
+    timeout-minutes: 30
     env:
       MIRRORD_LAYER_FILE: ${{ github.workspace }}/target/universal-apple-darwin/debug/libmirrord_layer.dylib
       MIRRORD_LAYER_FILE_MACOS_ARM64: ${{ github.workspace }}/target/debug/libmirrord_layer.dylib
@@ -49,15 +51,25 @@ jobs:
       - uses: metalbear-co/install-action@c127aaa0fa8c555cbfb72bfa29b29a692d25d267 # v2.75.16
         with:
           tool: cargo-nextest
-      - name: mirrord-sip UT
-        run: cargo nextest run -p mirrord-sip
-      - name: mirrord-intproxy UT
-        run: cargo nextest run -p mirrord-intproxy
-      # The only place the interface's tests run on macOS, and so the only place its macOS-specific
+      # Every nextest call writes `target/nextest/default/junit.xml`, so each one moves its report
+      # aside before the next call overwrites it. The job uploads them all at the end.
+      #
+      # One nextest call per crate. A single call unifies rustls's crypto features across the three
+      # crates, and rustls then can't pick a crypto provider on its own, so intproxy's TLS tests
+      # panic ("Could not automatically determine the process-level CryptoProvider").
+      #
+      # The only place `mirrord-tui`'s tests run on macOS, and so the only place its macOS-specific
       # process lookup (`proc_pidinfo`, where Linux reads `/proc`) is executed rather than merely
       # compiled. The pty tests need a real terminal-capable `/bin/sh`, which the runner has.
-      - name: mirrord-tui UT
-        run: cargo nextest run -p mirrord-tui
+      - name: mirrord-sip, mirrord-intproxy and mirrord-tui UT
+        run: |
+          mkdir -p "$RUNNER_TEMP/nextest-junit"
+          status=0
+          for crate in mirrord-sip mirrord-intproxy mirrord-tui; do
+            cargo nextest run -p "$crate" || status=$?
+            mv target/nextest/default/junit.xml "$RUNNER_TEMP/nextest-junit/$crate.xml" || true
+          done
+          exit "$status"
       - run: |
           cd mirrord/layer-tests/tests/apps/issue1123
           rustc issue1123.rs --out-dir target
@@ -73,33 +85,78 @@ jobs:
       - run: |
           cd mirrord/layer-tests/tests/apps/issue2058
           rustc issue2058.rs --out-dir target
+      # setup-go resolves "1.25" to the newest 1.25 patch in the runner's tool cache, so those patch
+      # versions go into the Go apps' cache key, as in `test-windows.yaml`.
+      #
+      # A version missing from the tool cache is one setup-go downloads, which the key wouldn't name,
+      # so then the job skips the cache and builds. The list below matches the setup-go steps; change
+      # them together.
+      - name: Go versions on the runner
+        id: go-versions
+        run: |
+          versions=()
+          missing=()
+          for minor in 1.25 1.26 1.27; do
+            found=("$RUNNER_TOOL_CACHE/go/$minor".*)
+            if [ -d "${found[0]}" ]; then
+              for dir in "${found[@]}"; do versions+=("$(basename "$dir")"); done
+            else
+              missing+=("$minor")
+            fi
+          done
+          echo "versions=$(IFS=-; echo "${versions[*]}")" >> "$GITHUB_OUTPUT"
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::notice::The runner's tool cache lacks Go ${missing[*]}, so the Go apps cache is skipped."
+            echo "cacheable=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "cacheable=true" >> "$GITHUB_OUTPUT"
+          fi
+      # The tests run only the built `*.go_test_app` binaries, never the Go toolchain, so a hit
+      # skips Go entirely (about 55 s). The key covers everything a build reads.
+      - name: Go apps cache
+        id: go-cache
+        if: steps.go-versions.outputs.cacheable == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mirrord/layer-tests/tests/**/*.go_test_app
+          key: go-apps-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-versions.outputs.versions }}-${{ hashFiles('mirrord/layer-tests/tests/**/*.go', 'mirrord/layer-tests/tests/**/go.mod', 'mirrord/layer-tests/tests/**/go.sum', 'scripts/build_go_apps.sh') }}
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        if: steps.go-cache.outputs.cache-hit != 'true'
         with:
           go-version: "1.25"
           cache: false
-      - run: |
+      - if: steps.go-cache.outputs.cache-hit != 'true'
+        run: |
           go version
-      - run: |
           cd mirrord/layer-tests/tests
           ../../../scripts/build_go_apps.sh 25
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        if: steps.go-cache.outputs.cache-hit != 'true'
         with:
           go-version: "1.26"
           cache: false
-      - run: |
+      - if: steps.go-cache.outputs.cache-hit != 'true'
+        run: |
           go version
-      - run: |
           cd mirrord/layer-tests/tests
           ../../../scripts/build_go_apps.sh 26
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        if: steps.go-cache.outputs.cache-hit != 'true'
         with:
           go-version: "1.27"
           cache: false
-      - run: |
+      - if: steps.go-cache.outputs.cache-hit != 'true'
+        run: |
           go version
-      - run: |
           cd mirrord/layer-tests/tests
           ../../../scripts/build_go_apps.sh 27
+      # Saved right after the builds, so a test failing later in the job doesn't lose them.
+      - name: Save Go apps cache
+        if: steps.go-versions.outputs.cacheable == 'true' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mirrord/layer-tests/tests/**/*.go_test_app
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
       - run: |
           cd mirrord/layer-tests/tests/apps/fileops
           cargo build
@@ -151,9 +208,27 @@ jobs:
         with:
           tool: cargo-nextest
       - name: mirrord layer integration tests
-        run: cargo nextest run -p mirrord-layer-tests --no-default-features
+        run: |
+          cargo nextest run -p mirrord-layer-tests --no-default-features || status=$?
+          mkdir -p "$RUNNER_TEMP/nextest-junit"
+          mv target/nextest/default/junit.xml "$RUNNER_TEMP/nextest-junit/layer-tests.xml" || true
+          exit "${status:-0}"
       - name: mirrord layer unit tests
-        run: cargo nextest run -p mirrord-layer
+        run: |
+          cargo nextest run -p mirrord-layer || status=$?
+          mkdir -p "$RUNNER_TEMP/nextest-junit"
+          mv target/nextest/default/junit.xml "$RUNNER_TEMP/nextest-junit/layer.xml" || true
+          exit "${status:-0}"
+      # nextest retries a failing test, so a green run can hide a flaky one. `ci.yaml` merges the
+      # `nextest-junit-*` artifacts on `main` for the flaky test report.
+      - name: Upload the test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: nextest-junit-macos-tests-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nextest-junit
+          if-no-files-found: ignore
+          retention-days: 30
       - name: save intproxy logs
         continue-on-error: true
         if: ${{ always() }}

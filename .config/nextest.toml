@@ -11,6 +11,12 @@ default-filter = "not (package(mirrord-tests) & test(/^operator_install::/))"
 filter = "package(mirrord-tests)"
 slow-timeout = { period = "2m", terminate-after = 3 }
 
+# The slowest end-to-end test, at about two minutes. Started first, it runs beside the shorter tests
+# instead of after them. `priority` needs nextest 0.9.91 or later.
+[[profile.default.overrides]]
+filter = "package(mirrord-tests) & test(/test_outgoing_traffic_many_requests/)"
+priority = 100
+
 [profile.default.junit]
 path = "junit.xml"
 

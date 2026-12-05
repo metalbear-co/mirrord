@@ -31,6 +31,8 @@ env:
 jobs:
   e2e:
     runs-on: ${{ inputs.runner }}
+    # About twice the slowest of 11 `main` runs (15.5 min, `e2e-ipv6`), so only a hung job hits it.
+    timeout-minutes: 30
     strategy:
       matrix:
         include:
@@ -123,11 +125,18 @@ jobs:
         run: |
           kubectl create namespace argo-rollouts
           kubectl apply -n argo-rollouts -f https://github.com/argoproj/argo-rollouts/releases/download/v1.9.1/install.yaml
-      - name: Run all E2E tests
+      # Two steps rather than one command, because `run-in-ci-runner` collects the JUnit report of
+      # each step for the flaky test report, and a second nextest call in the same step overwrites
+      # the first one's.
+      - name: Run job E2E tests
         uses: ./.github/actions/run-in-ci-runner
         with:
           command: >-
-            cargo xtask test-e2e --binary target/debug/mirrord --layer target/debug/libmirrord_layer.so -- --no-default-features --features job --test-threads=6 &&
+            cargo xtask test-e2e --binary target/debug/mirrord --layer target/debug/libmirrord_layer.so -- --no-default-features --features job --test-threads=6
+      - name: Run ephemeral E2E tests
+        uses: ./.github/actions/run-in-ci-runner
+        with:
+          command: >-
             cargo xtask test-e2e --binary target/debug/mirrord --layer target/debug/libmirrord_layer.so -- --no-default-features --features ephemeral --test-threads=6
       # Runs after the other tests, which would use the operator that these tests install.
       - name: Run operator install E2E tests
@@ -154,6 +163,7 @@ jobs:
   # out - it needs IPv6 internet egress, which kind on a runner does not have.
   e2e-ipv6:
     runs-on: ${{ inputs.runner }}
+    timeout-minutes: 30
     name: e2e (ipv6 kind cluster)
     env:
       MIRRORD_AGENT_RUST_LOG: "warn,mirrord=debug"
@@ -188,10 +198,11 @@ jobs:
       - uses: ./.github/actions/provide-ci-runner
         with:
           built: ${{ inputs.runner_image_built }}
+      # The IPv6 tests never open the UI, so the CLI embeds no frontend build.
       - name: Build the mirrord CLI
         uses: ./.github/actions/run-in-ci-runner
         with:
-          command: cargo xtask build-cli
+          command: cargo xtask build-cli --no-ui
       # Same artifact-polling dance as the main e2e job - the agent image is built by a
       # sibling job running concurrently with this one.
       - name: download image

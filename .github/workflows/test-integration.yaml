@@ -40,6 +40,9 @@ jobs:
             runner: ${{ inputs.runner_arm }}
     name: integration-tests (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
+    # About twice the slowest of 11 `main` runs (20.4 min on arm64), so a slow arm64 runner with a
+    # partial cache hit still finishes, and only a hung job hits it.
+    timeout-minutes: 40
     env:
       MIRRORD_TESTS_USE_BINARY: /workspace/mirrord/target/debug/mirrord
       MIRRORD_LAYER_FILE: /workspace/mirrord/target/debug/libmirrord_layer.so

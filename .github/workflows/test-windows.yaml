@@ -16,8 +16,11 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
+  # The layer half: the test apps, the layer and CLI builds, and the layer integration tests.
   windows-tests:
     runs-on: windows-latest
+    # Well above the slowest of 11 `main` runs (30.5 min, all in one job), so only a hung job hits it.
+    timeout-minutes: 45
     env:
       MIRRORD_TESTS_USE_BINARY: ${{ github.workspace }}/target/debug/mirrord.exe
       MIRRORD_LAYER_FILE: ${{ github.workspace }}/target/debug/mirrord_layer_win.dll
@@ -26,13 +29,36 @@ jobs:
       - uses: metalbear-co/setup-rust-toolchain@a8d42d5aa259519dac1faeee20e37c1fb43453a3
         with:
           cache: false
-          components: rustfmt, clippy
           target: x86_64-pc-windows-msvc
           rustflags: ""
+      # rust-cache hashes every installed toolchain into its key, including the image's own
+      # `stable`, which this repo never uses. With it installed, each runner image update changes
+      # the key, and the first runs on the new image build every dependency from scratch.
+      - name: Remove the image's Rust toolchain
+        run: rustup toolchain uninstall stable
+      # Dependencies build without debug info: smaller objects to link and a smaller cache. Our own
+      # crates keep their line tables; only dependency frames in a backtrace lose their line
+      # numbers. CI only: the job edits its own checkout, and developers keep the file as it is.
+      #
+      # It runs before rust-cache, which hashes `.cargo/config.toml` into its key, but only into the
+      # exact key: a run still restores the older entry as a partial hit. So a change here also gets
+      # a new `prefix-key` (default `v0-rust`) on the Rust cache steps, or the next entry carries
+      # both builds.
+      - name: No debug info for dependencies
+        run: |
+          @'
+          [profile.dev.package."*"]
+          debug = false
+          '@ | Add-Content -Path .cargo/config.toml -Encoding utf8
+      # Saved from `main` only. Every run can read `main`'s cache, but a pull request's saves serve
+      # only its own later pushes, and a merge queue's serve no one. Their saves, up to 1.5 GB each,
+      # push `main`'s cache out of the repo's 10 GB cache storage within hours, and the next runs
+      # then build every dependency from scratch.
       - name: Rust cache
         uses: metalbear-co/rust-cache@d49d62d59c5755dd81754c833186b84a82f895fe # v2.9.1+1
         with:
           shared-key: mirrord
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: |
           cd mirrord/layer-tests/tests/apps/issue1123
           rustc issue1123.rs --out-dir target
@@ -51,39 +77,86 @@ jobs:
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
           node-version: 24
-      - run: npm install express
+      # The Node test apps need only the root's `express` and `portfinder`. Without
+      # `--workspaces=false`, npm also installs the frontend packages: 629 packages instead of 67.
+      - run: npm install --workspaces=false --no-audit --no-fund
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
       - run: python -m pip install --break-system-packages flask fastapi uvicorn[standard]
+      # setup-go resolves "1.25" to the newest 1.25 patch in the runner's tool cache, so those patch
+      # versions go into the Go apps' cache key. The image version doesn't: images roll out over
+      # days, and runs alternating between two images would miss on every switch.
+      #
+      # A version missing from the tool cache is one setup-go downloads, which the key wouldn't name,
+      # so then the job skips the cache and builds. The list below matches the setup-go steps; change
+      # them together.
+      - name: Go versions on the runner
+        id: go-versions
+        run: |
+          $toolCache = Join-Path $env:RUNNER_TOOL_CACHE "go"
+          $installed = @(Get-ChildItem $toolCache -Directory -ErrorAction SilentlyContinue | ForEach-Object Name)
+          $versions = @()
+          $missing = @()
+          foreach ($minor in "1.25", "1.26", "1.27") {
+            $found = @($installed -like "$minor.*" | Sort-Object)
+            if ($found) { $versions += $found } else { $missing += $minor }
+          }
+          "versions=$($versions -join '-')" >> $env:GITHUB_OUTPUT
+          if ($missing) {
+            "::notice::The runner's tool cache lacks Go $($missing -join ', '), so the Go apps cache is skipped."
+            "cacheable=false" >> $env:GITHUB_OUTPUT
+          } else {
+            "cacheable=true" >> $env:GITHUB_OUTPUT
+          }
+      # The tests run only the built `*.go_test_app` binaries, never the Go toolchain, so a hit
+      # skips Go entirely (about 3 minutes). The key covers everything a build reads.
+      - name: Go apps cache
+        id: go-cache
+        if: steps.go-versions.outputs.cacheable == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mirrord/layer-tests/tests/**/*.go_test_app
+          key: go-apps-${{ runner.os }}-${{ steps.go-versions.outputs.versions }}-${{ hashFiles('mirrord/layer-tests/tests/**/*.go', 'mirrord/layer-tests/tests/**/go.mod', 'mirrord/layer-tests/tests/**/go.sum', 'scripts/win_build_test_apps_utils.ps1') }}
       # Caching the module downloads costs more on this runner than it saves: the restore and save
       # together run about three minutes, and the builds that follow are no faster than the two
       # uncached Go versions below.
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        if: steps.go-cache.outputs.cache-hit != 'true'
         with:
           go-version: "1.25"
           cache: false
-      - run: |
+      - if: steps.go-cache.outputs.cache-hit != 'true'
+        run: |
           go version
-      - run: |
           . ./scripts/win_build_test_apps_utils.ps1
           Build-RepoGoApps -RepoRoot (Join-Path $pwd "mirrord/layer-tests/tests") -OutputPrefix "25"
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        if: steps.go-cache.outputs.cache-hit != 'true'
         with:
           go-version: "1.26"
           cache: false
-      - run: |
+      - if: steps.go-cache.outputs.cache-hit != 'true'
+        run: |
           go version
-      - run: |
           . ./scripts/win_build_test_apps_utils.ps1
           Build-RepoGoApps -RepoRoot (Join-Path $pwd "mirrord/layer-tests/tests") -OutputPrefix "26"
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        if: steps.go-cache.outputs.cache-hit != 'true'
         with:
           go-version: "1.27"
           cache: false
-      - run: |
+      - if: steps.go-cache.outputs.cache-hit != 'true'
+        run: |
           go version
-      - run: |
           . ./scripts/win_build_test_apps_utils.ps1
           Build-RepoGoApps -RepoRoot (Join-Path $pwd "mirrord/layer-tests/tests") -OutputPrefix "27"
+      # Saved right after the builds, so a test failing later in the job doesn't lose them. At
+      # about 56 MB, saving it from every branch costs the repo's cache storage little.
+      - name: Save Go apps cache
+        if: steps.go-versions.outputs.cacheable == 'true' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mirrord/layer-tests/tests/**/*.go_test_app
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
       - name: build layer
         run: cargo build -p mirrord-layer-win
       - name: build mirrord
@@ -97,15 +170,67 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           cargo nextest run -p mirrord-layer-tests --no-default-features
-      - name: run UT
+      # nextest retries a failing test, so a green run can hide a flaky one. `ci.yaml` merges the
+      # `nextest-junit-*` artifacts on `main` for the flaky test report. Each job here makes one
+      # nextest call, so its report is still where nextest wrote it.
+      - name: Upload the test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: nextest-junit-windows-tests-${{ github.run_attempt }}
+          path: target/nextest/default/junit.xml
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # The unit tests need none of the test apps, so they run beside `windows-tests` on their own
+  # runner.
+  windows-unit-tests:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      MIRRORD_LAYER_FILE: ${{ github.workspace }}/target/debug/mirrord_layer_win.dll
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: metalbear-co/setup-rust-toolchain@a8d42d5aa259519dac1faeee20e37c1fb43453a3
+        with:
+          cache: false
+          target: x86_64-pc-windows-msvc
+          rustflags: ""
+      # The same three setup steps as in `windows-tests`; see the comments there.
+      - name: Remove the image's Rust toolchain
+        run: rustup toolchain uninstall stable
+      - name: No debug info for dependencies
+        run: |
+          @'
+          [profile.dev.package."*"]
+          debug = false
+          '@ | Add-Content -Path .cargo/config.toml -Encoding utf8
+      # Its own key: this job builds a different set of crates, and two jobs saving one key race.
+      - name: Rust cache
+        uses: metalbear-co/rust-cache@d49d62d59c5755dd81754c833186b84a82f895fe # v2.9.1+1
+        with:
+          shared-key: mirrord-windows-unit
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The CLI embeds the layer DLL at compile time (`include_bytes!` on `MIRRORD_LAYER_FILE`), so
+      # the layer must exist before `-p mirrord` compiles.
+      - name: build layer
+        run: cargo build -p mirrord-layer-win
+      - uses: metalbear-co/install-action@c127aaa0fa8c555cbfb72bfa29b29a692d25d267 # v2.75.16
+        with:
+          tool: cargo-nextest
+      # One call for every unit-tested crate: each cargo call resolves its own features, so separate
+      # calls compiled the shared workspace crates (`mirrord-protocol`, `mirrord-config`, ...) once
+      # per call.
+      - name: unit tests
         run: |
           $ErrorActionPreference = "Stop"
-          cargo nextest run -p mirrord -p mirrord-layer-win -p mirrord-layer-lib -p mirrord-command -p mirrord-up -p mirrord-mcp
-      - name: mirrord intproxy UT
-        run: |
-          $ErrorActionPreference = "Stop"
-          cargo nextest run -p mirrord-intproxy
-      - name: mirrord sessions-manager client UT
-        run: |
-          $ErrorActionPreference = "Stop"
-          cargo nextest run -p mirrord-sessions-manager-client
+          cargo nextest run -p mirrord -p mirrord-layer-win -p mirrord-layer-lib -p mirrord-command -p mirrord-up -p mirrord-mcp -p mirrord-intproxy -p mirrord-sessions-manager-client
+      # See the same step in `windows-tests`.
+      - name: Upload the test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: nextest-junit-windows-unit-tests-${{ github.run_attempt }}
+          path: target/nextest/default/junit.xml
+          if-no-files-found: ignore
+          retention-days: 30
