@@ -2,7 +2,6 @@
 title: Argo CD
 description: Use mirrord with Argo CD. Test pull requests against a staging cluster that Argo CD manages, and give each pull request a preview environment.
 tags:
-  - team
   - enterprise
 ---
 

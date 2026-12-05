@@ -2,7 +2,6 @@
 title: Jenkins
 description: Use mirrord in Jenkins to test each pull request against staging and to start a preview environment for each pull request.
 tags:
-  - team
   - enterprise
 ---
 

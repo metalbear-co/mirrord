@@ -2,7 +2,6 @@
 title: GitLab CI
 description: Use mirrord in GitLab CI/CD to test each merge request against staging and give each merge request its own preview environment.
 tags:
-  - team
   - enterprise
 ---
 
