@@ -1980,57 +1980,43 @@ pub async fn ensure_branch_migrations<P: Progress>(
         .ok_or(KubeApiError::missing_field(branch, ".metadata.name"))?;
 
     let mut subtask = progress.subtask("applying branch migrations");
-    let deadline = tokio::time::Instant::now() + timeout;
-    let mut stored = branch.spec.migrations.clone();
     let mut replaced = false;
 
-    loop {
-        let patched = api
-            .patch(
-                &name,
-                &PatchParams::default(),
-                &migrations_patch(migrations, stored.as_ref()),
-            )
-            .await
-            .map_err(|error| OperatorApiError::KubeError {
-                error,
-                operation: OperatorOperation::DbBranching,
-            })?;
+    // Patches count against `timeout` too: each retry is a new patch, so a session that keeps
+    // finding another session's run must not go on writing to the branch after its time is up.
+    let applied = async {
+        let mut stored = branch.spec.migrations.clone();
 
-        // Another session's patch landed between the read of `stored` and this patch, and left
-        // keys this one has to clear. Each pass clears them, so only a new write repeats it.
-        if has_keys_beyond(&json!(patched.spec.migrations), &json!(migrations)) {
-            stored = patched.spec.migrations;
-            continue;
-        }
+        loop {
+            let patched = api
+                .patch(
+                    &name,
+                    &PatchParams::default(),
+                    &migrations_patch(migrations, stored.as_ref()),
+                )
+                .await
+                .map_err(|error| OperatorApiError::KubeError {
+                    error,
+                    operation: OperatorOperation::DbBranching,
+                })?;
 
-        let generation = patched.meta().generation.unwrap_or(0);
-        let settled = await_condition(api.clone(), &name, move |db: Option<&BranchDatabase>| {
-            db.is_none_or(|db| {
-                branch_failed(db)
-                    || finished_run_of_current_migrations(db)
-                        .is_some_and(|run| run.observed_generation >= generation)
+            // Another session's patch landed between the read of `stored` and this patch, and
+            // left keys this one has to clear. Each pass clears them, so only a new write repeats
+            // it.
+            if has_keys_beyond(&json!(patched.spec.migrations), &json!(migrations)) {
+                stored = patched.spec.migrations;
+                continue;
+            }
+
+            let generation = patched.meta().generation.unwrap_or(0);
+            let db = await_condition(api.clone(), &name, move |db: Option<&BranchDatabase>| {
+                db.is_none_or(|db| {
+                    branch_failed(db)
+                        || finished_run_of_current_migrations(db)
+                            .is_some_and(|run| run.observed_generation >= generation)
+                })
             })
-        });
-
-        let db = tokio::time::timeout_at(deadline, settled)
             .await
-            .map_err(|_| match replaced {
-                // The replacement is the likely cause, so the error names it.
-                true => OperatorApiError::BranchCreationFailed {
-                    operation: OperatorOperation::DbBranching,
-                    message: format!(
-                        "another session sharing branch database `{name}` replaced its \
-                         migrations, and a run of this session's did not finish within {} \
-                         seconds. Give the sessions that share the branch the same migrations, \
-                         or raise `creation_timeout_secs`",
-                        timeout.as_secs()
-                    ),
-                },
-                false => OperatorApiError::OperationTimeout {
-                    operation: OperatorOperation::DbBranching,
-                },
-            })?
             .map_err(|error| OperatorApiError::BranchCreationFailed {
                 operation: OperatorOperation::DbBranching,
                 message: format!("failed waiting for branch migrations: {error}"),
@@ -2043,40 +2029,59 @@ pub async fn ensure_branch_migrations<P: Progress>(
                 ),
             })?;
 
-        // The stored set, not `migrations`: both sides are what the cluster holds, read through
-        // the same type.
-        let own_run = finished_run_of_current_migrations(&db)
-            .filter(|_| db.spec.migrations == patched.spec.migrations);
+            // The stored set, not `migrations`: both sides are what the cluster holds, read
+            // through the same type.
+            let own_run = finished_run_of_current_migrations(&db)
+                .filter(|_| db.spec.migrations == patched.spec.migrations);
 
-        match own_run {
-            Some(run) if run.phase == MigrationPhase::Failed => {
-                return Err(branch_migrations_failed_error(
-                    &db,
-                    run.error.as_deref().unwrap_or("branch migrations failed"),
-                ));
-            }
-            // A failed branch runs no more migrations, so setting them again cannot help, and a
-            // succeeded run does not make it usable.
-            _ if branch_failed(&db) => {
-                return Err(branch_failed_error(
-                    OperatorOperation::DbBranching,
-                    &db,
-                    db.status
-                        .as_ref()
-                        .and_then(|status| status.error.as_deref()),
-                ));
-            }
-            Some(_) => break,
-            None => {
-                subtask.info(&format!(
-                    "another session replaced the migrations of branch database `{name}` before \
-                     a run of yours finished, so yours are set again"
-                ));
-                replaced = true;
-                stored = db.spec.migrations;
+            match own_run {
+                Some(run) if run.phase == MigrationPhase::Failed => {
+                    return Err(branch_migrations_failed_error(
+                        &db,
+                        run.error.as_deref().unwrap_or("branch migrations failed"),
+                    ));
+                }
+                // A failed branch runs no more migrations, so setting them again cannot help, and
+                // a succeeded run does not make it usable.
+                _ if branch_failed(&db) => {
+                    return Err(branch_failed_error(
+                        OperatorOperation::DbBranching,
+                        &db,
+                        db.status
+                            .as_ref()
+                            .and_then(|status| status.error.as_deref()),
+                    ));
+                }
+                Some(_) => return Ok::<(), OperatorApiError>(()),
+                None => {
+                    subtask.info(&format!(
+                        "another session replaced the migrations of branch database `{name}` \
+                         before a run of yours finished, so yours are set again"
+                    ));
+                    replaced = true;
+                    stored = db.spec.migrations;
+                }
             }
         }
-    }
+    };
+
+    let outcome = tokio::time::timeout(timeout, applied).await;
+
+    outcome.map_err(|_| match replaced {
+        // The replacement is the likely cause, so the error names it.
+        true => OperatorApiError::BranchCreationFailed {
+            operation: OperatorOperation::DbBranching,
+            message: format!(
+                "another session sharing branch database `{name}` replaced its migrations, and \
+                 a run of this session's did not finish within {} seconds. Give the sessions \
+                 that share the branch the same migrations, or raise `creation_timeout_secs`",
+                timeout.as_secs()
+            ),
+        },
+        false => OperatorApiError::OperationTimeout {
+            operation: OperatorOperation::DbBranching,
+        },
+    })??;
 
     subtask.success(Some("branch migrations applied"));
 
