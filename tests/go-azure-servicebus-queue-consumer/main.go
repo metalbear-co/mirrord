@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -22,6 +23,9 @@ import (
 // does not need a change here as long as it sets the usual env vars: a topic
 // scenario sets SERVICEBUS_TOPIC_NAME and SERVICEBUS_SUBSCRIPTION_NAME, every
 // other (queue) scenario sets SERVICEBUS_QUEUE_NAME.
+//
+// SERVICEBUS_ACCEPT_SESSIONS, set to anything, reads a queue or subscription
+// that requires sessions, one session at a time.
 type testMode struct {
 	label            string
 	queueName        string
@@ -60,6 +64,15 @@ func (m testMode) createReceiver(client *azservicebus.Client) (*azservicebus.Rec
 	return client.NewReceiverForQueue(m.queueName, nil)
 }
 
+// acceptNextSession connects and waits until Service Bus hands over the next
+// session that holds messages, or until ctx ends.
+func (m testMode) acceptNextSession(ctx context.Context, client *azservicebus.Client) (*azservicebus.SessionReceiver, error) {
+	if m.isTopicMode() {
+		return client.AcceptNextSessionForSubscription(ctx, m.topicName, m.subscriptionName, nil)
+	}
+	return client.AcceptNextSessionForQueue(ctx, m.queueName, nil)
+}
+
 func requireEnv(key string) string {
 	val := os.Getenv(key)
 	if val == "" {
@@ -96,6 +109,7 @@ func newClient() (*azservicebus.Client, string) {
 
 func main() {
 	_, printProps := os.LookupEnv("SERVICEBUS_TEST_PRINT_PROPS")
+	_, acceptSessions := os.LookupEnv("SERVICEBUS_ACCEPT_SESSIONS")
 
 	mode := modeFromEnv()
 	fmt.Fprintf(os.Stderr, "go-azure-servicebus-consumer starting (%s)\n", mode.label)
@@ -114,13 +128,17 @@ func main() {
 	defer client.Close(ctx)
 	stderr("Client created")
 
-	stderr("Creating receiver (lazy, no network yet)...")
-	receiver, err := mode.createReceiver(client)
-	if err != nil {
-		log.Fatalf("Failed to create receiver: %v", err)
+	var receiver *azservicebus.Receiver
+	if !acceptSessions {
+		stderr("Creating receiver (lazy, no network yet)...")
+		var err error
+		receiver, err = mode.createReceiver(client)
+		if err != nil {
+			log.Fatalf("Failed to create receiver: %v", err)
+		}
+		defer receiver.Close(ctx)
+		stderr("Receiver created")
 	}
-	defer receiver.Close(ctx)
-	stderr("Receiver created")
 
 	// Raw TCP probe: verify we can reach the broker before the SDK
 	// tries its own connection. This tells us whether the network path
@@ -161,6 +179,11 @@ func main() {
 		}
 	}()
 
+	if acceptSessions {
+		receiveSessions(ctx, client, mode, printProps)
+		return
+	}
+
 	stderr("Starting receive loop")
 	iteration := 0
 	for {
@@ -188,17 +211,88 @@ func main() {
 
 		stderr("[iter %d] ReceiveMessages returned %d messages after %s", iteration, len(messages), elapsed)
 		for i, msg := range messages {
-			body := string(msg.Body)
-			stderr("[iter %d] msg[%d]: id=%s body_len=%d body=%q", iteration, i, msg.MessageID, len(msg.Body), body)
-			fmt.Printf("1:%s\n", body)
-			if printProps && msg.ApplicationProperties != nil {
-				for _, key := range sortedKeys(msg.ApplicationProperties) {
-					fmt.Printf("1:prop:%s=%v\n", key, msg.ApplicationProperties[key])
-				}
-			}
+			stderr("[iter %d] msg[%d]: id=%s body_len=%d body=%q", iteration, i, msg.MessageID, len(msg.Body), string(msg.Body))
+			printMessage(msg, printProps)
 			if err := receiver.CompleteMessage(ctx, msg, nil); err != nil {
 				stderr("[iter %d] Failed to complete message %s: %v", iteration, msg.MessageID, err)
 			}
+		}
+	}
+}
+
+// sessionAcceptTimeout bounds one wait for a session. Service Bus answers an
+// accept only once a session with messages is free, so the wait ends early
+// on a quiet entity, and the loop tries again.
+const sessionAcceptTimeout = 10 * time.Second
+
+// sessionIdleTimeout is how long a held session may stay without a message
+// before the consumer releases it and accepts the next one.
+const sessionIdleTimeout = 5 * time.Second
+
+// receiveSessions reads the entity one session at a time until ctx ends:
+// it accepts the next session with messages, prints and completes them, and
+// releases the session once it goes quiet. Besides what printMessage prints,
+// each message gets a `1:session:<session id>:<body>` line.
+func receiveSessions(ctx context.Context, client *azservicebus.Client, mode testMode, printProps bool) {
+	stderr("Starting session receive loop")
+	for ctx.Err() == nil {
+		acceptCtx, cancelAccept := context.WithTimeout(ctx, sessionAcceptTimeout)
+		session, err := mode.acceptNextSession(acceptCtx, client)
+		cancelAccept()
+		if err != nil {
+			var sbErr *azservicebus.Error
+			switch {
+			case ctx.Err() != nil:
+				stderr("Context cancelled, exiting")
+				return
+			case errors.Is(err, context.DeadlineExceeded),
+				errors.As(err, &sbErr) && sbErr.Code == azservicebus.CodeTimeout:
+				stderr("No session with messages yet")
+			default:
+				stderr("Accept session error: %v", err)
+				time.Sleep(time.Second)
+			}
+			continue
+		}
+
+		stderr("Accepted session %q", session.SessionID())
+		for ctx.Err() == nil {
+			receiveCtx, cancelReceive := context.WithTimeout(ctx, sessionIdleTimeout)
+			messages, err := session.ReceiveMessages(receiveCtx, 10, nil)
+			cancelReceive()
+			if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+				stderr("Receive error in session %q: %v", session.SessionID(), err)
+			}
+			if len(messages) == 0 {
+				break
+			}
+			for _, msg := range messages {
+				stderr("session %q msg: id=%s body=%q", session.SessionID(), msg.MessageID, string(msg.Body))
+				printMessage(msg, printProps)
+				if msg.SessionID != nil {
+					fmt.Printf("1:session:%s:%s\n", *msg.SessionID, string(msg.Body))
+				}
+				if err := session.CompleteMessage(ctx, msg, nil); err != nil {
+					stderr("Failed to complete message %s: %v", msg.MessageID, err)
+				}
+			}
+		}
+
+		stderr("Releasing session %q", session.SessionID())
+		if err := session.Close(context.Background()); err != nil {
+			stderr("Failed to release session %q: %v", session.SessionID(), err)
+		}
+	}
+}
+
+// printMessage prints a received message on stdout, which is what the tests
+// read: `1:<body>`, and with printProps one `1:prop:<key>=<value>` line per
+// application property.
+func printMessage(msg *azservicebus.ReceivedMessage, printProps bool) {
+	fmt.Printf("1:%s\n", string(msg.Body))
+	if printProps && msg.ApplicationProperties != nil {
+		for _, key := range sortedKeys(msg.ApplicationProperties) {
+			fmt.Printf("1:prop:%s=%v\n", key, msg.ApplicationProperties[key])
 		}
 	}
 }

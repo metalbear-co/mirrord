@@ -25,7 +25,13 @@ pub mod target;
 pub mod template;
 pub mod util;
 
-use std::{collections::HashMap, ffi::OsStr, io::Read, ops::Not, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ffi::OsStr,
+    io::Read,
+    ops::Not,
+    path::Path,
+};
 
 use base64::prelude::*;
 use config::{ConfigContext, ConfigError, MirrordConfig};
@@ -154,6 +160,20 @@ pub const MIRRORD_LAYER_CRASH_MONITOR_ADDR: &str = "MIRRORD_LAYER_CRASH_MONITOR_
 /// presence tells the Windows crash monitor to remove that directory on a clean session exit, while
 /// a crash keeps the bundle.
 pub const MIRRORD_CRASH_EPHEMERAL_DIR: &str = "MIRRORD_CRASH_EPHEMERAL_DIR";
+
+/// Default value of [`LayerConfig::skip_sip`].
+///
+/// Keep the list in the field's documentation in sync with this one.
+const DEFAULT_SKIP_SIP: &[&str] = &[
+    "git",
+    "/usr/sbin/networksetup",
+    "/usr/bin/pbcopy",
+    "/usr/bin/pbpaste",
+    "/usr/bin/codesign",
+    "/usr/sbin/kextstat",
+    "/usr/bin/kmutil",
+    "/usr/bin/profiles",
+];
 
 /// # Getting Started
 ///
@@ -560,7 +580,7 @@ pub struct LayerConfig {
 
     /// ## use_proxy {#root-use_proxy}
     ///
-    /// When disabled, mirrord will remove `HTTP[S]_PROXY` env variables before
+    /// When disabled, mirrord will remove `HTTP[S]_PROXY` and `ALL_PROXY` env variables before
     /// doing any network requests. This is useful when the system sets a proxy
     /// but you don't want mirrord to use it.
     /// This also applies to the mirrord process (as it just removes the env).
@@ -579,11 +599,13 @@ pub struct LayerConfig {
     /// When patching is skipped, mirrord will no longer be able to load into
     /// the process and its child processes.
     ///
-    /// Defaults to `{ "skip_sip": "git" }`
+    /// Defaults to `{ "skip_sip": ["git", "/usr/sbin/networksetup", "/usr/bin/pbcopy",
+    /// "/usr/bin/pbpaste", "/usr/bin/codesign", "/usr/sbin/kextstat", "/usr/bin/kmutil",
+    /// "/usr/bin/profiles"] }`
     ///
     /// When specified, the given value will replace the default list rather than
     /// being added to.
-    #[config(env = "MIRRORD_SKIP_SIP", default = VecOrSingle::Single("git".to_owned()), plan = Oss)]
+    #[config(env = "MIRRORD_SKIP_SIP", default = DEFAULT_SKIP_SIP.iter().map(ToString::to_string).collect::<Vec<_>>(), plan = Oss)]
     pub skip_sip: VecOrSingle<String>,
 
     /// ## startup_retry {#root-startup_retry}
@@ -1104,6 +1126,55 @@ impl LayerConfig {
         Ok(())
     }
 
+    /// Verifies `target.tag_filter` and `target.jq_filter`.
+    ///
+    /// Only the sessions-manager hosted by the operator selects tasks by their tags. The
+    /// standalone and MetalBear Cloud ones would pair the session with any task of the service,
+    /// so the filters are refused unless `operator` is `true`. Whether the regexes and the jq
+    /// program are valid is left to the operator, which compiles them and refuses the session
+    /// with a message naming the filter.
+    pub fn verify_task_selector(&self) -> Result<(), ConfigError> {
+        let TargetConfig {
+            path,
+            tag_filter,
+            jq_filter,
+            ..
+        } = &self.target;
+        let setting = match (tag_filter, jq_filter) {
+            (None, None) => return Ok(()),
+            (Some(_), _) => "target.tag_filter",
+            (None, Some(_)) => "target.jq_filter",
+        };
+
+        if matches!(path, Some(Target::Serverless(_))).not() {
+            return Err(ConfigError::ConflictAt {
+                setting: setting.into(),
+                message: format!("`{setting}` is supported only with serverless targets."),
+            });
+        }
+
+        if self.operator != Some(true) {
+            return Err(ConfigError::ConflictAt {
+                setting: "operator".into(),
+                message: format!(
+                    "`{setting}` needs the sessions-manager hosted by the mirrord operator, \
+                     selected with `operator` set to `true`."
+                ),
+            });
+        }
+
+        if tag_filter.as_ref().is_some_and(BTreeMap::is_empty) && jq_filter.is_none() {
+            return Err(ConfigError::ConflictAt {
+                setting: setting.into(),
+                message: "`target.tag_filter` is empty, so it would match every task: name at \
+                          least one tag, or remove it."
+                    .to_owned(),
+            });
+        }
+
+        Ok(())
+    }
+
     /// Verifies that there are no conflicting settings in this config.
     ///
     /// Fills the given [`ConfigContext`] with warnings.
@@ -1481,6 +1552,8 @@ impl LayerConfig {
                 ));
             }
         }
+
+        self.verify_task_selector()?;
 
         self.feature.split_queues.verify(context)?;
 
@@ -2351,6 +2424,8 @@ mod tests {
                     container: None,
                 })),
                 namespace: Some("default".to_owned()),
+                tag_filter: None,
+                jq_filter: None,
             }),
             skip_processes: None,
             skip_extra_build_tools: None,
@@ -2699,6 +2774,57 @@ mod tests {
             ),
             "{error}"
         );
+    }
+
+    /// The refused filters name the setting to correct, which `mirrord-cli` maps to its help.
+    #[rstest]
+    #[case::tags_on_a_deployment(
+        json!({ "target": { "path": "deployment/api", "tag_filter": { "id": "^1$" } }, "operator": true }),
+        "target.tag_filter"
+    )]
+    #[case::jq_on_a_deployment(
+        json!({ "target": { "path": "deployment/api", "jq_filter": "true" }, "operator": true }),
+        "target.jq_filter"
+    )]
+    #[case::operator_unset(
+        json!({ "target": { "path": "serverless/api", "tag_filter": { "id": "^1$" } } }),
+        "operator"
+    )]
+    #[case::operator_false(
+        json!({ "target": { "path": "serverless/api", "jq_filter": "true" }, "operator": false }),
+        "operator"
+    )]
+    #[case::empty_tags_alone(
+        json!({ "target": { "path": "serverless/api", "tag_filter": {} }, "operator": true }),
+        "target.tag_filter"
+    )]
+    fn verify_task_selector_refuses(#[case] config: serde_json::Value, #[case] expected: &str) {
+        let config: LayerFileConfig = serde_json::from_value(config).unwrap();
+        let error = config
+            .generate_config(&mut ConfigContext::default().strict_env(true))
+            .unwrap()
+            .verify_task_selector()
+            .unwrap_err();
+        assert!(
+            matches!(&error, ConfigError::ConflictAt { setting, .. } if setting == expected),
+            "{error}"
+        );
+    }
+
+    #[rstest]
+    #[case::tags(json!({ "path": "serverless/api", "tag_filter": { "id": "^1$" } }))]
+    #[case::empty_tags_with_jq(
+        json!({ "path": "serverless/api", "tag_filter": {}, "jq_filter": ".tags.id == \"1\"" })
+    )]
+    #[case::no_filters_on_a_deployment(json!({ "path": "deployment/api" }))]
+    fn verify_task_selector_accepts(#[case] target: serde_json::Value) {
+        let config: LayerFileConfig =
+            serde_json::from_value(json!({ "target": target, "operator": true })).unwrap();
+        config
+            .generate_config(&mut ConfigContext::default().strict_env(true))
+            .unwrap()
+            .verify_task_selector()
+            .unwrap();
     }
 
     #[test]

@@ -27,7 +27,7 @@ use mirrord_config::{
 };
 use mirrord_operator::{
     client::{
-        error::OperatorApiError, required_branching_feature,
+        active_operator_login, error::OperatorApiError, required_branching_feature,
         split_config_branches::entries_from_response,
     },
     crd::NewOperatorFeature,
@@ -36,13 +36,13 @@ use mirrord_operator::{
 use mirrord_progress::{Progress, ProgressTracker};
 use mirrord_up::{
     AutoscaleOrigin, PreviewImageSource, PreviewRun, RequestOrigin, SkipReason, SubprocessCfg,
-    UpError, load_preview_up_config, preview_image_env,
+    UpError, WorkloadSource, load_preview_up_config, preview_image_env,
 };
 
 use super::{
     PreparedPreview, StopMode, create_preview_api, load_manifests, manifest_sources,
-    preview_namespace, preview_stop, report_local_feature_gate, sync, sync::ServiceSync,
-    sync_task_error,
+    preview_branch_feature, preview_namespace, preview_stop, report_local_feature_gate, sync,
+    sync::ServiceSync, sync_task_error,
 };
 use crate::{
     config::{
@@ -175,11 +175,20 @@ async fn run_preview_up(
         progress.info(&format!("{service}: {reason}, skipped"));
     }
 
+    // Under an operator login the services' targets are looked up in the operator's target
+    // list, the way `mirrord up` does, since the login reaches no workload itself.
+    let source = match active_operator_login().await? {
+        Some(login) => crate::up::login::workload_source(&up_config, &login)
+            .await?
+            .unwrap_or(WorkloadSource::Kubeconfig),
+        None => WorkloadSource::Kubeconfig,
+    };
     let mut services = mirrord_up::resolve_preview_services(
         up_config,
         path,
         common.context.as_deref().map(Arc::from),
         &key,
+        &source,
     )
     .await?;
     for service in &mut services {
@@ -460,12 +469,23 @@ async fn prepare_service(
             .lookup_split_config_db_branches(&config, &request)
             .await?;
         let resolved = entries_from_response(&response, config.key.as_str())?;
+        // A default `"*"` that matches nothing asks for no branches, which is what a preview
+        // without any needs to say: under an operator login, a request left in place would be
+        // refused as branches the login cannot reach.
+        if default_db_branches && response.entries.is_empty() {
+            config.feature.db_branches = DatabaseBranchesConfig::default();
+        }
         let supported = operator_api.operator().spec.supported_features();
         let (branchable, off): (Vec<_>, Vec<_>) = response
             .entries
             .iter()
-            .zip(resolved.entries.iter().map(required_branching_feature))
-            .partition(|(_, feature)| feature.is_none_or(|feature| supported.contains(&feature)));
+            .zip(resolved.entries.iter().map(|entry| {
+                required_branching_feature(entry)
+                    .into_iter()
+                    .chain(preview_branch_feature(entry))
+                    .find(|feature| supported.contains(feature).not())
+            }))
+            .partition(|(_, feature)| feature.is_none());
 
         if off.is_empty().not() {
             if default_db_branches.not() {
@@ -644,6 +664,11 @@ pub(super) async fn key_scopes(common: &PreviewCommonArgs) -> CliResult<Vec<Prev
         }
         Err(error) => return Err(error.into()),
     };
+    // While logged in to an operator, every context reaches that one operator, so one scope
+    // covers the key and no preview is listed or woken twice.
+    if active_operator_login().await?.is_some() {
+        contexts.clear();
+    }
     if contexts.is_empty() {
         contexts.insert(context_arg);
     }
