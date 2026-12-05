@@ -369,7 +369,7 @@ impl BackgroundTask for HttpGatewayTask {
     #[tracing::instrument(
         level = Level::INFO, name = "http_gateway_task_main_loop",
         skip(message_bus),
-        ret, err(level = Level::WARN),
+        ret,
     )]
     async fn run(&mut self, message_bus: &mut MessageBus<Self>) -> Result<(), Self::Error> {
         let mut backoffs = send_backoffs();

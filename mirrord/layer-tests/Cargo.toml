@@ -17,40 +17,38 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-mirrord-config = { path = "../config" }
-mirrord-intproxy = { path = "../intproxy" }
-mirrord-intproxy-protocol = { path = "../intproxy/protocol", features = ["codec-async"] }
-mirrord-protocol = { path = "../protocol" }
+mirrord-config.workspace = true
+mirrord-intproxy.workspace = true
+mirrord-intproxy-protocol.workspace = true
+mirrord-protocol.workspace = true
 
-actix-codec.workspace = true
-futures.workspace = true
-tokio = { workspace = true, features = ["rt", "net", "macros", "fs", "rt-multi-thread"] }
+mirrord-runfiles.workspace = true
+mirrord-test-utils.workspace = true
 
-[dev-dependencies]
-fancy-regex.workspace = true
 actix-codec.workspace = true
 futures.workspace = true
 rstest.workspace = true
-serde_json.workspace = true
-tempfile.workspace = true
-tokio = { workspace = true, features = ["rt", "macros", "fs"] }
+tokio.workspace = true
+tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[dev-dependencies]
+fancy-regex.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
 libc.workspace = true
-mirrord-intproxy = { path = "../intproxy" }
-mirrord-command = { path = "../command", features = ["tokio"] }
+mirrord-command.workspace = true
 rand.workspace = true
-tracing.workspace = true
-mirrord-test-utils = { path = "../../test-utils" }
 
 [target.'cfg(unix)'.dev-dependencies]
-nix = { workspace = true, features = ["fs", "net", "process", "signal"] }
+nix.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 winapi.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-mirrord-sip = { path = "../sip" }
+mirrord-sip.workspace = true
 apple-codesign.workspace = true
 
 [lib]

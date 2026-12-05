@@ -17,12 +17,12 @@ categories.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-mirrord-layer-macro = { path = "../layer/macro" }
-mirrord-layer-lib = { path = "../layer-lib", features = ["layer-hook-execution"] }
-mirrord-protocol = { path = "../protocol" }
-mirrord-progress = { path = "../progress" }
-mirrord-intproxy-protocol = { path = "../intproxy/protocol", features = ["codec"] }
-mirrord-config = { path = "../config" }
+mirrord-layer-macro.workspace = true
+mirrord-layer-lib.workspace = true
+mirrord-protocol.workspace = true
+mirrord-progress.workspace = true
+mirrord-intproxy-protocol.workspace = true
+mirrord-config.workspace = true
 socket2.workspace = true
 
 # Used for logging and tracing
@@ -35,8 +35,8 @@ once_cell.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winapi.workspace = true
-str-win = { path = "../str-win" }
-utils-win = { path = "../utils-win" }
+mirrord-str-win.workspace = true
+mirrord-utils-win.workspace = true
 minhook-detours-rs.workspace = true
 windows-strings.workspace = true
 

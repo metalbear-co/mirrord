@@ -1,8 +1,17 @@
 [package]
 name = "mirrord-tests"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+authors.workspace = true
+description.workspace = true
+documentation.workspace = true
+readme.workspace = true
+homepage.workspace = true
+repository.workspace = true
 license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+edition.workspace = true
 
 [lints]
 workspace = true
@@ -13,17 +22,11 @@ doctest = false
 [dependencies]
 k8s-openapi.workspace = true
 kube.workspace = true
-mirrord-command = { path = "../mirrord/command", features = ["tokio"] }
+mirrord-command.workspace = true
 reqwest.workspace = true
-tokio = { workspace = true, features = [
-    "rt",
-    "rt-multi-thread",
-    "net",
-    "macros",
-    "process",
-] }
+tokio.workspace = true
 serde_json.workspace = true
-mirrord-operator = { path = "../mirrord/operator", features = ["crd"] }
+mirrord-operator.workspace = true
 serde.workspace = true
 futures.workspace = true
 rand.workspace = true
@@ -33,26 +36,14 @@ hyper-util.workspace = true
 http-body-util.workspace = true
 rustls.workspace = true
 rstest.workspace = true
-mirrord-config = { path = "../mirrord/config" }
-mirrord-kube = { path = "../mirrord/kube", features = ["portforward"] }
-mirrord-progress = { path = "../mirrord/progress" }
-mirrord-protocol = { path = "../mirrord/protocol" }
-mirrord-protocol-io = { path = "../mirrord/protocol-io" }
+mirrord-config.workspace = true
+mirrord-kube.workspace = true
+mirrord-progress.workspace = true
+mirrord-protocol.workspace = true
+mirrord-protocol-io.workspace = true
 
 futures-util.workspace = true
-chrono.workspace = true
 tempfile.workspace = true
 tokio-tungstenite.workspace = true
 
-mirrord-test-utils = { path = "../test-utils" }
-
-[features]
-default = ["ephemeral", "job", "cli", "targetless"]
-ephemeral = []
-job = []
-operator = []
-cli = []
-targetless = []
-# Tests that need a single-stack IPv6 cluster (see CONTRIBUTING.md). Not in default
-# features, so they are ignored unless the cluster is actually IPv6.
-ipv6 = []
+mirrord-test-utils.workspace = true

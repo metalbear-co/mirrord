@@ -21,9 +21,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use strum_macros::{EnumDiscriminants, EnumIter};
 
-#[cfg(feature = "client")]
 use crate::client::error::OperatorApiError;
-#[cfg(feature = "client")]
 use crate::types::{PaidFeatureGate, RequiredPlan};
 use crate::{
     crd::{copy_target::CopyTargetCrd, kafka::MirrordKafkaEphemeralTopicSpec},
@@ -332,7 +330,6 @@ impl MirrordOperatorSpec {
     /// Checks license gates before advertised support, so a license denial takes precedence over
     /// operator configuration. Otherwise, a feature listed as disabled needs its Helm value
     /// switched on, and a feature not advertised needs an operator upgrade.
-    #[cfg(feature = "client")]
     pub fn require_feature(&self, feature: NewOperatorFeature) -> Result<(), OperatorApiError> {
         if let Some(gated) = self
             .gated_features
@@ -2077,7 +2074,6 @@ mod tests {
     /// preview environments", sending users to upgrade an operator that only needed
     /// `operator.previewEnv=true`. The operator now lists what it switched off, and the client
     /// reports that as disabled; anything not advertised either way still means an upgrade.
-    #[cfg(feature = "client")]
     #[test]
     fn require_feature_tells_disabled_from_unsupported() {
         let spec = spec_without_disabled_features()
@@ -2101,7 +2097,6 @@ mod tests {
 
     /// Older operators never send `disabled_features`; the client must keep reading their spec
     /// and fall back to the unsupported-by-version error.
-    #[cfg(feature = "client")]
     #[test]
     fn missing_disabled_features_means_unsupported() {
         let spec = spec_without_disabled_features();
