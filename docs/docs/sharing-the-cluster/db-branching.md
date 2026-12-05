@@ -561,7 +561,7 @@ services:
 * When the workload has exactly one SQL entry, the value can be the migrations object itself, without the entry id.
 * These stop the run before any service starts, and the message says what to fix: a key that names no entry of the workload, an entry whose database runs no migrations, a `path` that is missing or over the upload limit, and `migrations` on a workload with no `dbBranches`.
 * Services that point at the same entry share one branch, so give them the same `migrations`. `mirrord up` starts them together, and when their migrations differ, one session can end up with another's, as [Schema Migrations](db-branching/migrations.md#how-it-works) describes.
-* A service whose `config_patch` sets `feature.db_branches` to `"*"` or a list of entry ids still gets its `migrations` on those branches. `migrations` is ignored, with a message, for a service that requests no DB branches, whose `config_patch` defines `feature.db_branches` inline, or whose request sets `migrations` itself.
+* A service whose `config_patch` sets `feature.db_branches` to `"*"` or a list of entry ids still gets its `migrations` on those branches. `migrations` is ignored, with a message, for a service that requests no DB branches, whose `config_patch` defines `feature.db_branches` inline, or whose request sets `migrations` itself. The same goes for a request the run drops because the operator can't serve it. When the run drops one because an entry's engine is turned off, the keys of `migrations` are still checked against the entries, but not their files.
 
 A single session asks for the same with `migrations` next to `entries` in `feature.db_branches`, where `copy` can be left out. There a relative `path` resolves against the directory the session runs in:
 

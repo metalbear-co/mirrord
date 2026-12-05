@@ -175,9 +175,11 @@ pub enum SqlBranchMigrationsConfig {
     Flyway {
         /// Local directory holding the migration files.
         ///
-        /// A relative path is resolved against the directory the session runs in, which for a
-        /// `mirrord up` service is its `run.directory` when set. In `services.<name>.migrations`
-        /// of `mirrord-up.yaml`, it is resolved against the directory of that file instead.
+        /// A relative path is resolved against the directory the session runs in. For a `mirrord
+        /// up` service that is its `run.directory` when set. `mirrord preview up` and `mirrord
+        /// preview sync` don't use `run`, so there it is the directory they are run from. In
+        /// `services.<name>.migrations` of `mirrord-up.yaml`, it is resolved against the directory
+        /// of that file instead.
         /// Mutually exclusive with `locations`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<PathBuf>,
@@ -195,9 +197,11 @@ pub enum SqlBranchMigrationsConfig {
     Liquibase {
         /// Local directory holding the changelog files.
         ///
-        /// A relative path is resolved against the directory the session runs in, which for a
-        /// `mirrord up` service is its `run.directory` when set. In `services.<name>.migrations`
-        /// of `mirrord-up.yaml`, it is resolved against the directory of that file instead.
+        /// A relative path is resolved against the directory the session runs in. For a `mirrord
+        /// up` service that is its `run.directory` when set. `mirrord preview up` and `mirrord
+        /// preview sync` don't use `run`, so there it is the directory they are run from. In
+        /// `services.<name>.migrations` of `mirrord-up.yaml`, it is resolved against the directory
+        /// of that file instead.
         /// Mutually exclusive with `search_path`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<PathBuf>,
@@ -491,15 +495,26 @@ impl IamAuthConfig {
 /// ```
 ///
 /// Every entry, with the `orders-pg` entry running these migrations instead of its own (any
-/// flavor of [`feature.db_branches[].migrations`](#feature-db_branches-sql-migrations)). When the
-/// workload has exactly one SQL entry, `migrations` can be the migrations object itself, without
-/// the entry id:
+/// flavor of [`feature.db_branches[].migrations`](#feature-db_branches-sql-migrations)):
 /// ```json
 /// {
 ///   "feature": {
 ///     "db_branches": {
 ///       "entries": "*",
 ///       "migrations": { "orders-pg": { "flavor": "flyway", "path": "./migrations" } }
+///     }
+///   }
+/// }
+/// ```
+///
+/// When the workload has exactly one SQL entry, `migrations` can be the migrations object
+/// itself, without the entry id:
+/// ```json
+/// {
+///   "feature": {
+///     "db_branches": {
+///       "entries": "*",
+///       "migrations": { "flavor": "flyway", "path": "./migrations" }
 ///     }
 ///   }
 /// }

@@ -958,7 +958,7 @@
               }
             },
             "path": {
-              "description": "Local directory holding the migration files.\n\nA relative path is resolved against the directory the session runs in, which for a\n`mirrord up` service is its `run.directory` when set. In `services.<name>.migrations`\nof `mirrord-up.yaml`, it is resolved against the directory of that file instead.\nMutually exclusive with `locations`.",
+              "description": "Local directory holding the migration files.\n\nA relative path is resolved against the directory the session runs in. For a `mirrord\nup` service that is its `run.directory` when set. `mirrord preview up` and `mirrord\npreview sync` don't use `run`, so there it is the directory they are run from. In\n`services.<name>.migrations` of `mirrord-up.yaml`, it is resolved against the directory\nof that file instead.\nMutually exclusive with `locations`.",
               "type": [
                 "string",
                 "null"
@@ -990,7 +990,7 @@
               ]
             },
             "path": {
-              "description": "Local directory holding the changelog files.\n\nA relative path is resolved against the directory the session runs in, which for a\n`mirrord up` service is its `run.directory` when set. In `services.<name>.migrations`\nof `mirrord-up.yaml`, it is resolved against the directory of that file instead.\nMutually exclusive with `search_path`.",
+              "description": "Local directory holding the changelog files.\n\nA relative path is resolved against the directory the session runs in. For a `mirrord\nup` service that is its `run.directory` when set. `mirrord preview up` and `mirrord\npreview sync` don't use `run`, so there it is the directory they are run from. In\n`services.<name>.migrations` of `mirrord-up.yaml`, it is resolved against the directory\nof that file instead.\nMutually exclusive with `search_path`.",
               "type": [
                 "string",
                 "null"

@@ -28,7 +28,9 @@ use mirrord_operator::{
         NoClientCert, OperatorApi,
         error::OperatorApiError,
         required_branching_feature,
-        split_config_branches::{MigrationPaths, apply_resolved_entries, entry_copy_modes},
+        split_config_branches::{
+            MigrationPaths, apply_resolved_entries, entries_with_migrations, entry_copy_modes,
+        },
     },
     crd::NewOperatorFeature,
 };
@@ -331,14 +333,7 @@ pub(super) async fn check_db_branches(
             let response = api
                 .lookup_split_config_db_branches(&service.config, request)
                 .await?;
-            // The session applies the answer to its config the same way. Applied to a copy
-            // here, it rejects what the session would (e.g. an env override clashing with a
-            // branch's connection variable), before any session starts.
-            let (resolved, _) = apply_resolved_entries(
-                &mut service.config.clone(),
-                &response,
-                MigrationPaths::AbsoluteOnly,
-            )?;
+            let resolved = entries_with_migrations(&response, &service.config)?;
             Ok::<_, OperatorApiError>((response, resolved))
         }
     }))
@@ -441,6 +436,20 @@ pub(super) async fn check_db_branches(
             drop_or_fail(service, Unservable::Unsupported(feature))?;
             continue;
         }
+
+        // The session applies the answer to its config the same way. Applied to a copy here, it
+        // rejects what the session would (an env override clashing with a branch's connection
+        // variable, the service's own `migrations`), before any session starts. It runs after
+        // the drop above, so a dropped request's `migrations` are ignored, not checked.
+        apply_resolved_entries(
+            &mut service.config.clone(),
+            &response,
+            MigrationPaths::AbsoluteOnly,
+        )
+        .map_err(|error| UpCliError::DbBranches {
+            service: service.service_name.clone(),
+            error: Box::new(error.into()),
+        })?;
 
         for entry in &resolved.entries {
             if let (Some(branch), Some(mode)) = (
