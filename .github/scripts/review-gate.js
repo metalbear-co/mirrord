@@ -18,7 +18,7 @@ const GREPTILE_VERDICT = /<!-- greptile_confidence_score:(\d) -->\s*<sub>.*\/com
 // lists no findings, otherwise only as its review mode.
 const QODO_SKIPPED = /Qodo did not complete this review|(Review mode: <code>|Review updated until commit ).*Skipped<\/code>/
 // The severity badge on a finding: Greptile uses P0 to P3 plus security, Qodo High to Low.
-const BLOCKING = /alt="(P0|P1|security)"|badge\/(High|Medium)-/
+const BLOCKING = /alt="(P0|P1|security)"|badge\/(?!Low-)/
 const HARMLESS = /alt="P[23]"|badge\/Low-/
 // The accounts of AI tools that commits credit as co-authors.
 const AI = /^(claude|cursoragent)$|\[bot\]$/
@@ -33,6 +33,7 @@ module.exports = async ({ github, context, core }) => {
   if (pr.state !== 'open') return core.info('Not open; nothing to do.')
   if (pr.head.repo?.full_name !== pr.base.repo.full_name) return core.info('From a fork, which always needs a human review.')
 
+  // Outside the try: without this list the gate cannot withdraw an approval, so the run must fail.
   const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 })
   let reasons
   try {
@@ -41,10 +42,6 @@ module.exports = async ({ github, context, core }) => {
     reasons = [`the gate could not evaluate it: ${error.message}`]
   }
   const cleared = reasons.length === 0
-  // Kept out of the job log, where a file name could hold a workflow command.
-  const verdict = cleared
-    ? 'This pull request could be approved on the AI reviews alone.'
-    : `This pull request needs a human review:\n- ${reasons.join('\n- ')}`
 
   // An approval by the gate stands only for the head commit, while that commit is cleared,
   // in enforce mode. Every run withdraws the others with the workflow token, so withdrawing
@@ -62,19 +59,19 @@ module.exports = async ({ github, context, core }) => {
   // Names the commit for the workflow's approve step.
   if (enforce && cleared && !approvals.some(stands)) core.setOutput('approve', pr.head.sha)
 
-  // Neutral never blocks a merge. In shadow mode the title is the same for every verdict,
-  // so the check steers no reviewer; the verdict is on the details page and in the external id.
+  // Neutral never blocks a merge. In shadow mode the title is the same for every verdict, so the
+  // check steers no reviewer; the verdict is on the details page and in the external id. It stays
+  // out of the job log, where a file name in it could pass for a workflow command.
   await github.rest.checks.create({
     owner, repo, name: 'Review gate', head_sha: pr.head.sha, status: 'completed', conclusion: 'neutral',
     external_id: `pr=${number};cleared=${cleared ? 1 : 0}`,
     output: {
       title: !enforce ? 'shadow mode, see details' : cleared ? 'cleared on the AI reviews' : 'needs a human review',
-      summary: verdict,
+      summary: cleared ? 'This pull request could be approved on the AI reviews alone.' : `This pull request needs a human review:\n- ${reasons.join('\n- ')}`,
     },
   })
 }
 
-/** The workflow's last step: approves the commit the gate named. */
 module.exports.approve = async ({ github, context }, commit) => {
   const { owner, repo, number } = context.issue
   await github.rest.pulls.createReview({
@@ -83,36 +80,34 @@ module.exports.approve = async ({ github, context }, commit) => {
   })
 }
 
-/** Everything `judge` needs, read from the GitHub API. */
 async function collect(github, { owner, repo, pr }) {
   const all = (method, key = 'pull_number') => github.paginate(method, { owner, repo, [key]: pr.number, per_page: 100 })
   const { repository: { pullRequest: { commits, comments } } } = await github.graphql(
     `query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-      commits(first: 100) { nodes { commit { authors(first: 100) { nodes { user { login } } } } } }
+      commits(first: 100) { totalCount nodes { commit { authors(first: 100) { totalCount nodes { user { login } } } } } }
       comments(first: 100) { totalCount nodes {
         author { __typename login } body
-        edits: userContentEdits(first: 100) { totalCount nodes { editor { __typename login } } }
+        edits: userContentEdits(first: 100) { totalCount nodes { editor { login } } }
         oldest: userContentEdits(last: 1) { nodes { diff } }
       } }
     } } }`,
     { owner, repo, number: pr.number })
-  // A bot's comments that nobody else ever edited: their text now, and as first posted.
   // The type matters because a person's account can carry the same login as an app.
-  const commentsBy = (login) => {
-    const isBot = (actor) => actor?.__typename === 'Bot' && actor.login === login
-    return comments.nodes
-      .filter(({ author, edits }) => isBot(author) && edits.totalCount === edits.nodes.length && edits.nodes.every((e) => isBot(e.editor)))
-      .map(({ body, edits, oldest }) => ({ body, original: edits.totalCount ? oldest.nodes[0].diff ?? '' : body }))
-  }
+  const botComments = comments.nodes.filter(({ author }) => author?.__typename === 'Bot' && [GREPTILE, QODO].includes(author.login))
+  // Their text now, and as first posted.
+  const commentsBy = (login) => botComments.filter(({ author }) => author.login === login)
+    .map(({ body, edits, oldest }) => ({ body, original: edits.totalCount ? oldest.nodes[0].diff ?? '' : body }))
   // Whoever opened the pull request, and the authors and co-authors of its commits. An AI tool
   // may be a co-author, but not the author.
   const credited = commits.nodes.flatMap(({ commit }) => commit.authors.nodes.map(({ user }) => user?.login).filter((login, i) => i === 0 || !AI.test(login)))
   const canWrite = async (username) => username && ['admin', 'write'].includes((await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username })).data.permission)
   const files = await all(github.rest.pulls.listFiles)
+  // GitHub caps how much it lists.
+  const whole = ({ totalCount, nodes }) => nodes.length === totalCount
   return {
     pr,
-    // GitHub caps how much it lists.
-    complete: commits.nodes.length === pr.commits && comments.nodes.length === comments.totalCount && files.length === pr.changed_files,
+    complete: [commits, comments, ...commits.nodes.map(({ commit }) => commit.authors), ...botComments.map(({ edits }) => edits)].every(whole) && files.length === pr.changed_files,
+    tampered: botComments.some(({ author, edits }) => edits.nodes.some(({ editor }) => editor?.login !== author.login)),
     authorsCanWrite: (await Promise.all([...new Set([pr.user.login, ...credited])].map(canWrite))).every(Boolean),
     // Closing a pull request and opening another from the same branch would start its history over.
     abandoned: (await github.paginate(github.rest.pulls.list, { owner, repo, state: 'closed', head: `${owner}:${pr.head.ref}`, per_page: 100 })).some((earlier) => !earlier.merged_at),
@@ -125,8 +120,7 @@ async function collect(github, { owner, repo, pr }) {
   }
 }
 
-/** The reasons this pull request needs a human review; none means it is cleared. Pure: no I/O. */
-function judge({ pr, complete, authorsCanWrite, abandoned, events, reviews, files, greptile, qodo, findings }, policy) {
+function judge({ pr, complete, tampered, authorsCanWrite, abandoned, events, reviews, files, greptile, qodo, findings }, policy) {
   // Events are the pull request's history, so these rules never clear: a human-review label
   // still counts after it is removed, and a request for changes after it is dismissed.
   const happened = (event, also = () => true) => events.some((e) => e.event === event && also(e))
@@ -168,7 +162,7 @@ function judge({ pr, complete, authorsCanWrite, abandoned, events, reviews, file
     [abandoned, 'an earlier pull request from the same branch was closed without merging'],
     [happened('labeled', (e) => e.label.name === policy.humanLabel), `someone asked for a human review with the \`${policy.humanLabel}\` label`],
     [reviews.some((r) => person(r.user) && r.state === 'CHANGES_REQUESTED') || happened('review_dismissed', (e) => person(e.actor)), 'a person requested changes or dismissed a review'],
-    [happened('comment_deleted'), 'a comment on it was deleted'],
+    [tampered || happened('comment_deleted'), 'someone deleted a comment on it or edited one by the bots'],
     [!complete, 'GitHub did not list all of its commits, files and comments'],
     [protectedFiles.length, `it touches a protected path: ${list(protectedFiles)}`],
     [opaque.length, `it changes files with no visible diff: ${list(opaque)}`],
