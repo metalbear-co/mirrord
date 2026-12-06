@@ -25,7 +25,7 @@ This feature is available to users on the Enterprise pricing plan.
 * An image that can run your code. By default, the preview runs the image of the target's container, so that image needs the tools that your `prepare` and `run` commands use, such as `node` and `npm`.
 * One preview pod per cluster. Leave `feature.preview.replicas`, the number of preview pods, at `1`, the default.
 * A target other than a CronJob.
-* On a [multi-cluster](../using-mirrord/multi-cluster-setup.md) operator, mirrord `3.294.0` or later, and mirrord operator `3.241.0` or later with operator Helm chart `3.241.0` or later on the Primary and on the Default cluster, which runs the preview pod that your code is synced to. The requirements above apply to that cluster. In the `replicas` preview mode, the preview's pods on the other workload clusters get the code from that pod: see [Code Sync in Multi-Cluster](../using-mirrord/multi-cluster.md#code-sync-in-multi-cluster) for what those clusters need.
+* On a [multi-cluster](../using-mirrord/multi-cluster-setup.md) operator, mirrord `3.295.0` or later, and mirrord operator `3.241.0` or later with operator Helm chart `3.241.0` or later on the Primary and on the Default cluster, which runs the preview pod that your code is synced to. The requirements above apply to that cluster. In the `replicas` preview mode, the preview's pods on the other workload clusters get the code from that pod: see [Code Sync in Multi-Cluster](../using-mirrord/multi-cluster.md#code-sync-in-multi-cluster) for what those clusters need.
 
 ## Examples
 
