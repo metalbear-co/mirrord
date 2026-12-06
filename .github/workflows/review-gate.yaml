@@ -18,14 +18,13 @@ name: Review gate
 on:
   # Greptile and Qodo end a review by posting or editing a summary comment.
   issue_comment:
-    types: [created, edited]
-  # What can make an approval wrong after it was given. Entering the merge queue starts a last
-  # check, though the merge does not wait for it.
+    types: [created, edited, deleted]
+  # What else can change the verdict. Entering the merge queue starts a last check, though the
+  # merge does not wait for it.
   pull_request:
-    types: [synchronize, reopened, ready_for_review, labeled, enqueued]
-  # A person taking back an approval.
+    types: [synchronize, edited, labeled, converted_to_draft, ready_for_review, reopened, enqueued]
   pull_request_review:
-    types: [dismissed]
+    types: [submitted, dismissed]
 
 permissions:
   contents: read
@@ -38,8 +37,8 @@ jobs:
   gate:
     if: >-
       github.event.pull_request
-      || (github.event.issue.pull_request
-      && contains(fromJSON('["greptile-apps[bot]", "qodo-code-review[bot]"]'), github.event.comment.user.login))
+      || (github.event.issue.pull_request && (github.event.action == 'deleted'
+      || contains(fromJSON('["greptile-apps[bot]", "qodo-code-review[bot]"]'), github.event.comment.user.login)))
     runs-on: ubuntu-24.04
     # A hung run would hold up every run that waits behind it.
     timeout-minutes: 10
