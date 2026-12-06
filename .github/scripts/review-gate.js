@@ -53,7 +53,7 @@ async function collect(github, { owner, repo, pr }) {
   const { repository: { pullRequest: { commits, comments } } } = await github.graphql(
     `query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
       commits(first: 100) { nodes { commit { authors(first: 100) { nodes { user { login } } } } } }
-      comments(first: 100) { nodes {
+      comments(first: 100) { totalCount nodes {
         author { __typename login } body
         edits: userContentEdits(first: 100) { totalCount nodes { editor { __typename login } } }
         oldest: userContentEdits(last: 1) { nodes { diff } }
@@ -72,13 +72,15 @@ async function collect(github, { owner, repo, pr }) {
   // may be a co-author, but not the author.
   const credited = commits.nodes.flatMap(({ commit }) => commit.authors.nodes.map(({ user }) => user?.login).filter((login, i) => i === 0 || !AI.test(login)))
   const canWrite = async (username) => username && ['admin', 'write'].includes((await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username })).data.permission)
+  const files = await all(github.rest.pulls.listFiles)
   return {
     pr,
-    commits: commits.nodes,
+    // GitHub caps how much it lists.
+    complete: commits.nodes.length === pr.commits && comments.nodes.length === comments.totalCount && files.length === pr.changed_files,
     authorsCanWrite: (await Promise.all([...new Set([pr.user.login, ...credited])].map(canWrite))).every(Boolean),
     events: await all(github.rest.issues.listEvents, 'issue_number'),
     reviews: await all(github.rest.pulls.listReviews),
-    files: await all(github.rest.pulls.listFiles),
+    files,
     greptile: commentsBy(GREPTILE),
     qodo: commentsBy(QODO),
     // The comment that opens each review thread of a bot.
@@ -87,7 +89,7 @@ async function collect(github, { owner, repo, pr }) {
 }
 
 /** The reasons this pull request needs a human review; none means it is cleared. Pure: no I/O. */
-function judge({ pr, commits, authorsCanWrite, events, reviews, files, greptile, qodo, findings }, policy) {
+function judge({ pr, complete, authorsCanWrite, events, reviews, files, greptile, qodo, findings }, policy) {
   // Events are the pull request's history, so these rules never clear: a human-review label
   // still counts after it is removed, and a request for changes after it is dismissed.
   const happened = (event, also = () => true) => events.some((e) => e.event === event && also(e))
@@ -123,7 +125,7 @@ function judge({ pr, commits, authorsCanWrite, events, reviews, files, greptile,
     [happened('labeled', (e) => e.label.name === policy.humanLabel), `someone asked for a human review with the \`${policy.humanLabel}\` label`],
     [reviews.some((r) => person(r.user) && r.state === 'CHANGES_REQUESTED') || happened('review_dismissed', (e) => person(e.actor)), 'a person requested changes or dismissed a review'],
     [happened('comment_deleted'), 'a comment on it was deleted'],
-    [commits.length !== pr.commits || files.length !== pr.changed_files, 'GitHub did not list all of its commits and files'],
+    [!complete, 'GitHub did not list all of its commits, files and comments'],
     [protectedFiles.length, `it touches a protected path: ${list(protectedFiles)}`],
     [opaque.length, `it changes files with no visible diff: ${list(opaque)}`],
     [lines > policy.maxLines, `it changes ${lines} lines; the limit is ${policy.maxLines}`],
