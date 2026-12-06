@@ -1119,6 +1119,13 @@ pub enum NewOperatorFeature {
     /// reports its default wake timeout in [`MirrordOperatorSpec::preview_wake_timeout`].
     PreviewWake,
 
+    /// Serves `previewsessions` under its own API group
+    /// ([`preview::PREVIEW_SESSIONS_ROUTE_GROUP_VERSION`]): a pass-through to the
+    /// `PreviewSession` resource that checks the caller's RBAC on it and records the creator in
+    /// [`preview::PreviewSessionSpec::owner`]. The CLI then manages preview sessions through the
+    /// operator, which is the only way a CLI logged in through SSO reaches them.
+    PreviewSessionRoutes,
+
     /// This operator's `PreviewSession` CRD carries `spec.dbBranching.genericBranchNames`, and
     /// the operator points a preview's connection env at those branches. An older CRD drops the
     /// field, so the preview would silently keep the source database, and the stored spec would
@@ -1212,6 +1219,7 @@ impl NewOperatorFeature {
             | Self::PreviewCodeSyncReplicas
             | Self::PreviewSpecResources
             | Self::PreviewWake
+            | Self::PreviewSessionRoutes
             | Self::PreviewGenericDbBranches => Some("feature.preview"),
             Self::LabelTargeting
             | Self::ServerlessSessionsManager
@@ -1322,6 +1330,9 @@ impl Display for NewOperatorFeature {
                 "code sync to the replicas of multi-cluster preview environments"
             }
             NewOperatorFeature::PreviewWake => "waking preview environments",
+            NewOperatorFeature::PreviewSessionRoutes => {
+                "preview sessions served by the operator API"
+            }
             NewOperatorFeature::PreviewGenericDbBranches => {
                 "generic DB branches in preview environments"
             }
@@ -1424,7 +1435,8 @@ impl NewOperatorFeature {
             | NewOperatorFeature::PreviewCodeSync
             | NewOperatorFeature::PreviewCodeSyncMultiCluster
             | NewOperatorFeature::PreviewCodeSyncReplicas
-            | NewOperatorFeature::PreviewWake => &["operator.previewEnv"],
+            | NewOperatorFeature::PreviewWake
+            | NewOperatorFeature::PreviewSessionRoutes => &["operator.previewEnv"],
             NewOperatorFeature::SqsQueueSplitting
             | NewOperatorFeature::SqsQueueSplittingDirect
             | NewOperatorFeature::SqsQueueSplittingWithJqFilter => &["operator.sqsSplitting"],
