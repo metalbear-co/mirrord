@@ -29,7 +29,7 @@ use mirrord_operator::client::{
 };
 use mirrord_progress::NullProgress;
 use prettytable::{
-    Table,
+    Cell, Row, Table,
     format::consts::{FORMAT_CLEAN, FORMAT_NO_LINESEP_WITH_TITLE},
     row,
 };
@@ -95,17 +95,23 @@ fn summary_file(dir: &Path, session: Option<&str>) -> io::Result<Option<(PathBuf
     Ok(found)
 }
 
-/// A wait as a person reads it: the unit follows the size, with about three digits.
+/// A wait as a person reads it: the unit follows the size, with about three digits, and past a
+/// minute in minutes and whole seconds.
 fn format_wait(nanos: u64) -> String {
     const MICRO: u64 = 1_000;
     const MILLI: u64 = 1_000_000;
     const SECOND: u64 = 1_000_000_000;
+    const MINUTE: u64 = 60 * SECOND;
 
     match nanos {
         0..MICRO => format!("{nanos} ns"),
         MICRO..MILLI => format!("{:.0} µs", nanos as f64 / MICRO as f64),
         MILLI..SECOND => format!("{:.1} ms", nanos as f64 / MILLI as f64),
-        _ => format!("{:.2} s", nanos as f64 / SECOND as f64),
+        SECOND..MINUTE => format!("{:.2} s", nanos as f64 / SECOND as f64),
+        _ => {
+            let seconds = nanos.saturating_add(SECOND / 2) / SECOND;
+            format!("{} min {} s", seconds / 60, seconds % 60)
+        }
     }
 }
 
@@ -302,13 +308,24 @@ fn millis_as_nanos(millis: u64) -> u64 {
     millis.saturating_mul(1_000_000)
 }
 
-/// A duration the operator measured in milliseconds, which has no finer unit to show.
+/// A duration the operator measured in milliseconds: whole milliseconds as it counted them,
+/// and a larger unit once that reads better. A decimal below a millisecond would claim a
+/// precision the operator never had.
 fn format_millis(millis: u64) -> String {
-    if millis == 0 {
-        "0 ms".to_owned()
+    if millis < 1_000 {
+        format!("{millis} ms")
     } else {
         format_wait(millis_as_nanos(millis))
     }
+}
+
+/// `part` as a whole percentage of `whole`, for a column of shares that reads at a glance.
+/// Empty when there is no whole to compare with.
+fn format_share(part: u64, whole: u64) -> String {
+    if whole == 0 {
+        return String::new();
+    }
+    format!("{}%", part.saturating_mul(100) / whole)
 }
 
 /// The Kubernetes calls of one phase as a table cell: `3 calls, 180 ms`. Empty for a phase the
@@ -317,16 +334,9 @@ fn format_api_calls(calls: Option<&StartApiCalls>) -> String {
     let Some(calls) = calls else {
         return String::new();
     };
-    // Whole milliseconds as the operator counted them, with a larger unit once that reads
-    // better.
-    let total = if calls.total_ms < 1_000 {
-        format!("{} ms", calls.total_ms)
-    } else {
-        format_millis(calls.total_ms)
-    };
     let noun = if calls.count == 1 { "call" } else { "calls" };
 
-    format!("{} {noun}, {total}", calls.count)
+    format!("{} {noun}, {}", calls.count, format_millis(calls.total_ms))
 }
 
 /// Lists the slowest Kubernetes calls of the given phases, the slowest first, each with where
@@ -397,51 +407,105 @@ fn render_session_start(session_start: &SessionStart, output: &mut String) {
         }
     };
 
+    let phases = || connects.iter().flat_map(|connect| &connect.phases);
+    let total_millis = phases().fold(0u64, |total, phase| total.saturating_add(phase.duration_ms));
+    // A session usually starts in one connect. When it took several, the table says which
+    // connect each phase belongs to.
+    let several_connects = connects.len() > 1;
+
     output.push_str(&format!(
-        "\n{SESSION_START_HEADING}\nWhat the operator did before your application could start. \
-        A session connects more than once while it starts, and connect 1 is the first.\n\n"
+        "\n{SESSION_START_HEADING}\nWhat the operator did before your application could start.\n"
     ));
+    output.push_str(&format!("The start took {}.", format_millis(total_millis)));
+    if let Some(slowest) = phases().max_by_key(|phase| phase.duration_ms)
+        && slowest.duration_ms > 0
+    {
+        output.push_str(&format!(
+            " The longest phase was {}",
+            printable(&slowest.name)
+        ));
+        if !slowest.description.is_empty() {
+            output.push_str(&format!(" ({})", printable(&slowest.description)));
+        }
+        output.push_str(&format!(
+            ", {} of it: {}.",
+            format_share(slowest.duration_ms, total_millis),
+            format_millis(slowest.duration_ms),
+        ));
+    }
+    output.push('\n');
+    if several_connects {
+        output.push_str(
+            "The session connected more than once while it started, and connect 1 is the first.\n",
+        );
+    }
+    output.push('\n');
+
+    // The connect's number goes first when there are several, and is left out otherwise.
+    let row = |connect: String, mut cells: Vec<Cell>| {
+        if several_connects {
+            cells.insert(0, Cell::new(&connect));
+        }
+        Row::new(cells)
+    };
+    let right = |text: String| Cell::new(&text).style_spec("r");
 
     let mut table = Table::new();
     table.set_format(*FORMAT_NO_LINESEP_WITH_TITLE);
-    table.set_titles(row![
-        "Connect",
-        "Phase",
-        "What it is",
-        r->"Duration",
-        "Kubernetes calls"
-    ]);
-    let mut total_millis = 0u64;
+    table.set_titles(row(
+        "Connect".to_owned(),
+        vec![
+            Cell::new("Phase"),
+            Cell::new("What it is"),
+            right("Took".to_owned()),
+            right("Share".to_owned()),
+            Cell::new("Kubernetes calls"),
+        ],
+    ));
     for (number, connect) in (1u32..).zip(connects) {
         if connect.phases.is_empty() {
-            table.add_row(row![number, "", "no phase finished yet", "", ""]);
+            table.add_row(row(
+                number.to_string(),
+                vec![
+                    Cell::new(""),
+                    Cell::new("no phase finished yet"),
+                    Cell::new(""),
+                    Cell::new(""),
+                    Cell::new(""),
+                ],
+            ));
         }
         for phase in &connect.phases {
-            total_millis = total_millis.saturating_add(phase.duration_ms);
-            let duration = format_millis(phase.duration_ms);
-            table.add_row(row![
-                number,
-                printable(&phase.name),
-                printable(&phase.description),
-                r->if phase.failed {
-                    format!("{duration} (did not finish)")
-                } else {
-                    duration
-                },
-                format_api_calls(phase.api_calls.as_ref()),
-            ]);
+            let took = format_millis(phase.duration_ms);
+            table.add_row(row(
+                number.to_string(),
+                vec![
+                    Cell::new(&printable(&phase.name)),
+                    Cell::new(&printable(&phase.description)),
+                    right(if phase.failed {
+                        format!("{took} (did not finish)")
+                    } else {
+                        took
+                    }),
+                    right(format_share(phase.duration_ms, total_millis)),
+                    Cell::new(&format_api_calls(phase.api_calls.as_ref())),
+                ],
+            ));
         }
     }
-    table.add_row(row!["all", "", "", r->format_millis(total_millis), ""]);
+    table.add_row(row(
+        String::new(),
+        vec![
+            Cell::new("total"),
+            Cell::new(""),
+            right(format_millis(total_millis)),
+            Cell::new(""),
+            Cell::new(""),
+        ],
+    ));
     output.push_str(&table.to_string());
 
-    render_slowest_api_calls(
-        connects
-            .iter()
-            .flat_map(|connect| &connect.phases)
-            .map(|phase| (phase, phase.name.clone())),
-        output,
-    );
+    render_slowest_api_calls(phases().map(|phase| (phase, phase.name.clone())), output);
 }
 
 /// The part of a multi-cluster session start that one cluster's operator did.
@@ -1177,6 +1241,14 @@ mod tests {
         assert_eq!(format_wait(85_400), "85 µs");
         assert_eq!(format_wait(12_340_000), "12.3 ms");
         assert_eq!(format_wait(1_700_000_000), "1.70 s");
+        assert_eq!(format_wait(59_994_000_000), "59.99 s");
+        assert_eq!(format_wait(72_824_000_000), "1 min 13 s");
+        assert_eq!(
+            format_millis(7),
+            "7 ms",
+            "the operator counts whole milliseconds"
+        );
+        assert_eq!(format_millis(1_293), "1.29 s");
     }
 
     #[test]
@@ -1337,6 +1409,18 @@ mod tests {
             start < application,
             "the session starts before its application runs"
         );
+        assert_eq!(
+            lines_after(
+                &rendered,
+                "What the operator did before your application could start.",
+                2
+            ),
+            [
+                "The start took 1 min 14 s. The longest phase was queue_splits, 98% of it: 1 min \
+                 13 s.",
+                "The session connected more than once while it started, and connect 1 is the first.",
+            ]
+        );
         let rows = table_rows(&rendered);
         assert_eq!(
             rows.get(..6),
@@ -1346,7 +1430,8 @@ mod tests {
                         "Connect",
                         "Phase",
                         "What it is",
-                        "Duration",
+                        "Took",
+                        "Share",
                         "Kubernetes calls"
                     ],
                     vec![
@@ -1354,34 +1439,40 @@ mod tests {
                         "target_lookup",
                         "finding the target",
                         "1.29 s",
+                        "1%",
                         "3 calls, 180 ms"
                     ],
                     vec![
                         "1",
                         "warp_drive_spinup",
                         "spinning up the warp drive",
-                        "7.0 ms",
+                        "7 ms",
+                        "0%",
                         "1 call, 4 ms"
                     ],
                     vec![
                         "1",
                         "queue_splits",
                         "",
-                        "72.82 s (did not finish)",
+                        "1 min 13 s (did not finish)",
+                        "98%",
                         "40 calls, 2.30 s"
                     ],
-                    vec!["2", "agent_reused", "", "0 ms", ""],
-                    vec!["3", "", "no phase finished yet", "", ""],
+                    vec!["2", "agent_reused", "", "0 ms", "0%", ""],
+                    vec!["3", "", "no phase finished yet", "", "", ""],
                 ]
                 .as_slice()
             )
         );
-        assert_eq!(rows.get(6), Some(&vec!["all", "", "", "74.12 s", ""]));
+        assert_eq!(
+            rows.get(6),
+            Some(&vec!["", "total", "", "1 min 14 s", "", ""])
+        );
         assert_eq!(
             lines_after(&rendered, "Slowest Kubernetes calls:", 2),
             [
-                "900.0 ms LIST /apis/queues.mirrord.metalbear.co/v1alpha/* (queue_splits)",
-                "62.0 ms GET /apis/apps/v1/namespaces/*/deployments/* (target_lookup)",
+                "900 ms LIST /apis/queues.mirrord.metalbear.co/v1alpha/* (queue_splits)",
+                "62 ms GET /apis/apps/v1/namespaces/*/deployments/* (target_lookup)",
             ],
             "the slowest first, each with its phase; a phase without a slowest call adds none"
         );
@@ -1408,6 +1499,18 @@ mod tests {
 
         assert!(rendered.contains("| Kubernetes calls |"), "{rendered}");
         assert!(!rendered.contains("Slowest Kubernetes calls"), "{rendered}");
+        assert_eq!(
+            table_rows(&rendered).first(),
+            Some(&vec![
+                "Phase",
+                "What it is",
+                "Took",
+                "Share",
+                "Kubernetes calls"
+            ]),
+            "a start in one connect has no column to tell connects apart"
+        );
+        assert!(!rendered.contains("connected more than once"), "{rendered}");
     }
 
     /// On a session that runs on several clusters, the timeline has the calls of each step and
@@ -1484,9 +1587,9 @@ mod tests {
         assert_eq!(
             lines_after(&rendered, "Slowest Kubernetes calls:", 4),
             [
-                "400.0 ms POST /api/v1/namespaces/*/pods (eu-west, agent_create)",
-                "62.0 ms GET /api/v1/namespaces/*/pods/* (eu-west, agent_wait_ready)",
-                "30.0 ms GET /api/v1/namespaces/* (us-east, target_lookup)",
+                "400 ms POST /api/v1/namespaces/*/pods (eu-west, agent_create)",
+                "62 ms GET /api/v1/namespaces/*/pods/* (eu-west, agent_wait_ready)",
+                "30 ms GET /api/v1/namespaces/* (us-east, target_lookup)",
                 "",
             ],
             "three of the four, and then the list ends"

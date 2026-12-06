@@ -114,25 +114,26 @@ Session:  5E1D5B32275A0332 (deployment/sqs-consumer, mirrord 3.292.0)
 Started:  2026-11-25T01:11:54Z
 
 Session start
-What the operator did before your application could start. A session connects more than once while it starts, and connect 1 is the first.
+What the operator did before your application could start.
+The start took 1 min 18 s. The longest phase was queue_splits (waiting for the queue split to be ready), 93% of it: 1 min 13 s.
 
-+---------+---------------------+--------------------------------------------------------+----------+------------------+
-| Connect | Phase               | What it is                                             | Duration | Kubernetes calls |
-+---------+---------------------+--------------------------------------------------------+----------+------------------+
-| 1       | target_lookup       | finding the target and checking your permissions on it |   1.29 s | 3 calls, 180 ms  |
-| 1       | config_and_policies | reading the configuration and policies of the target   | 686.0 ms | 5 calls, 410 ms  |
-| 1       | session_acquire     | registering the session                                | 977.0 ms | 2 calls, 95 ms   |
-| 1       | queue_splits        | waiting for the queue split to be ready                |  72.82 s | 41 calls, 2.30 s |
-| 1       | agent_create        | creating the agent                                     | 705.0 ms | 1 call, 48 ms    |
-| 1       | agent_wait_ready    | waiting for the agent to start and accept connections  |   1.45 s |                  |
-| 1       | agent_connect       | connecting to the agent                                | 177.0 ms |                  |
-| all     |                     |                                                        |  78.11 s |                  |
-+---------+---------------------+--------------------------------------------------------+----------+------------------+
++---------------------+--------------------------------------------------------+------------+-------+------------------+
+| Phase               | What it is                                             |       Took | Share | Kubernetes calls |
++---------------------+--------------------------------------------------------+------------+-------+------------------+
+| target_lookup       | finding the target and checking your permissions on it |     1.29 s |    1% | 3 calls, 180 ms  |
+| config_and_policies | reading the configuration and policies of the target   |     686 ms |    0% | 5 calls, 410 ms  |
+| session_acquire     | registering the session                                |     977 ms |    1% | 2 calls, 95 ms   |
+| queue_splits        | waiting for the queue split to be ready                | 1 min 13 s |   93% | 41 calls, 2.30 s |
+| agent_create        | creating the agent                                     |     705 ms |    0% | 1 call, 48 ms    |
+| agent_wait_ready    | waiting for the agent to start and accept connections  |     1.45 s |    1% |                  |
+| agent_connect       | connecting to the agent                                |     177 ms |    0% |                  |
+| total               |                                                        | 1 min 18 s |       |                  |
++---------------------+--------------------------------------------------------+------------+-------+------------------+
 
 Slowest Kubernetes calls:
- 310.0 ms  PATCH /apis/apps/v1/namespaces/*/deployments/*                                 (queue_splits)
- 190.0 ms  LIST /apis/policies.mirrord.metalbear.co/v1alpha/namespaces/*/mirrordpolicies  (config_and_policies)
-  62.0 ms  GET /apis/apps/v1/namespaces/*/deployments/*                                   (target_lookup)
+ 310 ms  PATCH /apis/apps/v1/namespaces/*/deployments/*                                 (queue_splits)
+ 190 ms  LIST /apis/policies.mirrord.metalbear.co/v1alpha/namespaces/*/mirrordpolicies  (config_and_policies)
+  62 ms  GET /apis/apps/v1/namespaces/*/deployments/*                                   (target_lookup)
 
 Application calls
 What your application waited on mirrord for. Updated 2026-11-25T01:13:40Z (1s ago).
@@ -169,6 +170,8 @@ How long your application took to answer the requests mirrord sent it.
 ```
 
 **Phase:** the operator's own name for a step, with a few words on what it is. A phase the session did not need is not listed.
+
+**Took / Share:** how long a phase took, and its part of the whole start. The line above the table names the longest phase, which is where to look first. A phase marked "did not finish" is the one the start stopped in. When the session connected more than once while it started, a **Connect** column says which connect each phase belongs to.
 
 **Kubernetes calls:** how many requests the operator made to the Kubernetes API during a phase, and how long they took together. The slowest of them are listed under the table with the phase they belong to. Names in a request are replaced by `*`, so the list shows which kind of object was slow, not which one. The column is empty for a phase that made no call, and for an operator that does not count them yet.
 
