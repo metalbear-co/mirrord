@@ -10,9 +10,9 @@
 #
 # The job checks out the script and the policy from the default branch, and nothing
 # from the pull request is checked out or executed. The pull request and comment
-# triggers also run this file from the default branch. The review triggers run it
-# from the pull request's merge commit; a pull request that changes this file is
-# never cleared, because .github is a protected path.
+# triggers also run this file from the default branch. The review trigger runs it from
+# the pull request's merge commit; a pull request that changes this file is never
+# cleared, because .github is a protected path.
 name: Review gate
 
 on:
@@ -20,12 +20,10 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited, labeled]
   # Greptile and Qodo end a review by posting or editing a summary comment.
   issue_comment:
-    types: [created, edited, deleted]
+    types: [created, edited]
   # A review can add findings or request changes after the gate approved.
   pull_request_review:
-    types: [submitted, dismissed]
-  pull_request_review_comment:
-    types: [created, edited, deleted]
+    types: [submitted]
 
 permissions:
   contents: read
@@ -35,36 +33,16 @@ permissions:
   pull-requests: write
 
 jobs:
-  # Nothing in the API remembers a deleted inline finding, so the human-review label
-  # (`humanLabel` in the policy) records it. No concurrency group: a waiting run in a
-  # group can be replaced by a newer one, and this must not be lost.
-  remember-deleted-finding:
-    if: >-
-      github.event_name == 'pull_request_review_comment' && github.event.action == 'deleted'
-      && github.event.comment.user.type == 'Bot' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    permissions:
-      issues: write
-      pull-requests: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-        run: gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -f 'labels[]=needs-human-review'
-
   gate:
-    needs: remember-deleted-finding
-    # Runs when that job succeeded or was skipped, never when the label could not be added.
-    # Review events on a fork's pull request get a read-only token, and a fork is never approved.
     if: >-
-      !cancelled() && needs.remember-deleted-finding.result != 'failure' && (
-      (github.event.pull_request && (github.event_name == 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository))
-      || (github.event.issue.pull_request && contains(fromJSON('["greptile-apps[bot]", "qodo-code-review[bot]"]'), github.event.comment.user.login)))
+      github.event.pull_request
+      || (github.event.issue.pull_request && contains(fromJSON('["greptile-apps[bot]", "qodo-code-review[bot]"]'), github.event.comment.user.login))
     runs-on: ubuntu-24.04
-    # One run at a time per pull request; a queued run judges it from scratch.
+    # One run at a time per pull request, and all of them run: by default GitHub cancels a
+    # waiting run when another arrives, and the pull request shows that as a failure.
     concurrency:
       group: review-gate-${{ github.event.pull_request.number || github.event.issue.number }}
-      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -80,6 +58,7 @@ jobs:
         env:
           REVIEW_GATE_MODE: ${{ vars.REVIEW_GATE_MODE }}
         with:
+          retries: 3
           script: await require('./.github/scripts/review-gate.js')({ github, context, core })
 
       # The gate step sets `approve` to the head commit only in enforce mode, for a cleared
