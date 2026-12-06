@@ -25,6 +25,8 @@ jobs:
       github.event.issue.pull_request
       && contains(fromJSON('["greptile-apps[bot]", "qodo-code-review[bot]"]'), github.event.comment.user.login)
     runs-on: ubuntu-24.04
+    # A hung run would hold up every run that waits behind it.
+    timeout-minutes: 10
     # One run at a time per pull request, and all of them run: by default GitHub cancels a
     # waiting run when another arrives.
     concurrency:
