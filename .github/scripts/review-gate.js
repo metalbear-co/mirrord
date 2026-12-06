@@ -1,11 +1,11 @@
 // Review gate: does this pull request qualify for approval on the AI reviews alone?
-// The answer is posted as a neutral "Review gate" check. In enforce mode a cleared
-// pull request is also approved by the cubby-mb app; in shadow mode nothing else
-// happens. The policy (limits and path lists) is .github/review-gate.json.
+// The answer is posted as a neutral "Review gate" check. In enforce mode the cubby-mb app
+// also approves a cleared pull request. In both modes, an approval by the gate that no
+// longer holds is withdrawn. The policy (limits and path lists) is .github/review-gate.json.
 //
-// `collect` reads the pull request through the GitHub API, `judge` turns what it read
-// into the list of reasons a human review is needed (empty means cleared), and the
-// export posts the check and withdraws approvals that no longer hold. `approve` is the
+// `collect` reads the pull request through the GitHub API, `judge` turns what it read into
+// the list of reasons a human review is needed (empty means cleared), and the export posts
+// the check, withdraws approvals and names the commit to approve. `approve` is the
 // workflow's last step. No code from the pull request runs here.
 'use strict'
 
@@ -14,6 +14,9 @@ const QODO = 'qodo-code-review'
 // Greptile's summary comment ends with its confidence that the change is safe to merge,
 // 0 to 5, and the commit it reviewed.
 const GREPTILE_VERDICT = /<!-- greptile_confidence_score:(\d) -->\s*<sub>.*\/commit\/([0-9a-f]{40})\).*<\/sub>\s*$/
+// How Qodo's review comment says that Qodo skipped the latest commit as trivial: in words when it
+// lists no findings, otherwise only as its review mode.
+const QODO_SKIPPED = /Qodo did not complete this review|(Review mode: <code>|Review updated until commit ).*Skipped<\/code>/
 // The severity badge on a finding: Greptile uses P0 to P3 plus security, Qodo High to Low.
 const BLOCKING = /alt="(P0|P1|security)"|badge\/(High|Medium)-/
 const HARMLESS = /alt="P[23]"|badge\/Low-/
@@ -38,10 +41,10 @@ module.exports = async ({ github, context, core }) => {
     reasons = [`the gate could not evaluate it: ${error.message}`]
   }
   const cleared = reasons.length === 0
+  // Kept out of the job log, where a file name could hold a workflow command.
   const verdict = cleared
     ? 'This pull request could be approved on the AI reviews alone.'
     : `This pull request needs a human review:\n- ${reasons.join('\n- ')}`
-  core.info(verdict)
 
   // An approval by the gate stands only for the head commit, while that commit is cleared,
   // in enforce mode. Every run withdraws the others with the workflow token, so withdrawing
@@ -60,8 +63,7 @@ module.exports = async ({ github, context, core }) => {
   if (enforce && cleared && !approvals.some(stands)) core.setOutput('approve', pr.head.sha)
 
   // Neutral never blocks a merge. In shadow mode the title is the same for every verdict,
-  // so the check steers no reviewer; the verdict is on the details page and in the
-  // external id.
+  // so the check steers no reviewer; the verdict is on the details page and in the external id.
   await github.rest.checks.create({
     owner, repo, name: 'Review gate', head_sha: pr.head.sha, status: 'completed', conclusion: 'neutral',
     external_id: `pr=${number};cleared=${cleared ? 1 : 0}`,
@@ -112,6 +114,8 @@ async function collect(github, { owner, repo, pr }) {
     // GitHub caps how much it lists.
     complete: commits.nodes.length === pr.commits && comments.nodes.length === comments.totalCount && files.length === pr.changed_files,
     authorsCanWrite: (await Promise.all([...new Set([pr.user.login, ...credited])].map(canWrite))).every(Boolean),
+    // Closing a pull request and opening another from the same branch would start its history over.
+    abandoned: (await github.paginate(github.rest.pulls.list, { owner, repo, state: 'closed', head: `${owner}:${pr.head.ref}`, per_page: 100 })).some((earlier) => !earlier.merged_at),
     events: await all(github.rest.issues.listEvents, 'issue_number'),
     files,
     greptile: commentsBy(GREPTILE),
@@ -122,39 +126,46 @@ async function collect(github, { owner, repo, pr }) {
 }
 
 /** The reasons this pull request needs a human review; none means it is cleared. Pure: no I/O. */
-function judge({ pr, complete, authorsCanWrite, events, reviews, files, greptile, qodo, findings }, policy) {
+function judge({ pr, complete, authorsCanWrite, abandoned, events, reviews, files, greptile, qodo, findings }, policy) {
   // Events are the pull request's history, so these rules never clear: a human-review label
   // still counts after it is removed, and a request for changes after it is dismissed.
   const happened = (event, also = () => true) => events.some((e) => e.event === event && also(e))
   const person = (user) => user?.type === 'User'
 
   const lines = pr.additions + pr.deletions
-  const protectedFiles = files.filter((f) => [f.filename, f.previous_filename].some((path) => path && policy.protected.some((rule) => matches(path, rule))))
-  // No patch means GitHub shows no diff: a binary, or a change too large to render.
-  // A rename that changes nothing has no patch either, and is fine.
-  const opaque = files.filter((f) => f.patch === undefined && !(f.status === 'renamed' && f.changes === 0))
+  // A protected rule with a slash is the start of a path from the repository root; one without
+  // is the name of a file or directory anywhere in the tree.
+  const isProtected = (path) => policy.protected.some((rule) => (rule.includes('/') ? path?.startsWith(rule) : path?.split('/').includes(rule)))
+  const protectedFiles = files.filter((f) => isProtected(f.filename) || isProtected(f.previous_filename))
+  // No patch means GitHub shows no diff: a binary, a change too large to render, or a rename, which
+  // GitHub reports the same way when it also changes a binary.
+  const opaque = files.filter((f) => f.patch === undefined)
 
   const head = pr.head.sha
   const score = greptile.map(({ body }) => body.match(GREPTILE_VERDICT)).findLast((verdict) => verdict?.[2] === head)?.[1]
-  // Qodo's comment says so when Qodo found a change too trivial to review. After a push Qodo makes
-  // the comment name the new commit, but only checks whether its earlier findings are fixed. The
-  // commits it reviewed are the one the comment named when it was first posted, and the one in
-  // each notice Qodo posts after a later review.
+  // After a push, Qodo makes its review comment name the new commit, but usually only checks whether
+  // its earlier findings are fixed. The commits it reviewed are the one the comment named when it was
+  // first posted, and the one in each notice it posts after a later review. It posts that notice even
+  // for a review it skipped, so the latest review comment must not say so.
   const commit = `${pr.base.repo.html_url}/commit/${head}`
-  const qodoReview = qodo.findLast(({ body }) => body.trimStart().startsWith('<h3>Code Review by Qodo</h3>') && !body.includes('Qodo did not complete this review'))
-  const qodoReviewed = qodoReview && (qodoReview.original.includes(`<!-- ${commit} -->`)
+  const qodoReview = qodo.findLast(({ body }) => body.trimStart().startsWith('<h3>Code Review by Qodo</h3>'))
+  const qodoReviewed = qodoReview && !QODO_SKIPPED.test(qodoReview.body) && (qodoReview.original.includes(`<!-- ${commit} -->`)
     || qodo.some(({ body }) => body.startsWith('[Code review]') && body.trimEnd().endsWith(`updated up to the latest commit ${commit}`)))
-  // A finding blocks if it carries a blocking badge or none that the gate knows, and keeps
-  // blocking after it is fixed or its thread is resolved. Qodo's review comment lists its
-  // findings too, and is there before they are.
-  const blocked = qodo.some(({ body }) => BLOCKING.test(body)) || findings.some(({ body }) => BLOCKING.test(body) || !HARMLESS.test(body))
+  // A finding blocks if it carries a blocking badge or none that the gate knows, and keeps blocking
+  // after it is fixed or its thread is resolved. Qodo's review comment lists its findings too, and is
+  // there before they are. Greptile puts findings it cannot attach to the diff in a comment that it
+  // empties once they are fixed, so that comment always blocks.
+  const blocked = qodo.some(({ body }) => BLOCKING.test(body))
+    || greptile.some(({ body }) => body.includes('<!-- greptile_outside_diff -->'))
+    || findings.some(({ body }) => BLOCKING.test(body) || !HARMLESS.test(body))
 
   const list = (items) => items.map((f) => `\`${f.filename}\``).slice(0, 20).join(', ')
   return [
-    [!authorsCanWrite, 'it was opened or co-written by a bot or someone without write access'],
+    [!authorsCanWrite, 'it was opened by, or has a commit credited to, a bot, someone without write access or an email address GitHub does not know'],
     [pr.draft, 'it is a draft'],
     [pr.base.ref !== pr.base.repo.default_branch, `it targets \`${pr.base.ref}\`, not the default branch`],
     [happened('base_ref_changed') || happened('automatic_base_change_succeeded'), 'its base branch was changed since it was opened'],
+    [abandoned, 'an earlier pull request from the same branch was closed without merging'],
     [happened('labeled', (e) => e.label.name === policy.humanLabel), `someone asked for a human review with the \`${policy.humanLabel}\` label`],
     [reviews.some((r) => person(r.user) && r.state === 'CHANGES_REQUESTED') || happened('review_dismissed', (e) => person(e.actor)), 'a person requested changes or dismissed a review'],
     [happened('comment_deleted'), 'a comment on it was deleted'],
@@ -165,12 +176,6 @@ function judge({ pr, complete, authorsCanWrite, events, reviews, files, greptile
     [!score, 'Greptile has not scored the latest commit; comment `@greptileai` to ask'],
     [score < policy.minGreptileConfidence, `Greptile's confidence score is ${score}/5; the gate needs ${policy.minGreptileConfidence}/5`],
     [!qodoReviewed, 'Qodo has not reviewed the latest commit; comment `/agentic_review` to ask'],
-    [blocked, 'the bots raised a blocking finding: Greptile P0, P1 or security, Qodo High or Medium, or one with no badge the gate knows'],
+    [blocked, 'the bots raised a blocking finding: Greptile P0, P1, security or outside the diff, Qodo High or Medium, or one with no badge the gate knows'],
   ].filter(([failed]) => failed).map(([, reason]) => reason)
 }
-
-// A protected rule with a slash is the start of a path from the repository root; one without
-// is the name of a file or directory anywhere in the tree.
-const matches = (path, rule) => (rule.includes('/') ? path.startsWith(rule) : path.split('/').includes(rule))
-
-module.exports.judge = judge

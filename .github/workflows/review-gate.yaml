@@ -19,8 +19,8 @@ on:
   # Greptile and Qodo end a review by posting or editing a summary comment.
   issue_comment:
     types: [created, edited]
-  # What can make an approval wrong after it was given. Every pull request enters the
-  # merge queue before it merges, which starts a last check.
+  # What can make an approval wrong after it was given. Entering the merge queue starts a last
+  # check, though the merge does not wait for it.
   pull_request:
     types: [synchronize, reopened, ready_for_review, labeled, enqueued]
   # A person taking back an approval.
@@ -41,6 +41,8 @@ jobs:
       || (github.event.issue.pull_request
       && contains(fromJSON('["greptile-apps[bot]", "qodo-code-review[bot]"]'), github.event.comment.user.login))
     runs-on: ubuntu-24.04
+    # A hung run would hold up every run that waits behind it.
+    timeout-minutes: 10
     # One run at a time per pull request, and all of them run: by default GitHub cancels a
     # waiting run when another arrives.
     concurrency:
