@@ -29,7 +29,7 @@ use crate::{
 };
 
 pub(crate) mod checks;
-mod login;
+pub(crate) mod login;
 
 use checks::{NoOperator, Unservable};
 

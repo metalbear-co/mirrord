@@ -9,8 +9,6 @@ issue_format = "[#{issue}](https://github.com/metalbear-co/mirrord/issues/{issue
 # We link to GitHub, and GitHub issues are made only out of digits.
 issue_pattern = "\\d+"
 wrap = true
-# `changelog.d/.greptile/` holds Greptile's review settings for this directory, not a fragment.
-ignore = [".greptile"]
 
 [[tool.towncrier.type]]
 directory = "security"
