@@ -3,14 +3,12 @@
 # The rules are in .github/scripts/review-gate.js and the policy (limits and path
 # lists) in .github/review-gate.json.
 #
-# Both triggers run this file from the default branch, and the job checks out the
-# script and the policy from the default branch too, so a pull request cannot change
-# the rules that judge it. Nothing from the pull request is checked out or executed.
+# A comment runs this file, the script and the policy from the default branch, so a pull
+# request cannot change the rules that judge it. Nothing from the pull request is checked
+# out or executed.
 name: Review gate
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited, labeled]
   # Greptile and Qodo end a review by posting or editing a summary comment.
   issue_comment:
     types: [created, edited]
@@ -24,23 +22,19 @@ permissions:
 jobs:
   gate:
     if: >-
-      github.event.pull_request
-      || (github.event.issue.pull_request && contains(fromJSON('["greptile-apps[bot]", "qodo-code-review[bot]"]'), github.event.comment.user.login))
+      github.event.issue.pull_request
+      && contains(fromJSON('["greptile-apps[bot]", "qodo-code-review[bot]"]'), github.event.comment.user.login)
     runs-on: ubuntu-24.04
     # One run at a time per pull request, and all of them run: by default GitHub cancels a
-    # waiting run when another arrives, and the pull request shows that as a failure.
+    # waiting run when another arrives.
     concurrency:
-      group: review-gate-${{ github.event.pull_request.number || github.event.issue.number }}
+      group: review-gate-${{ github.event.issue.number }}
       queue: max
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-          sparse-checkout: |
-            .github/scripts/review-gate.js
-            .github/review-gate.json
-          sparse-checkout-cone-mode: false
+          sparse-checkout: .github
 
       - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         with:

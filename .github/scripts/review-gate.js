@@ -15,6 +15,8 @@ const GREPTILE_VERDICT = /<!-- greptile_confidence_score:(\d) -->\s*<sub>.*\/com
 // The severity badge on a finding: Greptile uses P0 to P3 plus security, Qodo High to Low.
 const BLOCKING = /alt="(P0|P1|security)"|badge\/(High|Medium)-/
 const HARMLESS = /alt="P[23]"|badge\/Low-/
+// The accounts of AI tools that commits credit as co-authors.
+const AI = /^(claude|cursoragent)$|\[bot\]$/
 
 module.exports = async ({ github, context, core }) => {
   const { owner, repo, number } = context.issue
@@ -48,8 +50,9 @@ module.exports = async ({ github, context, core }) => {
 /** Everything `judge` needs, read from the GitHub API. */
 async function collect(github, { owner, repo, pr }) {
   const all = (method, key = 'pull_number') => github.paginate(method, { owner, repo, [key]: pr.number, per_page: 100 })
-  const { repository } = await github.graphql(
+  const { repository: { pullRequest: { commits, comments } } } = await github.graphql(
     `query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+      commits(first: 100) { nodes { commit { authors(first: 100) { nodes { user { login } } } } } }
       comments(first: 100) { nodes {
         author { __typename login } body
         edits: userContentEdits(first: 100) { totalCount nodes { editor { __typename login } } }
@@ -61,17 +64,18 @@ async function collect(github, { owner, repo, pr }) {
   // The type matters because a person's account can carry the same login as an app.
   const commentsBy = (login) => {
     const isBot = (actor) => actor?.__typename === 'Bot' && actor.login === login
-    return repository.pullRequest.comments.nodes
+    return comments.nodes
       .filter(({ author, edits }) => isBot(author) && edits.totalCount === edits.nodes.length && edits.nodes.every((e) => isBot(e.editor)))
       .map(({ body, edits, oldest }) => ({ body, original: edits.totalCount ? oldest.nodes[0].diff ?? '' : body }))
   }
-  // Whoever opened the pull request, and the authors of its commits.
-  const commits = await all(github.rest.pulls.listCommits)
-  const authors = new Map([pr.user, ...commits.map((c) => c.author)].map((user) => [user?.login, user]))
-  const canWrite = async (user) => user?.type === 'User' && ['admin', 'write'].includes((await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: user.login })).data.permission)
+  // Whoever opened the pull request, and the authors and co-authors of its commits. An AI tool
+  // may be a co-author, but not the author.
+  const credited = commits.nodes.flatMap(({ commit }) => commit.authors.nodes.map(({ user }) => user?.login).filter((login, i) => i === 0 || !AI.test(login)))
+  const canWrite = async (username) => username && ['admin', 'write'].includes((await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username })).data.permission)
   return {
-    pr, commits,
-    authorsCanWrite: (await Promise.all([...authors.values()].map(canWrite))).every(Boolean),
+    pr,
+    commits: commits.nodes,
+    authorsCanWrite: (await Promise.all([...new Set([pr.user.login, ...credited])].map(canWrite))).every(Boolean),
     events: await all(github.rest.issues.listEvents, 'issue_number'),
     reviews: await all(github.rest.pulls.listReviews),
     files: await all(github.rest.pulls.listFiles),
@@ -89,21 +93,20 @@ function judge({ pr, commits, authorsCanWrite, events, reviews, files, greptile,
   const happened = (event, also = () => true) => events.some((e) => e.event === event && also(e))
   const person = (user) => user?.type === 'User'
 
-  const names = (f) => [f.filename, f.previous_filename].filter(Boolean)
-  const protectedFiles = files.filter((f) => names(f).some((n) => policy.protected.some((rule) => matches(n, rule))))
-  // A file is left out of the line count only if it is generated or a changelog fragment under both its names.
-  const lines = files.filter((f) => !names(f).every((n) => policy.uncounted.some((rule) => under(n, rule)))).reduce((n, f) => n + f.changes, 0)
+  const lines = pr.additions + pr.deletions
+  const protectedFiles = files.filter((f) => [f.filename, f.previous_filename].some((path) => path && policy.protected.some((rule) => matches(path, rule))))
   // No patch means GitHub shows no diff: a binary, or a change too large to render.
   // A rename that changes nothing has no patch either, and is fine.
   const opaque = files.filter((f) => f.patch === undefined && !(f.status === 'renamed' && f.changes === 0))
 
   const head = pr.head.sha
   const score = greptile.map(({ body }) => body.match(GREPTILE_VERDICT)).findLast((verdict) => verdict?.[2] === head)?.[1]
-  // After a push Qodo changes its review comment to name the new commit, but only checks whether
-  // its earlier findings are fixed. The commits it reviewed are the one that comment named when it
-  // was first posted, and the one in each notice Qodo posts after a later review.
+  // Qodo's comment says so when Qodo found a change too trivial to review. After a push Qodo makes
+  // the comment name the new commit, but only checks whether its earlier findings are fixed. The
+  // commits it reviewed are the one the comment named when it was first posted, and the one in
+  // each notice Qodo posts after a later review.
   const commit = `${pr.base.repo.html_url}/commit/${head}`
-  const qodoReview = qodo.findLast(({ body }) => body.trimStart().startsWith('<h3>Code Review by Qodo</h3>'))
+  const qodoReview = qodo.findLast(({ body }) => body.trimStart().startsWith('<h3>Code Review by Qodo</h3>') && !body.includes('Qodo did not complete this review'))
   const qodoReviewed = qodoReview && (qodoReview.original.includes(`<!-- ${commit} -->`)
     || qodo.some(({ body }) => body.startsWith('[Code review]') && body.trimEnd().endsWith(`updated up to the latest commit ${commit}`)))
   // A finding blocks if it carries a blocking badge or none that the gate knows, and keeps
@@ -113,7 +116,7 @@ function judge({ pr, commits, authorsCanWrite, events, reviews, files, greptile,
 
   const list = (items) => items.map((f) => `\`${f.filename}\``).slice(0, 20).join(', ')
   return [
-    [!authorsCanWrite, 'it was opened by, or has a commit by, a bot or someone without write access'],
+    [!authorsCanWrite, 'it was opened or co-written by a bot or someone without write access'],
     [pr.draft, 'it is a draft'],
     [pr.base.ref !== pr.base.repo.default_branch, `it targets \`${pr.base.ref}\`, not the default branch`],
     [happened('base_ref_changed') || happened('automatic_base_change_succeeded'), 'its base branch was changed since it was opened'],
@@ -123,7 +126,6 @@ function judge({ pr, commits, authorsCanWrite, events, reviews, files, greptile,
     [commits.length !== pr.commits || files.length !== pr.changed_files, 'GitHub did not list all of its commits and files'],
     [protectedFiles.length, `it touches a protected path: ${list(protectedFiles)}`],
     [opaque.length, `it changes files with no visible diff: ${list(opaque)}`],
-    [lines === 0, 'it changes no lines outside generated and changelog files'],
     [lines > policy.maxLines, `it changes ${lines} lines; the limit is ${policy.maxLines}`],
     [!score, 'Greptile has not scored the latest commit; comment `@greptileai` to ask'],
     [score < policy.minGreptileConfidence, `Greptile's confidence score is ${score}/5; the gate needs ${policy.minGreptileConfidence}/5`],
@@ -132,10 +134,8 @@ function judge({ pr, commits, authorsCanWrite, events, reviews, files, greptile,
   ].filter(([failed]) => failed).map(([, reason]) => reason)
 }
 
-// Path rules. A rule is a path from the repository root: a directory if it ends with a
-// slash, otherwise one file. In the protected list, a rule without any slash instead
-// matches a file or directory of that name anywhere in the tree.
-const under = (path, rule) => (rule.endsWith('/') ? path.startsWith(rule) : path === rule)
-const matches = (path, rule) => (rule.includes('/') ? under(path, rule) : path.split('/').includes(rule))
+// A protected rule with a slash is the start of a path from the repository root; one without
+// is the name of a file or directory anywhere in the tree.
+const matches = (path, rule) => (rule.includes('/') ? path.startsWith(rule) : path.split('/').includes(rule))
 
 module.exports.judge = judge
