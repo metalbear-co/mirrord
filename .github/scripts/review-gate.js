@@ -96,7 +96,7 @@ async function collect(github, { owner, repo, pr }) {
   const authors = new Map([pr.user, ...commits.map((c) => c.author)].map((user) => [user?.login, user]))
   const canWrite = async (user) => user?.type === 'User' && ['admin', 'write'].includes((await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: user.login })).data.permission)
   return {
-    pr,
+    pr, commits,
     authorsCanWrite: (await Promise.all([...authors.values()].map(canWrite))).every(Boolean),
     events: await all(github.rest.issues.listEvents, 'issue_number'),
     reviews: await all(github.rest.pulls.listReviews),
@@ -109,7 +109,7 @@ async function collect(github, { owner, repo, pr }) {
 }
 
 /** The reasons this pull request needs a human review; none means it is cleared. Pure: no I/O. */
-function judge({ pr, authorsCanWrite, events, reviews, files, greptile, qodo, findings }, policy) {
+function judge({ pr, commits, authorsCanWrite, events, reviews, files, greptile, qodo, findings }, policy) {
   // Events are the pull request's history, so these rules never clear: a human-review label
   // still counts after it is removed, and a request for changes after it is dismissed.
   const happened = (event, also = () => true) => events.some((e) => e.event === event && also(e))
@@ -135,7 +135,7 @@ function judge({ pr, authorsCanWrite, events, reviews, files, greptile, qodo, fi
   // A finding blocks if it carries a blocking badge or none that the gate knows, and keeps
   // blocking after it is fixed or its thread is resolved. Qodo's review comment lists its
   // findings too, and is there before they are.
-  const blocked = (qodoReview && BLOCKING.test(qodoReview.body)) || findings.some(({ body }) => BLOCKING.test(body) || !HARMLESS.test(body))
+  const blocked = qodo.some(({ body }) => BLOCKING.test(body)) || findings.some(({ body }) => BLOCKING.test(body) || !HARMLESS.test(body))
 
   const list = (items) => items.map((f) => `\`${f.filename}\``).slice(0, 20).join(', ')
   return [
@@ -146,7 +146,7 @@ function judge({ pr, authorsCanWrite, events, reviews, files, greptile, qodo, fi
     [happened('labeled', (e) => e.label.name === policy.humanLabel), `someone asked for a human review with the \`${policy.humanLabel}\` label`],
     [reviews.some((r) => person(r.user) && r.state === 'CHANGES_REQUESTED') || happened('review_dismissed', (e) => person(e.actor)), 'a person requested changes or dismissed a review'],
     [happened('comment_deleted'), 'a comment on it was deleted'],
-    [files.length !== pr.changed_files, 'GitHub did not list all of its changed files'],
+    [commits.length !== pr.commits || files.length !== pr.changed_files, 'GitHub did not list all of its commits and files'],
     [protectedFiles.length, `it touches a protected path: ${list(protectedFiles)}`],
     [opaque.length, `it changes files with no visible diff: ${list(opaque)}`],
     [lines === 0, 'it changes no lines outside generated and changelog files'],
