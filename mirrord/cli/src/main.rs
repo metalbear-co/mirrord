@@ -1031,7 +1031,10 @@ async fn exec(
         .add("key_length", config.key.analytics_len());
 
     #[cfg(target_os = "macos")]
-    if let Err(error) = prompt_sip_report(progress, watch.clone(), user_data.machine_id()).await {
+    if config.telemetry
+        && config.operator != Some(true)
+        && let Err(error) = prompt_sip_report(progress, watch.clone(), user_data.machine_id()).await
+    {
         progress.warning(&error.to_string());
     }
 

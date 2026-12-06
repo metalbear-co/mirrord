@@ -1,0 +1,1 @@
+On macOS, `mirrord exec` waits at most 15 seconds for an answer to the Rosetta fallback report prompt, then continues without sending the report. Sessions that use the mirrord operator don't show the prompt. `mirrord diagnose sip-report` still sends the report at any time.
