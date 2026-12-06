@@ -31,14 +31,11 @@
     "go.mod",
     "go.sum",
     "mirrord/cli/wix/",
+    "mirrord/auth/",
+    "mirrord/cluster-auth/",
     "mirrord/macros/",
     "mirrord/config/derive/",
     "mirrord/layer/macro/",
     "mirrord/test-macros/"
-  ],
-  "uncounted": [
-    "changelog.d/",
-    "mirrord-schema.json",
-    "mirrord-up-schema.json"
   ]
 }
