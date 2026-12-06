@@ -16,7 +16,7 @@ When the check fails, PR Steward reads the real failure, pushes a fix, and the c
 
 ## How it works
 
-- A GitHub Actions workflow runs on each pull request. It starts the changed services with `mirrord up`, runs a test against the deployed services, and checks that the changed services handled the test's requests.
+- A GitHub Actions workflow runs on each pull request. It starts the changed services with `mirrord up`, runs a test against the deployed services, and checks that the changed services handled the test's requests. The workflow uses only `kubectl`, the mirrord CLI, and two secrets, so the same steps work in other CI systems. See [mirrord for CI](../use-cases/mirrord-for-ci.md).
 - A ruleset on the default branch makes the check a required status check.
 - PR Steward reads the check's log when the check fails. A `CLAUDE.md` file tells Code Review and PR Steward what the check does.
 
@@ -33,7 +33,6 @@ This guide targets services in Kubernetes. mirrord can also target Amazon ECS ta
 - A Claude Team or Enterprise organization with Claude Ship, and the Claude GitHub App on the repository (see [Set up Claude Ship](https://code.claude.com/docs/en/claude-ship#set-up-claude-ship)).
 - The mirrord Operator in the staging cluster, on the Enterprise plan or the 7-day trial. The check needs a CI API key, and only the Enterprise plan has CI API keys. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md).
 - A Kubernetes API server that GitHub-hosted runners can reach. The test reaches the services through a port forward, so the services need no public endpoint.
-- Services that forward the `baggage` header on their HTTP calls and queue messages, so that the session key reaches every hop. See [Header propagation](../sharing-the-cluster/header-propagation.md).
 
 The examples on this page use two services of a small shop: `orders`, which serves HTTP, and `shipping`, which consumes the Kafka topic `orders`. Change the names, the namespace, and the commands for your services. For a complete repository with the check in place, see [metalbear-co/claude-ship-demo](https://github.com/metalbear-co/claude-ship-demo).
 
@@ -111,7 +110,7 @@ services:
 
 - Each service runs in `split` mode by default: mirrord steals the requests whose `baggage` header has `mirrord-session=<key>`, and the deployed service keeps all other requests.
 - `run.directory` is relative to the directory of the file.
-- If a service consumes a queue, set up [queue splitting](../sharing-the-cluster/queue-splitting.md) for it in the Operator. Then the service gets only the messages with the run's key. The shop uses [Kafka](../sharing-the-cluster/queue-splitting/kafka.md).
+- If a service consumes a queue, set up [queue splitting](../sharing-the-cluster/queue-splitting.md) for it in the Operator. Then the service gets only the messages with the run's key.
 - Services that the file does not list keep running in staging. The changed services call them there.
 
 ## 3. Add the check
@@ -264,7 +263,7 @@ Name the services that the check does not run from the pull request. A change to
 
 ## 6. Open a pull request
 
-In the shop, a run looks like this:
+With the example services, a run looks like this:
 
 1. The pull request changes `orders` to reserve a whole cart with one call to a new `POST /stock/reserve` endpoint, and adds the endpoint to `stock` in the same pull request.
 2. The check starts the new `orders` with `mirrord up`. The deployed `stock` does not have the new endpoint yet, so the order fails with `502`, and the check fails.
