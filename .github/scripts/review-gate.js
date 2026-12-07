@@ -21,7 +21,7 @@ const HARMLESS = /alt="P[23]"|\/badge\/Low-/
 const AI = /^(claude|cursoragent)$|\[bot\]$/
 // The gate's approvals are the reviews by this app that start with this text; other
 // workflows may approve through the same app.
-const APPROVER = 'cubby-mb[bot]'
+const APPROVER = 'cubby-mb'
 const APPROVAL = 'Review gate:'
 
 module.exports = async ({ github, context, core }) => {
@@ -31,36 +31,40 @@ module.exports = async ({ github, context, core }) => {
   if (pr.head.repo?.full_name !== pr.base.repo.full_name) return core.info('From a fork, which always needs a human review.')
 
   // Outside the try: without this list the gate cannot withdraw an approval, so the run must fail.
-  const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 })
+  const { node: { isInMergeQueue, reviews: { nodes: reviews } } } = await github.graphql(
+    `query($id: ID!) { node(id: $id) { ... on PullRequest {
+      isInMergeQueue
+      reviews(last: 100, states: [APPROVED, DISMISSED]) { nodes {
+        fullDatabaseId state body lastEditedAt authorCanPushToRepository author { ... on Bot { login } } commit { oid }
+      } }
+    } } }`,
+    { id: pr.node_id })
   let reasons
   try {
-    reasons = judge({ ...await collect(github, { owner, repo, pr }), reviews }, require('../review-gate.json'))
+    reasons = judge(await collect(github, { owner, repo, pr }), require('../review-gate.json'))
   } catch (error) {
     reasons = [`the gate could not evaluate it: ${error.message}`]
   }
   const cleared = reasons.length === 0
 
   const enforce = process.env.REVIEW_GATE_MODE === 'enforce'
-  const approve = enforce && cleared
+  // Anyone with write access can edit a review's text, so an edited one by the app counts as the gate's.
+  const isOwn = (review) => review.author?.login === APPROVER && (review.body.startsWith(APPROVAL) || review.lastEditedAt)
   const approvals = reviews.filter((review) => review.state === 'APPROVED')
-  // Anyone with write access can edit a review's text, so in enforce mode any approval of an older
-  // commit by the app counts as the gate's.
-  const own = approvals.filter((review) => review.user?.login === APPROVER && (review.body?.startsWith(APPROVAL) || (enforce && review.commit_id !== pr.head.sha)))
-  const withdrawn = own.filter((review) => !approve || review.commit_id !== pr.head.sha)
+  const kept = approvals.filter((review) => !isOwn(review) || (enforce && cleared && review.commit?.oid === pr.head.sha))
   // With the workflow token, so that withdrawing never depends on the app.
-  for (const review of withdrawn) {
+  for (const review of approvals.filter((review) => !kept.includes(review))) {
     await github.rest.pulls.dismissReview({
-      owner, repo, pull_number: number, review_id: review.id,
+      owner, repo, pull_number: number, review_id: review.fullDatabaseId,
       message: `${APPROVAL} this approval no longer holds, see the Review gate check.`,
     })
   }
   // GitHub checks approvals only when a pull request enters the merge queue, so one that the gate
-  // approved and that has no approval left has to be taken out.
-  if (!approve && withdrawn.length === approvals.length && reviews.some((review) => review.user?.login === APPROVER)) {
-    const { node } = await github.graphql('query($id: ID!) { node(id: $id) { ... on PullRequest { isInMergeQueue } } }', { id: pr.node_id })
-    if (node.isInMergeQueue) await github.graphql('mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }', { id: pr.node_id })
+  // approved and that has no approval left that counts has to be taken out.
+  if (isInMergeQueue && reviews.some(isOwn) && !kept.some((review) => isOwn(review) || review.authorCanPushToRepository)) {
+    await github.graphql('mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }', { id: pr.node_id })
   }
-  if (approve && withdrawn.length === own.length) core.setOutput('approve', pr.head.sha)
+  if (enforce && cleared && !kept.some(isOwn)) core.setOutput('approve', pr.head.sha)
 
   // Neutral never blocks a merge. In shadow mode the title is the same for every verdict, so the
   // check steers no reviewer; the verdict is on the details page and in the external id.
@@ -83,12 +87,13 @@ module.exports.approve = async ({ github, context }, commit) => {
 }
 
 async function collect(github, { owner, repo, pr }) {
-  const all = (method, key = 'pull_number') => github.paginate(method, { owner, repo, [key]: pr.number, per_page: 100 })
-  const { repository: { pullRequest: { commits, comments, reviewThreads } } } = await github.graphql(
+  const all = (method, params) => github.paginate(method, { owner, repo, per_page: 100, ...params })
+  const { repository: { pullRequest: { commits, comments, reviewThreads, changeRequests } } } = await github.graphql(
     `query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
       commits(first: 100) { totalCount nodes { commit { authors(first: 100) { totalCount nodes { user { login } } } } } }
       comments(first: 100) { totalCount nodes { ...text } }
       reviewThreads(first: 100) { totalCount nodes { comments(first: 1) { nodes { ...text } } } }
+      changeRequests: reviews(states: CHANGES_REQUESTED) { totalCount }
     } } }
     fragment text on Comment {
       author { __typename login } body
@@ -107,7 +112,7 @@ async function collect(github, { owner, repo, pr }) {
   // The authors and co-authors of its commits. An AI tool may be a co-author, but not the author.
   const credited = commits.nodes.flatMap(({ commit }) => commit.authors.nodes.map(({ user }) => user?.login).filter((login, i) => i === 0 || !AI.test(login)))
   const canWrite = async (username) => username && ['admin', 'write'].includes((await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username })).data.permission)
-  const files = await all(github.rest.pulls.listFiles)
+  const files = await all(github.rest.pulls.listFiles, { pull_number: pr.number })
   // GitHub caps how much it lists.
   const whole = ({ totalCount, nodes }) => nodes.length === totalCount
   return {
@@ -116,8 +121,9 @@ async function collect(github, { owner, repo, pr }) {
     tampered: byBots.some(({ author, edits }) => edits.nodes.some(({ editor }) => editor?.login !== author.login)),
     authorsCanWrite: (await Promise.all([...new Set([pr.user.login, ...credited])].map(canWrite))).every(Boolean),
     // Closing a pull request and opening another from the same branch would start its history over.
-    abandoned: (await github.paginate(github.rest.pulls.list, { owner, repo, state: 'closed', head: `${owner}:${pr.head.ref}`, per_page: 100 })).some((earlier) => !earlier.merged_at),
-    events: await all(github.rest.issues.listEvents, 'issue_number'),
+    abandoned: (await all(github.rest.pulls.list, { state: 'closed', head: `${owner}:${pr.head.ref}` })).some((earlier) => !earlier.merged_at),
+    changesRequested: changeRequests.totalCount > 0,
+    events: await all(github.rest.issues.listEvents, { issue_number: pr.number }),
     files,
     greptile: commentsBy(GREPTILE),
     qodo: commentsBy(QODO),
@@ -125,7 +131,7 @@ async function collect(github, { owner, repo, pr }) {
   }
 }
 
-function judge({ pr, complete, tampered, authorsCanWrite, abandoned, events, reviews, files, greptile, qodo, findings }, policy) {
+function judge({ pr, complete, tampered, authorsCanWrite, abandoned, changesRequested, events, files, greptile, qodo, findings }, policy) {
   // Events are the pull request's history, so these rules never clear: a human-review label
   // still counts after it is removed, and a request for changes after it is dismissed.
   const happened = (event, also = () => true) => events.some((e) => e.event === event && also(e))
@@ -163,7 +169,8 @@ function judge({ pr, complete, tampered, authorsCanWrite, abandoned, events, rev
     [happened('base_ref_changed') || happened('automatic_base_change_succeeded'), 'its base branch was changed since it was opened'],
     [abandoned, 'an earlier pull request from the same branch was closed without merging'],
     [happened('labeled', (e) => e.label.name === policy.humanLabel), `someone asked for a human review with the \`${policy.humanLabel}\` label`],
-    [reviews.some((r) => r.state === 'CHANGES_REQUESTED') || happened('review_dismissed', (e) => e.actor?.type !== 'Bot'), 'someone requested changes or dismissed a review'],
+    // A bot that dismisses an approval is the gate.
+    [changesRequested || happened('review_dismissed', (e) => e.actor?.type !== 'Bot' || e.dismissed_review.state !== 'approved'), 'someone requested changes or dismissed a review'],
     [tampered || happened('comment_deleted'), 'someone deleted a comment on it or edited one by the bots'],
     [!complete, 'GitHub did not list all of its commits, files and comments'],
     [touched.length, `it touches protected paths: ${touched.join(', ')}`],
