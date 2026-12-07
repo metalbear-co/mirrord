@@ -46,7 +46,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
     sync::watch,
-    time::{Instant, sleep_until, timeout},
+    time::{Instant, sleep_until},
 };
 
 use crate::util::ClientId;
@@ -54,11 +54,6 @@ use crate::util::ClientId;
 /// How much earlier than the bootstrap the companion stops accepting a verdict, so that a verdict
 /// already written always reaches a bootstrap that still waits for it.
 const DEADLINE_MARGIN: Duration = Duration::from_secs(1);
-
-/// How long the companion waits for the bootstrap's [`GateAck::Held`] after writing
-/// [`GateMessage::Replace`]. The bootstrap answers as soon as it reads the line, so only a
-/// bootstrap that already gave up, or hangs, takes longer.
-const HELD_ACK_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How long a held task waits without an owner connection before it ends with
 /// [`LOST_SESSION_EXIT_CODE`]. Long enough for the owner connection to come back after a network
@@ -145,9 +140,8 @@ impl Admission {
             }
             Some(AdmissionVerdict::Replace) => {
                 if !self.write(GateMessage::Replace).await || !self.wait_for_held().await {
-                    // The bootstrap is gone, gave up waiting or hangs. The application then runs
-                    // its own code, or the task ends as lost once the socket closes, and the
-                    // developer must not get the task either way.
+                    // The bootstrap is gone or gave up waiting, so the application runs its own
+                    // code, and the developer must not get the task.
                     self.withdraw(&gate);
                     return;
                 }
@@ -169,41 +163,38 @@ impl Admission {
         drop(self.socket);
     }
 
-    /// Whether the bootstrap answered [`GateMessage::Replace`] with [`GateAck::Held`] within
-    /// [`HELD_ACK_TIMEOUT`], skipping lines it doesn't know. A failure is logged here.
+    /// Whether the bootstrap answered [`GateMessage::Replace`] with [`GateAck::Held`], skipping
+    /// lines it doesn't know. A failure is logged here.
+    ///
+    /// Waits without a deadline: once the bootstrap reads `replace`, it no longer starts the
+    /// application, so giving up on a slow `held` would lose the task. A bootstrap that gave up
+    /// waiting closes the socket before it starts the application, which ends the wait.
     async fn wait_for_held(&mut self) -> bool {
         let mut reader = BufReader::new(&mut self.socket);
         let mut line = Vec::new();
-        let read = timeout(HELD_ACK_TIMEOUT, async {
-            loop {
-                line.clear();
-                match reader.read_until(b'\n', &mut line).await? {
-                    0 => break Ok::<_, std::io::Error>(false),
-                    _ if String::from_utf8_lossy(&line).trim().parse() == Ok(GateAck::Held) => {
-                        break Ok(true);
-                    }
-                    _ => {}
+        let read = loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line).await {
+                Ok(0) => break Ok(false),
+                Ok(_) if String::from_utf8_lossy(&line).trim().parse() == Ok(GateAck::Held) => {
+                    break Ok(true);
                 }
+                Ok(_) => {}
+                Err(error) => break Err(error),
             }
-        })
-        .await;
+        };
 
         match read {
-            Ok(Ok(true)) => return true,
-            Ok(Ok(false)) => tracing::warn!(
+            Ok(true) => return true,
+            Ok(false) => tracing::warn!(
                 path = %self.path.display(),
                 "The admission gate closed before the bootstrap held the task, so the task runs \
                  its own code"
             ),
-            Ok(Err(error)) => tracing::warn!(
+            Err(error) => tracing::warn!(
                 %error,
                 path = %self.path.display(),
                 "Failed to read from the admission gate, so the task runs its own code"
-            ),
-            Err(_) => tracing::warn!(
-                path = %self.path.display(),
-                timeout = ?HELD_ACK_TIMEOUT,
-                "The bootstrap didn't hold the task in time, so the developer doesn't get it"
             ),
         }
         false
@@ -395,7 +386,7 @@ mod tests {
     use mirrord_remote_layer_protocol::LOST_SESSION_EXIT_CODE;
     use tokio::task::JoinHandle;
 
-    use super::{AdmissionHandle, LOST_SESSION_GRACE};
+    use super::{Admission, AdmissionHandle, LOST_SESSION_GRACE};
 
     /// Holds the task on a new handle, and lets the hold start.
     async fn held() -> (AdmissionHandle, JoinHandle<u8>) {
@@ -406,6 +397,31 @@ mod tests {
         });
         tokio::task::yield_now().await;
         (handle, hold)
+    }
+
+    /// A bootstrap that is slow to answer `replace` still holds the task: the companion waits for
+    /// `held` until the bootstrap closes the socket.
+    #[tokio::test(start_paused = true)]
+    async fn the_companion_waits_for_held_until_the_socket_closes() {
+        for (answer, held) in [(Some("held\n"), true), (None, false)] {
+            let (socket, mut bootstrap) = tokio::net::UnixStream::pair().unwrap();
+            let mut admission = Admission {
+                socket,
+                path: "/gate".into(),
+                deadline: None,
+                clients: AdmissionHandle::default(),
+            };
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                if let Some(answer) = answer {
+                    tokio::io::AsyncWriteExt::write_all(&mut bootstrap, answer.as_bytes())
+                        .await
+                        .unwrap();
+                }
+            });
+
+            assert_eq!(admission.wait_for_held().await, held);
+        }
     }
 
     #[tokio::test(start_paused = true)]
