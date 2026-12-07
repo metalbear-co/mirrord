@@ -7,7 +7,7 @@ These are real issues encountered by customers and tracked internally.
 ## Consumer identity is required per queue
 **New model:** each `MirrordSplitConfig` queue must set **exactly one** of `appConfig.groupId` (standard consumers) or `appConfig.appId` (Kafka Streams). Omitting both is a config error.
 
-*(legacy)* **groupIdSources is required (INT-366):** in `MirrordKafkaTopicsConsumer`, the schema marks `groupIdSources` optional but omitting it fails the session at start, with HTTP 400 from operator **3.242.0** and 500 before. Always include it.
+*(legacy)* **groupIdSources is required (INT-366):** in `MirrordKafkaTopicsConsumer`, each topic needs `groupIdSources`, or `applicationIdSources` for a Kafka Streams consumer. The CRD rejects a topic with neither when it's applied (operator **3.168.0** and later).
 
 ## Content/body filtering IS supported via jq_filter
 Earlier the operator could only filter Kafka messages by header (`message_filter`). This is no longer a limitation: **`jq_filter`** runs a jq program over a JSON representation of the record (`topic`, `partition`, `offset`, `timestamp`, `key`, `payload`, `headers`) and matches when it outputs `true` — so you can route by fields inside the message body. Requires operator **3.183.0+**, CLI **3.232.0+**, and the default **librdkafka** client (not the Java/Streams client). If both `message_filter` and `jq_filter` are set, both must match.
@@ -83,7 +83,8 @@ All three template variables (`{{RANDOM}}`, `{{FALLBACK}}`, `{{ORIGINAL_TOPIC}}`
 
 | Symptom | Likely cause | Reference |
 |---------|-------------|-----------|
-| Operator returns 400 (500 before **3.242.0**) when starting session | *(legacy)* `groupIdSources` missing from `MirrordKafkaTopicsConsumer`; *(new)* neither `appConfig.groupId` nor `appConfig.appId` set on the queue | INT-366 |
+| `kubectl apply` of a `MirrordKafkaTopicsConsumer` fails on the topic schema | *(legacy)* a topic with neither `groupIdSources` nor `applicationIdSources` | INT-366 |
+| Operator returns 400 (500 before **3.242.0**) when starting session | *(new)* neither `appConfig.groupId` nor `appConfig.appId` set on the queue | INT-366 |
 | Body/payload filter needed but "only headers supported" | Outdated — use `jq_filter` (librdkafka only) | — |
 | Session timeout + `UnknownTopicOrPartition` in logs | Ephemeral topic cleanup race condition | INT-392 |
 | Producer timeout with single-replica topics | `min.insync.replicas` not copied to ephemeral topics | INT-384 |
