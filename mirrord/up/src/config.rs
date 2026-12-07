@@ -1031,7 +1031,7 @@ impl ServiceConfig {
     ///
     /// Neither a task's local process exiting nor a task ending stops the run. The watch for the
     /// tasks failing for good does: like a crash of a service that isn't task-driven, it ends the
-    /// run with [`UpError::TaskWatch`](crate::UpError::TaskWatch).
+    /// run with [`UpError::TaskWatch`].
     pub(crate) fn is_task_driven(&self) -> bool {
         matches!(
             &self.target,
