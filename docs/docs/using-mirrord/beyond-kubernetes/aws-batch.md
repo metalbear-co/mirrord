@@ -256,6 +256,10 @@ services:
 
 Each local process starts with its job's environment, and with the job's arguments appended to `run.command`, and is stopped when its job ends. The arguments are everything after the job's program, a script path included: for a job that runs `python generate.py --id 1234`, they are `generate.py --id 1234`, so `run.command` is `["python"]`. The jobs still run their own code. See [Tasks selected by tags](../multiple-concurrent-sessions.md#tasks-selected-by-tags).
 
+The arguments are those the job container's first process started with. When that process is a shell or a wrapper script, for example with a `command` of `["sh", "-c", "python generate.py"]`, or an image whose `ENTRYPOINT` is a script that runs the program, the arguments are the shell's or the script's. Give the job its program directly, in the exec form, such as `["python", "generate.py", "--id", "1234"]`.
+
+When mirrord can't read the job's command line, for example when it is longer than 64 KiB, `mirrord up` says why and starts the local process with `run.command` alone.
+
 The job's arguments are part of the local process's command line, so other users of your machine can read them, for example with `ps`. If the arguments carry secrets, don't run `mirrord up` on a shared machine.
 
 ## Replacing jobs
