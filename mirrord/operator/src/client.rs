@@ -39,6 +39,7 @@ use mirrord_config::{
         },
         split_queues::{QueueKind, QueueSplit, SplitQueuesConfig},
     },
+    retry::StartupRetryConfig,
     target::{Target, TargetDisplay},
 };
 use mirrord_kube::{
@@ -77,8 +78,9 @@ use crate::{
         },
         queue_split_progress::{QueueSplitProgress, mirror_requested},
         split_config_branches::{
-            MIRRORD_SESSION_KEY_LABEL, ResolvedSplitConfigBranches, UP_SERVICE_ANNOTATION,
-            apply_resolved_entries, check_attach_copy_mode, same_source_warnings,
+            MIRRORD_SESSION_KEY_LABEL, MigrationPaths, ResolvedSplitConfigBranches,
+            UP_SERVICE_ANNOTATION, apply_resolved_entries, check_attach_copy_mode,
+            entries_with_migrations, same_source_warnings,
         },
     },
     crd::{
@@ -112,6 +114,7 @@ mod credentials;
 pub mod database_branches;
 mod discovery;
 pub mod error;
+pub mod preview_sessions;
 pub mod preview_sync;
 pub mod preview_wake;
 mod queue_split_progress;
@@ -762,11 +765,33 @@ impl<C> OperatorApi<C>
 where
     C: ClientCertificateState,
 {
+    /// The client's `startup_retry` from `config`, for a connect's params, when the operator
+    /// reads it: only an operator that advertises [`NewOperatorFeature::ConnectParamsInHeader`]
+    /// does, and only to such an operator do the params go in a header (see
+    /// `make_operator_session`). In an older operator's query string its JSON would fail
+    /// the connect behind proxies that refuse percent-encoded JSON in a query.
+    fn connect_startup_retry<'config>(
+        &self,
+        config: &'config LayerConfig,
+    ) -> Option<&'config StartupRetryConfig> {
+        self.operator
+            .spec
+            .supported_features()
+            .contains(&NewOperatorFeature::ConnectParamsInHeader)
+            .then_some(&config.startup_retry)
+    }
+
     /// Returns the kubeconfig context from which this API's client was created.
     ///
     /// In-cluster clients do not have a named kubeconfig context.
     pub fn kube_context(&self) -> Option<&str> {
         self.kube_context.as_deref()
+    }
+
+    /// The URL of the operator login this API reaches the operator with, `None` through the
+    /// kubeconfig.
+    pub fn login_url(&self) -> Option<&str> {
+        self.login_url.as_deref()
     }
 
     /// Whether this API reaches the operator over its public URL with a saved login, where only
@@ -982,6 +1007,21 @@ where
             .map(PreviewSyncConnection::new)
     }
 
+    /// The client to manage `PreviewSession`s with: through the operator's preview session route
+    /// when the operator serves it, which `operator-apiservice.mdc` asks of every CLI request for
+    /// mirrord's resources, and straight through the Kubernetes API otherwise.
+    ///
+    /// Under an SSO login only the operator's API group is reachable, so an operator without the
+    /// route is refused there with the error that names the version it lacks.
+    pub fn preview_session_client(&self) -> OperatorApiResult<Client> {
+        match preview_sessions::session_path(&self.operator.spec, self.through_login())? {
+            preview_sessions::SessionPath::OperatorRoute => {
+                Ok(preview_sessions::routed_through_operator(&self.client))
+            }
+            preview_sessions::SessionPath::KubernetesApi => Ok(self.client.clone()),
+        }
+    }
+
     /// Opens the wake websocket of the preview session `name` in `namespace`, through which the
     /// operator wakes the preview, reports its state, and keeps it from idling until the
     /// connection closes. Requires [`NewOperatorFeature::PreviewWake`].
@@ -1175,7 +1215,13 @@ where
             .path
             .clone()
             .unwrap_or(Target::Targetless);
-        let (resolved, warnings) = apply_resolved_entries(layer_config, &response)?;
+        let resolved = entries_with_migrations(&response, layer_config)?;
+        let warnings = apply_resolved_entries(
+            layer_config,
+            &response,
+            &resolved,
+            MigrationPaths::CurrentDirectory,
+        )?;
         if resolved.entries.is_empty() {
             progress.info(&format!(
                 "no dbBranches on the MirrordSplitConfigs of `{target}` ({}), continuing without \
@@ -2560,6 +2606,7 @@ impl OperatorApi<PreparedClientCert> {
                 session_ci_info.clone(),
                 layer_config.key.as_str(),
                 LocalShareRequest::from_config(layer_config),
+                self.connect_startup_retry(layer_config),
             );
             let session = self.make_operator_session(
                 id,
@@ -2617,7 +2664,7 @@ impl OperatorApi<PreparedClientCert> {
                 Vec::new()
             };
 
-            let params = ConnectParams::new(
+            let mut params = ConnectParams::new(
                 layer_config,
                 branch_name.clone(),
                 branch_db_names.clone(),
@@ -2625,6 +2672,7 @@ impl OperatorApi<PreparedClientCert> {
                 up_session.map(|up| up.info.clone()),
                 layer_config.key.as_str(),
             );
+            params.startup_retry = self.connect_startup_retry(layer_config);
             let connect_url = Self::target_connect_url(use_proxy_api, &target, &params);
 
             let session = self.make_operator_session(
@@ -2765,6 +2813,7 @@ impl OperatorApi<PreparedClientCert> {
             session_ci_info,
             layer_config.key.as_str(),
             LocalShareRequest::from_config(layer_config),
+            self.connect_startup_retry(layer_config),
         );
         let session_id = copied
             .status
@@ -2937,6 +2986,7 @@ impl OperatorApi<PreparedClientCert> {
                 session_ci_info.clone(),
                 layer_config.key.as_str(),
                 LocalShareRequest::from_config(layer_config),
+                self.connect_startup_retry(layer_config),
             );
 
             self.make_operator_session(
@@ -2947,7 +2997,7 @@ impl OperatorApi<PreparedClientCert> {
                 layer_config.baggage.clone(),
             )
         } else {
-            let params = ConnectParams::new(
+            let mut params = ConnectParams::new(
                 layer_config,
                 branch_name,
                 branch_db_names.clone(),
@@ -2955,6 +3005,7 @@ impl OperatorApi<PreparedClientCert> {
                 up_session.map(|up| up.info),
                 layer_config.key.as_str(),
             );
+            params.startup_retry = self.connect_startup_retry(layer_config);
 
             let namespace = namespace
                 .as_deref()
@@ -3413,6 +3464,7 @@ impl OperatorApi<PreparedClientCert> {
         session_ci_info: Option<SessionCiInfo>,
         key: &str,
         local_share: Option<LocalShareRequest>,
+        startup_retry: Option<&StartupRetryConfig>,
     ) -> String {
         let unified_branch_db_names = branch_db_names.unified();
         let name = crd
@@ -3474,6 +3526,7 @@ impl OperatorApi<PreparedClientCert> {
             output_tmp_resources: Default::default(),
             key: Some(key),
             header_filter: None,
+            startup_retry,
         };
 
         if use_proxy {
@@ -4484,6 +4537,7 @@ mod test {
             output_tmp_resources: Default::default(),
             key,
             header_filter: None,
+            startup_retry: None,
             queue_modes: Default::default(),
             kafka_branch: false,
         };
@@ -4631,6 +4685,7 @@ mod test {
             output_tmp_resources: Default::default(),
             key,
             header_filter: None,
+            startup_retry: None,
             queue_modes: Default::default(),
             kafka_branch: false,
         };
@@ -4869,6 +4924,52 @@ mod test {
         }]);
 
         assert_eq!(disable_unsupported_auto_splits(&config, &[]), None);
+    }
+
+    /// A connect's params carry the client's `startup_retry` only to an operator that takes the
+    /// params in a header: in an older operator's query string its percent-encoded JSON would
+    /// fail every connect behind a proxy that refuses such a query, as GKE Connect Gateway does.
+    #[rstest]
+    #[case::query_only(&[], false)]
+    #[case::header(&["ConnectParamsInHeader"], true)]
+    #[tokio::test]
+    async fn startup_retry_goes_only_to_an_operator_taking_params_in_a_header(
+        #[case] features: &[&str],
+        #[case] sent: bool,
+    ) {
+        let spec = serde_json::from_value(serde_json::json!({
+            "operator_version": "3.240.0",
+            "default_namespace": "default",
+            "supported_features": features,
+            "license": {"name": "test", "organization": "test", "expire_at": "2099-01-01"}
+        }))
+        .unwrap();
+        let api = OperatorApi {
+            client: Client::new(
+                tower_test::mock::pair::<Request<Body>, Response<Body>>().0,
+                "default",
+            ),
+            client_cert: NoClientCert {
+                base_config: Config::new("https://127.0.0.1:9669".parse().unwrap()),
+            },
+            operator: MirrordOperatorCrd::new("operator", spec),
+            kube_context: None,
+            machine_id: None,
+            login_url: None,
+            cluster_url: "https://127.0.0.1:9669/".to_owned(),
+        };
+        let config = LayerFileConfig::default()
+            .generate_config(&mut ConfigContext::default().strict_env(true))
+            .expect("default config generates");
+
+        let mut params =
+            ConnectParams::new(&config, None, BranchDbNames::default(), None, None, "key");
+        params.startup_retry = api.connect_startup_retry(&config);
+        let params = params.to_string();
+
+        let params: HashMap<String, String> =
+            serde_urlencoded::from_str(&params).expect("the params are a query string");
+        assert_eq!(params.contains_key("startup_retry"), sent, "{params:?}");
     }
 
     const NAMESPACED_CREDENTIALS: &str =

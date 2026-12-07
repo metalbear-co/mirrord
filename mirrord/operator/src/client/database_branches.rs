@@ -1896,7 +1896,9 @@ fn read_migrations(
 
 /// Builds the upload archive for a local migrations directory, within the size limit the
 /// operator's ConfigMap can carry.
-fn read_migration_archive(path: &std::path::Path) -> Result<ByteString, OperatorApiError> {
+pub(crate) fn read_migration_archive(
+    path: &std::path::Path,
+) -> Result<ByteString, OperatorApiError> {
     let archive =
         build_migration_archive(path).map_err(|error| OperatorApiError::MigrationsRead {
             path: path.display().to_string(),
