@@ -39,7 +39,7 @@ When your session starts a branch whose config has `migrations`:
 
 When a session reuses an existing branch with a changed migration set, the operator runs a new Job for the delta. A migration that conflicts with one already applied (for example, an edited already-applied Flyway file or Liquibase changeset) fails your session only; the branch stays usable for other sessions.
 
-Sessions that share a ready branch can set different migrations at the same time. Each session waits for the result of its own migrations. When the run that finishes ran another session's migrations, the session sets its own again, prints a line saying so, and waits for that run.
+Sessions that share a ready branch can set different migrations at the same time. Each session waits for the result of its own migrations, from mirrord CLI `3.295.0`. When the run that finishes ran another session's migrations, the session sets its own again, prints a line saying so, and waits for that run.
 
 When its own run doesn't finish within the session's timeout, the session fails. The error says when another session replaced its migrations; otherwise it says the run may have waited for an earlier Job on the branch. That timeout is the largest `creation_timeout_secs` among the session's branches, counted again for each branch.
 
@@ -48,6 +48,8 @@ A branch that is still being created runs the migrations of the session that cre
 From operator `3.242.0`, a branch also runs one migration Job at a time. A new set waits up to 10 minutes for the previous Job to finish instead of failing on the migration tool's lock.
 
 A failed run keeps the migrations it applied before the one that failed, since Flyway and Liquibase commit each migration on its own. A `container` run keeps whatever its command committed. The sets that run after it start from there.
+
+With an older mirrord CLI, a session can take another session's run as its own. It then starts with the other's migrations instead of its own, or fails with the other's error. Give sessions on older CLIs that share a branch the same migrations, or start them one after another.
 
 The `flavor` field selects what the Job runs. Pick by where your migrations live:
 
@@ -102,7 +104,7 @@ Mind the interaction with `copy.mode`: Flyway refuses to migrate a schema that a
 
 | Field | Description |
 | --- | --- |
-| `path` | Local directory of migration files, resolved relative to your working directory. Mutually exclusive with `locations`. |
+| `path` | Local directory of migration files, resolved relative to your working directory. In [`services.<name>.migrations`](../db-branching.md#branches-defined-on-the-workload) of `mirrord-up.yaml`, resolved relative to the directory of that file, and in a service's `config_patch`, relative to its `run.directory` when set in `mirrord up`, or to the directory you run `mirrord preview up` or `mirrord preview sync` from, since they don't use `run`. Mutually exclusive with `locations`. |
 | `locations` | Flyway locations inside `image` holding the migration files, for images with the SQL baked in. Mutually exclusive with `path`, and requires `image`. |
 | `image` | Migration runner image. Optional with `path` (defaults to `flyway/flyway:13` from operator `3.232.0`, `flyway/flyway:12` on `3.182.0` through `3.231.0`), required with `locations`. |
 
@@ -156,7 +158,7 @@ Liquibase starts from a single root changelog rather than scanning a directory, 
 | Field | Description |
 | --- | --- |
 | `changelog_file` | Root changelog file, resolved inside the search root. Recorded in `DATABASECHANGELOG`, so changing it re-runs every changeset. |
-| `path` | Local directory of changelog files, resolved relative to your working directory. Mutually exclusive with `search_path`. |
+| `path` | Local directory of changelog files, resolved relative to your working directory. In [`services.<name>.migrations`](../db-branching.md#branches-defined-on-the-workload) of `mirrord-up.yaml`, resolved relative to the directory of that file, and in a service's `config_patch`, relative to its `run.directory` when set in `mirrord up`, or to the directory you run `mirrord preview up` or `mirrord preview sync` from, since they don't use `run`. Mutually exclusive with `search_path`. |
 | `search_path` | Liquibase search path inside `image`. Mutually exclusive with `path`, and requires `image`. |
 | `image` | Migration runner image. Optional with `path` (defaults to `liquibase/liquibase:4.33`), required with `search_path`. |
 
