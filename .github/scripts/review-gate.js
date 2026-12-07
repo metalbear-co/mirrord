@@ -1,10 +1,8 @@
-// Review gate, shadow mode: would this pull request qualify for approval on the AI
-// reviews alone? The answer is posted as a neutral "Review gate" check and changes
-// nothing else. The policy (limits and path lists) is .github/review-gate.json.
+// The rules of the review gate; .github/workflows/review-gate.yaml says what the gate does.
 //
-// `collect` reads the pull request through the GitHub API, `judge` turns what it read
-// into the list of reasons a human review is needed (empty means cleared), and the
-// export posts the check. No code from the pull request runs here.
+// `collect` reads the pull request through the GitHub API, `judge` turns what it read into
+// the list of reasons a human review is needed (empty means cleared), and the export posts
+// the check.
 'use strict'
 
 const GREPTILE = 'greptile-apps'
@@ -16,8 +14,8 @@ const GREPTILE_VERDICT = /<!-- greptile_confidence_score:(\d) -->\s*<sub>.*\/com
 // lists no findings, otherwise only as its review mode.
 const QODO_SKIPPED = /Qodo did not complete this review|(Review mode: <code>|Review updated until commit ).*Skipped<\/code>/
 // The severity badge on a finding: Greptile uses P0 to P3 plus security, Qodo High to Low.
-const BLOCKING = /alt="(P0|P1|security)"|badge\/(?!Low-)/
-const HARMLESS = /alt="P[23]"|badge\/Low-/
+const BLOCKING = /alt="(P0|P1|security)"|\/badge\/(?!Low-)/
+const HARMLESS = /alt="P[23]"|\/badge\/Low-/
 // The accounts of AI tools that commits credit as co-authors.
 const AI = /^(claude|cursoragent)$|\[bot\]$/
 
@@ -68,8 +66,7 @@ async function collect(github, { owner, repo, pr }) {
   // A bot's comments: their text now, and as first posted.
   const commentsBy = (login) => botComments.filter(({ author }) => author.login === login)
     .map(({ body, edits, oldest }) => ({ body, original: edits.totalCount ? oldest.nodes[0].diff ?? '' : body }))
-  // Whoever opened the pull request, and the authors and co-authors of its commits. An AI tool
-  // may be a co-author, but not the author.
+  // The authors and co-authors of its commits. An AI tool may be a co-author, but not the author.
   const credited = commits.nodes.flatMap(({ commit }) => commit.authors.nodes.map(({ user }) => user?.login).filter((login, i) => i === 0 || !AI.test(login)))
   const canWrite = async (username) => username && ['admin', 'write'].includes((await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username })).data.permission)
   const files = await all(github.rest.pulls.listFiles)
@@ -95,7 +92,6 @@ function judge({ pr, complete, tampered, authorsCanWrite, abandoned, events, rev
   // Events are the pull request's history, so these rules never clear: a human-review label
   // still counts after it is removed, and a request for changes after it is dismissed.
   const happened = (event, also = () => true) => events.some((e) => e.event === event && also(e))
-  const person = (user) => user?.type === 'User'
 
   const lines = pr.additions + pr.deletions
   const paths = files.flatMap((f) => [f.filename, f.previous_filename]).filter(Boolean)
@@ -104,7 +100,9 @@ function judge({ pr, complete, tampered, authorsCanWrite, abandoned, events, rev
   const touched = policy.protected.filter((entry) => paths.some((path) => (entry.includes('/') ? path.startsWith(entry) : path.split('/').includes(entry))))
 
   const head = pr.head.sha
-  const score = greptile.map(({ body }) => body.match(GREPTILE_VERDICT)).findLast((verdict) => verdict?.[2] === head)?.[1]
+  // Greptile keeps a single summary, so a second verdict is one that somebody had it write in a reply.
+  const [verdict, second] = greptile.map(({ body }) => body.match(GREPTILE_VERDICT)).filter(Boolean)
+  const score = !second && verdict?.[2] === head ? verdict[1] : undefined
   // After a push, Qodo makes its review comment name the new commit, but usually only checks whether
   // its earlier findings are fixed. The commits it reviewed are the one the comment named when it was
   // first posted, and the one in each notice it posts after a later review. It posts that notice even
@@ -128,7 +126,7 @@ function judge({ pr, complete, tampered, authorsCanWrite, abandoned, events, rev
     [happened('base_ref_changed') || happened('automatic_base_change_succeeded'), 'its base branch was changed since it was opened'],
     [abandoned, 'an earlier pull request from the same branch was closed without merging'],
     [happened('labeled', (e) => e.label.name === policy.humanLabel), `someone asked for a human review with the \`${policy.humanLabel}\` label`],
-    [reviews.some((r) => person(r.user) && r.state === 'CHANGES_REQUESTED') || happened('review_dismissed', (e) => person(e.actor)), 'a person requested changes or dismissed a review'],
+    [reviews.some((r) => r.state === 'CHANGES_REQUESTED') || happened('review_dismissed', (e) => e.actor?.type !== 'Bot'), 'someone requested changes or dismissed a review'],
     [tampered || happened('comment_deleted'), 'someone deleted a comment on it or edited one by the bots'],
     [!complete, 'GitHub did not list all of its commits, files and comments'],
     [touched.length, `it touches protected paths: ${touched.join(', ')}`],
