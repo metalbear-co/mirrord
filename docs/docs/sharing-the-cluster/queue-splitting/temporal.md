@@ -223,7 +223,7 @@ The mirrord operator can only read consumer's environment variables if they are 
 
 ## Keeping the split after the last session
 
-When the last session against a target ends, tasks that are still buffered for a session go to the main virtual task queue. The operator then drains the split, as described below, removes it, and restarts the deployed worker back onto the real task queue.
+When the last session against a target ends, tasks that are still buffered for a session go to the main virtual task queue. Once `spec.ttl` runs out, the operator drains the split, as described below, restarts the deployed worker back onto the real task queue, and removes the split.
 
 To keep the split for a time so that a new session reuses it with no restart, set `spec.ttl` on the `MirrordSplitConfig`:
 
@@ -244,10 +244,10 @@ Unlike the other queue types, an unset `spec.drainTimeout` on a Temporal split i
 
 The drain also waits for the operator's polls in flight on the task queue to end, which takes up to about 30 seconds. So a split that holds no task still stays for up to about 30 seconds after `spec.ttl`, or for `spec.drainTimeout` when that is shorter.
 
-When the drain ends with tasks still held, the operator logs a warning with the task queue and the number of tasks it drops. Temporal schedules a dropped workflow task again once its timeout runs out, and a dropped activity task once its timeout runs out if its retry policy allows another attempt.
+When the split is removed with tasks still held, the operator logs a warning with the task queue and the number of tasks it drops. This holds with `spec.drainTimeout: 0` too. Temporal schedules a dropped workflow task again once its timeout runs out, and a dropped activity task once its timeout runs out if its retry policy allows another attempt.
 
 {% hint style="info" %}
-`spec.ttl` requires mirrord operator `3.194.0` or later. The drain requires mirrord operator `3.243.0` or later. Earlier operators remove the split without a drain, drop the tasks it holds, and ignore `spec.drainTimeout` on a Temporal split.
+`spec.ttl` requires mirrord operator `3.194.0` or later. The drain requires mirrord operator `3.243.0` or later. Earlier operators remove the split without a drain, drop the tasks the split holds, and ignore `spec.drainTimeout` on a Temporal split.
 {% endhint %}
 
 ## Queue mode

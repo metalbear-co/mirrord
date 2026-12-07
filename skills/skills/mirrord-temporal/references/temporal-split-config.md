@@ -70,7 +70,7 @@ After the last session against a target ends (and after `spec.ttl`), the operato
 | `0` | Tear down immediately. Held tasks are dropped. |
 | `N` | Wait up to `N` seconds; ends early once the deployed worker took every held task. |
 
-The drain also waits up to about 30 seconds for the operator's polls in flight to end, so an idle split still stays that long after `spec.ttl` (or `drainTimeout`, if shorter). Tasks still held at the end are dropped with a warning in the operator log naming the task queue; Temporal schedules a dropped workflow task again when its timeout runs out, and a dropped activity task only if its retry policy allows another attempt.
+The drain also waits up to about 30 seconds for the operator's polls in flight to end, so an idle split still stays that long after `spec.ttl` (or `drainTimeout`, if shorter). Tasks still held when the split is removed are dropped with a warning in the operator log naming the task queue, `drainTimeout: 0` included; Temporal schedules a dropped workflow task again when its timeout runs out, and a dropped activity task only if its retry policy allows another attempt.
 
 ## Full example
 
