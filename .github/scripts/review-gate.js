@@ -35,8 +35,7 @@ module.exports = async ({ github, context, core }) => {
   }
   const cleared = reasons.length === 0
   // Neutral never blocks a merge. The title is the same for every verdict, so the check steers no
-  // reviewer; the verdict is on the details page and in the external id. It stays out of the job
-  // log, where a file name in it could pass for a workflow command.
+  // reviewer; the verdict is on the details page and in the external id.
   await github.rest.checks.create({
     owner, repo, name: 'Review gate', head_sha: pr.head.sha, status: 'completed', conclusion: 'neutral',
     external_id: `pr=${number};cleared=${cleared ? 1 : 0}`,
@@ -49,19 +48,24 @@ module.exports = async ({ github, context, core }) => {
 
 async function collect(github, { owner, repo, pr }) {
   const all = (method, key = 'pull_number') => github.paginate(method, { owner, repo, [key]: pr.number, per_page: 100 })
-  const { repository: { pullRequest: { commits, comments } } } = await github.graphql(
+  const { repository: { pullRequest: { commits, comments, reviewThreads } } } = await github.graphql(
     `query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
       commits(first: 100) { totalCount nodes { commit { authors(first: 100) { totalCount nodes { user { login } } } } } }
-      comments(first: 100) { totalCount nodes {
-        author { __typename login } body
-        edits: userContentEdits(first: 100) { totalCount nodes { editor { login } } }
-        oldest: userContentEdits(last: 1) { nodes { diff } }
-      } }
-    } } }`,
+      comments(first: 100) { totalCount nodes { ...text } }
+      reviewThreads(first: 100) { totalCount nodes { comments(first: 1) { nodes { ...text } } } }
+    } } }
+    fragment text on Comment {
+      author { __typename login } body
+      edits: userContentEdits(first: 100) { totalCount nodes { editor { login } } }
+      oldest: userContentEdits(last: 1) { nodes { diff } }
+    }`,
     { owner, repo, number: pr.number })
   // The type matters because a person's account can carry the same login as an app.
-  const botComments = comments.nodes.filter(({ author }) => author?.__typename === 'Bot' && [GREPTILE, QODO].includes(author.login))
-  // Their text now, and as first posted.
+  const isByBot = ({ author }) => author?.__typename === 'Bot' && [GREPTILE, QODO].includes(author.login)
+  const botComments = comments.nodes.filter(isByBot)
+  const findings = reviewThreads.nodes.flatMap((thread) => thread.comments.nodes).filter(isByBot)
+  const byBots = [...botComments, ...findings]
+  // A bot's comments: their text now, and as first posted.
   const commentsBy = (login) => botComments.filter(({ author }) => author.login === login)
     .map(({ body, edits, oldest }) => ({ body, original: edits.totalCount ? oldest.nodes[0].diff ?? '' : body }))
   // Whoever opened the pull request, and the authors and co-authors of its commits. An AI tool
@@ -73,8 +77,8 @@ async function collect(github, { owner, repo, pr }) {
   const whole = ({ totalCount, nodes }) => nodes.length === totalCount
   return {
     pr,
-    complete: [commits, comments, ...commits.nodes.map(({ commit }) => commit.authors), ...botComments.map(({ edits }) => edits)].every(whole) && files.length === pr.changed_files,
-    tampered: botComments.some(({ author, edits }) => edits.nodes.some(({ editor }) => editor?.login !== author.login)),
+    complete: [commits, comments, reviewThreads, ...commits.nodes.map(({ commit }) => commit.authors), ...byBots.map(({ edits }) => edits)].every(whole) && files.length === pr.changed_files,
+    tampered: byBots.some(({ author, edits }) => edits.nodes.some(({ editor }) => editor?.login !== author.login)),
     authorsCanWrite: (await Promise.all([...new Set([pr.user.login, ...credited])].map(canWrite))).every(Boolean),
     // Closing a pull request and opening another from the same branch would start its history over.
     abandoned: (await github.paginate(github.rest.pulls.list, { owner, repo, state: 'closed', head: `${owner}:${pr.head.ref}`, per_page: 100 })).some((earlier) => !earlier.merged_at),
@@ -83,8 +87,7 @@ async function collect(github, { owner, repo, pr }) {
     files,
     greptile: commentsBy(GREPTILE),
     qodo: commentsBy(QODO),
-    // The comment that opens each review thread of a bot.
-    findings: (await all(github.rest.pulls.listReviewComments)).filter((c) => !c.in_reply_to_id && [`${GREPTILE}[bot]`, `${QODO}[bot]`].includes(c.user?.login)),
+    findings,
   }
 }
 
@@ -95,13 +98,10 @@ function judge({ pr, complete, tampered, authorsCanWrite, abandoned, events, rev
   const person = (user) => user?.type === 'User'
 
   const lines = pr.additions + pr.deletions
-  // A protected rule with a slash is the start of a path from the repository root; one without
-  // is the name of a file or directory anywhere in the tree.
-  const isProtected = (path) => policy.protected.some((rule) => (rule.includes('/') ? path?.startsWith(rule) : path?.split('/').includes(rule)))
-  const protectedFiles = files.filter((f) => isProtected(f.filename) || isProtected(f.previous_filename))
-  // No patch means GitHub shows no diff: a binary, a change too large to render, or a rename, which
-  // GitHub reports the same way when it also changes a binary.
-  const opaque = files.filter((f) => f.patch === undefined)
+  const paths = files.flatMap((f) => [f.filename, f.previous_filename]).filter(Boolean)
+  // A protected path with a slash is the start of a path from the repository root; one without is
+  // the name of a file or directory anywhere in the tree.
+  const touched = policy.protected.filter((entry) => paths.some((path) => (entry.includes('/') ? path.startsWith(entry) : path.split('/').includes(entry))))
 
   const head = pr.head.sha
   const score = greptile.map(({ body }) => body.match(GREPTILE_VERDICT)).findLast((verdict) => verdict?.[2] === head)?.[1]
@@ -121,19 +121,19 @@ function judge({ pr, complete, tampered, authorsCanWrite, abandoned, events, rev
     || greptile.some(({ body }) => body.includes('<!-- greptile_outside_diff -->'))
     || findings.some(({ body }) => BLOCKING.test(body) || !HARMLESS.test(body))
 
-  const list = (items) => items.map((f) => `\`${f.filename}\``).slice(0, 20).join(', ')
   return [
     [!authorsCanWrite, 'it was opened by, or has a commit credited to, a bot, someone without write access or an email address GitHub does not know'],
     [pr.draft, 'it is a draft'],
-    [pr.base.ref !== pr.base.repo.default_branch, `it targets \`${pr.base.ref}\`, not the default branch`],
+    [pr.base.ref !== pr.base.repo.default_branch, 'it does not target the default branch'],
     [happened('base_ref_changed') || happened('automatic_base_change_succeeded'), 'its base branch was changed since it was opened'],
     [abandoned, 'an earlier pull request from the same branch was closed without merging'],
     [happened('labeled', (e) => e.label.name === policy.humanLabel), `someone asked for a human review with the \`${policy.humanLabel}\` label`],
     [reviews.some((r) => person(r.user) && r.state === 'CHANGES_REQUESTED') || happened('review_dismissed', (e) => person(e.actor)), 'a person requested changes or dismissed a review'],
     [tampered || happened('comment_deleted'), 'someone deleted a comment on it or edited one by the bots'],
     [!complete, 'GitHub did not list all of its commits, files and comments'],
-    [protectedFiles.length, `it touches a protected path: ${list(protectedFiles)}`],
-    [opaque.length, `it changes files with no visible diff: ${list(opaque)}`],
+    [touched.length, `it touches protected paths: ${touched.join(', ')}`],
+    // A renamed binary looks the same to the API whether or not its content changed.
+    [files.some((f) => f.patch === undefined), 'GitHub shows no diff for one of its files: a binary, a rename or a very large change'],
     [lines > policy.maxLines, `it changes ${lines} lines; the limit is ${policy.maxLines}`],
     [!score, 'Greptile has not scored the latest commit; comment `@greptileai` to ask'],
     [score < policy.minGreptileConfidence, `Greptile's confidence score is ${score}/5; the gate needs ${policy.minGreptileConfidence}/5`],
