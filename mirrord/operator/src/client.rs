@@ -78,8 +78,9 @@ use crate::{
         },
         queue_split_progress::{QueueSplitProgress, mirror_requested},
         split_config_branches::{
-            MIRRORD_SESSION_KEY_LABEL, ResolvedSplitConfigBranches, UP_SERVICE_ANNOTATION,
-            apply_resolved_entries, check_attach_copy_mode, same_source_warnings,
+            MIRRORD_SESSION_KEY_LABEL, MigrationPaths, ResolvedSplitConfigBranches,
+            UP_SERVICE_ANNOTATION, apply_resolved_entries, check_attach_copy_mode,
+            entries_with_migrations, same_source_warnings,
         },
     },
     crd::{
@@ -1209,7 +1210,13 @@ where
             .path
             .clone()
             .unwrap_or(Target::Targetless);
-        let (resolved, warnings) = apply_resolved_entries(layer_config, &response)?;
+        let resolved = entries_with_migrations(&response, layer_config)?;
+        let warnings = apply_resolved_entries(
+            layer_config,
+            &response,
+            &resolved,
+            MigrationPaths::CurrentDirectory,
+        )?;
         if resolved.entries.is_empty() {
             progress.info(&format!(
                 "no dbBranches on the MirrordSplitConfigs of `{target}` ({}), continuing without \
