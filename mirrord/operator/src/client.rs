@@ -87,7 +87,6 @@ use crate::{
         copy_target::{CopyTargetCrd, CopyTargetPhase, CopyTargetSpec},
         db_branching::{
             branch_database::{BranchDatabase, BranchDatabaseSpec, DatabaseDialect, DialectConfig},
-            core::MigrationPhase,
             mongodb::MongodbBranchDatabase,
             mysql::MysqlBranchDatabase,
             pg::PgBranchDatabase,
@@ -1690,37 +1689,6 @@ where
                 .map(|(id, params)| (id.clone(), params.spec.connection_source.clone()))
                 .collect();
 
-            // A reused branch that already has migrations, joined by a session that specified none,
-            // silently inherits whatever schema the branch's last run left. Flag it so the
-            // mismatch is visible, naming how that run ended.
-            for (name, branch) in &existing.ready {
-                if desired_migrations.contains_key(name) || branch.spec.migrations.is_none() {
-                    continue;
-                }
-                let last_run = branch
-                    .status
-                    .as_ref()
-                    .and_then(|status| status.migrations.as_ref());
-                // A run recorded for an earlier generation means the branch's current set has not
-                // finished yet.
-                let state = match last_run {
-                    Some(run) if Some(run.observed_generation) != branch.metadata.generation => {
-                        "whose migrations are still running"
-                    }
-                    Some(run) if run.phase == MigrationPhase::Failed => {
-                        "whose last migrations failed"
-                    }
-                    Some(run) if run.phase == MigrationPhase::Running => {
-                        "whose migrations are still running"
-                    }
-                    _ => "which has migrations applied",
-                };
-                subtask.warning(&format!(
-                    "Reusing database branch {name} for id {}, {state}, but this session didn't specify any.",
-                    branch.spec.id
-                ));
-            }
-
             create_params.retain(|name, _| {
                 !existing.ready.contains_key(name) && !existing.pending.contains_key(name)
             });
@@ -1759,6 +1727,24 @@ where
                     ) {
                         subtask.warning(&warning);
                     }
+                }
+            }
+
+            // A reused branch that already has migrations, joined by a session that specified none,
+            // silently inherits whatever schema the branch's runs left. Flag it on every reuse
+            // path so the mismatch is visible.
+            for (name, branch) in existing
+                .ready
+                .iter()
+                .chain(waited_branches.iter())
+                .chain(conflict_reused_branches.iter())
+            {
+                if desired_migrations.contains_key(name) {
+                    continue;
+                }
+                if let Some(warning) = database_branches::inherited_migrations_warning(name, branch)
+                {
+                    subtask.warning(&warning);
                 }
             }
 

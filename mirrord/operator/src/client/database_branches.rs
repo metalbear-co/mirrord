@@ -2068,20 +2068,30 @@ pub async fn ensure_branch_migrations<P: Progress>(
             None => false,
         };
 
-        return Err(match replaced || holds_other_set {
-            true => OperatorApiError::BranchCreationFailed {
+        let message = if replaced || holds_other_set {
+            format!(
+                "another session sharing branch database `{name}` replaced its migrations, and a \
+                 run of this session's did not finish within {} seconds, the largest \
+                 `creation_timeout_secs` among the session's branches. Give the sessions that \
+                 share the branch the same migrations, or raise that timeout",
+                timeout.as_secs()
+            )
+        } else if own_set.is_some() {
+            format!(
+                "the migrations of branch database `{name}` did not finish within {} seconds, the \
+                 largest `creation_timeout_secs` among the session's branches. The operator runs \
+                 one migration Job per branch at a time, so this run may have waited for an \
+                 earlier one. Raise that timeout",
+                timeout.as_secs()
+            )
+        } else {
+            return Err(OperatorApiError::OperationTimeout {
                 operation: OperatorOperation::DbBranching,
-                message: format!(
-                    "another session sharing branch database `{name}` replaced its migrations, \
-                     and a run of this session's did not finish within {} seconds, the largest \
-                     `creation_timeout_secs` among the session's branches. Give the sessions \
-                     that share the branch the same migrations, or raise that timeout",
-                    timeout.as_secs()
-                ),
-            },
-            false => OperatorApiError::OperationTimeout {
-                operation: OperatorOperation::DbBranching,
-            },
+            });
+        };
+        return Err(OperatorApiError::BranchCreationFailed {
+            operation: OperatorOperation::DbBranching,
+            message,
         });
     };
     applied?;
@@ -2108,6 +2118,32 @@ fn branch_failed(db: &BranchDatabase) -> bool {
     db.status
         .as_ref()
         .is_some_and(|status| status.phase == BranchDatabasePhase::Failed)
+}
+
+/// The warning for a session that reuses `branch` without migrations of its own while the branch
+/// has some, naming how the run of the branch's current set ended. `None` when the branch has no
+/// migrations.
+///
+/// Without a finished run of the current set, the warning names a running run and otherwise says
+/// only that the branch has migrations: a run recorded for another generation says nothing about
+/// the current set.
+pub fn inherited_migrations_warning(name: &str, branch: &BranchDatabase) -> Option<String> {
+    branch.spec.migrations.as_ref()?;
+    let last_phase = branch
+        .status
+        .as_ref()
+        .and_then(|status| status.migrations.as_ref())
+        .map(|run| run.phase);
+    let state = match finished_run_of_current_migrations(branch).map(|run| run.phase) {
+        Some(MigrationPhase::Failed) => "whose last migrations failed",
+        Some(_) => "which has migrations applied",
+        None if last_phase == Some(MigrationPhase::Running) => "whose migrations are still running",
+        None => "which has migrations set",
+    };
+    Some(format!(
+        "Reusing database branch {name} for id {}, {state}, but this session didn't specify any.",
+        branch.spec.id
+    ))
 }
 
 /// The branch's migration run, once it has finished, when it ran the migrations the branch holds
