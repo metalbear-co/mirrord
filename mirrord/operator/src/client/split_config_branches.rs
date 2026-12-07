@@ -194,9 +194,10 @@ pub enum MigrationPaths<'a> {
     CurrentDirectory,
     /// The session runs in this directory, as a `mirrord up` service with `run.directory` does.
     RelativeTo(&'a Path),
-    /// Not read: something that runs before the session may create them, as a `mirrord up`
-    /// service's `pre_command` can, so the session reads them when it uploads them.
-    LeftToSession,
+    /// Only absolute ones: something that runs before the session may create a relative one, as
+    /// a `mirrord up` service's `pre_command` can, so the session reads those when it uploads
+    /// them. A service's own `migrations` are absolute by then, resolved against the up file.
+    AbsoluteOnly,
 }
 
 /// Reads the local migrations `path` of `config`, if it has one, as the session reads it for the
@@ -214,7 +215,8 @@ pub fn check_migrations_path(
     match paths {
         MigrationPaths::CurrentDirectory => read_migration_archive(path)?,
         MigrationPaths::RelativeTo(directory) => read_migration_archive(&directory.join(path))?,
-        MigrationPaths::LeftToSession => return Ok(()),
+        MigrationPaths::AbsoluteOnly if path.is_absolute() => read_migration_archive(path)?,
+        MigrationPaths::AbsoluteOnly => return Ok(()),
     };
     Ok(())
 }
@@ -308,6 +310,13 @@ pub fn apply_resolved_entries(
     resolved: &ResolvedSplitConfigBranches,
     paths: MigrationPaths<'_>,
 ) -> Result<Vec<String>, OperatorApiError> {
+    // `resolved` holds one entry per entry of `response`, in its order, as long as the caller
+    // placed it from this `response`.
+    debug_assert_eq!(
+        response.entries.len(),
+        resolved.entries.len(),
+        "`resolved` was placed from another `response`"
+    );
     for (entry, config) in response.entries.iter().zip(&resolved.entries) {
         if resolved.migrations.contains_key(&entry.id) {
             check_requested_migrations(&entry.id, config, response, paths)?;
@@ -731,8 +740,8 @@ mod tests {
     /// `run.directory` with [`MigrationPaths::RelativeTo`], as `mirrord up` checks it, and against
     /// the directory of this process with [`MigrationPaths::CurrentDirectory`], as the session and
     /// `mirrord preview up` do. A directory that only exists in another place fails, naming the
-    /// entry. An absolute `path` is read as it is, and none is read with
-    /// [`MigrationPaths::LeftToSession`].
+    /// entry. An absolute `path` is read as it is, with [`MigrationPaths::AbsoluteOnly`] too, which
+    /// leaves only a relative one to the session.
     #[test]
     fn apply_resolved_entries_reads_a_relative_path_where_the_session_runs() {
         let run_directory = tempfile::tempdir().expect("temp dir");
@@ -807,11 +816,19 @@ mod tests {
         );
 
         apply(
-            &mut config(&elsewhere.path().join("missing")),
+            &mut config(Path::new("migrations-a-pre-command-creates")),
             &response,
-            MigrationPaths::LeftToSession,
+            MigrationPaths::AbsoluteOnly,
         )
-        .expect("a `path` something may create before the session starts is not read");
+        .expect("a relative `path` something may create before the session starts is not read");
+        fails_naming_the_entry(
+            apply(
+                &mut config(&elsewhere.path().join("missing")),
+                &response,
+                MigrationPaths::AbsoluteOnly,
+            ),
+            "a missing absolute `path`, like a service's own `migrations`, is still read",
+        );
     }
 
     /// An entry without a database `name` can't run the requested migrations, and only the
