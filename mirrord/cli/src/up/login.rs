@@ -95,7 +95,7 @@ impl OperatorTargets for LoginTargets {
 ///
 /// `None` when the login is gone by the time the client is built (a `mirrord logout` in
 /// between): the run then goes on through the kubeconfig, as its services will.
-pub(super) async fn workload_source(
+pub(crate) async fn workload_source(
     up_config: &UpConfig,
     login: &OperatorLogin,
 ) -> Result<Option<WorkloadSource>, UpCliError> {
