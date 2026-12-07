@@ -59,8 +59,8 @@ module.exports = async ({ github, context, core }) => {
       message: `${PREFIX} this approval no longer holds, see the Review gate check.`,
     })
   }
-  // GitHub checks approvals only when a pull request enters the merge queue, so one that the gate
-  // approved has to be taken out when no approval that counts is left.
+  // GitHub checks reviews only when a pull request enters the merge queue, so one that the gate
+  // approved has to be taken out when its reviews would no longer let it in.
   if (own.length && !approved) {
     const { node: { isInMergeQueue, latestOpinionatedReviews } } = await github.graphql(
       `query($id: ID!) { node(id: $id) { ... on PullRequest {
@@ -68,8 +68,8 @@ module.exports = async ({ github, context, core }) => {
       } } }`,
       { id: pr.node_id })
     // The list may not show yet what was withdrawn just now.
-    const counts = ({ fullDatabaseId, state }) => state === 'APPROVED' && !withdrawn.includes(fullDatabaseId)
-    if (isInMergeQueue && !latestOpinionatedReviews.nodes.some(counts)) {
+    const states = latestOpinionatedReviews.nodes.filter(({ fullDatabaseId }) => !withdrawn.includes(fullDatabaseId)).map(({ state }) => state)
+    if (isInMergeQueue && (!states.includes('APPROVED') || states.includes('CHANGES_REQUESTED'))) {
       await github.graphql('mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }', { id: pr.node_id })
     }
   }
