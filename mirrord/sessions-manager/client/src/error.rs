@@ -141,6 +141,10 @@ pub enum SessionsManagerClientError {
     TaskPanicked,
     #[error("control-plane task was cancelled")]
     TaskCancelled,
+    /// The client for a request to the operator couldn't be built, for example because the
+    /// operator login it reads expired.
+    #[error(transparent)]
+    OperatorClient(Box<dyn std::error::Error + Send + Sync>),
 }
 
 impl SessionsManagerClientError {

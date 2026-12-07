@@ -25,6 +25,7 @@ const OPERATOR_PATH: &str = "/apis/operator.metalbear.co/v1/mirrordoperators/ope
 const CREDENTIAL_PATH: &str =
     "/apis/operator.metalbear.co/v1/mirrordclusteroperatorusercredentials";
 const TARGET_PATH: &str = "/apis/operator.metalbear.co/v1/namespaces/default/targets/targetless";
+const SESSIONS_PATH: &str = "/apis/operator.metalbear.co/v1/sessions";
 const ADMISSION_ERROR: &str = "CiCredentialFixtureAdmission";
 
 #[derive(Default)]
@@ -34,6 +35,7 @@ struct Requests {
     credential_kinds: Vec<String>,
     issued_certificate: Option<Vec<u8>>,
     connections: Vec<(Value, Vec<u8>)>,
+    session_deletes: Vec<Vec<u8>>,
     unexpected: Vec<String>,
 }
 
@@ -93,11 +95,9 @@ async fn operator_request(
                     (name == "session_ci_info").then(|| serde_json::from_str(&value).unwrap())
                 })
                 .unwrap_or(Value::Null);
-            let certificate = headers
-                .get("x-client-der")
-                .map(|value| BASE64_STANDARD.decode(value.as_bytes()).unwrap())
-                .unwrap_or_default();
-            requests.connections.push((ci_info, certificate));
+            requests
+                .connections
+                .push((ci_info, sent_certificate(&headers)));
 
             // Admission rejection ends the real connection path before proxies or user processes
             // are started, so these credential tests need neither a cluster nor a container image.
@@ -113,6 +113,19 @@ async fn operator_request(
                 })),
             )
         }
+        (Method::DELETE, path) if path == SESSIONS_PATH || path == format!("{SESSIONS_PATH}/1") => {
+            requests.session_deletes.push(sent_certificate(&headers));
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "apiVersion": "v1",
+                    "kind": "Status",
+                    "status": "Success",
+                    "message": "fixture session stopped",
+                    "code": 200
+                })),
+            )
+        }
         (method, path) => {
             requests.unexpected.push(format!("{method} {path}"));
             (
@@ -121,6 +134,13 @@ async fn operator_request(
             )
         }
     }
+}
+
+fn sent_certificate(headers: &HeaderMap) -> Vec<u8> {
+    headers
+        .get("x-client-der")
+        .map(|value| BASE64_STANDARD.decode(value.as_bytes()).unwrap())
+        .unwrap_or_default()
 }
 
 struct Fixture {
@@ -236,6 +256,18 @@ impl Fixture {
         timeout(Duration::from_secs(30), command.output())
             .await
             .expect("port-forward credential selection should not hang")
+            .unwrap()
+    }
+
+    async fn run_session_stop(&self, stop_args: &[&str], api_key: Option<&str>) -> Output {
+        let mut command = self.base_command(api_key);
+        command
+            .args(["operator", "session", "stop"])
+            .args(stop_args)
+            .args(["--config-file", "mirrord.toml"]);
+        timeout(Duration::from_secs(30), command.output())
+            .await
+            .expect("session stop credential selection should not hang")
             .unwrap()
     }
 
@@ -453,5 +485,49 @@ async fn port_forward_uses_ci_key_only_when_provided(#[case] with_key: bool) {
         assert_eq!(requests.credential_kinds, ["regular"]);
         assert_eq!(Some(sent_certificate), requests.issued_certificate.as_ref());
         assert!(ci_info.is_null(), "{ci_info}");
+    }
+}
+
+#[rstest]
+#[case::with_key(true)]
+#[case::without_key(false)]
+#[tokio::test]
+async fn session_stop_uses_ci_key_only_when_provided(#[case] with_key: bool) {
+    let fixture = Fixture::new(json!({
+        "supported_features": ["ExtendableUserCredentials"]
+    }))
+    .await;
+    let key_pair = KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let certificate = CertificateParams::default().self_signed(&key_pair).unwrap();
+    let credentials: Credentials = serde_json::from_value(json!({
+        "certificate": certificate.pem(),
+        "key_pair": key_pair.serialize_pem()
+    }))
+    .unwrap();
+    let supplied_certificate = credentials.as_ref().encode_der().unwrap();
+    let encoded_key = CiApiKey::V1(credentials)
+        .encode_as_url_safe_string()
+        .unwrap();
+
+    for stop_args in [["--id", "1"].as_slice(), ["--all"].as_slice()] {
+        let output = fixture
+            .run_session_stop(stop_args, with_key.then_some(encoded_key.as_str()))
+            .await;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stop_args:?}: {stderr}");
+    }
+
+    let requests = fixture.requests.lock().await;
+    assert!(requests.unexpected.is_empty(), "{:?}", requests.unexpected);
+    assert_eq!(requests.session_deletes.len(), 2);
+    let expected_certificate = if with_key {
+        assert!(requests.credential_kinds.is_empty());
+        supplied_certificate.as_slice()
+    } else {
+        assert_eq!(requests.credential_kinds, ["regular"]);
+        requests.issued_certificate.as_deref().unwrap()
+    };
+    for sent_certificate in &requests.session_deletes {
+        assert_eq!(sent_certificate, expected_certificate);
     }
 }
