@@ -1,9 +1,14 @@
 //! Keeps child ownership alive until shutdown has given services time to exit.
+//!
+//! A task-driven service runs no session of its own. Its instances, one session per task its
+//! watch matched, come and go with the tasks, and none of them ends the run.
 
 use std::{
+    collections::{HashMap, HashSet},
     future::Future,
     io,
     ops::Not,
+    process::ExitStatus,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -11,8 +16,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures::{
+    FutureExt,
+    future::LocalBoxFuture,
+    stream::{BoxStream, FuturesUnordered},
+};
 use mirrord_analytics::{UP_DB_BRANCHES_REPORT_PREFIX, UpSessionDbBranch};
 use mirrord_progress::messages::SESSION_READY_MESSAGE;
+use mirrord_remote_layer_protocol::LOST_SESSION_EXIT_CODE;
+use mirrord_sessions_manager_client::{ReplicaId, SessionsManagerClientError, TaskEvent};
 #[cfg(unix)]
 use nix::sys::signal::killpg;
 #[cfg(unix)]
@@ -28,8 +40,13 @@ use tokio::{
     sync::oneshot,
     task::JoinSet,
 };
+use tokio_stream::{StreamExt, StreamMap};
+use uuid::Uuid;
 
-use crate::{ReadyTracker, UpError};
+use crate::{
+    ReadyTracker, UpError,
+    owner::{Owner, TaskOwners},
+};
 
 mod platform;
 use platform::{ShutdownSignal, SignalStreams, receive_signal, signal_streams};
@@ -115,9 +132,25 @@ struct Service {
     stdout_closed: Option<oneshot::Receiver<()>>,
 }
 
+/// What forwarding a child's stdout watches for.
+#[derive(Clone, Copy)]
+enum StdoutWatch<'a> {
+    /// Nothing: a pre-command.
+    Nothing,
+    /// The lines of a service's session, whose readiness marker counts toward the run's
+    /// readiness.
+    Session(&'a Arc<Readiness>),
+    /// The lines of an instance of a task-driven service. Its readiness marker counts for the
+    /// instance only: it tells the exit of the developer's program from the session failing
+    /// before it ran it.
+    Instance,
+}
+
 /// What forwarding a session's stdout (not a pre-command's) reports back.
 struct SessionOutput {
-    readiness: Arc<Readiness>,
+    /// [`None`] for an instance of a task-driven service, which doesn't count toward the run's
+    /// readiness.
+    readiness: Option<Arc<Readiness>>,
     started: Arc<AtomicBool>,
     held: Arc<AtomicBool>,
     /// Dropped when forwarding ends, which resolves [`Service::stdout_closed`].
@@ -127,14 +160,13 @@ struct SessionOutput {
 impl Service {
     /// Spawns `command` in its own process tree and forwards its output.
     ///
-    /// Only a session child's stdout carries the readiness marker, so a
-    /// pre-command (one with a `then`) doesn't count toward `readiness`.
+    /// `watch` says what the child's stdout is read for.
     fn spawn(
         name: Arc<str>,
         debugged: bool,
         command: Command,
         then: Option<Command>,
-        readiness: &Arc<Readiness>,
+        watch: StdoutWatch<'_>,
         output: &mut JoinSet<()>,
     ) -> io::Result<Self> {
         // Terminal Ctrl-C must reach the supervisor first so child signal exits
@@ -155,11 +187,16 @@ impl Service {
         let held = Arc::new(AtomicBool::new(false));
         let mut stdout_closed = None;
         if let Some(stdout) = child.stdout().take() {
-            let session = then.is_none().then(|| {
+            let readiness = match watch {
+                StdoutWatch::Nothing => None,
+                StdoutWatch::Session(readiness) => Some(Some(readiness.clone())),
+                StdoutWatch::Instance => Some(None),
+            };
+            let session = readiness.map(|readiness| {
                 let (closed, receiver) = oneshot::channel();
                 stdout_closed = Some(receiver);
                 SessionOutput {
-                    readiness: readiness.clone(),
+                    readiness,
                     started: started.clone(),
                     held: held.clone(),
                     _closed: closed,
@@ -378,13 +415,474 @@ pub(super) struct ServiceCommands {
     pub(super) session: Command,
 }
 
+/// The processes `mirrord up` runs for a task-driven service.
+pub(super) struct TaskServiceCommands {
+    pub(super) name: Arc<str>,
+    /// `run.pre_command`, run to completion once, before any instance starts.
+    pub(super) pre: Option<Command>,
+    /// Builds the `mirrord exec` child of the instance for the task on a replica.
+    pub(super) instance: InstanceCommand,
+    /// Set for a service with `replace_task`: how it reaches the tasks it replaces.
+    pub(super) replace: Option<TaskOwners>,
+    /// What the service's watch reports. Ends only after an error.
+    pub(super) tasks: BoxStream<'static, Result<TaskEvent, SessionsManagerClientError>>,
+}
+
+/// Builds the session of a task-driven service's instance, for the task on the replica.
+pub(super) type InstanceCommand = Box<dyn Fn(&ReplicaId) -> Result<Command, UpError>>;
+
+/// A task, as its watch names it: the agent instance on a replica.
+type TaskKey = (ReplicaId, Uuid);
+
+/// The instances of ended tasks while they are stopped, and the trees of instances that exited
+/// while they are killed, each with its name and how its stop went. Also the owner connections of
+/// the tasks of a service whose `run.pre_command` failed, while they end the tasks as lost.
+///
+/// Stopped apart from the supervision loop, which would otherwise wait out each one's grace
+/// period before it reads the next event. Each future owns its instance, so dropping one kills
+/// the instance's tree at once (`KillOnDrop`).
+type Stopping = FuturesUnordered<LocalBoxFuture<'static, (Arc<str>, io::Result<()>)>>;
+
+/// Kills what is left of the tree of `instance`, whose leader exited, as a future of
+/// `stopping`. A failure is reported and leaves the run going.
+fn force_stop_instance(stopping: &mut Stopping, mut instance: Service) {
+    stopping.push(
+        async move {
+            let result = instance.force_stop().await;
+            (instance.name.clone(), result)
+        }
+        .boxed_local(),
+    );
+}
+
+/// Waits, as a future of `stopping`, for `owners` to end their tasks with the code they were
+/// given, bounded by `grace` as on teardown.
+fn wait_for_owners(stopping: &mut Stopping, name: Arc<str>, owners: Vec<Owner>, grace: Duration) {
+    if owners.is_empty() {
+        return;
+    }
+    stopping.push(
+        async move {
+            let _ = tokio::time::timeout(
+                grace,
+                futures::future::join_all(owners.into_iter().map(Owner::closed)),
+            )
+            .await;
+            (name, Ok(()))
+        }
+        .boxed_local(),
+    );
+}
+
+/// A running instance of a task-driven service.
+struct Instance {
+    task: TaskKey,
+    service: Service,
+    /// The exit status of the instance's leader, and when it was seen, while its stdout is still
+    /// read for the readiness marker.
+    exited: Option<(ExitStatus, Instant)>,
+}
+
+impl Instance {
+    /// The code the instance's task ends with, once the instance's leader exited. [`None`] while
+    /// it runs, and while it's unknown whether it ran the developer's program.
+    ///
+    /// The readiness marker says the session got as far as running the developer's program, so
+    /// the exit is that program's. Without it, the session failed before, and the task ends as
+    /// lost rather than with mirrord's own exit code. The exit can be seen before the forwarding
+    /// of stdout read the marker, so that is waited for, up to [`STDOUT_DRAIN`]. Never waits
+    /// itself: the code is decided in one go, so that a run that ends meanwhile can't lose it.
+    fn exit_code(&mut self) -> io::Result<Option<i32>> {
+        let (status, exited_at) = match self.exited {
+            Some(exited) => exited,
+            None => {
+                let Some(status) = self.service.child.try_wait()? else {
+                    return Ok(None);
+                };
+                *self.exited.insert((status, Instant::now()))
+            }
+        };
+        let name = &self.service.name;
+        if self.service.started.load(Ordering::Relaxed) {
+            println!("{name}: exited with {status}");
+            return Ok(Some(replaced_task_exit_code(status)));
+        }
+        let drained = self.service.stdout_closed.as_mut().is_none_or(|closed| {
+            matches!(closed.try_recv(), Err(oneshot::error::TryRecvError::Empty)).not()
+        });
+        if drained.not() && exited_at.elapsed() < STDOUT_DRAIN {
+            return Ok(None);
+        }
+        if self.service.started.load(Ordering::Relaxed) {
+            println!("{name}: exited with {status}");
+            Ok(Some(replaced_task_exit_code(status)))
+        } else {
+            eprintln!("{name}: exited with {status} before it ran the local process");
+            Ok(Some(LOST_SESSION_EXIT_CODE.into()))
+        }
+    }
+}
+
+/// Stops `instance` with `grace`, as a future of `stopping`.
+fn stop_instance(stopping: &mut Stopping, mut instance: Service, grace: Duration) {
+    stopping.push(
+        async move {
+            let result = instance.stop(None, grace).await;
+            (instance.name.clone(), result)
+        }
+        .boxed_local(),
+    );
+}
+
+/// A task-driven service while it is supervised.
+struct TaskService {
+    name: Arc<str>,
+    instance: InstanceCommand,
+    phase: TaskPhase,
+    /// Every task an instance was started or queued for, also after the instance exited, so
+    /// that a task the watch reports again starts no second instance.
+    seen: HashSet<TaskKey>,
+    /// The running instances.
+    instances: Vec<Instance>,
+    /// Set for a service with `replace_task`: how it reaches the tasks it replaces.
+    replace: Option<TaskOwners>,
+    /// The owner connection of each replaced task (see [`crate::owner`]), from the match until it
+    /// sent the exit code. A task whose connection is still opening has no instance yet.
+    owners: HashMap<TaskKey, Owner>,
+}
+
+enum TaskPhase {
+    /// `run.pre_command` runs. The tasks matched meanwhile wait for it in `pending`.
+    Preparing {
+        pre: Box<Service>,
+        pending: Vec<TaskKey>,
+    },
+    /// Every matched task gets an instance.
+    Running,
+    /// `run.pre_command` failed, so the service starts nothing.
+    Dropped,
+}
+
+impl TaskService {
+    /// Starts the service, or its `run.pre_command`. Fails when the pre-command can't be
+    /// started, which only drops this service, as for other services.
+    fn start(
+        name: Arc<str>,
+        pre: Option<Command>,
+        instance: InstanceCommand,
+        replace: Option<TaskOwners>,
+        readiness: &Arc<Readiness>,
+        output: &mut JoinSet<()>,
+    ) -> Result<Self, UpError> {
+        let mut service = Self {
+            name: name.clone(),
+            instance,
+            phase: TaskPhase::Running,
+            seen: HashSet::new(),
+            instances: Vec::new(),
+            replace,
+            owners: HashMap::new(),
+        };
+        let Some(pre) = pre else {
+            service.run(readiness);
+            return Ok(service);
+        };
+        println!("{name}: running `run.pre_command`");
+        match Service::spawn(name.clone(), false, pre, None, StdoutWatch::Nothing, output) {
+            Ok(pre) => {
+                service.phase = TaskPhase::Preparing {
+                    pre: Box::new(pre),
+                    pending: Vec::new(),
+                };
+                Ok(service)
+            }
+            Err(source) => {
+                eprintln!("{name}: `run.pre_command` failed to start: {source}");
+                Err(UpError::PreCommandSpawn { name, source })
+            }
+        }
+    }
+
+    /// Lets every matched task get an instance. The service counts as ready from here on, as its
+    /// watch is open.
+    fn run(&mut self, readiness: &Arc<Readiness>) {
+        self.phase = TaskPhase::Running;
+        readiness.mark();
+        let replace = if self.replace.is_some() {
+            " A task is replaced only when it sets `MIRRORD_REMOTE_ADMISSION`."
+        } else {
+            ""
+        };
+        println!(
+            "{}: waiting for tasks whose AWS Batch job tags match `target.tag_filter` and \
+             `target.jq_filter`. A task can match only when its mirrord companion is new enough \
+             to send its job ID to the operator.{replace}",
+            self.name
+        );
+    }
+
+    fn is_dropped(&self) -> bool {
+        matches!(self.phase, TaskPhase::Dropped)
+    }
+
+    /// Starts an instance for a task the watch matched, unless one was started or queued for it
+    /// before.
+    ///
+    /// A replaced task gets its owner connection first, also while `run.pre_command` runs, so
+    /// that the task isn't lost meanwhile. Its instance starts in [`Self::reap_instances`], once
+    /// the connection is open and the service runs.
+    ///
+    /// `replace` is whether the sessions-manager replaced the task for the watch. A service with
+    /// `replace_task` starts nothing for a task that wasn't: the task runs its own code.
+    fn matched(&mut self, task: TaskKey, replace: bool, output: &mut JoinSet<()>) {
+        if self.seen.insert(task.clone()).not() || self.is_dropped() {
+            return;
+        }
+        if let Some(owners) = &self.replace {
+            let name = self.instance_name(&task.0);
+            if replace.not() {
+                eprintln!(
+                    "{name}: a task matched that runs its own code, so nothing starts for it. It \
+                     was already running, doesn't wait for admission \
+                     (`MIRRORD_REMOTE_ADMISSION`), or the operator's answer didn't reach it in \
+                     time."
+                );
+                return;
+            }
+            let owner = owners.open(&task.0, name);
+            self.owners.insert(task, owner);
+            return;
+        }
+        match &mut self.phase {
+            TaskPhase::Preparing { pending, .. } => pending.push(task),
+            TaskPhase::Running => self.spawn_instance(task, output),
+            TaskPhase::Dropped => {}
+        }
+    }
+
+    /// Forgets a task that ended, so that the watch can match it again, should it come back.
+    /// Returns its instance, for the caller to stop.
+    ///
+    /// A replaced task's owner connection is dropped without a code: the task is gone, or was
+    /// withdrawn and runs its own code. The instances being stopped for ended tasks therefore
+    /// have no owner left to end as lost on teardown.
+    fn ended(&mut self, task: &TaskKey) -> Option<Service> {
+        self.seen.remove(task);
+        if let Some(owner) = self.owners.remove(task) {
+            owner.abort();
+        }
+        if let TaskPhase::Preparing { pending, .. } = &mut self.phase {
+            pending.retain(|pending| pending != task);
+        }
+        let position = self
+            .instances
+            .iter()
+            .position(|instance| &instance.task == task)?;
+        let instance = self.instances.swap_remove(position).service;
+        println!("{}: the task ended, stopping", instance.name);
+        Some(instance)
+    }
+
+    /// Starts the instance for `task`. A failure is reported and leaves the other instances
+    /// running.
+    fn spawn_instance(&mut self, task: TaskKey, output: &mut JoinSet<()>) {
+        let name = self.instance_name(&task.0);
+        println!("{name}: a task matched, starting");
+        let spawned = (self.instance)(&task.0).and_then(|command| {
+            Service::spawn(
+                name.clone(),
+                false,
+                command,
+                None,
+                StdoutWatch::Instance,
+                output,
+            )
+            .map_err(UpError::Io)
+        });
+        match spawned {
+            Ok(service) => self.instances.push(Instance {
+                task,
+                service,
+                exited: None,
+            }),
+            Err(error) => {
+                eprintln!("{name}: failed to start: {error}");
+                if let Some(owner) = self.owners.get_mut(&task) {
+                    owner.report_lost();
+                }
+            }
+        }
+    }
+
+    /// The name of the instance for the task on `replica`, which prefixes its output.
+    fn instance_name(&self, replica: &ReplicaId) -> Arc<str> {
+        format!("{}/{}", self.name, short_replica(replica)).into()
+    }
+
+    /// Starts the instances of the replaced tasks whose owner connections opened, stops those of
+    /// the replaced tasks whose owner connections gave up, and reaps the instances that exited,
+    /// reporting their exit codes to replaced tasks. Their exit doesn't end the run, and neither
+    /// does a failure to reap one: its task ends as lost.
+    ///
+    /// Never waits, so that a run that ends meanwhile can't lose a code. What is left of an
+    /// exited instance's tree is killed in `stopping`, and a stopped instance is given `grace`
+    /// there.
+    fn reap_instances(
+        &mut self,
+        output: &mut JoinSet<()>,
+        stopping: &mut Stopping,
+        grace: Duration,
+    ) {
+        self.stop_lost_tasks(stopping, grace);
+        if matches!(self.phase, TaskPhase::Running) {
+            let opened: Vec<_> = self
+                .owners
+                .iter_mut()
+                .filter_map(|(task, owner)| Some((task.clone(), owner.opened()?)))
+                .collect();
+            for (task, opened) in opened {
+                if opened {
+                    self.spawn_instance(task, output);
+                } else {
+                    self.owners.remove(&task);
+                }
+            }
+        }
+        self.owners.retain(|_, owner| owner.is_done().not());
+
+        let mut index = 0;
+        while let Some(instance) = self.instances.get_mut(index) {
+            let code = match instance.exit_code() {
+                Ok(Some(code)) => code,
+                Ok(None) => {
+                    index += 1;
+                    continue;
+                }
+                Err(error) => {
+                    eprintln!(
+                        "{}: failed to check whether it exited, stopping: {error}",
+                        instance.service.name
+                    );
+                    LOST_SESSION_EXIT_CODE.into()
+                }
+            };
+            let Instance { task, service, .. } = self.instances.swap_remove(index);
+            if let Some(owner) = self.owners.get_mut(&task) {
+                owner.report_exit(code);
+            }
+            // Only the leader has exited, as with a pre-command.
+            force_stop_instance(stopping, service);
+        }
+    }
+
+    /// Stops the instances of the replaced tasks whose owner connections gave up (see
+    /// [`Owner::gave_up`]) and printed why. The companion has ended such a task as lost, or the
+    /// operator says it is gone, so no exit code can reach it, and its local process has nothing
+    /// left to run for. The task stays seen, so that it starts no second instance.
+    fn stop_lost_tasks(&mut self, stopping: &mut Stopping, grace: Duration) {
+        let lost: Vec<_> = self
+            .owners
+            .iter()
+            .filter(|(_, owner)| owner.gave_up())
+            .map(|(task, _)| task.clone())
+            .collect();
+        for task in lost {
+            self.owners.remove(&task);
+            if let Some(position) = self
+                .instances
+                .iter()
+                .position(|instance| instance.task == task)
+            {
+                let instance = self.instances.swap_remove(position);
+                stop_instance(stopping, instance.service, grace);
+            }
+        }
+    }
+
+    /// Ends every task the service replaces as lost, rather than after the companion's 30
+    /// seconds without connections, and hands over their owner connections to wait for. For a
+    /// run that is ending, before its instances are stopped, and for a service that won't
+    /// start.
+    ///
+    /// An instance that exited after it ran the developer's program, while its stdout was still
+    /// read, ends its task with its own code.
+    fn lose_tasks(&mut self) -> Vec<Owner> {
+        for instance in &self.instances {
+            let Some((status, _)) = instance.exited else {
+                continue;
+            };
+            if instance.service.started.load(Ordering::Relaxed)
+                && let Some(owner) = self.owners.get_mut(&instance.task)
+            {
+                owner.report_exit(replaced_task_exit_code(status));
+            }
+        }
+        self.owners
+            .drain()
+            .map(|(_, mut owner)| {
+                owner.report_lost();
+                owner
+            })
+            .collect()
+    }
+
+    /// Every process of the service that is still supervised.
+    fn processes(&mut self) -> impl Iterator<Item = &mut Service> {
+        let pre = match &mut self.phase {
+            TaskPhase::Preparing { pre, .. } => Some(pre.as_mut()),
+            TaskPhase::Running | TaskPhase::Dropped => None,
+        };
+        pre.into_iter().chain(
+            self.instances
+                .iter_mut()
+                .map(|instance| &mut instance.service),
+        )
+    }
+}
+
+/// The exit code a replaced task ends with for its instance's exit `status`: the instance's code,
+/// or `128 + <signal>` when a signal killed it.
+fn replaced_task_exit_code(status: ExitStatus) -> i32 {
+    if let Some(code) = status.code() {
+        return code;
+    }
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return 128 + signal;
+    }
+    LOST_SESSION_EXIT_CODE.into()
+}
+
+/// A few characters that tell a task's instance apart in the output: the start of the last
+/// segment of its replica id (an ECS task ARN ends in the task id).
+fn short_replica(replica: &ReplicaId) -> String {
+    let id = replica
+        .as_str()
+        .rsplit(['/', ':'])
+        .next()
+        .unwrap_or_default();
+    id.chars().take(8).collect()
+}
+
+/// Every process of `services` and `tasks`, for teardown.
+fn all_processes<'a>(
+    services: &'a mut [Service],
+    tasks: &'a mut [TaskService],
+) -> impl Iterator<Item = &'a mut Service> {
+    services
+        .iter_mut()
+        .chain(tasks.iter_mut().flat_map(TaskService::processes))
+}
+
 pub(super) async fn run(
     commands: Vec<ServiceCommands>,
+    task_commands: Vec<TaskServiceCommands>,
     ready: ReadyTracker,
 ) -> Result<(), UpError> {
     let shutdown = shutdown_signals()?;
     let (result, forced_signal) = supervise_with_second_signal(
         commands,
+        task_commands,
         ready,
         receive_first_signal(shutdown.first),
         receive_second_signal(shutdown.second),
@@ -399,17 +897,30 @@ pub(super) async fn run(
     result
 }
 
-/// Returns when the first session child exits.
+/// Returns when the first session child of a service that isn't task-driven exits, or when the
+/// watch of a task-driven service fails.
 ///
 /// A pre-command exiting is not such an exit: on success the service's session
 /// is spawned in its place, and on failure only that service is dropped, unless
-/// it was the last one left.
+/// it was the last one left. Neither is an instance of a task-driven service exiting, so a run
+/// with only task-driven services lasts until it is stopped.
 async fn wait_for_first_exit(
     services: &mut Vec<Service>,
+    tasks: &mut [TaskService],
+    watches: &mut StreamMap<
+        usize,
+        BoxStream<'static, Result<TaskEvent, SessionsManagerClientError>>,
+    >,
+    stopping: &mut Stopping,
     readiness: &Arc<Readiness>,
     output: &mut JoinSet<()>,
+    grace: Duration,
 ) -> Result<(), UpError> {
     loop {
+        // Instances come and go for as long as the run lasts, so the forwarding of their output
+        // is reaped as it ends.
+        while output.try_join_next().is_some() {}
+
         let mut index = 0;
         while let Some(service) = services.get_mut(index) {
             let Some(status) = service.child.try_wait()? else {
@@ -448,19 +959,87 @@ async fn wait_for_first_exit(
                     service.debugged,
                     session,
                     None,
-                    readiness,
+                    StdoutWatch::Session(readiness),
                     output,
                 )?;
                 index += 1;
             } else {
                 let name = services.swap_remove(index).name;
-                if services.is_empty() {
+                if services.is_empty() && tasks.iter().all(TaskService::is_dropped) {
                     return Err(UpError::PreCommandFailed { name, status });
                 }
                 eprintln!("{name}: `run.pre_command` failed with {status}, not starting");
             }
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        for index in 0..tasks.len() {
+            let Some(task) = tasks.get_mut(index) else {
+                break;
+            };
+            task.reap_instances(output, stopping, grace);
+            let TaskPhase::Preparing { pre, .. } = &mut task.phase else {
+                continue;
+            };
+            let Some(status) = pre.child.try_wait()? else {
+                continue;
+            };
+            pre.force_stop().await?;
+            let TaskPhase::Preparing { pending, .. } =
+                std::mem::replace(&mut task.phase, TaskPhase::Dropped)
+            else {
+                unreachable!("the phase was matched above");
+            };
+            let name = task.name.clone();
+            if status.success() {
+                println!("{name}: `run.pre_command` succeeded, starting");
+                task.run(readiness);
+                for pending in pending {
+                    task.spawn_instance(pending, output);
+                }
+                continue;
+            }
+            watches.remove(&index);
+            // Nothing will start for the tasks it held, so they end as lost.
+            wait_for_owners(stopping, name.clone(), task.lose_tasks(), grace);
+            if services.is_empty() && tasks.iter().all(TaskService::is_dropped) {
+                return Err(UpError::PreCommandFailed { name, status });
+            }
+            eprintln!("{name}: `run.pre_command` failed with {status}, not starting");
+        }
+
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            Some((name, result)) = stopping.next() => {
+                if let Err(error) = result {
+                    eprintln!("{name}: failed to stop: {error}");
+                }
+            }
+            Some((index, event)) = watches.next() => {
+                let Some(task) = tasks.get_mut(index) else {
+                    continue;
+                };
+                match event {
+                    Ok(TaskEvent::Matched(task_match)) => task.matched(
+                        (task_match.replica_id, task_match.agent_instance_id),
+                        task_match.replace,
+                        output,
+                    ),
+                    Ok(TaskEvent::Ended(ended)) => {
+                        if let Some(instance) =
+                            task.ended(&(ended.replica_id, ended.agent_instance_id))
+                        {
+                            stop_instance(stopping, instance, grace);
+                        }
+                    }
+                    Err(source) => {
+                        return Err(UpError::TaskWatch {
+                            name: task.name.clone(),
+                            source: Box::new(source),
+                        });
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -493,16 +1072,17 @@ async fn forward_output(
                     if counted.not() && line.trim() == SESSION_READY_MESSAGE {
                         counted = true;
                         session.started.store(true, Ordering::Relaxed);
-                        session.readiness.mark();
+                        if let Some(readiness) = &session.readiness {
+                            readiness.mark();
+                        }
                     } else if let Some(report) = line.strip_prefix(UP_DB_BRANCHES_REPORT_PREFIX) {
                         // Only analytics read the report, so one that doesn't parse is dropped
                         // rather than shown.
-                        if let Ok(branches) = serde_json::from_str::<Vec<UpSessionDbBranch>>(report)
-                        {
-                            session
-                                .readiness
-                                .tracker
-                                .record_db_branches(name.clone(), branches);
+                        if let (Some(readiness), Ok(branches)) = (
+                            &session.readiness,
+                            serde_json::from_str::<Vec<UpSessionDbBranch>>(report),
+                        ) {
+                            readiness.tracker.record_db_branches(name.clone(), branches);
                         }
                         continue;
                     } else if line.starts_with(DEBUG_HOLD_LINE_PREFIX) {
@@ -527,19 +1107,27 @@ async fn supervise(
     shutdown: impl Future<Output = io::Result<ShutdownSignal>>,
     grace: Duration,
 ) -> Result<(), UpError> {
-    supervise_with_second_signal(commands, ready, shutdown, std::future::pending(), grace)
-        .await?
-        .0
+    supervise_with_second_signal(
+        commands,
+        Vec::new(),
+        ready,
+        shutdown,
+        std::future::pending(),
+        grace,
+    )
+    .await?
+    .0
 }
 
 async fn supervise_with_second_signal(
     commands: Vec<ServiceCommands>,
+    task_commands: Vec<TaskServiceCommands>,
     ready: ReadyTracker,
     shutdown: impl Future<Output = io::Result<ShutdownSignal>>,
     second_shutdown: impl Future<Output = io::Result<SignalDelivery>>,
     grace: Duration,
 ) -> Result<(Result<(), UpError>, Option<SignalDelivery>), UpError> {
-    let total = commands.len();
+    let total = commands.len() + task_commands.len();
     let readiness = Arc::new(Readiness {
         count: AtomicUsize::new(0),
         total,
@@ -568,7 +1156,7 @@ async fn supervise_with_second_signal(
                     debugged,
                     pre,
                     Some(session),
-                    &readiness,
+                    StdoutWatch::Nothing,
                     &mut output,
                 ) {
                     Err(error) => {
@@ -582,7 +1170,14 @@ async fn supervise_with_second_signal(
                     spawned => spawned,
                 }
             }
-            None => Service::spawn(name, debugged, session, None, &readiness, &mut output),
+            None => Service::spawn(
+                name,
+                debugged,
+                session,
+                None,
+                StdoutWatch::Session(&readiness),
+                &mut output,
+            ),
         };
         match spawned {
             Ok(service) => services.push(service),
@@ -593,17 +1188,49 @@ async fn supervise_with_second_signal(
         }
     }
 
+    let mut tasks = Vec::with_capacity(task_commands.len());
+    let mut watches = StreamMap::new();
+    let mut stopping = Stopping::new();
+    if spawn_error.is_none() {
+        for TaskServiceCommands {
+            name,
+            pre,
+            instance,
+            replace,
+            tasks: watch,
+        } in task_commands
+        {
+            match TaskService::start(name, pre, instance, replace, &readiness, &mut output) {
+                Ok(task) => {
+                    watches.insert(tasks.len(), watch);
+                    tasks.push(task);
+                }
+                Err(error) => pre_command_spawn_error = Some(error),
+            }
+        }
+    }
+
     let (result, received_signal) = if let Some(error) = spawn_error {
         // No select will poll this receiver, so dropping it marks any later
         // signal as unaccepted before cleanup begins.
         drop(shutdown);
         (Err(UpError::Io(error)), None)
-    } else if let Some(error) = pre_command_spawn_error.filter(|_| services.is_empty()) {
+    } else if let Some(error) =
+        pre_command_spawn_error.filter(|_| services.is_empty() && tasks.is_empty())
+    {
         drop(shutdown);
         (Err(error), None)
     } else {
         {
-            let exits = wait_for_first_exit(&mut services, &readiness, &mut output);
+            let exits = wait_for_first_exit(
+                &mut services,
+                &mut tasks,
+                &mut watches,
+                &mut stopping,
+                &readiness,
+                &mut output,
+                grace,
+            );
             tokio::select! {
                 // A deliberate signal wins a same-poll tie so the session remains
                 // successful for telemetry regardless of a coincident child exit.
@@ -620,11 +1247,29 @@ async fn supervise_with_second_signal(
     // The same teardown applies to intentional stops, natural exits, and errors.
     // Keep forwarding pipes throughout the grace period so shutdown logs cannot
     // fill a pipe and prevent a cooperative child from exiting.
-    let cleanup = Box::pin(futures::future::join_all(
-        services
-            .iter_mut()
-            .map(|service| service.stop(received_signal, grace)),
-    ));
+    // The watches go first, so that no task is matched to a run that is ending.
+    drop(watches);
+    // The replaced tasks end as lost before their instances are stopped, at once rather than
+    // after the companion's 30 seconds without connections.
+    let owners: Vec<_> = tasks.iter_mut().flat_map(TaskService::lose_tasks).collect();
+    let cleanup = Box::pin(async {
+        let (stopped, ended, _) = futures::future::join3(
+            futures::future::join_all(
+                all_processes(&mut services, &mut tasks)
+                    .map(|service| service.stop(received_signal, grace)),
+            ),
+            // The instances of ended tasks keep stopping as they were.
+            (&mut stopping)
+                .map(|(_, result)| result)
+                .collect::<Vec<_>>(),
+            tokio::time::timeout(
+                grace,
+                futures::future::join_all(owners.into_iter().map(Owner::closed)),
+            ),
+        )
+        .await;
+        (stopped, ended)
+    });
     // Keep this receiver alive through output cleanup too. A second signal can
     // arrive after the service trees finish but before supervision returns.
     tokio::pin!(second_shutdown);
@@ -636,8 +1281,18 @@ async fn supervise_with_second_signal(
         },
     };
     let cleanup = match cleanup {
-        Some(cleanup) => cleanup,
-        None => futures::future::join_all(services.iter_mut().map(Service::force_stop)).await,
+        Some((mut cleanup, stopped)) => {
+            cleanup.extend(stopped);
+            cleanup
+        }
+        None => {
+            // Kills the instances of ended tasks still stopping.
+            drop(stopping);
+            futures::future::join_all(
+                all_processes(&mut services, &mut tasks).map(Service::force_stop),
+            )
+            .await
+        }
     };
     let cleanup_error = cleanup.into_iter().find_map(Result::err);
     let _ = tokio::time::timeout(Duration::from_secs(1), async {
@@ -702,7 +1357,7 @@ mod output_tests {
             output.as_slice(),
             Arc::from("shop"),
             Some(SessionOutput {
-                readiness: readiness.clone(),
+                readiness: Some(readiness.clone()),
                 started: started.clone(),
                 held: Arc::new(AtomicBool::new(false)),
                 _closed: closed,
@@ -723,7 +1378,13 @@ mod windows_tests;
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::{path::Path, process::Stdio};
+    use std::{
+        path::Path,
+        process::Stdio,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    use mirrord_sessions_manager_client::{TaskEnded, TaskMatch};
 
     use mirrord_command::resolve_tokio_command;
     use nix::sys::signal::kill;
@@ -752,6 +1413,144 @@ mod tests {
             pre: None,
             session: command,
         }
+    }
+
+    /// A shell command for a task-driven service, run in `directory`.
+    fn task_shell(script: &str, directory: &Path) -> Command {
+        let mut command = resolve_tokio_command("sh");
+        command
+            .args(["-c", script])
+            .current_dir(directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        command
+    }
+
+    /// A task-driven service whose watch reports `events`, and whose instance for a task runs
+    /// `instance` with the task's replica in `$REPLICA`.
+    fn task_service(
+        directory: &Path,
+        pre: Option<&str>,
+        instance: &str,
+        events: Vec<TaskEvent>,
+    ) -> TaskServiceCommands {
+        let (directory, instance) = (directory.to_owned(), instance.to_owned());
+        TaskServiceCommands {
+            name: Arc::from("tasks"),
+            pre: pre.map(|pre| task_shell(pre, &directory)),
+            instance: Box::new(move |replica: &ReplicaId| {
+                let mut command = task_shell(&instance, &directory);
+                command.env("REPLICA", replica.as_str());
+                Ok(command)
+            }),
+            replace: None,
+            tasks: Box::pin(
+                futures::stream::iter(events.into_iter().map(Ok)).chain(futures::stream::pending()),
+            ),
+        }
+    }
+
+    fn matched(replica: &str) -> TaskEvent {
+        TaskEvent::Matched(TaskMatch {
+            replica_id: ReplicaId::new(replica),
+            agent_instance_id: Uuid::nil(),
+            replace: false,
+        })
+    }
+
+    fn ended(replica: &str) -> TaskEvent {
+        TaskEvent::Ended(TaskEnded {
+            replica_id: ReplicaId::new(replica),
+            agent_instance_id: Uuid::nil(),
+        })
+    }
+
+    /// Supervises `service` alone until `shutdown`.
+    async fn supervise_tasks(
+        service: TaskServiceCommands,
+        shutdown: impl Future<Output = io::Result<ShutdownSignal>>,
+    ) -> Result<(), UpError> {
+        supervise_with_second_signal(
+            Vec::new(),
+            vec![service],
+            ReadyTracker::default(),
+            shutdown,
+            std::future::pending(),
+            TEST_GRACE,
+        )
+        .await?
+        .0
+    }
+
+    /// Records each start in `started-$REPLICA`, then runs until stopped.
+    const RUNNING_INSTANCE: &str =
+        "echo started >> \"started-$REPLICA\"; while :; do sleep 0.02; done";
+
+    /// The watch reports a task again when it registers again, and the task keeps its instance.
+    #[tokio::test]
+    async fn a_task_matched_twice_starts_one_instance() {
+        let directory = TempDir::new().unwrap();
+        let service = task_service(
+            directory.path(),
+            None,
+            RUNNING_INSTANCE,
+            vec![matched("a"), matched("a")],
+        );
+        let shutdown = async {
+            wait_for_file(&directory.path().join("started-a")).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok(ShutdownSignal::Terminate)
+        };
+        supervise_tasks(service, shutdown).await.unwrap();
+        let starts = std::fs::read_to_string(directory.path().join("started-a")).unwrap();
+        assert_eq!(starts.lines().count(), 1);
+    }
+
+    /// A task queued while `run.pre_command` runs is dropped from the queue when it ends.
+    #[tokio::test]
+    async fn a_task_that_ends_during_the_pre_command_never_starts() {
+        let directory = TempDir::new().unwrap();
+        let service = task_service(
+            directory.path(),
+            Some("while [ ! -e go ]; do sleep 0.02; done"),
+            RUNNING_INSTANCE,
+            vec![matched("a"), ended("a"), matched("b")],
+        );
+        let shutdown = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            std::fs::write(directory.path().join("go"), "").unwrap();
+            wait_for_file(&directory.path().join("started-b")).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok(ShutdownSignal::Terminate)
+        };
+        supervise_tasks(service, shutdown).await.unwrap();
+        assert!(directory.path().join("started-a").exists().not());
+    }
+
+    /// One task's local process exiting neither ends the run nor stops another task's process.
+    #[tokio::test]
+    async fn an_instance_that_exits_leaves_the_others_running() {
+        let directory = TempDir::new().unwrap();
+        let service = task_service(
+            directory.path(),
+            None,
+            "if [ \"$REPLICA\" = a ]; then : > started-a; exit 3; fi; \
+             trap ': > stopped-b; exit 0' TERM; : > started-b; while :; do sleep 0.02; done",
+            vec![matched("a"), matched("b")],
+        );
+        let shutdown_sent = AtomicBool::new(false);
+        let shutdown = async {
+            wait_for_file(&directory.path().join("started-a")).await;
+            wait_for_file(&directory.path().join("started-b")).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            shutdown_sent.store(true, Ordering::SeqCst);
+            Ok(ShutdownSignal::Terminate)
+        };
+        supervise_tasks(service, shutdown).await.unwrap();
+        assert!(shutdown_sent.load(Ordering::SeqCst), "the run ended early");
+        assert!(directory.path().join("stopped-b").exists());
     }
 
     async fn wait_for_process_group_exit(group: Pid) {
@@ -847,6 +1646,7 @@ mod tests {
             Duration::from_secs(3),
             supervise_with_second_signal(
                 vec![command],
+                Vec::new(),
                 ReadyTracker::default(),
                 first_shutdown,
                 second_shutdown,
@@ -1064,7 +1864,7 @@ mod tests {
             },
             directory,
         );
-        run(vec![command], ready.clone()).await.unwrap();
+        run(vec![command], Vec::new(), ready.clone()).await.unwrap();
         assert!(ready.time_to_ready().is_some());
         if std::env::var_os("MIRRORD_UP_SIGNAL_TEST_DRAIN").is_some() {
             std::fs::write(directory.join("draining"), []).unwrap();
