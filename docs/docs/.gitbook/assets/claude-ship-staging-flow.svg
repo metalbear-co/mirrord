@@ -81,9 +81,9 @@
 
   <!-- Arrows -->
   <line x1="110" y1="230" x2="110" y2="288" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="120" y="268" font-size="12.5" fill="#333344" text-anchor="start" font-family="Menlo, Consolas, monospace">1. mirrord up --key KEY</text>
+  <text x="120" y="268" font-size="12.5" fill="#333344" text-anchor="start" font-family="Menlo, Consolas, monospace">mirrord up --key KEY</text>
   <line x1="320" y1="200" x2="556" y2="200" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="440" y="166" font-size="12.5" fill="#333344" text-anchor="middle">2. test request with</text>
+  <text x="440" y="166" font-size="12.5" fill="#333344" text-anchor="middle">test request with</text>
   <text x="440" y="184" font-size="11" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">baggage: mirrord-session=KEY</text>
   <line x1="760" y1="200" x2="836" y2="200" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
   <line x1="940" y1="250" x2="940" y2="296" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
@@ -103,7 +103,7 @@
   <rect x="20" y="600" width="1140" height="60" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
   <text x="590" y="636" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Pull request: the check fails, PR Steward reads the log and pushes a fix, and the check runs again</text>
   <line x1="180" y1="560" x2="180" y2="596" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="190" y="584" font-size="12.5" fill="#333344" text-anchor="start">3. check result</text>
+  <text x="190" y="584" font-size="12.5" fill="#333344" text-anchor="start">check result</text>
 
   <!-- Kubernetes logos: what runs in the cluster -->
   <use href="#k8s" x="1132" y="115" width="36" height="36"/>
