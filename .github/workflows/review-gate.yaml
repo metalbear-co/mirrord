@@ -1,6 +1,6 @@
 # Review gate: reports as a neutral "Review gate" check whether a pull request
 # qualifies for approval on the AI reviews alone. The rules are in
-# .github/scripts/review-gate.js and the policy (limits and path lists) in
+# .github/scripts/review-gate.js and the policy (limits and protected paths) in
 # .github/review-gate.json.
 #
 # The repository variable REVIEW_GATE_MODE selects the mode. Unset or `shadow`: the
@@ -16,7 +16,7 @@
 name: Review gate
 
 on:
-  # Greptile and Qodo end a review by posting or editing a summary comment.
+  # Greptile and Qodo sum up each review in a comment.
   issue_comment:
     types: [created, edited, deleted]
   # What else can change the verdict. Entering the merge queue starts a last check, though the
@@ -36,17 +36,15 @@ permissions:
 
 jobs:
   gate:
-    if: >-
-      github.event.pull_request
-      || (github.event.issue.pull_request && (github.event.action == 'deleted'
-      || contains(fromJSON('["greptile-apps[bot]", "qodo-code-review[bot]"]'), github.event.comment.user.login)))
+    if: github.event.pull_request || github.event.issue.pull_request
     runs-on: ubuntu-24.04
     # A hung run would hold up every run that waits behind it.
     timeout-minutes: 10
     # One run at a time per pull request, and all of them run: by default GitHub cancels a
-    # waiting run when another arrives.
+    # waiting run when another arrives. The space keeps the group apart from those that other
+    # workflows name after a branch.
     concurrency:
-      group: review-gate-${{ github.event.pull_request.number || github.event.issue.number }}
+      group: review-gate ${{ github.event.pull_request.number || github.event.issue.number }}
       queue: max
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
