@@ -679,6 +679,14 @@ pub struct PreviewSyncStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_disabled: Option<String>,
 
+    /// Why the preview's pods in the other workload clusters can't get the synced code from this
+    /// pod, such as a target with `hostNetwork`, so the preview runs its pods on the Default
+    /// cluster only. Written by the operator of the Default cluster's pod of a multi-cluster
+    /// preview, and synced to the Primary with the rest of the status. `None` when nothing keeps
+    /// them from it, which includes a status that an operator older than this field wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicas_disabled: Option<String>,
+
     /// The image that the preview pod runs the app in: the session's own image, or, for a
     /// session without one, the target's image when the operator built the pod. `mirrord preview
     /// sync` reuses a session without an image only while the target still names this one. Set
