@@ -85,7 +85,8 @@ use crate::{
     },
     crd::{
         MirrordClusterOperatorUserCredential, MirrordOperatorCrd, MirrordOperatorSpec,
-        NewOperatorFeature, OPERATOR_STATUS_NAME, SessionCrd, SessionShare, TargetCrd,
+        NewOperatorFeature, OPERATOR_STATUS_NAME, SessionCrd, SessionShare, SessionStartupError,
+        TargetCrd,
         copy_target::{CopyTargetCrd, CopyTargetPhase, CopyTargetSpec},
         db_branching::{
             branch_database::{BranchDatabase, BranchDatabaseSpec, DatabaseDialect, DialectConfig},
@@ -376,6 +377,64 @@ impl SessionShareReader {
                 operation: OperatorOperation::ReadShareLink,
             }
             .into()),
+        }
+    }
+}
+
+/// How long one read of a session's start-up error may take. The CLI reads it every few seconds
+/// while its handshake waits, so a read that hangs longer only delays the next one.
+const STARTUP_ERROR_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Reads why the operator couldn't start a session's agents, as the operator serves it to the
+/// session's owner in [`Session::startup_error`](crate::crd::Session::startup_error).
+///
+/// It reads the same namespaced `sessions` view as [`SessionShareReader`], but every read is best
+/// effort: the error only explains a start-up that is already failing, so
+/// a failed read must never fail the session. That is why it doesn't share
+/// [`SessionShareReadError`], where a refused read is fatal.
+#[derive(Clone)]
+pub struct SessionStartupErrorReader {
+    api: Api<SessionCrd>,
+    name: String,
+}
+
+impl SessionStartupErrorReader {
+    /// Builds the reader on the client of `api`, the API that prepared the session, because that
+    /// client already authenticates with the session's certificate. A client of its own would
+    /// read the kubeconfig again, and could run its credential plugin again, before every
+    /// handshake.
+    ///
+    /// `None` for a session without a target namespace, such as a copied target or a
+    /// multi-cluster session. The operator serves the error on its owner's `get` through either
+    /// route, but the reader uses the namespaced one, because namespaced roles can't `get` the
+    /// cluster-wide path, so it needs the session's namespace.
+    ///
+    /// Don't build one for a targetless session. Such a session has a namespace, but the operator
+    /// serves its view only on the cluster-wide route, so every read would get a 404.
+    pub fn new(api: &OperatorApi<PreparedClientCert>, session: &OperatorSession) -> Option<Self> {
+        let namespace = session.namespace.as_deref()?;
+
+        Some(Self {
+            api: Api::namespaced(api.client().clone(), namespace),
+            name: session.id.to_string(),
+        })
+    }
+
+    /// Reads the session's start-up error. `None` when there is none, and when the read fails
+    /// for any reason, such as a session that the operator doesn't serve yet (404), roles
+    /// without `get` on `sessions` (403), or a timeout.
+    #[tracing::instrument(level = Level::TRACE, skip(self), fields(session = %self.name), ret)]
+    pub async fn read(&self) -> Option<SessionStartupError> {
+        match tokio::time::timeout(STARTUP_ERROR_READ_TIMEOUT, self.api.get(&self.name)).await {
+            Ok(Ok(view)) => view.spec.session.startup_error,
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "Failed to read the session's start-up error");
+                None
+            }
+            Err(_) => {
+                tracing::debug!("Reading the session's start-up error timed out");
+                None
+            }
         }
     }
 }
