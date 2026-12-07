@@ -2640,7 +2640,7 @@ fn resources_target(target: &SessionTarget) -> CliResult<&KubeResourceTarget> {
 }
 
 /// The target's namespace: the configured one, or the kubeconfig default.
-fn target_namespace<'a>(
+pub(crate) fn target_namespace<'a>(
     operator_api: &'a OperatorApi<NoClientCert>,
     config: &'a LayerConfig,
 ) -> &'a str {
