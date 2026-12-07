@@ -85,6 +85,13 @@ pub enum SessionsManagerClientError {
          logs you in again, or MIRRORD_SESSIONS_MANAGER_AUTH_TOKEN is wrong"
     )]
     LoginTokenOrSharedSecretRejected,
+    #[error(
+        "sessions-manager refused the token MIRRORD_SESSIONS_MANAGER_API_KEY was exchanged for. \
+         `mirrord ci` sessions authenticate with it only to a sessions-manager that admits API-key \
+         clients, such as MetalBear Cloud staging's, and only for services whose agents use a key \
+         of the same organization"
+    )]
+    ApiKeyClientRejected,
     /// sessions-manager itself answers a refused token with 401, so a 403 comes from whatever
     /// fronts it.
     #[error(

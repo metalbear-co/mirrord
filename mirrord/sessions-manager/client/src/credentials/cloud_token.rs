@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{sync::Mutex, time::Instant};
 use url::Url;
 
-use super::{CredentialProvider, ready_headers};
+use super::{CredentialProvider, LoginToken, LoginTokenSource, ready_headers};
 use crate::{error::SessionsManagerClientError, tls};
 
 /// Long-lived MetalBear API key, exchanged for the short-lived token sessions-manager verifies.
@@ -316,6 +316,27 @@ impl CredentialProvider for CloudTokenCredentials {
     /// occupies this same header name.
     fn data_plane_headers(&self) -> BoxFuture<'_, Result<HeaderMap, SessionsManagerClientError>> {
         ready_headers(HeaderMap::new())
+    }
+}
+
+/// Stands in for a `mirrord login` in `mirrord ci`, where nobody can log in. Only a
+/// sessions-manager that admits API-key clients accepts the exchanged token from an intproxy.
+impl LoginTokenSource for CloudTokenCredentials {
+    fn login_token(&self) -> BoxFuture<'_, Result<Option<LoginToken>, SessionsManagerClientError>> {
+        async move {
+            let header = self.authorization().await?;
+            let token = header
+                .to_str()
+                .ok()
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .ok_or(SessionsManagerClientError::TokenNotHeaderValue)?;
+            Ok(Some(LoginToken::from(token.to_owned())))
+        }
+        .boxed()
+    }
+
+    fn rejected(&self) -> SessionsManagerClientError {
+        SessionsManagerClientError::ApiKeyClientRejected
     }
 }
 

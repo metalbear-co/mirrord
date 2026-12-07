@@ -1,4 +1,4 @@
-use std::{collections::HashSet, ops::Not, time::Duration};
+use std::{collections::HashSet, ops::Not, sync::Arc, time::Duration};
 
 use chrono::{Local, Utc};
 use kube::Api;
@@ -38,7 +38,7 @@ use tracing::Level;
 
 use crate::{
     CliError, CliResult, MirrordCi,
-    ci::error::CiError,
+    ci::{error::CiError, sessions_manager_api_key},
     connector::{
         AgentConnector, DirectConnector, OperatorConnector, SessionsManagerConnector,
         SessionsManagerRoute,
@@ -625,8 +625,23 @@ pub(crate) async fn create_and_connect<R: Reporter>(
                 operator_sessions_manager_client(config, progress, analytics).await?,
             ),
             Some(endpoint) => {
-                warn_without_login_token(progress, &endpoint).await?;
-                SessionsManagerRoute::Standalone(endpoint)
+                let api_key = match mirrord_for_ci {
+                    Some(_) => {
+                        sessions_manager_api_key().map_err(CliError::SessionsManagerConnect)?
+                    }
+                    None => None,
+                };
+                let login_tokens = match api_key {
+                    Some(api_key) => api_key,
+                    None => {
+                        warn_without_login_token(progress, &endpoint).await?;
+                        Arc::new(StoredLogin)
+                    }
+                };
+                SessionsManagerRoute::Standalone {
+                    endpoint,
+                    login_tokens,
+                }
             }
         };
         let has_selector = connect_info.agent_selector.is_some();

@@ -28,6 +28,7 @@ use tracing::{error, info};
 use super::server::AppState;
 use crate::{
     config::RemoteAddr,
+    data::StoredLogin,
     internal_proxy::connect_and_ping,
     port_forward::{self, PortForwarder},
 };
@@ -134,9 +135,14 @@ pub(crate) async fn attach(
         uuid::Uuid::nil(),
         Some(request.config.key.as_str().to_owned()),
     );
-    let mut agent = connect_and_ping(&request.config, request.connect_info, &mut analytics)
-        .await
-        .map_err(internal_error)?;
+    let mut agent = connect_and_ping(
+        &request.config,
+        request.connect_info,
+        Arc::new(StoredLogin),
+        &mut analytics,
+    )
+    .await
+    .map_err(internal_error)?;
     let remote = identity
         .remote_host
         .parse::<Ipv4Addr>()

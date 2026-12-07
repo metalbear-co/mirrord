@@ -52,7 +52,7 @@ use tracing::Level;
 use crate::util::detach_io;
 use crate::{
     connection::AGENT_CONNECT_INFO_ENV_KEY,
-    data::UserData,
+    data::{StoredLogin, UserData},
     error::{CliResult, ExternalProxyError},
     execution::MIRRORD_EXECUTION_KIND_ENV,
     internal_proxy::connect_and_ping,
@@ -129,8 +129,13 @@ pub async fn proxy(
     }
 
     // This connection is just to keep the agent alive as long as the client side is running.
-    let mut own_agent_conn =
-        connect_and_ping(&config, agent_connect_info.clone(), &mut analytics).await?;
+    let mut own_agent_conn = connect_and_ping(
+        &config,
+        agent_connect_info.clone(),
+        Arc::new(StoredLogin),
+        &mut analytics,
+    )
+    .await?;
 
     let tls_acceptor = match std::env::var_os(MIRRORD_EXTPROXY_TLS_SETUP_PEM) {
         Some(path) => mirrord_tls_util::SecureChannelSetup::create_acceptor(Path::new(&path))
@@ -182,7 +187,7 @@ pub async fn proxy(
                     let cancellation_token = cancellation_token.clone();
                     let connection_cancelation_token = cancellation_token.child_token();
 
-                    let agent_conn = connect_and_ping(&config, agent_connect_info.clone(), &mut analytics).await.inspect_err(|_| cancellation_token.cancel())?;
+                    let agent_conn = connect_and_ping(&config, agent_connect_info.clone(), Arc::new(StoredLogin), &mut analytics).await.inspect_err(|_| cancellation_token.cancel())?;
                     connections.fetch_add(1, Ordering::Relaxed);
 
                     let fut = async move {

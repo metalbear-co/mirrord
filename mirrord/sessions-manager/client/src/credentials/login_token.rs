@@ -51,15 +51,24 @@ impl<'de> Deserialize<'de> for LoginToken {
 /// The token store belongs to the CLI, which implements this. Every process that presents the
 /// token (the CLI itself, the intproxy and the extproxy) runs on the developer's machine as the
 /// developer, so each reads the store itself instead of receiving the token from the CLI.
+///
+/// A `mirrord ci` session has no developer to log in, so its intproxy presents the token
+/// [`CloudTokenCredentials`](super::CloudTokenCredentials) exchanges an API key for instead.
 pub trait LoginTokenSource: Send + Sync {
     /// The token to present now, or [`None`] when the developer is not logged in.
     fn login_token(&self) -> BoxFuture<'_, Result<Option<LoginToken>, SessionsManagerClientError>>;
+
+    /// What to tell the user when sessions-manager refuses this source's token.
+    fn rejected(&self) -> SessionsManagerClientError {
+        SessionsManagerClientError::LoginTokenRejected
+    }
 }
 
 /// Authenticates an intproxy to sessions-manager with the developer's [`LoginToken`], sent as
 /// `Authorization: Bearer <token>`. Agents authenticate with
 /// [`CloudTokenCredentials`](super::CloudTokenCredentials) instead: sessions-manager accepts each
-/// token only for its own role.
+/// token only for its own role, except that one run with API-key clients allowed also accepts an
+/// agent's token from a `mirrord ci` intproxy.
 ///
 /// The token is read from its [`LoginTokenSource`] for every request, so a session that outlives
 /// its token picks up the one from a later `mirrord login` when it reconnects. It is not verified
@@ -137,7 +146,7 @@ impl CredentialProvider for LoginTokenCredentials {
     }
 
     fn unauthorized_error(&self) -> Option<SessionsManagerClientError> {
-        Some(SessionsManagerClientError::LoginTokenRejected)
+        Some(self.source.rejected())
     }
 }
 

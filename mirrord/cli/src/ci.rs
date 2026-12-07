@@ -5,6 +5,7 @@ use std::{
     io,
     ops::Not,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 #[cfg(not(target_os = "windows"))]
@@ -27,6 +28,9 @@ use mirrord_config::{
 };
 use mirrord_operator::{client::OperatorApi, crd::session::SessionCiInfo};
 use mirrord_progress::{Progress, ProgressTracker};
+use mirrord_sessions_manager_client::{
+    CloudTokenCredentials, LoginTokenSource, SessionsManagerClientError,
+};
 #[cfg(not(target_os = "windows"))]
 use rand::distr::{Alphanumeric, SampleString};
 use serde::{Deserialize, Serialize};
@@ -75,6 +79,18 @@ pub(crate) fn ci_api_key_available() -> CiResult<Option<CiApiKey>> {
         Err(env::VarError::NotPresent) => Ok(None),
         Err(fail @ env::VarError::NotUnicode(..)) => Err(CiError::EnvVar(MIRRORD_CI_API_KEY, fail)),
     }
+}
+
+/// What a `mirrord ci` session presents to a standalone sessions-manager in place of a `mirrord
+/// login`, which needs a browser: the token `MIRRORD_SESSIONS_MANAGER_API_KEY` is exchanged for.
+/// Only a sessions-manager that admits API-key clients accepts it from an intproxy.
+///
+/// [`None`] when the variable is unset, which leaves the session on the stored login like any
+/// other.
+pub(crate) fn sessions_manager_api_key()
+-> Result<Option<Arc<dyn LoginTokenSource>>, SessionsManagerClientError> {
+    Ok(CloudTokenCredentials::from_env()?
+        .map(|credentials| Arc::new(credentials) as Arc<dyn LoginTokenSource>))
 }
 
 /// Handle commands related to CI `mirrord ci ...`

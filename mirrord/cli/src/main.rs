@@ -262,7 +262,7 @@
 #![warn(clippy::indexing_slicing)]
 #![deny(unused_crate_dependencies)]
 
-use std::{collections::HashMap, net::SocketAddr, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 #[cfg(not(target_os = "windows"))]
 use std::{ffi::CString, os::unix::ffi::OsStrExt};
 #[cfg(target_os = "macos")]
@@ -297,6 +297,7 @@ use mirrord_config::{
             incoming::IncomingMode,
         },
     },
+    target::Target,
     util::GIT_BRANCH,
 };
 use mirrord_operator::client::database_branches::resolve_branch_id;
@@ -404,9 +405,9 @@ use crate::diagnose::sip::prompt_sip_report;
 #[cfg(target_os = "windows")]
 use crate::process_handoff::ProcessHandoffProgress;
 use crate::{
-    ci::{MirrordCi, ci_api_key_available},
+    ci::{MirrordCi, ci_api_key_available, sessions_manager_api_key},
     config::ci::{CiArgs, CiCommand, CiCommonArgs, CiStartArgs},
-    data::{UserData, global_config_command},
+    data::{StoredLogin, UserData, global_config_command},
     newsletter::suggest_newsletter_signup,
     operator_tip::suggest_operator_install,
     queue_splitting::suggest_queue_splitting,
@@ -1348,13 +1349,31 @@ fn main() -> miette::Result<()> {
                 let config = mirrord_config::util::read_resolved_config()?;
                 let shutdown_handler =
                     internal_proxy::install_ci_shutdown_handler(mirrord_for_ci.is_some())?;
+                // Chosen as `create_and_connect` chose it for the session's first connection, and
+                // only for a serverless target, so the key never concerns another CI session.
+                let serverless = matches!(config.target.path, Some(Target::Serverless(_)));
+                let api_key = match &mirrord_for_ci {
+                    Some(_) if serverless => {
+                        sessions_manager_api_key().map_err(CliError::SessionsManagerConnect)?
+                    }
+                    _ => None,
+                };
+                let login_tokens = api_key.unwrap_or_else(|| Arc::new(StoredLogin));
 
                 if let Some(session_dir) = mirrord_for_ci {
                     MirrordCi::prepare_intproxy(&session_dir, &shutdown_handler).await?;
                 }
 
                 logging::init_intproxy_tracing_registry(&config).await?;
-                internal_proxy::proxy(config, port, watch, &user_data, shutdown_handler).await?
+                internal_proxy::proxy(
+                    config,
+                    port,
+                    watch,
+                    &user_data,
+                    shutdown_handler,
+                    login_tokens,
+                )
+                .await?
             }
             #[cfg(windows)]
             Commands::CrashMonitor { port, root_pid, .. } => {

@@ -43,6 +43,7 @@ use mirrord_intproxy::{
 use mirrord_operator::client::{NoClientCert, OperatorAccess, OperatorApi};
 use mirrord_protocol::{ClientMessage, DaemonMessage, LogLevel, LogMessage};
 use mirrord_session_monitor_protocol::SessionInfo;
+use mirrord_sessions_manager_client::LoginTokenSource;
 #[cfg(not(target_os = "windows"))]
 use nix::sys::resource::{Resource, setrlimit};
 #[cfg(unix)]
@@ -60,7 +61,7 @@ use tracing::{Level, warn};
 use crate::util::detach_io;
 use crate::{
     connection::AGENT_CONNECT_INFO_ENV_KEY,
-    data::{StoredLogin, UserData},
+    data::UserData,
     error::{CliResult, InternalProxyError},
     execution::MIRRORD_EXECUTION_KIND_ENV,
     util::create_listen_socket,
@@ -284,6 +285,9 @@ async fn start_session_monitor(
 
 /// Main entry point for the internal proxy.
 /// It listens for inbound layer connect and forwards to agent.
+///
+/// `login_tokens` authenticates it to a standalone sessions-manager; see
+/// [`AgentConnection::new`].
 #[mirrord_macros::boxed_future]
 #[tracing::instrument(level = Level::INFO, skip_all, err)]
 pub(crate) async fn proxy(
@@ -292,6 +296,7 @@ pub(crate) async fn proxy(
     watch: drain::Watch,
     user_data: &UserData,
     shutdown_handler: IntProxyShutdown,
+    login_tokens: Arc<dyn LoginTokenSource>,
 ) -> Result<(), InternalProxyError> {
     tracing::info!(
         ?config,
@@ -370,8 +375,13 @@ pub(crate) async fn proxy(
     // We also perform initial ping pong round to ensure that k8s runtime actually made connection
     // with the agent (it's a must, because port forwarding may be done lazily).
     let is_operator = agent_connect_info.is_operator();
-    let mut agent_conn =
-        connect_and_ping(&config, agent_connect_info.clone(), &mut analytics).await?;
+    let mut agent_conn = connect_and_ping(
+        &config,
+        agent_connect_info.clone(),
+        login_tokens,
+        &mut analytics,
+    )
+    .await?;
     let local_session_id =
         env::var("MIRRORD_SESSION_ID").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
     let needs_db_portforwards = config.feature.db_branches.is_empty().not();
@@ -472,14 +482,15 @@ pub(crate) async fn proxy(
 }
 
 /// Creates a connection with the agent and handles one round of ping pong.
-#[tracing::instrument(level = Level::TRACE, skip(config, analytics))]
+#[tracing::instrument(level = Level::TRACE, skip(config, login_tokens, analytics))]
 pub(crate) async fn connect_and_ping(
     config: &LayerConfig,
     connect_info: AgentConnectInfo,
+    login_tokens: Arc<dyn LoginTokenSource>,
     analytics: &mut AnalyticsReporter,
 ) -> CliResult<AgentConnection, InternalProxyError> {
     let mut agent_conn =
-        AgentConnection::new(config, connect_info, Some(Arc::new(StoredLogin)), analytics).await?;
+        AgentConnection::new(config, connect_info, Some(login_tokens), analytics).await?;
 
     agent_conn.connection.send(ClientMessage::Ping).await;
 
