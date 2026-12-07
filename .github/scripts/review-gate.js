@@ -27,7 +27,8 @@ module.exports = async ({ github, context, core }) => {
 
   let reasons
   try {
-    reasons = judge(await collect(github, { owner, repo, pr }), require('../review-gate.json'))
+    const policy = require('../review-gate.json')
+    reasons = judge(await collect(github, { owner, repo, pr, policy }), policy)
   } catch (error) {
     reasons = [`the gate could not evaluate it: ${error.message}`]
   }
@@ -44,7 +45,7 @@ module.exports = async ({ github, context, core }) => {
   })
 }
 
-async function collect(github, { owner, repo, pr }) {
+async function collect(github, { owner, repo, pr, policy }) {
   const all = (method, params) => github.paginate(method, { owner, repo, per_page: 100, ...params })
   const { repository: { pullRequest: { commits, comments, reviewThreads, changeRequests } } } = await github.graphql(
     `query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
@@ -67,23 +68,21 @@ async function collect(github, { owner, repo, pr }) {
   // A bot's comments: their text now, and as first posted.
   const commentsBy = (login) => botComments.filter(({ author }) => author.login === login)
     .map(({ body, edits, oldest }) => ({ body, original: edits.totalCount ? oldest.nodes[0].diff ?? '' : body }))
-  // Who opened it, and the authors and co-authors of its commits. An AI tool may be a co-author, but
-  // not the author.
+  // The authors and co-authors of its commits. An AI tool may be a co-author, but not the author.
   const credited = commits.nodes.flatMap(({ commit }) => commit.authors.nodes.map(({ user }) => user?.login).filter((login, i) => i === 0 || !AI.test(login)))
-  const people = [...new Set([pr.user.login, ...credited])]
-  const canWrite = async (username) => username && ['admin', 'write'].includes((await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username })).data.permission)
+  // Write access as well, because someone who leaves may stay on the list.
+  const isTrusted = async (username) => policy.contributors.includes(username) && ['admin', 'write'].includes((await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username })).data.permission)
   const files = await all(github.rest.pulls.listFiles, { pull_number: pr.number })
   // GitHub caps how much it lists, and lists a co-author only if the last paragraph of the commit's
   // message names them.
   const whole = ({ totalCount, nodes }) => nodes.length === totalCount
-  const unlisted = ({ commit: { message, authors } }) => message.match(/co-authored-by:.*/gi)?.some((line) => !authors.nodes.some(({ email }) => line.includes(email)))
+  const unlisted = ({ commit: { message, authors } }) => message.match(/co-authored-by:.*/gi)?.some((line) => !authors.nodes.some(({ email }) => line.includes(`<${email}>`)))
   return {
     pr,
     complete: [commits, comments, reviewThreads, ...commits.nodes.map(({ commit }) => commit.authors), ...byBots.map(({ edits }) => edits)].every(whole)
       && !commits.nodes.some(unlisted) && files.length === pr.changed_files,
     tampered: byBots.some(({ author, edits }) => edits.nodes.some(({ editor }) => editor?.login !== author.login)),
-    people,
-    peopleCanWrite: (await Promise.all(people.map(canWrite))).every(Boolean),
+    trusted: (await Promise.all([...new Set([pr.user.login, ...credited])].map(isTrusted))).every(Boolean),
     // Closing a pull request and opening another from the same branch would start its history over.
     abandoned: (await all(github.rest.pulls.list, { state: 'closed', head: `${owner}:${pr.head.ref}` })).some((earlier) => !earlier.merged_at),
     changesRequested: changeRequests.totalCount > 0,
@@ -95,7 +94,7 @@ async function collect(github, { owner, repo, pr }) {
   }
 }
 
-function judge({ pr, complete, tampered, people, peopleCanWrite, abandoned, changesRequested, events, files, greptile, qodo, findings }, policy) {
+function judge({ pr, complete, tampered, trusted, abandoned, changesRequested, events, files, greptile, qodo, findings }, policy) {
   // Events are the pull request's history, so these rules never clear: a human-review label
   // still counts after it is removed, and a request for changes after it is dismissed.
   const happened = (event, also = () => true) => events.some((e) => e.event === event && also(e))
@@ -127,8 +126,7 @@ function judge({ pr, complete, tampered, people, peopleCanWrite, abandoned, chan
     || findings.some(({ body }) => BLOCKING.test(body) || !HARMLESS.test(body))
 
   return [
-    // Write access as well, because someone who leaves may stay on the list.
-    [!people.every((login) => policy.contributors.includes(login)) || !peopleCanWrite, 'it was opened by, or has a commit credited to, someone who is not on the list of contributors or has no write access, a bot, or an email address GitHub does not know'],
+    [!trusted, 'it was opened by, or has a commit credited to, someone who is not on the list of contributors or has no write access, a bot, or an email address GitHub does not know'],
     [pr.draft, 'it is a draft'],
     [pr.base.ref !== pr.base.repo.default_branch, 'it does not target the default branch'],
     [happened('base_ref_changed') || happened('automatic_base_change_succeeded'), 'its base branch was changed since it was opened'],
