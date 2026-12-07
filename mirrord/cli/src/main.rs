@@ -1050,7 +1050,10 @@ async fn exec(
         .add("key_length", config.key.analytics_len());
 
     #[cfg(target_os = "macos")]
-    if let Err(error) = prompt_sip_report(progress, watch.clone(), user_data.machine_id()).await {
+    if config.telemetry
+        && config.operator != Some(true)
+        && let Err(error) = prompt_sip_report(progress, watch.clone(), user_data.machine_id()).await
+    {
         progress.warning(&error.to_string());
     }
 
@@ -1164,13 +1167,14 @@ async fn port_forward(
     result?;
 
     let branch_name = GIT_BRANCH.clone();
+    let mirrord_for_ci = MirrordCi::new(CiCommonArgs::default())?;
 
     let mut connector = create_and_connect(
         &mut config,
         &mut progress,
         &mut analytics,
         branch_name,
-        None,
+        mirrord_for_ci.api_key().map(|_| &mirrord_for_ci),
         None,
     )
     .await?
