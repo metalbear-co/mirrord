@@ -87,9 +87,8 @@ impl<T: SessionsManagerTransport> TaskWatcher<T> {
     /// Registers a watch for the tasks in `scope` that match `agent_selector`, and returns once
     /// the sessions-manager accepted it.
     ///
-    /// `user_session_id` names the developer's session. The connections made to the matched
-    /// tasks use it too. `replace` asks for the matched tasks to be replaced by the developer's
-    /// local processes.
+    /// `user_session_id` identifies the watch's own sessions-manager session. `replace` asks for
+    /// the matched tasks to be replaced by the developer's local processes.
     pub async fn open(
         transport: T,
         scope: ServiceScope,
