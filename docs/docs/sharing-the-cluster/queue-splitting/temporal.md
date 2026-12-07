@@ -230,7 +230,7 @@ To keep the split for a time so that a new session reuses it with no restart, se
 | `spec.ttl`  | Behavior                                                                                   |
 | ----------- | ------------------------------------------------------------------------------------------ |
 | `N`         | Keep the split for up to `N` seconds. A session that starts in that time reuses it.        |
-| `0` / unset | Remove the split as soon as the last session ends.                                         |
+| `0` / unset | Start the drain as soon as the last session ends.                                          |
 
 After `spec.ttl`, the operator drains the split. It stops polling the real task queue and waits for the deployed worker to take the tasks it holds in the main virtual task queue. The deployed worker gets no new tasks from the task queue during the drain. A session that starts during the drain reuses the split, and the operator polls the task queue again. `spec.drainTimeout` caps the drain:
 
@@ -240,11 +240,11 @@ After `spec.ttl`, the operator drains the split. It stops polling the real task 
 | `0`                 | Remove the split at once. Tasks the operator holds are dropped. |
 | unset               | Wait up to 60 seconds. |
 
-Unlike the other queue types, an unset `spec.drainTimeout` on a Temporal split is a 60 second cap, not an unlimited wait.
+Unlike the other queue types, an unset `spec.drainTimeout` on a Temporal split is a 60 second cap, not an unlimited wait. In a `MirrordSplitConfig` that also splits another queue type, the split still waits for that queue with no cap, and after 60 seconds the operator polls the Temporal task queue again and holds its tasks for the deployed worker.
 
-The drain also waits for the operator's polls in flight on the task queue to end, which takes up to about 30 seconds. So a split that holds no task still stays for up to about 30 seconds after the last session, or for `spec.drainTimeout` when that is shorter.
+The drain also waits for the operator's polls in flight on the task queue to end, which takes up to about 30 seconds. So a split that holds no task still stays for up to about 30 seconds after `spec.ttl`, or for `spec.drainTimeout` when that is shorter.
 
-When the drain ends with tasks still held, the operator logs a warning with the task queue and the number of tasks it drops. Temporal hands a dropped task to a worker again once its timeout runs out.
+When the drain ends with tasks still held, the operator logs a warning with the task queue and the number of tasks it drops. Temporal schedules a dropped workflow task again once its timeout runs out, and a dropped activity task once its timeout runs out if its retry policy allows another attempt.
 
 {% hint style="info" %}
 `spec.ttl` requires mirrord operator `3.194.0` or later. The drain requires mirrord operator `3.243.0` or later. Earlier operators remove the split without a drain, drop the tasks it holds, and ignore `spec.drainTimeout` on a Temporal split.

@@ -66,13 +66,11 @@ After the last session against a target ends (and after `spec.ttl`), the operato
 
 | `drainTimeout` (seconds) | Behavior |
 | --- | --- |
-| unset | Wait up to 60 seconds (a cap, unlike the other queue types, where unset means no cap). |
+| unset | Wait up to 60 seconds (a cap, unlike the other queue types, where unset means no cap). In a config that also splits another queue type, the split waits for that queue with no cap, and Temporal polling resumes after 60 seconds. |
 | `0` | Tear down immediately. Held tasks are dropped. |
 | `N` | Wait up to `N` seconds; ends early once the deployed worker took every held task. |
 
-The drain also waits up to about 30 seconds for the operator's polls in flight to end, so an idle split still stays that long (or `drainTimeout`, if shorter). Tasks still held at the end are dropped with a warning in the operator log naming the task queue; Temporal hands them out again when their timeouts run out.
-
-A `spec.drainTimeout` on the `MirrordSplitConfig` wins over the cluster-wide default.
+The drain also waits up to about 30 seconds for the operator's polls in flight to end, so an idle split still stays that long after `spec.ttl` (or `drainTimeout`, if shorter). Tasks still held at the end are dropped with a warning in the operator log naming the task queue; Temporal schedules a dropped workflow task again when its timeout runs out, and a dropped activity task only if its retry policy allows another attempt.
 
 ## Full example
 

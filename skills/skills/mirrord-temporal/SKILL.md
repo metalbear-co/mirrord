@@ -288,7 +288,7 @@ If the user has the mirrord-config skill, point them there for the full mirrord.
 - Overlapping filters between teammates → the most recently started session wins a doubly-matched task.
 - Long local debugging pauses → buffered tasks accumulate; suggest capping with `max_buffered_tasks` (overflow goes to the deployed worker's main queue).
 - Certificate rotation → picked up only by new splits, not running ones.
-- `drainTimeout: 0`, or any operator before 3.243.0 → immediate teardown; held tasks are dropped and reach a worker only after their Temporal timeouts.
+- `drainTimeout: 0`, or any operator before 3.243.0 → immediate teardown; held tasks are dropped; Temporal schedules a workflow task again after its timeout, an activity task only if its retry policy allows another attempt.
 - Python worker with `grpc compression not supported` → the operator's Temporal proxy doesn't support gRPC compression, but `temporalio`'s Python SDK enables gzip by default. Disable it on the worker client, e.g. `grpc_compression=GrpcCompression.NONE` on `Client.connect`.
 
 Present results as:
