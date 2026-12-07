@@ -25,12 +25,13 @@ on:
     types: [synchronize, edited, labeled, converted_to_draft, ready_for_review, reopened, enqueued]
   pull_request_review:
     types: [submitted, dismissed]
+  pull_request_review_comment:
+    types: [edited, deleted]
 
 permissions:
   contents: read
   checks: write
   issues: read
-  # Withdrawing an approval is dismissing a review.
   pull-requests: write
 
 jobs:
