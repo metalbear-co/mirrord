@@ -5783,6 +5783,7 @@ name = "mirrord-remote-layer-protocol"
 version = "3.294.0"
 dependencies = [
  "bincode",
+ "tracing",
 ]
 
 [[package]]

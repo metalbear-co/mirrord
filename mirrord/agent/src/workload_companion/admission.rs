@@ -42,8 +42,8 @@ use std::{collections::HashSet, ops::Not, path::PathBuf, sync::Arc, time::Durati
 
 use futures::future::OptionFuture;
 use mirrord_remote_layer_protocol::{
-    ADMISSION_SOCKET_ENV, ADMISSION_TIMEOUT_ENV, DEFAULT_ADMISSION_TIMEOUT, GateAck, GateMessage,
-    LOST_SESSION_EXIT_CODE, gate_exit_code,
+    ADMISSION_SOCKET_ENV, ADMISSION_TIMEOUT_ENV, GateAck, GateMessage, LOST_SESSION_EXIT_CODE,
+    admission_timeout, gate_exit_code,
 };
 use mirrord_sessions_manager_client::{AdmissionVerdict, AgentGate, GateState};
 use tokio::{
@@ -95,8 +95,10 @@ impl Admission {
                 return None;
             }
         };
-        let deadline =
-            Instant::now().checked_add(admission_timeout().saturating_sub(DEADLINE_MARGIN));
+        let deadline = Instant::now().checked_add(
+            admission_timeout(std::env::var_os(ADMISSION_TIMEOUT_ENV).as_deref())
+                .saturating_sub(DEADLINE_MARGIN),
+        );
         tracing::info!(
             path = %path.display(),
             "Holding the application until the task is admitted"
@@ -221,30 +223,6 @@ impl Admission {
             );
         }
         result.is_ok()
-    }
-}
-
-/// The admission timeout from [`ADMISSION_TIMEOUT_ENV`], read as the bootstrap reads it.
-///
-/// With 0 or 1 second, the deadline passes as the companion connects, so it withdraws the gate at
-/// once and the task can't be replaced.
-fn admission_timeout() -> Duration {
-    let Some(value) = std::env::var_os(ADMISSION_TIMEOUT_ENV) else {
-        return DEFAULT_ADMISSION_TIMEOUT;
-    };
-    let value = value.to_string_lossy();
-
-    match value.parse() {
-        Ok(seconds) => Duration::from_secs(seconds),
-        Err(error) => {
-            tracing::warn!(
-                %error,
-                %value,
-                default_seconds = DEFAULT_ADMISSION_TIMEOUT.as_secs(),
-                "Invalid {ADMISSION_TIMEOUT_ENV}, using the default"
-            );
-            DEFAULT_ADMISSION_TIMEOUT
-        }
     }
 }
 
