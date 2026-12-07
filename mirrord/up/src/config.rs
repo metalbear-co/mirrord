@@ -1095,8 +1095,9 @@ impl ServiceConfig {
         }
 
         // The service's own `migrations` go on the `"*"` / ids request it ends up with, whether
-        // its mode, the shared config or its `config_patch` made it, unless that request sets
-        // `migrations` itself. Otherwise they are ignored, with the reason for the message.
+        // its mode or its `config_patch` made it (the shared config sets no
+        // `feature.db_branches`), unless that request sets `migrations` itself. Otherwise they
+        // are ignored, with the reason for the message.
         let ignored_migrations = match (self.migrations.take(), &cfg.feature.db_branches) {
             (None, _) => None,
             (Some(_), DatabaseBranchesConfig::FromSplitConfig(request))

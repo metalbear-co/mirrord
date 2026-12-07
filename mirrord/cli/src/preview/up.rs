@@ -33,7 +33,9 @@ use mirrord_operator::{
         active_operator_login,
         error::OperatorApiError,
         required_branching_feature,
-        split_config_branches::{MigrationPaths, apply_resolved_entries, entries_with_migrations},
+        split_config_branches::{
+            MigrationPaths, apply_resolved_entries, check_migrations_path, entries_with_migrations,
+        },
     },
     crd::NewOperatorFeature,
     sync::UnpairReason,
@@ -478,7 +480,7 @@ async fn prepare_service(
         // The requested migrations go on the entries before any is dropped below, so a key that
         // names no entry fails whatever the operator has off. They are checked further down, on
         // the entries kept.
-        let resolved = entries_with_migrations(&response, &config)?;
+        let mut resolved = entries_with_migrations(&response, &config)?;
         // A default `"*"` that matches nothing asks for no branches, which is what a preview
         // without any needs to say: under an operator login, a request left in place would be
         // refused as branches the login cannot reach.
@@ -555,14 +557,27 @@ async fn prepare_service(
                     ));
             }
             response.entries.retain(|entry| kept.contains(&entry.id));
+            // Dropping entries changed the request, so they are placed again.
+            resolved = entries_with_migrations(&response, &config)?;
         }
 
         // Checked as the session checks them, on the entries it gets, so an entry dropped above
         // isn't held to checks its session never runs. This command runs in the directory the
         // session does, so a relative migrations `path` (one a `config_patch` sets) is read too.
         if config.feature.db_branches.split_config_request().is_some() {
-            apply_resolved_entries(&mut config.clone(), &response, MigrationPaths::All)?;
+            apply_resolved_entries(
+                &mut config.clone(),
+                &response,
+                &resolved,
+                MigrationPaths::CurrentDirectory,
+            )?;
         }
+    }
+
+    // Inline entries (a `config_patch` can define them) look nothing up, so their migrations
+    // `path` is read here, before any preview is replaced, and not only when the preview starts.
+    for entry in config.feature.db_branches.inline() {
+        check_migrations_path(entry, MigrationPaths::CurrentDirectory)?;
     }
 
     // An operator that advertises it drops the default splits it can't serve, as it does for

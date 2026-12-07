@@ -29,7 +29,8 @@ use mirrord_operator::{
         error::OperatorApiError,
         required_branching_feature,
         split_config_branches::{
-            MigrationPaths, apply_resolved_entries, entries_with_migrations, entry_copy_modes,
+            MigrationPaths, apply_resolved_entries, check_migrations_path, entries_with_migrations,
+            entry_copy_modes,
         },
     },
     crd::NewOperatorFeature,
@@ -115,6 +116,20 @@ fn drop_or_fail(service: &mut SubprocessCfg, reason: Unservable) -> Result<(), U
     );
     drop_request(service);
     Ok(())
+}
+
+/// Where `service`'s session resolves a relative migrations `path`: its `run.directory`, or the
+/// directory `mirrord up` runs in, which is where this check runs too. A service with a
+/// `pre_command` leaves them to the session, since that command may create them.
+fn migration_paths(service: &SubprocessCfg) -> MigrationPaths<'_> {
+    if service.run.pre_command.is_empty().not() {
+        return MigrationPaths::LeftToSession;
+    }
+    service
+        .run
+        .directory
+        .as_deref()
+        .map_or(MigrationPaths::CurrentDirectory, MigrationPaths::RelativeTo)
 }
 
 /// Drops the service's DB branch request, saying so when it carried the service's own
@@ -253,7 +268,8 @@ pub(crate) fn resolves_default_db_branches(operator: &OperatorApi<NoClientCert>)
 /// run, naming the mode to change.
 ///
 /// Services that define their branches inline (e.g. through `config_patch`) have nothing to look
-/// up; they are only announced.
+/// up; their migrations `path`s are read (unless the service has a `pre_command`), and they are
+/// announced.
 ///
 /// Returns the services that requested DB branching: those asking the operator, including those
 /// that got no entries, and those with inline branches.
@@ -289,11 +305,24 @@ pub(super) async fn check_db_branches(
         }
     }
 
-    let inline = services
+    // Inline entries (a `config_patch` can define them) look nothing up, so their migrations
+    // `path` is read here, before any session starts, and not only when their session starts
+    // (a service with a `pre_command` excepted, see `migration_paths`).
+    let mut inline = Vec::new();
+    for service in services
         .iter()
         .filter(|service| service.config.feature.db_branches.inline().is_empty().not())
-        .map(|service| service.service_name.clone())
-        .collect::<Vec<_>>();
+    {
+        for entry in service.config.feature.db_branches.inline() {
+            check_migrations_path(entry, migration_paths(service)).map_err(|error| {
+                UpCliError::DbBranches {
+                    service: service.service_name.clone(),
+                    error: Box::new(error.into()),
+                }
+            })?;
+        }
+        inline.push(service.service_name.clone());
+    }
     // Every service still asking, with its request and the operator to ask: a required operator
     // that can't be used has failed the run above, and a missing optional one dropped the request.
     let requesting = services
@@ -440,11 +469,13 @@ pub(super) async fn check_db_branches(
         // The session applies the answer to its config the same way. Applied to a copy here, it
         // rejects what the session would (an env override clashing with a branch's connection
         // variable, the service's own `migrations`), before any session starts. It runs after
-        // the drop above, so a dropped request's `migrations` are ignored, not checked.
+        // the drop above, so the files of a dropped request's `migrations` are not read. Their
+        // keys were checked in the lookup.
         apply_resolved_entries(
             &mut service.config.clone(),
             &response,
-            MigrationPaths::AbsoluteOnly,
+            &resolved,
+            migration_paths(service),
         )
         .map_err(|error| UpCliError::DbBranches {
             service: service.service_name.clone(),
