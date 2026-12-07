@@ -83,6 +83,17 @@ pub const APP_ARGV_MAX_LEN: usize = 64 * 1024;
 /// to retry the job with `evaluateOnExit` in AWS Batch.
 pub const LOST_SESSION_EXIT_CODE: u8 = 214;
 
+/// How often `mirrord up` pings the workload companion on an owner connection of a replaced task.
+pub const OWNER_PING_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How long the workload companion waits for any message on an owner connection before it closes
+/// it: three missed [`OWNER_PING_INTERVAL`]s.
+///
+/// A connection can go silent without closing, for example when the developer's laptop sleeps,
+/// and the relay between the two sides doesn't notice. Without this limit, such a connection
+/// would keep the task held until TCP gives up.
+pub const OWNER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// The exit code a replaced task ends with for the local process's exit status `status`.
 ///
 /// A status outside `0..=255` becomes 1. `_exit` keeps only the low 8 bits of its argument, and

@@ -23,7 +23,7 @@ use std::{ops::Not, sync::Arc, time::Duration};
 use futures::{SinkExt, StreamExt};
 use mirrord_operator_websocket::connection::{OperatorConnection, OperatorConnectionError};
 use mirrord_protocol::{ClientMessage, DaemonMessage, codec::REPLACED_TASK_EXIT_VERSION};
-use mirrord_remote_layer_protocol::LOST_SESSION_EXIT_CODE;
+use mirrord_remote_layer_protocol::{LOST_SESSION_EXIT_CODE, OWNER_PING_INTERVAL};
 use mirrord_sessions_manager_client::{
     IntproxyClient, OperatorTransport, ReplicaId, ServiceScope, SessionsManagerClientError,
     SessionsManagerConnectInfo,
@@ -59,23 +59,15 @@ pub struct TaskOwners {
     transport: OperatorTransport,
     scope: ServiceScope,
     user_session_id: String,
-    ping: Duration,
 }
 
 impl TaskOwners {
-    /// `user_session_id` is the session of the service's watch. `ping` is how often an owner
-    /// connection pings its task, the interval of the instances' own intproxies.
-    pub fn new(
-        transport: OperatorTransport,
-        scope: ServiceScope,
-        user_session_id: String,
-        ping: Duration,
-    ) -> Self {
+    /// `user_session_id` is the session of the service's watch.
+    pub fn new(transport: OperatorTransport, scope: ServiceScope, user_session_id: String) -> Self {
         Self {
             transport,
             scope,
             user_session_id,
-            ping,
         }
     }
 
@@ -100,7 +92,6 @@ impl TaskOwners {
             connect_info,
             self.transport.clone(),
             name,
-            self.ping,
             opened_tx,
             exit_rx,
         ));
@@ -246,7 +237,6 @@ async fn own(
     connect_info: SessionsManagerConnectInfo,
     transport: OperatorTransport,
     name: Arc<str>,
-    ping: Duration,
     opened_tx: oneshot::Sender<()>,
     mut exit_rx: oneshot::Receiver<i32>,
 ) {
@@ -309,7 +299,7 @@ async fn own(
                 },
             }
         };
-        match keep_alive(current, &mut exit_rx, ping).await {
+        match keep_alive(current, &mut exit_rx).await {
             Event::Dropped(reason) => {
                 eprintln!("{name}: {reason}, reconnecting");
                 link = None;
@@ -324,16 +314,14 @@ async fn own(
     }
 }
 
-/// Keeps `link` alive with [`ClientMessage::Ping`], as the intproxy's ping-pong does, and reads
+/// Keeps `link` alive with a [`ClientMessage::Ping`] every [`OWNER_PING_INTERVAL`], often enough
+/// for the companion, which closes an owner connection that stays silent longer. It reads
 /// and drops whatever else the companion sends, so that its stream doesn't back up, until the
 /// instance exits or the connection breaks. A ping still unanswered when the next one is due
 /// counts as the connection breaking: through the operator, a connection can stall without
 /// closing.
-async fn keep_alive(
-    link: &mut Link,
-    exit_rx: &mut oneshot::Receiver<i32>,
-    ping: Duration,
-) -> Event {
+async fn keep_alive(link: &mut Link, exit_rx: &mut oneshot::Receiver<i32>) -> Event {
+    let ping = OWNER_PING_INTERVAL;
     let mut ticks = tokio::time::interval_at(Instant::now() + ping, ping);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {

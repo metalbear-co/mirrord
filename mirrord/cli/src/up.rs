@@ -5,7 +5,6 @@ use std::{
     io::{ErrorKind, IsTerminal},
     ops::Not,
     sync::Arc,
-    time::Duration,
 };
 
 use futures::StreamExt;
@@ -15,6 +14,7 @@ use mirrord_analytics::{
     UpSessionDbBranch,
 };
 use mirrord_config::{LayerConfig, config::EnvKey, target::Target};
+use mirrord_kube::api::kubernetes::resolve_kube_context;
 use mirrord_operator::{
     client::{OperatorApi, UpSession},
     crd::session::UpSessionInfo,
@@ -412,10 +412,13 @@ async fn run_up(args: UpArgs, analytics: &mut AnalyticsReporter) -> Result<(), U
         &source,
     )
     .await?;
-    if let Some(login) = &login {
-        for warning in login::fit_services_to_login(&mut services, login, global.operator())? {
-            println!("{warning}");
+    match &login {
+        Some(login) => {
+            for warning in login::fit_services_to_login(&mut services, login, global.operator())? {
+                println!("{warning}");
+            }
         }
+        None => pin_kube_contexts(&mut services),
     }
     let mut operators = checks::usable_operators(&services).await?;
     checks::check_queue_splits(&services, &operators)?;
@@ -451,6 +454,25 @@ async fn run_up(args: UpArgs, analytics: &mut AnalyticsReporter) -> Result<(), U
     }
 
     Ok(result?)
+}
+
+/// Sets each service's `kube_context` to the context its kubeconfig selects now, when the config
+/// sets none.
+///
+/// Every session and reconnect reads the kubeconfig again, and so do the sessions of tasks
+/// matched later. Without this, switching the current context while `mirrord up` runs would
+/// move them to another cluster without a word. A kubeconfig that can't be read is left for the
+/// session to report.
+fn pin_kube_contexts(services: &mut [SubprocessCfg]) {
+    for service in services {
+        let config = &mut service.config;
+        if config.kube_context.is_some() {
+            continue;
+        }
+        if let Ok(Some(context)) = resolve_kube_context(config.kubeconfig.as_deref(), None) {
+            config.kube_context = Some(context);
+        }
+    }
 }
 
 /// Opens the watch for the tasks of every task-driven service, each under a sessions-manager
@@ -507,14 +529,9 @@ async fn open_task_watch(
         service: service.service_name.clone(),
         error: Box::new(error),
     })?;
-    let owners = service.replace_task.then(|| {
-        TaskOwners::new(
-            transport,
-            scope,
-            session_id.clone(),
-            Duration::from_secs(config.internal_proxy.ping_interval.max(1)),
-        )
-    });
+    let owners = service
+        .replace_task
+        .then(|| TaskOwners::new(transport, scope, session_id.clone()));
 
     Ok(TaskWatch {
         tasks: watcher.into_stream().boxed(),
@@ -525,7 +542,8 @@ async fn open_task_watch(
 /// A transport to the operator that builds its client again for every request, as the intproxy
 /// does when it reconnects. Under `login_url`, each client reads that login from the store, so a
 /// watch or an owner connection that reconnects after its token expired uses the token of a later
-/// `mirrord login`.
+/// `mirrord login`. A client that can't be built for about 70 s ends the request: for the watch,
+/// that ends the run.
 fn login_transport(config: &LayerConfig, login_url: Option<&str>) -> OperatorTransport {
     let config = Arc::new(config.clone());
     let login_url = login_url.map(Arc::<str>::from);
@@ -691,6 +709,87 @@ mod tests {
     use mirrord_up::{IncompatibleTarget, SelectError, ServiceMode, TargetValidationError};
 
     use super::*;
+
+    /// The services of the up file `yaml` as `mirrord up` assembles them. Every target is named,
+    /// so nothing is looked up in a cluster.
+    pub(super) async fn assemble(yaml: &str) -> Vec<SubprocessCfg> {
+        let directory = tempfile::tempdir().expect("create a temp dir");
+        let path = directory.path().join("mirrord-up.yaml");
+        std::fs::write(&path, yaml).expect("write the up file");
+        let key = EnvKey::Provided("key".to_owned());
+        let config = mirrord_up::load_up_config(&path, &key).expect("load the up file");
+        mirrord_up::resolve_services(
+            config,
+            &path,
+            None,
+            &key,
+            false,
+            &WorkloadSource::Kubeconfig,
+        )
+        .await
+        .expect("assemble the services")
+    }
+
+    /// A service without a context gets the current context of its own kubeconfig, and one that
+    /// sets a context keeps it, so that a later switch of the current context moves no session.
+    #[tokio::test]
+    async fn services_keep_the_context_that_is_current_at_startup() {
+        let directory = tempfile::tempdir().expect("create a temp dir");
+        let kubeconfig = |name: &str, context: &str| {
+            let path = directory.path().join(name);
+            std::fs::write(
+                &path,
+                format!("apiVersion: v1\nkind: Config\ncurrent-context: {context}\n"),
+            )
+            .expect("write a kubeconfig");
+            path.to_string_lossy().into_owned()
+        };
+        let main = kubeconfig("main", "staging");
+        let other = kubeconfig("other", "production");
+        let mut services = assemble(&format!(
+            r#"
+            services:
+              api:
+                target: {{ path: deployment/api }}
+                run: {{ command: [echo] }}
+                config_patch:
+                  kubeconfig: {main}
+              worker:
+                target: {{ path: deployment/worker }}
+                run: {{ command: [echo] }}
+                config_patch:
+                  kubeconfig: {other}
+              pinned:
+                target: {{ path: deployment/pinned }}
+                run: {{ command: [echo] }}
+                config_patch:
+                  kubeconfig: {main}
+                  kube_context: dev
+            "#
+        ))
+        .await;
+
+        pin_kube_contexts(&mut services);
+
+        let contexts = services
+            .iter()
+            .map(|service| {
+                (
+                    &*service.service_name,
+                    service.config.kube_context.as_deref(),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(
+            contexts,
+            [
+                ("api", Some("staging")),
+                ("pinned", Some("dev")),
+                ("worker", Some("production")),
+            ]
+            .into()
+        );
+    }
 
     fn category(err: UpCliError) -> serde_json::Value {
         let mut analytics = Analytics::default();
