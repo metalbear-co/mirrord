@@ -234,7 +234,7 @@ With `mirrord exec` or an IDE extension, set the filter in `mirrord.json`:
 }
 ```
 
-mirrord waits for a matching job when none runs yet. Among several, it attaches to one. The whole session stays on that job, reconnects included. When the job ends, the session ends too, at most about 30 seconds later: once the job's mirrord companion has been gone for that long, the Operator tells the session that the job is gone, as a session ends when its target pod is gone. The job runs its own code. See [`target.tag_filter`](https://metalbear.com/mirrord/docs/config/options#target-tag_filter) and [`target.jq_filter`](https://metalbear.com/mirrord/docs/config/options#target-jq_filter).
+mirrord waits up to 10 minutes for a matching job when none runs yet, and then fails with `timed out connecting to the serverless target's agent through sessions-manager`. Among several, it attaches to one. The whole session stays on that job, reconnects included. When the job ends, the session ends too, at most about 30 seconds later: once the job's mirrord companion has been gone for that long, the Operator tells the session that the job is gone, as a session ends when its target pod is gone. The job runs its own code. See [`target.tag_filter`](https://metalbear.com/mirrord/docs/config/options#target-tag_filter) and [`target.jq_filter`](https://metalbear.com/mirrord/docs/config/options#target-jq_filter).
 
 ### A local process for every matching job
 

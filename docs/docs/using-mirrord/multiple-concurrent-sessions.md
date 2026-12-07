@@ -255,7 +255,7 @@ services:
 
 With `replace_task: true` on the service, a matching task doesn't run its own code: the local process runs in its place, and the task ends with the local process's exit code. See [Replacing jobs](beyond-kubernetes/aws-batch.md#replacing-jobs) for what the job definition needs, and for the exit codes.
 
-Task-driven services need the Operator, through `operator: true` in the up file or the [global configuration](../installing-mirrord/global-configuration.md), or through an [Operator login](../managing-mirrord/sso.md). They need `run.type: exec`, and `mirrord up --debug` can't name them. `run.pre_command` runs once, before the first local process starts. See [AWS Batch](beyond-kubernetes/aws-batch.md) for how the filters match.
+Task-driven services need the Operator, through `operator: true` in the up file or the [global configuration](../installing-mirrord/global-configuration.md), or through an [Operator login](../managing-mirrord/sso.md). They need `run.type: exec`, and `mirrord up --debug` can't name them. `run.pre_command` runs once, before the first local process starts. `mirrord preview up` and `mirrord preview sync` refuse them. Their target names a serverless service without a replica, such as `serverless/reports`. Only filters in the service's own `target` make it task-driven: a filter set only through `config_patch` runs one session, which attaches to one matching task, as `mirrord exec` does. See [AWS Batch](beyond-kubernetes/aws-batch.md) for how the filters match.
 
 ### Context
 
