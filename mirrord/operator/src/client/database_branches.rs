@@ -5,6 +5,7 @@ use std::{
 };
 
 use flate2::{Compression, write::GzEncoder};
+use json_patch::{AddOperation, PatchOperation, jsonptr::PointerBuf};
 use k8s_openapi::ByteString;
 use kube::{
     Api, Resource, ResourceExt,
@@ -25,7 +26,7 @@ use mirrord_config::{
 };
 use mirrord_kube::error::KubeApiError;
 use mirrord_progress::Progress;
-use serde_json::{Map, Value, json};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use tracing::Level;
 use uuid::Uuid;
@@ -1986,28 +1987,18 @@ pub async fn ensure_branch_migrations<P: Progress>(
     // Patches count against `timeout` too: each retry is a new patch, so a session that keeps
     // finding another session's run must not go on writing to the branch after its time is up.
     let applied = async {
-        let mut stored = branch.spec.migrations.clone();
-
         loop {
             let patched = api
                 .patch(
                     &name,
                     &PatchParams::default(),
-                    &migrations_patch(migrations, stored.as_ref()),
+                    &migrations_patch(migrations),
                 )
                 .await
                 .map_err(|error| OperatorApiError::KubeError {
                     error,
                     operation: OperatorOperation::DbBranching,
                 })?;
-
-            // Another session's patch landed between the read of `stored` and this patch, and
-            // left keys this one has to clear. Each pass clears them, so only a new write repeats
-            // it.
-            if has_keys_beyond(&json!(patched.spec.migrations), &json!(migrations)) {
-                stored = patched.spec.migrations;
-                continue;
-            }
 
             own_set = patched.spec.migrations.clone();
             let generation = patched.meta().generation.unwrap_or(0);
@@ -2031,8 +2022,8 @@ pub async fn ensure_branch_migrations<P: Progress>(
                 ),
             })?;
 
-            // The stored set, not `migrations`: both sides are what the cluster holds, read
-            // through the same type.
+            // The set the patch response returned, not `migrations`: both sides are what the
+            // cluster holds, read through the same type.
             let own_run = finished_run_of_current_migrations(&db)
                 .filter(|_| db.spec.migrations == patched.spec.migrations);
 
@@ -2061,7 +2052,6 @@ pub async fn ensure_branch_migrations<P: Progress>(
                          before a run of yours finished, so yours are set again"
                     ));
                     replaced = true;
-                    stored = db.spec.migrations;
                 }
             }
         }
@@ -2101,45 +2091,16 @@ pub async fn ensure_branch_migrations<P: Progress>(
     Ok(())
 }
 
-/// The merge patch that leaves `spec.migrations` equal to `migrations`.
+/// The patch that leaves `spec.migrations` equal to `migrations`.
 ///
-/// A JSON merge patch keeps every key it leaves out, nested ones such as `env` entries too, so
-/// each key of the `stored` set that `migrations` doesn't have is set to `null`. Without that,
-/// another session's `locations`, `command` or `env` entries would stay on the branch next to
-/// this session's set.
-fn migrations_patch(migrations: &MigrationsSpec, stored: Option<&MigrationsSpec>) -> Patch<Value> {
-    let mut value = json!(migrations);
-
-    if let (Value::Object(own), Value::Object(stored)) = (&mut value, json!(stored)) {
-        clear_missing_keys(own, &stored);
-    }
-
-    Patch::Merge(json!({ "spec": { "migrations": value } }))
-}
-
-/// Sets each key of `stored` that `own` doesn't have to `null`, descending into the maps both
-/// have.
-fn clear_missing_keys(own: &mut Map<String, Value>, stored: &Map<String, Value>) {
-    for (key, stored_value) in stored {
-        match (own.get_mut(key), stored_value) {
-            (Some(Value::Object(own)), Value::Object(stored)) => clear_missing_keys(own, stored),
-            (Some(_), _) => {}
-            (None, _) => {
-                own.insert(key.clone(), Value::Null);
-            }
-        }
-    }
-}
-
-/// Whether `stored` has a key that `own` doesn't, at any depth of the maps both have.
-fn has_keys_beyond(stored: &Value, own: &Value) -> bool {
-    let (Value::Object(stored), Value::Object(own)) = (stored, own) else {
-        return false;
-    };
-    stored.iter().any(|(key, stored_value)| {
-        own.get(key)
-            .is_none_or(|own_value| has_keys_beyond(stored_value, own_value))
-    })
+/// A JSON Patch `add` replaces the whole value in one write. A merge patch would keep every key
+/// it leaves out, so another session's `locations`, `command` or `env` entries would stay on the
+/// branch next to this session's set.
+fn migrations_patch(migrations: &MigrationsSpec) -> Patch<()> {
+    Patch::Json(json_patch::Patch(vec![PatchOperation::Add(AddOperation {
+        path: PointerBuf::from_tokens(["spec", "migrations"]),
+        value: json!(migrations),
+    })]))
 }
 
 /// Whether the operator marked the branch `Failed`.
