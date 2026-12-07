@@ -27,9 +27,10 @@ use mirrord_agent_iptables::{
     error::{IPTablesError, IPTablesResult},
 };
 use mirrord_cluster_auth::{AuthMethod, ClusterClientFactory, ClusterCredentials, eks_region};
+use mirrord_nightly_polyfill::error::Report;
 use mirrord_protocol::{ClientMessage, DaemonMessage, GetEnvVarsRequest};
 use mirrord_protocol_io::{Agent, Connection};
-use mirrord_remote_layer_protocol::APP_ARGV_ENV;
+use mirrord_remote_layer_protocol::{APP_ARGV_ENV, APP_ARGV_ERROR_ENV};
 use mirrord_sessions_manager_client::{
     AgentClient, AwsBatchJob, DirectTransport, EndpointSource, OperatorTransport, ReplicaId,
     ServiceScope, SessionsManagerClientError, SessionsManagerEndpoint,
@@ -289,10 +290,21 @@ impl State {
             }
         };
 
-        if args.mode.is_workload_companion()
-            && let Some(argv) = application_argv().await
-        {
-            env.insert(APP_ARGV_ENV.to_owned(), argv);
+        if args.mode.is_workload_companion() {
+            match application_argv().await {
+                Ok(argv) => {
+                    env.insert(APP_ARGV_ENV.to_owned(), argv);
+                }
+                Err(error) => {
+                    let error = Report::new(&error).to_string();
+                    tracing::warn!(
+                        %error,
+                        "The workload companion serves no command line of the application, so \
+                         `mirrord up` can't append the task's arguments",
+                    );
+                    env.insert(APP_ARGV_ERROR_ENV.to_owned(), error);
+                }
+            }
         }
 
         Ok(State {

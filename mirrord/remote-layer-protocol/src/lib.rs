@@ -29,12 +29,21 @@ pub const APP_PID_ENV: &str = "MIRRORD_REMOTE_APP_PID";
 /// Name of the variable that carries the application's command line, `argv[0]` included, as a
 /// JSON array of strings, in the environment the workload companion serves to clients.
 ///
-/// The companion reads it from `/proc/<pid>/cmdline` for the PID in [`APP_PID_ENV`], replacing
-/// bytes that aren't UTF-8, and leaves the variable out when it can't. The task's own
-/// environment never has it. The arguments can carry secrets, so nothing logs them.
+/// The companion reads it from `/proc/<pid>/cmdline` for the PID in [`APP_PID_ENV`] when it
+/// starts, which is before the bootstrap lets the application's `main` run. It replaces bytes
+/// that aren't UTF-8. The task's own environment never has the variable. The arguments can carry
+/// secrets, so nothing logs them.
 ///
-/// The companion also leaves it out when its value is longer than [`APP_ARGV_MAX_LEN`].
+/// When the companion can't serve the command line, for example because its value would be longer
+/// than [`APP_ARGV_MAX_LEN`], it serves [`APP_ARGV_ERROR_ENV`] instead.
 pub const APP_ARGV_ENV: &str = "MIRRORD_REMOTE_ARGV";
+
+/// Name of the variable that says why the workload companion serves no [`APP_ARGV_ENV`], in the
+/// environment it serves to clients. The value is a message for the developer, which never quotes
+/// the arguments.
+///
+/// A client that finds neither variable talks to a companion that predates them.
+pub const APP_ARGV_ERROR_ENV: &str = "MIRRORD_REMOTE_ARGV_ERROR";
 
 /// The longest value of [`APP_ARGV_ENV`] the workload companion serves, in bytes.
 ///
