@@ -1303,8 +1303,7 @@ fn service_commands(
 /// session of each task.
 ///
 /// A task's session runs the service's config with the filters removed and the target pinned to
-/// the task's replica, under the watch's sessions-manager session. It appends the task's
-/// arguments to `run.command`.
+/// the task's replica, and it appends the task's arguments to `run.command`.
 fn task_commands(
     config: SubprocessCfg,
     correlation_id: Uuid,
