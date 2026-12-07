@@ -1958,7 +1958,7 @@ mod output_tests {
             Arc::from("api"),
             printer,
             Forwarded::SessionStdout(SessionOutput {
-                readiness,
+                readiness: Some(readiness),
                 started: Arc::new(OnceLock::new()),
                 held: Arc::new(AtomicBool::new(false)),
                 planned: Arc::new(Mutex::new(None)),
