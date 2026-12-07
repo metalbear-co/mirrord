@@ -27,6 +27,7 @@ pub use config::{
 };
 use config::{ResolvedTarget, SessionKind, SpecifiedTarget, UnresolvedTarget, validate_targets};
 use futures::{TryStreamExt, stream::BoxStream};
+use http::StatusCode;
 pub use init::{
     InitError, PickedService, PickedWorkload, RenderError, SkeletonError, detect_ports,
     list_workloads_for_mode, render_skeleton, run_wizard, service_name_for,
@@ -70,8 +71,11 @@ mod config;
 mod init;
 mod kube_context;
 mod list;
+mod owner;
 mod process;
 mod workloads;
+
+pub use owner::TaskOwners;
 
 /// Shared slot that [`launch`] fills with what the child sessions report while starting: the
 /// time it took for **all** of them to become ready, measured from process spawn, and the
@@ -123,6 +127,9 @@ pub const APPEND_REMOTE_ARGV_ENV: &str = "MIRRORD_UP_APPEND_REMOTE_ARGV";
 pub struct TaskWatch {
     /// What the watch reports. Ends only after an error.
     pub tasks: BoxStream<'static, Result<TaskEvent, SessionsManagerClientError>>,
+    /// Set when the service replaces its tasks (`replace_task`): how `mirrord up` reaches them to
+    /// report each local process's exit code.
+    pub owners: Option<TaskOwners>,
 }
 
 /// Errors produced by `mirrord up` command.
@@ -160,6 +167,21 @@ pub enum UpError {
     )]
     TaskDrivenContainer {
         /// Name of the task-driven service.
+        service: Arc<str>,
+    },
+
+    /// A service sets `replace_task` without a filter to select the tasks it replaces.
+    #[error(
+        "invalid `replace_task` for service `{service}`: it needs `target.tag_filter` or \
+         `target.jq_filter`"
+    )]
+    #[diagnostic(help(
+        "`replace_task` replaces the serverless tasks whose AWS Batch job tags match the \
+         target's filters. Set `target.tag_filter` or `target.jq_filter`, or remove \
+         `replace_task`."
+    ))]
+    ReplaceWithoutSelector {
+        /// Name of the service.
         service: Arc<str>,
     },
 
@@ -518,11 +540,21 @@ impl UpConfig {
             .map(|service| UpError::TaskDrivenContainer {
                 service: service.clone(),
             });
+        let replace_without_selector = self
+            .services
+            .iter()
+            .filter(|(_, service)| service.replace_task && service.has_task_selector().not())
+            .map(|(service, _)| service)
+            .sorted()
+            .map(|service| UpError::ReplaceWithoutSelector {
+                service: service.clone(),
+            });
 
         builtin_names
             .chain(unknown_modes)
             .chain(container_directories)
             .chain(task_driven_containers)
+            .chain(replace_without_selector)
             .collect()
     }
 }
@@ -796,7 +828,9 @@ async fn list_workloads(
     // Kubernetes API access.
     let listings = futures::future::try_join_all(kinds.iter().map(|&kind| async move {
         match seeker.filtered(vec![kind], true).await {
-            Err(KubeApiError::KubeError(kube::Error::Api(status))) if status.code == 403 => {
+            Err(KubeApiError::KubeError(kube::Error::Api(status)))
+                if status.code == StatusCode::FORBIDDEN =>
+            {
                 Ok(Vec::new())
             }
             listing => listing,
@@ -824,7 +858,7 @@ async fn list_namespaces(client: &kube::Client) -> Result<Vec<String>, UpError> 
         Ok(namespaces) => Ok(namespaces),
         // Users whose permissions are limited to some namespaces can't list
         // namespaces, but can still pick a workload in their default one.
-        Err(kube::Error::Api(status)) if status.code == 403 => {
+        Err(kube::Error::Api(status)) if status.code == StatusCode::FORBIDDEN => {
             let namespace = client.default_namespace().to_owned();
             println!(
                 "You can't list the namespaces of the cluster, using namespace \"{namespace}\"."
@@ -1274,6 +1308,7 @@ fn service_commands(
                 db_branches_origin: _,
                 queues_origin: _,
                 task_driven: _,
+                replace_task: _,
                 autoscale_origin: _,
             } = config;
 
@@ -1350,7 +1385,7 @@ fn task_commands(
     config.target.tag_filter = None;
     config.target.jq_filter = None;
 
-    let TaskWatch { tasks, .. } = watch;
+    let TaskWatch { tasks, owners, .. } = watch;
     let pre = pre_command(&run);
     let name = service_name.clone();
     let instance = move |replica: &ReplicaId| {
@@ -1368,6 +1403,7 @@ fn task_commands(
         name,
         pre,
         instance: Box::new(instance),
+        replace: owners,
         tasks,
     })
 }
