@@ -1,6 +1,8 @@
 //! The sessions-manager hosted by the mirrord operator, reached through kube-apiserver.
 
-use std::time::Duration;
+use std::{error::Error, future::Future, sync::Arc, time::Duration};
+
+use futures::{FutureExt, TryFutureExt, future::BoxFuture};
 
 use http_body_util::BodyExt;
 use hyper::{
@@ -14,6 +16,7 @@ use mirrord_sessions_manager_protocol::{
     SUBSCRIPTION_OPTIONS_HEADER, ServiceScope,
 };
 use tokio::time::Instant;
+use tokio_retry::{Retry, strategy::ExponentialBackoff};
 
 use super::{SessionsManagerTransport, assignment_authorization};
 use crate::{
@@ -30,19 +33,65 @@ const RESPONSE_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 /// Bound on the whole data-plane dial through kube-apiserver, including the WebSocket upgrade.
 const WEBSOCKET_UPGRADE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The pauses between the attempts of [`OperatorTransport::rebuilding`] to build a client: 1 s,
+/// 2 s, 4 s, then 8 s, for 10 retries over about 70 s. The intproxy retries its reconnects the
+/// same way.
+fn rebuild_delays() -> impl Iterator<Item = Duration> {
+    ExponentialBackoff::from_millis(2)
+        .factor(500)
+        .max_delay(Duration::from_secs(8))
+        .take(10)
+}
+
 const OPERATOR_DATA_PLANES_PATH: &str =
     "/apis/operator.metalbear.co/v1alpha1/serverlessdataplanes/";
 
+/// Builds the [`kube::Client`] for one request of an [`OperatorTransport`].
+type ClientSource = Arc<
+    dyn Fn() -> BoxFuture<'static, Result<kube::Client, SessionsManagerClientError>> + Send + Sync,
+>;
+
 /// Reaches the operator-hosted sessions-manager through kube-apiserver's aggregation of the
-/// operator's APIService. Every request carries `client`'s own Kubernetes authentication.
+/// operator's APIService. Every request carries its client's own Kubernetes authentication.
 #[derive(Clone)]
 pub struct OperatorTransport {
-    client: kube::Client,
+    client: ClientSource,
 }
 
 impl OperatorTransport {
+    /// A transport that sends every request with `client`.
     pub fn new(client: kube::Client) -> Self {
-        Self { client }
+        Self {
+            client: Arc::new(move || futures::future::ready(Ok(client.clone())).boxed()),
+        }
+    }
+
+    /// A transport that calls `build` for a new client before every request.
+    ///
+    /// For a transport that outlives its credentials, such as an operator login token that the
+    /// developer renews with `mirrord login` while the transport runs. A failed `build` is tried
+    /// again for about 70 s ([`rebuild_delays`]), as the intproxy retries its reconnects. The last
+    /// error then ends the request with [`SessionsManagerClientError::OperatorClient`], which
+    /// isn't retried.
+    pub fn rebuilding<F, Fut, E>(build: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<kube::Client, E>> + Send + 'static,
+        E: Error + Send + Sync + 'static,
+    {
+        let build = Arc::new(build);
+        Self {
+            client: Arc::new(move || {
+                let build = build.clone();
+                Retry::start(rebuild_delays(), move || {
+                    build().inspect_err(|error| {
+                        tracing::warn!(%error, "Failed to build the operator client");
+                    })
+                })
+                .map_err(|error| SessionsManagerClientError::OperatorClient(Box::new(error)))
+                .boxed()
+            }),
+        }
     }
 }
 
@@ -71,7 +120,8 @@ impl SessionsManagerTransport for OperatorTransport {
             request = request.header(SUBSCRIPTION_OPTIONS_HEADER, options);
         }
         let request = request.body(kube::client::Body::empty())?;
-        let response = with_deadline(Some(deadline), self.client.send(request)).await??;
+        let client = (self.client)().await?;
+        let response = with_deadline(Some(deadline), client.send(request)).await??;
         match response.status() {
             StatusCode::NOT_FOUND | StatusCode::NOT_IMPLEMENTED => {
                 return Err(
@@ -103,10 +153,10 @@ impl SessionsManagerTransport for OperatorTransport {
         assignment: ConnectionAssignment,
     ) -> Result<OperatorConnection<E>, SessionsManagerClientError> {
         let request = data_plane_request(&assignment)?;
-        let socket =
-            tokio::time::timeout(WEBSOCKET_UPGRADE_TIMEOUT, connect_ws(&self.client, request))
-                .await
-                .map_err(|_| SessionsManagerClientError::WebSocketUpgradeTimeout)??;
+        let client = (self.client)().await?;
+        let socket = tokio::time::timeout(WEBSOCKET_UPGRADE_TIMEOUT, connect_ws(&client, request))
+            .await
+            .map_err(|_| SessionsManagerClientError::WebSocketUpgradeTimeout)??;
 
         Ok(OperatorConnection::new(socket))
     }
@@ -205,6 +255,14 @@ mod tests {
         content_type: &'static str,
         body: &'static str,
     ) -> OperatorTransport {
+        OperatorTransport::new(mock_client(status, content_type, body))
+    }
+
+    fn mock_client(
+        status: StatusCode,
+        content_type: &'static str,
+        body: &'static str,
+    ) -> kube::Client {
         let service = tower::service_fn(move |request: Request<kube::client::Body>| async move {
             assert_eq!(request.headers()[ACCEPT], "text/event-stream");
             assert_eq!(
@@ -219,7 +277,7 @@ mod tests {
                     .unwrap(),
             )
         });
-        OperatorTransport::new(kube::Client::new(service, "default"))
+        kube::Client::new(service, "default")
     }
 
     async fn subscribe(
@@ -293,6 +351,61 @@ mod tests {
                 matches!(status, StatusCode::NOT_FOUND | StatusCode::NOT_IMPLEMENTED)
             );
         }
+    }
+
+    /// Each request gets a client of its own, so credentials renewed since the last request are
+    /// used. A client that can't be built is tried 11 times, and then ends the request for good.
+    #[tokio::test(start_paused = true)]
+    async fn a_rebuilding_transport_builds_a_client_for_every_request() {
+        let builds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let transport = OperatorTransport::rebuilding({
+            let builds = builds.clone();
+            move || {
+                builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                async { Err::<kube::Client, _>(std::io::Error::other("the login expired")) }
+            }
+        });
+
+        for _ in 0..2 {
+            let error = subscribe(&transport).await.err().unwrap();
+            assert!(
+                matches!(&error, SessionsManagerClientError::OperatorClient(_)),
+                "{error:?}"
+            );
+            assert_eq!(error.to_string(), "the login expired");
+            assert!(!error.is_retryable());
+        }
+        assert_eq!(builds.load(std::sync::atomic::Ordering::Relaxed), 22);
+    }
+
+    /// A build that fails a few times and then succeeds sends the request with the client it
+    /// built.
+    #[tokio::test(start_paused = true)]
+    async fn a_rebuilding_transport_retries_a_failed_build() {
+        let builds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let transport = OperatorTransport::rebuilding({
+            let builds = builds.clone();
+            move || {
+                let attempt = builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                async move {
+                    if attempt < 2 {
+                        Err(std::io::Error::other("the exec plugin timed out"))
+                    } else {
+                        Ok(mock_client(StatusCode::NOT_FOUND, "application/json", "{}"))
+                    }
+                }
+            }
+        });
+
+        let error = subscribe(&transport).await.err().unwrap();
+        assert!(
+            matches!(
+                error,
+                SessionsManagerClientError::ServerlessSessionsManagerNotServed(_)
+            ),
+            "{error:?}"
+        );
+        assert_eq!(builds.load(std::sync::atomic::Ordering::Relaxed), 3);
     }
 
     #[tokio::test]
