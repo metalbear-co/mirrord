@@ -496,6 +496,7 @@ mod test {
                 agent_selector,
                 assigned_replica: None,
                 login_url: None,
+                task_owner: false,
             },
             route: SessionsManagerRoute::Operator(Client::new(service, "default")),
             first_conn: None,
