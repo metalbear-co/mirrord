@@ -62,13 +62,15 @@ The operator can only read env vars that are either defined directly in the pod 
 
 ### `spec.drainTimeout` (optional)
 
-After the last session against a target ends, the operator keeps the split's temporary resources alive for the drain timeout so a new session can reuse them, then tears them down. It does **not** wait for in-flight work to finish first.
+After the last session against a target ends (and after `spec.ttl`), the operator drains the split: it stops polling the real task queue and waits for the deployed worker to take the tasks held in the main virtual task queue, then tears the split down. The deployed worker gets no new tasks from the task queue during the drain. A session that starts during the drain reuses the split. Requires operator **3.243.0+**; earlier operators tear down without a drain and ignore `drainTimeout` on a Temporal split.
 
 | `drainTimeout` (seconds) | Behavior |
 | --- | --- |
-| unset | Tear down as soon as the last session ends (same as `0`). |
-| `0` | Tear down immediately. In-flight work may be lost. |
-| `N` | Keep resources for up to `N` seconds, then tear down. |
+| unset | Wait up to 60 seconds (a cap, unlike the other queue types, where unset means no cap). |
+| `0` | Tear down immediately. Held tasks are dropped. |
+| `N` | Wait up to `N` seconds; ends early once the deployed worker took every held task. |
+
+The drain also waits up to about 30 seconds for the operator's polls in flight to end, so an idle split still stays that long (or `drainTimeout`, if shorter). Tasks still held at the end are dropped with a warning in the operator log naming the task queue; Temporal hands them out again when their timeouts run out.
 
 A `spec.drainTimeout` on the `MirrordSplitConfig` wins over the cluster-wide default.
 

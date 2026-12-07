@@ -154,7 +154,7 @@ Rules:
 - `appConfig.temporalAddress` (optional) names the env var holding the frontend address — the operator patches it so the worker connects to the operator's proxy. `appConfig.temporalNamespace` (optional) names the env var holding the Temporal namespace.
 - Each `appConfig` field uses the same source structure as other queue services: `env`, `envLike`, `volume` (read from a file mounted from a ConfigMap volume instead of an env var — operator **3.198.0+**), `podFile` (read from a file that exists only inside the running pods, e.g. Vault- or CSI-injected, with no ConfigMap/Secret behind it — operator **3.201.0+**), `fallback`, `valueSelector`, `valuePattern`, `containerNames` (legacy spelling `containers` still works — don't set both on the same entry).
 - Per-queue Temporal options (`max_buffered_tasks`) live in a separate `MirrordPropertyList` referenced by the queue's `queueConfig`.
-- `spec.drainTimeout` (seconds) keeps the split's temporary resources alive after the last session ends so a new session can reuse them; unset or `0` tears down immediately. It does **not** wait for in-flight work.
+- `spec.drainTimeout` (seconds) caps the drain after the last session ends (and after `spec.ttl`): the operator stops polling and waits for the deployed worker to take the held tasks. Unset waits up to 60 seconds, `0` tears down immediately and drops held tasks. Operator **3.243.0+**; earlier operators tear down without a drain.
 - A queue entry can set `keyJqFilter` (a jq program returning a task's session key, matched against each session's `key`) so a session with no filter of its own on that queue still gets only its own tasks. Add `enforceFilter: true` next to it to refuse sessions that set their own filter on the queue. Requires mirrord **3.283.0+** and operator **3.230.0+**.
 
 ```yaml crd
@@ -288,7 +288,7 @@ If the user has the mirrord-config skill, point them there for the full mirrord.
 - Overlapping filters between teammates → the most recently started session wins a doubly-matched task.
 - Long local debugging pauses → buffered tasks accumulate; suggest capping with `max_buffered_tasks` (overflow goes to the deployed worker's main queue).
 - Certificate rotation → picked up only by new splits, not running ones.
-- `drainTimeout: 0` / unset → immediate teardown; in-flight work may be lost.
+- `drainTimeout: 0`, or any operator before 3.243.0 → immediate teardown; held tasks are dropped and reach a worker only after their Temporal timeouts.
 - Python worker with `grpc compression not supported` → the operator's Temporal proxy doesn't support gRPC compression, but `temporalio`'s Python SDK enables gzip by default. Disable it on the worker client, e.g. `grpc_compression=GrpcCompression.NONE` on `Client.connect`.
 
 Present results as:
