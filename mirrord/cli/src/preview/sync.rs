@@ -549,12 +549,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
 
         loop {
             let applied_before = self.applied_pushes;
-            let stop = match (self.connect)().await {
-                Ok(connection) => {
-                    self.activity
-                        .send_if_modified(|activity| activity.not_ready.take().is_some());
-                    self.serve(connection).await
-                }
+            let connected = (self.connect)().await;
+            // A connection the operator takes, or a failure of another kind, ends the wait for the
+            // operator, so a start that times out later doesn't name an answer that no longer
+            // holds. `serve` never ends with `NotReady`.
+            if matches!(connected, Err(Stop::NotReady(_))).not() {
+                self.activity
+                    .send_if_modified(|activity| activity.not_ready.take().is_some());
+            }
+            let stop = match connected {
+                Ok(connection) => self.serve(connection).await,
                 Err(stop) => stop,
             };
 
@@ -571,13 +575,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                 reconnect_delay = RECONNECT_DELAY;
             }
 
-            // A failure of another kind ends the wait for the operator, so a start that times out
-            // later doesn't name an answer that no longer holds.
-            if matches!(stop, Stop::NotReady(_)).not() {
-                self.activity
-                    .send_if_modified(|activity| activity.not_ready.take().is_some());
-            }
-
             match stop {
                 // A multi-cluster primary can't relay the sync until the preview's copy is on the
                 // default cluster, moments after the session is created, and under `--watch` an
@@ -588,7 +585,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                     self.wait_until_ready(&error).await;
                 }
                 Stop::Disconnected(error) if self.watcher.is_some() => {
-                    self.wait_to_reconnect(&error, &mut reconnect_delay).await;
+                    self.progress.warning(&format!(
+                        "{}; reconnecting in {} seconds to sync the code again",
+                        with_causes(&error),
+                        reconnect_delay.as_secs()
+                    ));
+                    tokio::time::sleep(reconnect_delay).await;
+                    reconnect_delay = (reconnect_delay * 2).min(MAX_RECONNECT_DELAY);
                 }
                 Stop::Disconnected(error) | Stop::Transient(error) if may_retry => {
                     may_retry = false;
@@ -606,8 +609,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
 
     /// Says why the sync asks again the first time the operator answers that it isn't ready, and
     /// whenever the answer changes, records it for a start that times out, and waits
-    /// [`NOT_READY_POLL`]. Takes `&mut self` for the same reason as
-    /// [`Self::wait_to_reconnect`].
+    /// [`NOT_READY_POLL`]. Takes `&mut self` because the driver's future is spawned, and `&Self`
+    /// isn't `Send`: [`Connect`] is `Send` but not `Sync`.
     async fn wait_until_ready(&mut self, error: &CliError) {
         let reason = with_causes(error);
         let changed = self.activity.send_if_modified(|activity| {
@@ -624,19 +627,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             ));
         }
         tokio::time::sleep(NOT_READY_POLL).await;
-    }
-
-    /// Says why the sync connects again, waits `delay`, and doubles it up to
-    /// [`MAX_RECONNECT_DELAY`] for the next time. Takes `&mut self` because the driver's future is
-    /// spawned, and `&Self` isn't `Send`: [`Connect`] is `Send` but not `Sync`.
-    async fn wait_to_reconnect(&mut self, error: &CliError, delay: &mut Duration) {
-        self.progress.warning(&format!(
-            "{}; reconnecting in {} seconds to sync the code again",
-            with_causes(error),
-            delay.as_secs()
-        ));
-        tokio::time::sleep(*delay).await;
-        *delay = (*delay * 2).min(MAX_RECONNECT_DELAY);
     }
 
     /// Serves one connection: makes a full push whenever the operator pairs it, and with

@@ -959,66 +959,6 @@ fn not_ready() -> Stop {
     })
 }
 
-/// A multi-cluster primary relays the sync to the cluster that runs the pod, and answers 503
-/// until the preview's copy is on that cluster, moments after the session is created. The CLI
-/// starts the sync right after creating the session, so its first connections meet that answer.
-/// Without `--watch`, the connection is made again, every `NOT_READY_POLL`, until the operator
-/// takes it, more often than the one retry a broken connection gets; the creation timeout ends a
-/// start that never gets through.
-#[tokio::test]
-async fn a_start_connects_again_until_the_operator_takes_the_sync() {
-    let local = tempfile::tempdir().unwrap();
-    write(local.path(), "app.js", "v1");
-
-    let refusals = Arc::new(AtomicUsize::new(2));
-    let (operators, mut operators_rx) = mpsc::unbounded_channel();
-    let connect: Connect<DuplexStream> = Box::new({
-        let refusals = refusals.clone();
-        move || {
-            let operators = operators.clone();
-            let refusals = refusals.clone();
-            Box::pin(async move {
-                // The driver connects one connection at a time, so the count needs no
-                // compare-and-swap.
-                let left = refusals.load(Ordering::SeqCst);
-                if left > 0 {
-                    refusals.store(left - 1, Ordering::SeqCst);
-                    return Err(not_ready());
-                }
-                let (cli, operator) = tokio::io::duplex(1 << 20);
-                let (cli, operator) = tokio::join!(
-                    WebSocketStream::from_raw_socket(cli, Role::Client, None),
-                    WebSocketStream::from_raw_socket(operator, Role::Server, None),
-                );
-                let _ = operators.send(Operator {
-                    socket: operator,
-                    held: BTreeMap::new(),
-                });
-                Ok(PreviewSyncConnection::new(cli))
-            })
-        }
-    });
-    let (driver, _activity) = SyncDriver::with_connect(
-        connect,
-        vec![entry(local.path())].into(),
-        HandledBy::Supervisor,
-        false,
-        ProgressTracker::null(),
-    )
-    .unwrap();
-    let sync = tokio::spawn(driver.run());
-
-    let mut operator = next_connection(&mut operators_rx).await;
-    assert_eq!(
-        refusals.load(Ordering::SeqCst),
-        0,
-        "the CLI connected before every refusal"
-    );
-    operator.pair_and_apply(1).await;
-    assert!(sync.is_finished().not(), "{:?}", sync.await);
-    sync.abort();
-}
-
 /// The creation timeout doesn't run while `prepare` runs. Once the operator unpairs the CLI
 /// because the sidecar is gone, the pod that ran `prepare` may be gone too, so the CLI must
 /// stop reporting the pod as busy, or the timeout would never run again if no pod comes back.
@@ -1600,5 +1540,64 @@ async fn a_start_that_isnt_ready_polls_and_keeps_the_reason() {
     .unwrap();
 
     drop(operator);
+    sync.abort();
+}
+
+/// A connection that fails for another reason after the operator answered "not ready yet" ends
+/// the wait for the operator: the activity drops the answer, so a start that times out later
+/// doesn't report a 503 that no longer holds.
+#[tokio::test(start_paused = true)]
+async fn another_failure_after_a_refusal_drops_the_reason() {
+    let local = tempfile::tempdir().unwrap();
+    write(local.path(), "app.js", "v1");
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let connect: Connect<DuplexStream> = Box::new({
+        let attempts = attempts.clone();
+        move || {
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                match attempt {
+                    0 => Err(not_ready()),
+                    // The API server's own plain-text 503: a broken connection, retried once
+                    // without `--watch`.
+                    1 => Err(Stop::from(OperatorApiError::KubeError {
+                        error: kube::Error::UpgradeConnection(
+                            kube::client::UpgradeConnectionError::ProtocolSwitch(
+                                http::StatusCode::SERVICE_UNAVAILABLE,
+                            ),
+                        ),
+                        operation: OperatorOperation::WebsocketConnection,
+                    })),
+                    _ => std::future::pending().await,
+                }
+            })
+        }
+    });
+    let (driver, mut activity) = SyncDriver::with_connect(
+        connect,
+        vec![entry(local.path())].into(),
+        HandledBy::Supervisor,
+        false,
+        ProgressTracker::null(),
+    )
+    .unwrap();
+    let sync = tokio::spawn(driver.run());
+
+    tokio::time::timeout(
+        FRAME_TIMEOUT,
+        activity.wait_for(|activity| activity.not_ready.is_some()),
+    )
+    .await
+    .expect("the activity doesn't say why the sync waits")
+    .unwrap();
+    tokio::time::timeout(
+        FRAME_TIMEOUT,
+        activity.wait_for(|activity| activity.not_ready.is_none()),
+    )
+    .await
+    .expect("the activity still names the 503 after a failure of another kind")
+    .unwrap();
+
     sync.abort();
 }
