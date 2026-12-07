@@ -3,12 +3,14 @@ use std::{future::Future, sync::Arc, time::Duration};
 use mirrord_operator_websocket::connection::OperatorConnection;
 use mirrord_protocol_io::Client;
 use mirrord_sessions_manager_protocol::{
-    AssignmentSubscription, ConnectionAssignment, IntproxyIdentity, ReplicaId, ServiceScope,
+    AgentSelector, AssignmentSubscription, ConnectionAssignment, IntproxyIdentity,
+    IntproxySubscriptionOptions, ReplicaId, ServiceScope, SubscriptionOptions,
 };
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use crate::{
+    assignments::IntproxyAssignments,
     client::validate_scope,
     control_plane::subscriber::ControlPlaneSubscriber,
     credentials::LoginTokenSource,
@@ -18,6 +20,9 @@ use crate::{
 };
 
 /// Describes the sessions-manager control-plane subscription an intproxy opens.
+///
+/// The CLI hands it to the intproxy and the extproxy it spawns as JSON, so fields added later are
+/// `#[serde(default)]`, and a reader ignores the fields it doesn't know.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionsManagerConnectInfo {
     /// Service scope for this control-plane registration.
@@ -29,6 +34,18 @@ pub struct SessionsManagerConnectInfo {
     pub user_session_id: String,
     /// Optional replica constraint for routing this connection.
     pub replica_filter: Option<ReplicaId>,
+    /// Restricts the agents this session may be paired with to those whose task's tags match.
+    /// Only the operator-hosted sessions-manager honors it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_selector: Option<AgentSelector>,
+    /// The replica the session's first connection was paired with.
+    ///
+    /// Among several tasks matching [`Self::agent_selector`], the sessions-manager picks one per
+    /// pairing, so two connections of a session paired by selector can reach different tasks.
+    /// With this set, the connection registers for this replica alone and sends no selector,
+    /// which keeps it on the task the first connection reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assigned_replica: Option<ReplicaId>,
     /// The operator login URL the run started under when the sessions-manager is the one the
     /// operator hosts; `None` for a kubeconfig or a standalone sessions-manager. A reconnect reads
     /// that login, not the one selected now, so the session stays with its operator.
@@ -43,6 +60,10 @@ pub struct IntproxyClient<T = DirectTransport> {
     /// session while staying stable across the control-plane subscriber's SSE reconnects.
     identity: IntproxyIdentity,
     replica_filter: Option<ReplicaId>,
+    /// The encoded [`IntproxySubscriptionOptions`], sent on every registration attempt.
+    subscription_options: Option<String>,
+    /// Whether the connection is pinned to [`SessionsManagerConnectInfo::assigned_replica`].
+    pinned_by_selection: bool,
     transport: T,
 }
 
@@ -64,13 +85,29 @@ impl<T: SessionsManagerTransport> IntproxyClient<T> {
         connect_info: SessionsManagerConnectInfo,
         transport: T,
     ) -> Result<Self, SessionsManagerClientError> {
+        let pinned_by_selection = connect_info.assigned_replica.is_some();
+        let (replica_filter, agent_selector) = match connect_info.assigned_replica {
+            Some(replica) => (Some(replica), None),
+            None => (connect_info.replica_filter, connect_info.agent_selector),
+        };
+        let subscription_options = agent_selector.map(|agent_selector| {
+            IntproxySubscriptionOptions {
+                agent_selector: Some(agent_selector),
+                watch: None,
+                task_owner: false,
+            }
+            .encode()
+        });
+
         Ok(Self {
             scope: validate_scope(connect_info.scope)?,
             identity: IntproxyIdentity {
                 user_session_id: connect_info.user_session_id,
                 intproxy_connection_id: uuid::Uuid::new_v4().to_string(),
             },
-            replica_filter: connect_info.replica_filter,
+            replica_filter,
+            subscription_options,
+            pinned_by_selection,
             transport,
         })
     }
@@ -80,10 +117,14 @@ impl<T: SessionsManagerTransport> IntproxyClient<T> {
     /// The returned connection exposes incoming daemon messages and accepts typed client messages
     /// or pre-encoded binary payloads, allowing callers to drive its [`futures::Sink`] and
     /// [`futures::Stream`] implementations directly.
+    ///
+    /// Also returns the replica of the agent the connection was paired with, when the
+    /// sessions-manager names it. A caller that opens more connections for the session passes it
+    /// as [`SessionsManagerConnectInfo::assigned_replica`], so they reach the same agent.
     pub async fn connect(
         &self,
         timeout: Duration,
-    ) -> Result<OperatorConnection<Client>, SessionsManagerClientError> {
+    ) -> Result<(OperatorConnection<Client>, Option<ReplicaId>), SessionsManagerClientError> {
         let deadline = Instant::now() + timeout;
         self.retry(deadline, || self.connect_once(deadline)).await
     }
@@ -116,14 +157,17 @@ impl<T: SessionsManagerTransport> IntproxyClient<T> {
     async fn connect_once(
         &self,
         deadline: Instant,
-    ) -> Result<OperatorConnection<Client>, SessionsManagerClientError> {
-        let assignment = self.next_assignment(deadline).await?;
+    ) -> Result<(OperatorConnection<Client>, Option<ReplicaId>), SessionsManagerClientError> {
+        let mut assignment = self.next_assignment(deadline).await?;
+        let agent_replica_id = assignment.agent_replica_id.take();
 
-        with_deadline(
+        let connection = with_deadline(
             Some(self.connect_deadline(deadline)),
             self.transport.connect_data_plane(assignment),
         )
-        .await?
+        .await??;
+
+        Ok((connection, agent_replica_id))
     }
 
     async fn next_assignment(
@@ -133,9 +177,13 @@ impl<T: SessionsManagerTransport> IntproxyClient<T> {
         let mut assignments = ControlPlaneSubscriber::new(
             self.transport.clone(),
             self.scope.clone(),
-            AssignmentSubscription::Intproxy {
-                identity: self.identity.clone(),
-                agent_replica_filter: self.replica_filter.clone(),
+            IntproxyAssignments {
+                subscription: AssignmentSubscription::Intproxy {
+                    identity: self.identity.clone(),
+                    agent_replica_filter: self.replica_filter.clone(),
+                },
+                options: self.subscription_options.clone(),
+                ends_when_gone: self.pinned_by_selection,
             },
             false,
         );
@@ -153,12 +201,189 @@ impl<T: SessionsManagerTransport> IntproxyClient<T> {
 
 #[cfg(test)]
 mod tests {
-    use mirrord_sessions_manager_protocol::IntproxyIdentity;
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use mirrord_operator_websocket::connection::OperatorConnection;
+    use mirrord_protocol_io::ProtocolEndpoint;
+    use mirrord_sessions_manager_protocol::{
+        AgentSelector, AssignmentSubscription, ConnectionAssignment, IntproxyIdentity,
+        IntproxySubscriptionOptions, ReplicaId, ServiceScope, SubscriptionOptions,
+    };
+    use tokio::time::Instant;
+
+    use super::{IntproxyClient, SessionsManagerConnectInfo};
+    use futures::StreamExt;
+
+    use crate::{
+        control_plane::{ControlPlaneEvent, ControlPlaneEventStream},
+        error::SessionsManagerClientError,
+        transport::SessionsManagerTransport,
+    };
+
+    /// A registration with its options header.
+    type Registration = (AssignmentSubscription, Option<String>);
+
+    /// Records each registration, and refuses it.
+    #[derive(Clone, Default)]
+    struct RecordingTransport {
+        registrations: Arc<Mutex<Vec<Registration>>>,
+    }
+
+    impl SessionsManagerTransport for RecordingTransport {
+        async fn subscribe_assignments(
+            &self,
+            _scope: &ServiceScope,
+            subscription: &AssignmentSubscription,
+            subscription_options: Option<&str>,
+        ) -> Result<ControlPlaneEventStream, SessionsManagerClientError> {
+            self.registrations.lock().unwrap().push((
+                subscription.clone(),
+                subscription_options.map(str::to_owned),
+            ));
+            Err(SessionsManagerClientError::SubscriptionRefused(
+                "recorded".to_owned(),
+            ))
+        }
+
+        async fn connect_data_plane<E: ProtocolEndpoint + Send + Unpin + 'static>(
+            &self,
+            _assignment: ConnectionAssignment,
+        ) -> Result<OperatorConnection<E>, SessionsManagerClientError> {
+            unreachable!("every registration is refused")
+        }
+    }
+
+    /// The replica filter and the options header of the registration a client makes for a
+    /// session with a selector and `assigned_replica`.
+    async fn registration(
+        assigned_replica: Option<ReplicaId>,
+    ) -> (Option<ReplicaId>, Option<String>) {
+        let transport = RecordingTransport::default();
+        let client = IntproxyClient::with_transport(
+            SessionsManagerConnectInfo {
+                scope: ServiceScope {
+                    environment: "staging".to_owned(),
+                    service: "api".to_owned(),
+                },
+                user_session_id: "session".to_owned(),
+                replica_filter: None,
+                agent_selector: Some(selector()),
+                assigned_replica,
+                login_url: None,
+            },
+            transport.clone(),
+        )
+        .unwrap();
+        let _ = client
+            .next_assignment(Instant::now() + Duration::from_secs(5))
+            .await;
+
+        let (subscription, options) = transport.registrations.lock().unwrap().remove(0);
+        let AssignmentSubscription::Intproxy {
+            agent_replica_filter,
+            ..
+        } = subscription
+        else {
+            panic!("an intproxy client registers as an intproxy");
+        };
+        (agent_replica_filter, options)
+    }
+
+    fn selector() -> AgentSelector {
+        AgentSelector {
+            tag_filter: Some([("company_id".to_owned(), "^1234$".to_owned())].into()),
+            jq_filter: None,
+        }
+    }
+
+    /// Before the session's first pairing, a connection registers by selector.
+    #[tokio::test]
+    async fn an_unpinned_connection_sends_its_selector() {
+        let expected = IntproxySubscriptionOptions {
+            agent_selector: Some(selector()),
+            ..Default::default()
+        }
+        .encode();
+        assert_eq!(registration(None).await, (None, Some(expected)));
+    }
+
+    /// Once the session's first connection reached a task, later ones register for its replica
+    /// alone, so that they reach the same task even when several match the selector.
+    #[tokio::test]
+    async fn a_pinned_connection_names_its_replica_and_sends_no_selector() {
+        let replica = ReplicaId::new("task-a");
+        assert_eq!(
+            registration(Some(replica.clone())).await,
+            (Some(replica), None)
+        );
+    }
 
     fn new_identity(user_session_id: String) -> IntproxyIdentity {
         IntproxyIdentity {
             user_session_id,
             intproxy_connection_id: uuid::Uuid::new_v4().to_string(),
+        }
+    }
+
+    /// Sends `gone` on every registration, and nothing after it.
+    #[derive(Clone)]
+    struct GoneTransport;
+
+    impl SessionsManagerTransport for GoneTransport {
+        async fn subscribe_assignments(
+            &self,
+            _scope: &ServiceScope,
+            _subscription: &AssignmentSubscription,
+            _subscription_options: Option<&str>,
+        ) -> Result<ControlPlaneEventStream, SessionsManagerClientError> {
+            let events = futures::stream::iter([Ok(ControlPlaneEvent::Gone)])
+                .chain(futures::stream::pending());
+            let (_activity_tx, activity_rx) = tokio::sync::watch::channel(Instant::now());
+            Ok(ControlPlaneEventStream::new(Box::pin(events), activity_rx))
+        }
+
+        async fn connect_data_plane<E: ProtocolEndpoint + Send + Unpin + 'static>(
+            &self,
+            _assignment: ConnectionAssignment,
+        ) -> Result<OperatorConnection<E>, SessionsManagerClientError> {
+            unreachable!("no assignment is sent")
+        }
+    }
+
+    /// `gone` ends a connection pinned to the task its session's selection reached. A replica the
+    /// user named may get an agent later, so a connection pinned to it keeps waiting.
+    #[tokio::test(start_paused = true)]
+    async fn gone_ends_only_a_connection_pinned_by_selection() {
+        let replica = ReplicaId::new("task-a");
+        for (assigned_replica, replica_filter) in
+            [(Some(replica.clone()), None), (None, Some(replica.clone()))]
+        {
+            let pinned_by_selection = assigned_replica.is_some();
+            let client = IntproxyClient::with_transport(
+                SessionsManagerConnectInfo {
+                    scope: ServiceScope {
+                        environment: "staging".to_owned(),
+                        service: "api".to_owned(),
+                    },
+                    user_session_id: "session".to_owned(),
+                    replica_filter,
+                    agent_selector: None,
+                    assigned_replica,
+                    login_url: None,
+                },
+                GoneTransport,
+            )
+            .unwrap();
+            let result = client
+                .next_assignment(Instant::now() + Duration::from_secs(5))
+                .await;
+            assert_eq!(
+                matches!(result, Err(SessionsManagerClientError::PinnedReplicaGone)),
+                pinned_by_selection,
+            );
         }
     }
 

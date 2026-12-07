@@ -13,6 +13,10 @@ use crate::config::source::MirrordConfigSource;
 /// [`min_ms`](#startup_retry-min_ms) and [`max_ms`](#startup_retry-max_ms) to have mirrord retry
 /// some of its initial Kubernetes API requests.
 ///
+/// With a multi-cluster mirrord Operator, the primary cluster's operator retries the connects it
+/// makes for your session to each cluster's operator, its own included, the same way, within
+/// limits of its own.
+///
 /// ```json
 /// {
 ///   "startup_retry": {
@@ -22,6 +26,10 @@ use crate::config::source::MirrordConfigSource;
 ///   }
 /// }
 /// ```
+// Not a doc comment, which would reach the configuration reference: this type's serde shape is
+// a wire contract with the mirrord Operator. Its fields are sent to the operator, by these
+// names, as the `startup_retry` connect param, which the operator reads into this same type, so
+// a field added here must keep older CLIs' JSON readable, as with `#[serde(default)]` on it.
 #[derive(MirrordConfig, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[config(map_to = "StartupRetryFileConfig", derive = "JsonSchema, Serialize")]
 #[cfg_attr(test, config(derive = "PartialEq, Eq"))]

@@ -214,6 +214,53 @@ The operator puts all three on the branch database pod and on the pods of the br
 `dbPod.tolerations`, `nodeSelector` and `affinity` require operator and Helm chart `3.230.0` or later. Earlier operators log `branch config contains a key the operator does not recognize; it has no effect` for them and schedule branch pods without any of the three.
 {% endhint %}
 
+## Branch Pod Security
+
+The containers that run the operator's image in a branch pod, the `copy-binary` init container and the Redis, DynamoDB and Spanner setup containers, run as non-root, without privilege escalation, with every capability dropped, the `RuntimeDefault` seccomp profile and a read-only root filesystem. They run as the operator image's user, uid 1000, unless the pod's security context names another. MSSQL's mssql-tools containers get the same settings except `runAsNonRoot`, and run as their image's user. The database image and the images of migration and copy Jobs keep their own defaults.
+
+To run branches in a namespace that enforces the `restricted` Pod Security Standard, cluster admins set the rest with `dbPod.podSecurityContext` and `dbPod.securityContext` in the operator's Helm values. They take the same shapes as the fields of a pod spec:
+
+* `podSecurityContext` goes on the branch database pod and on the pods of its migration and copy Jobs. On the branch pod it is laid over the context the engine sets for its data volume (an `fsGroup` on MSSQL and DynamoDB); a Job pod gets the admin's context alone.
+* `securityContext` goes on every container of those pods, init containers and sidecars included, laid over each container's own.
+
+A field you set wins, and a field you leave unset keeps the operator's value; objects such as `capabilities` and `seccompProfile` are replaced whole. An `fsGroup` without `fsGroupChangePolicy` gets `OnRootMismatch`. The operator's own containers keep their `runAsNonRoot`: a pod-level `runAsUser: 0` leaves them on uid 1000, while a container-level `runAsUser: 0` also needs `runAsNonRoot: false`.
+
+For PostgreSQL, whose `postgres` user is uid and gid 999, so the branch can run as it from the start:
+
+```yaml
+operator:
+  pgBranchConfig:
+    dbPod:
+      podSecurityContext:
+        runAsUser: 999
+        runAsGroup: 999
+        runAsNonRoot: true
+        fsGroup: 999
+        # Only for the stock Liquibase image: see below.
+        supplementalGroups: [1001]
+        seccompProfile:
+          type: RuntimeDefault
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+```
+
+Migration Jobs get the same pod context, so the migration container runs as uid 999 too. The stock Flyway image works as it. The stock Liquibase image keeps its install in a directory only its own group, 1001, can read, so it needs `supplementalGroups: [1001]`. A migration image of your own has to work as uid 999.
+
+Other engines need their image's own uid:
+
+* **MSSQL:** set `podSecurityContext.runAsUser: 10001`, the `mssql` user of the SQL Server image, with `runAsNonRoot: true`, and add `NET_BIND_SERVICE` back after dropping `ALL` in `securityContext`: SQL Server fails to start without it. The mssql-tools containers then run as uid 10001 too. The operator sets no `runAsNonRoot` on them: the default mssql-tools image follows the operator's version, but one set with the `MSSQL_TOOLS_IMAGE` variable in `operator.extraEnv` may be an older image that runs as root.
+* **CockroachDB:** the operator mounts [source TLS](db-branching/cockroachdb.md#source-tls-and-mutual-tls) files readable by root only, so a non-root branch needs an `fsGroup` to read them. That works for a CA certificate alone, but a branch whose source TLS uses a client key can't run under the `restricted` standard yet: the `fsGroup` makes the key group-readable, which the `cockroach` CLI refuses.
+
+`readOnlyRootFilesystem: true` breaks PostgreSQL, which writes its socket to `/run/postgresql`, and migration Jobs that unpack an archive into `/tmp/migrations`.
+
+As with scheduling, each engine has its own `<engine>BranchConfig` block, and only branches created after the change pick the settings up. A [profile](#branch-config-profiles) that leaves either field out inherits it whole from the default `dbPod`. A profile that sets it replaces it whole: the field-by-field rule above is only between these settings and the operator's own, so a profile that sets only `fsGroup` loses the default's `runAsNonRoot` and `seccompProfile`, and a `restricted` namespace rejects its pods.
+
+{% hint style="info" %}
+`dbPod.podSecurityContext` and `securityContext`, and the hardened operator containers, require operator and Helm chart `3.240.0` or later. Earlier operators don't apply the two fields. From `3.201.0` on, they log `branch config contains a key the operator does not recognize; it has no effect` for them in the default `dbPod` and fail branches whose profile sets them; before `3.201.0`, they ignore them silently.
+{% endhint %}
+
 ## A Namespace per Key
 
 By default, a branch pod runs in the same namespace as the session's target. Setting `namespace: true` on a branch runs it in a namespace of its own instead, named after the session key: `mirrord-<key>` by default. This is useful when you want everything a developer's session created in one place, to see it, to put a quota on it, or to clean it up in one go.
@@ -410,7 +457,7 @@ A branch selects it by name, and needs no image, registry, or pull secret of its
 
 Branches that set no `profile` run with the default `dbPod`, so existing configs are unaffected. Naming a profile the operator does not define fails the session with an error listing the profiles that exist, rather than falling back to the default.
 
-A profile is a complete `dbPod`, not a patch on the default one: fields it leaves unset fall back to the operator's built-in defaults, not to the values in the default `dbPod`. So a profile that sets only `resources` runs the operator's default image, not the registry configured in the default `dbPod`.
+A profile is a complete `dbPod`, not a patch on the default one: fields it leaves unset fall back to the operator's built-in defaults, not to the values in the default `dbPod`. So a profile that sets only `resources` runs the operator's default image, not the registry configured in the default `dbPod`. The exceptions are `allowedImages`, `copyDeadlineSecs`, `podSecurityContext` and `securityContext`, which a profile inherits from the default `dbPod` when it leaves them unset.
 
 Besides pod settings, a profile can carry source-side defaults for the copy connection: `sourceSslmode` and `sourceTlsPropertyList` for engines with source TLS, and `sourceConfigMap` for apps whose connection details live in a ConfigMap-mounted config file (see [ConfigMap Source](db-branching/connection.md#configmap-source)).
 
@@ -420,7 +467,7 @@ When a profile pins `image.registry`, the tag still comes from the branch's `ver
 
 ### Profiles and `allowedImages`
 
-`allowedImages` is the one field a profile inherits, because leaving it unset means "any image is allowed" - a profile added for an unrelated reason should not quietly widen which images branches may run:
+A profile inherits `allowedImages` when it leaves it unset, because leaving it unset means "any image is allowed" - a profile added for an unrelated reason should not quietly widen which images branches may run:
 
 | `allowedImages` in the profile | Images the branch may run |
 | --- | --- |
@@ -492,11 +539,42 @@ A session asks for every entry with `"*"`, or for some of them by id:
 }
 ```
 
-* An id that matches no entry fails the session, naming the ids the workload has. A workload with no `dbBranches` gives no branches, and the session continues without them.
+* An id that matches no entry fails the session, naming the ids the workload has. A workload with no `dbBranches` gives no branches, and the session continues without them, unless it requests `migrations` (below).
 * Inline entries in `mirrord.json` win entirely: with them, the session ignores the workload's `dbBranches` and says which `MirrordSplitConfig` it passed over.
-* The branch id is the entry id plus the session key (`orders-pg-a1b2c3`), so every service started under one key that points at the same entry shares one branch. The first session creates it from its own entry; later ones attach, and only their copy mode is checked: a service whose entry asks for a different mode than the branch was created with fails, naming the service that created it. Two sessions that ask for the same branch at once end up on one branch.
+* The branch id is the entry id plus the session key (`orders-pg-a1b2c3`), so every service started under one key that points at the same entry shares one branch. The first session creates it from its own entry; later ones attach, and only their copy mode is checked: a service whose entry asks for a different mode than the branch was created with fails, naming the service that created it. `mirrord up` compares the copy modes its services ask for on these entries, and fails before any of them starts. `mirrord preview up` and `mirrord preview sync` do the same from mirrord `3.295.0`. Two sessions that ask for the same branch at once end up on one branch.
 * Each branch records the source it was copied from (host, port, database) in its status, as far as the operator can see it without reading Secrets. When two branches under one key were copied from the same database, the session that got the second one is told; if they were meant to be one branch, give both entries the same id.
 * The feature needs a mirrord Operator that resolves `dbBranches`; against an older one the session fails before it starts, naming the operator version.
+
+In `mirrord up`, `mirrord preview up` and `mirrord preview sync`, from mirrord CLI `3.295.0`, a service can run its own [migrations](db-branching/migrations.md) on a branch instead of the entry's. `services.<name>.migrations` in `mirrord-up.yaml` is keyed by entry id, and each value takes any `migrations` flavor. A relative `path` resolves against the directory of `mirrord-up.yaml`, and mirrord uploads it from your machine:
+
+```yaml
+services:
+  cake-maker:
+    migrations:
+      orders-pg:
+        flavor: flyway
+        path: ./migrations
+```
+
+* Only the entries named under `migrations` change. The other entries keep their own `migrations`.
+* The entry must set `name`, the database the migrations run against.
+* When the workload has exactly one SQL entry, the value can be the migrations object itself, without the entry id.
+* These stop the run before any service starts, and the message says what to fix: a key that names no entry of the workload, an entry whose database runs no migrations, a `path` that is missing or over the upload limit, and `migrations` on a workload with no `dbBranches`.
+* Services that point at the same entry share one branch, so give them the same `migrations`. `mirrord up` starts them together, and when their migrations differ, one session can end up with another's, as [Schema Migrations](db-branching/migrations.md#how-it-works) describes.
+* A service whose `config_patch` sets `feature.db_branches` to `"*"` or a list of entry ids still gets its `migrations` on those branches. `migrations` is ignored, with a message, for a service that requests no DB branches, whose `config_patch` defines `feature.db_branches` inline, or whose request sets `migrations` itself. The same goes for a request the run drops because the operator can't serve it. When the run drops one because an entry's engine is turned off, the keys of `migrations` are still checked against the entries, but not their files.
+
+A single session asks for the same with `migrations` next to `entries` in `feature.db_branches`, where `copy` can be left out. There a relative `path` resolves against the directory the session runs in:
+
+```json
+{
+  "feature": {
+    "db_branches": {
+      "entries": "*",
+      "migrations": { "orders-pg": { "flavor": "flyway", "path": "./migrations" } }
+    }
+  }
+}
+```
 
 ## Running With DB Branches
 

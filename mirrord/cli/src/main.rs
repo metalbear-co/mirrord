@@ -372,6 +372,7 @@ mod preview;
 mod profile;
 mod queue_splitting;
 mod queues;
+mod replay;
 mod session;
 mod subscribe;
 mod teams;
@@ -532,8 +533,16 @@ async fn exec_process(
     debug_hold.hand_to_program(&mut env_vars);
 
     // Put original executable in argv[0] even if actually running patched version.
-    let binary_args = std::iter::once(&args.binary)
+    let user_command = std::iter::once(&args.binary)
         .chain(args.binary_args.iter())
+        .map(Clone::clone)
+        .collect::<Vec<_>>();
+    // The target task's arguments can carry secrets, so they are counted in messages, never
+    // shown.
+    let appended_args = execution_info.remote_args.0.len();
+    let binary_args = user_command
+        .iter()
+        .chain(execution_info.remote_args.0.iter())
         .map(Clone::clone)
         .collect::<Vec<_>>();
 
@@ -548,11 +557,16 @@ async fn exec_process(
     let mut sub_progress_config = progress.subtask("config summary");
     print_config(
         &sub_progress_config,
-        Some(&binary_args),
+        Some(&user_command),
         &config,
         config_file_path,
         execution_info.uses_operator,
     );
+    if appended_args > 0 {
+        sub_progress_config.info(&format!(
+            "Appending the target task's {appended_args} arguments to the command"
+        ));
+    }
     sub_progress_config.success(Some("config summary"));
 
     let run_count = user_data
@@ -611,6 +625,8 @@ async fn exec_process(
     run_process_with_mirrord(
         binary,
         binary_args,
+        #[cfg(not(target_os = "windows"))]
+        appended_args,
         env_vars,
         #[cfg(target_os = "windows")]
         args.injection_method,
@@ -661,6 +677,8 @@ fn process_which(binary: &str) -> Result<std::path::PathBuf, CliError> {
 async fn run_process_with_mirrord<P: Progress>(
     binary: String,
     binary_args: Vec<String>,
+    // How many of `binary_args`, at their end, are the target task's, which stay out of errors.
+    appended_args: usize,
     mut env_vars: HashMap<String, String>,
     _did_sip_patch: bool,
     mut progress: P,
@@ -737,7 +755,9 @@ async fn run_process_with_mirrord<P: Progress>(
                 return Err(CliError::ExecveE2Big);
             }
 
-            Err(CliError::BinaryExecuteFailed(binary, binary_args))
+            let mut user_args = binary_args;
+            user_args.truncate(user_args.len().saturating_sub(appended_args));
+            Err(CliError::BinaryExecuteFailed(binary, user_args))
         }
     }
 }
@@ -1030,7 +1050,10 @@ async fn exec(
         .add("key_length", config.key.analytics_len());
 
     #[cfg(target_os = "macos")]
-    if let Err(error) = prompt_sip_report(progress, watch.clone(), user_data.machine_id()).await {
+    if config.telemetry
+        && config.operator != Some(true)
+        && let Err(error) = prompt_sip_report(progress, watch.clone(), user_data.machine_id()).await
+    {
         progress.warning(&error.to_string());
     }
 
@@ -1144,13 +1167,14 @@ async fn port_forward(
     result?;
 
     let branch_name = GIT_BRANCH.clone();
+    let mirrord_for_ci = MirrordCi::new(CiCommonArgs::default())?;
 
     let mut connector = create_and_connect(
         &mut config,
         &mut progress,
         &mut analytics,
         branch_name,
-        None,
+        mirrord_for_ci.api_key().map(|_| &mirrord_for_ci),
         None,
     )
     .await?
@@ -1305,10 +1329,11 @@ fn main() -> miette::Result<()> {
                 ..
             } => {
                 let config = mirrord_config::util::read_resolved_config()?;
-                let shutdown_handler = internal_proxy::install_ci_shutdown_handler(mirrord_for_ci)?;
+                let shutdown_handler =
+                    internal_proxy::install_ci_shutdown_handler(mirrord_for_ci.is_some())?;
 
-                if mirrord_for_ci {
-                    MirrordCi::prepare_intproxy(&shutdown_handler).await?;
+                if let Some(session_dir) = mirrord_for_ci {
+                    MirrordCi::prepare_intproxy(&session_dir, &shutdown_handler).await?;
                 }
 
                 logging::init_intproxy_tracing_registry(&config).await?;
@@ -1383,7 +1408,7 @@ fn main() -> miette::Result<()> {
             Commands::Fix(args) => fix::fix_command(args).await?,
             Commands::Login(args) => login::login_command(*args).await?,
             Commands::Logout(args) => login::logout_command(*args).await?,
-            Commands::Whoami => login::whoami_command().await?,
+            Commands::Whoami(args) => login::whoami_command(args).await?,
             #[cfg(windows)]
             Commands::Attach(args) => {
                 let progress = ProgressTracker::from_env("mirrord attach");
@@ -1402,6 +1427,7 @@ fn main() -> miette::Result<()> {
                 tui,
             } => ui::wizard_command(args, no_telemetry, tui, watch, &user_data).await?,
             Commands::Chaos(args) => ui::chaos_command(args).await?,
+            Commands::Replay(args) => replay::replay_command(*args).await?,
             Commands::Session(args) => session::session_command(*args).await?,
             Commands::Kill(args) => session::kill_command(*args).await?,
             #[cfg(unix)]

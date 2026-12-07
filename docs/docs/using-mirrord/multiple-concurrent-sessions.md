@@ -113,6 +113,47 @@ This feature requires at least mirrord version 3.258.0.
 
 Traffic is mirrored to your local process, and the deployed service runs uninterrupted. Only requests matching the service's `http_filter` are mirrored to your machine. When no filter is provided, mirrord generates one from the session key: `baggage: .*mirrord-session={key}.*`.
 
+#### Custom modes
+
+{% hint style="info" %}
+This feature requires at least mirrord version 3.284.0.
+{% endhint %}
+
+Define your own modes under `modes`, then select one by name with `default_mode` or `--mode`, the same way you select a built-in mode. A custom mode sets how the service handles incoming traffic, its queues, and its DB branches.
+
+```yaml
+modes:
+  shared-db:
+    incoming: split
+    db_branching: off
+  qa:
+    incoming: mirror
+    queues: split
+    db_branching: schema
+
+services:
+  checkout:
+    default_mode: shared-db
+    run:
+      command: ["node", "app.js"]
+```
+
+* `incoming`: `split`, `replace`, or `mirror`, handled as in the built-in mode of the same name. Defaults to `split`.
+* `queues`: with `split`, messages matching the session go only to your local service. With `mirror`, they go to both your local service and the deployed one. When not set, queues are mirrored with `incoming: mirror` and split otherwise. Ignored with `incoming: replace`.
+* `db_branching`: `empty`, `schema`, or `all` branches every database defined on the workload with that copy mode. `inherit` uses each database's own `copy.mode`, and `off` runs the service against the source databases. When not set, the service gets the branches described in [DB Branching](#db-branching). Applies only to a service whose target is a single workload. On any other target it is ignored with a warning.
+
+When a mode sets `queues` or `db_branching`, `mirrord up` fails before starting any service if the operator can't serve it, for example when no operator is installed or the workload defines no `dbBranches`.
+
+To change the DB branching of a built-in mode for every service, add an entry with its name that sets only `db_branching`:
+
+```yaml
+modes:
+  split:
+    db_branching: off
+```
+
+An entry named `split`, `replace`, or `mirror` that sets anything else fails the run.
+
 ### Queue Splitting
 
 `mirrord up` supports queue splitting automatically for every service in `split` and `mirror` mode. You don't need to add any special configuration.
@@ -144,6 +185,18 @@ A service in `mirror` mode asks for `mirror` on every one of its Kafka queues. W
 {% hint style="info" %}
 Only messages containing the session key (`checkout-debug` in this case) are routed to your local session. All other messages continue to the deployed target.
 {% endhint %}
+
+### DB Branching
+
+{% hint style="info" %}
+This feature requires at least mirrord version 3.277.0.
+{% endhint %}
+
+Services in `split` and `mirror` mode get a branch of every database defined under `dbBranches` on their workload's `MirrordSplitConfig`. Services of one run that use the same database share one branch. To define the branches, see [Branches Defined on the Workload](../sharing-the-cluster/db-branching.md#branches-defined-on-the-workload).
+
+When the operator can't branch, or the workload defines no branches, the service runs against the source databases. Services in `replace` mode get no branches. To change this, set [`db_branching`](#custom-modes) on a mode.
+
+From mirrord CLI `3.295.0`, a service can run its own [migrations](../sharing-the-cluster/db-branching/migrations.md) on a branch instead of the entry's: set `services.<name>.migrations`, keyed by entry id. A service with `migrations` on a workload that defines no branches stops the run instead of running against the source databases. [Branches Defined on the Workload](../sharing-the-cluster/db-branching.md#branches-defined-on-the-workload) covers the field.
 
 ### Serverless targets
 
@@ -204,6 +257,8 @@ services:
 
 To override the context for every service in a run, use `mirrord up --context minikube`.
 
+While you are logged in to an Operator with `mirrord login --url`, contexts have no effect: see [Running mirrord up](sso-login.md#running-mirrord-up).
+
 #### Context precedence
 
 | common context | service context | `--context` | context used              |
@@ -222,8 +277,13 @@ Common configuration options, applied to all defined services. Currently the fol
 - [`operator`](https://metalbear.com/mirrord/docs/config/options#root-operator)
 - [`telemetry`](https://metalbear.com/mirrord/docs/config/options#root-telemetry)
 - [`context`](https://metalbear.com/mirrord/docs/config/options#root-kube_context)
+- [`preview`](#preview), for `mirrord preview up`
 
 All fields map directly to their `mirrord.json` counterparts.
+
+#### `modes`
+
+Custom modes keyed by name. See [Custom modes](#custom-modes).
 
 #### `services`
 
@@ -273,7 +333,7 @@ Specifies the environment variable configuration for the given service. Maps dir
 
 ##### `services.*.default_mode`
 
-Either `split` (the default), `replace` or `mirror`. See [Service modes](#service-modes) for what each one does and when to use it.
+Either `split` (the default), `replace`, `mirror`, or the name of a [custom mode](#custom-modes). See [Service modes](#service-modes) for what each one does and when to use it.
 
 The `--mode` flag overrides this for every service being launched.
 
@@ -286,6 +346,58 @@ Only applies in `split` and `mirror` modes. A service in `replace` mode receives
 ##### `services.*.ignore_ports`
 
 List of ports that should be ignored in incoming traffic. Maps directly to [`feature.network.incoming.ignore_ports`](https://metalbear.com/mirrord/docs/config/options#feature-network-incoming)
+
+##### `preview`
+
+Settings of the service's Preview Environment, for `mirrord preview up`. The block exists under
+`common`, for every service, and under a service, which takes precedence setting by setting.
+`mirrord up` ignores it.
+
+- `autoscale`: scale the preview's pods the way the target scales, by copying the target's
+  `HorizontalPodAutoscaler`. Maps to
+  [`feature.preview.autoscale`](https://metalbear.com/mirrord/docs/config/options#feature-preview-autoscale):
+  `false` (the default) runs 1 pod, `true` copies the target's autoscaler from 1 pod up to its
+  maximum, and `{ min: 4, max: 12 }` or `{ max: 12 }` copies it within these bounds.
+
+```yaml
+common:
+  preview:
+    autoscale: true                  # every service copies its target's autoscaler
+
+services:
+  apisvc:
+    run:
+      command: ["node", "app.js"]
+    preview:
+      autoscale: { min: 4, max: 12 } # apisvc overrides common
+  worker:
+    run:
+      command: ["python", "worker.py"]
+    preview:
+      autoscale: false               # worker runs 1 pod
+```
+
+A service with `sync` runs 1 pod whatever `common` says, and `mirrord preview sync` says so;
+its own `preview.autoscale` is an error. Requires operator 3.240.0 or later and CLI 3.292.0 or
+later.
+
+Under `common`, a service whose target has no autoscaler runs 1 pod, and `mirrord preview up`
+says so. Under a service, such a target fails that service's preview. When a target autoscales
+and its preview doesn't, `mirrord preview up` prints a hint naming the service and the setting.
+See [Autoscaling Like the Target](../use-cases/preview-environments.md#autoscaling-like-the-target).
+
+##### `services.*.migrations`
+
+Replaces the [migrations](../sharing-the-cluster/db-branching/migrations.md) of the `dbBranches` entries on the workload's `MirrordSplitConfig`, keyed by entry id. Each value takes any `migrations` flavor, and a relative `path` resolves against the directory that contains `mirrord-up.yaml`. Entries without a key keep their own `migrations`. When the workload has exactly one SQL entry, the value can be the migrations object itself, without the entry id. Requires mirrord CLI `3.295.0` or later.
+
+```yaml
+migrations:
+  orders-pg:
+    flavor: flyway
+    path: ./migrations
+```
+
+A key that names no entry, a `path` that can't be uploaded, or `migrations` on a workload with no `dbBranches` stops the run before any service starts. See [Branches Defined on the Workload](../sharing-the-cluster/db-branching.md#branches-defined-on-the-workload) for the rest of the rules.
 
 ##### `services.*.config_patch`
 
@@ -443,7 +555,7 @@ Allows specifying a different config file, e.g. `mirrord up -f mirrord-up-custom
 
 ### `-m`, `--mode`
 
-Runs every service in the given mode, ignoring the `default_mode` set in the config file. Either `split`, `replace` or `mirror` — see [Service modes](#service-modes). When omitted, each service uses its own `default_mode`.
+Runs every service in the given mode, ignoring the `default_mode` set in the config file. Either `split`, `replace`, `mirror`, or the name of a [custom mode](#custom-modes). When omitted, each service uses its own `default_mode`.
 
 ### `--key`
 
