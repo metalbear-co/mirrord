@@ -8,6 +8,39 @@ This project uses [*towncrier*](https://towncrier.readthedocs.io/) and the chang
 
 <!-- towncrier release notes start -->
 
+## [3.294.0](https://github.com/metalbear-co/mirrord/tree/3.294.0) - 2026-12-03
+
+
+### Added
+
+- Added `target.tag_filter` and `target.jq_filter`, which select the task a
+  serverless session attaches to by the tags of its AWS Batch job: a map of tag
+  names to regexes, a jq program run on the tags, or both. mirrord waits for a
+  matching task when none runs yet, and keeps the whole session on the task it
+  attached to, so the session ends when that task ends. The filters need
+  `operator: true` and an operator with serverless task selection.
+- mirrord ui works while logged in to an operator through SSO
+- mirrord up runs its services through an SSO login.
+
+
+### Changed
+
+- The configuration reference lists `session_id` among the fields a `jq_filter`
+  sees on an Azure Service Bus message, which the operator provides from
+  3.241.0.
+
+
+### Fixed
+
+- Pin Frida crates version to 0.17.1.
+- `mirrord operator session stop` now uses the CI API key from
+  `MIRRORD_CI_API_KEY` when it is set, instead of signing in with ordinary user
+  credentials.
+- `mirrord port-forward` now uses the CI API key from `MIRRORD_CI_API_KEY` when
+  it is set, instead of signing in with ordinary user credentials.
+- mirrord's k8s client now honors `NO_PROXY`, `HTTP_PROXY` and `ALL_PROXY`.
+  `use_proxy: false` now also clears `ALL_PROXY`.
+
 ## [3.293.0](https://github.com/metalbear-co/mirrord/tree/3.293.0) - 2026-12-02
 
 
