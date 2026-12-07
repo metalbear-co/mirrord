@@ -212,12 +212,12 @@ Fargate needs the execution role to pull the image from Amazon ECR and to send t
 
 ## Selecting jobs by their tags
 
-A serverless target selects jobs by their tags: the tags given to the job when it was submitted, with `--tags` of `aws batch submit-job` (`tags` in `SubmitJob`), as `DescribeJobs` returns them. Only those tags count. The job definition's tags never become a job's tags, so a filter can't match them. `propagateTags`, on the job definition or on `submit-job`, copies the job's and the job definition's tags to the job's ECS task only, not to the job. Select jobs with two settings:
+A serverless target selects jobs by their tags: the tags given to the job when it was submitted, with `--tags` of `aws batch submit-job` (`tags` in `SubmitJob`), as `DescribeJobs` returns them. Only those tags count. Tags added to a running job count from the next time its mirrord connects to the Operator. The job definition's tags never become a job's tags, so a filter can't match them. `propagateTags`, on the job definition or on `submit-job`, copies the job's and the job definition's tags to the job's ECS task only, not to the job. Select jobs with two settings:
 
 * `target.tag_filter`: a mapping of tag names to regexes. A job matches when it has every named tag, each with a value its regex matches. A regex matches anywhere in the value, so anchor it with `^` and `$` to match the whole value.
 * `target.jq_filter`: a jq program run on `{"tags": {"<name>": "<value>", ...}}`. A job matches when the program outputs `true`.
 
-With both set, a job must match both. Both need `operator: true`. An empty `tag_filter` without a `jq_filter` is refused, because it would match every job.
+With both set, a job must match both. Both need the Operator: `operator: true` in the config or the [global configuration](../../installing-mirrord/global-configuration.md), or an [Operator login](../../managing-mirrord/sso.md). An empty `tag_filter` without a `jq_filter` is refused, because it would match every job.
 
 ### Attaching to a job
 
@@ -334,7 +334,7 @@ A replaced job counts the time its local process runs against its attempt durati
 * **Operator-hosted mode only.** mirrord refuses `tag_filter`, `jq_filter` and `replace_task` without `operator: true`, and with MetalBear Cloud.
 * **Replacing is `mirrord up` only.** `mirrord exec` and the IDE extensions attach to a job without replacing it.
 * **No limit on matched jobs.** A `mirrord up` service starts a local process for every job its filters match.
-* **No reason for a miss.** When no job matches, mirrord says that it waits, and the Operator logs a warning when it can't read a job's tags.
+* **No reason for a miss.** When no job matches, mirrord says that it waits, and the Operator logs a warning the first time it can't read job tags from AWS, and later failures at debug level.
 * **Operator restarts.** A replaced job survives an Operator restart only if mirrord connects to it again within 30 seconds. Otherwise, it ends with `214`, and `mirrord up` says that the job was lost and stops its local process. `mirrord up` registers again on its own. A job held across an Operator restart logs `ERROR mirrord_protocol_io: failed to receive message` lines with `CloseFrame` code `4003` and reason `revoked`, as the restart closes its connections. They're expected there.
 * **No `--debug`.** `mirrord up --debug` can't name a service with a filter.
 * **Not shown in `mirrord ui`.** The matched jobs aren't listed there.
@@ -346,7 +346,7 @@ The bootstrap prints only its errors by default. With `MIRRORD_LOG=warn` in the 
 
 | Symptom | Likely cause |
 | --- | --- |
-| mirrord waits, and no job matches | The job's tags don't match the filters, the job's bootstrap is older than TODO-OPERATOR-VERSION, or the Operator's role lacks `batch:DescribeJobs` ([Let the Operator read job tags](#let-the-operator-read-job-tags)). |
+| mirrord waits, and no job matches | The job's tags don't match the filters, the job's bootstrap is older than TODO-OPERATOR-VERSION, the Operator's role lacks `batch:DescribeJobs` ([Let the Operator read job tags](#let-the-operator-read-job-tags)), or the job sets `MIRRORD_REMOTE_SERVICE_REPLICA`, which replaces the ECS task ARN that the Operator ties the job's tags to. |
 | A matched job runs its own code with `replace_task` | The job definition doesn't set `MIRRORD_REMOTE_ADMISSION`, or the job started before `mirrord up`. |
 | `mirrord up` says that the Operator's answer didn't reach a matched job within `MIRRORD_REMOTE_ADMISSION_TIMEOUT` | The job took the time to reach the Operator, and its admission deadline passed first. Raise `MIRRORD_REMOTE_ADMISSION_TIMEOUT` in the job definition. |
 | `Read-only file system` or `Permission denied` under `/tmp` | The application container has no writable `/tmp` ([Prerequisites](#prerequisites)). |
