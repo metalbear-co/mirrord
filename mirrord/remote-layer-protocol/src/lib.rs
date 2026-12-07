@@ -169,8 +169,9 @@ pub enum GateAck {
     /// The bootstrap's answer to [`GateMessage::Replace`]: it read it before giving up, and the
     /// application won't start.
     ///
-    /// The bootstrap writes it as soon as it reads `replace`. The companion waits for it for about
-    /// a second, and when it doesn't come, closes the socket and withdraws the task from the
+    /// The bootstrap writes it as soon as it reads `replace`. The companion waits for it without a
+    /// deadline, and gives the task to the developer only once it comes. When the stream ends
+    /// first, the bootstrap gave up waiting, and the companion withdraws the task from the
     /// developer's session. A bootstrap that wrote `held` and then reads the end of the stream
     /// ends the task with [`LOST_SESSION_EXIT_CODE`], as for any end of the stream after
     /// `replace`.
