@@ -21,8 +21,8 @@ use mirrord_config::{
     env_key::MIRRORD_ENV_KEY,
     feature::{
         database_branches::{
-            DatabaseBranchesConfig, SplitConfigDbBranches, SplitConfigMigrations,
-            SplitConfigRequest,
+            DatabaseBranchConfig, DatabaseBranchesConfig, SplitConfigDbBranches,
+            SplitConfigMigrations, SplitConfigRequest,
         },
         split_queues::SplitQueuesConfig,
     },
@@ -49,7 +49,7 @@ use mirrord_up::{
 use super::{
     PreparedPreview, StopMode, create_preview_api, load_manifests, manifest_sources,
     preview_branch_feature, preview_namespace, preview_stop, report_local_feature_gate, sync,
-    sync::ServiceSync, sync_task_error,
+    sync::ServiceSync, sync_task_error, target_namespace,
 };
 use crate::{
     config::{
@@ -58,7 +58,10 @@ use crate::{
     },
     data::{GlobalConfig, UserData},
     error::{CliError, CliResult, GENERAL_HELP},
-    up::checks::{DEFAULT_DB_BRANCHES_UNSUPPORTED, drop_db_branches, resolves_default_db_branches},
+    up::checks::{
+        BranchCopyModes, DEFAULT_DB_BRANCHES_UNSUPPORTED, drop_db_branches,
+        resolves_default_db_branches,
+    },
 };
 
 /// Handle `mirrord preview up` or `mirrord preview sync`, which `run` names, reporting one
@@ -222,10 +225,11 @@ async fn run_preview_up(
     let mut checked = Vec::new();
     for (name, mut service_progress, result) in prepared {
         match result {
-            Ok(preview) => checked.push(ServicePreview {
+            Ok((preview, branches)) => checked.push(ServicePreview {
                 name,
                 progress: service_progress,
                 preview,
+                branches,
             }),
             Err(error) => {
                 // The run fails with `PreviewUpInvalid`, which only names the services, so each
@@ -267,17 +271,44 @@ async fn run_preview_up(
         })
         .collect::<Vec<_>>();
 
+    // Services under one key share a branch, which the first preview to create it builds with its
+    // copy mode, so the others would fail at start, while other previews may already be replaced.
+    let mut copy_modes = BranchCopyModes::default();
+    for service in &checked {
+        let preview = &service.preview;
+        copy_modes.add(
+            &service.name,
+            preview.operator_api.cluster_url(),
+            target_namespace(&preview.operator_api, &preview.layer_config),
+            &service.branches,
+        );
+    }
+    let conflicts = copy_modes.conflicts();
+
     let mut ready_to_start = Vec::new();
     for (mut service, clash) in checked.into_iter().zip(clashes) {
-        match clash {
-            Some(other) => {
+        let conflict = conflicts.iter().find(|conflict| {
+            conflict
+                .requests
+                .iter()
+                .any(|(name, _)| *name == service.name)
+        });
+        match (clash, conflict) {
+            (Some(other), _) => {
                 service.progress.failure(Some(&format!(
                     "has the same target as `{other}`: sessions under one key and target \
                      replace each other"
                 )));
                 failed.push(service.name.to_string());
             }
-            None => ready_to_start.push(service),
+            (None, Some(conflict)) => {
+                service.progress.failure(Some(&format!(
+                    "{conflict}\nServices previewed under one key share the branch, so give \
+                     them the same copy mode, or preview them under different keys."
+                )));
+                failed.push(service.name.to_string());
+            }
+            (None, None) => ready_to_start.push(service),
         }
     }
     failed.sort();
@@ -388,10 +419,16 @@ struct ServicePreview {
     name: Arc<str>,
     progress: ProgressTracker,
     preview: PreparedPreview,
+    /// The branches its `feature.db_branches` request resolved to, for the copy-mode check
+    /// across the run's services.
+    branches: Vec<DatabaseBranchConfig>,
 }
 
 /// Applies the run's flags to one service's config and runs every check that doesn't change the
 /// cluster, dropping the defaults `mirrord up` added that its operator can't serve.
+///
+/// Returns the prepared preview and the branches its `feature.db_branches` request resolved to,
+/// less those dropped here.
 async fn prepare_service(
     service: SubprocessCfg,
     args: &PreviewUpArgs,
@@ -399,7 +436,7 @@ async fn prepare_service(
     progress: &ProgressTracker,
     watch: drain::Watch,
     user_data: &UserData,
-) -> CliResult<PreparedPreview> {
+) -> CliResult<(PreparedPreview, Vec<DatabaseBranchConfig>)> {
     // `mirrord preview up` ignores `sync`, which only `mirrord preview sync` pushes.
     let sync = match run {
         PreviewRun::Up => None,
@@ -473,6 +510,7 @@ async fn prepare_service(
         }
     }
 
+    let mut branches = Vec::new();
     if let Some(request) = config.feature.db_branches.split_config_request().cloned() {
         let mut response = operator_api
             .lookup_split_config_db_branches(&config, &request)
@@ -572,6 +610,7 @@ async fn prepare_service(
                 MigrationPaths::CurrentDirectory,
             )?;
         }
+        branches = resolved.entries;
     }
 
     // Inline entries (a `config_patch` can define them) look nothing up, so their migrations
@@ -646,7 +685,7 @@ async fn prepare_service(
             Some(autoscale_origin == Some(AutoscaleOrigin::Common));
     }
 
-    Ok(prepared)
+    Ok((prepared, branches))
 }
 
 /// The `mirrord-up.yaml` that `-f` names, `mirrord-up.yaml` by default.
