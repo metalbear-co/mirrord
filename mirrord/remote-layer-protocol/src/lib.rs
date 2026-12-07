@@ -1,4 +1,4 @@
-use std::{fmt, net::SocketAddr, str::FromStr, time::Duration};
+use std::{ffi::OsStr, fmt, net::SocketAddr, str::FromStr, time::Duration};
 
 use bincode::{Decode, Encode};
 
@@ -34,12 +34,37 @@ pub const ADMISSION_SOCKET_ENV: &str = "MIRRORD_REMOTE_ADMISSION_SOCKET";
 /// - on every path that lets the application start (`continue`, the wait running out, the end of
 ///   the stream, a read error), closes the stream, and closes and unlinks the listener, before the
 ///   application starts, so that no verdict can reach it afterwards;
-/// - reads the value exactly as the companion does: whole seconds, parsed as a `u64`, and
-///   [`DEFAULT_ADMISSION_TIMEOUT`] for anything else.
+/// - reads the value with [`admission_timeout`], as the companion does.
 pub const ADMISSION_TIMEOUT_ENV: &str = "MIRRORD_REMOTE_ADMISSION_TIMEOUT";
 
 /// The wait for a verdict when [`ADMISSION_TIMEOUT_ENV`] doesn't set one.
 pub const DEFAULT_ADMISSION_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The admission timeout for `value`, the value of [`ADMISSION_TIMEOUT_ENV`]: whole seconds,
+/// parsed as a `u64`.
+///
+/// A missing value gives [`DEFAULT_ADMISSION_TIMEOUT`]. So does an invalid one, with a warning.
+/// The bootstrap and the companion both read the variable with this, so that they agree on the
+/// deadline.
+pub fn admission_timeout(value: Option<&OsStr>) -> Duration {
+    let Some(value) = value else {
+        return DEFAULT_ADMISSION_TIMEOUT;
+    };
+    let value = value.to_string_lossy();
+
+    match value.parse::<u64>() {
+        Ok(seconds) => Duration::from_secs(seconds),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                %value,
+                default_seconds = DEFAULT_ADMISSION_TIMEOUT.as_secs(),
+                "Invalid {ADMISSION_TIMEOUT_ENV}, using the default"
+            );
+            DEFAULT_ADMISSION_TIMEOUT
+        }
+    }
+}
 
 /// Environment variable carrying the PID of the application process the bootstrap runs in, set
 /// by the bootstrap for the workload companion.
@@ -255,4 +280,33 @@ pub struct ConnectionHandoffResponse {
     pub local_address: SocketAddr,
     /// Address of connection peer.
     pub peer_address: SocketAddr,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{ffi::OsStr, time::Duration};
+
+    use super::{DEFAULT_ADMISSION_TIMEOUT, admission_timeout};
+
+    #[test]
+    fn admission_timeout_from_the_environment() {
+        assert_eq!(admission_timeout(None), DEFAULT_ADMISSION_TIMEOUT);
+        assert_eq!(DEFAULT_ADMISSION_TIMEOUT, Duration::from_secs(5));
+        assert_eq!(
+            admission_timeout(Some(OsStr::new("12"))),
+            Duration::from_secs(12)
+        );
+        assert_eq!(admission_timeout(Some(OsStr::new("0"))), Duration::ZERO);
+        assert_eq!(
+            admission_timeout(Some(OsStr::new(&u64::MAX.to_string()))),
+            Duration::from_secs(u64::MAX)
+        );
+        for invalid in ["", "1.5", "-1", "5s", "18446744073709551616"] {
+            assert_eq!(
+                admission_timeout(Some(OsStr::new(invalid))),
+                DEFAULT_ADMISSION_TIMEOUT,
+                "{invalid}"
+            );
+        }
+    }
 }
