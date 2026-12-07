@@ -6,8 +6,8 @@
 # The repository variable REVIEW_GATE_MODE selects the mode. Unset or `shadow`: the
 # check only. `enforce`: a cleared pull request is also approved by the cubby-mb app.
 # Every run, in both modes, withdraws an approval by the gate that no longer holds, and
-# takes the pull request out of the merge queue if its reviews would no longer let it in.
-# The gate never merges.
+# takes a pull request that the gate had approved out of the merge queue if its reviews
+# would no longer let it in. The gate never merges.
 #
 # The job checks out the script and the policy from the default branch, so a pull
 # request cannot change the rules that judge it, and nothing from the pull request is
