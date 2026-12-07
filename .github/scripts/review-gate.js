@@ -45,12 +45,13 @@ module.exports = async ({ github, context, core }) => {
 }
 
 async function collect(github, { owner, repo, pr }) {
-  const all = (method, key = 'pull_number') => github.paginate(method, { owner, repo, [key]: pr.number, per_page: 100 })
-  const { repository: { pullRequest: { commits, comments, reviewThreads } } } = await github.graphql(
+  const all = (method, params) => github.paginate(method, { owner, repo, per_page: 100, ...params })
+  const { repository: { pullRequest: { commits, comments, reviewThreads, changeRequests } } } = await github.graphql(
     `query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
       commits(first: 100) { totalCount nodes { commit { authors(first: 100) { totalCount nodes { user { login } } } } } }
       comments(first: 100) { totalCount nodes { ...text } }
       reviewThreads(first: 100) { totalCount nodes { comments(first: 1) { nodes { ...text } } } }
+      changeRequests: reviews(states: CHANGES_REQUESTED) { totalCount }
     } } }
     fragment text on Comment {
       author { __typename login } body
@@ -69,7 +70,7 @@ async function collect(github, { owner, repo, pr }) {
   // The authors and co-authors of its commits. An AI tool may be a co-author, but not the author.
   const credited = commits.nodes.flatMap(({ commit }) => commit.authors.nodes.map(({ user }) => user?.login).filter((login, i) => i === 0 || !AI.test(login)))
   const canWrite = async (username) => username && ['admin', 'write'].includes((await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username })).data.permission)
-  const files = await all(github.rest.pulls.listFiles)
+  const files = await all(github.rest.pulls.listFiles, { pull_number: pr.number })
   // GitHub caps how much it lists.
   const whole = ({ totalCount, nodes }) => nodes.length === totalCount
   return {
@@ -78,9 +79,9 @@ async function collect(github, { owner, repo, pr }) {
     tampered: byBots.some(({ author, edits }) => edits.nodes.some(({ editor }) => editor?.login !== author.login)),
     authorsCanWrite: (await Promise.all([...new Set([pr.user.login, ...credited])].map(canWrite))).every(Boolean),
     // Closing a pull request and opening another from the same branch would start its history over.
-    abandoned: (await github.paginate(github.rest.pulls.list, { owner, repo, state: 'closed', head: `${owner}:${pr.head.ref}`, per_page: 100 })).some((earlier) => !earlier.merged_at),
-    events: await all(github.rest.issues.listEvents, 'issue_number'),
-    reviews: await all(github.rest.pulls.listReviews),
+    abandoned: (await all(github.rest.pulls.list, { state: 'closed', head: `${owner}:${pr.head.ref}` })).some((earlier) => !earlier.merged_at),
+    changesRequested: changeRequests.totalCount > 0,
+    events: await all(github.rest.issues.listEvents, { issue_number: pr.number }),
     files,
     greptile: commentsBy(GREPTILE),
     qodo: commentsBy(QODO),
@@ -88,7 +89,7 @@ async function collect(github, { owner, repo, pr }) {
   }
 }
 
-function judge({ pr, complete, tampered, authorsCanWrite, abandoned, events, reviews, files, greptile, qodo, findings }, policy) {
+function judge({ pr, complete, tampered, authorsCanWrite, abandoned, changesRequested, events, files, greptile, qodo, findings }, policy) {
   // Events are the pull request's history, so these rules never clear: a human-review label
   // still counts after it is removed, and a request for changes after it is dismissed.
   const happened = (event, also = () => true) => events.some((e) => e.event === event && also(e))
@@ -126,7 +127,7 @@ function judge({ pr, complete, tampered, authorsCanWrite, abandoned, events, rev
     [happened('base_ref_changed') || happened('automatic_base_change_succeeded'), 'its base branch was changed since it was opened'],
     [abandoned, 'an earlier pull request from the same branch was closed without merging'],
     [happened('labeled', (e) => e.label.name === policy.humanLabel), `someone asked for a human review with the \`${policy.humanLabel}\` label`],
-    [reviews.some((r) => r.state === 'CHANGES_REQUESTED') || happened('review_dismissed', (e) => e.actor?.type !== 'Bot'), 'someone requested changes or dismissed a review'],
+    [changesRequested || happened('review_dismissed'), 'someone requested changes or dismissed a review'],
     [tampered || happened('comment_deleted'), 'someone deleted a comment on it or edited one by the bots'],
     [!complete, 'GitHub did not list all of its commits, files and comments'],
     [touched.length, `it touches protected paths: ${touched.join(', ')}`],
