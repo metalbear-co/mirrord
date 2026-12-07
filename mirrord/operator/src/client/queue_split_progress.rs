@@ -326,7 +326,7 @@ fn held_queue_warning(waits: &[(&QueueSplitHeldQueue, String)]) -> Option<String
         .join(", ");
 
     Some(format!(
-        "Temporal task queue `{queue}` is paused for {kind} tasks{since}, so no session on it \
+        "Temporal task queue `{queue}` is paused for {kind} tasks{since}, so no worker on it \
          gets new {kind} tasks; full: {full}",
         queue = held.queue,
         kind = held.task_kind,
@@ -772,7 +772,7 @@ mod tests {
         assert_eq!(
             workflow,
             "Temporal task queue `order-checkout` is paused for workflow tasks since \
-             2026-11-28T10:15:02Z, so no session on it gets new workflow tasks; full: the queue \
+             2026-11-28T10:15:02Z, so no worker on it gets new workflow tasks; full: the queue \
              the deployed workload reads from (`mirrord-tmp-a-main-order-checkout`)"
         );
         let activity = warning(&warnings, "activity");
@@ -840,14 +840,14 @@ mod tests {
         assert_eq!(
             warning(&warnings, "workflow"),
             "Temporal task queue `order-checkout` is paused for workflow tasks since \
-             2026-11-28T10:15:02Z, so no session on it gets new workflow tasks; full: the queue \
+             2026-11-28T10:15:02Z, so no worker on it gets new workflow tasks; full: the queue \
              the deployed workload reads from (`mirrord-tmp-east-order-checkout`, \
              `mirrord-tmp-west-order-checkout`)"
         );
         assert_eq!(
             warning(&warnings, "activity"),
             "Temporal task queue `order-checkout` is paused for activity tasks since \
-             2026-11-28T10:15:02Z, so no session on it gets new activity tasks; full: a virtual \
+             2026-11-28T10:15:02Z, so no worker on it gets new activity tasks; full: a virtual \
              task queue (`mirrord-tmp-north-order-checkout`), the queue of session C3D4 of \
              colleague (`mirrord-tmp-c3d4-order-checkout`)"
         );
