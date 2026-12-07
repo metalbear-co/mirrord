@@ -539,11 +539,42 @@ A session asks for every entry with `"*"`, or for some of them by id:
 }
 ```
 
-* An id that matches no entry fails the session, naming the ids the workload has. A workload with no `dbBranches` gives no branches, and the session continues without them.
+* An id that matches no entry fails the session, naming the ids the workload has. A workload with no `dbBranches` gives no branches, and the session continues without them, unless it requests `migrations` (below).
 * Inline entries in `mirrord.json` win entirely: with them, the session ignores the workload's `dbBranches` and says which `MirrordSplitConfig` it passed over.
 * The branch id is the entry id plus the session key (`orders-pg-a1b2c3`), so every service started under one key that points at the same entry shares one branch. The first session creates it from its own entry; later ones attach, and only their copy mode is checked: a service whose entry asks for a different mode than the branch was created with fails, naming the service that created it. Two sessions that ask for the same branch at once end up on one branch.
 * Each branch records the source it was copied from (host, port, database) in its status, as far as the operator can see it without reading Secrets. When two branches under one key were copied from the same database, the session that got the second one is told; if they were meant to be one branch, give both entries the same id.
 * The feature needs a mirrord Operator that resolves `dbBranches`; against an older one the session fails before it starts, naming the operator version.
+
+In `mirrord up`, `mirrord preview up` and `mirrord preview sync`, from mirrord CLI `3.295.0`, a service can run its own [migrations](db-branching/migrations.md) on a branch instead of the entry's. `services.<name>.migrations` in `mirrord-up.yaml` is keyed by entry id, and each value takes any `migrations` flavor. A relative `path` resolves against the directory of `mirrord-up.yaml`, and mirrord uploads it from your machine:
+
+```yaml
+services:
+  cake-maker:
+    migrations:
+      orders-pg:
+        flavor: flyway
+        path: ./migrations
+```
+
+* Only the entries named under `migrations` change. The other entries keep their own `migrations`.
+* The entry must set `name`, the database the migrations run against.
+* When the workload has exactly one SQL entry, the value can be the migrations object itself, without the entry id.
+* These stop the run before any service starts, and the message says what to fix: a key that names no entry of the workload, an entry whose database runs no migrations, a `path` that is missing or over the upload limit, and `migrations` on a workload with no `dbBranches`.
+* Services that point at the same entry share one branch, so give them the same `migrations`. `mirrord up` starts them together, and when their migrations differ, one session can end up with another's, as [Schema Migrations](db-branching/migrations.md#how-it-works) describes.
+* A service whose `config_patch` sets `feature.db_branches` to `"*"` or a list of entry ids still gets its `migrations` on those branches. `migrations` is ignored, with a message, for a service that requests no DB branches, whose `config_patch` defines `feature.db_branches` inline, or whose request sets `migrations` itself. The same goes for a request the run drops because the operator can't serve it. When the run drops one because an entry's engine is turned off, the keys of `migrations` are still checked against the entries, but not their files.
+
+A single session asks for the same with `migrations` next to `entries` in `feature.db_branches`, where `copy` can be left out. There a relative `path` resolves against the directory the session runs in:
+
+```json
+{
+  "feature": {
+    "db_branches": {
+      "entries": "*",
+      "migrations": { "orders-pg": { "flavor": "flyway", "path": "./migrations" } }
+    }
+  }
+}
+```
 
 ## Running With DB Branches
 

@@ -641,6 +641,15 @@ pub(crate) enum CliError {
 
     #[error("{0}")]
     #[diagnostic(help(
+        "`migrations` (`feature.db_branches.migrations` in the mirrord config, or \
+         `services.<name>.migrations` in `mirrord-up.yaml`) replaces the migrations of the \
+         workload's SQL `dbBranches` entries on its MirrordSplitConfig. Fix it as the message \
+         above says, or remove it to keep each entry's own migrations."
+    ))]
+    SplitConfigMigrations(String),
+
+    #[error("{0}")]
+    #[diagnostic(help(
         "Request one of the entry's allowed modes in `feature.db_branches.copy.mode`, or drop \
          `copy` to use each entry's own mode. Or ask the MirrordSplitConfig owner to add the mode \
          to the entry's `copy.allowedModes`."
@@ -1576,6 +1585,12 @@ impl From<OperatorApiError> for CliError {
             }
             error @ OperatorApiError::SplitConfigDbBranchEntry { .. } => {
                 Self::SplitConfigDbBranches(error.to_string())
+            }
+            error @ (OperatorApiError::SplitConfigMigrationsEntry { .. }
+            | OperatorApiError::SplitConfigMigrationsNeedEntryId { .. }
+            | OperatorApiError::SplitConfigMigrationsInvalid { .. }
+            | OperatorApiError::SplitConfigMigrationsEntryWithoutName { .. }) => {
+                Self::SplitConfigMigrations(error.to_string())
             }
             OperatorApiError::BranchCopyModeMismatch {
                 branch_id,
