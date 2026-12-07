@@ -22,9 +22,8 @@
 //! While the task is held, the companion decides when its developer is gone. The developer's
 //! `mirrord up` keeps an owner connection to the task, which the sessions-manager marks in the
 //! connection's assignment ([`AssignedConnection::task_owner`]), and reports the local exit
-//! code with [`ClientMessage::ReplacedTaskExit`], which the companion takes from any client
-//! connection. A
-//! task without an owner connection for [`LOST_SESSION_GRACE`] ends with
+//! code with [`ClientMessage::ReplacedTaskExit`] on it. The companion takes the code only from an
+//! owner connection. A task without an owner connection for [`LOST_SESSION_GRACE`] ends with
 //! [`LOST_SESSION_EXIT_CODE`]: counted from when the task was held until the first owner
 //! connection arrives, and from when the last one closed after that. Only owner connections
 //! count. When `mirrord up` is killed without a chance to clean up, the local process and its
@@ -283,13 +282,16 @@ impl AdmissionHandle {
         }
     }
 
-    /// Ends the held task with `code`, if it's the first code reported while held.
+    /// Ends the held task with `code`, if an owner connection reports it as the first code while
+    /// the task is held.
     ///
-    /// Before the task is held, after another code, and after the task ended as lost, the code is
-    /// ignored: a task the developer doesn't own, or no longer can end, must not end with it.
+    /// A code from another connection, before the task is held, after another code, and after the
+    /// task ended as lost is ignored: a task the developer doesn't own, or no longer can end, must
+    /// not end with it.
     pub(crate) fn replaced_task_exit(&self, client_id: ClientId, code: i32) {
         let accepted = self.0.send_if_modified(|clients| {
-            let accepted = clients.held && clients.exit_code.is_none();
+            let accepted =
+                clients.held && clients.exit_code.is_none() && clients.owners.contains(&client_id);
             if accepted {
                 clients.exit_code = Some(code);
             }
@@ -302,8 +304,8 @@ impl AdmissionHandle {
             tracing::debug!(
                 client_id,
                 code,
-                "Ignoring the exit code of a replaced task, since this task isn't held, already \
-                 has one, or ended as lost"
+                "Ignoring the exit code of a replaced task, since the client doesn't own it, or \
+                 the task isn't held, already has one, or ended as lost"
             );
         }
     }
@@ -447,12 +449,16 @@ mod tests {
         assert_eq!(hold.await.unwrap(), LOST_SESSION_EXIT_CODE);
     }
 
-    /// The first code reported while held ends the task, from any client connection.
+    /// The first code an owner connection reports while held ends the task. Other connections
+    /// can't end it.
     #[tokio::test(start_paused = true)]
     async fn a_reported_exit_code_ends_the_task() {
         let (handle, hold) = held().await;
+        let _owner = handle.client_connected(1, true);
+        let _other = handle.client_connected(2, false);
+        handle.replaced_task_exit(2, 5);
         handle.replaced_task_exit(1, 3);
-        handle.replaced_task_exit(2, 4);
+        handle.replaced_task_exit(1, 4);
         assert_eq!(hold.await.unwrap(), 3);
     }
 
