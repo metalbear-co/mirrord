@@ -13,7 +13,7 @@ use mirrord_operator::{
 use mirrord_progress::{Progress, ProgressTracker};
 use tracing::Level;
 
-use crate::{CliError, CliResult, SessionCommand};
+use crate::{CliError, CliResult, SessionCommand, ci::ci_api_key_available};
 
 /// Handles the [`SessionCommand`]s that deal with session management in the operator.
 pub(super) struct SessionCommandHandler {
@@ -51,19 +51,32 @@ impl SessionCommandHandler {
             progress.warning(&warning);
         }
 
+        let ci_api_key = ci_api_key_available()?;
+
         let mut subtask = progress.subtask("checking operator");
         let operator_api =
             match OperatorApi::try_new(&layer_config, &mut NullReporter::default(), &progress)
                 .await?
             {
-                Some(api) => {
-                    api.with_client_certificate(
-                        &mut NullReporter::default(),
-                        &progress,
-                        &layer_config,
-                    )
-                    .await
-                }
+                Some(api) => match &ci_api_key {
+                    Some(key) => {
+                        api.with_ci_api_key(
+                            &mut NullReporter::default(),
+                            &progress,
+                            &layer_config,
+                            key,
+                        )
+                        .await
+                    }
+                    None => {
+                        api.with_client_certificate(
+                            &mut NullReporter::default(),
+                            &progress,
+                            &layer_config,
+                        )
+                        .await
+                    }
+                },
 
                 None => {
                     subtask.failure(Some("operator not found"));
