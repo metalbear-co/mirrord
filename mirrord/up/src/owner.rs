@@ -14,8 +14,9 @@
 //! connection has been open for 30 seconds. Every owner connection registers with the
 //! sessions-manager as the task's owner ([`SessionsManagerConnectInfo::task_owner`]), which marks
 //! it in the companion's assignment, and the companion counts only those, so that the instance's
-//! own connections can't keep the task held once `mirrord up` is gone, whatever way it ended. The owner connection keeps the task held while the instance runs,
-//! and is opened again when it drops.
+//! own connections can't keep the task held once `mirrord up` is gone, whatever way it ended. The
+//! owner connection keeps the task held while the instance runs, and is opened again when it
+//! drops.
 
 use std::{ops::Not, sync::Arc, time::Duration};
 
