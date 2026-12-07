@@ -40,20 +40,27 @@ module.exports = async ({ github, context, core }) => {
   }
   const cleared = reasons.length === 0
 
-  // An approval by the gate stands only for the head commit, while that commit is cleared,
-  // in enforce mode. Every run withdraws the others with the workflow token, so withdrawing
-  // never depends on the app.
   const enforce = process.env.REVIEW_GATE_MODE === 'enforce'
-  const stands = (review) => enforce && cleared && review.commit_id === pr.head.sha
-  const approvals = reviews.filter((review) =>
-    review.user?.login === APPROVER && review.state === 'APPROVED' && review.body?.startsWith(APPROVAL))
-  for (const review of approvals.filter((review) => !stands(review))) {
+  const approve = enforce && cleared
+  const approvals = reviews.filter((review) => review.state === 'APPROVED')
+  // Anyone with write access can edit a review's text, so in enforce mode any approval of an older
+  // commit by the app counts as the gate's.
+  const own = approvals.filter((review) => review.user?.login === APPROVER && (review.body?.startsWith(APPROVAL) || (enforce && review.commit_id !== pr.head.sha)))
+  const withdrawn = own.filter((review) => !approve || review.commit_id !== pr.head.sha)
+  // With the workflow token, so that withdrawing never depends on the app.
+  for (const review of withdrawn) {
     await github.rest.pulls.dismissReview({
       owner, repo, pull_number: number, review_id: review.id,
       message: `${APPROVAL} this approval no longer holds, see the Review gate check.`,
     })
   }
-  if (enforce && cleared && !approvals.some(stands)) core.setOutput('approve', pr.head.sha)
+  // GitHub checks approvals only when a pull request enters the merge queue, so one that the gate
+  // approved and that has no approval left has to be taken out.
+  if (!approve && withdrawn.length === approvals.length && reviews.some((review) => review.user?.login === APPROVER)) {
+    const { node } = await github.graphql('query($id: ID!) { node(id: $id) { ... on PullRequest { isInMergeQueue } } }', { id: pr.node_id })
+    if (node.isInMergeQueue) await github.graphql('mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }', { id: pr.node_id })
+  }
+  if (approve && withdrawn.length === own.length) core.setOutput('approve', pr.head.sha)
 
   // Neutral never blocks a merge. In shadow mode the title is the same for every verdict, so the
   // check steers no reviewer; the verdict is on the details page and in the external id.

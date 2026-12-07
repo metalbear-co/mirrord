@@ -5,8 +5,9 @@
 #
 # The repository variable REVIEW_GATE_MODE selects the mode. Unset or `shadow`: the
 # check only. `enforce`: a cleared pull request is also approved by the cubby-mb app.
-# Every run, in both modes, withdraws an approval by the gate that no longer holds.
-# The gate never merges.
+# Every run, in both modes, withdraws an approval by the gate that no longer holds, and
+# takes a pull request that is left without any out of the merge queue. The gate never
+# merges.
 #
 # The job checks out the script and the policy from the default branch, so a pull
 # request cannot change the rules that judge it, and nothing from the pull request is
@@ -19,8 +20,7 @@ on:
   # Greptile and Qodo sum up each review in a comment.
   issue_comment:
     types: [created, edited, deleted]
-  # What else can change the verdict. Entering the merge queue starts a last check, though the
-  # merge does not wait for it.
+  # What else can change the verdict, and a last check on entering the merge queue.
   pull_request:
     types: [synchronize, edited, labeled, converted_to_draft, ready_for_review, reopened, enqueued]
   pull_request_review:
@@ -29,7 +29,7 @@ on:
     types: [edited, deleted]
 
 permissions:
-  contents: read
+  contents: write # to take a pull request out of the merge queue
   checks: write
   issues: read
   pull-requests: write
@@ -61,8 +61,7 @@ jobs:
           retries: 3
           script: await require('./.github/scripts/review-gate.js')({ github, context, core })
 
-      # The gate step sets `approve` to the head commit only in enforce mode, for a cleared
-      # pull request it has not approved yet. The app's token exists only in these two steps.
+      # The app's token exists only in these two steps, and only when there is a commit to approve.
       - id: app
         if: steps.gate.outputs.approve
         uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3.0.0
