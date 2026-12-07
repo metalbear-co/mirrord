@@ -25,6 +25,7 @@ mirrord-remote-layer-protocol.workspace = true
 mirrord-sessions-manager-client.workspace = true
 
 futures.workspace = true
+http.workspace = true
 itertools.workspace = true
 json-patch.workspace = true
 k8s-openapi.workspace = true
