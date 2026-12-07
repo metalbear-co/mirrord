@@ -1,7 +1,7 @@
 # Review gate: reports as a neutral "Review gate" check whether a pull request
 # qualifies for approval on the AI reviews alone. The rules are in
-# .github/scripts/review-gate.js and the policy (limits and protected paths) in
-# .github/review-gate.json.
+# .github/scripts/review-gate.js and the policy (limits, contributors and protected
+# paths) in .github/review-gate.json.
 #
 # The repository variable REVIEW_GATE_MODE selects the mode. Unset or `shadow`: the
 # check only. `enforce`: a cleared pull request is also approved by the cubby-mb app.
