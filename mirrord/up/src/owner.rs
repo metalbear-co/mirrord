@@ -23,7 +23,9 @@ use std::{ops::Not, sync::Arc, time::Duration};
 use futures::{SinkExt, StreamExt};
 use mirrord_operator_websocket::connection::{OperatorConnection, OperatorConnectionError};
 use mirrord_protocol::{ClientMessage, DaemonMessage, codec::REPLACED_TASK_EXIT_VERSION};
-use mirrord_remote_layer_protocol::{LOST_SESSION_EXIT_CODE, OWNER_PING_INTERVAL};
+use mirrord_remote_layer_protocol::{
+    LOST_SESSION_EXIT_CODE, LOST_SESSION_GRACE, OWNER_PING_INTERVAL,
+};
 use mirrord_sessions_manager_client::{
     IntproxyClient, OperatorTransport, ReplicaId, ServiceScope, SessionsManagerClientError,
     SessionsManagerConnectInfo,
@@ -34,11 +36,6 @@ use tokio::{
     task::JoinHandle,
     time::{Instant, MissedTickBehavior},
 };
-
-/// How long an owner connection is tried when it's first opened, how long a dropped one is tried
-/// to be opened again, and how long an exit code is tried to be delivered: as long as the
-/// companion keeps a held task without an owner connection. Past it, the task has ended as lost.
-const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The first pause between two attempts to open an owner connection, and the pause between two
 /// attempts to deliver an exit code.
@@ -230,7 +227,7 @@ impl Link {
 ///
 /// Reports on `opened_tx` once the first connection is open. When it can't be opened, no instance
 /// starts, and the companion ends the task as lost. Once open, a connection that drops is opened
-/// again for up to [`OPEN_TIMEOUT`], the companion's grace for a task without an owner
+/// again for up to [`LOST_SESSION_GRACE`], the companion's grace for a task without an owner
 /// connection. When that passes, or the operator says the task is gone, the task has ended as
 /// lost, and this returns without a code, which has the supervision stop the task's instance.
 async fn own(
@@ -250,7 +247,7 @@ async fn own(
             return;
         }
     };
-    let link = match open(&client, Instant::now() + OPEN_TIMEOUT).await {
+    let link = match open(&client, Instant::now() + LOST_SESSION_GRACE).await {
         Ok(link) => link,
         Err(error) => {
             eprintln!(
@@ -274,7 +271,7 @@ async fn own(
                     }
                     return;
                 }
-                reopened = open(&client, dropped_at + OPEN_TIMEOUT) => match reopened {
+                reopened = open(&client, dropped_at + LOST_SESSION_GRACE) => match reopened {
                     Ok(reopened) => {
                         println!("{name}: reconnected to the task");
                         link = Some(reopened);
@@ -292,7 +289,7 @@ async fn own(
                             "{name}: the task was lost, as the connection to it didn't come back \
                              within {} seconds, so its local process, if it started, is \
                              stopped: {error}",
-                            OPEN_TIMEOUT.as_secs()
+                            LOST_SESSION_GRACE.as_secs()
                         );
                         return;
                     }
@@ -353,15 +350,15 @@ async fn keep_alive(link: &mut Link, exit_rx: &mut oneshot::Receiver<i32>) -> Ev
 }
 
 /// Delivers the instance's exit code to the task, on `link` or on connections opened for it,
-/// until the companion confirms it or [`OPEN_TIMEOUT`] passes. Sending a code again is safe: the
-/// companion keeps the first one it receives.
+/// until the companion confirms it or [`LOST_SESSION_GRACE`] passes. Sending a code again is safe:
+/// the companion keeps the first one it receives.
 async fn deliver(
     mut link: Option<Link>,
     code: i32,
     client: &IntproxyClient<OperatorTransport>,
     name: &str,
 ) {
-    let deadline = Instant::now() + OPEN_TIMEOUT;
+    let deadline = Instant::now() + LOST_SESSION_GRACE;
     loop {
         let current = match link.take() {
             Some(current) => current,
