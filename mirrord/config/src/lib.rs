@@ -162,6 +162,20 @@ pub const MIRRORD_LAYER_CRASH_MONITOR_ADDR: &str = "MIRRORD_LAYER_CRASH_MONITOR_
 /// a crash keeps the bundle.
 pub const MIRRORD_CRASH_EPHEMERAL_DIR: &str = "MIRRORD_CRASH_EPHEMERAL_DIR";
 
+/// Default value of [`LayerConfig::skip_sip`].
+///
+/// Keep the list in the field's documentation in sync with this one.
+const DEFAULT_SKIP_SIP: &[&str] = &[
+    "git",
+    "/usr/sbin/networksetup",
+    "/usr/bin/pbcopy",
+    "/usr/bin/pbpaste",
+    "/usr/bin/codesign",
+    "/usr/sbin/kextstat",
+    "/usr/bin/kmutil",
+    "/usr/bin/profiles",
+];
+
 /// # Getting Started
 ///
 /// mirrord allows for a high degree of customization when it comes to which features you want to
@@ -567,7 +581,7 @@ pub struct LayerConfig {
 
     /// ## use_proxy {#root-use_proxy}
     ///
-    /// When disabled, mirrord will remove `HTTP[S]_PROXY` env variables before
+    /// When disabled, mirrord will remove `HTTP[S]_PROXY` and `ALL_PROXY` env variables before
     /// doing any network requests. This is useful when the system sets a proxy
     /// but you don't want mirrord to use it.
     /// This also applies to the mirrord process (as it just removes the env).
@@ -586,11 +600,13 @@ pub struct LayerConfig {
     /// When patching is skipped, mirrord will no longer be able to load into
     /// the process and its child processes.
     ///
-    /// Defaults to `{ "skip_sip": "git" }`
+    /// Defaults to `{ "skip_sip": ["git", "/usr/sbin/networksetup", "/usr/bin/pbcopy",
+    /// "/usr/bin/pbpaste", "/usr/bin/codesign", "/usr/sbin/kextstat", "/usr/bin/kmutil",
+    /// "/usr/bin/profiles"] }`
     ///
     /// When specified, the given value will replace the default list rather than
     /// being added to.
-    #[config(env = "MIRRORD_SKIP_SIP", default = VecOrSingle::Single("git".to_owned()), plan = Oss)]
+    #[config(env = "MIRRORD_SKIP_SIP", default = DEFAULT_SKIP_SIP.iter().map(ToString::to_string).collect::<Vec<_>>(), plan = Oss)]
     pub skip_sip: VecOrSingle<String>,
 
     /// ## startup_retry {#root-startup_retry}
