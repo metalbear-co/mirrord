@@ -415,7 +415,7 @@ spec:
 
 The template can use these placeholders:
 
-* `{{RANDOM}}` (required) - random alphabetic characters, so that every split and session gets a queue of its own. From mirrord operator `3.241.0`, a template without it is rejected, because an ended session's queue stays until Azure removes it, and the next session could not create its own queue with the same name. Add `{{RANDOM}}` to such a template before you upgrade.
+* `{{RANDOM}}` (required) - random alphabetic characters, so that every split and session gets a queue of its own. From mirrord operator `3.242.0`, a template without it is rejected, because an ended session's queue stays until Azure removes it, and the next session could not create its own queue with the same name. Add `{{RANDOM}}` to such a template before you upgrade.
 * `{{FALLBACK}}` - resolves to `-main-` for the fallback queue or `-` for user queues.
 * `{{ORIGINAL}}` - name of the original queue being split.
 
@@ -429,14 +429,14 @@ In the Topic/Subscription model, the operator creates one subscription on your t
 2. When the session ends, the operator sets its `AutoDeleteOnIdle` to 5 minutes (the Azure minimum). If the session ended uncleanly, the operator does the same when it recovers.
 3. Azure removes it about 5 minutes after the last client activity. Every receive counts as activity, so an app that still reads it after the session ended keeps it until the app stops.
 4. Whenever a split starts or a session joins one, the operator also looks through the Service Bus namespace for leftovers it no longer tracks:
-   * `mirrord-s-*` subscriptions older than a minute that accept every message, which is how frameworks like MassTransit and NServiceBus recreate a subscription they could not find, or that have no rule left. They lose the accept-all rule and get the 5-minute expiry.
-   * the subscriptions and temporary queues it created itself. It recognizes them by the `UserMetadata` it writes on them, `mirrord-operator cluster=<id> operator=<marker>`, and gives them the 5-minute expiry.
+   * `mirrord-s-*` subscriptions older than a minute that accept every message and lack the operator's own `mirrord-session` rule, which is how frameworks like MassTransit and NServiceBus recreate a subscription they could not find, or that have no rule left. They lose the accept-all rule and get the 5-minute expiry.
+   * the subscriptions and temporary queues it created itself. It recognizes them by the `UserMetadata` it writes on them, `mirrord-operator cluster=<id> operator=<marker>`. A subscription among them loses an accept-all rule its app brought back, and each gets the 5-minute expiry.
 
    The operator's `mirrord-ingest-*` subscriptions carry the same `UserMetadata`, but the operator does not look through them: one that a running split reads looks the same as one left behind. It leaves alone anything another operator marked, since that may be one of its live sessions. That includes leftovers of an operator that no longer runs while the Service Bus namespace stays, such as one on a replaced cluster or one reinstalled with a different `OPERATOR_ISOLATION_MARKER`. Delete those by hand.
 
 The operator sets an expiry instead of deleting, because a framework that is still running would recreate a missing subscription or queue with its own long expiry, outside anything the operator tracks.
 
-Operator releases up to 3.240.0 did not write the `UserMetadata`, so of the subscriptions and queues they left the operator only cleans up the `mirrord-s-*` subscriptions that accept every message or have no rule. Delete the others by hand once.
+Operator releases up to 3.241.0 did not write the `UserMetadata`, so of the subscriptions and queues they left the operator only cleans up the `mirrord-s-*` subscriptions that accept every message without the `mirrord-session` rule, or that have no rule. Delete the others by hand once, including subscriptions that carry both the `mirrord-session` rule and an accept-all rule.
 {% endstep %}
 {% endstepper %}
 
@@ -539,6 +539,6 @@ A queue, topic, or subscription that doesn't exist in the namespace the `Mirrord
 
 ### Temporary queues are not being cleaned up
 
-After all splitting sessions end, the operator deletes the shared temporary queues and gives each session's queue the 5-minute expiry described in [Temporary subscription and queue cleanup](#temporary-subscription-and-queue-cleanup), so a session queue lasts until 5 minutes after the last app reading it stops. A shared queue that target pods may still read gets the same expiry instead of a delete. If queues linger longer, check that the operator has `Manage` rights on the Service Bus namespace and that the operator pod is running. Queues left by operator releases up to 3.240.0 carry no `UserMetadata`, so the operator does not clean them up; delete them by hand once. You can also set `drainTimeout` in the `MirrordSplitConfig` to control how long fallback queues are kept alive after sessions end. For a queue or subscription that requires sessions, the operator waits until it can read the message counts and they are zero. If it can't read them for 10 minutes, it logs `Could not read the message counts of an Azure Service Bus queue that requires sessions` (or `subscription`) and tears the split down anyway, deleting a temporary queue with any messages left in it.
+After all splitting sessions end, the operator deletes the shared temporary queues and gives each session's queue the 5-minute expiry described in [Temporary subscription and queue cleanup](#temporary-subscription-and-queue-cleanup), so a session queue lasts until 5 minutes after the last app reading it stops. A shared queue that target pods may still read gets the same expiry instead of a delete. If queues linger longer, check that the operator has `Manage` rights on the Service Bus namespace and that the operator pod is running. Queues left by operator releases up to 3.241.0 carry no `UserMetadata`, so the operator does not clean them up; delete them by hand once. You can also set `drainTimeout` in the `MirrordSplitConfig` to control how long fallback queues are kept alive after sessions end. For a queue or subscription that requires sessions, the operator waits until it can read the message counts and they are zero. If it can't read them for 10 minutes, it logs `Could not read the message counts of an Azure Service Bus queue that requires sessions` (or `subscription`) and tears the split down anyway, deleting a temporary queue with any messages left in it.
 
 For compatibility with older operator releases and the legacy `containers` spelling, see [Selecting Containers](../queue-splitting.md#selecting-containers).
