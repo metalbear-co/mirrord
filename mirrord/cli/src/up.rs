@@ -535,7 +535,8 @@ async fn open_task_watch(
 
 /// A transport to the operator that builds its client again for every request, as the intproxy
 /// does when it reconnects. Under `login_url`, each client reads that login from the store, so a
-/// watch that reconnects after its token expired uses the token of a later `mirrord login`.
+/// watch that reconnects after its token expired uses the token of a later `mirrord login`. A
+/// client that can't be built for about 70 s ends the watch, and the run with it.
 fn login_transport(config: &LayerConfig, login_url: Option<&str>) -> OperatorTransport {
     let config = Arc::new(config.clone());
     let login_url = login_url.map(Arc::<str>::from);
