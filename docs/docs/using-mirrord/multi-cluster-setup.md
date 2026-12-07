@@ -578,7 +578,7 @@ The chart creates two ClusterRoles (permission definitions):
 | ClusterRole | What it allows | Where it's granted |
 |-------------|---------------|-------------------|
 | `mirrord-operator-envoy` | General operations: listing targets, managing parent sessions, syncing database branches, reading pods/deployments, health checks | All member clusters |
-| `mirrord-operator-envoy-remote` | Creating and managing child sessions | Member clusters only (not Primary) |
+| `mirrord-operator-envoy-remote` | Creating and managing child sessions, and passing `mirrord preview sync` and `mirrord preview wake` on to the clusters that run the preview | Member clusters only (not Primary) |
 
 These multi-cluster roles are separate from the Operator API roles used by mirrord clients. Interactive users are usually bound to `mirrord-operator-user`, while CI runner identities for machine sessions such as `mirrord ci` and `mirrord preview` should be bound to the CI-specific `mirrord-operator-ci` role.
 
