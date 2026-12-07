@@ -69,7 +69,7 @@ module.exports = async ({ github, context, core }) => {
   // Neutral never blocks a merge. In shadow mode the title is the same for every verdict, so the
   // check steers no reviewer; the verdict is on the details page and in the external id.
   await github.rest.checks.create({
-    owner, repo, name: 'Review gate', head_sha: pr.head.sha, status: 'completed', conclusion: 'neutral',
+    owner, repo, name: 'Review gate', head_sha: pr.head.sha, conclusion: 'neutral',
     external_id: `pr=${number};cleared=${cleared ? 1 : 0}`,
     output: {
       title: !enforce ? 'shadow mode, see details' : cleared ? 'cleared on the AI reviews' : 'needs a human review',
@@ -90,7 +90,7 @@ async function collect(github, { owner, repo, pr }) {
   const all = (method, params) => github.paginate(method, { owner, repo, per_page: 100, ...params })
   const { repository: { pullRequest: { commits, comments, reviewThreads, changeRequests } } } = await github.graphql(
     `query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-      commits(first: 100) { totalCount nodes { commit { authors(first: 100) { totalCount nodes { user { login } } } } } }
+      commits(first: 100) { totalCount nodes { commit { message authors(first: 100) { totalCount nodes { email user { login } } } } } }
       comments(first: 100) { totalCount nodes { ...text } }
       reviewThreads(first: 100) { totalCount nodes { comments(first: 1) { nodes { ...text } } } }
       changeRequests: reviews(states: CHANGES_REQUESTED) { totalCount }
@@ -113,11 +113,14 @@ async function collect(github, { owner, repo, pr }) {
   const credited = commits.nodes.flatMap(({ commit }) => commit.authors.nodes.map(({ user }) => user?.login).filter((login, i) => i === 0 || !AI.test(login)))
   const canWrite = async (username) => username && ['admin', 'write'].includes((await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username })).data.permission)
   const files = await all(github.rest.pulls.listFiles, { pull_number: pr.number })
-  // GitHub caps how much it lists.
+  // GitHub caps how much it lists, and lists a co-author only if the last paragraph of the commit's
+  // message names them.
   const whole = ({ totalCount, nodes }) => nodes.length === totalCount
+  const unlisted = ({ commit: { message, authors } }) => message.match(/co-authored-by:.*/gi)?.some((line) => !authors.nodes.some(({ email }) => line.includes(email)))
   return {
     pr,
-    complete: [commits, comments, reviewThreads, ...commits.nodes.map(({ commit }) => commit.authors), ...byBots.map(({ edits }) => edits)].every(whole) && files.length === pr.changed_files,
+    complete: [commits, comments, reviewThreads, ...commits.nodes.map(({ commit }) => commit.authors), ...byBots.map(({ edits }) => edits)].every(whole)
+      && !commits.nodes.some(unlisted) && files.length === pr.changed_files,
     tampered: byBots.some(({ author, edits }) => edits.nodes.some(({ editor }) => editor?.login !== author.login)),
     authorsCanWrite: (await Promise.all([...new Set([pr.user.login, ...credited])].map(canWrite))).every(Boolean),
     // Closing a pull request and opening another from the same branch would start its history over.
@@ -172,7 +175,7 @@ function judge({ pr, complete, tampered, authorsCanWrite, abandoned, changesRequ
     // A bot that dismisses an approval is the gate.
     [changesRequested || happened('review_dismissed', (e) => e.actor?.type !== 'Bot' || e.dismissed_review.state !== 'approved'), 'someone requested changes or dismissed a review'],
     [tampered || happened('comment_deleted'), 'someone deleted a comment on it or edited one by the bots'],
-    [!complete, 'GitHub did not list all of its commits, files and comments'],
+    [!complete, 'GitHub did not list all of its commits, their authors, files and comments'],
     [touched.length, `it touches protected paths: ${touched.join(', ')}`],
     // A renamed binary looks the same to the API whether or not its content changed.
     [files.some((f) => f.patch === undefined), 'GitHub shows no diff for one of its files: a binary, a rename or a very large change'],
