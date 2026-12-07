@@ -355,7 +355,8 @@ impl PodField {
 }
 
 /// Prints the full detail of a single split: a key/value summary, then a table
-/// each for the requested filters, the resolved queues, and the target pods.
+/// each for the requested filters, the resolved queues, the temporary queues and
+/// the target pods, and a held queues table when something is held.
 fn print_detail(split: &QueueSplit) {
     let status = split.status.as_ref();
 

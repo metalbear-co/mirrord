@@ -293,9 +293,9 @@ fn held_queue_warnings(
 }
 
 /// Warning printed when the operator has paused a task queue, from every report of that hold:
-/// each full queue with `owner` saying whose it is, see [`full_queue_owner`], and the earliest
-/// start time. An operator that does not say when the hold started leaves the time out. `None`
-/// when there is no report.
+/// the earliest start time, then the full queues after `full:`, grouped by whose they are (see
+/// [`full_queue_owner`]). An operator that does not say when the hold started leaves the time
+/// out. `None` when there is no report.
 fn held_queue_warning(waits: &[(&QueueSplitHeldQueue, String)]) -> Option<String> {
     let (held, _) = waits.first()?;
     let since = waits
@@ -312,7 +312,6 @@ fn held_queue_warning(waits: &[(&QueueSplitHeldQueue, String)]) -> Option<String
             .or_default()
             .insert(held.full_queue.as_str());
     }
-    let several = by_owner.len() > 1 || by_owner.values().any(|queues| queues.len() > 1);
     let full = by_owner
         .iter()
         .map(|(owner, queues)| {
@@ -324,17 +323,11 @@ fn held_queue_warning(waits: &[(&QueueSplitHeldQueue, String)]) -> Option<String
             format!("{owner} ({queues})")
         })
         .collect::<Vec<_>>()
-        .join(" and ");
-    let (buffers, are, room) = if several {
-        ("buffers", "are", "those buffers have")
-    } else {
-        ("buffer", "is", "that buffer has")
-    };
+        .join(", ");
 
     Some(format!(
-        "Temporal task queue `{queue}` is paused for {kind} tasks{since}: the {buffers} of \
-         {full} {are} full, so no session on this task queue gets new {kind} tasks until \
-         {room} room again",
+        "Temporal task queue `{queue}` is paused for {kind} tasks{since}, so no session on it \
+         gets new {kind} tasks; full: {full}",
         queue = held.queue,
         kind = held.task_kind,
     ))
@@ -344,8 +337,11 @@ fn held_queue_warning(waits: &[(&QueueSplitHeldQueue, String)]) -> Option<String
 /// take tasks: the deployed workload, their own session, or another session. The queue is one
 /// of the `tmpQueues` of a split on the same target as `holder`, the split that reports the
 /// hold, and its `scope` and the split's session say whose it is. Splits on other targets are
-/// skipped, since a custom name template can give their queues the same name. A queue no listed
-/// split names (its session ended between the two reads) is described by name.
+/// skipped, since a custom name template can give their queues the same name. The first split
+/// on the target that names the queue wins: the default Temporal template puts `RANDOM` in
+/// every name, but a custom one does not have to, so two sessions on one target can share a
+/// session queue name and the warning can then name the wrong session. A queue no listed split
+/// names (its session ended between the two reads) is described by name.
 fn full_queue_owner(
     held: &QueueSplitHeldQueue,
     holder: &QueueSplitSpec,
@@ -776,9 +772,8 @@ mod tests {
         assert_eq!(
             workflow,
             "Temporal task queue `order-checkout` is paused for workflow tasks since \
-             2026-11-28T10:15:02Z: the buffer of the queue the deployed workload reads from \
-             (`mirrord-tmp-a-main-order-checkout`) is full, so no session on this task queue \
-             gets new workflow tasks until that buffer has room again"
+             2026-11-28T10:15:02Z, so no session on it gets new workflow tasks; full: the queue \
+             the deployed workload reads from (`mirrord-tmp-a-main-order-checkout`)"
         );
         let activity = warning(&warnings, "activity");
         assert!(
@@ -845,18 +840,16 @@ mod tests {
         assert_eq!(
             warning(&warnings, "workflow"),
             "Temporal task queue `order-checkout` is paused for workflow tasks since \
-             2026-11-28T10:15:02Z: the buffers of the queue the deployed workload reads from \
-             (`mirrord-tmp-east-order-checkout`, `mirrord-tmp-west-order-checkout`) are full, so \
-             no session on this task queue gets new workflow tasks until those buffers have \
-             room again"
+             2026-11-28T10:15:02Z, so no session on it gets new workflow tasks; full: the queue \
+             the deployed workload reads from (`mirrord-tmp-east-order-checkout`, \
+             `mirrord-tmp-west-order-checkout`)"
         );
         assert_eq!(
             warning(&warnings, "activity"),
             "Temporal task queue `order-checkout` is paused for activity tasks since \
-             2026-11-28T10:15:02Z: the buffers of a virtual task queue \
-             (`mirrord-tmp-north-order-checkout`) and the queue of session C3D4 of colleague \
-             (`mirrord-tmp-c3d4-order-checkout`) are full, so no session on this task queue \
-             gets new activity tasks until those buffers have room again"
+             2026-11-28T10:15:02Z, so no session on it gets new activity tasks; full: a virtual \
+             task queue (`mirrord-tmp-north-order-checkout`), the queue of session C3D4 of \
+             colleague (`mirrord-tmp-c3d4-order-checkout`)"
         );
     }
 
