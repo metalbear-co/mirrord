@@ -5,7 +5,6 @@ use std::{
     io::{ErrorKind, IsTerminal},
     ops::Not,
     sync::Arc,
-    time::Duration,
 };
 
 use futures::StreamExt;
@@ -530,14 +529,9 @@ async fn open_task_watch(
         service: service.service_name.clone(),
         error: Box::new(error),
     })?;
-    let owners = service.replace_task.then(|| {
-        TaskOwners::new(
-            transport,
-            scope,
-            session_id.clone(),
-            Duration::from_secs(config.internal_proxy.ping_interval.max(1)),
-        )
-    });
+    let owners = service
+        .replace_task
+        .then(|| TaskOwners::new(transport, scope, session_id.clone()));
 
     Ok(TaskWatch {
         tasks: watcher.into_stream().boxed(),
