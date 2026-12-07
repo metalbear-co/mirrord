@@ -284,7 +284,7 @@ If the user has the mirrord-config skill, point them there for the full mirrord.
 - [ ] Each queue has `id`, `kind: kafka`, a `clientConfig` (or `spec.clientConfigs.kafka`), and `appConfig.topic`.
 - [ ] Each queue has **exactly one** of `appConfig.groupId` or `appConfig.appId`, and each resolves to one value.
 - [ ] `kind` (targetRef) is one of `Deployment`, `StatefulSet`, `Rollout`.
-- [ ] Topic IDs are unique (object form) and match the IDs used in mirrord.json. A topic resolved by `appConfig.topic` isn't also split under a different queue entry.
+- [ ] Topic IDs are unique (object form) and match the IDs used in mirrord.json. A topic that `appConfig.topic` resolves to under two queue entries is in different consumer groups, each reading it from its own env var (operator/chart **3.241.0+**); a shared topic in one consumer group, or one an entry reads from a mounted file, fails the session with a 400 from operator **3.242.0**.
 
 ### Cross-reference checks
 - [ ] Each queue's `clientConfig` resolves to a `MirrordPropertyList`, looked up in the target's namespace first, then the operator's namespace (operator **3.191.0+**) — or, as a final legacy fallback, a `MirrordKafkaClientConfig` of that name in the operator namespace.
