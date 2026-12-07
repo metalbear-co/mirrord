@@ -401,6 +401,13 @@ async fn deliver(
 /// at once, the companion included, often before the last pong is out. The sessions-manager then
 /// closes this side of the room with its `peer-left` close, which [`OperatorConnection`] reports
 /// as the end of the stream.
+///
+/// The same close also comes when the companion's own connection to the sessions-manager breaks
+/// before the companion read the code. The code is then lost, and the task ends with
+/// [`LOST_SESSION_EXIT_CODE`] after the companion's grace. Telling the two apart would need the
+/// companion to confirm the code before it ends the task. In the other direction, an error that
+/// ends a connection after the companion took the code makes the code go out again, which the
+/// companion ignores, and can end in a failure message for a code that arrived.
 async fn report(mut link: Link, code: i32) -> Result<(), ReportError> {
     // The sends are under the timeout too: a stalled connection can block a write.
     tokio::time::timeout(CONFIRM_TIMEOUT, async {
