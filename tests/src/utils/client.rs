@@ -1,9 +1,20 @@
-use std::sync::Once;
+use std::{sync::Once, time::Duration};
 
-use kube::{Client, Config};
+use kube::{client::ClientBuilder, Client, Config};
 use rstest::fixture;
+use tower::timeout::TimeoutLayer;
 
 static CRYPTO_PROVIDER_INSTALLED: Once = Once::new();
+
+/// How long one API request of the [`kube_client`] fixture may take to answer. The API server
+/// gives up on a request after a minute of its own, so a request still unanswered then means the
+/// connection or the server is gone, and failing it fails the wait that made it instead of
+/// holding the test until the runner kills it.
+///
+/// The bound covers the response head only, so streams that stay open for the rest of the test
+/// (watches, logs with `follow`, exec and port-forward upgrades) are not cut by it. That is also
+/// why it is not [`Config::read_timeout`], which would cut them.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A kube [`Client`] bundled with the [`Config`] it was created from.
 ///
@@ -20,6 +31,14 @@ pub struct KubeClient {
 }
 
 impl KubeClient {
+    /// Bundles `client` with the `config` it was built from.
+    ///
+    /// `config` is what [`ResourceGuard`](crate::utils::resource_guard::ResourceGuard) deleters
+    /// rebuild their own client from, so layers added to `client` don't reach them.
+    pub fn new(client: Client, config: Config) -> Self {
+        Self { client, config }
+    }
+
     pub fn get_client(&self) -> Client {
         self.client.clone()
     }
@@ -66,5 +85,9 @@ pub async fn kube_client() -> KubeClient {
 
     let mut config = Config::infer().await.unwrap();
     config.accept_invalid_certs = true;
-    KubeClient::try_from(config).unwrap()
+    let client = ClientBuilder::try_from(config.clone())
+        .unwrap()
+        .with_layer(&TimeoutLayer::new(REQUEST_TIMEOUT))
+        .build();
+    KubeClient::new(client, config)
 }
