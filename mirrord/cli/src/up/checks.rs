@@ -19,7 +19,8 @@ use mirrord_analytics::NullReporter;
 use mirrord_config::{
     LayerConfig,
     feature::database_branches::{
-        DatabaseBranchConfig, DatabaseBranchEngine, DatabaseBranchesConfig,
+        DatabaseBranchConfig, DatabaseBranchEngine, DatabaseBranchesConfig, SplitConfigRequest,
+        SqlBranchMigrationsConfig,
     },
     target::Target,
 };
@@ -28,7 +29,10 @@ use mirrord_operator::{
         NoClientCert, OperatorApi,
         error::OperatorApiError,
         required_branching_feature,
-        split_config_branches::{apply_resolved_entries, entry_copy_modes},
+        split_config_branches::{
+            MigrationPaths, apply_resolved_entries, check_migrations_path, entries_with_migrations,
+            entry_copy_modes,
+        },
     },
     crd::NewOperatorFeature,
 };
@@ -112,13 +116,65 @@ fn drop_or_fail(service: &mut SubprocessCfg, reason: Unservable) -> Result<(), U
         "{}: {reason}, running against the source DB",
         service.service_name
     );
-    service.config.feature.db_branches = DatabaseBranchesConfig::default();
+    drop_request(service);
     Ok(())
 }
 
-/// Looks up the operator of every service that requests DB branching or splits queues, once per
-/// [`OperatorKey`]. An operator the config requires (`operator: true`) but that can't be used
-/// stops the run with the error the session would give.
+/// Whether `service` defines inline branches with a local migrations `path`, which
+/// [`check_db_branches`] reads when the service has a usable operator.
+fn has_local_inline_migrations(service: &SubprocessCfg) -> bool {
+    service
+        .config
+        .feature
+        .db_branches
+        .inline()
+        .iter()
+        .any(|entry| {
+            entry
+                .migrations()
+                .and_then(SqlBranchMigrationsConfig::path)
+                .is_some()
+        })
+}
+
+/// Where `service`'s session resolves a relative migrations `path`: its `run.directory`, or the
+/// directory `mirrord up` runs in, which is where this check runs too. A service with a
+/// `pre_command` leaves relative ones to the session, since that command may create them.
+fn migration_paths(service: &SubprocessCfg) -> MigrationPaths<'_> {
+    if service.run.pre_command.is_empty().not() {
+        return MigrationPaths::AbsoluteOnly;
+    }
+    service
+        .run
+        .directory
+        .as_deref()
+        .map_or(MigrationPaths::CurrentDirectory, MigrationPaths::RelativeTo)
+}
+
+/// Drops the service's DB branch request, saying so when it carried the service's own
+/// `migrations`, which go with it.
+fn drop_request(service: &mut SubprocessCfg) {
+    if let Some(ignored) = drop_db_branches(&mut service.config.feature.db_branches) {
+        println!("{}: {ignored}", service.service_name);
+    }
+}
+
+/// Drops a DB branch request, returning what to tell the user when it carried the service's own
+/// `migrations`, which go with it. `mirrord up`, `mirrord preview up` and `mirrord preview sync`
+/// drop requests their operator can't serve this way.
+pub(crate) fn drop_db_branches(db_branches: &mut DatabaseBranchesConfig) -> Option<&'static str> {
+    let had_migrations = db_branches
+        .split_config_request()
+        .and_then(SplitConfigRequest::migrations)
+        .is_some();
+    *db_branches = DatabaseBranchesConfig::default();
+    had_migrations.then_some("`migrations` is ignored, the service gets no DB branches")
+}
+
+/// Looks up the operator of every service that requests DB branching, has inline branches with
+/// local migrations to read, or splits queues, once per [`OperatorKey`]. An operator the config
+/// requires (`operator: true`) but that can't be used stops the run with the error the session
+/// would give.
 pub(super) async fn usable_operators(services: &[SubprocessCfg]) -> Result<Operators, UpCliError> {
     let lookups = services
         .iter()
@@ -129,6 +185,7 @@ pub(super) async fn usable_operators(services: &[SubprocessCfg]) -> Result<Opera
                 .db_branches
                 .split_config_request()
                 .is_some()
+                || has_local_inline_migrations(service)
                 || service.queues_origin != RequestOrigin::Config
         })
         .unique_by(|service| operator_key(&service.config))
@@ -310,7 +367,8 @@ pub(crate) struct CopyModeConflict {
 /// run, naming the mode to change.
 ///
 /// Services that define their branches inline (e.g. through `config_patch`) have nothing to look
-/// up; they are only announced.
+/// up; their migrations `path`s are read when they have a usable operator (relative ones not
+/// after a `pre_command`), and they are announced.
 ///
 /// Returns the services that requested DB branching: those asking the operator, including those
 /// that got no entries, and those with inline branches.
@@ -340,17 +398,35 @@ pub(super) async fn check_db_branches(
                     "{}: {DEFAULT_DB_BRANCHES_UNSUPPORTED}",
                     service.service_name
                 );
-                service.config.feature.db_branches = DatabaseBranchesConfig::default();
+                drop_request(service);
             }
             _ => {}
         }
     }
 
-    let inline = services
+    // Inline entries (a `config_patch` can define them) look nothing up, so their migrations
+    // `path` is read here, before any session starts, and not only when their session starts
+    // (see `migration_paths` for a service with a `pre_command`). A session without a usable
+    // operator runs without its inline branches, so it isn't held to them.
+    let mut inline = Vec::new();
+    for service in services
         .iter()
         .filter(|service| service.config.feature.db_branches.inline().is_empty().not())
-        .map(|service| service.service_name.clone())
-        .collect::<Vec<_>>();
+    {
+        if has_local_inline_migrations(service)
+            && matches!(apis.get(&operator_key(&service.config)), Some(Ok(_)))
+        {
+            for entry in service.config.feature.db_branches.inline() {
+                check_migrations_path(entry, migration_paths(service)).map_err(|error| {
+                    UpCliError::DbBranches {
+                        service: service.service_name.clone(),
+                        error: Box::new(error.into()),
+                    }
+                })?;
+            }
+        }
+        inline.push(service.service_name.clone());
+    }
     // Every service still asking, with its request and the operator to ask: a required operator
     // that can't be used has failed the run above, and a missing optional one dropped the request.
     let requesting = services
@@ -390,10 +466,7 @@ pub(super) async fn check_db_branches(
             let response = api
                 .lookup_split_config_db_branches(&service.config, request)
                 .await?;
-            // The session applies the answer to its config the same way. Applied to a copy
-            // here, it rejects what the session would (e.g. an env override clashing with a
-            // branch's connection variable), before any session starts.
-            let (resolved, _) = apply_resolved_entries(&mut service.config.clone(), &response)?;
+            let resolved = entries_with_migrations(&response, &service.config)?;
             Ok::<_, OperatorApiError>((response, resolved))
         }
     }))
@@ -488,6 +561,22 @@ pub(super) async fn check_db_branches(
             drop_or_fail(service, Unservable::Unsupported(feature))?;
             continue;
         }
+
+        // The session applies the answer to its config the same way. Applied to a copy here, it
+        // rejects what the session would (an env override clashing with a branch's connection
+        // variable, the service's own `migrations`), before any session starts. It runs after
+        // the drop above, so the files of a dropped request's `migrations` are not read. Their
+        // keys were checked in the lookup.
+        apply_resolved_entries(
+            &mut service.config.clone(),
+            &response,
+            &resolved,
+            migration_paths(service),
+        )
+        .map_err(|error| UpCliError::DbBranches {
+            service: service.service_name.clone(),
+            error: Box::new(error.into()),
+        })?;
 
         let cluster = api.cluster_url();
         branch_modes.add(
