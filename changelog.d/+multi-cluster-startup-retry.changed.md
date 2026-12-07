@@ -1,0 +1,1 @@
+With a multi-cluster mirrord Operator, the primary cluster's operator retries the connects it makes for your session to each cluster's operator as your `startup_retry` config says, within limits of its own. This needs an operator release that reads the setting.
