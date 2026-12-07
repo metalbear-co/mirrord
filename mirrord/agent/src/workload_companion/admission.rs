@@ -56,7 +56,9 @@ const DEADLINE_MARGIN: Duration = Duration::from_secs(1);
 
 /// How long a held task waits without an owner connection before it ends with
 /// [`LOST_SESSION_EXIT_CODE`]. Long enough for the owner connection to come back after a network
-/// blip or an operator restart.
+/// blip or a quick operator restart. A restart that takes longer, for example one that pulls a new
+/// image, ends the task as lost: the grace is also how long a task stays blocked after a killed
+/// `mirrord up`.
 const LOST_SESSION_GRACE: Duration = Duration::from_secs(30);
 
 /// The companion's connection to the admission gate of its task, waiting for a verdict.
