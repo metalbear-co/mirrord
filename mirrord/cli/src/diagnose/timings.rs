@@ -394,7 +394,8 @@ fn render_session_start(session_start: &SessionStart, output: &mut String) {
         SessionStart::Forgotten => {
             output.push_str(&format!(
                 "\n{SESSION_START_HEADING}\nThe operator has no start timings for this session. \
-                It keeps them in memory for recent sessions, and loses them when it restarts.\n"
+                It keeps them for its most recent sessions, and forgets them when it restarts \
+                unless it was set up to keep them in a file.\n"
             ));
             return;
         }

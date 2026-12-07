@@ -175,6 +175,23 @@ How long your application took to answer the requests mirrord sent it.
 
 **Kubernetes calls:** how many requests the operator made to the Kubernetes API during a phase, and how long they took together. The slowest of them are listed under the table with the phase they belong to. Names in a request are replaced by `*`, so the list shows which kind of object was slow, not which one. The column is empty for a phase that made no call, and for an operator that does not count them yet.
 
+**Keeping session start timings across operator restarts:** the operator keeps the timings of its most recent sessions in memory, so a restart or an upgrade of the operator forgets them. To keep them, give the operator a file on a volume that outlives its pod, with these Helm values:
+
+```yaml
+operator:
+  extraEnv:
+    OPERATOR_SESSION_TIMINGS_FILE: /var/lib/mirrord/session-timings.json
+  extraVolumes:
+    - name: session-timings
+      persistentVolumeClaim:
+        claimName: mirrord-operator-session-timings
+  extraVolumeMounts:
+    - name: session-timings
+      mountPath: /var/lib/mirrord
+```
+
+The folder must be writable by the operator. The operator reads the file when it starts, and writes it every 10 seconds while sessions start and once more when it stops. An `emptyDir` volume instead keeps the timings across a container restart only. With more than one operator replica, give each replica a file of its own: replicas that share one file overwrite each other's timings.
+
 **Sessions on several clusters:** the operator you connect to gathers the steps that the operator of every cluster took for your session. The session start section then shows all of them on one timeline: **At** is when a step started, counted from the session's first step, and **Cluster** is where it ran. A **By cluster** table sums up each cluster's part, and the last line names the cluster that finished last and its slowest step, which is usually why the start took as long as it did.
 
 **Calls:** how many calls of that kind mirrord handled instead of your machine. Most of them are a round trip to the cluster; a read answered from data mirrord already fetched is not.
