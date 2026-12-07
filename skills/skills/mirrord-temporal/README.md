@@ -8,7 +8,7 @@ This skill helps AI agents:
 - **Generate** `MirrordPropertyList` YAML for the Temporal frontend connection (plaintext, TLS, mutual TLS, Temporal Cloud API key)
 - **Generate** `MirrordSplitConfig` YAML linking a worker Deployment/StatefulSet/Rollout to its task queues (`kind: temporal`)
 - **Write** the developer-facing mirrord.json `feature.split_queues` section with `message_filter` (workflow ID, workflow/activity type, headers, search attributes) and `jq_filter` (task content)
-- **Guide** Helm setup: `operator.temporalSplitting`, the proxy port, drain timeout, `max_buffered_tasks`
+- **Guide** Helm setup: `operator.temporalSplitting`, the proxy port, `spec.ttl`, `max_buffered_tasks`
 - **Validate** generated YAML for required fields and cross-references
 - **Troubleshoot** with `mirrord queues status` and operator logs
 

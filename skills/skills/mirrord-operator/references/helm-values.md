@@ -41,8 +41,7 @@ When generating the key, an org admin also chooses **identity sharing** (ticked 
 | `license.key` | Inline license key. Deprecated for cloud; still the shared secret for a self-hosted license server. |
 | `license.keyRef` | Secret name holding the key (data key `OPERATOR_LICENSE_KEY`). |
 | `license.keyGsmRef` | GSM ID for the license key. |
-| `license.file.secret` | Secret name for the license PEM (default `mirrord-operator-license`). |
-| `license.file.secret.data.license.pem` | Inline PEM as a YAML literal block (air-gapped). |
+| `license.file.data.license.pem` | Inline PEM as a YAML literal block (air-gapped). |
 | `license.pemRef` | Secret name holding a `license.pem` (air-gapped). |
 | `license.pemGsmRef` | GSM ID for the license PEM. |
 | `license.licenseServer` | URL of a self-hosted license server (air-gapped). |
@@ -56,7 +55,7 @@ When generating the key, an org admin also chooses **identity sharing** (ticked 
 
 **DB branching (per engine):** `mysqlBranching`, `pgBranching`, `mariadbBranching`, `mongodbBranching`, `mssqlBranching`, `redisBranching`, `dynamodbBranching`, `clickhouseBranching`, `cockroachdbBranching`, `spannerBranching`, `genericBranching`.
 - `dbBranchingLiteralCredentials` (default `true`) — cluster-wide Secret perms so users can pass literal DB credentials in mirrord config instead of referencing existing Secrets.
-- Per-engine pod overrides: `operator.<engine>BranchConfig.dbPod.*` — `image.registry`, `initImage.registry`, `migrationImages.flyway.registry`, `migrationImages.liquibase.registry`, `imagePullSecrets`, `imagePullPolicy`, `labels`, `annotations`, `volume`, `resources`. Generic: `genericBranchConfig.dbPod.allowedImages` (glob list; absent = all allowed).
+- Per-engine pod overrides: `operator.<engine>BranchConfig.dbPod.*` — `image.registry`, `initImage.registry`, `migrationImages.flyway.registry`, `migrationImages.liquibase.registry` (replaces the repository and keeps the operator's tag; set it under every engine that runs migrations, and again in each profile), `imagePullSecrets`, `imagePullPolicy`, `labels`, `annotations`, `volume`, `resources`. Generic: `genericBranchConfig.dbPod.allowedImages` (glob list; absent = all allowed).
 - **Storage** (operator `3.194.0`+): each branch gets its own PVCs by default — 20Gi data + 20Gi dump, on the cluster's default StorageClass, sized cluster-wide by `dbBranching.databasePvcSize`/`initPvcSize` and per engine by `<engine>BranchConfig.dbPod.storage.{dataSize,initSize,storageClassName}`. `dbPod.storage.kind: "emptyDir"` opts an engine back into node-local storage (capped by the older `dbBranching.databasePodVolumeLimit`/`initPodVolumeLimit`), which is also the automatic fallback on clusters with no default StorageClass. Default branch pod memory limit is `2Gi` (raised from `512Mi`); tune via `dbPod.resources`. See the `mirrord-db-branching` skill for the full config shape.
 
 **Preview environments:** `previewEnv` (default `true` on recent chart versions; older chart versions default to `false`, so set it explicitly when installing one of those).
@@ -64,7 +63,7 @@ When generating the key, an org admin also chooses **identity sharing** (ticked 
 - `shareIngress.stableSlugs` (default `false`) — mint share hosts without the random suffix, as `<sanitized key>.<shareDomain>`, so a link can be built from the session key alone (e.g. by a PR bot) before the preview starts. Guessable — only enable when the ingress in front of `mirrord-share-ingress` authenticates every request. One live session per host: a second session whose key sanitizes to the same host fails at creation. See the `mirrord-prev-env` skill.
 - `preview.cleanupAfterMins` (15), `preview.annotations`, `preview.labels`, `preview.idleHoldBufferMessages` (512), `preview.idleHoldBufferBytes` (8388608), `preview.imagePullPolicy`.
 
-**Other operator toggles:** `metrics` (Prometheus), `applicationPauseAutoSync` (ArgoCD), `suspendFluxControllers` (Flux), `isolatePodsRestart` (`true`), `injectSessionKeyHeader` (`true`), `disableTelemetries` (Enterprise only), `requireFrontProxyClientCert` (`true`).
+**Other operator toggles:** `metrics` (Prometheus), `applicationPauseAutoSync` (ArgoCD), `suspendFluxControllers` (Flux), `isolatePodsRestart` (`true`), `injectSessionKeyHeader` (`true`), `disableTelemetries` (Enterprise only; Team and Free licenses require telemetry), `hostNetwork` (`false`; run the Operator on the host network, needs chart `3.240.0`+ and `operator.port` ≥ 1024, see the EKS overlay CNI note in the `mirrord-operator` skill), `requireFrontProxyClientCert` (`true`).
 
 ## Operator deployment — `operator.*`
 

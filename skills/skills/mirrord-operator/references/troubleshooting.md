@@ -23,6 +23,8 @@ kubectl describe deployment -n mirrord mirrord-operator
 kubectl logs -n mirrord deployment/mirrord-operator
 ```
 
+**On EKS with an overlay CNI such as Calico**, mirrord reports `mirrord operator was not found in the cluster.` (or, with `operator: true` in the config, `finding operator failed with ApiError: service unavailable`) because the API server can't reach pod IP addresses. Run `kubectl describe apiservice v1.operator.metalbear.co`: if `Available` is `False` with reason `FailedDiscoveryCheck` and a message containing `Address is not allowed`, run the Operator on the host network (`operator.hostNetwork: true` with `operator.port: 8443`, chart `3.240.0`+). See the EKS overlay CNI note in the `mirrord-operator` skill.
+
 ## Licensing / authentication errors
 
 The operator can't obtain or validate a license.
@@ -30,7 +32,7 @@ The operator can't obtain or validate a license.
 **How the operator authenticates (know which path you're on):**
 - **Cloud API key (default):** the operator exchanges a cloud API key for a license over the API. Provide it via `cloud.apiKey.keyRef` (Secret), `cloud.apiKey.gsmRef` (Google Secret Manager), or `cloud.apiKey.key` (inline dev/test). A revoked/rotated key or no cloud connectivity causes failures — regenerate in the dashboard (Settings, app.metalbear.com).
 - **License key (deprecated for cloud):** `license.key` / `license.keyRef` (Secret data key `OPERATOR_LICENSE_KEY`). Still required as the shared secret when using a self-hosted license server.
-- **Air-gapped:** offline PEM (`license.file.secret.data.license.pem` or `license.pemRef`) or a `license.licenseServer` URL.
+- **Air-gapped:** offline PEM (`license.file.data.license.pem` or `license.pemRef`) or a `license.licenseServer` URL.
 
 **Checks:**
 
