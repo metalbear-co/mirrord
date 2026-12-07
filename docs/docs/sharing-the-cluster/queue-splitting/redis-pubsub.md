@@ -59,11 +59,11 @@ Supported properties:
 
 | Property   |                              Description                             |        Required        | Default |
 | ---------- | :------------------------------------------------------------------: | :--------------------: | :-----: |
-| `url`      | Full Redis URL, e.g. `redis://host:6379/0`. Used as-is when present. | One of `url` or `host` |         |
-| `host`     |              Redis hostname, used when `url` is absent.              | One of `url` or `host` |         |
-| `port`     |                     Redis port, used with `host`.                    |           No           |  `6379` |
-| `password` |                     Password for authentication.                     |           No           |         |
-| `tls`      |          Set to `"true"` to connect over TLS (`rediss://`).          |           No           | `false` |
+| `url`      | Full Redis URL, e.g. `redis://host:6379/0`. Used as-is when present. With `tls` on, it must be a `rediss://` or `valkeys://` URL (mirrord operator `3.242.0` or later). | One of `url` or `host` |         |
+| `host`     | Redis hostname or IP address, used when `url` is absent. With mirrord operator `3.242.0` or later, it may end in a port, e.g. `redis.example:6380` or `[::1]:6380`, which is used when `port` is unset and must match `port` when it is set. A scheme, credentials, path, query, or fragment in it is refused. | One of `url` or `host` |         |
+| `port`     | Redis port, used with `host`. A value that is not a port number, or is 0, is refused (mirrord operator `3.242.0` or later). |           No           |  `6379` |
+| `password` | Password for authentication. Give it as is, not percent-encoded (mirrord operator `3.242.0` or later). |           No           |         |
+| `tls`      | Set to `"true"` to connect over TLS (`rediss://`). A value that is not a spelling of true or false, such as `enabled`, is refused (mirrord operator `3.242.0` or later). |           No           | `false` |
 | `db`       |                            Database index.                           |           No           |   `0`   |
 {% endstep %}
 
