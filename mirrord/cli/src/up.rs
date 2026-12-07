@@ -327,6 +327,13 @@ async fn run_up(args: UpArgs, analytics: &mut AnalyticsReporter) -> Result<(), U
     analytics
         .get_mut()
         .add("num_selected_services", args.services.len());
+    // After the analytics, which report what the up file sets. The sessions apply the global
+    // `operator`, and require the operator under a login, so the checks before they start must
+    // see the same, for example `target.tag_filter` needing `operator: true`.
+    up_config.default_operator(global.operator());
+    if login.is_some() {
+        up_config.default_operator(Some(true));
+    }
 
     up_config
         .select_services(&args.services, &args.debug)
