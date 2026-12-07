@@ -1,7 +1,7 @@
 # Review gate, shadow mode: reports as a neutral "Review gate" check whether a pull
 # request would qualify for approval on the AI reviews alone. It approves nothing.
-# The rules are in .github/scripts/review-gate.js and the policy (limits and protected
-# paths) in .github/review-gate.json.
+# The rules are in .github/scripts/review-gate.js and the policy (limits, contributors
+# and protected paths) in .github/review-gate.json.
 #
 # A comment runs this file, the script and the policy from the default branch, so a pull
 # request cannot change the rules that judge it. Nothing from the pull request is checked
