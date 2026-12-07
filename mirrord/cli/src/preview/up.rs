@@ -10,7 +10,7 @@
 //! first, and none is started unless every one passed its checks, so an invalid service never
 //! leaves the others replaced. A session that fails to start doesn't stop the others.
 
-use std::{io::ErrorKind, ops::Not, path::Path, sync::Arc};
+use std::{collections::BTreeMap, io::ErrorKind, ops::Not, path::Path, sync::Arc};
 
 use futures::future::{join_all, try_join_all};
 use itertools::Itertools;
@@ -20,15 +20,22 @@ use mirrord_config::{
     config::{ConfigContext, EnvKey},
     env_key::MIRRORD_ENV_KEY,
     feature::{
-        database_branches::{DatabaseBranchesConfig, SplitConfigDbBranches, SplitConfigRequest},
+        database_branches::{
+            DatabaseBranchConfig, DatabaseBranchesConfig, SplitConfigDbBranches,
+            SplitConfigMigrations, SplitConfigRequest,
+        },
         split_queues::SplitQueuesConfig,
     },
     util::GIT_BRANCH,
 };
 use mirrord_operator::{
     client::{
-        active_operator_login, error::OperatorApiError, required_branching_feature,
-        split_config_branches::entries_from_response,
+        active_operator_login,
+        error::OperatorApiError,
+        required_branching_feature,
+        split_config_branches::{
+            MigrationPaths, apply_resolved_entries, check_migrations_path, entries_with_migrations,
+        },
     },
     crd::NewOperatorFeature,
     sync::UnpairReason,
@@ -42,7 +49,7 @@ use mirrord_up::{
 use super::{
     PreparedPreview, StopMode, create_preview_api, load_manifests, manifest_sources,
     preview_branch_feature, preview_namespace, preview_stop, report_local_feature_gate, sync,
-    sync::ServiceSync, sync_task_error,
+    sync::ServiceSync, sync_task_error, target_namespace,
 };
 use crate::{
     config::{
@@ -51,7 +58,10 @@ use crate::{
     },
     data::{GlobalConfig, UserData},
     error::{CliError, CliResult, GENERAL_HELP},
-    up::checks::{DEFAULT_DB_BRANCHES_UNSUPPORTED, resolves_default_db_branches},
+    up::checks::{
+        BranchCopyModes, DEFAULT_DB_BRANCHES_UNSUPPORTED, drop_db_branches,
+        resolves_default_db_branches,
+    },
 };
 
 /// Handle `mirrord preview up` or `mirrord preview sync`, which `run` names, reporting one
@@ -215,10 +225,11 @@ async fn run_preview_up(
     let mut checked = Vec::new();
     for (name, mut service_progress, result) in prepared {
         match result {
-            Ok(preview) => checked.push(ServicePreview {
+            Ok((preview, branches)) => checked.push(ServicePreview {
                 name,
                 progress: service_progress,
                 preview,
+                branches,
             }),
             Err(error) => {
                 // The run fails with `PreviewUpInvalid`, which only names the services, so each
@@ -260,17 +271,44 @@ async fn run_preview_up(
         })
         .collect::<Vec<_>>();
 
+    // Services under one key share a branch, which the first preview to create it builds with its
+    // copy mode, so the others would fail at start, while other previews may already be replaced.
+    let mut copy_modes = BranchCopyModes::default();
+    for service in &checked {
+        let preview = &service.preview;
+        copy_modes.add(
+            &service.name,
+            preview.operator_api.cluster_url(),
+            target_namespace(&preview.operator_api, &preview.layer_config),
+            &service.branches,
+        );
+    }
+    let conflicts = copy_modes.conflicts();
+
     let mut ready_to_start = Vec::new();
     for (mut service, clash) in checked.into_iter().zip(clashes) {
-        match clash {
-            Some(other) => {
+        let conflict = conflicts.iter().find(|conflict| {
+            conflict
+                .requests
+                .iter()
+                .any(|(name, _)| *name == service.name)
+        });
+        match (clash, conflict) {
+            (Some(other), _) => {
                 service.progress.failure(Some(&format!(
                     "has the same target as `{other}`: sessions under one key and target \
                      replace each other"
                 )));
                 failed.push(service.name.to_string());
             }
-            None => ready_to_start.push(service),
+            (None, Some(conflict)) => {
+                service.progress.failure(Some(&format!(
+                    "{conflict}\nServices previewed under one key share the branch, so give \
+                     them the same copy mode, or preview them under different keys."
+                )));
+                failed.push(service.name.to_string());
+            }
+            (None, None) => ready_to_start.push(service),
         }
     }
     failed.sort();
@@ -381,10 +419,16 @@ struct ServicePreview {
     name: Arc<str>,
     progress: ProgressTracker,
     preview: PreparedPreview,
+    /// The branches its `feature.db_branches` request resolved to, for the copy-mode check
+    /// across the run's services.
+    branches: Vec<DatabaseBranchConfig>,
 }
 
 /// Applies the run's flags to one service's config and runs every check that doesn't change the
 /// cluster, dropping the defaults `mirrord up` added that its operator can't serve.
+///
+/// Returns the prepared preview and the branches its `feature.db_branches` request resolved to,
+/// less those dropped here.
 async fn prepare_service(
     service: SubprocessCfg,
     args: &PreviewUpArgs,
@@ -392,7 +436,7 @@ async fn prepare_service(
     progress: &ProgressTracker,
     watch: drain::Watch,
     user_data: &UserData,
-) -> CliResult<PreparedPreview> {
+) -> CliResult<(PreparedPreview, Vec<DatabaseBranchConfig>)> {
     // `mirrord preview up` ignores `sync`, which only `mirrord preview sync` pushes.
     let sync = match run {
         PreviewRun::Up => None,
@@ -461,14 +505,20 @@ async fn prepare_service(
     // A request the user set fails in `prepare` instead, as it does for `mirrord preview start`.
     if default_db_branches && resolves_default_db_branches(&operator_api).not() {
         progress.warning(DEFAULT_DB_BRANCHES_UNSUPPORTED);
-        config.feature.db_branches = DatabaseBranchesConfig::default();
+        if let Some(ignored) = drop_db_branches(&mut config.feature.db_branches) {
+            progress.warning(ignored);
+        }
     }
 
+    let mut branches = Vec::new();
     if let Some(request) = config.feature.db_branches.split_config_request().cloned() {
-        let response = operator_api
+        let mut response = operator_api
             .lookup_split_config_db_branches(&config, &request)
             .await?;
-        let resolved = entries_from_response(&response, config.key.as_str())?;
+        // The requested migrations go on the entries before any is dropped below, so a key that
+        // names no entry fails whatever the operator has off. They are checked further down, on
+        // the entries kept.
+        let mut resolved = entries_with_migrations(&response, &config)?;
         // A default `"*"` that matches nothing asks for no branches, which is what a preview
         // without any needs to say: under an operator login, a request left in place would be
         // refused as branches the login cannot reach.
@@ -515,19 +565,58 @@ async fn prepare_service(
                     )))
                     .join(", ")
             ));
-            config.feature.db_branches = if branchable.is_empty() {
-                DatabaseBranchesConfig::default()
+            let kept = branchable
+                .iter()
+                .map(|(entry, _)| entry.id.clone())
+                .collect::<Vec<_>>();
+            if kept.is_empty() {
+                if let Some(ignored) = drop_db_branches(&mut config.feature.db_branches) {
+                    progress.warning(ignored);
+                }
             } else {
-                DatabaseBranchesConfig::FromSplitConfig(SplitConfigRequest::Entries(
-                    SplitConfigDbBranches::Ids(
-                        branchable
-                            .iter()
-                            .map(|(entry, _)| entry.id.clone())
-                            .collect(),
-                    ),
-                ))
-            };
+                // Only the user's own migrations, of the entries left. The others keep theirs.
+                let (migrations, dropped): (BTreeMap<_, _>, BTreeMap<_, _>) = resolved
+                    .migrations
+                    .into_iter()
+                    .partition(|(id, _)| kept.contains(id));
+                for id in dropped.keys() {
+                    progress.warning(&format!(
+                        "`migrations` for `{id}` is ignored, its database is not branched"
+                    ));
+                }
+                config.feature.db_branches =
+                    DatabaseBranchesConfig::FromSplitConfig(SplitConfigRequest::new(
+                        SplitConfigDbBranches::Ids(kept.clone()),
+                        request.copy_mode(),
+                        migrations
+                            .is_empty()
+                            .not()
+                            .then_some(SplitConfigMigrations::ByEntry(migrations)),
+                    ));
+            }
+            response.entries.retain(|entry| kept.contains(&entry.id));
+            // Dropping entries changed the request, so they are placed again.
+            resolved = entries_with_migrations(&response, &config)?;
         }
+
+        // Checked as the session checks them, on the entries it gets, so an entry dropped above
+        // isn't held to checks its session never runs. This command runs in the directory the
+        // session does, so a relative migrations `path` (one a `config_patch` sets) is read too.
+        if config.feature.db_branches.split_config_request().is_some() {
+            apply_resolved_entries(
+                &mut config.clone(),
+                &response,
+                &resolved,
+                MigrationPaths::CurrentDirectory,
+            )?;
+        }
+        branches = resolved.entries;
+    }
+
+    // Inline entries (a `config_patch` can define them) look nothing up, so their migrations
+    // `path` is read here, before any preview is replaced, and not only when the preview starts.
+    for entry in config.feature.db_branches.inline() {
+        check_migrations_path(entry, MigrationPaths::CurrentDirectory)?;
     }
 
     // An operator that advertises it drops the default splits it can't serve, as it does for
@@ -596,7 +685,7 @@ async fn prepare_service(
             Some(autoscale_origin == Some(AutoscaleOrigin::Common));
     }
 
-    Ok(prepared)
+    Ok((prepared, branches))
 }
 
 /// The `mirrord-up.yaml` that `-f` names, `mirrord-up.yaml` by default.
