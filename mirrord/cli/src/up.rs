@@ -13,8 +13,11 @@ use mirrord_analytics::{
     AnalyticValue, Analytics, AnalyticsReporter, CollectAnalytics, Reporter, SanitizedString,
     UpSessionDbBranch,
 };
-use mirrord_config::{config::EnvKey, target::Target};
-use mirrord_operator::{client::UpSession, crd::session::UpSessionInfo};
+use mirrord_config::{LayerConfig, config::EnvKey, target::Target};
+use mirrord_operator::{
+    client::{OperatorApi, UpSession},
+    crd::session::UpSessionInfo,
+};
 use mirrord_progress::NullProgress;
 use mirrord_sessions_manager_client::{
     AgentSelector, OperatorTransport, SessionsManagerClientError, TaskWatcher,
@@ -421,7 +424,8 @@ async fn run_up(args: UpArgs, analytics: &mut AnalyticsReporter) -> Result<(), U
         .map(|service| (service.service_name.clone(), service.mode.clone()))
         .collect::<Vec<_>>();
 
-    let watches = open_task_watches(&services, analytics).await?;
+    let login_url = login.as_ref().map(|login| login.url.clone());
+    let watches = open_task_watches(&services, login_url.as_deref(), analytics).await?;
 
     let result = mirrord_up::launch(
         services,
@@ -451,13 +455,16 @@ async fn run_up(args: UpArgs, analytics: &mut AnalyticsReporter) -> Result<(), U
 /// Opens the watch for the tasks of every task-driven service, each under a sessions-manager
 /// session of its own, before any service starts. An operator that can't select tasks by their
 /// tags, or that refuses a service's filters, stops the run.
+///
+/// `login_url` is the operator login the run started under, `None` for the kubeconfig.
 async fn open_task_watches(
     services: &[SubprocessCfg],
+    login_url: Option<&str>,
     analytics: &mut AnalyticsReporter,
 ) -> Result<HashMap<Arc<str>, TaskWatch>, UpCliError> {
     let mut watches = HashMap::new();
     for service in services.iter().filter(|service| service.task_driven) {
-        let watch = open_task_watch(service, analytics).await?;
+        let watch = open_task_watch(service, login_url, analytics).await?;
         watches.insert(service.service_name.clone(), watch);
     }
     Ok(watches)
@@ -465,6 +472,7 @@ async fn open_task_watches(
 
 async fn open_task_watch(
     service: &SubprocessCfg,
+    login_url: Option<&str>,
     analytics: &mut AnalyticsReporter,
 ) -> Result<TaskWatch, UpCliError> {
     let config = &service.config;
@@ -476,7 +484,7 @@ async fn open_task_watch(
         error: Box::new(error),
     };
     // Requires the operator to select tasks, since the config holds the filters.
-    let client = operator_sessions_manager_client(config, &NullProgress, analytics)
+    operator_sessions_manager_client(config, &NullProgress, analytics)
         .await
         .map_err(setup_error)?;
     let scope = serverless_scope(config, target).map_err(setup_error)?;
@@ -485,7 +493,7 @@ async fn open_task_watch(
         jq_filter: config.target.jq_filter.clone(),
     };
     let watcher = TaskWatcher::open(
-        OperatorTransport::new(client),
+        login_transport(config, login_url),
         scope,
         Uuid::new_v4().to_string(),
         selector,
@@ -499,6 +507,21 @@ async fn open_task_watch(
 
     Ok(TaskWatch {
         tasks: watcher.into_stream().boxed(),
+    })
+}
+
+/// A transport to the operator that builds its client again for every request, as the intproxy
+/// does when it reconnects. Under `login_url`, each client reads that login from the store, so a
+/// watch that reconnects after its token expired uses the token of a later `mirrord login`.
+fn login_transport(config: &LayerConfig, login_url: Option<&str>) -> OperatorTransport {
+    let config = Arc::new(config.clone());
+    let login_url = login_url.map(Arc::<str>::from);
+    OperatorTransport::rebuilding(move || {
+        let config = config.clone();
+        let login_url = login_url.clone();
+        async move {
+            OperatorApi::serverless_sessions_manager_client(&config, login_url.as_deref()).await
+        }
     })
 }
 
