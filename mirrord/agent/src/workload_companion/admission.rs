@@ -30,7 +30,12 @@
 //! intproxy can outlive it, and their connections must not keep a task held when nobody is left
 //! to report its exit code.
 //!
+//! An owner connection can also go silent without closing, for example when the developer's
+//! laptop sleeps. The companion closes an owner connection that sends nothing for
+//! [`OWNER_IDLE_TIMEOUT`], and the grace starts then. `mirrord up` pings more often than that.
+//!
 //! [`ClientMessage::ReplacedTaskExit`]: mirrord_protocol::ClientMessage::ReplacedTaskExit
+//! [`OWNER_IDLE_TIMEOUT`]: mirrord_remote_layer_protocol::OWNER_IDLE_TIMEOUT
 //! [`AssignedConnection::task_owner`]: mirrord_sessions_manager_client::AssignedConnection::task_owner
 
 use std::{collections::HashSet, ops::Not, path::PathBuf, sync::Arc, time::Duration};

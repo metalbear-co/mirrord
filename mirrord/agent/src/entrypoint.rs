@@ -30,7 +30,7 @@ use mirrord_cluster_auth::{AuthMethod, ClusterClientFactory, ClusterCredentials,
 use mirrord_nightly_polyfill::error::Report;
 use mirrord_protocol::{ClientMessage, DaemonMessage, GetEnvVarsRequest};
 use mirrord_protocol_io::{Agent, Connection};
-use mirrord_remote_layer_protocol::{APP_ARGV_ENV, APP_ARGV_ERROR_ENV};
+use mirrord_remote_layer_protocol::{APP_ARGV_ENV, APP_ARGV_ERROR_ENV, OWNER_IDLE_TIMEOUT};
 use mirrord_sessions_manager_client::{
     AgentClient, AssignedConnection, AwsBatchJob, DirectTransport, EndpointSource, GateState,
     OperatorTransport, ReplicaId, ServiceScope, SessionsManagerClientError,
@@ -377,12 +377,16 @@ impl State {
         cancellation_token: CancellationToken,
     ) -> u32 {
         let client_id = self.next_client_id.fetch_add(1, Ordering::Relaxed);
-        let _admission_connection = self
+        let admission_connection = self
             .admission
             .as_ref()
             .map(|admission| admission.client_connected(client_id, task_owner));
 
-        let connection = ClientConnection::from_protocol_connection(connection, client_id);
+        let mut connection = ClientConnection::from_protocol_connection(connection, client_id);
+        // Only a tracked owner connection holds a task, so only it must not stay open silent.
+        if task_owner && admission_connection.is_some() {
+            connection = connection.with_idle_timeout(OWNER_IDLE_TIMEOUT);
+        }
         let result = ClientConnectionHandler::new(client_id, connection, tasks, self)
             .and_then(|client| client.start(cancellation_token))
             .await;
