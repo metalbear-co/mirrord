@@ -108,6 +108,15 @@ pub const APP_ARGV_MAX_LEN: usize = 64 * 1024;
 /// to retry the job with `evaluateOnExit` in AWS Batch.
 pub const LOST_SESSION_EXIT_CODE: u8 = 214;
 
+/// How long the workload companion keeps a held task without an owner connection before it ends
+/// the task with [`LOST_SESSION_EXIT_CODE`]. `mirrord up` tries to open an owner connection again,
+/// and to deliver an exit code, for as long.
+///
+/// Long enough for the owner connection to come back after a network blip or a quick operator
+/// restart. A restart that takes longer, for example one that pulls a new image, ends the task as
+/// lost: the grace is also how long a task stays blocked after a killed `mirrord up`.
+pub const LOST_SESSION_GRACE: Duration = Duration::from_secs(30);
+
 /// How often `mirrord up` pings the workload companion on an owner connection of a replaced task.
 pub const OWNER_PING_INTERVAL: Duration = Duration::from_secs(10);
 
