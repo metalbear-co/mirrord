@@ -33,7 +33,8 @@ This skill helps AI agents:
 ## Prerequisites
 
 - `kubectl` access to a staging or development cluster
-- mirrord CLI **3.191.0+** (`mirrord dump` port auto-detection); **3.194.0+** for jq header filters
+- mirrord CLI with `dump` support. On Windows, check that `mirrord --help` lists `dump`. If it does not, upgrade to a release that lists it or run discovery on Linux or macOS.
+- Port auto-detection needs mirrord **3.191.0+** on platforms that already support `dump`. jq header filters need **3.194.0+**.
 - A way to send a request at the edge (ingress URL or `kubectl port-forward`) for the active probe; passive observation works without it
 - Nothing Team/Enterprise-specific: `mirrord dump` and HTTP filters are open source. Filtering traffic that the pod itself decrypts needs the Operator's HTTPS stealing setup
 
