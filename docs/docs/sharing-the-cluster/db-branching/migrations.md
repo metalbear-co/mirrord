@@ -26,6 +26,7 @@ Minimum versions per capability:
 | Inherited target environment (`container` flavor) | `3.238.0` | `3.191.0` | `3.191.0` |
 | Liquibase migrations (`liquibase` flavor) | `3.257.0` | `3.207.0` | `3.207.0` |
 | Each session waits for its own migrations on a shared ready branch | `3.295.0` | `3.182.0` | `3.182.0` |
+| A failed first run leaves a shared branch usable; one migration Job at a time | `3.230.0` | `3.242.0` | `3.242.0` |
 {% endhint %}
 
 ## How it works
@@ -38,9 +39,13 @@ When your session starts a branch whose config has `migrations`:
 
 When a session reuses an existing branch with a changed migration set, the operator runs a new Job for the delta. A migration that conflicts with one already applied (for example, an edited already-applied Flyway file or Liquibase changeset) fails your session only; the branch stays usable for other sessions.
 
-Sessions that share a ready branch can set different migrations at the same time. Each session waits for the result of its own migrations. When the run that finishes ran another session's migrations, the session sets its own again, prints a line saying so, and waits for that run. When another session replaced its migrations and its own run doesn't finish within the session's timeout (the largest `creation_timeout_secs` among its branches, counted again for each branch), the session fails and says so.
+Sessions that share a ready branch can set different migrations at the same time. Each session waits for the result of its own migrations. When the run that finishes ran another session's migrations, the session sets its own again, prints a line saying so, and waits for that run.
 
-A branch that is still being created runs the migrations of the session that created it first. When those fail, the whole branch fails, and every session on it fails with that error.
+When another session replaced its migrations and its own run doesn't finish within the session's timeout, the session fails and says so. That timeout is the largest `creation_timeout_secs` among the session's branches, counted again for each branch.
+
+A branch that is still being created runs the migrations of the session that created it first. From operator `3.242.0`, when those fail, the branch stays usable: the session that created it fails with their log, and the other sessions on the branch run their own. Older operators fail the whole branch, and every session on it fails with that error.
+
+From operator `3.242.0`, a branch also runs one migration Job at a time. A new set waits up to 10 minutes for the previous Job to finish instead of failing on the migration tool's lock. On MySQL and MariaDB, a failed run can leave part of its migrations applied, and the sets that run after it start from there.
 
 The `flavor` field selects what the Job runs. Pick by where your migrations live:
 
