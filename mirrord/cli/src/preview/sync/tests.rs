@@ -14,6 +14,7 @@ use std::{
 
 use flate2::read::GzDecoder;
 use futures::{SinkExt, StreamExt};
+use http::StatusCode;
 use mirrord_config::{
     LayerConfig,
     config::ConfigContext,
@@ -1203,6 +1204,8 @@ fn service(entries: &[(&str, &str)], prepare: Option<PrepareConfig>) -> Subproce
         incoming: ServiceMode::default(),
         db_branches_origin: RequestOrigin::Config,
         queues_origin: RequestOrigin::Config,
+        task_driven: false,
+        replace_task: false,
         autoscale_origin: None,
     }
 }
@@ -1443,13 +1446,30 @@ fn a_refused_connection_isnt_retried() {
         })
     };
 
-    for code in [400, 401, 403, 404, 409] {
-        assert!(matches!(stop(code), Stop::Fatal(_)), "{code}");
+    for code in [
+        StatusCode::BAD_REQUEST,
+        StatusCode::UNAUTHORIZED,
+        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
+        StatusCode::CONFLICT,
+    ] {
+        assert!(matches!(stop(code.as_u16()), Stop::Fatal(_)), "{code}");
     }
-    for code in [408, 429, 500, 502] {
-        assert!(matches!(stop(code), Stop::Disconnected(_)), "{code}");
+    for code in [
+        StatusCode::REQUEST_TIMEOUT,
+        StatusCode::TOO_MANY_REQUESTS,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::BAD_GATEWAY,
+    ] {
+        assert!(
+            matches!(stop(code.as_u16()), Stop::Disconnected(_)),
+            "{code}"
+        );
     }
-    assert!(matches!(stop(503), Stop::NotReady(_)));
+    assert!(matches!(
+        stop(StatusCode::SERVICE_UNAVAILABLE.as_u16()),
+        Stop::NotReady(_)
+    ));
 
     // The API server's own plain-text 503, while the operator's pod restarts or its APIService
     // has no endpoints, has no `Status` body, so it is a broken connection, retried once without

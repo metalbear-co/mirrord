@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+use http::StatusCode;
 use mirrord_config::target::Target;
 use mirrord_operator::{
     client::{
@@ -442,7 +443,7 @@ fn not_ready(error: &OperatorApiError) -> bool {
         OperatorApiError::KubeError {
             error: kube::Error::Api(status),
             ..
-        } if status.code == 503
+        } if status.code == StatusCode::SERVICE_UNAVAILABLE.as_u16()
     )
 }
 
@@ -457,7 +458,9 @@ pub(super) fn refused(error: &OperatorApiError) -> bool {
         OperatorApiError::KubeError {
             error: kube::Error::Api(status),
             ..
-        } if (400..500).contains(&status.code) && !matches!(status.code, 408 | 429)
+        } if StatusCode::from_u16(status.code).is_ok_and(|code| code.is_client_error()
+            && code != StatusCode::REQUEST_TIMEOUT
+            && code != StatusCode::TOO_MANY_REQUESTS)
     )
 }
 
