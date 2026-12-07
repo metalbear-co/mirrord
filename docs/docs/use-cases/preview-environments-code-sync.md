@@ -25,7 +25,7 @@ This feature is available to users on the Enterprise pricing plan.
 * An image that can run your code. By default, the preview runs the image of the target's container, so that image needs the tools that your `prepare` and `run` commands use, such as `node` and `npm`.
 * One preview pod per cluster. Leave `feature.preview.replicas`, the number of preview pods, at `1`, the default.
 * A target other than a CronJob.
-* On a [multi-cluster](../using-mirrord/multi-cluster-setup.md) operator, mirrord `3.295.0` or later. The Primary and the Default cluster need mirrord operator and its Helm chart `3.242.0` or later.
+* On a [multi-cluster](../using-mirrord/multi-cluster-setup.md) operator, mirrord `3.295.0` or later. The Primary and the Default cluster need the mirrord operator and its Helm chart `3.242.0` or later.
 
 On a multi-cluster operator, the Default cluster runs the preview pod that your code is synced to. The requirements above apply to that cluster, and so do the `operator.preview.codeSync` values of [Operator Setup](#operator-setup): set them in the Default cluster's Helm values, not the Primary's. In the `replicas` preview mode, the preview's pods on the other workload clusters get the code from that pod. [Code Sync in Multi-Cluster](../using-mirrord/multi-cluster.md#code-sync-in-multi-cluster) lists what those clusters need, Helm values included.
 
@@ -293,5 +293,7 @@ The preview pod runs in the target's namespace, and pulls the operator's image w
   verbs:
     - get
 ```
+
+On a multi-cluster operator, add the rule to the developer's role on the Primary, which `mirrord preview sync` connects to. The Primary passes the sync on to the Default cluster through the `mirrord-operator-envoy-remote` role, which the chart grants on member clusters. The permissions section of [Multi-Cluster Setup](../using-mirrord/multi-cluster-setup.md) lists both roles.
 
 The developer needs no access to the preview pod itself. A sync connection uses a developer seat, as a mirrord session does.
