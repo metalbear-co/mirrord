@@ -196,6 +196,8 @@ Services in `split` and `mirror` mode get a branch of every database defined und
 
 When the operator can't branch, or the workload defines no branches, the service runs against the source databases. Services in `replace` mode get no branches. To change this, set [`db_branching`](#custom-modes) on a mode.
 
+From mirrord CLI `3.295.0`, a service can run its own [migrations](../sharing-the-cluster/db-branching/migrations.md) on a branch instead of the entry's: set `services.<name>.migrations`, keyed by entry id. A service with `migrations` on a workload that defines no branches stops the run instead of running against the source databases. [Branches Defined on the Workload](../sharing-the-cluster/db-branching.md#branches-defined-on-the-workload) covers the field.
+
 ### Serverless targets
 
 {% hint style="info" %}
@@ -409,6 +411,19 @@ Under `common`, a service whose target has no autoscaler runs 1 pod, and `mirror
 says so. Under a service, such a target fails that service's preview. When a target autoscales
 and its preview doesn't, `mirrord preview up` prints a hint naming the service and the setting.
 See [Autoscaling Like the Target](../use-cases/preview-environments.md#autoscaling-like-the-target).
+
+##### `services.*.migrations`
+
+Replaces the [migrations](../sharing-the-cluster/db-branching/migrations.md) of the `dbBranches` entries on the workload's `MirrordSplitConfig`, keyed by entry id. Each value takes any `migrations` flavor, and a relative `path` resolves against the directory that contains `mirrord-up.yaml`. Entries without a key keep their own `migrations`. When the workload has exactly one SQL entry, the value can be the migrations object itself, without the entry id. Requires mirrord CLI `3.295.0` or later.
+
+```yaml
+migrations:
+  orders-pg:
+    flavor: flyway
+    path: ./migrations
+```
+
+A key that names no entry, a `path` that can't be uploaded, or `migrations` on a workload with no `dbBranches` stops the run before any service starts. See [Branches Defined on the Workload](../sharing-the-cluster/db-branching.md#branches-defined-on-the-workload) for the rest of the rules.
 
 ##### `services.*.config_patch`
 

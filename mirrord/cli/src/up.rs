@@ -41,7 +41,7 @@ use crate::{
 pub(crate) mod checks;
 pub(crate) mod login;
 
-use checks::{NoOperator, Unservable};
+use checks::{CopyModeConflict, NoOperator, Unservable};
 
 /// Context for sessions started by `mirrord up`.
 #[derive(Clone, Debug)]
@@ -156,12 +156,12 @@ pub enum UpCliError {
 
     /// Services that share a DB branch ask for it with different copy modes. The branch is
     /// created once, so all but one would fail when they attach to it.
-    #[error("DB branch `{branch}` is requested with different copy modes: {requests}")]
+    #[error("{0}")]
     #[diagnostic(help(
         "Services started under one key share the branch, so give them the same copy mode (e.g. \
          the same `db_branching`), or start them under different keys."
     ))]
-    BranchCopyModeConflict { branch: String, requests: String },
+    BranchCopyModeConflict(CopyModeConflict),
 
     /// The copy mode of a mode's `db_branching` line is missing from an entry's
     /// `copy.allowedModes`. The message comes from the operator and names the entry.
