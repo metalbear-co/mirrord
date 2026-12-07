@@ -66,7 +66,7 @@ After the last session against a target ends (and after `spec.ttl`), the operato
 
 | `drainTimeout` (seconds) | Behavior |
 | --- | --- |
-| unset | Wait up to 60 seconds (a cap, unlike the other queue types, where unset means no cap). In a config that also splits another queue type, the split waits for that queue with no cap, and Temporal polling resumes after 60 seconds. |
+| unset | Wait up to 60 seconds (a cap, unlike the other queue types, where unset means no cap). In a config that also splits another queue type, the split waits for that queue with no cap, and Temporal polling resumes after 60 seconds; tasks the deployed worker has not taken when the split ends are dropped. |
 | `0` | Tear down immediately. Held tasks are dropped. |
 | `N` | Wait up to `N` seconds; ends early once the deployed worker took every held task. |
 
