@@ -19,7 +19,7 @@ use mirrord_operator::{
         preview_sync::PreviewSyncError,
     },
     crd::{
-        NewOperatorFeature,
+        NewOperatorFeature, SessionStartupError,
         preview::{PreviewPodLogs, PreviewSyncConfigError},
     },
     share::LOCAL_SHARE_REJECTED_REASON,
@@ -1374,6 +1374,17 @@ pub(crate) enum CliError {
 
     #[error(transparent)]
     ProtocolError(#[from] mirrord_protocol_api::client::ClientError),
+
+    /// The handshake with the agent failed while the operator couldn't start the session's
+    /// agents. The handshake's failure, usually its timeout, is only a symptom of the operator's
+    /// latest start-up error, so the CLI shows that error in its place.
+    #[error("The operator couldn't start the agent for {}: {}", .0.target, .0.message)]
+    #[diagnostic(help(
+        "This error comes from the cluster, for example an admission policy that denies the \
+        agent pod, or an agent image that can't be pulled. Ask your cluster administrator to \
+        allow the mirrord agent.{GENERAL_HELP}"
+    ))]
+    AgentStartupFailed(SessionStartupError),
 
     #[error("agent connection dropped: {0}")]
     AgentConnectionDropped(#[from] crate::connector::ConnectionError),
