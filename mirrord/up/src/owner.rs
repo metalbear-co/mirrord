@@ -253,14 +253,20 @@ async fn own(
     let client = match IntproxyClient::with_transport(connect_info, transport) {
         Ok(client) => client,
         Err(error) => {
-            eprintln!("{name}: failed to connect to the task: {error}");
+            eprintln!(
+                "{name}: failed to connect to the task, so nothing starts for it, and the task \
+                 ends as lost: {error}"
+            );
             return;
         }
     };
     let link = match open(&client, Instant::now() + OPEN_TIMEOUT).await {
         Ok(link) => link,
         Err(error) => {
-            eprintln!("{name}: failed to connect to the task: {error}");
+            eprintln!(
+                "{name}: failed to connect to the task, so nothing starts for it, and the task \
+                 ends as lost: {error}"
+            );
             return;
         }
     };
@@ -287,14 +293,15 @@ async fn own(
                     Err(error) if error.is_gone() => {
                         eprintln!(
                             "{name}: the task was lost, as the operator says it is gone, so its \
-                             local process is stopped"
+                             local process, if it started, is stopped"
                         );
                         return;
                     }
                     Err(error) => {
                         eprintln!(
                             "{name}: the task was lost, as the connection to it didn't come back \
-                             within {} seconds, so its local process is stopped: {error}",
+                             within {} seconds, so its local process, if it started, is \
+                             stopped: {error}",
                             OPEN_TIMEOUT.as_secs()
                         );
                         return;
