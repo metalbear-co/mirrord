@@ -53,7 +53,7 @@ use mirrord_kube::{
     api::kubernetes::{create_kube_config, seeker::KubeResourceSeeker},
     error::KubeApiError,
 };
-use mirrord_progress::MIRRORD_PROGRESS_ENV;
+use mirrord_progress::{LineMode, MIRRORD_PROGRESS_ENV};
 use mirrord_sessions_manager_client::{ReplicaId, SessionsManagerClientError, TaskEvent};
 use serde_saphyr::{DefaultMessageFormatter, MessageFormatter};
 use tera::Tera;
@@ -1256,6 +1256,10 @@ pub async fn resolve_preview_services(
 /// `debug` names the services whose programs are held for a debugger (see [`MIRRORD_DEBUG_HOLD`]).
 /// [`UpConfig::select_services`] has checked that each is one of the services launched.
 ///
+/// Each session reports its progress in `simple` mode, or in `json` when `mirrord up`'s own
+/// [`MIRRORD_PROGRESS_ENV`] asks for it. An IDE then reads each session's steps as it reads a
+/// `mirrord exec` of its own, behind the service's prefix.
+///
 /// Returns when the user stops the session, when one of the child sessions of a service that isn't
 /// task-driven exits, or when the watch of a task-driven service fails.
 pub async fn launch(
@@ -1265,10 +1269,11 @@ pub async fn launch(
     ready: ReadyTracker,
     mut watches: HashMap<Arc<str>, TaskWatch>,
 ) -> Result<(), UpError> {
+    let line_mode = LineMode::from_env().unwrap_or(LineMode::Simple);
     let (task_driven, plain): (Vec<_>, Vec<_>) = service_configs
         .into_iter()
         .partition(|config| config.task_driven);
-    let commands = service_commands(plain, correlation_id, debug)?;
+    let commands = service_commands(plain, correlation_id, debug, line_mode)?;
     let task_commands = task_driven
         .into_iter()
         .map(|config| {
@@ -1276,7 +1281,7 @@ pub async fn launch(
             let watch = watches
                 .remove(&config.service_name)
                 .expect("the caller of `launch` opens a watch for every task-driven service");
-            task_commands(config, correlation_id, watch)
+            task_commands(config, correlation_id, watch, line_mode)
         })
         .collect::<Result<_, _>>()?;
     process::run(commands, task_commands, ready).await
@@ -1289,11 +1294,13 @@ pub async fn launch(
 /// gets either, nor inherits them from `mirrord up`'s own environment, so it runs as usual whatever
 /// that holds: a pre-command builds without anything pausing.
 ///
-/// Must be called within a tokio runtime, which the ports register with.
+/// Every session reports its progress in `line_mode`. Must be called within a tokio runtime,
+/// which the ports register with.
 fn service_commands(
     service_configs: Vec<SubprocessCfg>,
     correlation_id: Uuid,
     debug: &[String],
+    line_mode: LineMode,
 ) -> Result<Vec<process::ServiceCommands>, UpError> {
     service_configs
         .into_iter()
@@ -1329,6 +1336,7 @@ fn service_commands(
                 &run,
                 correlation_id,
                 dotnet_port.as_ref(),
+                line_mode,
             )?;
 
             Ok(process::ServiceCommands {
@@ -1372,6 +1380,7 @@ fn task_commands(
     config: SubprocessCfg,
     correlation_id: Uuid,
     watch: TaskWatch,
+    line_mode: LineMode,
 ) -> Result<process::TaskServiceCommands, UpError> {
     let SubprocessCfg {
         mut config,
@@ -1394,7 +1403,14 @@ fn task_commands(
             serverless: target.serverless.clone(),
             container: Some(replica.to_string()),
         }));
-        let mut session = session_command(&config, &service_name, &run, correlation_id, None)?;
+        let mut session = session_command(
+            &config,
+            &service_name,
+            &run,
+            correlation_id,
+            None,
+            line_mode,
+        )?;
         session.env(APPEND_REMOTE_ARGV_ENV, "1");
         Ok(session)
     };
@@ -1415,6 +1431,7 @@ fn session_command(
     run: &RunConfig,
     correlation_id: Uuid,
     dotnet_port: Option<&DiagnosticPort>,
+    line_mode: LineMode,
 ) -> Result<Command, UpError> {
     let encoded_cfg = config.encode()?;
 
@@ -1427,7 +1444,7 @@ fn session_command(
             .env_remove(MIRRORD_DEBUG_DOTNET_PORT);
     }
     cmd.env(RESOLVED_CONFIG_ENV, encoded_cfg)
-        .env(MIRRORD_PROGRESS_ENV, "simple")
+        .env(MIRRORD_PROGRESS_ENV, line_mode.as_str())
         .env(MIRRORD_UP_CORRELATION_ID_ENV, correlation_id.to_string())
         .env(SERVICE_NAME_ENV, service_name)
         .arg(<&'static str>::from(&run.r#type))
@@ -1850,8 +1867,8 @@ services:
             .expect("assemble the services");
 
         let debug = ["worker".to_owned(), "api".to_owned()];
-        let mut commands =
-            service_commands(service_configs, Uuid::nil(), &debug).expect("build the commands");
+        let mut commands = service_commands(service_configs, Uuid::nil(), &debug, LineMode::Simple)
+            .expect("build the commands");
         commands.sort_by(|a, b| a.name.cmp(&b.name));
         commands
     }
