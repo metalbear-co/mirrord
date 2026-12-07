@@ -223,7 +223,13 @@ A preview with [code sync](../use-cases/preview-environments-code-sync.md) gets 
 
 Code sync to replicas needs mirrord operator `3.242.0` or later, with operator Helm chart `3.242.0` or later, on the Primary and on every workload cluster. Every workload cluster also meets the code sync [Requirements](../use-cases/preview-environments-code-sync.md#requirements), such as Kubernetes `1.29`: one that doesn't fails its replica, and with it the preview. A value that you set under `operator.preview.codeSync` on the Default cluster, such as `storageClassName`, goes on every workload cluster's chart too.
 
-Before the first sync, or while a workload cluster runs an older operator, a preview with code sync runs its pods on the Default cluster only, in `replicas` mode too, so HTTP that enters another cluster doesn't reach it. The `operator.metalbear.co/preview-replicas-degraded` annotation of the preview's `PreviewSession` on the Primary names the reason: a workload cluster whose operator is too old, or, before the first sync, that the code hasn't reached the Default cluster yet. If the annotation looks stale, the Primary operator's log names any workload cluster that it can't read.
+In some cases a preview with code sync runs its pods on the Default cluster only, in `replicas` mode too, so HTTP that enters another cluster doesn't reach it. The `operator.metalbear.co/preview-replicas-degraded` annotation of the preview's `PreviewSession` on the Primary names the reason:
+
+* before the first sync, the code hasn't reached the Default cluster yet
+* a workload cluster runs an operator that is too old
+* the target's pods use `hostNetwork` (see [Limitations](#limitations))
+
+If the annotation looks stale, the Primary operator's log names any workload cluster that it can't read.
 
 ***
 
@@ -235,7 +241,7 @@ Before the first sync, or while a workload cluster runs an older operator, a pre
 * `multi_cluster: false` is not supported with `managementOnly: true`. See [Management-Only Mode](#management-only-mode).
 * The per-target RBAC check does not apply — see [Access Control](#access-control) and use [MirrordPolicy](../sharing-the-cluster/policies.md) to restrict operations per target.
 * With `replicas` and code sync, a replica woken by traffic to its own cluster, while the Default cluster's pod is idle, keeps its old code until that pod wakes too. [`mirrord preview wake`](../use-cases/preview-environments.md#waking-idle-previews) wakes the preview on every cluster at once.
-* With `replicas`, code sync doesn't run on a target whose pods use `hostNetwork`. The preview runs on the Default cluster until its replicas get the code (see [Code Sync in Multi-Cluster](#code-sync-in-multi-cluster)). Then it fails, since a replica can't get synced code on a `hostNetwork` pod. For such a target, an admin sets `operator.multiCluster.preview.mode` to `default-cluster` for the fleet, or the target is previewed without code sync, with `mirrord preview up`.
+* In replicas mode, a preview with code sync on a `hostNetwork` target runs on the Default cluster only: such a pod can't serve the code to other clusters. To run it on every cluster, preview it without code sync, with `mirrord preview up`.
 * With `replicas` and code sync, a replica's synced directories match the Default cluster's pod, including files that the Default cluster's app wrote there. Files that the replica's own app wrote there are deleted, unless the sync [ignores](../use-cases/preview-environments-code-sync.md#what-gets-synced) them.
 * With `replicas` and code sync, a file in a synced directory that the Default cluster's app keeps rewriting stops the syncs to the replicas, and the preview's status doesn't say why. On the Default cluster, `kubectl logs <pod> -c mirrord-sync` names the file: add it to your `.gitignore` or to the entry's `ignore` list, and sync again.
 
