@@ -27,7 +27,11 @@ pub(crate) struct ControlPlaneApi {
 }
 
 pub(crate) enum ControlPlaneEndpoint<'a> {
-    Assignments { scope: &'a ServiceScope },
+    Assignments {
+        scope: &'a ServiceScope,
+    },
+    /// The live sessions of the caller's organization.
+    Sessions,
 }
 
 impl ControlPlaneApi {
@@ -60,6 +64,9 @@ impl ControlPlaneApi {
                     let service = slug::slugify(&scope.service);
                     segments.extend(["env", &environment, "service", &service, "assignments"]);
                 }
+                ControlPlaneEndpoint::Sessions => {
+                    segments.push("sessions");
+                }
             }
         }
         Ok(url)
@@ -75,6 +82,16 @@ impl ControlPlaneApi {
                 serde_json::from_str(&event.data)?,
             ))),
             Ok(ControlPlaneEventName::Superseded) => Ok(Some(ControlPlaneEvent::Superseded)),
+            Ok(ControlPlaneEventName::Matched) => Ok(Some(ControlPlaneEvent::Matched(
+                serde_json::from_str(&event.data)?,
+            ))),
+            Ok(ControlPlaneEventName::Ended) => Ok(Some(ControlPlaneEvent::Ended(
+                serde_json::from_str(&event.data)?,
+            ))),
+            Ok(ControlPlaneEventName::Admission) => Ok(Some(ControlPlaneEvent::Admission(
+                serde_json::from_str(&event.data)?,
+            ))),
+            Ok(ControlPlaneEventName::Gone) => Ok(Some(ControlPlaneEvent::Gone)),
             Err(_) => {
                 tracing::trace!(
                     event_name = event.event,

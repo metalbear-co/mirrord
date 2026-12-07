@@ -10,6 +10,7 @@ use mirrord_config::{
         network::incoming::ConcurrentSteal,
         split_queues::{QueueKind, QueueMode, SplitQueuesConfig},
     },
+    retry::StartupRetryConfig,
     target::{Target, label::LabelTarget},
 };
 use serde::Serialize;
@@ -264,6 +265,18 @@ pub struct ConnectParams<'a> {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub header_filter: Option<&'a str>,
+
+    /// The client's [`LayerConfig::startup_retry`]. An operator that makes connects of its own
+    /// for the session, as a multi-cluster primary connecting to each member, retries a member
+    /// that cannot start the session yet as the client would retry it directly.
+    ///
+    /// Sent only to an operator that advertises
+    /// [`NewOperatorFeature::ConnectParamsInHeader`](crate::crd::NewOperatorFeature::ConnectParamsInHeader),
+    /// which every operator that reads it does: the connect then carries its params in a header.
+    /// In an older operator's query string its percent-encoded JSON would fail the connect behind
+    /// proxies that refuse such a query, as GKE Connect Gateway does.
+    #[serde(with = "force_json_ser", skip_serializing_if = "Option::is_none")]
+    pub startup_retry: Option<&'a StartupRetryConfig>,
 }
 /// Protobuf payload decoding for one Kafka queue, as sent in the connect params. Field names are
 /// the wire contract with the operator's connect param parsing.
@@ -453,6 +466,8 @@ impl BranchDbNames {
 }
 
 impl<'a> ConnectParams<'a> {
+    /// The params of a connect with the client's `config`. They carry no
+    /// [`Self::startup_retry`], which the caller sets when the operator reads it.
     pub fn new(
         config: &'a LayerConfig,
         branch_name: Option<String>,
@@ -535,6 +550,7 @@ impl<'a> ConnectParams<'a> {
                 .http_filter
                 .header_filter
                 .as_deref(),
+            startup_retry: None,
         }
     }
 }
@@ -601,8 +617,12 @@ impl fmt::Display for ConnectParams<'_> {
 
 #[cfg(test)]
 mod tests {
-    use mirrord_config::feature::split_queues::{
-        InnerMessageFilter, MessageFilterConfig, QueueKind, QueueSplit, SplitQueuesConfig,
+    use mirrord_config::{
+        LayerFileConfig,
+        config::{ConfigContext, MirrordConfig},
+        feature::split_queues::{
+            InnerMessageFilter, MessageFilterConfig, QueueKind, QueueSplit, SplitQueuesConfig,
+        },
     };
 
     use super::*;
@@ -689,6 +709,39 @@ mod tests {
                 "queue_id": "from-split-config",
                 "queue_type": "SQS",
             }])
+        );
+    }
+
+    /// The connect carries the client's `startup_retry` as one JSON param, under the field names
+    /// an operator reads it by, so a multi-cluster primary retries its connects to the members
+    /// as the client would.
+    #[test]
+    fn connect_carries_the_startup_retry() {
+        let mut config = LayerFileConfig::default()
+            .generate_config(&mut ConfigContext::default().strict_env(true))
+            .expect("default config generates");
+        config.startup_retry = StartupRetryConfig {
+            min_ms: 100,
+            max_ms: 800,
+            max_retries: 4,
+        };
+
+        let mut params =
+            ConnectParams::new(&config, None, BranchDbNames::default(), None, None, "key");
+        params.startup_retry = Some(&config.startup_retry);
+        let params = params.to_string();
+
+        let params: HashMap<String, String> =
+            serde_urlencoded::from_str(&params).expect("the params are a query string");
+        let startup_retry: serde_json::Value = serde_json::from_str(
+            params
+                .get("startup_retry")
+                .expect("the connect sends startup_retry"),
+        )
+        .expect("startup_retry is JSON");
+        assert_eq!(
+            startup_retry,
+            serde_json::json!({"min_ms": 100, "max_ms": 800, "max_retries": 4})
         );
     }
 }

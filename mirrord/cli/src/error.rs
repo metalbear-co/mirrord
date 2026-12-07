@@ -1,7 +1,8 @@
-use std::{ffi::NulError, io, num::ParseIntError, path::PathBuf, process::ExitStatus};
+use std::{borrow::Cow, ffi::NulError, io, num::ParseIntError, path::PathBuf, process::ExitStatus};
 
 use kube::{self, Error, client::AuthError};
 use miette::Diagnostic;
+use mirrord_analytics::AnalyticsError;
 use mirrord_auth::error::{ApiKeyError, CredentialStoreError};
 use mirrord_config::config::ConfigError;
 use mirrord_console::error::ConsoleError;
@@ -13,6 +14,7 @@ use mirrord_kube::{api::kubernetes::KubeEnvironment, error::KubeApiError};
 use mirrord_mcp::McpError;
 use mirrord_operator::{
     client::{
+        access::OperatorAccessError,
         error::{HttpError, OperatorApiError, OperatorOperation},
         preview_sync::PreviewSyncError,
     },
@@ -35,7 +37,7 @@ use crate::no_layer::NoLayer;
 use crate::{
     ci::error::CiError,
     container::{CommandDisplay, IntproxySidecarError},
-    data::GlobalConfigError,
+    data::{GlobalConfigError, auth_store::ActiveLoginError},
     dump::DumpSessionError,
     fix::FixKubeconfigError,
     kube::{ConfigSource, RunKubeEnvironment, RunNamespace, take_run_kube_environment},
@@ -391,6 +393,19 @@ pub(crate) enum CliError {
     #[diagnostic(help(r#"Inspect your config file and arguments provided.{GENERAL_HELP}"#))]
     ConfigError(mirrord_config::config::ConfigError),
 
+    /// A `target.tag_filter` or `target.jq_filter` that the config's own verification refuses,
+    /// or the `operator` setting that the filters require.
+    /// Kept apart from [`CliError::ConfigError`] because only the user's config is at fault, so
+    /// the refusal is no bug to report, as when the operator refuses a filter
+    /// ([`CliError::TaskSelectorRefused`]). The message is written for the user and shown as it
+    /// is.
+    #[error("Failed to verify mirrord config: {message}")]
+    #[diagnostic(help("Correct `{setting}` in the mirrord config."))]
+    TaskSelectorConfig {
+        setting: Cow<'static, str>,
+        message: String,
+    },
+
     #[cfg(unix)]
     #[error("Failed to set up the local directory for prefetched files: {0}")]
     #[diagnostic(help(
@@ -566,6 +581,15 @@ pub(crate) enum CliError {
     #[diagnostic(help("{GENERAL_HELP}"))]
     SessionsManagerConnect(mirrord_sessions_manager_client::SessionsManagerClientError),
 
+    /// Kept apart from [`CliError::SessionsManagerConnect`] because the operator refuses only
+    /// what the user configured, so the refusal is no bug to report.
+    #[error("the operator refused the target's task filters: {0}")]
+    #[diagnostic(help(
+        "Correct the filter it names in `target.tag_filter` or `target.jq_filter` in the mirrord \
+        config."
+    ))]
+    TaskSelectorRefused(String),
+
     /// Kept apart from [`CliError::SessionsManagerConnect`] because the timeout's message alone
     /// doesn't say what to fix, while the other errors name it themselves.
     #[error("timed out connecting to the serverless target's agent through sessions-manager")]
@@ -614,6 +638,15 @@ pub(crate) enum CliError {
          define the branches inline in `feature.db_branches`."
     ))]
     SplitConfigDbBranches(String),
+
+    #[error("{0}")]
+    #[diagnostic(help(
+        "`migrations` (`feature.db_branches.migrations` in the mirrord config, or \
+         `services.<name>.migrations` in `mirrord-up.yaml`) replaces the migrations of the \
+         workload's SQL `dbBranches` entries on its MirrordSplitConfig. Fix it as the message \
+         above says, or remove it to keep each entry's own migrations."
+    ))]
+    SplitConfigMigrations(String),
 
     #[error("{0}")]
     #[diagnostic(help(
@@ -716,6 +749,15 @@ pub(crate) enum CliError {
     ))]
     OperatorNotInstalled,
 
+    /// The operator login `mirrord login --url` selected cannot be used for this run: it expired,
+    /// the config turns the operator off, or the store could not be read. The message names the
+    /// command to run.
+    #[error(transparent)]
+    #[diagnostic(help(
+        "`mirrord whoami` shows the operator login in use. Log out of it with `mirrord logout --url <url>` to go back to your kubeconfig."
+    ))]
+    OperatorAccess(#[from] OperatorAccessError),
+
     #[error("mirrord returned a target resource of unknown type: {0}")]
     #[diagnostic(help("{GENERAL_BUG}"))]
     OperatorReturnedUnknownTargetType(String),
@@ -763,6 +805,23 @@ pub(crate) enum CliError {
     #[error("Unsupported target configuration: {0}")]
     #[diagnostic(help("{GENERAL_HELP}"))]
     UnsupportedTargetConfig(String),
+
+    /// A `mirrord preview` feature that reads the cluster's own resources ran while logged in to
+    /// an operator through SSO, whose URL serves only the operator's API.
+    #[error(
+        "{feature} can't be used while logged in to {url}, which serves only the operator's API. \
+         Run mirrord logout --url {url} first."
+    )]
+    #[diagnostic(help(
+        "After the logout, mirrord uses your kubeconfig. `mirrord whoami` shows the operator \
+         logins in use."
+    ))]
+    PreviewNeedsKubeconfig {
+        /// What the run asked for, as the user wrote it.
+        feature: &'static str,
+        /// The URL of the operator login in use.
+        url: String,
+    },
 
     #[error("A null byte was found when trying to execute process: {0}")]
     ExecNulError(#[from] NulError),
@@ -823,7 +882,7 @@ pub(crate) enum CliError {
 
     #[error("Failed to setup mirrord startup retry config with `{0}`")]
     #[diagnostic(help(
-        "This may happen when `startup_retry.min_ms > startup_retry.max_ms` or when `startup_retry.max_ms == 0`. If this is not teh case in your config, then this might be a bug!"
+        "This may happen when `startup_retry.min_ms > startup_retry.max_ms` or when `startup_retry.max_ms == 0`. If this is not the case in your config, then this might be a bug!"
     ))]
     InvalidBackoff(String),
 
@@ -932,11 +991,17 @@ pub(crate) enum CliError {
     ))]
     PreviewTargetRequired,
 
-    #[error("Failed to resolve target for preview environment: {0}")]
+    #[error("No target specified for preview environment")]
     #[diagnostic(help(
-        "Targetless mode is not supported for preview environments. \
-         Please check that the target exists and has running pods.{GENERAL_HELP}"
+        "Specify the target using `-t <target>` or set `target.path` in your mirrord config \
+         file. A preview may run without a target only to have the operator provision branch \
+         databases: set `feature.db_branches` to do that. A local Redis branch runs on your \
+         machine, so it does not count."
     ))]
+    PreviewTargetOrDbBranchesRequired,
+
+    #[error("Failed to resolve target for preview environment: {0}")]
+    #[diagnostic(help("Please check that the target exists and has running pods.{GENERAL_HELP}"))]
     PreviewTargetResolutionFailed(String),
 
     #[error("Failed to create preview session resource: {0}")]
@@ -1020,6 +1085,14 @@ pub(crate) enum CliError {
         1.{GENERAL_HELP}"
     ))]
     PreviewSyncReplicas(i32),
+
+    #[error("A preview environment with `sync` can't autoscale")]
+    #[diagnostic(help(
+        "Only one pod at a time can write the code volume, and an autoscaler would add pods. \
+        Remove `feature.preview.autoscale` (mirrord.json) or the service's `preview.autoscale` \
+        (mirrord-up.yaml).{GENERAL_HELP}"
+    ))]
+    PreviewSyncAutoscale,
 
     #[error("A preview environment with `sync` can't target a CronJob")]
     #[diagnostic(help(
@@ -1174,9 +1247,9 @@ pub(crate) enum CliError {
 
     #[error("{} not found", .0.display())]
     #[diagnostic(help(
-        "`mirrord preview up`, `mirrord preview sync` and `mirrord preview down` read the \
-         services from a mirrord-up.yaml. Pass another path with `-f <path>`, or create one with `mirrord up \
-         init`."
+        "`mirrord preview up`, `mirrord preview sync`, `mirrord preview down` and `mirrord preview \
+         wake` read the services from a mirrord-up.yaml. Pass another path with `-f <path>`, or \
+         create one with `mirrord up init`."
     ))]
     PreviewUpFileNotFound(PathBuf),
 
@@ -1191,13 +1264,28 @@ pub(crate) enum CliError {
     #[error("no preview environment was started, the checks failed for: {}", .0.join(", "))]
     PreviewUpInvalid(Vec<String>),
 
-    #[error("no key to stop preview environments under")]
+    #[error("no key to find preview environments under")]
     #[diagnostic(help(
         "Without `--key` or `MIRRORD_KEY`, the key is the git branch, but on `main`, `master` or \
          without a branch `mirrord preview up` and `mirrord preview sync` use a random key. Pass \
          the key they printed with `--key <key>`."
     ))]
-    PreviewDownKeyRequired,
+    PreviewFindableKeyRequired,
+
+    #[error("preview environments didn't wake: {}", .0.join(", "))]
+    #[diagnostic(help(
+        "Run `mirrord preview status` to see the state of each preview, and `mirrord preview \
+         logs` to read what its pods printed. A preview that wasn't ready in time may still \
+         boot; run `mirrord preview wake` again with a longer `--timeout` to wait for it."
+    ))]
+    PreviewWakeFailed(Vec<String>),
+
+    #[error(
+        "the operator doesn't report how long a preview waits for its pods by default, so `mirrord \
+         preview wake` can't tell how long to wait"
+    )]
+    #[diagnostic(help("Pass `--timeout <seconds>`.{GENERAL_HELP}"))]
+    PreviewWakeTimeoutUnknown,
 
     #[error("preview environments failed to start for: {}", .0.join(", "))]
     #[diagnostic(help(
@@ -1231,10 +1319,10 @@ pub(crate) enum CliError {
     #[error(transparent)]
     Mcp(#[from] McpError),
 
-    /// Errors produced by the `mirrord login` command.
+    /// Errors produced by the `mirrord login`, `mirrord logout` and `mirrord whoami` commands.
     #[error(transparent)]
     #[diagnostic(transparent)]
-    Login(#[from] LoginError),
+    Login(LoginError),
 
     /// Errors produced by the `mirrord ui` and `mirrord chaos` commands.
     #[error(transparent)]
@@ -1244,6 +1332,10 @@ pub(crate) enum CliError {
     /// Errors produced by the `mirrord session` command.
     #[error("Session command failed with: {0}")]
     Session(String),
+
+    /// Errors produced by the `mirrord replay` command.
+    #[error("Replay command failed with: {0}")]
+    Replay(String),
 
     #[error("Failed to read credentials file: {0}")]
     #[diagnostic(help(
@@ -1273,6 +1365,27 @@ pub(crate) enum CliError {
 }
 
 impl CliError {
+    /// The [`AnalyticsError`] to report when this error failed the connection to the agent.
+    pub(crate) fn connect_analytics_error(&self) -> AnalyticsError {
+        match self {
+            Self::SessionsManagerConnectTimeout => AnalyticsError::SessionsManagerConnectTimeout,
+            // The same refusal, found when the connection is made rather than by the check
+            // before it.
+            Self::SessionsManagerConnect(
+                mirrord_sessions_manager_client::SessionsManagerClientError::ServerlessSessionsManagerNotServed(..),
+            ) => AnalyticsError::ServerlessSessionsManagerNotServed,
+            Self::SessionsManagerConnect(..) | Self::TaskSelectorRefused(..) => {
+                AnalyticsError::SessionsManagerConnect
+            }
+            Self::SessionsManagerUrl(..) => AnalyticsError::SessionsManagerUrl,
+            Self::ServerlessSessionsManagerNotServed => {
+                AnalyticsError::ServerlessSessionsManagerNotServed
+            }
+            Self::SessionsManagerCloudUrl(..) => AnalyticsError::SessionsManagerCloudUrl,
+            _ => AnalyticsError::AgentConnection,
+        }
+    }
+
     /// Here we give more meaning to some errors, instead of just letting them pass as
     /// whatever [`KubeApiError`] we're getting.
     ///
@@ -1313,14 +1426,23 @@ impl From<crate::preview::resources::ResourcesError> for CliError {
 }
 
 /// A share error is written for the user, so it isn't framed as a failed config verification.
+/// Neither is a refused task filter, which needs no bug report.
 impl From<ConfigError> for CliError {
     fn from(error: ConfigError) -> Self {
         match error {
             ConfigError::Share(_) => Self::LocalShare(LocalShareError::Config(error)),
+            ConfigError::ConflictAt { setting, message }
+                if TASK_SELECTOR_SETTINGS.contains(&setting.as_ref()) =>
+            {
+                Self::TaskSelectorConfig { setting, message }
+            }
             error => Self::ConfigError(error),
         }
     }
 }
+
+/// The settings that select a serverless task by its tags, and `operator`, which they require.
+const TASK_SELECTOR_SETTINGS: [&str; 3] = ["target.tag_filter", "target.jq_filter", "operator"];
 
 impl From<mirrord_up::UpError> for CliError {
     fn from(error: mirrord_up::UpError) -> Self {
@@ -1351,6 +1473,9 @@ impl From<OperatorApiError> for CliError {
             && status.reason == LOCAL_SHARE_REJECTED_REASON
         {
             return Self::LocalShare(LocalShareError::Operator(status.message.clone()));
+        }
+        if value.is_sessions_manager_not_served() {
+            return Self::ServerlessSessionsManagerNotServed;
         }
 
         match value {
@@ -1385,12 +1510,10 @@ impl From<OperatorApiError> for CliError {
                 Self::LocalPaidFeatureRequiresPlan { feature, gate }
             }
             OperatorApiError::FeatureNotLicensed { gate } => Self::PaidFeatureRequiresPlan { gate },
-            OperatorApiError::ServerlessSessionsManagerNotServed => {
-                Self::ServerlessSessionsManagerNotServed
-            }
             OperatorApiError::CreateKubeClient(e) => {
                 Self::friendlier_error_or_else(e, Self::CreateKubeApiFailed)
             }
+            OperatorApiError::Access(error) => Self::OperatorAccess(error),
             OperatorApiError::ConnectRequestBuildError(e) => Self::ConnectRequestBuildError(e),
             OperatorApiError::InvalidBaggageHeader(error) => Self::InvalidBaggageHeader(error),
             OperatorApiError::KubeError {
@@ -1463,6 +1586,12 @@ impl From<OperatorApiError> for CliError {
             error @ OperatorApiError::SplitConfigDbBranchEntry { .. } => {
                 Self::SplitConfigDbBranches(error.to_string())
             }
+            error @ (OperatorApiError::SplitConfigMigrationsEntry { .. }
+            | OperatorApiError::SplitConfigMigrationsNeedEntryId { .. }
+            | OperatorApiError::SplitConfigMigrationsInvalid { .. }
+            | OperatorApiError::SplitConfigMigrationsEntryWithoutName { .. }) => {
+                Self::SplitConfigMigrations(error.to_string())
+            }
             OperatorApiError::BranchCopyModeMismatch {
                 branch_id,
                 existing_mode,
@@ -1522,6 +1651,31 @@ impl std::fmt::Display for RunKubeEnvironment {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self { inputs, resolved } = self;
 
+        let config = match &inputs.config_source {
+            ConfigSource::None => "(none)",
+            ConfigSource::File(path) => path.as_str(),
+            ConfigSource::MirrordUp => "(from mirrord up)",
+        };
+
+        // Under an operator login there is no context or cluster to show: the run went to the
+        // operator's URL, and the namespace is whatever the config named.
+        if let Some(host) = &inputs.operator_login {
+            let login = format!("{host} (SSO login)");
+            let namespace = match &inputs.namespace {
+                RunNamespace::All => "(all)",
+                RunNamespace::Named(namespace) => namespace.as_str(),
+                RunNamespace::KubeDefault => "(operator default)",
+            };
+            return write_rows(
+                f,
+                &[
+                    ("operator", login.as_str()),
+                    ("namespace", namespace),
+                    ("config", config),
+                ],
+            );
+        }
+
         let (context, cluster, server) = match resolved {
             Some(environment) => {
                 let cluster = match (&environment.cluster, &environment.context) {
@@ -1564,25 +1718,24 @@ impl std::fmt::Display for RunKubeEnvironment {
         if let Some(kubeconfig) = &inputs.kubeconfig {
             rows.push(("kubeconfig", kubeconfig));
         }
-
-        let config = match &inputs.config_source {
-            ConfigSource::None => "(none)",
-            ConfigSource::File(path) => path.as_str(),
-            ConfigSource::MirrordUp => "(from mirrord up)",
-        };
         rows.push(("config", config));
 
-        let width = rows
-            .iter()
-            .map(|(label, _)| label.len() + 1)
-            .max()
-            .unwrap_or_default();
-        let lines = rows
-            .iter()
-            .map(|(label, value)| format!(" {:<width$}  {value}", format!("{label}:")))
-            .collect::<Vec<_>>();
-        f.write_str(&lines.join("\n"))
+        write_rows(f, &rows)
     }
+}
+
+/// Writes labeled rows with the values aligned under each other.
+fn write_rows(f: &mut std::fmt::Formatter<'_>, rows: &[(&str, &str)]) -> std::fmt::Result {
+    let width = rows
+        .iter()
+        .map(|(label, _)| label.len() + 1)
+        .max()
+        .unwrap_or_default();
+    let lines = rows
+        .iter()
+        .map(|(label, value)| format!(" {:<width$}  {value}", format!("{label}:")))
+        .collect::<Vec<_>>();
+    f.write_str(&lines.join("\n"))
 }
 
 #[cfg(test)]
@@ -1828,6 +1981,30 @@ mod kube_environment_tests {
         );
     }
 
+    /// A run under an operator login never read a kubeconfig, so the block names the operator it
+    /// went to instead of a context and cluster it does not have.
+    #[test]
+    fn login_environment_names_the_operator_and_no_kubeconfig() {
+        let block = RunKubeEnvironment {
+            inputs: RunKubeInputs {
+                operator_login: Some("mirrord.corp.example.com".to_owned()),
+                ..inputs()
+            },
+            resolved: None,
+        }
+        .to_string();
+
+        assert_eq!(
+            block,
+            [
+                " operator:   mirrord.corp.example.com (SSO login)",
+                " namespace:  payments",
+                " config:     ./.mirrord/mirrord.json",
+            ]
+            .join("\n")
+        );
+    }
+
     #[test]
     fn namespace_defaults_to_kube_context_namespace() {
         let block = render(RunKubeInputs::default(), staging());
@@ -1910,5 +2087,27 @@ mod kube_environment_tests {
             ]
             .join("\n")
         );
+    }
+}
+
+impl From<ActiveLoginError> for CliError {
+    /// An expired login is the same refusal the operator client gives, so one message covers both
+    /// the config check and the client; a store that cannot be read is a login store error.
+    fn from(error: ActiveLoginError) -> Self {
+        match error {
+            ActiveLoginError::Expired(expired) => Self::OperatorAccess(expired.into()),
+            ActiveLoginError::Store(error) => Self::Login(LoginError::Store(error)),
+        }
+    }
+}
+
+impl From<LoginError> for CliError {
+    /// An operator whose license lacks SSO is reported like every other paid feature, with the
+    /// plan to ask for; the rest of the login errors speak for themselves.
+    fn from(error: LoginError) -> Self {
+        match error {
+            LoginError::NotLicensed(gate) => Self::PaidFeatureRequiresPlan { gate },
+            error => Self::Login(error),
+        }
     }
 }

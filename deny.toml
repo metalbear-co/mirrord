@@ -25,9 +25,24 @@ ignore = [
   "RUSTSEC-2026-0368",
   "RUSTSEC-2026-0369",
   "RUSTSEC-2026-0429",
+  # zip AES entries read without checking their MAC; we don't enable `aes-crypto`.
+  "RUSTSEC-2026-0545",
+  # zip `ZipStreamReader` names can differ from the central directory; apple-codesign only writes zips.
+  "RUSTSEC-2026-0548",
+  # chrono and the crates around it are unmaintained, with no maintained release to move to yet
+  # (https://github.com/chronotope/chrono/issues/1768). chrono-tz comes from tera.
+  "RUSTSEC-2026-0542", # humantime
+  "RUSTSEC-2026-0543", # chrono
+  "RUSTSEC-2026-0555", # chrono-tz
+  "RUSTSEC-2026-0559", # chrono-tz-build
   # crypto-bigint timing side channels, held at 0.5 by apple-codesign's elliptic-curve 0.13. We only use it to
   # re-sign binaries locally, with no secrets an attacker could observe.
   "RUSTSEC-2026-0387",
+  # curve25519-dalek's AVX-512 backend can compute scalar multiplication wrong. Version 4.1.3 uses that backend
+  # only when built with nightly Rust and run on an AVX-512 CPU; mirrord builds on stable Rust, so it is never
+  # compiled in. The fix is in 5.1.0, and 4.1.3 comes in only through spake2 0.4 (apple-codesign), which has no
+  # release on 5.x yet. Remove this entry once it moves to 5.1.0 or later.
+  "RUSTSEC-2026-0620",
 ]
 
 [licenses]
@@ -69,7 +84,6 @@ skip = [
 ]
 skip-tree = [
   "apple-codesign", # Skip all figment and tungstenite duplications unless `apple-codesign` will use `figment2` or updated version of tungstenite.
-  "darling@0.20.11", # Remove when `local-ip-address` (`neli`) and `oci-spec`
 ]
 deny = [
     { name = "serde_yaml", wrappers = [

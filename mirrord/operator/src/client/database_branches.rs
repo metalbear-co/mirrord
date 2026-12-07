@@ -1786,14 +1786,20 @@ impl UnifiedDatabaseBranchParams {
             target_with_container.set_container(String::new());
         }
         let target_display = target_with_container.to_string();
-        let session_target = match SessionTarget::from_config(target_with_container)
-            .ok_or_else(|| OperatorApiError::TargetResolutionFailed(target_display.clone()))?
-        {
-            SessionTarget::KubeResource(target) => target,
-            SessionTarget::PodSet(_) => {
-                return Err(OperatorApiError::UnsupportedTargetConfig(format!(
-                    "database branching does not support pod-set target `{target_display}`"
-                )));
+        // Without a target the branch CR carries the targetless placeholder; the caller has
+        // already checked the operator knows it (`NewOperatorFeature::TargetlessDbBranches`).
+        let session_target = if matches!(target_with_container, Target::Targetless) {
+            KubeResourceTarget::targetless()
+        } else {
+            match SessionTarget::from_config(target_with_container)
+                .ok_or_else(|| OperatorApiError::TargetResolutionFailed(target_display.clone()))?
+            {
+                SessionTarget::KubeResource(target) => target,
+                SessionTarget::PodSet(_) => {
+                    return Err(OperatorApiError::UnsupportedTargetConfig(format!(
+                        "database branching does not support pod-set target `{target_display}`"
+                    )));
+                }
             }
         };
 
@@ -2082,7 +2088,9 @@ fn read_migrations(
 
 /// Builds the upload archive for a local migrations directory, within the size limit the
 /// operator's ConfigMap can carry.
-fn read_migration_archive(path: &std::path::Path) -> Result<ByteString, OperatorApiError> {
+pub(crate) fn read_migration_archive(
+    path: &std::path::Path,
+) -> Result<ByteString, OperatorApiError> {
     let archive =
         build_migration_archive(path).map_err(|error| OperatorApiError::MigrationsRead {
             path: path.display().to_string(),

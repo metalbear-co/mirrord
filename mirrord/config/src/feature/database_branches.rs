@@ -2,7 +2,7 @@ use std::{
     borrow::Cow,
     collections::BTreeMap,
     ops::{Deref, Not},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use fancy_regex::Regex;
@@ -175,7 +175,12 @@ pub enum SqlBranchMigrationsConfig {
     Flyway {
         /// Local directory holding the migration files.
         ///
-        /// Resolved relative to the working directory. Mutually exclusive with `locations`.
+        /// A relative path is resolved against the directory the session runs in. For a `mirrord
+        /// up` service that is its `run.directory` when set. `mirrord preview up` and `mirrord
+        /// preview sync` don't use `run`, so there it is the directory they are run from. In
+        /// `services.<name>.migrations` of `mirrord-up.yaml`, it is resolved against the directory
+        /// of that file instead.
+        /// Mutually exclusive with `locations`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<PathBuf>,
         /// Container image override for the migration runner.
@@ -192,7 +197,12 @@ pub enum SqlBranchMigrationsConfig {
     Liquibase {
         /// Local directory holding the changelog files.
         ///
-        /// Resolved relative to the working directory. Mutually exclusive with `search_path`.
+        /// A relative path is resolved against the directory the session runs in. For a `mirrord
+        /// up` service that is its `run.directory` when set. `mirrord preview up` and `mirrord
+        /// preview sync` don't use `run`, so there it is the directory they are run from. In
+        /// `services.<name>.migrations` of `mirrord-up.yaml`, it is resolved against the directory
+        /// of that file instead.
+        /// Mutually exclusive with `search_path`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<PathBuf>,
         /// Container image override for the migration runner.
@@ -228,6 +238,22 @@ pub enum SqlBranchMigrationsConfig {
 }
 
 impl SqlBranchMigrationsConfig {
+    /// The local directory of the migration files, for the flavors that read one.
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Flyway { path, .. } | Self::Liquibase { path, .. } => path.as_deref(),
+            Self::Container { .. } => None,
+        }
+    }
+
+    /// [`Self::path`], for resolving it against another directory.
+    pub fn path_mut(&mut self) -> Option<&mut PathBuf> {
+        match self {
+            Self::Flyway { path, .. } | Self::Liquibase { path, .. } => path.as_mut(),
+            Self::Container { .. } => None,
+        }
+    }
+
     fn verify(&self, database: &DatabaseSourceConfig) -> Result<(), ConfigError> {
         if database.name.is_none() {
             const MESSAGE: &str = "`feature.db_branches[].migrations` requires `feature.db_branches[].name` to be set.";
@@ -468,17 +494,50 @@ impl IamAuthConfig {
 /// }
 /// ```
 ///
+/// Every entry, with the `orders-pg` entry running these migrations instead of its own (any
+/// flavor of [`feature.db_branches[].migrations`](#feature-db_branches-sql-migrations)):
+/// ```json
+/// {
+///   "feature": {
+///     "db_branches": {
+///       "entries": "*",
+///       "migrations": { "orders-pg": { "flavor": "flyway", "path": "./migrations" } }
+///     }
+///   }
+/// }
+/// ```
+///
+/// When the workload has exactly one SQL entry, `migrations` can be the migrations object
+/// itself, without the entry id:
+/// ```json
+/// {
+///   "feature": {
+///     "db_branches": {
+///       "entries": "*",
+///       "migrations": { "flavor": "flyway", "path": "./migrations" }
+///     }
+///   }
+/// }
+/// ```
+///
 /// With `"*"` or a list of ids the operator resolves the entries, and sessions started under
 /// the same key that point at the same entry share one branch (its id is the entry id plus the
 /// key). An id that matches no entry fails the session, naming the ids the workload has; a
-/// workload with no `dbBranches` gives no branches and the session continues. An operator
-/// that cannot resolve entries fails the session before it starts. Inline definitions always
-/// win: with them, any `dbBranches` on the workload are ignored with a warning.
+/// workload with no `dbBranches` gives no branches and the session continues, unless it
+/// requests `migrations` (see below). An operator that cannot resolve entries fails the
+/// session before it starts. Inline definitions always win: with them, any `dbBranches` on
+/// the workload are ignored with a warning.
 ///
 /// A requested `copy.mode` replaces only the `copy.mode` of each entry, and only for the entry's
 /// own database: the rest of its `copy` block and its additional databases stay as the entry
 /// defines them. The operator refuses a mode missing from the entry's `copy.allowedModes`, and
 /// ignores it for generic entries, which have no copy modes.
+///
+/// Requested `migrations` replace the `migrations` of the entries they name, and only of those.
+/// A key that names no requested entry, or one whose engine runs no migrations, fails the session
+/// and lists the requested entries; so does the form without an entry id when the requested
+/// entries hold no SQL entry or more than one. A workload with no `dbBranches` fails the session
+/// too when `migrations` are set, since no entry is there to run them on.
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize)]
 #[serde(untagged)]
 pub enum DatabaseBranchesConfig {
@@ -517,11 +576,11 @@ impl<'de> Deserialize<'de> for DatabaseBranchesConfig {
                     SplitConfigDbBranches::Ids(ids),
                 )))
             }
-            // Only an object with `entries` is the copy form, so a single inline entry written
+            // Only an object with `entries` is the object form, so a single inline entry written
             // without its list still gets the message naming every form.
             value @ serde_json::Value::Object(_) if value.get("entries").is_some() => {
                 serde_json::from_value(value)
-                    .map(|request| Self::FromSplitConfig(SplitConfigRequest::WithCopy(request)))
+                    .map(|request| Self::FromSplitConfig(SplitConfigRequest::Object(request)))
                     .map_err(D::Error::custom)
             }
             value @ serde_json::Value::Array(_) => serde_json::from_value(value)
@@ -529,7 +588,7 @@ impl<'de> Deserialize<'de> for DatabaseBranchesConfig {
                 .map_err(D::Error::custom),
             other => Err(D::Error::custom(format!(
                 "expected `\"*\"`, a list of MirrordSplitConfig entry ids, an object with \
-                 `entries` and `copy`, or a list of branch definitions, got {other}"
+                 `entries`, or a list of branch definitions, got {other}"
             ))),
         }
     }
@@ -558,24 +617,27 @@ pub enum AllSplitConfigDbBranches {
 
 /// <!--${internal}-->
 /// A session's request for `dbBranches` entries of the target's `MirrordSplitConfig`: just the
-/// entries, or the entries with a copy mode that replaces each one's own.
+/// entries, or the entries with settings that replace each one's own.
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize)]
 #[serde(untagged)]
 pub enum SplitConfigRequest {
     /// `"*"` or a list of entry ids.
     Entries(SplitConfigDbBranches),
-    /// `{ "entries": ..., "copy": { "mode": ... } }`.
-    WithCopy(SplitConfigRequestWithCopy),
+    /// `{ "entries": ..., "copy": { "mode": ... }, "migrations": ... }`.
+    Object(SplitConfigRequestObject),
 }
 
 /// <!--${internal}-->
 /// The object form of [`SplitConfigRequest`].
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SplitConfigRequestWithCopy {
+pub struct SplitConfigRequestObject {
     /// `"*"` or a list of entry ids.
     pub entries: SplitConfigDbBranches,
-    pub copy: SplitConfigCopy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<SplitConfigCopy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrations: Option<SplitConfigMigrations>,
 }
 
 /// <!--${internal}-->
@@ -587,12 +649,78 @@ pub struct SplitConfigCopy {
     pub mode: BranchCopyMode,
 }
 
+/// <!--${internal}-->
+/// Migrations that replace the `migrations` of requested SQL entries.
+#[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize)]
+#[serde(untagged)]
+pub enum SplitConfigMigrations {
+    /// The migrations of the only SQL entry the session gets.
+    Only(SqlBranchMigrationsConfig),
+    /// Migrations keyed by entry id.
+    ByEntry(BTreeMap<String, SqlBranchMigrationsConfig>),
+}
+
+/// Tells the two forms apart by `flavor`, which every migrations object has and an entry id map
+/// holds only as a key with an object value. An untagged enum would report a typo in either form
+/// as "data did not match any variant", losing serde's message naming the field to fix.
+impl<'de> Deserialize<'de> for SplitConfigMigrations {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value
+            .get("flavor")
+            .is_some_and(serde_json::Value::is_string)
+        {
+            serde_json::from_value(value)
+                .map(Self::Only)
+                .map_err(D::Error::custom)
+        } else {
+            serde_json::from_value(value)
+                .map(Self::ByEntry)
+                .map_err(D::Error::custom)
+        }
+    }
+}
+
 impl SplitConfigRequest {
+    /// A request for `entries`, with the copy mode and the migrations that replace the entries'
+    /// own. With neither it is the plain `"*"` / ids form, which older mirrord versions read
+    /// too.
+    pub fn new(
+        entries: SplitConfigDbBranches,
+        copy_mode: Option<BranchCopyMode>,
+        migrations: Option<SplitConfigMigrations>,
+    ) -> Self {
+        if copy_mode.is_none() && migrations.is_none() {
+            return Self::Entries(entries);
+        }
+        Self::Object(SplitConfigRequestObject {
+            entries,
+            copy: copy_mode.map(|mode| SplitConfigCopy { mode }),
+            migrations,
+        })
+    }
+
+    /// This request, with `migrations` replacing those of the entries they name.
+    pub fn with_migrations(self, migrations: SplitConfigMigrations) -> Self {
+        let (entries, copy) = match self {
+            Self::Entries(entries) => (entries, None),
+            Self::Object(request) => (request.entries, request.copy),
+        };
+        Self::Object(SplitConfigRequestObject {
+            entries,
+            copy,
+            migrations: Some(migrations),
+        })
+    }
+
     /// The entries asked for.
     pub fn entries(&self) -> &SplitConfigDbBranches {
         match self {
             Self::Entries(entries) => entries,
-            Self::WithCopy(request) => &request.entries,
+            Self::Object(request) => &request.entries,
         }
     }
 
@@ -600,7 +728,15 @@ impl SplitConfigRequest {
     pub fn copy_mode(&self) -> Option<BranchCopyMode> {
         match self {
             Self::Entries(_) => None,
-            Self::WithCopy(request) => Some(request.copy.mode),
+            Self::Object(request) => request.copy.map(|copy| copy.mode),
+        }
+    }
+
+    /// The migrations replacing those of some entries, if any.
+    pub fn migrations(&self) -> Option<&SplitConfigMigrations> {
+        match self {
+            Self::Entries(_) => None,
+            Self::Object(request) => request.migrations.as_ref(),
         }
     }
 }
@@ -674,6 +810,14 @@ impl DatabaseBranchesConfig {
                 SplitConfigDbBranches::All(_) => false,
             },
         }
+    }
+
+    /// `true` when at least one inline branch is provisioned by the operator. Local Redis
+    /// branches are not: mirrord runs them on the user's machine, so a config holding only
+    /// those asks the operator for nothing. A `"*"` / ids request is `false` too, since it
+    /// holds no branches until the operator's lookup resolves it.
+    pub fn any_provisioned_by_operator(&self) -> bool {
+        self.iter().any(|branch| branch.base().is_some())
     }
 
     /// Counts branches matching a predicate. The building block for the usage
@@ -871,6 +1015,46 @@ pub enum BranchCopyMode {
     All,
 }
 
+/// Why a branch needs the target pod, see [`DatabaseBranchConfig::target_pod_need`]. Each case
+/// gets its own advice: a pod-bound value can be sourced from somewhere else, IAM auth can be
+/// dropped for credentials in a Secret, an engine that reads the pod itself cannot run without a
+/// target at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetPodNeed {
+    /// A connection value is read off the pod, or a secret manager source borrows its cloud
+    /// identity.
+    ConnectionValues,
+    /// `iam_auth` runs the branch pod under the target pod's service account. The values may
+    /// already be Secrets, so only dropping `iam_auth` or setting a target helps.
+    IamAuth,
+    /// The engine itself reads the pod, so only setting a target helps.
+    Engine,
+}
+
+/// The `migrations` field of a [`DatabaseBranchConfig`] borrowed with `$borrow` (`&` or `&mut`),
+/// `None` for the flavors that run no migrations. [`DatabaseBranchConfig::migrations`] and
+/// [`DatabaseBranchConfig::migrations_mut`] both expand it, so the flavors that run migrations
+/// are listed once.
+macro_rules! sql_migrations_slot {
+    ($config:expr, $($borrow:tt)+) => {
+        match $config {
+            DatabaseBranchConfig::Cockroachdb(cfg) => Some($($borrow)+ cfg.migrations),
+            DatabaseBranchConfig::Mariadb(cfg) => Some($($borrow)+ cfg.migrations),
+            DatabaseBranchConfig::Mssql(cfg) => Some($($borrow)+ cfg.migrations),
+            DatabaseBranchConfig::Mysql(cfg) => Some($($borrow)+ cfg.migrations),
+            DatabaseBranchConfig::Pg(cfg) => Some($($borrow)+ cfg.migrations),
+            DatabaseBranchConfig::Clickhouse(_)
+            | DatabaseBranchConfig::Dynamodb(_)
+            | DatabaseBranchConfig::Generic(_)
+            | DatabaseBranchConfig::Mongodb(_)
+            | DatabaseBranchConfig::Redis(_)
+            | DatabaseBranchConfig::S3(_)
+            | DatabaseBranchConfig::Spanner(_)
+            | DatabaseBranchConfig::Turbopuffer(_) => None,
+        }
+    };
+}
+
 impl DatabaseBranchConfig {
     /// The fields every branch shares, when the variant has them. Local Redis branches don't -
     /// mirrord runs them itself, so they never reach the operator and carry only an `id`.
@@ -973,20 +1157,24 @@ impl DatabaseBranchConfig {
     /// The schema migrations to run once the branch is up, for the SQL flavors that support
     /// them.
     pub fn migrations(&self) -> Option<&SqlBranchMigrationsConfig> {
-        match self {
-            DatabaseBranchConfig::Cockroachdb(cfg) => cfg.migrations.as_ref(),
-            DatabaseBranchConfig::Mariadb(cfg) => cfg.migrations.as_ref(),
-            DatabaseBranchConfig::Mssql(cfg) => cfg.migrations.as_ref(),
-            DatabaseBranchConfig::Mysql(cfg) => cfg.migrations.as_ref(),
-            DatabaseBranchConfig::Pg(cfg) => cfg.migrations.as_ref(),
-            DatabaseBranchConfig::Clickhouse(_)
-            | DatabaseBranchConfig::Dynamodb(_)
-            | DatabaseBranchConfig::Generic(_)
-            | DatabaseBranchConfig::Mongodb(_)
-            | DatabaseBranchConfig::Redis(_)
-            | DatabaseBranchConfig::S3(_)
-            | DatabaseBranchConfig::Spanner(_)
-            | DatabaseBranchConfig::Turbopuffer(_) => None,
+        sql_migrations_slot!(self, &).and_then(Option::as_ref)
+    }
+
+    /// The `migrations` slot of the SQL flavors that support them, `None` for the others.
+    pub fn migrations_mut(&mut self) -> Option<&mut Option<SqlBranchMigrationsConfig>> {
+        sql_migrations_slot!(self, &mut)
+    }
+
+    /// Whether the flavor takes `migrations`, set or not.
+    pub fn supports_migrations(&self) -> bool {
+        sql_migrations_slot!(self, &).is_some()
+    }
+
+    /// Checks [`Self::migrations`] against the branch's database, as config verification does.
+    pub fn verify_migrations(&self) -> Result<(), ConfigError> {
+        match self.migrations().zip(self.database()) {
+            Some((migrations, database)) => migrations.verify(database),
+            None => Ok(()),
         }
     }
 
@@ -1001,11 +1189,7 @@ impl DatabaseBranchConfig {
             pod.verify()?;
         }
 
-        if let Some((migrations, database)) = self.migrations().zip(self.database()) {
-            migrations.verify(database)?;
-        }
-
-        Ok(())
+        self.verify_migrations()
     }
 
     /// The table names and `*`/`?` patterns the copy leaves out. Only the MySQL family takes
@@ -1132,6 +1316,102 @@ impl DatabaseBranchConfig {
         })
     }
 
+    /// True when the operator runs a pod for this branch, which is when it has [pod
+    /// settings](Self::pod). S3 and turbopuffer branches have none: the operator clones a bucket
+    /// or a namespace through the provider's API and reads the connection values itself, under
+    /// its own cloud identity. A local Redis branch has none either, and never reaches the
+    /// operator.
+    ///
+    /// Mirrors `BranchRuntime` in `operator-db-branching` (`Pod` against `External`), which
+    /// decides the same thing for the operator's own targetless check. The two must stay in
+    /// sync: an engine the operator provisions without a pod has to be pod-less here too, or
+    /// the CLI refuses a branch the operator would provision.
+    pub fn runs_branch_pod(&self) -> bool {
+        self.pod().is_some()
+    }
+
+    /// Why this branch cannot be provisioned without the target pod, or `None` when it can. A
+    /// session without a target has no pod, so the CLI refuses such a branch for it before
+    /// creating anything; the operator applies the same rule to CRs created some other way
+    /// (`targetless_refusal` in `operator-db-branching`), so both sides agree.
+    ///
+    /// Literal values, Secrets and ConfigMaps named directly resolve without a pod. Checked,
+    /// first match wins:
+    /// - an engine that reads the pod itself: Spanner finds the database it copies from through
+    ///   the app's emulator-host var on the pod and signs in with the pod's Google credentials,
+    ///   so no connection value lifts the need
+    /// - a value read from the pod: its env, `envFrom`, or a ConfigMap found through one of its
+    ///   volumes
+    /// - its service account and AWS env, only for an engine that [runs a branch
+    ///   pod](Self::runs_branch_pod): that pod fetches secret manager sources and signs IAM auth
+    ///   under the target's cloud identity. A pod-less branch has the operator fetch them under
+    ///   its own identity, target or not, so they never count against it
+    ///
+    /// A `configmap` source without a locator of its own is not counted: it falls back to the
+    /// branch profile's `sourceConfigMap`, which the CLI cannot see. The operator refuses it when
+    /// that locator is a pod volume, see [`Self::relies_on_profile_source_config_map`].
+    pub fn target_pod_need(&self) -> Option<TargetPodNeed> {
+        if matches!(self, DatabaseBranchConfig::Spanner(_)) {
+            return Some(TargetPodNeed::Engine);
+        }
+
+        let borrows_pod_identity = self.runs_branch_pod();
+        let params_need_pod = self.all_connection_params().any(|params| {
+            params.all_sources().any(|source| match source {
+                ParamSource::Variable(_)
+                | ParamSource::Pattern { .. }
+                | ParamSource::Env { value: None, .. }
+                | ParamSource::ConfigMap {
+                    config_map: Some(ConfigMapRef::Volume { .. }),
+                    ..
+                } => true,
+                ParamSource::GcpSecretManager { .. }
+                | ParamSource::AwsSecretsManager { .. }
+                | ParamSource::AwsSsmParameter { .. } => borrows_pod_identity,
+                ParamSource::Secret { .. }
+                | ParamSource::Env { value: Some(_), .. }
+                | ParamSource::ConfigMap { .. } => false,
+            })
+        });
+        // A bare `"url": "DATABASE_URL"` names a target env var too.
+        let flat_urls_need_pod = self
+            .all_connections()
+            .any(|connection| matches!(connection, ConnectionSource::FlatUrl { .. }));
+        let urls_need_pod = self.url_sources().any(|url| match url {
+            TargetEnvironmentVariableSource::Env { value: None, .. }
+            | TargetEnvironmentVariableSource::EnvFrom { .. } => true,
+            TargetEnvironmentVariableSource::GcpSecretManager { .. }
+            | TargetEnvironmentVariableSource::AwsSecretsManager { .. }
+            | TargetEnvironmentVariableSource::AwsSsmParameter { .. } => borrows_pod_identity,
+            TargetEnvironmentVariableSource::Env { value: Some(_), .. }
+            | TargetEnvironmentVariableSource::Secret { .. } => false,
+        });
+        if params_need_pod || flat_urls_need_pod || urls_need_pod {
+            return Some(TargetPodNeed::ConnectionValues);
+        }
+        (borrows_pod_identity && self.iam_auth().is_some()).then_some(TargetPodNeed::IamAuth)
+    }
+
+    /// True when a `configmap` param source has no locator of its own, so the ConfigMap comes
+    /// from the branch profile's `sourceConfigMap`. Only a branch pod has a profile, and the CLI
+    /// cannot see it: when its locator is a pod volume, the operator refuses the branch without
+    /// a target, but only once `start` has created it. [`Self::target_pod_need`] lets such a
+    /// source through, so a preview without a target warns about it instead.
+    pub fn relies_on_profile_source_config_map(&self) -> bool {
+        self.runs_branch_pod()
+            && self.all_connection_params().any(|params| {
+                params.all_sources().any(|source| {
+                    matches!(
+                        source,
+                        ParamSource::ConfigMap {
+                            config_map: None,
+                            ..
+                        }
+                    )
+                })
+            })
+    }
+
     /// True when a param or the `url` is read from AWS SSM Parameter Store. The CLI uses it to
     /// refuse the config on an operator that predates the source kind.
     pub fn uses_ssm_parameter_source(&self) -> bool {
@@ -1207,8 +1487,17 @@ impl DatabaseBranchConfig {
             .filter_map(|database| database.connection.as_ref())
     }
 
-    /// Params of the branch's own connection plus those of its additional databases' app
-    /// connections. Capability gates look at all of them, since the operator resolves each.
+    /// The branch's own connection plus its additional databases' app connections. Capability
+    /// gates look at all of them, since the operator resolves each.
+    fn all_connections(&self) -> impl Iterator<Item = &ConnectionSource> {
+        self.database()
+            .map(|database| &database.connection)
+            .into_iter()
+            .chain(self.additional_connections())
+    }
+
+    /// Params of the branch's own connection (for S3 and turbopuffer, the only shape it has)
+    /// plus those of its additional databases' app connections.
     fn all_connection_params(&self) -> impl Iterator<Item = &ConnectionParamsVars> {
         self.connection_params().into_iter().chain(
             self.additional_connections()
@@ -1216,13 +1505,9 @@ impl DatabaseBranchConfig {
         )
     }
 
-    /// Typed `url` sources of the branch's own connection and of its additional databases'
-    /// app connections.
+    /// Typed `url` sources of every connection in [`Self::all_connections`].
     fn url_sources(&self) -> impl Iterator<Item = &TargetEnvironmentVariableSource> {
-        self.database()
-            .map(|database| &database.connection)
-            .into_iter()
-            .chain(self.additional_connections())
+        self.all_connections()
             .filter_map(ConnectionSource::url_source)
     }
 
@@ -1730,7 +2015,7 @@ impl ConnectionParamsVars {
 /// { "params": { "password": { "aws_secrets_manager": "db-creds", "value_selector": ".password" } } }
 /// ```
 ///
-/// #### feature.db_branches[].migrations (type: mysql, mariadb, pg, mssql, clickhouse) {#feature-db_branches-sql-migrations}
+/// #### feature.db_branches[].migrations (type: cockroachdb, mariadb, mssql, mysql, pg) {#feature-db_branches-sql-migrations}
 ///
 /// Schema migrations to run on the branch after it is created. The `flavor` field selects how
 /// they run.
@@ -2901,6 +3186,163 @@ mod tests {
         assert_eq!(local.local.port, 6380);
     }
 
+    /// A session without a target can only provision branches whose every value resolves
+    /// without a pod (literals, Secrets, ConfigMaps named directly) and that borrow nothing
+    /// from the pod's cloud identity (no secret manager sources, no IAM auth).
+    #[rstest]
+    #[case::flat_url(json!({ "url": "DATABASE_URL" }), true)]
+    #[case::env_url(json!({ "url": { "type": "env", "variable": "DATABASE_URL" } }), true)]
+    #[case::literal_url(
+        json!({ "url": { "type": "env", "variable": "DATABASE_URL", "value": "postgres://db/app" } }),
+        false
+    )]
+    #[case::secret_url(json!({ "url": { "type": "secret", "name": "pg", "key": "url" } }), false)]
+    #[case::variable_param(
+        json!({ "params": { "host": { "secret": "pg", "key": "host" }, "password": "DB_PASSWORD" } }),
+        true
+    )]
+    #[case::secret_params(
+        json!({ "params": { "host": { "secret": "pg", "key": "host" }, "password": { "secret": "pg", "key": "password" } } }),
+        false
+    )]
+    #[case::configmap_by_name(
+        json!({ "params": { "host": { "configmap": "app-config", "key": "host" } } }),
+        false
+    )]
+    #[case::configmap_by_volume(
+        json!({ "params": { "host": { "configmap": { "volume": "app-config" }, "key": "host" } } }),
+        true
+    )]
+    #[case::secret_manager_param(
+        json!({ "params": { "host": { "secret": "pg", "key": "host" }, "password": { "gcp_secret_manager": "projects/p/secrets/pw" } } }),
+        true
+    )]
+    #[case::secret_manager_url(
+        json!({ "url": { "type": "aws_secrets_manager", "secret_ref": "prod/pg" } }),
+        true
+    )]
+    fn target_pod_need_names_pod_bound_sources(#[case] connection: Value, #[case] needs_pod: bool) {
+        let branch = serde_json::from_value::<DatabaseBranchConfig>(json!({
+            "type": "pg",
+            "connection": connection,
+        }))
+        .unwrap();
+
+        assert_eq!(
+            branch.target_pod_need(),
+            needs_pod.then_some(TargetPodNeed::ConnectionValues)
+        );
+    }
+
+    /// IAM auth signs with the target pod's keys or runs the branch pod under its service
+    /// account, so a Secret-sourced connection still needs the pod once `iam_auth` is set. It is
+    /// its own verdict: the values are already Secrets, so advice to move them there would send
+    /// the user in a circle. A value read off the pod is reported first, as moving it is the
+    /// first thing to fix either way.
+    #[test]
+    fn target_pod_need_for_iam_auth() {
+        let secret_url = json!({ "url": { "type": "secret", "name": "pg", "key": "url" } });
+        let branch = serde_json::from_value::<DatabaseBranchConfig>(json!({
+            "type": "pg",
+            "connection": secret_url,
+            "iam_auth": { "type": "aws_rds" },
+        }))
+        .unwrap();
+        assert_eq!(branch.target_pod_need(), Some(TargetPodNeed::IamAuth));
+
+        let branch = serde_json::from_value::<DatabaseBranchConfig>(json!({
+            "type": "pg",
+            "connection": { "url": "DATABASE_URL" },
+            "iam_auth": { "type": "aws_rds" },
+        }))
+        .unwrap();
+        assert_eq!(
+            branch.target_pod_need(),
+            Some(TargetPodNeed::ConnectionValues)
+        );
+    }
+
+    /// S3 and turbopuffer branches run no pod: the operator clones through the provider's API
+    /// and fetches secret manager values under its own identity, so a secret manager source
+    /// needs no target for them, the way the operator's `BranchRuntime::External` lets it
+    /// through. A value read off the target pod's env still does.
+    #[rstest]
+    #[case::s3_bucket_from_secrets_manager(
+        json!({ "type": "s3", "source": { "params": { "bucket": { "aws_secrets_manager": "prod/s3", "env_var_name": "BUCKET" } } } }),
+        false
+    )]
+    #[case::s3_bucket_from_pod_env(json!({ "type": "s3", "source": { "params": { "bucket": "BUCKET" } } }), true)]
+    #[case::turbopuffer_api_key_from_secret_manager(
+        json!({ "type": "turbopuffer", "source": { "params": {
+            "namespace": { "env_var_name": "TPUF_NAMESPACE", "value": "prod" },
+            "api_key": { "gcp_secret_manager": "projects/p/secrets/tpuf" },
+            "region": { "env_var_name": "TPUF_REGION", "value": "gcp-us-central1" }
+        } } }),
+        false
+    )]
+    #[case::pg_password_from_secret_manager(
+        json!({ "type": "pg", "connection": { "params": { "host": { "secret": "pg", "key": "host" }, "password": { "gcp_secret_manager": "projects/p/secrets/pw" } } } }),
+        true
+    )]
+    fn only_a_branch_pod_borrows_the_target_identity_for_secret_managers(
+        #[case] branch: Value,
+        #[case] needs_pod: bool,
+    ) {
+        let branch = serde_json::from_value::<DatabaseBranchConfig>(branch).unwrap();
+
+        assert_eq!(
+            branch.target_pod_need(),
+            needs_pod.then_some(TargetPodNeed::ConnectionValues)
+        );
+    }
+
+    /// A `configmap` source without a locator falls back to the branch profile's
+    /// `sourceConfigMap`, which only a branch pod has and the CLI cannot see. It passes the
+    /// target pod check, so a preview without a target warns that the branch depends on the
+    /// profile instead; a source that names its ConfigMap, or a pod-less engine, does not.
+    #[rstest]
+    #[case::no_locator(json!({ "host": { "key": "host" } }), true)]
+    #[case::named_configmap(json!({ "host": { "configmap": "app-config", "key": "host" } }), false)]
+    #[case::secret(json!({ "host": { "secret": "pg", "key": "host" } }), false)]
+    fn configmap_source_without_locator_relies_on_the_profile(
+        #[case] params: Value,
+        #[case] relies_on_profile: bool,
+    ) {
+        let branch = serde_json::from_value::<DatabaseBranchConfig>(json!({
+            "type": "pg",
+            "connection": { "params": params },
+        }))
+        .unwrap();
+
+        assert_eq!(branch.target_pod_need(), None);
+        assert_eq!(
+            branch.relies_on_profile_source_config_map(),
+            relies_on_profile
+        );
+    }
+
+    /// A Spanner branch has no password: the operator always reads the app's emulator-host var
+    /// and Google credentials off the target pod. So it needs the pod whatever its connection
+    /// sources are, Secret-only included, and the CLI refuses it for a session without a target
+    /// before any branch or preview CR is created, instead of the operator failing the branch
+    /// late with `MalformedResource`.
+    #[test]
+    fn spanner_always_needs_the_target_pod() {
+        let branch = serde_json::from_value::<DatabaseBranchConfig>(json!({
+            "type": "spanner",
+            "connection": {
+                "params": {
+                    "project": { "secret": "spanner", "key": "project" },
+                    "instance": { "secret": "spanner", "key": "instance" },
+                    "database_id": { "secret": "spanner", "key": "database" }
+                }
+            },
+        }))
+        .unwrap();
+
+        assert_eq!(branch.target_pod_need(), Some(TargetPodNeed::Engine));
+    }
+
     /// A Redis Cluster node only has database 0, so `cluster: true` pairs with no `name` or
     /// `name: "0"` and nothing else.
     #[test]
@@ -3726,6 +4168,30 @@ mod tests {
         let json = serde_json::to_string(&source).unwrap();
         let deserialized: ConnectionSource = serde_json::from_str(&json).unwrap();
         assert_eq!(source, deserialized, "json was: {json}");
+    }
+
+    /// A preview without a target is allowed only to have the operator provision branch
+    /// databases. A local Redis branch is provisioned by mirrord on the user's machine and never
+    /// reaches the operator, so a config holding only those is no branch request at all: the
+    /// preview would be a session with no branches, no pod and nothing to do for its whole TTL.
+    /// A `"*"` request holds no branches either until the operator resolves it.
+    #[test]
+    fn only_local_redis_branches_are_not_provisioned_by_the_operator() {
+        let local_redis = json!({
+            "type": "redis",
+            "location": "local",
+            "connection": { "url": { "type": "env", "variable": "REDIS_URL" } },
+        });
+        let remote_pg = json!({
+            "type": "pg",
+            "connection": { "url": { "type": "secret", "name": "pg", "key": "url" } },
+        });
+        let parse = |value: Value| serde_json::from_value::<DatabaseBranchesConfig>(value).unwrap();
+
+        assert!(!parse(json!([local_redis])).any_provisioned_by_operator());
+        assert!(!parse(json!("*")).any_provisioned_by_operator());
+        assert!(!parse(json!([])).any_provisioned_by_operator());
+        assert!(parse(json!([local_redis, remote_pg])).any_provisioned_by_operator());
     }
 
     /// A ConfigMap source with both extractors has two candidate values and no rule to pick
@@ -4760,6 +5226,73 @@ mod tests {
         );
         let star = parse(json!("all")).unwrap_err().to_string();
         assert!(star.contains("got \"all\""), "{star}");
+    }
+
+    /// In the object form `copy` is optional, and `migrations` with a `flavor` is the form
+    /// without an entry id while any other object is keyed by entry id. A typo inside a keyed
+    /// value keeps serde's "unknown field" message.
+    #[test]
+    fn split_config_request_parses_both_migrations_forms() {
+        let migrations = |value: Value| {
+            serde_json::from_value::<DatabaseBranchesConfig>(
+                json!({ "entries": "*", "migrations": value }),
+            )
+            .map(|config| {
+                config
+                    .split_config_request()
+                    .and_then(SplitConfigRequest::migrations)
+                    .cloned()
+            })
+        };
+        let flyway = SqlBranchMigrationsConfig::Flyway {
+            path: Some(PathBuf::from("./migrations")),
+            image: None,
+            locations: Vec::new(),
+        };
+
+        assert_eq!(
+            migrations(json!({ "flavor": "flyway", "path": "./migrations" })).unwrap(),
+            Some(SplitConfigMigrations::Only(flyway.clone()))
+        );
+        assert_eq!(
+            migrations(json!({ "orders-pg": { "flavor": "flyway", "path": "./migrations" } }))
+                .unwrap(),
+            Some(SplitConfigMigrations::ByEntry(BTreeMap::from([(
+                "orders-pg".to_owned(),
+                flyway
+            )])))
+        );
+        let typo =
+            migrations(json!({ "orders-pg": { "flavor": "flyway", "pth": "./migrations" } }))
+                .unwrap_err()
+                .to_string();
+        assert!(typo.contains("unknown field `pth`"), "{typo}");
+    }
+
+    /// `with_migrations` keeps what the request asks for, the ids of a list and a copy mode, and
+    /// adds the migrations.
+    #[test]
+    fn with_migrations_keeps_the_requested_entries() {
+        let ids = SplitConfigDbBranches::Ids(vec!["orders-pg".to_owned()]);
+        let migrations = SplitConfigMigrations::Only(SqlBranchMigrationsConfig::Container {
+            image: "example.com/migrate:1".to_owned(),
+            command: None,
+            args: None,
+            env: BTreeMap::new(),
+        });
+
+        for (request, copy_mode) in [
+            (SplitConfigRequest::Entries(ids.clone()), None),
+            (
+                SplitConfigRequest::new(ids.clone(), Some(BranchCopyMode::Schema), None),
+                Some(BranchCopyMode::Schema),
+            ),
+        ] {
+            let request = request.with_migrations(migrations.clone());
+            assert_eq!(request.entries(), &ids);
+            assert_eq!(request.copy_mode(), copy_mode);
+            assert_eq!(request.migrations(), Some(&migrations));
+        }
     }
 
     /// An id list is checked for ids that can never resolve: an empty one and a repeated one.

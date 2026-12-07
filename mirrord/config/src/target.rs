@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt, str::FromStr, sync::LazyLock};
+use std::{borrow::Cow, collections::BTreeMap, fmt, str::FromStr, sync::LazyLock};
 
 use cron_job::CronJobTarget;
 use mirrord_analytics::CollectAnalytics;
@@ -32,7 +32,7 @@ pub mod serverless;
 pub mod service;
 pub mod stateful_set;
 
-#[derive(Deserialize, Serialize, PartialEq, Eq, Clone, Debug, JsonSchema)]
+#[derive(Deserialize, Serialize, PartialEq, Eq, Clone, JsonSchema)]
 #[serde(untagged, rename_all = "lowercase", deny_unknown_fields)]
 #[schemars(
     description = "The Kubernetes workload mirrord runs against: a target path such as \
@@ -67,7 +67,40 @@ pub enum TargetFileConfig {
         path: Option<Target>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         namespace: Option<String>,
+        /// Selects the task of a serverless target by the tags of its AWS Batch job: a mapping of
+        /// tag names to regexes, all of which the task's tags must match. Needs `operator: true`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("x-mirrord-plan" = crate::plan::Plan::Enterprise))]
+        tag_filter: Option<BTreeMap<String, String>>,
+        /// Selects the task of a serverless target with a jq program run on
+        /// `{"tags": {"<name>": "<value>", ...}}`, the tags of its AWS Batch job. The task matches
+        /// when the program outputs `true`. Needs `operator: true`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("x-mirrord-plan" = crate::plan::Plan::Enterprise))]
+        jq_filter: Option<String>,
     },
+}
+
+impl fmt::Debug for TargetFileConfig {
+    /// Leaves the filters out, as [`TargetConfig`]'s does. `LayerFileConfig` prints its target
+    /// with this.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Simple(path) => formatter.debug_tuple("Simple").field(path).finish(),
+            Self::Advanced {
+                path,
+                namespace,
+                tag_filter,
+                jq_filter,
+            } => formatter
+                .debug_struct("Advanced")
+                .field("path", path)
+                .field("namespace", namespace)
+                .field("tag_filter", &tag_filter.as_ref().map(|_| "[REDACTED]"))
+                .field("jq_filter", &jq_filter.as_ref().map(|_| "[REDACTED]"))
+                .finish(),
+        }
+    }
 }
 
 fn serialize_target_file_path<S>(target: &Option<Target>, serializer: S) -> Result<S::Ok, S::Error>
@@ -111,7 +144,7 @@ pub fn make_simple_target_custom_schema(generator: &mut SchemaGenerator) -> Sche
 /// | statefulset | `{ "target": { "stateful_set": "statefulset-name", "container": "container-name" } }` |
 /// | service | `{ "target": { "service": "service-name", "container": "container-name" } }` |
 /// | label | `{ "target": { "labels": { "key": "value" }, "container": "container-name" } }` |
-/// | serverless | `{ "target": { "service": "service-name", "container": "replice-id" } }` |
+/// | serverless | `{ "target": { "serverless": "service-name", "container": "replica-id" } }` |
 ///
 /// Please note that:
 ///
@@ -196,7 +229,7 @@ pub fn make_simple_target_custom_schema(generator: &mut SchemaGenerator) -> Sche
 ///
 /// The setup above will result in a session without any target.
 /// Remote outgoing traffic and DNS will be done from the `bear-namespace` namespace.
-#[derive(Serialize, Deserialize, Clone, Eq, PartialEq, Hash, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Eq, PartialEq, Hash, Default)]
 #[serde(deny_unknown_fields)]
 pub struct TargetConfig {
     /// ### target.path {#target-path}
@@ -223,7 +256,7 @@ pub struct TargetConfig {
     /// | service | mirrord Operator | `{ "service": "service-name", "container": "container-name" }` |
     /// | replicaset | mirrord Operator | `{ "replica_set": "replicaset-name", "container": "container-name" }` |
     /// | label | mirrord Operator | `{ "labels": { "app": "api", "tier": "web" }, "container": "api" }` |
-    /// | serverless | mirrord Cloud | `{ "service": "service-name", "container": "replace-id" }` |
+    /// | serverless | mirrord Cloud | `{ "serverless": "service-name", "container": "replica-id" }` |
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<Target>,
 
@@ -238,6 +271,73 @@ pub struct TargetConfig {
     /// Defaults to the Kubernetes user's default namespace (defined in Kubernetes context).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+
+    /// ### target.tag_filter {#target-tag_filter}
+    ///
+    /// Selects the task a [serverless](#target-path) session attaches to by the tags of its AWS
+    /// Batch job: a mapping of tag names to regexes. A task matches when its job has every named
+    /// tag, each with a value its regex matches.
+    ///
+    /// mirrord waits for a matching task when none runs yet. Among several matching tasks, it
+    /// attaches to the one with the lowest replica id. The whole session stays on that task,
+    /// reconnects included: when the task ends, the session ends with it. A task whose tags the
+    /// operator could not read never matches.
+    ///
+    /// ```json
+    /// {
+    ///   "operator": true,
+    ///   "target": {
+    ///     "path": "serverless/report-generator",
+    ///     "tag_filter": { "company_id": "^1234$" }
+    ///   }
+    /// }
+    /// ```
+    ///
+    /// Combined with [`target.jq_filter`](#target-jq_filter), a task must match both. An empty
+    /// mapping matches every task, so it is accepted only together with `jq_filter`.
+    ///
+    /// Needs `operator: true`, and an operator that hosts the sessions-manager and selects tasks
+    /// by their tags. The operator reads the tags with `batch:DescribeJobs` on its own role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_filter: Option<BTreeMap<String, String>>,
+
+    /// ### target.jq_filter {#target-jq_filter}
+    ///
+    /// Selects the task a [serverless](#target-path) session attaches to with a jq program, run
+    /// on the tags of the task's AWS Batch job, as `{"tags": {"<name>": "<value>", ...}}`. A task
+    /// matches when the program outputs `true`.
+    ///
+    /// ```json
+    /// {
+    ///   "operator": true,
+    ///   "target": {
+    ///     "path": "serverless/report-generator",
+    ///     "jq_filter": ".tags.company_id == \"1234\" and .tags.priority != \"low\""
+    ///   }
+    /// }
+    /// ```
+    ///
+    /// Combined with [`target.tag_filter`](#target-tag_filter), a task must match both. Otherwise
+    /// behaves as `tag_filter` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jq_filter: Option<String>,
+}
+
+impl fmt::Debug for TargetConfig {
+    /// Leaves the filters out: they describe the customer's workload, and the whole config is
+    /// logged by the intproxy and the extproxy.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TargetConfig")
+            .field("path", &self.path)
+            .field("namespace", &self.namespace)
+            .field(
+                "tag_filter",
+                &self.tag_filter.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("jq_filter", &self.jq_filter.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 impl Default for TargetFileConfig {
@@ -248,6 +348,19 @@ impl Default for TargetFileConfig {
 
 impl FromMirrordConfig for TargetConfig {
     type Generator = TargetFileConfig;
+}
+
+impl TargetConfig {
+    /// `true` when the session runs without a target: no `path`, or `path: "targetless"`.
+    pub fn is_targetless(&self) -> bool {
+        matches!(self.path, None | Some(Target::Targetless))
+    }
+
+    /// `true` when the session selects its serverless task by the task's tags, with
+    /// [`Self::tag_filter`] or [`Self::jq_filter`].
+    pub fn has_task_selector(&self) -> bool {
+        self.tag_filter.is_some() || self.jq_filter.is_some()
+    }
 }
 
 impl TargetFileConfig {
@@ -272,18 +385,32 @@ impl MirrordConfig for TargetFileConfig {
     /// Generate the final config object, out of the configuration parsed from a configuration file,
     /// factoring in environment variables (which are also set by the front end - CLI/IDE-plugin).
     fn generate_config(self, context: &mut ConfigContext) -> Result<Self::Generated> {
-        let (path_from_conf_file, namespace_from_conf_file) = match self {
-            TargetFileConfig::Simple(path) => (path, None),
-            TargetFileConfig::Advanced { path, namespace } => (path, namespace),
+        let (path_from_conf_file, namespace_from_conf_file, tag_filter, jq_filter) = match self {
+            TargetFileConfig::Simple(path) => (path, None, None, None),
+            TargetFileConfig::Advanced {
+                path,
+                namespace,
+                tag_filter,
+                jq_filter,
+            } => (path, namespace, tag_filter, jq_filter),
         };
 
         // Env overrides configuration if both there.
         let path = Self::get_target_path_from_env(context)?.or(path_from_conf_file);
         let namespace = Self::get_target_namespace_from_env(context)?.or(namespace_from_conf_file);
-        Ok(TargetConfig { path, namespace })
+        Ok(TargetConfig {
+            path,
+            namespace,
+            tag_filter,
+            jq_filter,
+        })
     }
 }
 
+/// Parses the segments after a target path's type prefix: the target's name and an optional
+/// `container/{name}` pair. Implementations stop there, and [`Target::from_str`] rejects any
+/// segment left over, so every kind gets the same end-of-path check. The exception is
+/// [`ServerlessTarget`], which takes the rest of the path as its replica id.
 trait FromSplit {
     fn from_split(split: &mut std::str::Split<char>) -> Result<Self>
     where
@@ -456,7 +583,7 @@ impl FromStr for Target {
             return Ok(Target::Targetless);
         }
         let mut split = target.split('/');
-        match split.next() {
+        let parsed = match split.next() {
             Some("deployment") | Some("deploy") => {
                 deployment::DeploymentTarget::from_split(&mut split).map(Target::Deployment)
             }
@@ -471,7 +598,9 @@ impl FromStr for Target {
             Some("replicaset") => {
                 replica_set::ReplicaSetTarget::from_split(&mut split).map(Target::ReplicaSet)
             }
-            Some("label") => target.parse::<label::LabelTarget>().map(Target::Label),
+            // Label keys can contain `/` (`app.kubernetes.io/name`), so `LabelTarget` parses the
+            // whole path, including its end, and skips the leftover-segment check below.
+            Some("label") => return target.parse::<label::LabelTarget>().map(Target::Label),
             Some("serverless") => {
                 serverless::ServerlessTarget::from_split(&mut split).map(Target::Serverless)
             }
@@ -479,6 +608,14 @@ impl FromStr for Target {
                 "Provided target: {target} is unsupported. Did you remember to add a prefix, e.g. pod/{target}? \n{}",
                 *FAIL_PARSE_DEPLOYMENT_OR_POD
             ))),
+        }?;
+
+        if split.next().is_some() {
+            Err(ConfigError::InvalidTargetPath(
+                FAIL_PARSE_DEPLOYMENT_OR_POD.to_owned(),
+            ))
+        } else {
+            Ok(parsed)
         }
     }
 }
@@ -812,7 +949,8 @@ mod tests {
     #[case(None, None,
         TargetConfig {
             path: None,
-            namespace: None
+            namespace: None,
+            ..Default::default()
         }
     )] // Nothing specified - no target config (targetless mode).
     #[case(
@@ -820,7 +958,8 @@ mod tests {
         Some("ns"),
         TargetConfig{
             path: None,
-            namespace: Some("ns".to_owned())
+            namespace: Some("ns".to_owned()),
+            ..Default::default()
         }
     )] // Namespace without target - error.
     #[case(
@@ -828,7 +967,8 @@ mod tests {
         None,
         TargetConfig{
             path: Some(Target::Pod(PodTarget {pod: "foo".to_owned(), container: None})),
-            namespace: None
+            namespace: None,
+            ..Default::default()
         }
     )] // Only pod specified
     #[case(
@@ -839,7 +979,8 @@ mod tests {
                 pod: "foo".to_owned(),
                 container: Some("bar".to_owned())
             })),
-            namespace: None
+            namespace: None,
+            ..Default::default()
         }
     )] // Pod and container specified.
     #[case(
@@ -847,7 +988,8 @@ mod tests {
         Some("baz"),
         TargetConfig{
             path: Some(Target::Pod(PodTarget {pod: "foo".to_owned(), container: None})),
-            namespace: Some("baz".to_owned())
+            namespace: Some("baz".to_owned()),
+            ..Default::default()
         }
     )] // Pod and namespace specified.
     #[case(
@@ -858,7 +1000,8 @@ mod tests {
                 rollout: "foo".to_owned(),
                 container: None
             })),
-            namespace: None
+            namespace: None,
+            ..Default::default()
         }
     )] // Rollout specified.
     #[case(
@@ -873,6 +1016,7 @@ mod tests {
                 container: Some("zamek-w-besiekierach".to_owned()),
             })),
             namespace: None,
+            ..Default::default()
         }
     )] // Labels and container specified.
     fn default(
@@ -898,7 +1042,8 @@ mod tests {
         r#"{ "namespace": "my-test-namespace" }"#,
         TargetConfig {
             path: None,
-            namespace: Some("my-test-namespace".to_owned())
+            namespace: Some("my-test-namespace".to_owned()),
+            ..Default::default()
         }
     )]
     // simple variant of file config - path string, not an object.
@@ -906,7 +1051,8 @@ mod tests {
         r#""pod/my-cool-pod""#,
         TargetConfig{
             path: Some(Target::Pod(PodTarget {pod: "my-cool-pod".to_owned(), container: None})),
-            namespace: None
+            namespace: None,
+            ..Default::default()
         }
     )]
     // advanced variant of file config.
@@ -914,7 +1060,8 @@ mod tests {
         r#"{ "path": "pod/my-cool-pod" }"#,
         TargetConfig{
             path: Some(Target::Pod(PodTarget {pod: "my-cool-pod".to_owned(), container: None})),
-            namespace: None
+            namespace: None,
+            ..Default::default()
         }
     )]
     // advanced variant of file config, with object as path.
@@ -926,7 +1073,8 @@ mod tests {
         }"#,
         TargetConfig{
             path: Some(Target::Pod(PodTarget {pod: "my-cool-pod".to_owned(), container: None})),
-            namespace: None
+            namespace: None,
+            ..Default::default()
         }
     )]
     // advanced variant of file config with a label target.
@@ -948,6 +1096,7 @@ mod tests {
                 container: Some("php".to_owned()),
             })),
             namespace: None,
+            ..Default::default()
         }
     )]
     fn parse_target_config_from_json(
@@ -993,6 +1142,8 @@ mod tests {
         let targetless = TargetFileConfig::Advanced {
             path: Some(Target::Targetless),
             namespace: Some("bear-namespace".to_owned()),
+            tag_filter: None,
+            jq_filter: None,
         };
         let pod = TargetFileConfig::Advanced {
             path: Some(Target::Pod(PodTarget {
@@ -1000,6 +1151,8 @@ mod tests {
                 container: None,
             })),
             namespace: None,
+            tag_filter: None,
+            jq_filter: None,
         };
 
         assert_eq!(
@@ -1028,5 +1181,32 @@ mod tests {
         assert!(target.requires_operator());
         assert_eq!(target.to_string().parse::<Target>().unwrap(), target);
         assert!(TargetType::all().all(|target_type| target_type != TargetType::Label));
+    }
+
+    #[rstest]
+    #[case("pod/foo/container/bar/baz")]
+    #[case("deployment/foo/container/bar/baz")]
+    fn target_path_rejects_trailing_segments(#[case] path: &str) {
+        assert!(matches!(
+            Target::from_str(path),
+            Err(ConfigError::InvalidTargetPath(_))
+        ));
+    }
+
+    /// An ECS replica id is its task ARN, which contains `/`.
+    #[test]
+    fn serverless_target_path_keeps_a_replica_id_with_slashes() {
+        let arn = "arn:aws:ecs:us-east-1:123456789012:task/my-cluster/0123abcd";
+        let path = format!("serverless/orders/container/{arn}");
+        let target = Target::from_str(&path).unwrap();
+
+        assert_eq!(
+            target,
+            Target::Serverless(serverless::ServerlessTarget {
+                serverless: "orders".to_owned(),
+                container: Some(arn.to_owned()),
+            })
+        );
+        assert_eq!(target.to_string(), path);
     }
 }

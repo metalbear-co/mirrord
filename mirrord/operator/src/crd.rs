@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
     fmt::{Display, Formatter},
+    time::Duration,
 };
 
 use k8s_openapi::{
@@ -34,6 +35,7 @@ pub mod db_branching;
 pub mod kafka;
 pub mod kube_target;
 pub mod label_selector;
+pub mod namespaces;
 pub mod preview;
 pub mod profile;
 pub mod queue_filter;
@@ -169,6 +171,8 @@ impl TryFrom<TargetCrd> for TargetConfig {
         Ok(TargetConfig {
             path: Some(Target::try_from(crd.spec.target)?),
             namespace: crd.metadata.namespace,
+            tag_filter: None,
+            jq_filter: None,
         })
     }
 }
@@ -234,6 +238,11 @@ pub struct MirrordOperatorSpec {
     /// reported as unsupported by the version, as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     disabled_features: Vec<NewOperatorFeature>,
+    /// How long a waking preview holds traffic while its pods boot when the session sets no
+    /// `wake_timeout_secs`. `mirrord preview wake` waits as long as the longest of these by
+    /// default. Sent by operators that advertise [`NewOperatorFeature::PreviewWake`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preview_wake_timeout_secs: Option<u64>,
 }
 
 impl MirrordOperatorSpec {
@@ -262,6 +271,7 @@ impl MirrordOperatorSpec {
             copy_target_enabled,
             operator_namespace,
             disabled_features: Vec::new(),
+            preview_wake_timeout_secs: None,
         }
     }
 
@@ -269,6 +279,18 @@ impl MirrordOperatorSpec {
     pub fn with_disabled_features(mut self, disabled_features: Vec<NewOperatorFeature>) -> Self {
         self.disabled_features = disabled_features;
         self
+    }
+
+    /// Records the wake timeout of a preview whose session sets none.
+    pub fn with_preview_wake_timeout(mut self, timeout: Duration) -> Self {
+        self.preview_wake_timeout_secs = Some(timeout.as_secs());
+        self
+    }
+
+    /// The wake timeout of a preview whose session sets none. `None` for operators that predate
+    /// [`NewOperatorFeature::PreviewWake`].
+    pub fn preview_wake_timeout(&self) -> Option<Duration> {
+        self.preview_wake_timeout_secs.map(Duration::from_secs)
     }
 
     /// Features this operator version knows but has switched off in its Helm values. Empty for
@@ -603,12 +625,34 @@ pub struct Session {
     /// view of the session, such as [`MirrordOperatorStatus::sessions`] and the `sessions` list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share: Option<SessionShare>,
+    /// How the developer who opened the session proved who they are. Absent from operators that
+    /// predate the field and from sessions another operator opened on the developer's behalf.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_method: Option<SessionAuthMethod>,
 }
 
 impl Session {
     pub fn is_preview(&self) -> bool {
         self.user == PREVIEW_SESSION_USER
     }
+}
+
+/// How the developer who opened a session proved who they are: the `authMethod` of the session
+/// resource, as the operator reports it in its status.
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema, strum_macros::Display,
+)]
+#[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase")]
+pub enum SessionAuthMethod {
+    /// Through the Kubernetes API server, with the kubeconfig's credentials.
+    Kube,
+    /// Through the operator's SSO URL, with a login from `mirrord login --url`.
+    Sso,
+    /// Written by a newer operator.
+    #[schemars(skip)]
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
@@ -756,6 +800,11 @@ pub enum NewOperatorFeature {
     /// Prevents older operators from silently ignoring preview TLS client identity and SNI.
     PreviewTlsDelivery,
 
+    /// This operator copies the target's `HorizontalPodAutoscaler` onto a preview that sets
+    /// `spec.autoscale`. An older operator's CRD drops the field, so the CLI refuses to send it
+    /// there instead of starting a preview that silently runs a fixed number of pods.
+    PreviewAutoscale,
+
     /// The operator supports the unified `BranchDatabase` CRD with per-dialect options
     /// (`postgresOptions`, `mysqlOptions`, `mongodbOptions`) instead of the old separate
     /// `PgBranchDatabase`, `MysqlBranchDatabase`, `MongodbBranchDatabase` CRDs.
@@ -869,9 +918,24 @@ pub enum NewOperatorFeature {
     /// This operator can perform queue splitting on NATS JetStream consumers
     NatsQueueSplitting,
 
+    /// This operator lets developers log in with the company identity provider from the CLI
+    /// (`mirrord login --url`) and accepts the resulting login tokens on its public URL.
+    /// Advertised when the chart's `sso.enabled` is true; Enterprise only.
+    SsoLogin,
+
     /// This operator can perform queue splitting on core NATS (non-JetStream) subject
     /// subscriptions, with best-effort delivery.
     NatsPubSubQueueSplitting,
+
+    /// This operator serves mirrord profiles under its own API
+    /// ([`profile::cluster_profile_api_path`]), so a CLI logged in through SSO can read them
+    /// without reaching the profile CRDs.
+    ProfileRoutes,
+
+    /// This operator lists the namespaces the caller may list targets in under its own API
+    /// ([`namespaces::namespaces_api_path`]), so a CLI logged in through SSO can offer them in
+    /// `mirrord ls` without reading the cluster's namespaces, which its URL does not reach.
+    NamespaceRoutes,
 
     /// This operator resolves `configmap` connection param sources for DB branching (values
     /// read out of a ConfigMap entry, optionally a field inside a mounted JSON/YAML file).
@@ -956,6 +1020,14 @@ pub enum NewOperatorFeature {
 
     ServerlessSessionsManager,
 
+    /// The operator-hosted sessions-manager reads `x-mirrord-subscription-options` on the
+    /// assignments subscriptions: it selects a serverless task by the tags of its AWS Batch job,
+    /// pins a session's later connections to the task its first one reached, lets `mirrord up`
+    /// watch every matching task, and replaces a task's own code with a developer's local
+    /// process. Gated so the CLI fails fast: an older operator ignores the header and pairs the
+    /// session with any task of the service.
+    ServerlessTaskSelection,
+
     /// Reporting is available on Free so locally rejected demand can be observed without granting
     /// permission to use the rejected feature.
     LicenseGateReporting,
@@ -1013,6 +1085,13 @@ pub enum NewOperatorFeature {
     /// don't advertise it: a CLI can only take its presence as a yes, never its absence as a no.
     AzureServiceBusQueueSplitting,
 
+    /// This operator provisions branch databases for a session without a target
+    /// ([`KubeResourceTarget::targetless`](crate::crd::session::KubeResourceTarget::targetless)),
+    /// such as `mirrord preview start` with `feature.db_branches` and no `target`. Gated so the
+    /// CLI fails fast: an older operator does not know the placeholder target and never
+    /// reconciles the branch, which surfaces only as a creation timeout.
+    TargetlessDbBranches,
+
     /// This operator honors `sync` on a `PreviewSession`: it adds the code sync sidecar to the
     /// preview pod and relays pushes to it. The CLI requires this feature before it sends `sync`,
     /// because an older operator's CRD schema prunes `sync`, and the preview would then try to
@@ -1033,6 +1112,25 @@ pub enum NewOperatorFeature {
     /// connects, routes it through share-ingress while the session lives, and serves it to the
     /// session's owner in [`Session::share`].
     LocalShare,
+
+    /// Serves the `previews/{name}/wake` websocket of `mirrord preview wake`: the operator wakes
+    /// the preview's pods (and its replica copies on the other workload clusters), streams how
+    /// each cluster gets on, and keeps the preview from idling while the connection lasts. It also
+    /// reports its default wake timeout in [`MirrordOperatorSpec::preview_wake_timeout`].
+    PreviewWake,
+
+    /// Serves `previewsessions` under its own API group
+    /// ([`preview::PREVIEW_SESSIONS_ROUTE_GROUP_VERSION`]): a pass-through to the
+    /// `PreviewSession` resource that checks the caller's RBAC on it and records the creator in
+    /// [`preview::PreviewSessionSpec::owner`]. The CLI then manages preview sessions through the
+    /// operator, which is the only way a CLI logged in through SSO reaches them.
+    PreviewSessionRoutes,
+
+    /// This operator's `PreviewSession` CRD carries `spec.dbBranching.genericBranchNames`, and
+    /// the operator points a preview's connection env at those branches. An older CRD drops the
+    /// field, so the preview would silently keep the source database, and the stored spec would
+    /// never match the one the CLI proposes, so a rerun could never reuse the preview.
+    PreviewGenericDbBranches,
 
     /// This variant is what a client sees when the operator includes a feature the client is not
     /// yet aware of, because it was introduced in a version newer than the client's.
@@ -1095,16 +1193,24 @@ impl NewOperatorFeature {
             | Self::DbBranchSsmParameter
             | Self::DbBranchDedicatedNamespace
             | Self::MysqlBranchExcludeTables
-            | Self::RedisClusterBranching => Some("feature.db_branches"),
+            | Self::RedisClusterBranching
+            | Self::TargetlessDbBranches => Some("feature.db_branches"),
             Self::PreviewEnv
             | Self::PreviewTlsDelivery
+            | Self::PreviewAutoscale
             | Self::PreviewCronJobTarget
             | Self::PreviewLabelTarget
             | Self::PreviewTlsClientAuthFromTarget
             | Self::PreviewAutoQueueSplitting
             | Self::PreviewCodeSync
-            | Self::PreviewSpecResources => Some("feature.preview"),
-            Self::LabelTargeting | Self::ServerlessSessionsManager => Some("target.path"),
+            | Self::PreviewSpecResources
+            | Self::PreviewWake
+            | Self::PreviewSessionRoutes
+            | Self::PreviewGenericDbBranches => Some("feature.preview"),
+            Self::LabelTargeting
+            | Self::ServerlessSessionsManager
+            | Self::ServerlessTaskSelection => Some("target.path"),
+            Self::SsoLogin => Some("sso"),
             Self::MultiClusterPrimary
             | Self::MultiClusterRemote
             | Self::MultiClusterSubscribe
@@ -1121,6 +1227,8 @@ impl NewOperatorFeature {
             | Self::SubscribeEventOptions
             | Self::KeylessCi
             | Self::LicenseGateReporting
+            | Self::ProfileRoutes
+            | Self::NamespaceRoutes
             | Self::Unknown => None,
         }
     }
@@ -1152,6 +1260,7 @@ impl Display for NewOperatorFeature {
             NewOperatorFeature::MongodbBranching => "MongoDB branching",
             NewOperatorFeature::PreviewEnv => "preview environments",
             NewOperatorFeature::PreviewTlsDelivery => "TLS delivery configuration for previews",
+            NewOperatorFeature::PreviewAutoscale => "autoscaling previews like their target",
             NewOperatorFeature::ExtendableUserCredentials => "ExtendableUserCredentials",
             NewOperatorFeature::BypassCiCertificateVerification => {
                 "BypassCiCertificateVerification"
@@ -1191,6 +1300,8 @@ impl Display for NewOperatorFeature {
             NewOperatorFeature::SessionReadyCondition => "session readiness reporting",
             NewOperatorFeature::NatsQueueSplitting => "NATS queue splitting",
             NewOperatorFeature::NatsPubSubQueueSplitting => "NATS pub/sub queue splitting",
+            NewOperatorFeature::ProfileRoutes => "mirrord profiles served by the operator API",
+            NewOperatorFeature::NamespaceRoutes => "namespace listing served by the operator API",
             NewOperatorFeature::PreviewAutoQueueSplitting => {
                 "default queue splitting in preview environments"
             }
@@ -1198,6 +1309,13 @@ impl Display for NewOperatorFeature {
                 "Azure Service Bus queue splitting"
             }
             NewOperatorFeature::PreviewCodeSync => "code sync in preview environments",
+            NewOperatorFeature::PreviewWake => "waking preview environments",
+            NewOperatorFeature::PreviewSessionRoutes => {
+                "preview sessions served by the operator API"
+            }
+            NewOperatorFeature::PreviewGenericDbBranches => {
+                "generic DB branches in preview environments"
+            }
             NewOperatorFeature::MultiClusterQueueSplitRole => {
                 "one consumer cluster for multi-cluster queue splitting"
             }
@@ -1229,6 +1347,8 @@ impl Display for NewOperatorFeature {
                 "db_branches resolved from the target's MirrordSplitConfig"
             }
             NewOperatorFeature::ServerlessSessionsManager => "serverless sessions-manager",
+            NewOperatorFeature::ServerlessTaskSelection => "serverless task selection",
+            NewOperatorFeature::SsoLogin => "SSO login",
             NewOperatorFeature::KafkaBranching => "Kafka branching",
             NewOperatorFeature::DbBranchSecretManagerExtract => {
                 "DB branching field extraction from secret manager sources"
@@ -1247,6 +1367,7 @@ impl Display for NewOperatorFeature {
             NewOperatorFeature::DbBranchesSplitConfigCopyMode => {
                 "db_branches copy mode requested for MirrordSplitConfig entries"
             }
+            NewOperatorFeature::TargetlessDbBranches => "DB branching without a target",
             NewOperatorFeature::Unknown => "unknown feature",
         };
         f.write_str(name)
@@ -1285,12 +1406,15 @@ impl NewOperatorFeature {
             NewOperatorFeature::LocalShare => &[],
             NewOperatorFeature::PreviewEnv
             | NewOperatorFeature::PreviewTlsDelivery
+            | NewOperatorFeature::PreviewAutoscale
             | NewOperatorFeature::PreviewTlsClientAuthFromTarget
             | NewOperatorFeature::PreviewCronJobTarget
             | NewOperatorFeature::PreviewLabelTarget
             | NewOperatorFeature::PreviewSpecResources
             | NewOperatorFeature::PreviewAutoQueueSplitting
-            | NewOperatorFeature::PreviewCodeSync => &["operator.previewEnv"],
+            | NewOperatorFeature::PreviewCodeSync
+            | NewOperatorFeature::PreviewWake
+            | NewOperatorFeature::PreviewSessionRoutes => &["operator.previewEnv"],
             NewOperatorFeature::SqsQueueSplitting
             | NewOperatorFeature::SqsQueueSplittingDirect
             | NewOperatorFeature::SqsQueueSplittingWithJqFilter => &["operator.sqsSplitting"],
@@ -1328,9 +1452,16 @@ impl NewOperatorFeature {
             NewOperatorFeature::KafkaBranching => {
                 &["operator.kafkaSplitting", "operator.kafkaBranching"]
             }
+            NewOperatorFeature::PreviewGenericDbBranches => {
+                &["operator.previewEnv", "operator.genericBranching"]
+            }
             NewOperatorFeature::DbBranchDedicatedNamespace => &["operator.dbBranchNamespaces"],
-            NewOperatorFeature::ServerlessSessionsManager => &["operator.sessionsManager"],
+            NewOperatorFeature::ServerlessSessionsManager
+            | NewOperatorFeature::ServerlessTaskSelection => &["operator.sessionsManager"],
+            NewOperatorFeature::SsoLogin => &["sso.enabled"],
             NewOperatorFeature::ProxyApi
+            | NewOperatorFeature::ProfileRoutes
+            | NewOperatorFeature::NamespaceRoutes
             | NewOperatorFeature::CopyTarget
             | NewOperatorFeature::CopyTargetExcludeContainers
             | NewOperatorFeature::SessionManagement
@@ -1361,6 +1492,7 @@ impl NewOperatorFeature {
             | NewOperatorFeature::DbBranchesSplitConfigCopyMode
             | NewOperatorFeature::DbBranchSecretManagerExtract
             | NewOperatorFeature::DbBranchSsmParameter
+            | NewOperatorFeature::TargetlessDbBranches
             | NewOperatorFeature::MysqlBranchExcludeTables
             | NewOperatorFeature::SplitConfigQueueFilters
             | NewOperatorFeature::Unknown => &[],
@@ -1835,6 +1967,41 @@ mod tests {
         }
     }
 
+    /// A status written before `authMethod` existed still parses, the field stays out of what a
+    /// session without one serializes to, and a value from a newer operator reads as unknown.
+    #[test]
+    fn session_auth_method_is_optional_and_tolerates_newer_values() {
+        let legacy = serde_json::json!({
+            "duration_secs": 5,
+            "user": "dev/dev@corp.example.com@laptop",
+            "target": "deployment/app",
+        });
+        let session: Session = serde_json::from_value(legacy).unwrap();
+        assert_eq!(session.auth_method, None);
+        assert!(
+            serde_json::to_value(&session)
+                .unwrap()
+                .get("auth_method")
+                .is_none()
+        );
+
+        for (written, expected) in [
+            ("kube", SessionAuthMethod::Kube),
+            ("sso", SessionAuthMethod::Sso),
+            ("passkey", SessionAuthMethod::Unknown),
+        ] {
+            let session: Session = serde_json::from_value(serde_json::json!({
+                "duration_secs": 5,
+                "user": "dev",
+                "target": "deployment/app",
+                "auth_method": written,
+            }))
+            .unwrap();
+            assert_eq!(session.auth_method, Some(expected), "{written}");
+        }
+        assert_eq!(SessionAuthMethod::Sso.to_string(), "sso");
+    }
+
     #[test]
     fn write_all_crd_yamls() {
         write_crd_yaml::<MirrordWorkloadQueueRegistry>();
@@ -1949,6 +2116,19 @@ mod tests {
         ));
     }
 
+    /// `mirrord preview wake` waits as long as the operator's default wake timeout, which an
+    /// operator that predates the field doesn't send, and which the spec carries in whole seconds.
+    #[test]
+    fn preview_wake_timeout_is_optional() {
+        let spec = spec_without_disabled_features();
+        assert_eq!(spec.preview_wake_timeout(), None);
+
+        let spec = spec.with_preview_wake_timeout(Duration::from_secs(90));
+        let spec: MirrordOperatorSpec =
+            serde_json::from_value(serde_json::to_value(&spec).unwrap()).unwrap();
+        assert_eq!(spec.preview_wake_timeout(), Some(Duration::from_secs(90)));
+    }
+
     /// Every chart-toggled feature names the values that turn it on, so the disabled error can
     /// show `--set`s the admin can paste. Kafka branching needs splitting too, and multi-cluster
     /// gets no hint because a lone `multiCluster.enabled` fails startup.
@@ -1956,6 +2136,10 @@ mod tests {
     fn chart_toggled_features_name_their_helm_values() {
         assert_eq!(
             NewOperatorFeature::PreviewEnv.helm_values(),
+            ["operator.previewEnv"]
+        );
+        assert_eq!(
+            NewOperatorFeature::PreviewWake.helm_values(),
             ["operator.previewEnv"]
         );
         assert_eq!(

@@ -2,14 +2,15 @@
 //! service of a `mirrord-up.yaml` that the command picks (see [`PreviewRun`]), all under one key,
 //! and return once each one is ready, idle or failed. `mirrord preview sync` also pushes each
 //! service's `sync` directories into its preview (see [`super::sync`]), and with `--watch` keeps
-//! pushing them. `mirrord preview down` deletes the previews again.
+//! pushing them. `mirrord preview down` deletes the previews again, and `mirrord preview wake`
+//! (see [`super::wake`]) finds them the same way.
 //!
 //! Every service's session is created the way `mirrord preview start` creates one, from the
 //! config `mirrord_up::resolve_preview_services` assembles for it. All sessions are prepared
 //! first, and none is started unless every one passed its checks, so an invalid service never
 //! leaves the others replaced. A session that fails to start doesn't stop the others.
 
-use std::{io::ErrorKind, ops::Not, path::Path, sync::Arc};
+use std::{collections::BTreeMap, io::ErrorKind, ops::Not, path::Path, sync::Arc};
 
 use futures::future::{join_all, try_join_all};
 use itertools::Itertools;
@@ -19,29 +20,36 @@ use mirrord_config::{
     config::{ConfigContext, EnvKey},
     env_key::MIRRORD_ENV_KEY,
     feature::{
-        database_branches::{DatabaseBranchesConfig, SplitConfigDbBranches, SplitConfigRequest},
+        database_branches::{
+            DatabaseBranchesConfig, SplitConfigDbBranches, SplitConfigMigrations,
+            SplitConfigRequest,
+        },
         split_queues::SplitQueuesConfig,
     },
     util::GIT_BRANCH,
 };
 use mirrord_operator::{
     client::{
-        error::OperatorApiError, required_branching_feature,
-        split_config_branches::entries_from_response,
+        active_operator_login,
+        error::OperatorApiError,
+        required_branching_feature,
+        split_config_branches::{
+            MigrationPaths, apply_resolved_entries, check_migrations_path, entries_with_migrations,
+        },
     },
     crd::NewOperatorFeature,
     sync::UnpairReason,
 };
 use mirrord_progress::{Progress, ProgressTracker};
 use mirrord_up::{
-    PreviewImageSource, PreviewRun, RequestOrigin, SkipReason, SubprocessCfg, UpError,
-    load_preview_up_config, preview_image_env,
+    AutoscaleOrigin, PreviewImageSource, PreviewRun, RequestOrigin, SkipReason, SubprocessCfg,
+    UpError, WorkloadSource, load_preview_up_config, preview_image_env,
 };
 
 use super::{
     PreparedPreview, StopMode, create_preview_api, load_manifests, manifest_sources,
-    preview_namespace, preview_stop, report_local_feature_gate, sync, sync::ServiceSync,
-    sync_task_error,
+    preview_branch_feature, preview_namespace, preview_stop, report_local_feature_gate, sync,
+    sync::ServiceSync, sync_task_error,
 };
 use crate::{
     config::{
@@ -50,7 +58,7 @@ use crate::{
     },
     data::{GlobalConfig, UserData},
     error::{CliError, CliResult, GENERAL_HELP},
-    up::checks::{DEFAULT_DB_BRANCHES_UNSUPPORTED, resolves_default_db_branches},
+    up::checks::{DEFAULT_DB_BRANCHES_UNSUPPORTED, drop_db_branches, resolves_default_db_branches},
 };
 
 /// Handle `mirrord preview up` or `mirrord preview sync`, which `run` names, reporting one
@@ -174,11 +182,20 @@ async fn run_preview_up(
         progress.info(&format!("{service}: {reason}, skipped"));
     }
 
+    // Under an operator login the services' targets are looked up in the operator's target
+    // list, the way `mirrord up` does, since the login reaches no workload itself.
+    let source = match active_operator_login().await? {
+        Some(login) => crate::up::login::workload_source(&up_config, &login)
+            .await?
+            .unwrap_or(WorkloadSource::Kubeconfig),
+        None => WorkloadSource::Kubeconfig,
+    };
     let mut services = mirrord_up::resolve_preview_services(
         up_config,
         path,
         common.context.as_deref().map(Arc::from),
         &key,
+        &source,
     )
     .await?;
     for service in &mut services {
@@ -289,6 +306,7 @@ async fn run_preview_up(
             Ok((summary, sync_task)) => {
                 syncs.extend(sync_task.map(|sync_task| (name.clone(), sync_task)));
                 summary.report(&service_progress);
+                summary.report_scaling(&service_progress, "`preview.autoscale` in mirrord-up.yaml");
                 service_progress.success(Some(if summary.idle {
                     "preview environment is idle"
                 } else {
@@ -389,8 +407,10 @@ async fn prepare_service(
     };
     let SubprocessCfg {
         mut config,
+        service_name,
         db_branches_origin,
         queues_origin,
+        autoscale_origin,
         ..
     } = service;
     let default_db_branches = db_branches_origin == RequestOrigin::Default;
@@ -403,6 +423,14 @@ async fn prepare_service(
     }
     if let Some(timeout) = args.timeout {
         config.feature.preview.creation_timeout_secs = timeout;
+    }
+
+    // Only one pod at a time can write the code volume, so a sync service runs one pod even when
+    // `common.preview.autoscale` asks every service to scale; the service's own setting was
+    // already refused by `ServiceSync::of_service`.
+    if sync.is_some() && autoscale_origin == Some(AutoscaleOrigin::Common) {
+        config.feature.preview.autoscale = None;
+        progress.info("`common.preview.autoscale` doesn't apply to a service with `sync`: one pod writes the code volume");
     }
 
     if let Some(target) = &config.target.path {
@@ -434,25 +462,42 @@ async fn prepare_service(
         user_data.machine_id(),
         Some(config.key.as_str().to_owned()),
     );
-    let (operator_api, api) = create_preview_api(&config, false, progress, &mut analytics).await?;
+    let (operator_api, api) =
+        create_preview_api(&config, false, &[], progress, &mut analytics).await?;
 
     // A request the user set fails in `prepare` instead, as it does for `mirrord preview start`.
     if default_db_branches && resolves_default_db_branches(&operator_api).not() {
         progress.warning(DEFAULT_DB_BRANCHES_UNSUPPORTED);
-        config.feature.db_branches = DatabaseBranchesConfig::default();
+        if let Some(ignored) = drop_db_branches(&mut config.feature.db_branches) {
+            progress.warning(ignored);
+        }
     }
 
     if let Some(request) = config.feature.db_branches.split_config_request().cloned() {
-        let response = operator_api
+        let mut response = operator_api
             .lookup_split_config_db_branches(&config, &request)
             .await?;
-        let resolved = entries_from_response(&response, config.key.as_str())?;
+        // The requested migrations go on the entries before any is dropped below, so a key that
+        // names no entry fails whatever the operator has off. They are checked further down, on
+        // the entries kept.
+        let mut resolved = entries_with_migrations(&response, &config)?;
+        // A default `"*"` that matches nothing asks for no branches, which is what a preview
+        // without any needs to say: under an operator login, a request left in place would be
+        // refused as branches the login cannot reach.
+        if default_db_branches && response.entries.is_empty() {
+            config.feature.db_branches = DatabaseBranchesConfig::default();
+        }
         let supported = operator_api.operator().spec.supported_features();
         let (branchable, off): (Vec<_>, Vec<_>) = response
             .entries
             .iter()
-            .zip(resolved.entries.iter().map(required_branching_feature))
-            .partition(|(_, feature)| feature.is_none_or(|feature| supported.contains(&feature)));
+            .zip(resolved.entries.iter().map(|entry| {
+                required_branching_feature(entry)
+                    .into_iter()
+                    .chain(preview_branch_feature(entry))
+                    .find(|feature| supported.contains(feature).not())
+            }))
+            .partition(|(_, feature)| feature.is_none());
 
         if off.is_empty().not() {
             if default_db_branches.not() {
@@ -482,19 +527,57 @@ async fn prepare_service(
                     )))
                     .join(", ")
             ));
-            config.feature.db_branches = if branchable.is_empty() {
-                DatabaseBranchesConfig::default()
+            let kept = branchable
+                .iter()
+                .map(|(entry, _)| entry.id.clone())
+                .collect::<Vec<_>>();
+            if kept.is_empty() {
+                if let Some(ignored) = drop_db_branches(&mut config.feature.db_branches) {
+                    progress.warning(ignored);
+                }
             } else {
-                DatabaseBranchesConfig::FromSplitConfig(SplitConfigRequest::Entries(
-                    SplitConfigDbBranches::Ids(
-                        branchable
-                            .iter()
-                            .map(|(entry, _)| entry.id.clone())
-                            .collect(),
-                    ),
-                ))
-            };
+                // Only the user's own migrations, of the entries left. The others keep theirs.
+                let (migrations, dropped): (BTreeMap<_, _>, BTreeMap<_, _>) = resolved
+                    .migrations
+                    .into_iter()
+                    .partition(|(id, _)| kept.contains(id));
+                for id in dropped.keys() {
+                    progress.warning(&format!(
+                        "`migrations` for `{id}` is ignored, its database is not branched"
+                    ));
+                }
+                config.feature.db_branches =
+                    DatabaseBranchesConfig::FromSplitConfig(SplitConfigRequest::new(
+                        SplitConfigDbBranches::Ids(kept.clone()),
+                        request.copy_mode(),
+                        migrations
+                            .is_empty()
+                            .not()
+                            .then_some(SplitConfigMigrations::ByEntry(migrations)),
+                    ));
+            }
+            response.entries.retain(|entry| kept.contains(&entry.id));
+            // Dropping entries changed the request, so they are placed again.
+            resolved = entries_with_migrations(&response, &config)?;
         }
+
+        // Checked as the session checks them, on the entries it gets, so an entry dropped above
+        // isn't held to checks its session never runs. This command runs in the directory the
+        // session does, so a relative migrations `path` (one a `config_patch` sets) is read too.
+        if config.feature.db_branches.split_config_request().is_some() {
+            apply_resolved_entries(
+                &mut config.clone(),
+                &response,
+                &resolved,
+                MigrationPaths::CurrentDirectory,
+            )?;
+        }
+    }
+
+    // Inline entries (a `config_patch` can define them) look nothing up, so their migrations
+    // `path` is read here, before any preview is replaced, and not only when the preview starts.
+    for entry in config.feature.db_branches.inline() {
+        check_migrations_path(entry, MigrationPaths::CurrentDirectory)?;
     }
 
     // An operator that advertises it drops the default splits it can't serve, as it does for
@@ -542,7 +625,7 @@ async fn prepare_service(
         }
     }
 
-    PreparedPreview::prepare(
+    let mut prepared = PreparedPreview::prepare(
         config,
         operator_api,
         api,
@@ -550,10 +633,20 @@ async fn prepare_service(
         supplied_objects,
         auto_queue_splitting,
         sync,
+        Some(&service_name),
         progress,
         analytics,
     )
-    .await
+    .await?;
+
+    // `common.preview.autoscale` speaks for every service, autoscaled targets or not, so a target
+    // without an autoscaler runs a fixed number of pods instead of failing the service.
+    if let Some(autoscale) = prepared.spec.autoscale.as_mut() {
+        autoscale.target_autoscaler_optional =
+            Some(autoscale_origin == Some(AutoscaleOrigin::Common));
+    }
+
+    Ok(prepared)
 }
 
 /// The `mirrord-up.yaml` that `-f` names, `mirrord-up.yaml` by default.
@@ -567,22 +660,42 @@ fn up_file_path(config_file: Option<&Path>) -> &Path {
     }
 }
 
-/// Handle `mirrord preview down`: `mirrord preview stop -k <key> -A`, with the key found the
-/// way `mirrord preview up` finds it, in every kube context the services of the
-/// `mirrord-up.yaml` run in.
-///
-/// `mirrord preview up` and `mirrord preview sync` take each service's context from the file, so
-/// `down` reads it too (`-f`, or `mirrord-up.yaml` when it exists) to reach them all. Without a
-/// file, it runs in the context of `--context`, the global config or the kubeconfig. Every
-/// preview under the key goes in those contexts, whichever services it was started for, and no
-/// mirrord config is read, neither from `-f` nor from `MIRRORD_*` variables in the environment.
+/// Handle `mirrord preview down`: `mirrord preview stop -k <key> -A` in each scope that
+/// [`key_scopes`] finds.
 pub(super) async fn preview_down(
     common: &PreviewCommonArgs,
     watch: drain::Watch,
     user_data: &UserData,
 ) -> CliResult<()> {
+    let mut result = Ok(());
+    for common in key_scopes(common).await? {
+        let args = PreviewStopArgs {
+            glob: None,
+            target: None,
+            namespace: None,
+            all_namespaces: true,
+        };
+        let stopped = preview_stop(&common, args, StopMode::Down, watch.clone(), user_data).await;
+        if result.is_ok() {
+            result = stopped;
+        }
+    }
+    result
+}
+
+/// Where `mirrord preview down` and `mirrord preview wake` find the previews of a key: the key
+/// found the way `mirrord preview up` finds it, in every kube context the services of the
+/// `mirrord-up.yaml` run in, one [`PreviewCommonArgs`] per context, each with the key.
+///
+/// `mirrord preview up` and `mirrord preview sync` take each service's context from the file, so
+/// this reads it too (`-f`, or `mirrord-up.yaml` when it exists) to reach them all. Without a
+/// file, the only context is the one of `--context`, the global config or the kubeconfig. Every
+/// preview under the key counts in those contexts, whichever services it was started for, and
+/// the callers read no mirrord config, neither from `-f` nor from `MIRRORD_*` variables in the
+/// environment.
+pub(super) async fn key_scopes(common: &PreviewCommonArgs) -> CliResult<Vec<PreviewCommonArgs>> {
     let key =
-        findable_key_from_env(common.key.as_deref()).ok_or(CliError::PreviewDownKeyRequired)?;
+        findable_key_from_env(common.key.as_deref()).ok_or(CliError::PreviewFindableKeyRequired)?;
     let context_arg = common.context.as_deref().map(Arc::from);
 
     let path = up_file_path(common.config_file.as_deref());
@@ -601,29 +714,23 @@ pub(super) async fn preview_down(
         }
         Err(error) => return Err(error.into()),
     };
+    // While logged in to an operator, every context reaches that one operator, so one scope
+    // covers the key and no preview is listed or woken twice.
+    if active_operator_login().await?.is_some() {
+        contexts.clear();
+    }
     if contexts.is_empty() {
         contexts.insert(context_arg);
     }
 
-    let mut result = Ok(());
-    for context in contexts {
-        let common = PreviewCommonArgs {
+    Ok(contexts
+        .into_iter()
+        .map(|context| PreviewCommonArgs {
             key: Some(key.clone()),
             config_file: None,
             context: context.as_deref().map(ToOwned::to_owned),
-        };
-        let args = PreviewStopArgs {
-            glob: None,
-            target: None,
-            namespace: None,
-            all_namespaces: true,
-        };
-        let stopped = preview_stop(&common, args, StopMode::Down, watch.clone(), user_data).await;
-        if result.is_ok() {
-            result = stopped;
-        }
-    }
-    result
+        })
+        .collect())
 }
 
 /// The key `mirrord preview up` runs under when it can be found again: `arg` (`--key`), then

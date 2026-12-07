@@ -8,6 +8,253 @@ This project uses [*towncrier*](https://towncrier.readthedocs.io/) and the chang
 
 <!-- towncrier release notes start -->
 
+## [3.294.0](https://github.com/metalbear-co/mirrord/tree/3.294.0) - 2026-12-03
+
+
+### Added
+
+- Added `target.tag_filter` and `target.jq_filter`, which select the task a
+  serverless session attaches to by the tags of its AWS Batch job: a map of tag
+  names to regexes, a jq program run on the tags, or both. mirrord waits for a
+  matching task when none runs yet, and keeps the whole session on the task it
+  attached to, so the session ends when that task ends. The filters need
+  `operator: true` and an operator with serverless task selection.
+- mirrord ui works while logged in to an operator through SSO
+- mirrord up runs its services through an SSO login.
+
+
+### Changed
+
+- The configuration reference lists `session_id` among the fields a `jq_filter`
+  sees on an Azure Service Bus message, which the operator provides from
+  3.241.0.
+
+
+### Fixed
+
+- Pin Frida crates version to 0.17.1.
+- `mirrord operator session stop` now uses the CI API key from
+  `MIRRORD_CI_API_KEY` when it is set, instead of signing in with ordinary user
+  credentials.
+- `mirrord port-forward` now uses the CI API key from `MIRRORD_CI_API_KEY` when
+  it is set, instead of signing in with ordinary user credentials.
+- mirrord's k8s client now honors `NO_PROXY`, `HTTP_PROXY` and `ALL_PROXY`.
+  `use_proxy: false` now also clears `ALL_PROXY`.
+
+## [3.293.0](https://github.com/metalbear-co/mirrord/tree/3.293.0) - 2026-12-02
+
+
+### Added
+
+- Added `mirrord replay`, which lists the HTTP requests that a local session
+  received and sends them to your application again.
+- Added a Replay tab to the session view of `mirrord ui`, which lists the HTTP
+  requests of a local session and sends them to your application again.
+- Added a `mirrord-replay` skill to `mirrord mcp`, which tells AI agents how to
+  replay a request that a session received.
+- `mirrord subscribe` takes `-n/--namespace` to stream the events of one
+  namespace, and `-A/--all-namespaces` to stream the events of every namespace.
+  The Events tab of `mirrord ui` gains a namespace picker, which starts at
+  every namespace, and two columns that show each event's namespace and target.
+
+
+### Changed
+
+- On Linux, `experimental.hook_libc_syscall` is now enabled by default for all
+  users.
+- On Linux, `experimental.old_glibc_support` is now enabled by default for all
+  users.
+- `mirrord mcp` now tells the agent to write a new config as a
+  `mirrord-up.yaml`, even for one service, and a `mirrord.json` only for the VS
+  Code or IntelliJ extension, `mirrord exec`, or an existing `mirrord.json`.
+- `mirrord subscribe` now streams the events of one namespace by default, with
+  or without `--key`: the one given with `-n/--namespace`, else
+  `target.namespace` from the mirrord config, else the kubeconfig's default
+  namespace. Pass `-A/--all-namespaces` to stream the events of every
+  namespace, as before.
+
+
+### Fixed
+
+- A serverless target path can pin an ECS task by its task ARN, the default
+  replica id, as in
+  `serverless/orders/container/arn:aws:ecs:us-east-1:123456789012:task/my-cluster/0123abcd`.
+  The ARN contains `/`, so mirrord rejected such a path, or before 3.291.2 kept
+  only the part of the ARN before its first `/`.
+- Fixed concurrent `mirrord ci start` and `mirrord ci container` sessions
+  waiting on each other, and on a `mirrord ci stop` that was stopping another
+  session, and failing when that wait took longer than 5 seconds. Each session
+  now keeps its state in its own directory, `mirrord-ci/<id>/` in the temporary
+  directory, and `mirrord ci stop` skips a session that another mirrord process
+  is using and warns about it instead of failing. When `mirrord ci stop` can't
+  stop something, its error now lists each process, process group and container
+  that it left running. `mirrord ci stop` doesn't stop sessions that an older
+  mirrord version started.
+- Fixed preview environments ignoring generic database branches: the preview
+  pod now connects to the branch instead of the source database, as a local
+  session does. On an operator that can't carry generic branches in previews, a
+  generic branch you configure is refused before anything changes, and the
+  generic branches that `mirrord preview up` and `mirrord preview sync` add by
+  default are skipped with a warning. The `DB BRANCHES` count on a preview card
+  in `mirrord tui` now includes S3, turbopuffer and generic branches, which it
+  used to leave out.
+- The configuration reference's JSON example for a serverless target uses the
+  `serverless` key. It used `service`, which targets a Kubernetes Service.
+
+## [3.292.0](https://github.com/metalbear-co/mirrord/tree/3.292.0) - 2026-11-26
+
+
+### Added
+
+- Added `mirrord login --url`, `mirrord logout` and `mirrord whoami` for
+  operator SSO logins.
+- Added `mirrord preview wake`, which wakes every preview environment under a
+  key and waits until each one's pods are ready. It finds the key and kube
+  contexts the way `mirrord preview down` does, keeps the previews from idling
+  while it runs, and also wakes a multi-cluster preview's replicas. `--timeout`
+  sets how long to wait, by default the longest wake timeout of the previews,
+  and `--no-wait` returns once the operator has started waking every preview,
+  failing at `--timeout` if it never starts. A preview paused by a `mirrord
+  exec` session is skipped with a warning. Requires an operator that supports
+  waking previews.
+- Preview environments scale like their target with `feature.preview.autoscale`
+  and `preview.autoscale` in `mirrord-up.yaml`.
+- Run mirrord sessions and operator commands through an SSO login.
+- mirrord ls lists namespaces and targets through an SSO login.
+
+
+### Fixed
+
+- Fixed the agent failing with `EACCES` to open files behind symlinks
+  restricted by `fs.protected_symlinks`, such as a projected service account
+  token. [#5357](https://github.com/metalbear-co/mirrord/issues/5357)
+- Fixed database branch updates being rejected with "only `migrations` can
+  change after a branch is created" on Kubernetes 1.31 to 1.33 when a branch
+  option was unset.
+- `mirrord preview start`, `mirrord preview up` and `mirrord preview sync` no
+  longer crash when given a very large `--timeout` or
+  `feature.preview.creation_timeout_secs`; such a timeout now just waits for a
+  very long time.
+- `mirrord up` without a terminal, as IDEs run it, no longer hangs when a
+  service's target can't be inferred. It fails at once and names the service,
+  instead of waiting on a prompt nobody can answer.
+
+## [3.291.2](https://github.com/metalbear-co/mirrord/tree/3.291.2) - 2026-11-25
+
+
+### Fixed
+
+- Fixed target paths with extra segments after the container name, such as
+  `pod/foo/container/bar/baz`, being accepted with the extra segments dropped
+  instead of rejected as invalid.
+  [#5277](https://github.com/metalbear-co/mirrord/issues/5277)
+- Fixed an agent that removed the iptables rules of another agent for the same
+  target container. Now an agent fails to start while another agent runs for
+  the same target container.
+
+## [3.291.1](https://github.com/metalbear-co/mirrord/tree/3.291.1) - 2026-11-24
+
+
+### Security
+
+- User-supplied jq filters can no longer call `env`, `halt`, or `halt_error`. A
+  filter that calls one of these now fails with an `Undefined filter` error.
+
+
+### Fixed
+
+- Outgoing unix socket connections now reach sockets whose path in the target
+  is too long for a socket address. In ephemeral mode, their paths now resolve
+  in the target container's filesystem rather than the agent's. The
+  `trustRoots` directories of a TLS steal config now load certificates that are
+  absolute symlinks in the target, as most of `/etc/ssl/certs` is. The agent's
+  DNS resolution now reads the target's `/etc/resolv.conf` and `/etc/hosts`
+  when they're absolute symlinks, instead of the agent's files. Remote file
+  operations relative to an open directory, with a path that leaves it such as
+  `../file`, now resolve from where the directory is after it's renamed, rather
+  than from its old path.
+- The agent now resolves the paths of remote file operations and outgoing unix
+  socket connections strictly inside the target container's filesystem. Remote
+  file operations no longer follow the magic links of `/proc` in any mode,
+  including targetless, so reading a path such as `/proc/self/exe` or
+  `/dev/stdin` remotely fails. A remote read now returns at most 1 MiB at a
+  time, and a `feature.fs.readonly_file_buffer` larger than 1 MiB buffers only
+  1 MiB.
+
+## [3.291.0](https://github.com/metalbear-co/mirrord/tree/3.291.0) - 2026-11-23
+
+
+### Changed
+
+- `mirrord mcp` links each skill file to `skills/skills` in the mirrord
+  repository, at the tag of the installed version, instead of to
+  `metalbear-co/skills`. The `mirrord://info` resource no longer has the `docs`
+  and `skills` fields, and gives only the mirrord version.
+
+
+### Fixed
+
+- Fixed `mirrord mcp` serving no skills on Windows: the skills were embedded
+  with Windows line endings, which the server couldn't parse.
+
+## [3.290.0](https://github.com/metalbear-co/mirrord/tree/3.290.0) - 2026-11-17
+
+
+### Added
+
+- `mirrord preview start` and `mirrord preview up` can now run without a target
+  to provision branch databases alone: with `feature.db_branches` and no
+  `target`, the operator creates the branches and keeps them for the preview's
+  TTL. A targetless `mirrord exec` with branches the operator provisions
+  creates them the same way and gets their connection values in its
+  environment. Branch connection values must then come from a literal, a
+  Kubernetes Secret, or a ConfigMap named directly, since there is no target
+  pod to read them from. Secret manager sources and `iam_auth` work without a
+  target only for S3 and turbopuffer branches, and Spanner branches still need
+  a target.
+
+
+### Fixed
+
+- The serverless workload companion and the CLI's sessions-manager connection
+  trust the CA certificates bundled into mirrord, alongside the system's when
+  it has any, so application images no longer need `ca-certificates` installed
+  to connect to MetalBear Cloud. The data-plane connection trusts the system's
+  CA certificates too, so a sessions-manager behind a private CA or a
+  transparently intercepting proxy no longer passes registration only to fail
+  every data-plane connection.
+
+## [3.289.0](https://github.com/metalbear-co/mirrord/tree/3.289.0) - 2026-11-16
+
+
+### Security
+
+- The internal proxy no longer writes the values of credential headers, such as
+  `Authorization`, `Cookie` and API key headers, to its log when it receives an
+  HTTP request.
+
+
+### Added
+
+- `mirrord ui` shows the sessions of your organization on MetalBear Cloud after
+  `mirrord login`, and while you're logged in, no longer reports an error when
+  the cluster has no mirrord operator or there is no Kubernetes context.
+
+## [3.288.0](https://github.com/metalbear-co/mirrord/tree/3.288.0) - 2026-11-15
+
+
+### Added
+
+- `mirrord up` runs services with a serverless target. In `split` and `mirror`
+  modes they run without queue splitting or DB branching, and `mirrord up` says
+  so; `replace` mode fails, since a serverless target can't be copied.
+
+
+### Changed
+
+- `mirrord wizard` and `mirrord up init` now say what `mirrord up` does with
+  traffic when you skip customizing the header filter and ports.
+
 ## [3.287.0](https://github.com/metalbear-co/mirrord/tree/3.287.0) - 2026-11-12
 
 

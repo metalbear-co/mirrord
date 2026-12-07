@@ -106,6 +106,18 @@
             "null"
           ]
         },
+        "preview": {
+          "description": "Preview environment settings for every service of `mirrord preview up`. A service's own\n`preview` takes precedence, setting by setting.\n\n```yaml\npreview:\n  autoscale: true\n```",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PreviewUpConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-mirrord-plan": "team"
+        },
         "telemetry": {
           "description": "Whether mirrord sends telemetry data to MetalBear cloud.",
           "type": [
@@ -390,6 +402,58 @@
       "required": [
         "command"
       ]
+    },
+    "PreviewAutoscaleConfig": {
+      "description": "Whether, and within which bounds, a preview copies its target's `HorizontalPodAutoscaler`.\n\nEither a flag (`true` copies the target's autoscaler from 1 pod to its maximum) or a range\nwith optional `min` and `max` bounds, which is how a range is set in `mirrord-up.yaml` too.",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/PreviewAutoscaleRange"
+        }
+      ]
+    },
+    "PreviewAutoscaleRange": {
+      "description": "The bounds a preview's copied autoscaler scales within. Both are optional: `min` falls back\nto 1 pod and `max` to the target autoscaler's maximum.",
+      "type": "object",
+      "properties": {
+        "max": {
+          "description": "The most pods the preview scales up to. The target autoscaler's maximum when unset.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "min": {
+          "description": "The fewest pods the preview runs while it isn't idle. 1 when unset.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PreviewUpConfig": {
+      "description": "Preview environment settings of `mirrord preview up`, under `common.preview` for every service\nand under `services.*.preview` for one.",
+      "type": "object",
+      "properties": {
+        "autoscale": {
+          "description": "Scale the service's preview pods the way the target scales, by copying the target's\n`HorizontalPodAutoscaler`. Maps to\n[`feature.preview.autoscale`](https://metalbear.com/mirrord/docs/config/options#feature-preview-autoscale):\n`false` (the default) runs 1 pod, `true` copies the target's autoscaler from 1 pod up to\nits maximum, and `{ min: 4, max: 12 }` or `{ max: 12 }` copies it within these bounds.\n\nUnder `common`, a service whose target has no autoscaler runs 1 pod; under a service, such\na target fails the service's preview.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PreviewAutoscaleConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "QueueSplitMode": {
       "description": "How a custom mode splits the service's queues.",
@@ -728,6 +792,30 @@
           },
           "uniqueItems": true
         },
+        "migrations": {
+          "description": "Migrations that replace those of the service's DB branches, keyed by the id of the\n`dbBranches` entry on the workload's `MirrordSplitConfig`. Each value takes the shape of\n[`feature.db_branches[].migrations`](https://metalbear.com/mirrord/docs/config/options#feature-db_branches-sql-migrations),\nin any flavor, and a relative `path` is resolved against the directory that contains\n`mirrord-up.yaml`. Entries without a key here keep their own `migrations`. For example:\n\n```yaml\nmigrations:\n  orders-pg:\n    flavor: flyway\n    path: ./migrations\n```\n\nWhen the workload has exactly one SQL entry, the value can be the migrations object\nitself, without the entry id. A key that names no entry of the workload, an entry whose\ndatabase runs no migrations, a `path` that can't be uploaded, or `migrations` on a workload\nwithout `dbBranches` stop `mirrord up`, `mirrord preview up` and `mirrord preview sync`\nbefore any service starts. The entry must set `name`, the database the migrations run\nagainst. Give services that share a branch the same migrations: they start together, and\none session can then end up with another's migrations, or fail with its error. A\n`config_patch` that sets `feature.db_branches` to `\"*\"` or a list of entry ids gets them\ntoo. Ignored, with a message, when the service requests no DB\nbranches, when its `config_patch` defines `feature.db_branches` inline, and when the\nrequest sets `migrations` itself.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SplitConfigMigrations"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-mirrord-plan": "team"
+        },
+        "preview": {
+          "description": "Preview environment settings of this service for `mirrord preview up`, which take\nprecedence over `common.preview` setting by setting.\n\n`mirrord up` ignores this.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PreviewUpConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-mirrord-plan": "team"
+        },
         "run": {
           "description": "How to launch the service's local process.",
           "$ref": "#/$defs/RunConfig"
@@ -805,7 +893,7 @@
       "type": "object",
       "properties": {
         "namespace": {
-          "description": "Namespace of the target workload. Defaults to the namespace of the kube context.",
+          "description": "Namespace of the target workload. Defaults to the namespace of the kube context.\n\nFor a serverless target, the environment of its service in sessions-manager, `default`\nwhen not set.",
           "type": [
             "string",
             "null"
@@ -827,6 +915,148 @@
         }
       },
       "additionalProperties": false
+    },
+    "SplitConfigMigrations": {
+      "description": "<!--${internal}-->\nMigrations that replace the `migrations` of requested SQL entries.",
+      "anyOf": [
+        {
+          "description": "The migrations of the only SQL entry the session gets.",
+          "$ref": "#/$defs/SqlBranchMigrationsConfig"
+        },
+        {
+          "description": "Migrations keyed by entry id.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SqlBranchMigrationsConfig"
+          }
+        }
+      ]
+    },
+    "SqlBranchMigrationsConfig": {
+      "description": "<!--${internal}-->\nRuns schema migrations on a SQL branch. Documented on [`DatabaseBranchConfig`].",
+      "oneOf": [
+        {
+          "description": "Apply migrations with [Flyway](https://documentation.red-gate.com/flyway).",
+          "type": "object",
+          "properties": {
+            "flavor": {
+              "type": "string",
+              "const": "flyway"
+            },
+            "image": {
+              "description": "Container image override for the migration runner.\n\nRequired with `locations`, which point inside this image.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "locations": {
+              "description": "Flyway locations inside `image` holding the migration files, for images with the\nSQL baked in (e.g. `filesystem:/flyway/sql`). Mutually exclusive with `path`.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "path": {
+              "description": "Local directory holding the migration files.\n\nA relative path is resolved against the directory the session runs in. For a `mirrord\nup` service that is its `run.directory` when set. `mirrord preview up` and `mirrord\npreview sync` don't use `run`, so there it is the directory they are run from. In\n`services.<name>.migrations` of `mirrord-up.yaml`, it is resolved against the directory\nof that file instead.\nMutually exclusive with `locations`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "flavor"
+          ]
+        },
+        {
+          "description": "Apply migrations with [Liquibase](https://docs.liquibase.com).",
+          "type": "object",
+          "properties": {
+            "changelog_file": {
+              "description": "Root changelog file, relative to `path` or to `search_path`.\n\nRecorded in `DATABASECHANGELOG`, so changing it re-runs every changeset.",
+              "type": "string"
+            },
+            "flavor": {
+              "type": "string",
+              "const": "liquibase"
+            },
+            "image": {
+              "description": "Container image override for the migration runner.\n\nRequired with `search_path`, which points inside this image.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "Local directory holding the changelog files.\n\nA relative path is resolved against the directory the session runs in. For a `mirrord\nup` service that is its `run.directory` when set. `mirrord preview up` and `mirrord\npreview sync` don't use `run`, so there it is the directory they are run from. In\n`services.<name>.migrations` of `mirrord-up.yaml`, it is resolved against the directory\nof that file instead.\nMutually exclusive with `search_path`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "search_path": {
+              "description": "Liquibase search path inside `image` holding the changelog files\n(e.g. `/liquibase/changelog`). Mutually exclusive with `path`.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "flavor",
+            "changelog_file"
+          ]
+        },
+        {
+          "description": "Run a user-provided image as the migration job (e.g. an app image whose setup\nscript runs the framework's migration command).",
+          "type": "object",
+          "properties": {
+            "args": {
+              "description": "Entrypoint args override for the migration container.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            },
+            "command": {
+              "description": "Entrypoint command override for the migration container.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            },
+            "env": {
+              "description": "Extra environment variables for the migration container. Values can reference the\ninjected `MIRRORD_DB_*` connection vars with Kubernetes `$(VAR)` expansion.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "flavor": {
+              "type": "string",
+              "const": "container"
+            },
+            "image": {
+              "description": "Full image reference for the migration container, including the tag.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "flavor",
+            "image"
+          ]
+        }
+      ]
     },
     "StatefulSetTarget": {
       "type": "object",

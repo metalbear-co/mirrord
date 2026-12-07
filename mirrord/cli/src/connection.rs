@@ -19,7 +19,10 @@ use mirrord_kube::{
     resolved::ResolvedTarget,
 };
 use mirrord_operator::{
-    client::{NoClientCert, OperatorApi, OperatorSessionConnection, error::OperatorApiError},
+    client::{
+        NoClientCert, OperatorApi, OperatorSessionConnection, active_operator_login,
+        error::OperatorApiError,
+    },
     crd::NewOperatorFeature,
 };
 use mirrord_progress::{
@@ -28,7 +31,7 @@ use mirrord_progress::{
     utm_medium,
 };
 use mirrord_sessions_manager_client::{
-    EndpointSource, LoginTokenCredentials, ServiceScope, SessionsManagerClientError,
+    AgentSelector, EndpointSource, LoginTokenCredentials, ServiceScope, SessionsManagerClientError,
     SessionsManagerConnectInfo, SessionsManagerEndpoint,
 };
 use tracing::Level;
@@ -47,6 +50,10 @@ use crate::{
 };
 
 pub const AGENT_CONNECT_INFO_ENV_KEY: &str = "MIRRORD_AGENT_CONNECT_INFO";
+
+/// How long a session with task filters waits for the sessions-manager before it says that it
+/// waits for a matching task. Long enough for the operator to refuse an invalid filter first.
+const TASK_WAIT_HINT_DELAY: Duration = Duration::from_secs(2);
 
 /// Sends a "Sign up for mirrord for Teams" upgrade CTA to the IDE via the [`IdeMessage`] protocol.
 ///
@@ -79,7 +86,9 @@ fn send_upgrade_ide_message<P: Progress>(
 ///
 /// Unlike [`try_connect_using_operator`], a missing operator, an invalid license, or an operator
 /// without sessions-manager support is an error rather than a fallback, since the user asked for
-/// the operator explicitly. The client carries only the user's kubeconfig credentials, with no
+/// the operator explicitly. So is an operator that can't select a task by its tags when
+/// `target.tag_filter` or `target.jq_filter` is set: an older one would pair the session with any
+/// task of the service. The client carries only the user's kubeconfig credentials, with no
 /// operator session certificate: the hosted routes are authorized by Kubernetes RBAC.
 #[mirrord_macros::boxed_future]
 async fn operator_sessions_manager_client<P, R>(
@@ -96,7 +105,18 @@ where
         .await?
         .ok_or(CliError::OperatorNotInstalled)?;
     api.check_license_validity(&subtask)?;
-    if let Err(error) = api.check_serverless_sessions_manager_served() {
+    let served = api
+        .check_serverless_sessions_manager_served()
+        .and_then(|()| {
+            if layer_config.target.has_task_selector() {
+                api.operator()
+                    .spec
+                    .require_feature(NewOperatorFeature::ServerlessTaskSelection)
+            } else {
+                Ok(())
+            }
+        });
+    if let Err(error) = served {
         if let OperatorApiError::LocalFeatureNotLicensed { feature, .. } = &error {
             report_local_feature_gate(api, *feature, layer_config, progress, analytics).await;
         }
@@ -364,13 +384,18 @@ where
         session,
         conn,
         target_container_ports,
-    } = if is_multi_cluster {
+    } = if is_multi_cluster || api.through_login() {
         // Multi-cluster: CLI connects to the Primary, which routes to the workload cluster where
-        // the target is resolved and the session is created.
+        // the target is resolved and the session is created. An operator login reaches only the
+        // operator's own API group, so the workload cannot be read here either and the operator
+        // resolves it the same way.
         if layer_config.feature.magic.auto_mount {
-            progress.warning(
-                "auto_mount: skipped in multi-cluster mode (target is resolved server-side)",
-            );
+            progress.warning(if is_multi_cluster {
+                "auto_mount: skipped in multi-cluster mode (target is resolved server-side)"
+            } else {
+                "auto_mount: skipped while logged in to the operator (target is resolved \
+                 server-side)"
+            });
         }
 
         api.connect_in_multi_cluster_session(
@@ -413,9 +438,15 @@ where
     session_subtask.success(Some("session started"));
     operator_subtask.success(Some("using operator"));
 
-    let api_version = apiserver_version(api.client())
-        .await
-        .map_err(|error| CliError::friendlier_error_or_else(error, CliError::CreateAgentFailed))?;
+    // The version only feeds analytics. A login reaches no `/version` route, so it reports the
+    // unknown version the sessions-manager runs report as well.
+    let api_version = if api.through_login() {
+        (0, 0)
+    } else {
+        apiserver_version(api.client()).await.map_err(|error| {
+            CliError::friendlier_error_or_else(error, CliError::CreateAgentFailed)
+        })?
+    };
 
     if let Err(error) = GlobalConfig::remember_operator().await {
         progress.warning(&format!(
@@ -533,10 +564,18 @@ pub(crate) async fn create_and_connect<R: Reporter>(
         return Err(LocalShareError::UnsupportedSessionsManagerTarget.into());
     }
     if let Some(Target::Serverless(target)) = &config.target.path {
+        // Verification already refuses the filters on the standalone and MetalBear Cloud
+        // sessions-managers, which would ignore them. Checked again on the path that reads them,
+        // so that no caller can skip it.
+        config.verify_task_selector()?;
         let service = target.sessions_manager_service()?;
         let user_session_id = std::env::var("MIRRORD_SESSION_ID")
             .unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
         let agent_replica_filter = target.sessions_manager_target_replica_id();
+        let agent_selector = config.target.has_task_selector().then(|| AgentSelector {
+            tag_filter: config.target.tag_filter.clone(),
+            jq_filter: config.target.jq_filter.clone(),
+        });
         let connect_info = SessionsManagerConnectInfo {
             scope: ServiceScope {
                 service,
@@ -548,6 +587,11 @@ pub(crate) async fn create_and_connect<R: Reporter>(
             },
             user_session_id,
             replica_filter: agent_replica_filter.map(Into::into),
+            agent_selector,
+            assigned_replica: None,
+            // Captured now, so a `mirrord login --url` elsewhere during the run does not move
+            // the reconnect to another operator.
+            login_url: active_operator_login().await?.map(|login| login.url),
         };
         let standalone =
             standalone_sessions_manager(config).map_err(CliError::SessionsManagerUrl)?;
@@ -567,35 +611,55 @@ pub(crate) async fn create_and_connect<R: Reporter>(
         };
         tracing::info!("{message}");
         let mut first_connect_progress = progress.subtask(&message);
-        let (route, agent_connect_info) = match standalone {
-            None => (
-                SessionsManagerRoute::Operator(
-                    operator_sessions_manager_client(config, progress, analytics).await?,
-                ),
-                AgentConnectInfo::OperatorSessionsManager(connect_info.clone()),
+        let route = match standalone {
+            None => SessionsManagerRoute::Operator(
+                operator_sessions_manager_client(config, progress, analytics).await?,
             ),
             Some(endpoint) => {
                 warn_without_login_token(progress, &endpoint).await?;
-                (
-                    SessionsManagerRoute::Standalone(endpoint),
-                    AgentConnectInfo::SessionsManager(connect_info.clone()),
-                )
+                SessionsManagerRoute::Standalone(endpoint)
             }
         };
+        let has_selector = connect_info.agent_selector.is_some();
         let mut connector = SessionsManagerConnector {
             connect_info,
             route,
             first_conn: None,
         };
-        let conn = connector.connect().await.map_err(|error| match error {
+        let connected = {
+            let mut connect = std::pin::pin!(connector.connect());
+            if has_selector {
+                // The operator refuses an invalid filter as soon as the subscription opens, so
+                // the hint about waiting shows only once no refusal came in that time.
+                tokio::select! {
+                    connected = &mut connect => connected,
+                    () = tokio::time::sleep(TASK_WAIT_HINT_DELAY) => {
+                        first_connect_progress.info(
+                            "waiting for a task whose AWS Batch job tags match the target's \
+                             filters (`target.tag_filter`, `target.jq_filter`). A task can match \
+                             only when its mirrord companion sends its job ID to the operator.",
+                        );
+                        connect.await
+                    }
+                }
+            } else {
+                connect.await
+            }
+        };
+        let (conn, assigned_replica) = connected.map_err(|error| match error {
             SessionsManagerClientError::OperationTimeout => CliError::SessionsManagerConnectTimeout,
+            // Without filters, the operator refuses only what the CLI got wrong.
+            SessionsManagerClientError::SubscriptionRefused(message) if has_selector => {
+                CliError::TaskSelectorRefused(message)
+            }
             error => CliError::SessionsManagerConnect(error),
         })?;
         connector.first_conn = Some(Box::new(conn));
+        connector.pin(assigned_replica);
         first_connect_progress.success(None);
 
         return Ok(ConnectData {
-            connect_info: agent_connect_info,
+            connect_info: connector.agent_connect_info(),
             connector: AgentConnector::SessionsManager(connector),
             // Implement - see MBE-1981
             api_version: (0, 0),
@@ -799,8 +863,6 @@ fn process_config_oss<P: Progress>(config: &mut LayerConfig, progress: &mut P) -
 
     config.experimental.disable_reuseaddr = config.experimental.disable_reuseaddr.or(Some(true));
     config.experimental.go_asmcgocall = config.experimental.go_asmcgocall.or(Some(true));
-    config.experimental.hook_libc_syscall = config.experimental.hook_libc_syscall.or(Some(true));
-    config.experimental.old_glibc_support = config.experimental.old_glibc_support.or(Some(true));
 
     Ok(())
 }

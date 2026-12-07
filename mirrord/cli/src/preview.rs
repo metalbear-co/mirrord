@@ -3,12 +3,13 @@
 //! The CLI is responsible for creating `PreviewSession` resources and watching their status —
 //! all actual work (pod creation, agent spawning, traffic routing) is done by the operator.
 //! The `start` command creates a CR and watches for the status to reach `Ready`, the `status`
-//! command lists existing sessions, and the `stop` command deletes them.
+//! command lists existing sessions, and the `stop` command deletes them. The `wake` command (see
+//! [`wake`]) asks the operator to wake idle sessions and waits until they are ready.
 
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     ops::Not,
     path::{Path, PathBuf},
     sync::Arc,
@@ -39,6 +40,7 @@ use mirrord_config::{
     LayerConfig,
     config::{ConfigContext, ConfigError, EnvKey},
     feature::{
+        database_branches::DatabaseBranchConfig,
         network::incoming::tls_delivery::{
             LocalTlsDelivery, TlsClientCertSource, TlsDeliveryProtocol,
         },
@@ -50,17 +52,19 @@ use mirrord_config::{
 use mirrord_kube::api::runtime::RuntimeDataProvider;
 use mirrord_operator::{
     client::{
-        MaybeClientCert, NoClientCert, OperatorApi, connect_params::BranchDbNames,
-        error::OperatorApiError, temporal_mirror_warning,
+        MaybeClientCert, NoClientCert, OperatorApi, active_operator_login,
+        check_targetless_db_branches, connect_params::BranchDbNames, error::OperatorApiError,
+        split_config_branches::entries_from_response, temporal_mirror_warning,
     },
     crd::{
         MirrordOperatorSpec, NewOperatorFeature, TARGET_NAMESPACE_ANNOTATION, TargetCrd,
         preview::{
-            PreviewCronJobConfig, PreviewDbBranchingConfig, PreviewEnvVarsConfig,
-            PreviewIdleConfig, PreviewIncomingConfig, PreviewLabelFilter, PreviewPodLogs,
-            PreviewQueueSplittingConfig, PreviewSecretMountFile, PreviewSession,
-            PreviewSessionPhase, PreviewSessionSpec, PreviewSyncStatus, PreviewTlsClientAuth,
-            PreviewTlsClientAuthFromTarget, PreviewTlsDelivery,
+            PreviewAutoscaleConfig, PreviewAutoscalingStatus, PreviewCronJobConfig,
+            PreviewDbBranchingConfig, PreviewEnvVarsConfig, PreviewIdleConfig,
+            PreviewIncomingConfig, PreviewLabelFilter, PreviewPodLogs, PreviewQueueSplittingConfig,
+            PreviewSecretMountFile, PreviewSession, PreviewSessionPhase, PreviewSessionSpec,
+            PreviewSyncStatus, PreviewTlsClientAuth, PreviewTlsClientAuthFromTarget,
+            PreviewTlsDelivery,
             view::{PreviewEnv, PreviewMessageKind},
         },
         session::{KubeResourceTarget, PodSetTarget, SessionTarget},
@@ -87,6 +91,7 @@ mod multicluster;
 pub(crate) mod resources;
 mod sync;
 mod up;
+mod wake;
 
 /// Handle commands related to preview environments: `mirrord preview ...`
 #[mirrord_macros::boxed_future]
@@ -125,6 +130,9 @@ pub(crate) async fn preview_command(
             preview_stop(&common, stop_args, StopMode::Stop, watch, user_data).await
         }
         PreviewCommand::Down => up::preview_down(&common, watch, user_data).await,
+        PreviewCommand::Wake(wake_args) => {
+            wake::preview_wake(&common, wake_args, watch, user_data).await
+        }
         PreviewCommand::Logs(logs_args) => preview_logs(&common, logs_args, watch, user_data).await,
         PreviewCommand::Diff(diff_args) => preview_diff(&common, diff_args, watch, user_data).await,
     }
@@ -171,7 +179,7 @@ async fn preview_start(
     );
 
     let (operator_api, api) =
-        create_preview_api(&layer_config, false, &progress, &mut analytics).await?;
+        create_preview_api(&layer_config, false, &[], &progress, &mut analytics).await?;
 
     let (summary, _) = PreparedPreview::prepare(
         layer_config,
@@ -180,6 +188,7 @@ async fn preview_start(
         &sources,
         supplied_objects,
         false,
+        None,
         None,
         &progress,
         analytics,
@@ -190,6 +199,7 @@ async fn preview_start(
 
     progress.success(Some("preview environment created successfully"));
     summary.report(&progress);
+    summary.report_scaling(&progress, "`feature.preview.autoscale` in mirrord.json");
 
     Ok(())
 }
@@ -202,9 +212,51 @@ struct PreviewSummary {
     share_host: Option<String>,
     /// The session started idle, its pods boot on first traffic.
     idle: bool,
+    /// The session's target, as the user named it.
+    target: String,
+    /// How the operator resolved the session's scaling, `None` while an older operator doesn't
+    /// report it or the session runs no preview pods.
+    autoscaling: Option<PreviewAutoscalingStatus>,
+    /// Whether the session asked to copy the target's autoscaler.
+    autoscale_requested: bool,
+    /// The pod count of a session that runs a fixed number of pods.
+    fixed_replicas: i32,
 }
 
 impl PreviewSummary {
+    /// Reports how the session's pods scale: the bounds of the preview's own autoscaler, or, for
+    /// a target that autoscales while the preview runs a fixed number of pods, how to make the
+    /// preview follow it. `autoscale_option` names the option to set in the config file the
+    /// session was started from.
+    fn report_scaling(&self, progress: &ProgressTracker, autoscale_option: &str) {
+        let Some(autoscaling) = &self.autoscaling else {
+            return;
+        };
+
+        let pods = match self.fixed_replicas {
+            1 => "1 pod".to_owned(),
+            replicas => format!("{replicas} pods"),
+        };
+        match (autoscaling.preview, autoscaling.target) {
+            (Some(preview), _) => progress
+                .subtask(&format!(
+                    "autoscale {}-{}",
+                    preview.min_replicas, preview.max_replicas
+                ))
+                .success(None),
+            (None, Some(target)) => progress.info(&format!(
+                "{} autoscales in the cluster ({target}). Its preview runs {pods}. To match, set \
+                 {autoscale_option}.",
+                self.target
+            )),
+            (None, None) if self.autoscale_requested => progress.info(&format!(
+                "{} has no autoscaler in the cluster. Its preview runs {pods}.",
+                self.target
+            )),
+            (None, None) => {}
+        }
+    }
+
     /// Reports the session's key, namespace, name and preview URL on `progress`, one task each.
     fn report(&self, progress: &ProgressTracker) {
         // These lines are parsed by the github action to generate its outputs, so please update
@@ -269,6 +321,26 @@ struct PreparedSync {
     api: OperatorApi<MaybeClientCert>,
 }
 
+/// Drops what only a preview pod could use from the config and flags of a preview without a
+/// target: every setting `verify_for_targetless_preview` reports as ignored, so the CR never
+/// carries what the user was just told is ignored. Done before the feature check and the file
+/// reads of `prepare`, so an unused queue split is not held against the operator and an unused
+/// mount or env file is never opened. `auto_queue_splitting` is `mirrord up` asking the operator
+/// to split queues by default; with no pod to consume them it goes off too, otherwise the
+/// operator would set up splits for a session that never reads a message.
+fn drop_pod_settings(layer_config: &mut LayerConfig, auto_queue_splitting: &mut bool) {
+    layer_config.feature.env = Default::default();
+    layer_config.feature.split_queues = Default::default();
+    layer_config.feature.kafka_branch = false;
+    layer_config.feature.preview.image = None;
+    layer_config.feature.preview.replicas = PreviewSessionSpec::default_replicas();
+    layer_config.feature.preview.autoscale = None;
+    layer_config.feature.preview.labels = Default::default();
+    layer_config.feature.preview.secret_mounts.clear();
+    layer_config.feature.preview.config_mounts.clear();
+    *auto_queue_splitting = false;
+}
+
 impl PreparedPreview {
     /// Runs every check `mirrord preview start` can run before it changes anything in the
     /// cluster, against the operator and API from [`create_preview_api`].
@@ -277,7 +349,9 @@ impl PreparedPreview {
     /// `sources.chart` is rendered here. With `auto_queue_splitting`, `feature.split_queues` are
     /// defaults the operator drops what it can't serve of, so they aren't checked against its
     /// features. A session with `sync` needs no `feature.preview.image`, because without
-    /// one it runs the target's image.
+    /// one it runs the target's image. `up_service` is the `mirrord preview up` service this
+    /// config belongs to, which names the placeholder target of a preview without a target (see
+    /// [`targetless_session_target`]).
     #[allow(
         clippy::too_many_arguments,
         reason = "The prepared session owns its reporter so branch refusals during startup can be attributed."
@@ -288,11 +362,66 @@ impl PreparedPreview {
         api: Api<PreviewSession>,
         sources: &ManifestSources,
         mut supplied_objects: Option<Vec<resources::SuppliedObject>>,
-        auto_queue_splitting: bool,
+        mut auto_queue_splitting: bool,
         sync: Option<sync::ServiceSync>,
+        up_service: Option<&str>,
         progress: &ProgressTracker,
         mut analytics: AnalyticsReporter,
     ) -> CliResult<Self> {
+        // A preview without a target is its branch databases: the operator provisions them and
+        // keeps them for the preview's TTL, and runs no pod. So the target may only be left out
+        // when there are branches for the operator to provision, and nothing that needs a pod
+        // can come along.
+        let config_target = layer_config
+            .target
+            .path
+            .clone()
+            .unwrap_or(Target::Targetless);
+        let targetless = matches!(config_target, Target::Targetless);
+        if targetless {
+            // Branches cannot stand in for the pod `mirrord preview sync` runs the code in, so it is
+            // refused before the checks that suggest adding them.
+            if sync.is_some() {
+                return Err(CliError::UnsupportedTargetConfig(
+                    "`mirrord preview sync` needs a target workload to run the synced code in; \
+                     set a `target`"
+                        .to_owned(),
+                ));
+            }
+            if layer_config
+                .feature
+                .db_branches
+                .split_config_request()
+                .is_some()
+            {
+                return Err(CliError::UnsupportedTargetConfig(
+                    "`feature.db_branches` as `\"*\"` or a list of ids is looked up in the target \
+                     workload's `MirrordSplitConfig`, so it needs a target; define the branches \
+                     inline or set a `target`"
+                        .to_owned(),
+                ));
+            }
+            if !layer_config
+                .feature
+                .db_branches
+                .any_provisioned_by_operator()
+            {
+                return Err(CliError::PreviewTargetOrDbBranchesRequired);
+            }
+            if !sources.is_empty() {
+                return Err(manifests_need_a_target());
+            }
+            // Run here, not with the general config check: that one also loads the config for
+            // `preview stop` and friends, where a missing `-t` is not a preview without a target.
+            let mut context = ConfigContext::default();
+            let verified = layer_config.verify_for_targetless_preview(&mut context);
+            for warning in context.into_warnings() {
+                progress.warning(&warning);
+            }
+            verified?;
+            drop_pod_settings(&mut layer_config, &mut auto_queue_splitting);
+        }
+
         let is_cronjob_target = matches!(layer_config.target.path, Some(Target::CronJob(_)));
         let feature_support = async {
             operator_api.check_feature_support(&layer_config, auto_queue_splitting)?;
@@ -321,6 +450,8 @@ impl PreparedPreview {
                 )));
             }
 
+            refuse_under_login(&operator_api, &layer_config, sources)?;
+
             if !sources.is_empty() {
                 require_spec_resources_support(&operator_api.operator().spec)?;
             }
@@ -347,6 +478,15 @@ impl PreparedPreview {
 
             if let Some(sync) = &sync {
                 check_sync(sync, &operator_api.operator().spec)?;
+            }
+
+            // An older operator's CRD would drop `spec.autoscale` and run a fixed number of
+            // pods without a word, so refuse before the running preview is replaced.
+            if layer_config.feature.preview.autoscale_range().is_some() {
+                operator_api
+                    .operator()
+                    .spec
+                    .require_feature(NewOperatorFeature::PreviewAutoscale)?;
             }
 
             if let Some(Target::Label(label_target)) = &layer_config.target.path {
@@ -379,6 +519,17 @@ impl PreparedPreview {
                     .spec
                     .require_feature(NewOperatorFeature::DbBranchesFromSplitConfig)?;
             }
+            // Same reason: a branch that needs the target pod, or an operator without targetless
+            // branching, must fail before `start` replaces anything. `mirrord up` prepares every
+            // service and then starts them all, so a refusal in `start` would come after a targeted
+            // service already replaced its preview.
+            if targetless {
+                check_targetless_db_branches(
+                    &operator_api.operator().spec,
+                    &layer_config.feature.db_branches,
+                )?;
+            }
+            check_preview_branches(&operator_api, &layer_config, up_service.is_none()).await?;
 
             Ok::<(), CliError>(())
         };
@@ -398,13 +549,9 @@ impl PreparedPreview {
 
         let mut subtask = progress.subtask("preparing preview session");
 
-        // Owned, like the image below: `PreparedPreview` keeps them for `start`.
-        let config_target = layer_config.target.path.clone().ok_or_else(|| {
-            subtask.failure(None);
-            CliError::PreviewTargetRequired
-        })?;
-
-        // An empty image, such as from `-i ""`, counts as no image.
+        // Owned, like the target above: `PreparedPreview` keeps them for `start`. With no pod to
+        // run there is no image to run it from. An empty image, such as from `-i ""`, counts as
+        // no image.
         let image = match layer_config
             .feature
             .preview
@@ -413,7 +560,7 @@ impl PreparedPreview {
             .filter(|image| image.is_empty().not())
         {
             Some(image) => image,
-            None if sync.is_some() => String::new(),
+            None if targetless || sync.is_some() => String::new(),
             None => {
                 subtask.failure(None);
                 return Err(CliError::PreviewImageRequired);
@@ -437,6 +584,8 @@ impl PreparedPreview {
                         .then_some(false),
                 }),
             )
+        } else if targetless {
+            (None, None)
         } else {
             let mut incoming = PreviewIncomingConfig::from_config(
                 &layer_config.feature.network.incoming,
@@ -485,13 +634,17 @@ impl PreparedPreview {
             (incoming, None)
         };
 
-        let (session_target, target_image) = resolve_config_target(
-            &config_target,
-            operator_api.client(),
-            layer_config.target.namespace.as_deref(),
-        )
-        .await
-        .inspect_err(|_| subtask.failure(None))?;
+        let (session_target, target_image) = if targetless {
+            (targetless_session_target(up_service), None)
+        } else {
+            resolve_config_target(
+                &config_target,
+                operator_api.client(),
+                layer_config.target.namespace.as_deref(),
+            )
+            .await
+            .inspect_err(|_| subtask.failure(None))?
+        };
 
         // Planned before an existing session is replaced. `plan` dry-runs the manifests and rejects
         // a template that would widen the preview's access, so either failure leaves the running
@@ -589,6 +742,15 @@ impl PreparedPreview {
             target: session_target,
             ttl_secs: layer_config.feature.preview.resolved_ttl_secs(),
             replicas: layer_config.feature.preview.replicas,
+            // Whether a target without an autoscaler is tolerated is decided by the caller:
+            // `mirrord preview up` tolerates it for an `autoscale` that comes from `common`.
+            autoscale: layer_config.feature.preview.autoscale_range().map(|range| {
+                PreviewAutoscaleConfig {
+                    min_replicas: range.min,
+                    max_replicas: range.max,
+                    target_autoscaler_optional: None,
+                }
+            }),
             incoming,
             queue_splitting: PreviewQueueSplittingConfig::from_config(
                 &layer_config.feature.split_queues,
@@ -605,6 +767,8 @@ impl PreparedPreview {
             share_host: None,
             auto_queue_splitting,
             sync: sync_config,
+            // The operator's preview session route writes the creator; a body never names one.
+            owner: None,
         };
 
         // The sync websocket claims a developer seat, as a target connection does, so the
@@ -661,18 +825,33 @@ impl PreparedPreview {
             sync,
         } = self;
 
+        // Read before `spec` goes to the operator.
+        let autoscale_requested = spec.autoscale.is_some();
+        let fixed_replicas = spec.replicas;
+
         // Label targets with branches were rejected in `prepare`, so an empty config is the only
         // way a label target gets here and it skips branch preparation entirely. The branches are
         // prepared before an existing preview under the same key is replaced: a lookup or
         // creation that fails must not have taken the running preview down first, and branches
         // are keyed by the session key, so the replacement attaches to the same ones.
+        //
+        // `prepare` refused the branches the operator can't carry in a preview, but a
+        // `MirrordSplitConfig` can gain one before the request resolves here, so the resolved
+        // branches are checked again rather than left for the operator's CRD to drop.
         let branch_db_names = if layer_config.feature.db_branches.is_empty() {
             BranchDbNames::default()
         } else {
-            match operator_api
+            let prepared = operator_api
                 .prepare_branch_dbs(&mut layer_config, None, &*progress)
                 .await
-            {
+                .and_then(|names| {
+                    require_preview_branch_features(
+                        &operator_api.operator().spec,
+                        layer_config.feature.db_branches.inline(),
+                    )?;
+                    Ok(names)
+                });
+            match prepared {
                 Ok(names) => names,
                 Err(error) => {
                     if let OperatorApiError::LocalFeatureNotLicensed { feature, .. } = &error {
@@ -829,6 +1008,7 @@ impl PreparedPreview {
         let Started {
             share_host,
             idle,
+            autoscaling,
             sync_task,
         } = wait_until_started(
             &api,
@@ -889,6 +1069,10 @@ impl PreparedPreview {
             session_name,
             share_host,
             idle,
+            target: config_target.to_string(),
+            autoscaling,
+            autoscale_requested,
+            fixed_replicas,
         };
 
         Ok((summary, sync_task))
@@ -902,6 +1086,9 @@ struct Started {
 
     /// Whether the session started idle, see `feature.preview.idle.start_idle`.
     idle: bool,
+
+    /// How the operator resolved the session's scaling, when it reports it.
+    autoscaling: Option<PreviewAutoscalingStatus>,
 
     /// With `watch_files`, the task of the session's sync, which keeps pushing the changes.
     sync_task: Option<SyncTask>,
@@ -999,7 +1186,7 @@ async fn wait_until_started(
     // session can turn `Ready` before the supervisor in the preview pod is done with the first
     // push, so the loop also waits for that, which the creation timeout bounds too.
     let mut started = None;
-    let (share_host, idle) = loop {
+    let (share_host, idle, autoscaling) = loop {
         // The `Ready` of a reused session predates the push, and the volume holds the push
         // before the supervisor ran `prepare` and restarted the app, so the first push only
         // counts once the preview pod is done with it, as `SyncActivity::handled` says: once the
@@ -1091,13 +1278,21 @@ async fn wait_until_started(
                                     started = None;
                                 }
                                 PreviewSessionPhase::Ready => {
-                                    started = Some((status.share_host.clone(), false));
+                                    started = Some((
+                                        status.share_host.clone(),
+                                        false,
+                                        status.autoscaling,
+                                    ));
                                 }
                                 // Sessions started with `feature.preview.idle.start_idle` never
                                 // pass through `Ready` on creation — `Idle` is their terminal
                                 // success state (pods boot on first traffic).
                                 PreviewSessionPhase::Idle => {
-                                    started = Some((status.share_host.clone(), true));
+                                    started = Some((
+                                        status.share_host.clone(),
+                                        true,
+                                        status.autoscaling,
+                                    ));
                                 }
                                 PreviewSessionPhase::Failed => {
                                     let error = session_failed(
@@ -1151,6 +1346,7 @@ async fn wait_until_started(
     Ok(Started {
         share_host,
         idle,
+        autoscaling,
         sync_task,
     })
 }
@@ -1315,7 +1511,7 @@ const MIN_REUSED_TTL: SignedDuration = SignedDuration::from_mins(5);
 /// `sessions` holds the sessions under the same key and target. A failed session or one that is
 /// being deleted isn't live. `share_host` doesn't count: a session that replaced another one asks for its host,
 /// and one that didn't has its host only in its status, so the field differs between two runs
-/// with the same settings.
+/// with the same settings. `owner` doesn't count either: the operator writes it, never the CLI.
 ///
 /// A session without an image of its own runs the image that the target named when the operator
 /// built its pod, so it must still be `target_image`, the image that the target names now. A
@@ -1349,6 +1545,7 @@ fn reusable_session<'a>(
 
     let same_spec = PreviewSessionSpec {
         share_host: session.spec.share_host.clone(),
+        owner: session.spec.owner.clone(),
         ..spec.clone()
     } == session.spec;
 
@@ -1381,7 +1578,7 @@ impl ProgressDeadline {
     fn new(timeout: Duration) -> Self {
         Self {
             timeout,
-            at: Some(tokio::time::Instant::now() + timeout),
+            at: Some(deadline_after(timeout)),
             progress: 0,
         }
     }
@@ -1389,7 +1586,7 @@ impl ProgressDeadline {
     /// Starts the timeout again, unless it doesn't run.
     fn on_progress(&mut self) {
         if self.at.is_some() {
-            self.at = Some(tokio::time::Instant::now() + self.timeout);
+            self.at = Some(deadline_after(self.timeout));
         }
     }
 
@@ -1402,7 +1599,7 @@ impl ProgressDeadline {
         if activity.busy {
             self.at = None;
         } else if progressed || self.at.is_none() {
-            self.at = Some(tokio::time::Instant::now() + self.timeout);
+            self.at = Some(deadline_after(self.timeout));
         }
     }
 
@@ -1413,6 +1610,16 @@ impl ProgressDeadline {
             None => std::future::pending().await,
         }
     }
+}
+
+/// The longest that a `mirrord preview` command waits for anything, which a `--timeout` or a
+/// preview's `wake_timeout_secs` may exceed: no deadline that far off can be told from none.
+const MAX_WAIT: Duration = Duration::from_secs(30 * 365 * 24 * 60 * 60);
+
+/// When a wait of `timeout` that starts now ends, or [`MAX_WAIT`] from now for a longer
+/// `timeout`, which an [`Instant`](tokio::time::Instant) may not hold.
+fn deadline_after(timeout: Duration) -> tokio::time::Instant {
+    tokio::time::Instant::now() + timeout.min(MAX_WAIT)
 }
 
 /// Deletes the session `session_name`, whose start failed with `error`, and fails `subtask`.
@@ -1462,6 +1669,7 @@ async fn preview_status(
     let (operator_api, api) = create_preview_api(
         &layer_config,
         args.all_namespaces,
+        &[],
         &progress,
         &mut analytics,
     )
@@ -1589,6 +1797,20 @@ async fn preview_status(
                 Some(PreviewSessionPhase::Paused) => "paused".to_owned(),
                 Some(PreviewSessionPhase::Unknown) => "unknown".to_owned(),
                 None => "pending".to_owned(),
+            };
+            // The preview's own autoscaler, when the operator created one. An idle or paused
+            // session keeps it, dormant, so the bounds show in every phase that has them.
+            let status = match session
+                .status
+                .as_ref()
+                .and_then(|status| status.autoscaling)
+                .and_then(|autoscaling| autoscaling.preview)
+            {
+                Some(range) => format!(
+                    "{status}, autoscale {}-{}",
+                    range.min_replicas, range.max_replicas
+                ),
+                None => status,
             };
 
             // Multicluster detail from the previews view, best-effort (older operators do
@@ -1740,6 +1962,7 @@ async fn preview_logs(
     let (operator_api, api) = create_preview_api(
         &layer_config,
         args.all_namespaces,
+        &[],
         &progress,
         &mut analytics,
     )
@@ -1757,7 +1980,14 @@ async fn preview_logs(
 
     // Reading every environment that shares a key is rarely what someone wants; a target
     // narrows it to the one they are actually debugging.
+    let up_service = args
+        .target
+        .as_deref()
+        .and_then(|target| split_targetless_service(target).1);
     let session_target = match &layer_config.target.path {
+        Some(Target::Targetless) if up_service.is_some() => {
+            Some(targetless_session_target(up_service))
+        }
         Some(config_target) => Some(
             resolve_config_target(
                 config_target,
@@ -1779,7 +2009,7 @@ async fn preview_logs(
         .filter(|session| {
             session_target
                 .as_ref()
-                .is_none_or(|target| session.spec.target == *target)
+                .is_none_or(|target| session_has_target(session, target))
         })
         .collect();
 
@@ -1893,6 +2123,7 @@ async fn preview_stop(
     let (operator_api, api) = create_preview_api(
         &layer_config,
         args.all_namespaces,
+        &[],
         &progress,
         &mut analytics,
     )
@@ -1900,7 +2131,14 @@ async fn preview_stop(
 
     let mut subtask = progress.subtask("finding preview sessions");
 
+    let up_service = args
+        .target
+        .as_deref()
+        .and_then(|target| split_targetless_service(target).1);
     let session_target = match &layer_config.target.path {
+        Some(Target::Targetless) if up_service.is_some() => {
+            Some(targetless_session_target(up_service))
+        }
         Some(config_target) => Some(
             resolve_config_target(
                 config_target,
@@ -1922,7 +2160,7 @@ async fn preview_stop(
         .filter(|session| {
             session_target
                 .as_ref()
-                .is_none_or(|target| session.spec.target == *target)
+                .is_none_or(|target| session_has_target(session, target))
         })
         .collect();
 
@@ -1963,8 +2201,9 @@ async fn preview_stop(
             .namespace
             .as_deref()
             .expect("preview session should have a namespace");
+        // The same client as the listing, so the deletion takes the same route to the operator.
         let namespaced_api =
-            Api::<PreviewSession>::namespaced(operator_api.client().clone(), namespace);
+            Api::<PreviewSession>::namespaced(api.clone().into_client(), namespace);
 
         async move {
             delete::delete_and_finalize(namespaced_api, name, &DeleteParams::default())
@@ -2035,8 +2274,16 @@ async fn preview_diff(
         Some(layer_config.key.as_str().to_owned()),
     );
 
+    // The comparison reads the live objects themselves, which an SSO login's URL does not serve,
+    // so it is refused before anything asks the operator for features the command never uses.
+    if let Some(login) = active_operator_login().await? {
+        return Err(CliError::PreviewNeedsKubeconfig {
+            feature: "`mirrord preview diff`",
+            url: login.url,
+        });
+    }
     let (operator_api, _) =
-        create_preview_api(&layer_config, false, &progress, &mut analytics).await?;
+        create_preview_api(&layer_config, false, &[], &progress, &mut analytics).await?;
     // Nothing is sent to the operator, so an operator without `PreviewSpecResources` can still
     // show what would change.
     reject_management_only(&operator_api.operator().spec)?;
@@ -2229,6 +2476,57 @@ fn release_name_hint(
     ))
 }
 
+/// The feature a preview needs to branch `branch` on top of its engine's own: a generic branch
+/// needs [`NewOperatorFeature::PreviewGenericDbBranches`]. Without it the operator's
+/// `PreviewSession` CRD drops generic branch names, so the preview would keep the source
+/// database's connection, and a `sync` rerun would never find the stored spec equal to its own
+/// and would replace the preview every time.
+fn preview_branch_feature(branch: &DatabaseBranchConfig) -> Option<NewOperatorFeature> {
+    matches!(branch, DatabaseBranchConfig::Generic(_))
+        .then_some(NewOperatorFeature::PreviewGenericDbBranches)
+}
+
+/// Fails with [`MirrordOperatorSpec::require_feature`]'s error for the first of `branches` the
+/// operator can't carry in a preview (see [`preview_branch_feature`]).
+fn require_preview_branch_features(
+    spec: &MirrordOperatorSpec,
+    branches: &[DatabaseBranchConfig],
+) -> Result<(), OperatorApiError> {
+    branches
+        .iter()
+        .filter_map(preview_branch_feature)
+        .try_for_each(|feature| spec.require_feature(feature))
+}
+
+/// Refuses, before the running preview is replaced, the branches the operator can't carry in a
+/// preview (see [`preview_branch_feature`]): the inline ones, and with `resolve_request` the ones
+/// a `"*"` / ids request resolves to. `mirrord preview up` and `mirrord preview sync` partition
+/// their request against the same rule before they prepare, so only `mirrord preview start`
+/// resolves it here, and only on an operator without `PreviewGenericDbBranches`.
+async fn check_preview_branches(
+    operator_api: &OperatorApi<NoClientCert>,
+    layer_config: &LayerConfig,
+    resolve_request: bool,
+) -> CliResult<()> {
+    let spec = &operator_api.operator().spec;
+    let db_branches = &layer_config.feature.db_branches;
+    require_preview_branch_features(spec, db_branches.inline())?;
+    if let Some(request) = db_branches.split_config_request()
+        && resolve_request
+        && spec
+            .supported_features()
+            .contains(&NewOperatorFeature::PreviewGenericDbBranches)
+            .not()
+    {
+        let response = operator_api
+            .lookup_split_config_db_branches(layer_config, request)
+            .await?;
+        let resolved = entries_from_response(&response, layer_config.key.as_str())?;
+        require_preview_branch_features(spec, &resolved.entries)?;
+    }
+    Ok(())
+}
+
 /// `--resource` compares against and builds from objects in the target's cluster, which the
 /// CLI reaches with the user's own credentials. A management-only operator lives in a cluster
 /// without the target, and an operator without `PreviewSpecResources` would drop the field
@@ -2268,10 +2566,60 @@ fn reject_management_only(spec: &MirrordOperatorSpec) -> CliResult<()> {
     Ok(())
 }
 
-/// `--resource` compares the files with one workload's live pod template, and a label target
-/// matches pods of any number of workloads.
+/// The placeholder target of a preview without a target. Sessions under one key and target
+/// replace each other, and what stands in for the workload here is the config the preview came
+/// from: a `mirrord preview start` config is one preview, so a rerun under the same key replaces
+/// the earlier session whatever its branches are, the way editing the branches of a config with
+/// a target does. `mirrord preview up` names the placeholder after the service (`up_service`),
+/// so two services without a target under one key (a pg branch for `orders-db`, a redis branch
+/// for `cache-db`) run side by side, and a rerun of a service with a changed branch set still
+/// replaces its own earlier session. The operator only reads the kind.
+fn targetless_session_target(up_service: Option<&str>) -> SessionTarget {
+    SessionTarget::KubeResource(KubeResourceTarget {
+        name: up_service.unwrap_or_default().to_owned(),
+        ..KubeResourceTarget::targetless()
+    })
+}
+
+/// Whether `target`, as `stop`, `logs` or `status` resolved it from the config or `-t`, names
+/// `session`. The placeholder of a preview without a target may carry the `mirrord preview up`
+/// service in its name (see [`targetless_session_target`]): a bare one, from a config without a
+/// target or `-t targetless`, means every such preview under the key, while one carrying a
+/// service, from `-t targetless/<service>`, means only that service's.
+fn session_has_target(session: &PreviewSession, target: &SessionTarget) -> bool {
+    if target.is_targetless() && target.display_name().is_empty() {
+        return session.spec.target.is_targetless();
+    }
+    session.spec.target == *target
+}
+
+/// Splits a `-t` value into the target the config parses and the `mirrord preview up` service a
+/// `targetless/<service>` value names. `Target` knows only a bare `targetless`, so `stop` and
+/// `logs` give the config the bare target and match sessions with
+/// [`targetless_session_target`] of the service instead.
+pub(crate) fn split_targetless_service(target: &str) -> (&str, Option<&str>) {
+    match target.split_once('/') {
+        Some(("targetless", service)) if service.is_empty().not() => ("targetless", Some(service)),
+        _ => (target, None),
+    }
+}
+
+/// What `start` and `diff` refuse `--resource` and `--chart` with when there is no target.
+fn manifests_need_a_target() -> CliError {
+    CliError::UnsupportedTargetConfig(
+        "`--resource` and `--chart` need a target workload to run the manifests against; set a \
+         `target` or leave them out"
+            .to_owned(),
+    )
+}
+
+/// `--resource` compares the files with one workload's live pod template. A label target matches
+/// pods of any number of workloads, and the placeholder of a preview without a target names none.
 fn resources_target(target: &SessionTarget) -> CliResult<&KubeResourceTarget> {
     match target {
+        SessionTarget::KubeResource(target) if target.is_targetless() => {
+            Err(manifests_need_a_target())
+        }
         SessionTarget::KubeResource(target) => Ok(target),
         SessionTarget::PodSet(_) => Err(CliError::UnsupportedTargetConfig(format!(
             "`--resource` and `--chart` do not support label target `{}`; target a single \
@@ -2312,6 +2660,12 @@ async fn resolve_config_target(
 ) -> CliResult<(SessionTarget, Option<String>)> {
     if let Target::Label(label_target) = config_target {
         return Ok((label_session_target(label_target), None));
+    }
+    // A branch-only preview has no workload to look up. `start` builds its placeholder with
+    // `targetless_session_target`; `stop`, `logs` and `status` get the bare one, which
+    // `session_has_target` matches against every session without a target under the key.
+    if matches!(config_target, Target::Targetless) {
+        return Ok((SessionTarget::targetless(), None));
     }
 
     let ns = namespace.unwrap_or(client.default_namespace());
@@ -2356,12 +2710,15 @@ fn label_session_target(label_target: &LabelTarget) -> SessionTarget {
 /// Resolves the mirrord config of a `mirrord preview` command from `env_overrides` (the CLI
 /// flags) over the process environment. With `strict_env`, only `env_overrides` are read.
 async fn load_preview_config(
-    env_overrides: HashMap<&OsStr, Cow<'_, OsStr>>,
+    mut env_overrides: HashMap<&OsStr, Cow<'_, OsStr>>,
     strict_env: bool,
     progress: &mut ProgressTracker,
 ) -> CliResult<LayerConfig> {
     let mut subtask = progress.subtask("loading configuration");
 
+    if strict_env {
+        keep_connection_envs(&mut env_overrides, |name| std::env::var_os(name));
+    }
     let mut cfg_context = ConfigContext::default()
         .override_envs(env_overrides)
         .strict_env(strict_env);
@@ -2381,6 +2738,26 @@ async fn load_preview_config(
     subtask.success(Some("configuration loaded"));
 
     Ok(config)
+}
+
+/// Variables a strict config load (`mirrord preview down`, `mirrord preview wake`) still takes
+/// from the environment. They decide only how the CLI reaches the operator, never what the
+/// command acts on, and under an operator login, which ignores the kubeconfig's TLS settings,
+/// they are the only way to accept the operator's certificate.
+const CONNECTION_ENVS: [&str; 1] = ["MIRRORD_ACCEPT_INVALID_CERTIFICATES"];
+
+/// Adds each of [`CONNECTION_ENVS`] that `lookup` finds to `overrides`, unless the command set it.
+fn keep_connection_envs(
+    overrides: &mut HashMap<&OsStr, Cow<'_, OsStr>>,
+    lookup: impl Fn(&str) -> Option<OsString>,
+) {
+    for name in CONNECTION_ENVS {
+        if let Some(value) = lookup(name) {
+            overrides
+                .entry(OsStr::new(name))
+                .or_insert(Cow::Owned(value));
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2450,9 +2827,6 @@ impl KeyMatcher<'_> {
     }
 }
 
-/// Connects to the operator, validates the license and checks that the `PreviewEnv` feature is
-/// supported, then returns the operator API and a `PreviewSession` API handle scoped to the
-/// appropriate namespace(s).
 /// Resolves the configured secret mounts. The raw file contents go into `secret_values` keyed
 /// `k0`, `k1`, ... for the operator's `previewsecretmounts` endpoint; the returned per-file
 /// references (path + `Secret` key) go on the `PreviewSession` spec. The `Secret` name is in
@@ -2604,9 +2978,14 @@ fn read_tls_client_auth_file(path: &Path) -> CliResult<Vec<u8>> {
     })
 }
 
+/// Connects to the operator, validates the license and checks that the operator supports
+/// preview environments and every feature in `required` that the command needs on top of them,
+/// then returns the operator API and a `PreviewSession` API handle scoped to the appropriate
+/// namespace(s).
 async fn create_preview_api(
     config: &LayerConfig,
     all_namespaces: bool,
+    required: &[NewOperatorFeature],
     progress: &ProgressTracker,
     analytics: &mut AnalyticsReporter,
 ) -> CliResult<(OperatorApi<NoClientCert>, Api<PreviewSession>)> {
@@ -2621,10 +3000,9 @@ async fn create_preview_api(
 
     operator_api.check_license_validity(progress)?;
 
-    if let Err(error) = operator_api
-        .operator()
-        .spec
-        .require_feature(NewOperatorFeature::PreviewEnv)
+    if let Err(error) = std::iter::once(NewOperatorFeature::PreviewEnv)
+        .chain(required.iter().copied())
+        .try_for_each(|feature| operator_api.operator().spec.require_feature(feature))
     {
         subtask.failure(None);
         if let OperatorApiError::LocalFeatureNotLicensed { feature, .. } = &error {
@@ -2633,9 +3011,11 @@ async fn create_preview_api(
         return Err(error.into());
     }
 
-    subtask.success(Some("connected to operator"));
+    let client = operator_api
+        .preview_session_client()
+        .inspect_err(|_| subtask.failure(None))?;
 
-    let client = operator_api.client().clone();
+    subtask.success(Some("connected to operator"));
 
     let api = if all_namespaces {
         Api::all(client)
@@ -2644,6 +3024,31 @@ async fn create_preview_api(
     };
 
     Ok((operator_api, api))
+}
+
+/// Refuses what a preview reads from the cluster itself while `operator_api` reaches the operator
+/// through an SSO login, whose URL serves only the operator's API: the live objects that
+/// manifest files are compared with, and the branch databases, whose resources the operator does
+/// not serve yet. Runs before an existing session is replaced, so the running preview stays.
+fn refuse_under_login(
+    operator_api: &OperatorApi<NoClientCert>,
+    layer_config: &LayerConfig,
+    sources: &ManifestSources,
+) -> CliResult<()> {
+    let Some(url) = operator_api.login_url() else {
+        return Ok(());
+    };
+    let feature = if sources.is_empty().not() {
+        "manifest files (`--resource`, `--chart`)"
+    } else if layer_config.feature.db_branches.is_empty().not() {
+        "database branches (`feature.db_branches`)"
+    } else {
+        return Ok(());
+    };
+    Err(CliError::PreviewNeedsKubeconfig {
+        feature,
+        url: url.to_owned(),
+    })
 }
 
 /// Resolves the namespace a preview session and its resources live in.
@@ -2719,9 +3124,122 @@ mod tests {
         feature::network::incoming::tls_delivery::LocalClientIdentity,
         target::deployment::DeploymentTarget,
     };
-    use mirrord_operator::crd::preview::{PreviewSyncConfig, PreviewSyncEntry};
+    use mirrord_operator::crd::{
+        SessionAuthMethod,
+        preview::{PreviewSessionOwner, PreviewSyncConfig, PreviewSyncEntry},
+    };
 
     use super::*;
+
+    /// A preview without a target sends nothing only a pod could use: `mirrord up` turns
+    /// `auto_queue_splitting` on whenever the operator advertises `PreviewAutoQueueSplitting`,
+    /// and that flag goes with the queue splits, otherwise the operator would split queues by
+    /// default for a preview with no pod to consume them. The env, replicas and labels the
+    /// config check reports as ignored go too, so the CR matches what the user was told.
+    #[test]
+    fn targetless_preview_never_asks_for_auto_queue_splitting() {
+        let mut layer_config = LayerConfig::resolve(&mut ConfigContext::default().strict_env(true))
+            .expect("the default config is valid");
+        layer_config.feature.kafka_branch = true;
+        layer_config.feature.preview.image = Some("myapp:v2".to_owned());
+        layer_config.feature.preview.replicas = 3;
+        layer_config.feature.env.r#override =
+            Some(HashMap::from([("A".to_owned(), "b".to_owned())]));
+        let mut auto_queue_splitting = true;
+
+        drop_pod_settings(&mut layer_config, &mut auto_queue_splitting);
+
+        assert!(!auto_queue_splitting);
+        assert!(!layer_config.feature.kafka_branch);
+        assert_eq!(layer_config.feature.preview.image, None);
+        assert!(!layer_config.feature.split_queues.is_set());
+        assert!(layer_config.feature.preview.secret_mounts.is_empty());
+        assert!(layer_config.feature.preview.config_mounts.is_empty());
+        // What the CR gets from each of them.
+        assert_eq!(
+            PreviewEnvVarsConfig::from_config(&layer_config.feature.env).expect("no env file"),
+            None
+        );
+        assert_eq!(
+            layer_config.feature.preview.replicas,
+            PreviewSessionSpec::default_replicas()
+        );
+        assert_eq!(
+            PreviewLabelFilter::from_config(&layer_config.feature.preview.labels),
+            None
+        );
+    }
+
+    /// `preview diff -t targetless --resource m.yaml` takes the placeholder from
+    /// `resolve_config_target`, and the placeholder names no workload to compare the manifests
+    /// with, so it is refused with the same error `start` gives, instead of being looked up as a
+    /// `Targetless` named `""` on the API server.
+    #[test]
+    fn manifests_are_refused_without_a_target() {
+        for target in [
+            SessionTarget::targetless(),
+            targetless_session_target(Some("orders-db")),
+        ] {
+            let error = resources_target(&target).expect_err("no workload to compare with");
+            assert_eq!(error.to_string(), manifests_need_a_target().to_string());
+        }
+    }
+
+    /// The placeholder stands for the config, not for its branch set: `preview start -k K` with
+    /// a pg branch, then again with pg and redis, replaces the first session instead of leaving
+    /// it running until its TTL with the same pg branch. A `mirrord preview up` service has its
+    /// own placeholder, so two services without a target coexist under one key while a service
+    /// with a changed branch set replaces only itself.
+    #[test]
+    fn targetless_placeholder_stands_for_the_config_not_its_branches() {
+        let start = targetless_session_target(None);
+        let orders = targetless_session_target(Some("orders-db"));
+        let cache = targetless_session_target(Some("cache-db"));
+
+        assert!(start.is_targetless() && orders.is_targetless() && cache.is_targetless());
+        assert_eq!(start, SessionTarget::targetless());
+        assert_eq!(start, targetless_session_target(None));
+        assert_eq!(orders, targetless_session_target(Some("orders-db")));
+        assert_ne!(orders, cache);
+        assert_ne!(orders, start);
+    }
+
+    /// `preview stop -t targetless` (or a config with `target: "targetless"`) names no `mirrord
+    /// preview up` service, so it means every preview without a target under the key, while
+    /// `-t targetless/<service>` means only that service's, and a workload target still matches
+    /// only its own sessions.
+    #[test]
+    fn a_bare_targetless_target_matches_every_session_without_a_target() {
+        let mut session = session(
+            &sync_spec(),
+            PreviewSessionPhase::Ready,
+            "2026-10-30T01:00:00Z",
+        );
+        let workload = session.spec.target.clone();
+        session.spec.target = targetless_session_target(Some("orders-db"));
+
+        assert_eq!(session.spec.target.to_string(), "targetless/orders-db");
+        assert_eq!(
+            split_targetless_service("targetless/orders-db"),
+            ("targetless", Some("orders-db"))
+        );
+        assert_eq!(split_targetless_service("targetless"), ("targetless", None));
+        assert_eq!(
+            split_targetless_service("deployment/orders"),
+            ("deployment/orders", None)
+        );
+        assert!(session_has_target(&session, &SessionTarget::targetless()));
+        assert!(session_has_target(&session, &session.spec.target.clone()));
+        assert!(!session_has_target(
+            &session,
+            &targetless_session_target(Some("cache-db"))
+        ));
+        assert!(!session_has_target(&session, &workload));
+
+        session.spec.target = workload.clone();
+        assert!(!session_has_target(&session, &SessionTarget::targetless()));
+        assert!(session_has_target(&session, &workload));
+    }
 
     /// A sync session of the key `pr-123` with `spec`'s settings, in `phase`, whose TTL runs out
     /// at `expires_at`.
@@ -2837,6 +3355,16 @@ mod tests {
         shared.spec.share_host = Some("pr-123-abc.preview.example.com".to_owned());
         assert!(reusable(&[shared], false));
 
+        // The operator's preview session route records who created the session; the CLI's spec
+        // never names an owner, so the record keeps no rerun from reusing the session.
+        let mut owned = ready.clone();
+        owned.spec.owner = Some(PreviewSessionOwner {
+            username: "dev@example.com".to_owned(),
+            groups: vec!["developers".to_owned()],
+            auth_method: Some(SessionAuthMethod::Sso),
+        });
+        assert!(reusable(&[owned], false));
+
         let mut changed = sync_spec();
         changed.ttl_secs = 7200;
         assert!(
@@ -2856,6 +3384,39 @@ mod tests {
                 .not()
             );
         }
+    }
+
+    /// `mirrord preview down` and `wake` read no mirrord config from the environment, but still
+    /// accept the operator's certificate when `MIRRORD_ACCEPT_INVALID_CERTIFICATES` says so: under
+    /// an operator login nothing else can. A value the command set itself wins, and no other
+    /// variable comes through.
+    #[test]
+    fn strict_loads_keep_only_the_connection_envs() {
+        let env = |name: &str| {
+            matches!(
+                name,
+                "MIRRORD_ACCEPT_INVALID_CERTIFICATES" | "MIRRORD_TARGET"
+            )
+            .then(|| OsString::from("true"))
+        };
+
+        let mut overrides = HashMap::new();
+        keep_connection_envs(&mut overrides, env);
+        assert_eq!(
+            overrides.get(OsStr::new("MIRRORD_ACCEPT_INVALID_CERTIFICATES")),
+            Some(&Cow::Owned(OsString::from("true")))
+        );
+        assert!(!overrides.contains_key(OsStr::new("MIRRORD_TARGET")));
+
+        let mut set_by_command = HashMap::from([(
+            OsStr::new("MIRRORD_ACCEPT_INVALID_CERTIFICATES"),
+            Cow::Borrowed(OsStr::new("false")),
+        )]);
+        keep_connection_envs(&mut set_by_command, env);
+        assert_eq!(
+            set_by_command.get(OsStr::new("MIRRORD_ACCEPT_INVALID_CERTIFICATES")),
+            Some(&Cow::Borrowed(OsStr::new("false")))
+        );
     }
 
     /// The creation timeout of a session with `sync` measures time without progress: it doesn't
@@ -3321,5 +3882,24 @@ mod tests {
             QueueSplit::new("other", QueueKind::Temporal),
         ]);
         assert_eq!(temporal_mirror_requested(&config), ["tasks"]);
+    }
+
+    /// A `--timeout` of `mirrord preview start` or `mirrord preview wake`, or a preview's
+    /// `wake_timeout_secs`, too long for a deadline waits as long as a command ever waits, rather
+    /// than overflowing, from the start and after each progress.
+    #[test]
+    fn a_huge_timeout_waits_the_longest() {
+        let before = tokio::time::Instant::now();
+
+        assert!(deadline_after(Duration::from_secs(u64::MAX)) >= before + MAX_WAIT);
+
+        let mut deadline = ProgressDeadline::new(Duration::MAX);
+        assert!(deadline.at.is_some_and(|at| at >= before + MAX_WAIT));
+        deadline.on_progress();
+        deadline.on_activity(&sync::SyncActivity {
+            progress: 1,
+            ..Default::default()
+        });
+        assert!(deadline.at.is_some_and(|at| at >= before + MAX_WAIT));
     }
 }

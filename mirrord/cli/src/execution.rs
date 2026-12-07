@@ -653,7 +653,7 @@ impl MirrordExecution {
             mirrord_up.as_ref(),
         )
         .await
-        .inspect_err(|_| analytics.set_error(AnalyticsError::AgentConnection))?;
+        .inspect_err(|error| analytics.set_error(error.connect_analytics_error()))?;
 
         let mut client = connector.into_client().await?;
 
@@ -813,7 +813,7 @@ impl MirrordExecution {
             mirrord_up.as_ref(),
         )
         .await
-        .inspect_err(|_| analytics.set_error(AnalyticsError::AgentConnection))?;
+        .inspect_err(|error| analytics.set_error(error.connect_analytics_error()))?;
 
         let share_link = match &connect_info {
             AgentConnectInfo::Operator(session) if config.share => {
@@ -869,8 +869,10 @@ impl MirrordExecution {
             resolve_tokio_command(std::env::current_exe().map_err(CliError::CliPathError)?);
         proxy_command.arg("intproxy");
 
-        if mirrord_for_ci.is_some() {
-            proxy_command.arg("--mirrord-for-ci");
+        if let Some(mirrord_for_ci) = mirrord_for_ci {
+            proxy_command
+                .arg("--mirrord-for-ci")
+                .arg(mirrord_for_ci.session_dir());
         }
 
         proxy_command

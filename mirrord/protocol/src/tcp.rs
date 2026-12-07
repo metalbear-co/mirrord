@@ -17,10 +17,6 @@ use hyper::{
     HeaderMap, Method, Request, Response, StatusCode, Uri, Version,
     body::{Body, Frame},
 };
-use jaq_core::{
-    Compiler,
-    load::{Arena, File, Loader},
-};
 use mirrord_macros::protocol_break;
 use semver::VersionReq;
 use serde::{Deserialize, Serialize};
@@ -345,39 +341,12 @@ pub struct JqQuery(String);
 
 impl JqQuery {
     pub fn new(expr: &str) -> Result<Self, String> {
-        let inner = || {
-            let program = File {
-                code: expr,
-                path: (),
-            };
-            let loader = Loader::new(jaq_std::defs().chain(jaq_json::defs()));
-            let arena = Arena::default();
-
-            let modules = loader.load(&arena, program).map_err(|errors| {
-                errors
-                    .into_iter()
-                    .map(|e| format!("{e:?}"))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            })?;
-
-            Compiler::default()
-                .with_funs(jaq_std::funs().chain(jaq_json::funs()))
-                .compile(modules)
-                .map_err(|errors| {
-                    errors
-                        .into_iter()
-                        .map(|e| format!("{e:?}"))
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                })?;
-
-            Ok(JqQuery(expr.to_owned()))
-        };
-
-        inner().inspect_err(|fail| {
-            tracing::error!(
-                r"
+        mirrord_jaq::compile_jq(expr)
+            .map(|_| JqQuery(expr.to_owned()))
+            .map_err(|error| error.to_string())
+            .inspect_err(|fail| {
+                tracing::error!(
+                    r"
                 Something went wrong while compiling jaq query {expr:?}
 
                 >> Please check that the string supplied is a valid jaq expression according to
@@ -386,8 +355,8 @@ impl JqQuery {
                 > Error:
                 {fail:#?}
                 "
-            )
-        })
+                )
+            })
     }
 }
 
@@ -663,6 +632,59 @@ impl<B: fmt::Debug> fmt::Debug for InternalHttpRequest<B> {
             .field("body", &self.body)
             .finish()
     }
+}
+
+/// Parts of names that often hold secrets, such as API keys, passwords and session cookies.
+///
+/// There is no plain `key` part, because names such as `mirrord-key` and `Idempotency-Key` do not
+/// hold secrets and help to debug a session.
+const SENSITIVE_NAME_PARTS: &[&str] = &[
+    "accesskey",
+    "apikey",
+    "appcheck",
+    "auth",
+    "cookie",
+    "credential",
+    "csrf",
+    "encryptioncustomerkey",
+    "encryptionkey",
+    "functionskey",
+    "hmac",
+    "jwt",
+    "oidcdata",
+    "passphrase",
+    "passw",
+    "privatekey",
+    "pwd",
+    "secret",
+    "session",
+    "signature",
+    "subscriptionkey",
+    "token",
+    "xsrf",
+];
+
+/// Tells whether the value of the HTTP header or queue message property `name` likely holds a
+/// secret, and must be left out of logs.
+///
+/// The intproxy and the operator log the requests and messages that a session handles, and these
+/// logs go to files and log systems that more people can read than can use the session. Neither
+/// can know every name that a customer uses for a secret, so this only catches the usual ones.
+///
+/// A name matches when its ASCII letters and digits, in lowercase and with all other characters
+/// removed, contain one of [`SENSITIVE_NAME_PARTS`]: `X-Api-Key`, `api_key`, `api.key` and
+/// `apikey` all match `apikey`.
+///
+/// The mirrord docs ("Message Processing" in the monitoring page) show this list and the match
+/// rule to users, so change them together.
+pub fn is_sensitive_name(name: &str) -> bool {
+    let name = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect::<String>();
+
+    SENSITIVE_NAME_PARTS.iter().any(|part| name.contains(part))
 }
 
 /// Minimal mirrord-protocol version that allows [`DaemonTcp::HttpRequestFramed`] and
