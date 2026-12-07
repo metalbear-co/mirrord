@@ -33,7 +33,7 @@ use mirrord_progress::{
 };
 use mirrord_protocol::{EnvVars, GetEnvVarsRequest};
 use mirrord_protocol_api::client::{MirrordClient, MirrordClientRetry};
-use mirrord_remote_layer_protocol::APP_ARGV_ENV;
+use mirrord_remote_layer_protocol::{APP_ARGV_ENV, APP_ARGV_ERROR_ENV};
 #[cfg(target_os = "macos")]
 use mirrord_sip::{
     MIRRORD_BINARIES_DIR_PATH_BUF, MIRRORD_SIP_X64_FALLBACK_ENV, SipError, SipPatchOptions,
@@ -1016,8 +1016,9 @@ impl MirrordExecution {
     /// The workload companion serves the task's command line as [`APP_ARGV_ENV`], which
     /// [`LayerConfig::sanitize_remote_env`] keeps out of the application's environment, so it is
     /// asked for on its own, unaffected by the `feature.env` settings. A task whose companion
-    /// serves no command line gets nothing appended, with a warning. The arguments can carry
-    /// secrets, so neither they nor the variable's value are logged.
+    /// serves no command line gets nothing appended, with a warning that gives the companion's
+    /// reason ([`APP_ARGV_ERROR_ENV`]). The arguments can carry secrets, so neither they nor the
+    /// variable's value are logged.
     async fn remote_args<P: Progress>(
         config: &LayerConfig,
         connection: &mut MirrordClient,
@@ -1029,16 +1030,18 @@ impl MirrordExecution {
 
         let communication_timeout =
             Duration::from_secs(config.agent.communication_timeout.unwrap_or(30).into());
-        let argv = Self::get_remote_env(
+        let mut served = Self::get_remote_env(
             connection,
             HashSet::new(),
-            HashSet::from([APP_ARGV_ENV.to_owned()]),
+            HashSet::from([APP_ARGV_ENV.to_owned(), APP_ARGV_ERROR_ENV.to_owned()]),
             communication_timeout,
         )
-        .await?
-        .remove(APP_ARGV_ENV);
+        .await?;
 
-        match argv.map(|argv| serde_json::from_str::<Vec<String>>(&argv)) {
+        match served
+            .remove(APP_ARGV_ENV)
+            .map(|argv| serde_json::from_str::<Vec<String>>(&argv))
+        {
             Some(Ok(argv)) => Ok(RemoteArgs(argv.into_iter().skip(1).collect())),
             Some(Err(_)) => {
                 progress.warning(
@@ -1048,11 +1051,15 @@ impl MirrordExecution {
                 Ok(RemoteArgs::default())
             }
             None => {
-                progress.warning(
-                    "the task's mirrord companion doesn't serve its command line, so its \
-                     arguments are not appended to the command. Update the mirrord companion of \
-                     the task to get them.",
-                );
+                progress.warning(&match served.remove(APP_ARGV_ERROR_ENV) {
+                    Some(reason) => format!(
+                        "the task's arguments are not appended to the command, because {reason}"
+                    ),
+                    None => "the task's mirrord companion doesn't serve its command line, so its \
+                             arguments are not appended to the command. Update the mirrord \
+                             companion of the task to get them."
+                        .to_owned(),
+                });
                 Ok(RemoteArgs::default())
             }
         }
