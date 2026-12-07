@@ -6,15 +6,15 @@ use tower::timeout::TimeoutLayer;
 
 static CRYPTO_PROVIDER_INSTALLED: Once = Once::new();
 
-/// How long one API request of the [`kube_client`] fixture may take to answer. The API server
-/// gives up on a request after a minute of its own, so a request still unanswered then means the
-/// connection or the server is gone, and failing it fails the wait that made it instead of
-/// holding the test until the runner kills it.
+/// How long one API request of a [`KubeClient`] built from a [`Config`] may take to answer. The
+/// API server gives up on a request after a minute of its own, so a request still unanswered then
+/// means the connection or the server is gone, and failing it fails the wait that made it instead
+/// of holding the test until the runner kills it.
 ///
 /// The bound covers the response head only, so streams that stay open for the rest of the test
 /// (watches, logs with `follow`, exec and port-forward upgrades) are not cut by it. That is also
 /// why it is not [`Config::read_timeout`], which would cut them.
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A kube [`Client`] bundled with the [`Config`] it was created from.
 ///
@@ -48,14 +48,15 @@ impl KubeClient {
     }
 }
 
+/// Builds the client with every request bounded by [`REQUEST_TIMEOUT`].
 impl TryFrom<Config> for KubeClient {
-    type Error = <Client as TryFrom<Config>>::Error;
+    type Error = kube::Error;
 
     fn try_from(config: Config) -> Result<Self, Self::Error> {
-        Ok(Self {
-            client: Client::try_from(config.clone())?,
-            config,
-        })
+        let client = ClientBuilder::try_from(config.clone())?
+            .with_layer(&TimeoutLayer::new(REQUEST_TIMEOUT))
+            .build();
+        Ok(Self::new(client, config))
     }
 }
 
@@ -85,9 +86,5 @@ pub async fn kube_client() -> KubeClient {
 
     let mut config = Config::infer().await.unwrap();
     config.accept_invalid_certs = true;
-    let client = ClientBuilder::try_from(config.clone())
-        .unwrap()
-        .with_layer(&TimeoutLayer::new(REQUEST_TIMEOUT))
-        .build();
-    KubeClient::new(client, config)
+    KubeClient::try_from(config).unwrap()
 }
