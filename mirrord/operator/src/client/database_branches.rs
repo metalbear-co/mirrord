@@ -1981,6 +1981,7 @@ pub async fn ensure_branch_migrations<P: Progress>(
 
     let mut subtask = progress.subtask("applying branch migrations");
     let mut replaced = false;
+    let mut own_set = None;
 
     // Patches count against `timeout` too: each retry is a new patch, so a session that keeps
     // finding another session's run must not go on writing to the branch after its time is up.
@@ -2008,6 +2009,7 @@ pub async fn ensure_branch_migrations<P: Progress>(
                 continue;
             }
 
+            own_set = patched.spec.migrations.clone();
             let generation = patched.meta().generation.unwrap_or(0);
             let db = await_condition(api.clone(), &name, move |db: Option<&BranchDatabase>| {
                 db.is_none_or(|db| {
@@ -2065,23 +2067,34 @@ pub async fn ensure_branch_migrations<P: Progress>(
         }
     };
 
-    let outcome = tokio::time::timeout(timeout, applied).await;
+    let Ok(applied) = tokio::time::timeout(timeout, applied).await else {
+        // The branch holding another session's set at the timeout means that session replaced
+        // this one's, even when no run of that set has finished yet.
+        let holds_other_set = match &own_set {
+            Some(own_set) => api
+                .get(&name)
+                .await
+                .is_ok_and(|db| db.spec.migrations.as_ref() != Some(own_set)),
+            None => false,
+        };
 
-    outcome.map_err(|_| match replaced {
-        // The replacement is the likely cause, so the error names it.
-        true => OperatorApiError::BranchCreationFailed {
-            operation: OperatorOperation::DbBranching,
-            message: format!(
-                "another session sharing branch database `{name}` replaced its migrations, and \
-                 a run of this session's did not finish within {} seconds. Give the sessions \
-                 that share the branch the same migrations, or raise `creation_timeout_secs`",
-                timeout.as_secs()
-            ),
-        },
-        false => OperatorApiError::OperationTimeout {
-            operation: OperatorOperation::DbBranching,
-        },
-    })??;
+        return Err(match replaced || holds_other_set {
+            true => OperatorApiError::BranchCreationFailed {
+                operation: OperatorOperation::DbBranching,
+                message: format!(
+                    "another session sharing branch database `{name}` replaced its migrations, \
+                     and a run of this session's did not finish within {} seconds, the largest \
+                     `creation_timeout_secs` among the session's branches. Give the sessions \
+                     that share the branch the same migrations, or raise that timeout",
+                    timeout.as_secs()
+                ),
+            },
+            false => OperatorApiError::OperationTimeout {
+                operation: OperatorOperation::DbBranching,
+            },
+        });
+    };
+    applied?;
 
     subtask.success(Some("branch migrations applied"));
 

@@ -25,6 +25,7 @@ Minimum versions per capability:
 | Image-native Flyway (`locations`), `container` flavor | `3.238.0` | `3.187.0` | `3.187.0` |
 | Inherited target environment (`container` flavor) | `3.238.0` | `3.191.0` | `3.191.0` |
 | Liquibase migrations (`liquibase` flavor) | `3.257.0` | `3.207.0` | `3.207.0` |
+| Each session waits for its own migrations on a shared ready branch | `3.295.0` | `3.182.0` | `3.182.0` |
 {% endhint %}
 
 ## How it works
@@ -37,7 +38,9 @@ When your session starts a branch whose config has `migrations`:
 
 When a session reuses an existing branch with a changed migration set, the operator runs a new Job for the delta. A migration that conflicts with one already applied (for example, an edited already-applied Flyway file or Liquibase changeset) fails your session only; the branch stays usable for other sessions.
 
-Sessions that share a branch can start at the same time with different migrations. From mirrord CLI `3.295.0`, each session waits for the result of its own migrations: when the run that finishes ran another session's migrations, the session sets its own again, prints a line saying so, and waits for that run. When another session replaced the migrations and the session's own run doesn't finish within `creation_timeout_secs`, the session fails and says so.
+Sessions that share a ready branch can set different migrations at the same time. Each session waits for the result of its own migrations. When the run that finishes ran another session's migrations, the session sets its own again, prints a line saying so, and waits for that run. When another session replaced its migrations and its own run doesn't finish within the session's timeout (the largest `creation_timeout_secs` among its branches, counted again for each branch), the session fails and says so.
+
+A branch that is still being created runs the migrations of the session that created it first. When those fail, the whole branch fails, and every session on it fails with that error.
 
 The `flavor` field selects what the Job runs. Pick by where your migrations live:
 
