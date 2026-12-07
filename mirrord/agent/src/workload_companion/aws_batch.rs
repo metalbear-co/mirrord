@@ -1,7 +1,11 @@
 //! The AWS Batch job of the task the workload companion runs in.
 //!
-//! The companion only reports which job it runs in. The operator looks up the job's tags with its
-//! own AWS role, so the companion never calls AWS, and a task can't claim tags it doesn't have.
+//! The companion only reports which job it runs in. The operator reads the job's tags from AWS
+//! with its own role, so the companion never calls AWS, and a task can't make up tags.
+//!
+//! The operator ties the tags to this task only when the job reports the ECS task it runs in: the
+//! agent then gets them only if its replica id is that task's ARN. A job that reports no task,
+//! such as one on EKS, gives its tags to any agent that names it.
 
 use mirrord_sessions_manager_client::AwsBatchJob;
 
@@ -16,8 +20,7 @@ const REGION_ENVS: [&str; 2] = ["AWS_REGION", "AWS_DEFAULT_REGION"];
 /// The region comes from `replica_id` when it is an ECS task ARN, which is what
 /// [`resolve_replica_id`](super::resolve_replica_id) reports on ECS, and only then from
 /// [`REGION_ENVS`]. The ARN names the region the task runs in, while those variables configure
-/// the application's AWS SDK and often name another region. The ARN is also the only replica id
-/// the operator looks tags up for.
+/// the application's AWS SDK and often name another region.
 pub(crate) fn aws_batch_job(replica_id: &str) -> Option<AwsBatchJob> {
     let job_id = non_empty_env(JOB_ID_ENV)?;
     let region = ecs_task_region(replica_id)
