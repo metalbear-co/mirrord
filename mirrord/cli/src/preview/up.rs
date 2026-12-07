@@ -270,7 +270,7 @@ async fn run_preview_up(
         let preview = &service.preview;
         copy_modes.add(
             &service.name,
-            &preview.operator_api,
+            preview.operator_api.cluster_url(),
             target_namespace(&preview.operator_api, &preview.layer_config),
             &service.branches,
         );

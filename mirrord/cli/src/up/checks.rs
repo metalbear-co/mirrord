@@ -237,12 +237,12 @@ struct BranchKey {
 
 impl BranchCopyModes {
     /// Records the copy modes `service` asks for on `entries`, the branches its request resolved
-    /// to in `namespace` of `api`'s cluster. An entry that leaves the mode to the operator isn't
-    /// compared.
+    /// to in `namespace` of the cluster at `cluster`. An entry that leaves the mode to the operator
+    /// isn't compared.
     pub(crate) fn add(
         &mut self,
         service: &Arc<str>,
-        api: &OperatorApi<NoClientCert>,
+        cluster: &str,
         namespace: &str,
         entries: &[DatabaseBranchConfig],
     ) {
@@ -256,7 +256,7 @@ impl BranchCopyModes {
             let engine = <&str>::from(DatabaseBranchEngine::from(entry));
             self.0
                 .entry(BranchKey {
-                    cluster: api.cluster_url().to_owned(),
+                    cluster: cluster.to_owned(),
                     namespace: namespace.to_owned(),
                     engine,
                     branch,
@@ -489,12 +489,18 @@ pub(super) async fn check_db_branches(
             continue;
         }
 
-        branch_modes.add(&service.service_name, api, &namespace, &resolved.entries);
+        let cluster = api.cluster_url();
+        branch_modes.add(
+            &service.service_name,
+            cluster,
+            &namespace,
+            &resolved.entries,
+        );
         for entry in &response.entries {
             entry_namespaces
                 .entry(entry.id.clone())
                 .or_default()
-                .entry((api.cluster_url().to_owned(), namespace.clone()))
+                .entry((cluster.to_owned(), namespace.clone()))
                 .or_default()
                 .push(service.service_name.clone());
         }
