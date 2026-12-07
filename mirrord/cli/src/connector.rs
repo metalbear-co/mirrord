@@ -25,12 +25,13 @@ use mirrord_operator_websocket::connection::OperatorConnection;
 use mirrord_protocol::{ClientCodec, ClientMessage, DaemonMessage};
 use mirrord_protocol_api::client::{ClientConfig, ClientError, MirrordClient, ProtocolConnector};
 use mirrord_sessions_manager_client::{
-    DirectTransport, IntproxyClient, LoginTokenSource, OperatorTransport, ReplicaId,
-    SessionsManagerClientError, SessionsManagerConnectInfo, SessionsManagerEndpoint,
-    SessionsManagerTransport,
+    DirectTransport, IntproxyClient, OperatorTransport, ReplicaId, SessionsManagerClientError,
+    SessionsManagerConnectInfo, SessionsManagerEndpoint, SessionsManagerTransport,
 };
 use tokio::io::DuplexStream;
 use tokio_util::codec::Encoder;
+
+use crate::data::StoredLogin;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectionError {
@@ -138,13 +139,8 @@ pub(crate) struct SessionsManagerConnector {
 pub(crate) enum SessionsManagerRoute {
     /// Hosted by the operator and reached through kube-apiserver.
     Operator(kube::Client),
-    /// A standalone sessions-manager at its own base URL, authenticated with the token
-    /// `login_tokens` gives: the developer's `mirrord login`, or under `mirrord ci` the one
-    /// exchanged for an API key ([`crate::ci::sessions_manager_api_key`]).
-    Standalone {
-        endpoint: SessionsManagerEndpoint,
-        login_tokens: Arc<dyn LoginTokenSource>,
-    },
+    /// A standalone sessions-manager at its own base URL.
+    Standalone(SessionsManagerEndpoint),
 }
 
 impl SessionsManagerConnector {
@@ -161,13 +157,11 @@ impl SessionsManagerConnector {
                 self.connect_with(OperatorTransport::new(client.clone()))
                     .await
             }
-            SessionsManagerRoute::Standalone {
-                endpoint,
-                login_tokens,
-            } => {
+            SessionsManagerRoute::Standalone(endpoint) => {
                 let transport = DirectTransport::intproxy_from_env(
                     endpoint.clone(),
-                    Some(login_tokens.clone()),
+                    self.connect_info
+                        .login_tokens(Some(Arc::new(StoredLogin)))?,
                 )?;
                 self.connect_with(transport).await
             }
@@ -197,7 +191,7 @@ impl SessionsManagerConnector {
             SessionsManagerRoute::Operator(_) => {
                 AgentConnectInfo::OperatorSessionsManager(self.connect_info.clone())
             }
-            SessionsManagerRoute::Standalone { .. } => {
+            SessionsManagerRoute::Standalone(_) => {
                 AgentConnectInfo::SessionsManager(self.connect_info.clone())
             }
         }
@@ -504,6 +498,7 @@ mod test {
                 assigned_replica: None,
                 login_url: None,
                 task_owner: false,
+                api_key_client: false,
             },
             route: SessionsManagerRoute::Operator(Client::new(service, "default")),
             first_conn: None,

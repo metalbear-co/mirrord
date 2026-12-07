@@ -92,6 +92,21 @@ pub enum SessionsManagerClientError {
          of the same organization"
     )]
     ApiKeyClientRejected,
+    #[error(
+        "sessions-manager or the proxy in front of it refused this session: either it refused the \
+         token MIRRORD_SESSIONS_MANAGER_API_KEY was exchanged for, which `mirrord ci` sessions \
+         authenticate with only to a sessions-manager that admits API-key clients, and only for \
+         services whose agents use a key of the same organization, or \
+         MIRRORD_SESSIONS_MANAGER_AUTH_TOKEN is wrong"
+    )]
+    ApiKeyClientOrSharedSecretRejected,
+    /// The CLI chose the API key for the session, but the process opening this connection has no
+    /// key in its environment.
+    #[error(
+        "this `mirrord ci` session authenticates to sessions-manager with \
+         MIRRORD_SESSIONS_MANAGER_API_KEY, which is not set"
+    )]
+    ApiKeyClientWithoutApiKey,
     /// sessions-manager itself answers a refused token with 401, so a 403 comes from whatever
     /// fronts it.
     #[error(

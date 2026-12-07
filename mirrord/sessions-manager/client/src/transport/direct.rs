@@ -404,6 +404,7 @@ mod tests {
                 assigned_replica: None,
                 task_owner: false,
                 login_url: None,
+                api_key_client: false,
             },
             transport,
         )

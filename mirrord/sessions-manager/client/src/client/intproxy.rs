@@ -1,4 +1,4 @@
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{future::Future, ops::Not, sync::Arc, time::Duration};
 
 use mirrord_operator_websocket::connection::OperatorConnection;
 use mirrord_protocol_io::Client;
@@ -13,7 +13,7 @@ use crate::{
     assignments::IntproxyAssignments,
     client::validate_scope,
     control_plane::subscriber::ControlPlaneSubscriber,
-    credentials::LoginTokenSource,
+    credentials::{CloudTokenCredentials, LoginTokenSource},
     error::SessionsManagerClientError,
     retry::{RetryBudget, with_deadline},
     transport::{DirectTransport, SessionsManagerEndpoint, SessionsManagerTransport},
@@ -56,6 +56,33 @@ pub struct SessionsManagerConnectInfo {
     /// that login, not the one selected now, so the session stays with its operator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_url: Option<String>,
+    /// Whether the session authenticates to a standalone sessions-manager with the token
+    /// `MIRRORD_SESSIONS_MANAGER_API_KEY` is exchanged for, in place of the developer's `mirrord
+    /// login`: set for a `mirrord ci` session with the key set, which has no developer to log in.
+    /// Only a sessions-manager that admits API-key clients accepts it.
+    ///
+    /// The CLI decides it once, so its intproxy and extproxy present the same credential as its
+    /// first connection did, each exchanging the key from its own environment
+    /// ([`Self::login_tokens`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub api_key_client: bool,
+}
+
+impl SessionsManagerConnectInfo {
+    /// The source of the token presented to a standalone sessions-manager: the one the
+    /// environment's API key is exchanged for when [`Self::api_key_client`] is set, and the
+    /// caller's `login_tokens` otherwise.
+    pub fn login_tokens(
+        &self,
+        login_tokens: Option<Arc<dyn LoginTokenSource>>,
+    ) -> Result<Option<Arc<dyn LoginTokenSource>>, SessionsManagerClientError> {
+        if self.api_key_client.not() {
+            return Ok(login_tokens);
+        }
+        let credentials = CloudTokenCredentials::from_env()?
+            .ok_or(SessionsManagerClientError::ApiKeyClientWithoutApiKey)?;
+        Ok(Some(Arc::new(credentials)))
+    }
 }
 
 /// Connects an intproxy to the data plane assigned by sessions-manager.
@@ -74,13 +101,15 @@ pub struct IntproxyClient<T = DirectTransport> {
 
 impl IntproxyClient<DirectTransport> {
     /// Connects through the standalone sessions-manager at `endpoint`, authenticating with the
-    /// developer's login token from `login_tokens`.
+    /// developer's login token from `login_tokens`, or with the exchanged API key when
+    /// [`SessionsManagerConnectInfo::api_key_client`] is set.
     pub fn new(
         connect_info: SessionsManagerConnectInfo,
         endpoint: SessionsManagerEndpoint,
         login_tokens: Option<Arc<dyn LoginTokenSource>>,
     ) -> Result<Self, SessionsManagerClientError> {
-        let transport = DirectTransport::intproxy_from_env(endpoint, login_tokens)?;
+        let transport =
+            DirectTransport::intproxy_from_env(endpoint, connect_info.login_tokens(login_tokens)?)?;
         Self::with_transport(connect_info, transport)
     }
 }
@@ -279,6 +308,7 @@ mod tests {
                 assigned_replica,
                 task_owner: false,
                 login_url: None,
+                api_key_client: false,
             },
             transport.clone(),
         )
@@ -380,6 +410,7 @@ mod tests {
                     assigned_replica,
                     task_owner: false,
                     login_url: None,
+                    api_key_client: false,
                 },
                 GoneTransport,
             )

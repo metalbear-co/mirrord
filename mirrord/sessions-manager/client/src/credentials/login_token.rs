@@ -52,8 +52,9 @@ impl<'de> Deserialize<'de> for LoginToken {
 /// token (the CLI itself, the intproxy and the extproxy) runs on the developer's machine as the
 /// developer, so each reads the store itself instead of receiving the token from the CLI.
 ///
-/// A `mirrord ci` session has no developer to log in, so its intproxy presents the token
-/// [`CloudTokenCredentials`](super::CloudTokenCredentials) exchanges an API key for instead.
+/// A `mirrord ci` session has no developer to log in, so its processes may present the token
+/// [`CloudTokenCredentials`](super::CloudTokenCredentials) exchanges an API key for instead
+/// ([`SessionsManagerConnectInfo::api_key_client`](crate::SessionsManagerConnectInfo::api_key_client)).
 pub trait LoginTokenSource: Send + Sync {
     /// The token to present now, or [`None`] when the developer is not logged in.
     fn login_token(&self) -> BoxFuture<'_, Result<Option<LoginToken>, SessionsManagerClientError>>;

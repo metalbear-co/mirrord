@@ -74,6 +74,7 @@ async fn intproxy_presents_the_login_token_and_never_the_api_key() {
             assigned_replica: None,
             task_owner: false,
             login_url: None,
+            api_key_client: false,
         },
         transport,
     )

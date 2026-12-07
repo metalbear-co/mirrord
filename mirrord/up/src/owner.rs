@@ -82,6 +82,7 @@ impl TaskOwners {
             // Only an intproxy builds its transport from the login. The owner connection always
             // reconnects through `self.transport`, which already reaches the run's operator.
             login_url: None,
+            api_key_client: false,
         };
         let (opened_tx, opened_rx) = oneshot::channel();
         let (exit_tx, exit_rx) = oneshot::channel();
