@@ -236,6 +236,8 @@ Before the first sync, and while a workload cluster runs an older operator, a pr
 * The per-target RBAC check does not apply — see [Access Control](#access-control) and use [MirrordPolicy](../sharing-the-cluster/policies.md) to restrict operations per target.
 * With `replicas` and code sync, a replica woken by traffic to its own cluster, while the Default cluster's pod is idle, keeps its old code until that pod wakes too. [`mirrord preview wake`](../use-cases/preview-environments.md#waking-idle-previews) wakes the preview on every cluster at once.
 * With `replicas`, code sync doesn't run on a target whose pods use `hostNetwork`. The preview runs on the Default cluster until its replicas get the code (see [Code Sync in Multi-Cluster](#code-sync-in-multi-cluster)), and then fails with that reason. For such a target, an admin sets `operator.multiCluster.preview.mode` to `default-cluster` for the fleet, or the target is previewed without code sync, with `mirrord preview up`.
+* With `replicas` and code sync, a replica's synced directories hold exactly what the Default cluster's pod holds. Each sync to the replica deletes the files that its app wrote there, unless the entry's `ignore` list covers them.
+* With `replicas` and code sync, a file in a synced directory that the Default cluster's app keeps rewriting stops the syncs to the replicas. The log of that pod's sync container names the file to add to the entry's `ignore` list.
 
 ***
 
