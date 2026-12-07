@@ -248,6 +248,7 @@ impl PickedService {
             },
             context: None,
             config_patch: None,
+            migrations: None,
             sync: None,
             preview: None,
         })
