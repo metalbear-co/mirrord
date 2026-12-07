@@ -24,8 +24,8 @@ use mirrord_sessions_manager_client::{
     AgentSelector, OperatorTransport, SessionsManagerClientError, TaskWatcher,
 };
 use mirrord_up::{
-    InitError, ReadyTracker, SERVICE_NAME_ENV, ServiceMode, SubprocessCfg, TaskWatch, UpConfig,
-    UpError, UpListing, WorkloadSource, load_up_config, run_wizard,
+    InitError, ReadyTracker, SERVICE_NAME_ENV, ServiceMode, SubprocessCfg, TaskOwners, TaskWatch,
+    UpConfig, UpError, UpListing, WorkloadSource, load_up_config, run_wizard,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -511,32 +511,39 @@ async fn open_task_watch(
         .await
         .map_err(setup_error)?;
     let scope = serverless_scope(config, target).map_err(setup_error)?;
+    let session_id = Uuid::new_v4().to_string();
     let selector = AgentSelector {
         tag_filter: config.target.tag_filter.clone(),
         jq_filter: config.target.jq_filter.clone(),
     };
+    let transport = login_transport(config, login_url);
     let watcher = TaskWatcher::open(
-        login_transport(config, login_url),
-        scope,
-        Uuid::new_v4().to_string(),
+        transport.clone(),
+        scope.clone(),
+        session_id.clone(),
         selector,
-        false,
+        service.replace_task,
     )
     .await
     .map_err(|error| UpCliError::TaskWatch {
         service: service.service_name.clone(),
         error: Box::new(error),
     })?;
+    let owners = service
+        .replace_task
+        .then(|| TaskOwners::new(transport, scope, session_id.clone()));
 
     Ok(TaskWatch {
         tasks: watcher.into_stream().boxed(),
+        owners,
     })
 }
 
 /// A transport to the operator that builds its client again for every request, as the intproxy
 /// does when it reconnects. Under `login_url`, each client reads that login from the store, so a
-/// watch that reconnects after its token expired uses the token of a later `mirrord login`. A
-/// client that can't be built for about 70 s ends the watch, and the run with it.
+/// watch or an owner connection that reconnects after its token expired uses the token of a later
+/// `mirrord login`. A client that can't be built for about 70 s ends the request: for the watch,
+/// that ends the run.
 fn login_transport(config: &LayerConfig, login_url: Option<&str>) -> OperatorTransport {
     let config = Arc::new(config.clone());
     let login_url = login_url.map(Arc::<str>::from);
@@ -634,6 +641,7 @@ impl From<&UpCliError> for ErrorCategory {
             | UpCliError::Up(UpError::NoInferredTarget { .. })
             | UpCliError::Up(UpError::TaskDrivenContainer { .. })
             | UpCliError::Up(UpError::TaskSelector { .. })
+            | UpCliError::Up(UpError::ReplaceWithoutSelector { .. })
             | UpCliError::Up(UpError::TaskDrivenTarget { .. })
             | UpCliError::Up(UpError::TaskDrivenPreview { .. })
             | UpCliError::Up(UpError::WindowsUnsupported(_)) => Self::ConfigValidation,

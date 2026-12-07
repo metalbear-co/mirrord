@@ -5043,6 +5043,7 @@ dependencies = [
  "uuid",
  "which",
  "whoami",
+ "winapi",
  "xmas-elf",
  "yamlpatch",
  "yamlpath",
@@ -5783,6 +5784,7 @@ name = "mirrord-remote-layer-protocol"
 version = "3.294.0"
 dependencies = [
  "bincode",
+ "tracing",
 ]
 
 [[package]]
@@ -6005,6 +6007,7 @@ dependencies = [
  "assert-json-diff",
  "dunce",
  "futures",
+ "http 1.5.0",
  "inquire",
  "itertools 0.14.0",
  "json-patch",
@@ -6015,12 +6018,16 @@ dependencies = [
  "mirrord-command",
  "mirrord-config",
  "mirrord-kube",
+ "mirrord-operator-websocket",
  "mirrord-progress",
+ "mirrord-protocol",
+ "mirrord-remote-layer-protocol",
  "mirrord-sessions-manager-client",
  "nix 0.31.3",
  "process-wrap",
  "rstest",
  "schemars 1.2.2",
+ "semver 1.0.28",
  "serde",
  "serde-saphyr",
  "serde_json",
