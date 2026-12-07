@@ -174,8 +174,8 @@ pub enum UpError {
     /// Its instances each take a replica of their own, so the target can't name one.
     #[error(
         "invalid `target` for service `{service}`: with `target.tag_filter` or `target.jq_filter`, \
-         the target must be a serverless service without a replica, and `config_patch` can't \
-         change the target or remove both filters"
+         the final target, after `config_patch`, must be a serverless service without a replica, \
+         and keep at least one of the filters"
     )]
     TaskDrivenTarget {
         /// Name of the task-driven service.
@@ -1203,8 +1203,8 @@ pub async fn resolve_preview_services(
 /// `debug` names the services whose programs are held for a debugger (see [`MIRRORD_DEBUG_HOLD`]).
 /// [`UpConfig::select_services`] has checked that each is one of the services launched.
 ///
-/// Returns when the user stops the session or one of the child sessions of a service that isn't
-/// task-driven exits.
+/// Returns when the user stops the session, when one of the child sessions of a service that isn't
+/// task-driven exits, or when the watch of a task-driven service fails.
 pub async fn launch(
     service_configs: Vec<SubprocessCfg>,
     correlation_id: Uuid,
