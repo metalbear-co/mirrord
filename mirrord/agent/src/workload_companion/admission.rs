@@ -43,7 +43,7 @@ use std::{collections::HashSet, ops::Not, path::PathBuf, sync::Arc, time::Durati
 use futures::future::OptionFuture;
 use mirrord_remote_layer_protocol::{
     ADMISSION_SOCKET_ENV, ADMISSION_TIMEOUT_ENV, GateAck, GateMessage, LOST_SESSION_EXIT_CODE,
-    admission_timeout, gate_exit_code,
+    LOST_SESSION_GRACE, admission_timeout, gate_exit_code,
 };
 use mirrord_sessions_manager_client::{AdmissionVerdict, AgentGate, GateState};
 use tokio::{
@@ -58,13 +58,6 @@ use crate::util::ClientId;
 /// How much earlier than the bootstrap the companion stops accepting a verdict, so that a verdict
 /// already written always reaches a bootstrap that still waits for it.
 const DEADLINE_MARGIN: Duration = Duration::from_secs(1);
-
-/// How long a held task waits without an owner connection before it ends with
-/// [`LOST_SESSION_EXIT_CODE`]. Long enough for the owner connection to come back after a network
-/// blip or a quick operator restart. A restart that takes longer, for example one that pulls a new
-/// image, ends the task as lost: the grace is also how long a task stays blocked after a killed
-/// `mirrord up`.
-const LOST_SESSION_GRACE: Duration = Duration::from_secs(30);
 
 /// The companion's connection to the admission gate of its task, waiting for a verdict.
 pub(crate) struct Admission {
@@ -371,10 +364,10 @@ impl Drop for AdmissionConnection {
 mod tests {
     use std::{ops::Not, time::Duration};
 
-    use mirrord_remote_layer_protocol::LOST_SESSION_EXIT_CODE;
+    use mirrord_remote_layer_protocol::{LOST_SESSION_EXIT_CODE, LOST_SESSION_GRACE};
     use tokio::task::JoinHandle;
 
-    use super::{Admission, AdmissionHandle, LOST_SESSION_GRACE};
+    use super::{Admission, AdmissionHandle};
 
     /// Holds the task on a new handle, and lets the hold start.
     async fn held() -> (AdmissionHandle, JoinHandle<u8>) {
