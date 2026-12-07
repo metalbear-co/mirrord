@@ -17,7 +17,7 @@ const QODO_SKIPPED = /Qodo did not complete this review|(Review mode: <code>|Rev
 // The severity badge on a finding: Greptile uses P0 to P3 plus security, Qodo High to Low.
 const BLOCKING = /alt="(P0|P1|security)"|\/badge\/(?!Low-)/
 const HARMLESS = /alt="P[23]"|\/badge\/Low-/
-// The accounts of AI tools that commits credit as co-authors.
+// The accounts of AI tools and apps, which commits may credit as co-authors.
 const AI = /^(claude|cursoragent)$|\[bot\]$/
 // The gate approves as this app, which other workflows may use too, so its texts start with this.
 const APPROVER = 'cubby-mb[bot]'
@@ -97,9 +97,9 @@ module.exports.approve = async ({ github, context }, commit) => {
 
 async function collect(github, { owner, repo, pr, policy }) {
   const all = (method, params) => github.paginate(method, { owner, repo, per_page: 100, ...params })
-  const { repository: { pullRequest: { commits, comments, reviewThreads, changeRequests } } } = await github.graphql(
-    `query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-      commits(first: 100) { totalCount nodes { commit { message authors(first: 100) { totalCount nodes { email user { login } } } } } }
+  const { node: { commits, comments, reviewThreads, changeRequests } } = await github.graphql(
+    `query($id: ID!) { node(id: $id) { ... on PullRequest {
+      commits(first: 100) { totalCount nodes { commit { message committedViaWeb committer { user { login } } authors(first: 100) { nodes { email user { login } } } } } }
       comments(first: 100) { totalCount nodes { ...text } }
       reviewThreads(first: 100) { totalCount nodes { comments(first: 1) { nodes { ...text } } } }
       changeRequests: reviews(states: CHANGES_REQUESTED) { totalCount }
@@ -109,7 +109,7 @@ async function collect(github, { owner, repo, pr, policy }) {
       edits: userContentEdits(first: 100) { totalCount nodes { editor { login } } }
       oldest: userContentEdits(last: 1) { nodes { diff } }
     }`,
-    { owner, repo, number: pr.number })
+    { id: pr.node_id })
   // The type matters because a person's account can carry the same login as an app.
   const isByBot = ({ author }) => author?.__typename === 'Bot' && [GREPTILE, QODO].includes(author.login)
   const botComments = comments.nodes.filter(isByBot)
@@ -118,8 +118,12 @@ async function collect(github, { owner, repo, pr, policy }) {
   // A bot's comments: their text now, and as first posted.
   const commentsBy = (login) => botComments.filter(({ author }) => author.login === login)
     .map(({ body, edits, oldest }) => ({ body, original: edits.totalCount ? oldest.nodes[0].diff ?? '' : body }))
-  // The authors and co-authors of its commits. An AI tool may be a co-author, but not the author.
-  const credited = commits.nodes.flatMap(({ commit }) => commit.authors.nodes.map(({ user }) => user?.login).filter((login, i) => i === 0 || !AI.test(login)))
+  // The authors, co-authors and committers of its commits. A commit that somebody else amends keeps
+  // its author and gets them as committer. One made in the web interface has GitHub as committer.
+  const people = commits.nodes.flatMap(({ commit: { authors, committer, committedViaWeb } }) => [
+    ...authors.nodes.filter(({ user }, i) => i === 0 || !AI.test(user?.login)),
+    ...(committedViaWeb ? [] : [committer]),
+  ]).map(({ user }) => user?.login)
   // Write access as well, because someone who leaves may stay on the list.
   const isTrusted = async (username) => policy.contributors.includes(username) && ['admin', 'write'].includes((await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username })).data.permission)
   const files = await all(github.rest.pulls.listFiles, { pull_number: pr.number })
@@ -129,10 +133,10 @@ async function collect(github, { owner, repo, pr, policy }) {
   const unlisted = ({ commit: { message, authors } }) => message.match(/co-authored-by:.*/gi)?.some((line) => !authors.nodes.some(({ email }) => line.includes(`<${email}>`)))
   return {
     pr,
-    complete: [commits, comments, reviewThreads, ...commits.nodes.map(({ commit }) => commit.authors), ...byBots.map(({ edits }) => edits)].every(whole)
+    complete: [commits, comments, reviewThreads, ...byBots.map(({ edits }) => edits)].every(whole)
       && !commits.nodes.some(unlisted) && files.length === pr.changed_files,
     tampered: byBots.some(({ author, edits }) => edits.nodes.some(({ editor }) => editor?.login !== author.login)),
-    trusted: (await Promise.all([...new Set([pr.user.login, ...credited])].map(isTrusted))).every(Boolean),
+    trusted: (await Promise.all([...new Set([pr.user.login, ...people])].map(isTrusted))).every(Boolean),
     // Closing a pull request and opening another from the same branch would start its history over.
     abandoned: (await all(github.rest.pulls.list, { state: 'closed', head: `${owner}:${pr.head.ref}` })).some((earlier) => !earlier.merged_at),
     changesRequested: changeRequests.totalCount > 0,
@@ -176,7 +180,7 @@ function judge({ pr, complete, tampered, trusted, abandoned, changesRequested, e
     || findings.some(({ body }) => BLOCKING.test(body) || !HARMLESS.test(body))
 
   return [
-    [!trusted, 'it was opened by, or has a commit credited to, someone who is not on the list of contributors or has no write access, a bot, or an email address GitHub does not know'],
+    [!trusted, 'it was opened by, or has a commit by, someone who is not on the list of contributors or has no write access, a bot, or an email address GitHub does not know'],
     [pr.draft, 'it is a draft'],
     [pr.base.ref !== pr.base.repo.default_branch, 'it does not target the default branch'],
     [happened('base_ref_changed') || happened('automatic_base_change_succeeded'), 'its base branch was changed since it was opened'],
@@ -192,7 +196,7 @@ function judge({ pr, complete, tampered, trusted, abandoned, changesRequested, e
     [lines > policy.maxLines, `it changes ${lines} lines; the limit is ${policy.maxLines}`],
     [!score, 'Greptile has not scored the latest commit; comment `@greptileai` to ask'],
     [score < policy.minGreptileConfidence, `Greptile's confidence score is ${score}/5; the gate needs ${policy.minGreptileConfidence}/5`],
-    [!qodoReviewed, 'Qodo has not reviewed the latest commit; comment `/agentic_review` to ask'],
+    [!qodoReviewed, 'Qodo has not reviewed the latest commit, or skipped it as trivial; comment `/agentic_review` to ask'],
     [blocked, 'the bots raised a blocking finding: Greptile P0, P1, security or outside the diff, Qodo High or Medium, or one with no badge the gate knows'],
   ].filter(([failed]) => failed).map(([, reason]) => reason)
 }
