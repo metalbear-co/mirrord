@@ -204,7 +204,7 @@ With `operator.sessionsManager` enabled, the built-in `mirrord-operator-user`, `
 
 In addition, the Operator verifies each caller's permissions with a Kubernetes `SubjectAccessReview` for the calling user's identity (user, groups and extra fields), and thus only operates on pods or deployments for which the user has `get` permissions. The Operator does not impersonate the user when making this check or when acting on their behalf.
 
-From Operator `3.241.0`, the Operator also serves `branchdatabases` in the `operator.metalbear.co` apiGroup, so developers logged in through [SSO](sso.md) can manage database branches. The Operator checks RBAC on that resource and then acts on the branch with its own account. A role that grants every resource in `operator.metalbear.co` (`resources: ["*"]`) therefore lets its users create, patch and delete database branches without any grant in `dbs.mirrord.metalbear.co`; check custom roles that use `*` in that apiGroup.
+From Operator `3.242.0`, the Operator also serves `branchdatabases` in the `operator.metalbear.co` apiGroup, so developers logged in through [SSO](sso.md) can manage database branches. It serves a request only when RBAC allows the verb on `branchdatabases` in both `operator.metalbear.co` and `dbs.mirrord.metalbear.co`, then acts on the branch with its own account. A custom role needs both rules, as shown in [SSO](sso.md); a role that grants every resource in `operator.metalbear.co` gives no access to branches on its own.
 
 To see the latest definition, we recommend checking our [Helm chart](https://github.com/metalbear-co/charts/blob/main/mirrord-operator/templates/cluster-role.yaml).
 
