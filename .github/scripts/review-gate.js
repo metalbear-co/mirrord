@@ -19,10 +19,9 @@ const BLOCKING = /alt="(P0|P1|security)"|\/badge\/(?!Low-)/
 const HARMLESS = /alt="P[23]"|\/badge\/Low-/
 // The accounts of AI tools that commits credit as co-authors.
 const AI = /^(claude|cursoragent)$|\[bot\]$/
-// The gate's approvals are the reviews by this app that start with this text; other
-// workflows may approve through the same app.
-const APPROVER = 'cubby-mb'
-const APPROVAL = 'Review gate:'
+// The gate approves as this app, which other workflows may use too, so its texts start with this.
+const APPROVER = 'cubby-mb[bot]'
+const PREFIX = 'Review gate:'
 
 module.exports = async ({ github, context, core }) => {
   const { owner, repo, number } = context.issue
@@ -31,12 +30,9 @@ module.exports = async ({ github, context, core }) => {
   if (pr.head.repo?.full_name !== pr.base.repo.full_name) return core.info('From a fork, which always needs a human review.')
 
   // Outside the try: without this list the gate cannot withdraw an approval, so the run must fail.
-  const { node: { isInMergeQueue, reviews: { nodes: reviews } } } = await github.graphql(
+  const { node: { reviews } } = await github.graphql(
     `query($id: ID!) { node(id: $id) { ... on PullRequest {
-      isInMergeQueue
-      reviews(last: 100, states: [APPROVED, DISMISSED]) { nodes {
-        fullDatabaseId state body lastEditedAt authorCanPushToRepository author { ... on Bot { login } } commit { oid }
-      } }
+      reviews(last: 100, author: "${APPROVER}", states: [APPROVED, DISMISSED]) { nodes { fullDatabaseId state body lastEditedAt commit { oid } } }
     } } }`,
     { id: pr.node_id })
   let reasons
@@ -48,23 +44,29 @@ module.exports = async ({ github, context, core }) => {
   const cleared = reasons.length === 0
 
   const enforce = process.env.REVIEW_GATE_MODE === 'enforce'
-  // Anyone with write access can edit a review's text, so an edited one by the app counts as the gate's.
-  const isOwn = (review) => review.author?.login === APPROVER && (review.body.startsWith(APPROVAL) || review.lastEditedAt)
-  const approvals = reviews.filter((review) => review.state === 'APPROVED')
-  const kept = approvals.filter((review) => !isOwn(review) || (enforce && cleared && review.commit?.oid === pr.head.sha))
+  const approve = enforce && cleared
+  // Anyone with write access can edit a review's text, so an edited one counts as the gate's.
+  const own = reviews.nodes.filter(({ body, lastEditedAt }) => body.startsWith(PREFIX) || lastEditedAt)
+  const approvals = own.filter(({ state }) => state === 'APPROVED')
+  const valid = approvals.filter(({ commit }) => approve && commit?.oid === pr.head.sha)
   // With the workflow token, so that withdrawing never depends on the app.
-  for (const review of approvals.filter((review) => !kept.includes(review))) {
+  for (const review of approvals.filter((approval) => !valid.includes(approval))) {
     await github.rest.pulls.dismissReview({
       owner, repo, pull_number: number, review_id: review.fullDatabaseId,
-      message: `${APPROVAL} this approval no longer holds, see the Review gate check.`,
+      message: `${PREFIX} this approval no longer holds, see the Review gate check.`,
     })
   }
   // GitHub checks approvals only when a pull request enters the merge queue, so one that the gate
   // approved and that has no approval left that counts has to be taken out.
-  if (isInMergeQueue && reviews.some(isOwn) && !kept.some((review) => isOwn(review) || review.authorCanPushToRepository)) {
-    await github.graphql('mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }', { id: pr.node_id })
+  if (own.length) {
+    const { node } = await github.graphql(
+      'query($id: ID!) { node(id: $id) { ... on PullRequest { isInMergeQueue latestOpinionatedReviews(first: 100, writersOnly: true) { nodes { state } } } } }',
+      { id: pr.node_id })
+    if (node.isInMergeQueue && !node.latestOpinionatedReviews.nodes.some(({ state }) => state === 'APPROVED')) {
+      await github.graphql('mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }', { id: pr.node_id })
+    }
   }
-  if (enforce && cleared && !kept.some(isOwn)) core.setOutput('approve', pr.head.sha)
+  if (approve && !valid.length) core.setOutput('approve', pr.head.sha)
 
   // Neutral never blocks a merge. In shadow mode the title is the same for every verdict, so the
   // check steers no reviewer; the verdict is on the details page and in the external id.
@@ -82,7 +84,7 @@ module.exports.approve = async ({ github, context }, commit) => {
   const { owner, repo, number } = context.issue
   await github.rest.pulls.createReview({
     owner, repo, pull_number: number, commit_id: commit, event: 'APPROVE',
-    body: `${APPROVAL} approved on the AI reviews alone. Greptile and Qodo reviewed this commit and the pull request meets every rule of the gate.`,
+    body: `${PREFIX} approved on the AI reviews alone. Greptile and Qodo reviewed this commit and the pull request meets every rule of the gate.`,
   })
 }
 
@@ -172,8 +174,8 @@ function judge({ pr, complete, tampered, authorsCanWrite, abandoned, changesRequ
     [happened('base_ref_changed') || happened('automatic_base_change_succeeded'), 'its base branch was changed since it was opened'],
     [abandoned, 'an earlier pull request from the same branch was closed without merging'],
     [happened('labeled', (e) => e.label.name === policy.humanLabel), `someone asked for a human review with the \`${policy.humanLabel}\` label`],
-    // A bot that dismisses an approval is the gate.
-    [changesRequested || happened('review_dismissed', (e) => e.actor?.type !== 'Bot' || e.dismissed_review.state !== 'approved'), 'someone requested changes or dismissed a review'],
+    // The gate's own dismissals do not count.
+    [changesRequested || happened('review_dismissed', (e) => e.actor?.type !== 'Bot' || !e.dismissed_review.dismissal_message?.startsWith(PREFIX)), 'someone requested changes or dismissed a review'],
     [tampered || happened('comment_deleted'), 'someone deleted a comment on it or edited one by the bots'],
     [!complete, 'GitHub did not list all of its commits, their authors, files and comments'],
     [touched.length, `it touches protected paths: ${touched.join(', ')}`],
