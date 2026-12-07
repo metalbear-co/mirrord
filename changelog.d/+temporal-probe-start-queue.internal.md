@@ -1,1 +1,1 @@
-Temporal test workers describe where their probe workflow starts.
+Temporal test workers start their probe workflow on their own task queue.

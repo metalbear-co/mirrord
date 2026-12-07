@@ -601,7 +601,7 @@ polling task_queue=orders address=temporal-frontend.temporal-demo.svc.cluster.lo
 
 ## How it works
 
-When the first session starts, the operator polls the real task queue and keeps the tasks in memory. It patches the deployed worker to poll the main virtual task queue through the operator's Temporal proxy. For each task, the operator applies the filter of each session. A task that matches a filter goes to the virtual task queue of that session. All other tasks go to the main virtual task queue. The proxy serves polls for the virtual task queues from the buffered tasks, and sends all other calls (task completions, heartbeats) to the real frontend with no change.
+When the first session starts, the operator polls the real task queue and keeps the tasks in memory. It patches the deployed worker to poll the main virtual task queue through the operator's Temporal proxy. For each task, the operator applies the filter of each session. A task that matches a filter goes to the virtual task queue of that session. All other tasks go to the main virtual task queue. The proxy serves polls for the virtual task queues from the buffered tasks, and sends all other calls (task completions, heartbeats, workflow starts) to the real frontend. In workflow starts, schedules, standalone activities and activity option updates that name a virtual task queue, the proxy puts the real task queue in its place first.
 
 ```mermaid
 flowchart LR
@@ -614,7 +614,7 @@ flowchart LR
     mainq --> proxy
     proxy -->|poll| local[Local worker<br/>mirrord up]
     proxy -->|poll| deployed[Deployed worker<br/>orders-worker]
-    proxy -->|completions, heartbeats| frontend
+    proxy -->|completions, heartbeats, starts<br/>on the real task queue| frontend
 ```
 
 ## Behavior and tradeoffs

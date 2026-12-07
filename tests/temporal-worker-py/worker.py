@@ -102,12 +102,10 @@ async def main() -> None:
 
     probe_id = os.environ.get("TEMPORAL_PROBE_ALREADY_STARTED")
     if probe_id:
-        # Under mirrord TEMPORAL_TASK_QUEUE is the session's virtual queue. The probe
-        # starts on it unless TEMPORAL_PROBE_TASK_QUEUE names another queue, and runs only
-        # when the operator's proxy puts the original queue back in the start.
-        probe_queue = os.environ.get("TEMPORAL_PROBE_TASK_QUEUE", task_queue)
-        print(f"  probe: starting {probe_id} twice on {probe_queue}", file=sys.stderr, flush=True)
-        await probe_already_started(client, probe_queue, probe_id)
+        # Under mirrord TEMPORAL_TASK_QUEUE is the session's virtual queue. The probe runs
+        # only when the operator's proxy puts the original queue back in the start.
+        print(f"  probe: starting {probe_id} twice on {task_queue}", file=sys.stderr, flush=True)
+        await probe_already_started(client, task_queue, probe_id)
 
     worker = Worker(
         client,
