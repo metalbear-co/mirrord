@@ -82,8 +82,8 @@ impl Drop for ManagedRemoteFile {
 
 /// Resolves the hostname from `/etc/hostname` or the process's override.
 ///
-/// Only successful file reads are cached, so an override still takes precedence and a failed
-/// read can be retried.
+/// Only nonempty file results are cached, so an override still takes precedence and a failed
+/// or blank read can be retried.
 pub fn remote_hostname_string() -> HookResult<Cow<'static, str>> {
     static REMOTE_HOSTNAME: OnceLock<String> = OnceLock::new();
 
@@ -102,11 +102,16 @@ pub fn remote_hostname_string() -> HookResult<Cow<'static, str>> {
     // Keep proxy I/O outside the cache lock: a Windows hook can run under the loader lock
     // while another thread waits for proxy startup.
     let hostname_bytes = read_remote_file_via_proxy("/etc/hostname", 256)?;
-    let hostname = String::from_utf8_lossy(&hostname_bytes)
-        .trim_end()
-        .to_owned();
+    let hostname = String::from_utf8_lossy(&hostname_bytes);
+    let hostname = hostname.trim_end();
     trace!("Successfully fetched hostname via proxy: {}", hostname);
-    Ok(Cow::Borrowed(REMOTE_HOSTNAME.get_or_init(|| hostname)))
+    if hostname.is_empty() {
+        return Ok(Cow::Borrowed(""));
+    }
+
+    Ok(Cow::Borrowed(
+        REMOTE_HOSTNAME.get_or_init(|| hostname.to_owned()),
+    ))
 }
 
 /// Generic helper to read a file from the remote target via ProxyConnection
