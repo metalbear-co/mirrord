@@ -113,8 +113,9 @@ impl Admission {
     /// Relays the verdict that `gate` receives before the deadline, and for a replaced task, the
     /// exit code it ends with.
     ///
-    /// Returns once the bootstrap has everything it gets from the companion. A verdict that comes
-    /// later is dropped by the control plane at `DEBUG`.
+    /// Returns once the bootstrap has everything it gets from the companion. Nothing reads a
+    /// verdict that comes later: it waits in the control plane's queue, which drops verdicts at
+    /// `DEBUG` once full.
     pub(crate) async fn run(mut self, mut gate: AgentGate) {
         let deadline = OptionFuture::from(self.deadline.map(sleep_until));
         let verdict = tokio::select! {
