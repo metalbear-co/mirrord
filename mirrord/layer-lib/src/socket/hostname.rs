@@ -3,12 +3,13 @@
 //! This module provides a cross-platform interface for managing hostname resolution
 //! that can be used by both the Unix layer and the Windows layer-win.
 
+use std::{borrow::Cow, sync::OnceLock};
+
 use tracing::trace;
 
 use crate::{
     error::{HookResult, HostnameResolveError},
     proxy_connection::{make_proxy_request_no_response, make_proxy_request_with_response},
-    setup::setup,
 };
 
 /// RAII wrapper for remote file operations that automatically closes the file when dropped
@@ -79,33 +80,33 @@ impl Drop for ManagedRemoteFile {
     }
 }
 
-/// Retrieves the `hostname` from the agent's `/etc/hostname` to be used by [`libc::gethostname`]
-/// Returns Ok(None) on Bypassed remote hostname retrieval due to setup::local_hostname
-/// configuration
-pub fn remote_hostname_string(check_is_enabled: bool) -> HookResult<Option<String>> {
-    // Check if hostname feature is enabled
-    if !check_is_enabled {
-        tracing::trace!("Skipping hostname feature check");
-    } else if setup().local_hostname() {
-        tracing::debug!("Hostname feature disabled");
-        return Ok(None);
-    }
+/// Resolves the hostname from `/etc/hostname` or the process's override.
+///
+/// Only successful file reads are cached, so an override still takes precedence and a failed
+/// read can be retried.
+pub fn remote_hostname_string() -> HookResult<Cow<'static, str>> {
+    static REMOTE_HOSTNAME: OnceLock<String> = OnceLock::new();
 
     if let Ok(hostname) = std::env::var("MIRRORD_OVERRIDE_HOSTNAME") {
         trace!(
             "Using hostname from MIRRORD_OVERRIDE_HOSTNAME env var: {}",
             hostname
         );
-        return Ok(Some(hostname));
+        return Ok(Cow::Owned(hostname));
     }
 
-    // Try to fetch hostname from remote /etc/hostname via ProxyConnection
-    // hostnames should never exceed 256 bytes
+    if let Some(hostname) = REMOTE_HOSTNAME.get() {
+        return Ok(Cow::Borrowed(hostname));
+    }
+
+    // Keep proxy I/O outside the cache lock: a Windows hook can run under the loader lock
+    // while another thread waits for proxy startup.
     let hostname_bytes = read_remote_file_via_proxy("/etc/hostname", 256)?;
-    let raw_hostname = String::from_utf8_lossy(&hostname_bytes).to_string();
-    let hostname = raw_hostname.trim_end().to_owned();
+    let hostname = String::from_utf8_lossy(&hostname_bytes)
+        .trim_end()
+        .to_owned();
     trace!("Successfully fetched hostname via proxy: {}", hostname);
-    Ok(Some(hostname))
+    Ok(Cow::Borrowed(REMOTE_HOSTNAME.get_or_init(|| hostname)))
 }
 
 /// Generic helper to read a file from the remote target via ProxyConnection
