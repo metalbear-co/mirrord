@@ -309,6 +309,7 @@ A `replace_task` service replaces only the jobs that start while `mirrord up` ru
 | mirrord fails before it starts the local process | `214` |
 | The run ends while the job is held, for any reason: another service exits, a watch fails, or you press Ctrl-C | `214`, at once |
 | Session lost: `mirrord up` is killed without a chance to stop, such as with `kill -9`, or its connection to the job doesn't come back within 30 seconds | `214`, within 30 seconds. A local process that outlives a killed `mirrord up` doesn't keep the job held. |
+| The developer's machine stops answering without closing its connection, for example when it sleeps | `214`, within about 60 seconds. |
 | The job is stopped with `aws batch terminate-job` | `143`, as for `SIGTERM`. Its local process is stopped about 30 seconds later. |
 
 To submit a lost job again, retry on `214` in the job definition's retry strategy. Each attempt goes through admission again:
