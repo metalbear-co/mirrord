@@ -616,6 +616,7 @@ mod tests {
             target: TargetConfig::Specified(SpecifiedTarget {
                 path: Some(Target::from_str("deployment/api").unwrap()),
                 namespace: Some("staging".into()),
+                ..Default::default()
             }),
             env: EnvConfig {
                 r#override: Some([("FOO".to_owned(), "bar".to_owned())].into_iter().collect()),
@@ -636,6 +637,7 @@ mod tests {
             },
             context: Some("popper-deskpop".into()),
             config_patch: None,
+            migrations: None,
             sync: None,
             preview: None,
         }
@@ -712,6 +714,7 @@ mod tests {
             },
             context: None,
             config_patch: None,
+            migrations: None,
             sync: None,
             preview: None,
         };
@@ -765,6 +768,7 @@ mod tests {
             },
             context: None,
             config_patch: None,
+            migrations: None,
             sync: None,
             preview: None,
         };
@@ -802,6 +806,7 @@ mod tests {
             target: TargetConfig::Specified(SpecifiedTarget {
                 path: None,
                 namespace: Some("staging".into()),
+                ..Default::default()
             }),
             env: EnvConfig::default(),
             default_mode: ServiceMode::default().into(),
@@ -816,6 +821,7 @@ mod tests {
             },
             context: None,
             config_patch: None,
+            migrations: None,
             sync: None,
             preview: None,
         };

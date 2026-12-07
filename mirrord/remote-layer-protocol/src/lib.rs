@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use std::{fmt, net::SocketAddr, str::FromStr};
 
 use bincode::{Decode, Encode};
@@ -25,6 +23,33 @@ pub const ADMISSION_SOCKET_ENV: &str = "MIRRORD_REMOTE_ADMISSION_SOCKET";
 /// The companion reads the application's command line from `/proc/<pid>/cmdline`, so a developer
 /// can start a local process with the task's own arguments.
 pub const APP_PID_ENV: &str = "MIRRORD_REMOTE_APP_PID";
+
+/// Name of the variable that carries the application's command line, `argv[0]` included, as a
+/// JSON array of strings, in the environment the workload companion serves to clients.
+///
+/// The companion reads it from `/proc/<pid>/cmdline` for the PID in [`APP_PID_ENV`] when it
+/// starts, which is before the bootstrap lets the application's `main` run. It replaces bytes
+/// that aren't UTF-8. The task's own environment never has the variable. The arguments can carry
+/// secrets, so nothing logs them.
+///
+/// When the companion can't serve the command line, for example because its value would be longer
+/// than [`APP_ARGV_MAX_LEN`], it serves [`APP_ARGV_ERROR_ENV`] instead.
+pub const APP_ARGV_ENV: &str = "MIRRORD_REMOTE_ARGV";
+
+/// Name of the variable that says why the workload companion serves no [`APP_ARGV_ENV`], in the
+/// environment it serves to clients. The value is a message for the developer, which never quotes
+/// the arguments.
+///
+/// A client that finds neither variable talks to a companion that predates them.
+pub const APP_ARGV_ERROR_ENV: &str = "MIRRORD_REMOTE_ARGV_ERROR";
+
+/// The longest value of [`APP_ARGV_ENV`] the workload companion serves, in bytes.
+///
+/// A CLI that predates the variable doesn't remove it from the environment it starts the local
+/// process with, and Linux refuses an `execve` with `E2BIG` when one `NAME=value` string is
+/// longer than `MAX_ARG_STRLEN` (128 KiB). Half of that keeps the variable well clear of it, and
+/// of the limit on the whole of the arguments and environment.
+pub const APP_ARGV_MAX_LEN: usize = 64 * 1024;
 
 /// The exit code of a replaced task whose developer session was lost before it reported the
 /// local process's exit code.

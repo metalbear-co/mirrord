@@ -7,31 +7,41 @@ use std::{
     sync::Arc,
 };
 
+use futures::StreamExt;
 use miette::Diagnostic;
 use mirrord_analytics::{
     AnalyticValue, Analytics, AnalyticsReporter, CollectAnalytics, Reporter, SanitizedString,
     UpSessionDbBranch,
 };
-use mirrord_config::config::EnvKey;
-use mirrord_operator::{client::UpSession, crd::session::UpSessionInfo};
+use mirrord_config::{LayerConfig, config::EnvKey, target::Target};
+use mirrord_kube::api::kubernetes::resolve_kube_context;
+use mirrord_operator::{
+    client::{OperatorApi, UpSession},
+    crd::session::UpSessionInfo,
+};
+use mirrord_progress::NullProgress;
+use mirrord_sessions_manager_client::{
+    AgentSelector, OperatorTransport, SessionsManagerClientError, TaskWatcher,
+};
 use mirrord_up::{
-    InitError, ReadyTracker, SERVICE_NAME_ENV, ServiceMode, UpConfig, UpError, UpListing,
-    WorkloadSource, load_up_config, run_wizard,
+    InitError, ReadyTracker, SERVICE_NAME_ENV, ServiceMode, SubprocessCfg, TaskWatch, UpConfig,
+    UpError, UpListing, WorkloadSource, load_up_config, run_wizard,
 };
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
     config::{UI_DEFAULT_PORT, UiCommonArgs, UpArgs, UpListFormat, UpSubcommand},
+    connection::{operator_sessions_manager_client, serverless_scope},
     data::{AuthStore, GlobalConfig, UserData},
     error::CliError,
     ui::ui_command,
 };
 
 pub(crate) mod checks;
-mod login;
+pub(crate) mod login;
 
-use checks::{NoOperator, Unservable};
+use checks::{CopyModeConflict, NoOperator, Unservable};
 
 /// Context for sessions started by `mirrord up`.
 #[derive(Clone, Debug)]
@@ -146,12 +156,12 @@ pub enum UpCliError {
 
     /// Services that share a DB branch ask for it with different copy modes. The branch is
     /// created once, so all but one would fail when they attach to it.
-    #[error("DB branch `{branch}` is requested with different copy modes: {requests}")]
+    #[error("{0}")]
     #[diagnostic(help(
         "Services started under one key share the branch, so give them the same copy mode (e.g. \
          the same `db_branching`), or start them under different keys."
     ))]
-    BranchCopyModeConflict { branch: String, requests: String },
+    BranchCopyModeConflict(CopyModeConflict),
 
     /// The copy mode of a mode's `db_branching` line is missing from an entry's
     /// `copy.allowedModes`. The message comes from the operator and names the entry.
@@ -165,6 +175,25 @@ pub enum UpCliError {
         service: Arc<str>,
         mode: Arc<str>,
         message: String,
+    },
+
+    /// The operator of a task-driven service can't be used to watch for its tasks: it is
+    /// missing, or can't select tasks by their tags. Shown as a session would show it, prefixed
+    /// with the service.
+    #[error("{service}: {error}")]
+    #[diagnostic(forward(error))]
+    TaskWatchSetup {
+        service: Arc<str>,
+        error: Box<CliError>,
+    },
+
+    /// The operator-hosted sessions-manager didn't accept the watch for a task-driven service's
+    /// tasks. When it refused the filters, the message names the one it refused.
+    #[error("{service}: failed to watch for the tasks that match the service's target filters")]
+    TaskWatch {
+        service: Arc<str>,
+        #[source]
+        error: Box<SessionsManagerClientError>,
     },
 
     #[error("failed to acquire OS username for key")]
@@ -302,6 +331,13 @@ async fn run_up(args: UpArgs, analytics: &mut AnalyticsReporter) -> Result<(), U
     analytics
         .get_mut()
         .add("num_selected_services", args.services.len());
+    // After the analytics, which report what the up file sets. The sessions apply the global
+    // `operator`, and require the operator under a login, so the checks before they start must
+    // see the same, for example `target.tag_filter` needing `operator: true`.
+    up_config.default_operator(global.operator());
+    if login.is_some() {
+        up_config.default_operator(Some(true));
+    }
 
     up_config
         .select_services(&args.services, &args.debug)
@@ -376,10 +412,13 @@ async fn run_up(args: UpArgs, analytics: &mut AnalyticsReporter) -> Result<(), U
         &source,
     )
     .await?;
-    if let Some(login) = &login {
-        for warning in login::fit_services_to_login(&mut services, login, global.operator())? {
-            println!("{warning}");
+    match &login {
+        Some(login) => {
+            for warning in login::fit_services_to_login(&mut services, login, global.operator())? {
+                println!("{warning}");
+            }
         }
+        None => pin_kube_contexts(&mut services),
     }
     let mut operators = checks::usable_operators(&services).await?;
     checks::check_queue_splits(&services, &operators)?;
@@ -389,7 +428,17 @@ async fn run_up(args: UpArgs, analytics: &mut AnalyticsReporter) -> Result<(), U
         .map(|service| (service.service_name.clone(), service.mode.clone()))
         .collect::<Vec<_>>();
 
-    let result = mirrord_up::launch(services, correlation_id, &args.debug, ready.clone()).await;
+    let login_url = login.as_ref().map(|login| login.url.clone());
+    let watches = open_task_watches(&services, login_url.as_deref(), analytics).await?;
+
+    let result = mirrord_up::launch(
+        services,
+        correlation_id,
+        &args.debug,
+        ready.clone(),
+        watches,
+    )
+    .await;
 
     analytics.get_mut().add(
         "services",
@@ -405,6 +454,99 @@ async fn run_up(args: UpArgs, analytics: &mut AnalyticsReporter) -> Result<(), U
     }
 
     Ok(result?)
+}
+
+/// Sets each service's `kube_context` to the context its kubeconfig selects now, when the config
+/// sets none.
+///
+/// Every session and reconnect reads the kubeconfig again, and so do the sessions of tasks
+/// matched later. Without this, switching the current context while `mirrord up` runs would
+/// move them to another cluster without a word. A kubeconfig that can't be read is left for the
+/// session to report.
+fn pin_kube_contexts(services: &mut [SubprocessCfg]) {
+    for service in services {
+        let config = &mut service.config;
+        if config.kube_context.is_some() {
+            continue;
+        }
+        if let Ok(Some(context)) = resolve_kube_context(config.kubeconfig.as_deref(), None) {
+            config.kube_context = Some(context);
+        }
+    }
+}
+
+/// Opens the watch for the tasks of every task-driven service, each under a sessions-manager
+/// session of its own, before any service starts. An operator that can't select tasks by their
+/// tags, or that refuses a service's filters, stops the run.
+///
+/// `login_url` is the operator login the run started under, `None` for the kubeconfig.
+async fn open_task_watches(
+    services: &[SubprocessCfg],
+    login_url: Option<&str>,
+    analytics: &mut AnalyticsReporter,
+) -> Result<HashMap<Arc<str>, TaskWatch>, UpCliError> {
+    let mut watches = HashMap::new();
+    for service in services.iter().filter(|service| service.task_driven) {
+        let watch = open_task_watch(service, login_url, analytics).await?;
+        watches.insert(service.service_name.clone(), watch);
+    }
+    Ok(watches)
+}
+
+async fn open_task_watch(
+    service: &SubprocessCfg,
+    login_url: Option<&str>,
+    analytics: &mut AnalyticsReporter,
+) -> Result<TaskWatch, UpCliError> {
+    let config = &service.config;
+    let Some(Target::Serverless(target)) = &config.target.path else {
+        unreachable!("`resolve_services` accepts filters only on a serverless target");
+    };
+    let setup_error = |error: CliError| UpCliError::TaskWatchSetup {
+        service: service.service_name.clone(),
+        error: Box::new(error),
+    };
+    // Requires the operator to select tasks, since the config holds the filters.
+    operator_sessions_manager_client(config, &NullProgress, analytics)
+        .await
+        .map_err(setup_error)?;
+    let scope = serverless_scope(config, target).map_err(setup_error)?;
+    let selector = AgentSelector {
+        tag_filter: config.target.tag_filter.clone(),
+        jq_filter: config.target.jq_filter.clone(),
+    };
+    let watcher = TaskWatcher::open(
+        login_transport(config, login_url),
+        scope,
+        Uuid::new_v4().to_string(),
+        selector,
+        false,
+    )
+    .await
+    .map_err(|error| UpCliError::TaskWatch {
+        service: service.service_name.clone(),
+        error: Box::new(error),
+    })?;
+
+    Ok(TaskWatch {
+        tasks: watcher.into_stream().boxed(),
+    })
+}
+
+/// A transport to the operator that builds its client again for every request, as the intproxy
+/// does when it reconnects. Under `login_url`, each client reads that login from the store, so a
+/// watch that reconnects after its token expired uses the token of a later `mirrord login`. A
+/// client that can't be built for about 70 s ends the watch, and the run with it.
+fn login_transport(config: &LayerConfig, login_url: Option<&str>) -> OperatorTransport {
+    let config = Arc::new(config.clone());
+    let login_url = login_url.map(Arc::<str>::from);
+    OperatorTransport::rebuilding(move || {
+        let config = config.clone();
+        let login_url = login_url.clone();
+        async move {
+            OperatorApi::serverless_sessions_manager_client(&config, login_url.as_deref()).await
+        }
+    })
 }
 
 /// One entry per service, in no particular order and without names: its mode (`custom` for one
@@ -490,7 +632,20 @@ impl From<&UpCliError> for ErrorCategory {
             | UpCliError::Up(UpError::BuiltinModeName(_))
             | UpCliError::Up(UpError::UnknownMode(_))
             | UpCliError::Up(UpError::NoInferredTarget { .. })
+            | UpCliError::Up(UpError::TaskDrivenContainer { .. })
+            | UpCliError::Up(UpError::TaskSelector { .. })
+            | UpCliError::Up(UpError::TaskDrivenTarget { .. })
+            | UpCliError::Up(UpError::TaskDrivenPreview { .. })
             | UpCliError::Up(UpError::WindowsUnsupported(_)) => Self::ConfigValidation,
+            // The operator refused the filters.
+            UpCliError::TaskWatch { error, .. }
+                if matches!(
+                    error.as_ref(),
+                    SessionsManagerClientError::SubscriptionRefused(_)
+                ) =>
+            {
+                Self::ConfigValidation
+            }
             UpCliError::Up(UpError::ServiceCrashed { .. }) => Self::ServiceCrash,
             UpCliError::Up(UpError::ServiceFailedToStart { .. }) => Self::ServiceStartFailed,
             UpCliError::DbBranches { .. }
@@ -514,6 +669,9 @@ impl From<&UpCliError> for ErrorCategory {
             | UpCliError::Up(UpError::NoWorkloads(_))
             | UpCliError::Up(UpError::YamlPatch(_))
             | UpCliError::Up(UpError::YamlQuery(_))
+            | UpCliError::Up(UpError::TaskWatch { .. })
+            | UpCliError::TaskWatch { .. }
+            | UpCliError::TaskWatchSetup { .. }
             | UpCliError::Init(_)
             | UpCliError::ListOutput(_) => Self::InternalError,
         }
@@ -543,6 +701,87 @@ mod tests {
     use mirrord_up::{IncompatibleTarget, SelectError, ServiceMode, TargetValidationError};
 
     use super::*;
+
+    /// The services of the up file `yaml` as `mirrord up` assembles them. Every target is named,
+    /// so nothing is looked up in a cluster.
+    pub(super) async fn assemble(yaml: &str) -> Vec<SubprocessCfg> {
+        let directory = tempfile::tempdir().expect("create a temp dir");
+        let path = directory.path().join("mirrord-up.yaml");
+        std::fs::write(&path, yaml).expect("write the up file");
+        let key = EnvKey::Provided("key".to_owned());
+        let config = mirrord_up::load_up_config(&path, &key).expect("load the up file");
+        mirrord_up::resolve_services(
+            config,
+            &path,
+            None,
+            &key,
+            false,
+            &WorkloadSource::Kubeconfig,
+        )
+        .await
+        .expect("assemble the services")
+    }
+
+    /// A service without a context gets the current context of its own kubeconfig, and one that
+    /// sets a context keeps it, so that a later switch of the current context moves no session.
+    #[tokio::test]
+    async fn services_keep_the_context_that_is_current_at_startup() {
+        let directory = tempfile::tempdir().expect("create a temp dir");
+        let kubeconfig = |name: &str, context: &str| {
+            let path = directory.path().join(name);
+            std::fs::write(
+                &path,
+                format!("apiVersion: v1\nkind: Config\ncurrent-context: {context}\n"),
+            )
+            .expect("write a kubeconfig");
+            path.to_string_lossy().into_owned()
+        };
+        let main = kubeconfig("main", "staging");
+        let other = kubeconfig("other", "production");
+        let mut services = assemble(&format!(
+            r#"
+            services:
+              api:
+                target: {{ path: deployment/api }}
+                run: {{ command: [echo] }}
+                config_patch:
+                  kubeconfig: {main}
+              worker:
+                target: {{ path: deployment/worker }}
+                run: {{ command: [echo] }}
+                config_patch:
+                  kubeconfig: {other}
+              pinned:
+                target: {{ path: deployment/pinned }}
+                run: {{ command: [echo] }}
+                config_patch:
+                  kubeconfig: {main}
+                  kube_context: dev
+            "#
+        ))
+        .await;
+
+        pin_kube_contexts(&mut services);
+
+        let contexts = services
+            .iter()
+            .map(|service| {
+                (
+                    &*service.service_name,
+                    service.config.kube_context.as_deref(),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(
+            contexts,
+            [
+                ("api", Some("staging")),
+                ("pinned", Some("dev")),
+                ("worker", Some("production")),
+            ]
+            .into()
+        );
+    }
 
     fn category(err: UpCliError) -> serde_json::Value {
         let mut analytics = Analytics::default();

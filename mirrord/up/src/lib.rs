@@ -26,7 +26,7 @@ pub use config::{
     TargetValidationError, UnknownMode, UpConfig, WindowsSupportError, preview_image_env,
 };
 use config::{ResolvedTarget, SessionKind, SpecifiedTarget, UnresolvedTarget, validate_targets};
-use futures::TryStreamExt;
+use futures::{TryStreamExt, stream::BoxStream};
 pub use init::{
     InitError, PickedService, PickedWorkload, RenderError, SkeletonError, detect_ports,
     list_workloads_for_mode, render_skeleton, run_wizard, service_name_for,
@@ -39,10 +39,10 @@ use miette::Diagnostic;
 use mirrord_analytics::{MIRRORD_UP_CORRELATION_ID_ENV, UpSessionDbBranch};
 use mirrord_command::resolve_tokio_command;
 use mirrord_config::{
-    MIRRORD_DEBUG_HOLD,
+    LayerConfig, MIRRORD_DEBUG_HOLD,
     config::{ConfigContext, ConfigError, EnvKey},
     debug_hold,
-    target::{Target, TargetType},
+    target::{Target, TargetType, serverless::ServerlessTarget},
     util::GIT_BRANCH,
 };
 use mirrord_kube::{
@@ -50,10 +50,11 @@ use mirrord_kube::{
     error::KubeApiError,
 };
 use mirrord_progress::{LineMode, MIRRORD_PROGRESS_ENV};
+use mirrord_sessions_manager_client::{ReplicaId, SessionsManagerClientError, TaskEvent};
 use serde_saphyr::{DefaultMessageFormatter, MessageFormatter};
 use tera::Tera;
 use thiserror::Error;
-use tokio::task::JoinError;
+use tokio::{process::Command, task::JoinError};
 use uuid::Uuid;
 use yamlpatch::{Op, Patch, apply_yaml_patches};
 use yamlpath::{Document, route};
@@ -111,6 +112,16 @@ pub const RESOLVED_CONFIG_ENV: &str = "MIRRORD_UP_RESOLVED_CONFIG";
 /// session can name the service on the branch databases it creates.
 pub const SERVICE_NAME_ENV: &str = "MIRRORD_UP_SERVICE";
 
+/// Environment variable set on the session of a task-driven service's task, asking `mirrord exec`
+/// to append the task's arguments to the command it runs.
+pub const APPEND_REMOTE_ARGV_ENV: &str = "MIRRORD_UP_APPEND_REMOTE_ARGV";
+
+/// The watch for a task-driven service's tasks, which the caller of [`launch`] opened.
+pub struct TaskWatch {
+    /// What the watch reports. Ends only after an error.
+    pub tasks: BoxStream<'static, Result<TaskEvent, SessionsManagerClientError>>,
+}
+
 /// Errors produced by `mirrord up` command.
 #[derive(Debug, Error, Diagnostic)]
 pub enum UpError {
@@ -136,6 +147,62 @@ pub enum UpError {
         service: Arc<str>,
         /// Resolved directory path.
         directory: PathBuf,
+    },
+
+    /// A task-driven service runs in a container. Each of its local processes gets its task's
+    /// arguments appended to the command, which only `mirrord exec` does.
+    #[error(
+        "invalid `run.type` for service `{service}`: `target.tag_filter` and `target.jq_filter` \
+         are only supported with `type: exec`"
+    )]
+    TaskDrivenContainer {
+        /// Name of the task-driven service.
+        service: Arc<str>,
+    },
+
+    /// A task-driven service's target filters can't be used as the service is configured.
+    #[error("invalid `target` for service `{service}`")]
+    TaskSelector {
+        /// Name of the task-driven service.
+        service: Arc<str>,
+        /// What the check refused.
+        #[source]
+        source: Box<ConfigError>,
+    },
+
+    /// A task-driven service's final target, after `config_patch`, can't be watched for tasks.
+    /// Its instances each take a replica of their own, so the target can't name one.
+    #[error(
+        "invalid `target` for service `{service}`: with `target.tag_filter` or `target.jq_filter`, \
+         the final target, after `config_patch`, must be a serverless service without a replica, \
+         and keep at least one of the filters"
+    )]
+    TaskDrivenTarget {
+        /// Name of the task-driven service.
+        service: Arc<str>,
+    },
+
+    /// The watch for a task-driven service's tasks failed for good, with an error that
+    /// reconnecting can't fix. Like a crash of a service that isn't task-driven, it ends the run
+    /// and stops every other service.
+    #[error("lost the watch for the tasks of service {name}")]
+    TaskWatch {
+        /// Name of the task-driven service.
+        name: Arc<str>,
+        /// Why the watch ended.
+        #[source]
+        source: Box<SessionsManagerClientError>,
+    },
+
+    /// `mirrord preview up` or `mirrord preview sync` was asked to preview a task-driven service,
+    /// which has no single task for a preview to run against.
+    #[error(
+        "service `{service}` can't be previewed: `target.tag_filter` and `target.jq_filter` \
+         are only supported with `mirrord up`"
+    )]
+    TaskDrivenPreview {
+        /// Name of the task-driven service.
+        service: Arc<str>,
     },
 
     /// A container service configured an exec-only working directory.
@@ -427,10 +494,22 @@ impl UpConfig {
             .map(|service| UpError::ContainerRunDirectory {
                 service: service.clone(),
             });
+        let task_driven_containers = self
+            .services
+            .iter()
+            .filter(|(_, service)| {
+                service.is_task_driven() && matches!(service.run.r#type, config::RunType::Container)
+            })
+            .map(|(service, _)| service)
+            .sorted()
+            .map(|service| UpError::TaskDrivenContainer {
+                service: service.clone(),
+            });
 
         builtin_names
             .chain(unknown_modes)
             .chain(container_directories)
+            .chain(task_driven_containers)
             .collect()
     }
 }
@@ -451,8 +530,8 @@ fn config_directory(config_path: &Path) -> std::io::Result<PathBuf> {
 
 /// Load and parse a `mirrord-up.yaml` configuration file for `mirrord preview up`, `mirrord
 /// preview sync`, `mirrord preview down` and `mirrord preview wake`, and resolve the local
-/// directories of each service's `sync.files` and the globs of its `sync.prepare.triggered_by`
-/// against the directory of the file.
+/// directories of each service's `sync.files`, the globs of its `sync.prepare.triggered_by` and
+/// the `path`s of its `migrations` against the directory of the file.
 ///
 /// Unlike [`load_up_config`], it doesn't check that the local paths exist. The `preview` commands
 /// never launch the services' local commands, so a `run.directory` that only exists on a
@@ -463,6 +542,10 @@ fn config_directory(config_path: &Path) -> std::io::Result<PathBuf> {
 pub fn load_preview_up_config(path: &Path, key: &EnvKey) -> Result<UpConfig, UpError> {
     let mut config = template(&std::fs::read_to_string(path)?, key)?;
     let config_directory = config_directory(path)?;
+
+    for service in config.services.values_mut() {
+        service.resolve_migrations_paths(&config_directory);
+    }
 
     for sync in config
         .services
@@ -485,7 +568,8 @@ pub fn load_preview_up_config(path: &Path, key: &EnvKey) -> Result<UpConfig, UpE
     Ok(config)
 }
 
-/// Load, parse, and resolve local paths in a `mirrord-up.yaml` configuration file.
+/// Load, parse, and resolve local paths (`run.directory`, `migrations` `path`s) in a
+/// `mirrord-up.yaml` configuration file.
 pub fn load_up_config(path: &Path, key: &EnvKey) -> Result<UpConfig, UpError> {
     let content = std::fs::read_to_string(path)?;
     let mut config = template(&content, key)?;
@@ -493,6 +577,7 @@ pub fn load_up_config(path: &Path, key: &EnvKey) -> Result<UpConfig, UpError> {
     let config_directory = config_directory(path)?;
 
     for (service, service_config) in &mut config.services {
+        service_config.resolve_migrations_paths(&config_directory);
         let Some(directory) = &mut service_config.run.directory else {
             continue;
         };
@@ -644,6 +729,7 @@ async fn resolve_unresolved_workloads(
                     resolved: SpecifiedTarget {
                         path: Some(Target::from_str(path)?),
                         namespace: unresolved_target.namespace.clone(),
+                        ..Default::default()
                     },
                 }
             }
@@ -811,6 +897,7 @@ async fn prompt_for_target(
         resolved: SpecifiedTarget {
             path: Some(target),
             namespace: Some(namespace.into()),
+            ..Default::default()
         },
     })
 }
@@ -1025,7 +1112,39 @@ pub async fn resolve_services(
 
     validate_targets(&service_configs).map_err(UpError::Mode)?;
 
+    verify_task_driven(&service_configs)?;
+
     Ok(service_configs)
+}
+
+/// Checks the final config of each task-driven service, which `config_patch` may have changed.
+/// A task-driven service's sessions run without the filters, so their own verification doesn't
+/// see them.
+fn verify_task_driven(service_configs: &[SubprocessCfg]) -> Result<(), UpError> {
+    for service in service_configs.iter().filter(|service| service.task_driven) {
+        let target = &service.config.target;
+        let watchable = matches!(
+            &target.path,
+            Some(Target::Serverless(ServerlessTarget {
+                container: None,
+                ..
+            }))
+        ) && (target.tag_filter.is_some() || target.jq_filter.is_some());
+        if watchable.not() {
+            return Err(UpError::TaskDrivenTarget {
+                service: service.service_name.clone(),
+            });
+        }
+        service
+            .config
+            .verify_task_selector()
+            .map_err(|source| UpError::TaskSelector {
+                service: service.service_name.clone(),
+                source: Box::new(source),
+            })?;
+    }
+
+    Ok(())
 }
 
 /// Generate the [`mirrord_config::LayerConfig`] of every service's `mirrord preview up` or
@@ -1034,24 +1153,36 @@ pub async fn resolve_services(
 /// no preview with [`UpConfig::select_preview_images`] before calling this, and sets each
 /// config's `feature.preview.image` to the one it picked. A service without a target is
 /// assembled like any other; whether its preview can run is for the CLI's `prepare` to decide.
+/// Targets are looked up through `source`, the operator's target list under an operator login.
 pub async fn resolve_preview_services(
     up_config: UpConfig,
     config_path: &Path,
     kube_context_arg: Option<Arc<str>>,
     key: &EnvKey,
+    source: &WorkloadSource,
 ) -> Result<Vec<SubprocessCfg>, UpError> {
     let up_context = UpKubeContext {
         command_arg: kube_context_arg,
         common_context: up_config.common.context.clone(),
     };
 
+    if let Some((service, _)) = up_config
+        .services
+        .iter()
+        .filter(|(_, service)| service.is_task_driven())
+        .min_by_key(|(service, _)| *service)
+    {
+        return Err(UpError::TaskDrivenPreview {
+            service: service.clone(),
+        });
+    }
+
     let mut resolved_targets = resolve_unresolved_workloads(
         &up_config,
         config_path,
         up_context.clone(),
         Resolution::Quiet,
-        // `mirrord preview` does not run through an operator login yet.
-        &WorkloadSource::Kubeconfig,
+        source,
     )
     .await?;
 
@@ -1068,6 +1199,10 @@ pub async fn resolve_preview_services(
 /// children will be printed to the console, prefixed with the name of
 /// the session.
 ///
+/// A task-driven service ([`SubprocessCfg::task_driven`]) gets no child at startup. It gets one
+/// for every task its watch in `watches` reports, which the caller opened for every such
+/// service, under the service's name.
+///
 /// `ready` is filled with the time-to-ready once every session has signalled
 /// readiness, and with the branch databases the sessions report (see [`ReadyTracker`]).
 ///
@@ -1078,16 +1213,31 @@ pub async fn resolve_preview_services(
 /// [`MIRRORD_PROGRESS_ENV`] asks for it. An IDE then reads each session's steps as it reads a
 /// `mirrord exec` of its own, behind the service's prefix.
 ///
-/// Returns when the user stops the session or one of the child sessions exits.
+/// Returns when the user stops the session, when one of the child sessions of a service that isn't
+/// task-driven exits, or when the watch of a task-driven service fails.
 pub async fn launch(
     service_configs: Vec<SubprocessCfg>,
     correlation_id: Uuid,
     debug: &[String],
     ready: ReadyTracker,
+    mut watches: HashMap<Arc<str>, TaskWatch>,
 ) -> Result<(), UpError> {
     let line_mode = LineMode::from_env().unwrap_or(LineMode::Simple);
-    let commands = service_commands(service_configs, correlation_id, debug, line_mode)?;
-    process::run(commands, ready).await
+    let (task_driven, plain): (Vec<_>, Vec<_>) = service_configs
+        .into_iter()
+        .partition(|config| config.task_driven);
+    let commands = service_commands(plain, correlation_id, debug, line_mode)?;
+    let task_commands = task_driven
+        .into_iter()
+        .map(|config| {
+            // Documented as the caller's duty above.
+            let watch = watches
+                .remove(&config.service_name)
+                .expect("the caller of `launch` opens a watch for every task-driven service");
+            task_commands(config, correlation_id, watch, line_mode)
+        })
+        .collect::<Result<_, _>>()?;
+    process::run(commands, task_commands, ready).await
 }
 
 /// The `mirrord exec`/`mirrord container` command, and `run.pre_command`, of every service.
@@ -1113,65 +1263,223 @@ fn service_commands(
                 incoming: _,
                 db_branches_origin: _,
                 queues_origin: _,
+                task_driven: _,
                 autoscale_origin: _,
             } = config;
-            let config::RunConfig {
-                r#type,
-                directory,
-                command,
-                pre_command,
-            } = run;
 
-            let encoded_cfg = config.encode()?;
-
-            let mut cmd = resolve_tokio_command(std::env::current_exe()?);
             let debugged = debug.iter().any(|name| **name == *service_name);
-            if debugged {
-                cmd.env(MIRRORD_DEBUG_HOLD, debug_hold::REQUESTED);
-            } else {
-                cmd.env_remove(MIRRORD_DEBUG_HOLD);
-            }
-            cmd.env(RESOLVED_CONFIG_ENV, encoded_cfg)
-                .env(MIRRORD_PROGRESS_ENV, line_mode.as_str())
-                .env(MIRRORD_UP_CORRELATION_ID_ENV, correlation_id.to_string())
-                .env(SERVICE_NAME_ENV, &*service_name)
-                .arg(Into::<&'static str>::into(r#type))
-                .arg("--")
-                .args(command)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
-            let pre = pre_command.split_first().map(|(program, args)| {
-                let mut pre = resolve_tokio_command(program);
-                pre.args(args)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .kill_on_drop(true);
-                if let Some(directory) = &directory {
-                    pre.current_dir(directory);
-                }
-                pre
-            });
-            if let Some(directory) = directory {
-                cmd.current_dir(directory);
-            }
+            let session = session_command(
+                &config,
+                &service_name,
+                &run,
+                correlation_id,
+                debugged,
+                line_mode,
+            )?;
 
             Ok(process::ServiceCommands {
+                pre: pre_command(&run),
                 name: service_name,
                 debugged,
-                pre,
-                session: cmd,
+                session,
             })
         })
         .collect()
+}
+
+/// What runs a task-driven service: its `run.pre_command`, the watch for its tasks, and the
+/// session of each task.
+///
+/// A task's session runs the service's config with the filters removed and the target pinned to
+/// the task's replica, and it appends the task's arguments to `run.command`.
+fn task_commands(
+    config: SubprocessCfg,
+    correlation_id: Uuid,
+    watch: TaskWatch,
+    line_mode: LineMode,
+) -> Result<process::TaskServiceCommands, UpError> {
+    let SubprocessCfg {
+        mut config,
+        service_name,
+        run,
+        ..
+    } = config;
+    let Some(Target::Serverless(target)) = config.target.path.clone() else {
+        unreachable!("`resolve_services` accepts the filters only on a serverless target");
+    };
+    config.target.tag_filter = None;
+    config.target.jq_filter = None;
+
+    let TaskWatch { tasks, .. } = watch;
+    let pre = pre_command(&run);
+    let name = service_name.clone();
+    let instance = move |replica: &ReplicaId| {
+        let mut config = config.clone();
+        config.target.path = Some(Target::Serverless(ServerlessTarget {
+            serverless: target.serverless.clone(),
+            container: Some(replica.to_string()),
+        }));
+        let mut session = session_command(
+            &config,
+            &service_name,
+            &run,
+            correlation_id,
+            false,
+            line_mode,
+        )?;
+        session.env(APPEND_REMOTE_ARGV_ENV, "1");
+        Ok(session)
+    };
+
+    Ok(process::TaskServiceCommands {
+        name,
+        pre,
+        instance: Box::new(instance),
+        tasks,
+    })
+}
+
+/// The `mirrord exec`/`mirrord container` child that runs `run.command` under `config`.
+fn session_command(
+    config: &LayerConfig,
+    service_name: &str,
+    run: &RunConfig,
+    correlation_id: Uuid,
+    debugged: bool,
+    line_mode: LineMode,
+) -> Result<Command, UpError> {
+    let encoded_cfg = config.encode()?;
+
+    let mut cmd = resolve_tokio_command(std::env::current_exe()?);
+    if debugged {
+        cmd.env(MIRRORD_DEBUG_HOLD, debug_hold::REQUESTED);
+    } else {
+        cmd.env_remove(MIRRORD_DEBUG_HOLD);
+    }
+    cmd.env(RESOLVED_CONFIG_ENV, encoded_cfg)
+        .env(MIRRORD_PROGRESS_ENV, line_mode.as_str())
+        .env(MIRRORD_UP_CORRELATION_ID_ENV, correlation_id.to_string())
+        .env(SERVICE_NAME_ENV, service_name)
+        .arg(<&'static str>::from(&run.r#type))
+        .arg("--")
+        .args(&run.command)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(directory) = &run.directory {
+        cmd.current_dir(directory);
+    }
+    Ok(cmd)
+}
+
+/// The service's `run.pre_command`, run to completion without mirrord, if it has one.
+fn pre_command(run: &RunConfig) -> Option<Command> {
+    run.pre_command.split_first().map(|(program, args)| {
+        let mut pre = resolve_tokio_command(program);
+        pre.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(directory) = &run.directory {
+            pre.current_dir(directory);
+        }
+        pre
+    })
 }
 
 #[cfg(test)]
 #[allow(clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// The final config of a task-driven service, `config_patch` applied, must still name a
+    /// serverless service without a replica, with a filter.
+    #[rstest::rstest]
+    #[case::watchable("path: serverless/reports", "{}", true)]
+    #[case::replica("path: serverless/reports/container/replica-a", "{}", false)]
+    #[case::patch_removes_the_filter(
+        "path: serverless/reports",
+        "{target: {tag_filter: null}}",
+        false
+    )]
+    #[case::patch_changes_the_path(
+        "path: serverless/reports",
+        "{target: {path: deployment/reports, tag_filter: null}}",
+        false
+    )]
+    fn task_driven_services_need_a_watchable_final_target(
+        #[case] path: &str,
+        #[case] patch: &str,
+        #[case] valid: bool,
+    ) {
+        let key = EnvKey::Provided("key".to_owned());
+        let services = template(
+            &format!(
+                "common:\n  operator: true\nservices:\n  reports:\n    target:\n      {path}\n      \
+                 tag_filter: {{company_id: '^1234$'}}\n    config_patch: {patch}\n    run:\n      \
+                 command: [x]\n"
+            ),
+            &key,
+        )
+        .unwrap()
+        .service_configs(
+            &key,
+            &mut HashMap::new(),
+            UpKubeContext::default(),
+            &mut ConfigContext::default(),
+        )
+        .unwrap();
+
+        match verify_task_driven(&services) {
+            Ok(()) => assert!(valid, "the target was accepted"),
+            Err(UpError::TaskDrivenTarget { service }) => {
+                assert!(valid.not(), "the target was refused");
+                assert_eq!(&*service, "reports");
+            }
+            Err(error) => panic!("unexpected error: {error}"),
+        }
+    }
+
+    /// The filters need `operator: true`, which the global config or an operator login can give
+    /// when the up file doesn't set it. What the up file sets, in `common` or in a service's
+    /// `config_patch`, wins.
+    #[rstest::rstest]
+    #[case::default("", "", Some(true), true)]
+    #[case::default_with_a_patch("", "config_patch: {}", Some(true), true)]
+    #[case::no_setting("", "", None, false)]
+    #[case::common_wins("operator: false", "", Some(true), false)]
+    #[case::patch_wins("", "config_patch: {operator: false}", Some(true), false)]
+    fn task_driven_services_see_the_default_operator(
+        #[case] common: &str,
+        #[case] patch: &str,
+        #[case] default: Option<bool>,
+        #[case] valid: bool,
+    ) {
+        let key = EnvKey::Provided("key".to_owned());
+        let mut up_config = template(
+            &format!(
+                "common:\n  {common}\nservices:\n  reports:\n    target:\n      path: \
+                 serverless/reports\n      tag_filter: {{company_id: '^1234$'}}\n    {patch}\n    \
+                 run:\n      command: [x]\n"
+            ),
+            &key,
+        )
+        .unwrap();
+        up_config.default_operator(default);
+
+        let result = up_config
+            .service_configs(
+                &key,
+                &mut HashMap::new(),
+                UpKubeContext::default(),
+                &mut ConfigContext::default(),
+            )
+            .and_then(|services| verify_task_driven(&services));
+
+        assert_eq!(result.is_ok(), valid, "{result:?}");
+    }
 
     #[test]
     fn deliberate_wizard_cancellation_is_not_a_failure() {
