@@ -1730,6 +1730,16 @@ impl UpConfig {
         }
     }
 
+    /// Uses `operator` as the common `operator` setting when the config sets none.
+    ///
+    /// A service's `config_patch` still overrides it, so each service ends up with the setting
+    /// its session would apply.
+    pub fn default_operator(&mut self, operator: Option<bool>) {
+        if self.common.operator.is_none() {
+            self.common.operator = operator;
+        }
+    }
+
     /// The mirrord config every service starts from, before its own settings, read with
     /// `context`: what the operator login's lookup clients are built from, so they send
     /// `common.baggage` and what `context` takes from the environment (`BAGGAGE`), as the

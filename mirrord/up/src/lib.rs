@@ -1447,6 +1447,45 @@ mod tests {
         }
     }
 
+    /// The filters need `operator: true`, which the global config or an operator login can give
+    /// when the up file doesn't set it. What the up file sets, in `common` or in a service's
+    /// `config_patch`, wins.
+    #[rstest::rstest]
+    #[case::default("", "", Some(true), true)]
+    #[case::default_with_a_patch("", "config_patch: {}", Some(true), true)]
+    #[case::no_setting("", "", None, false)]
+    #[case::common_wins("operator: false", "", Some(true), false)]
+    #[case::patch_wins("", "config_patch: {operator: false}", Some(true), false)]
+    fn task_driven_services_see_the_default_operator(
+        #[case] common: &str,
+        #[case] patch: &str,
+        #[case] default: Option<bool>,
+        #[case] valid: bool,
+    ) {
+        let key = EnvKey::Provided("key".to_owned());
+        let mut up_config = template(
+            &format!(
+                "common:\n  {common}\nservices:\n  reports:\n    target:\n      path: \
+                 serverless/reports\n      tag_filter: {{company_id: '^1234$'}}\n    {patch}\n    \
+                 run:\n      command: [x]\n"
+            ),
+            &key,
+        )
+        .unwrap();
+        up_config.default_operator(default);
+
+        let result = up_config
+            .service_configs(
+                &key,
+                &mut HashMap::new(),
+                UpKubeContext::default(),
+                &mut ConfigContext::default(),
+            )
+            .and_then(|services| verify_task_driven(&services));
+
+        assert_eq!(result.is_ok(), valid, "{result:?}");
+    }
+
     #[test]
     fn deliberate_wizard_cancellation_is_not_a_failure() {
         for error in [
