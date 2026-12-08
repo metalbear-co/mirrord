@@ -58,7 +58,7 @@ Each message routed to a mirrord session also produces a [`Message Processing` f
 
 Each queue service has its own way of creating temporary queues and routing messages. The per-service pages above walk through the exact behavior, including the diagrams for the first and second concurrent sessions.
 
-Temporary queues are managed by the mirrord operator and garbage collected in the background. After all queue splitting sessions end, the operator promptly deletes the allocated resources.
+Temporary queues are managed by the mirrord operator and garbage collected in the background. After all queue splitting sessions end, the operator promptly deletes the allocated resources. On Azure Service Bus, a session's own queue or subscription gets an idle expiry instead, and Azure removes it shortly after nothing uses it any more (see [Temporary subscription and queue cleanup](queue-splitting/azure-service-bus.md#temporary-subscription-and-queue-cleanup)).
 
 Please note that:
 1. Temporary queues created for the deployed targets will not be deleted as long as there are any targets' pods that use them.
@@ -181,6 +181,7 @@ Things to know:
 * Your local application must read the mounted path through mirrord's remote file system. If your mirrord config marks that path as local (`feature.fs` local patterns), the local app reads its own file and never sees the session queue names.
 * The session file content is served for reads that open the file by its full path. Reads that go through a directory file descriptor with a relative path (`openat` after opening the directory) bypass the override, and the local application then sees the copy's fallback names instead of its session names. Most applications open config files by full path and are unaffected.
 * Editing the original ConfigMap or Secret while a split is running does not update the copy. Content changes are picked up when the next split starts.
+* With operator `3.242.0` or later, a deploy that points the volume at another ConfigMap or Secret, such as a new name kustomize or Helm generates from the content, ends the sessions and previews on that target with an error that names the volume and both objects. Start the sessions and restart the previews: the new split copies the object the deploy mounts. In a multi-cluster setup this holds for the default cluster only; on another cluster the sessions keep running, and that cluster's new pods read the original queue names until its split ends, after the last session there and its reattach window, or until the operator restarts.
 * The copy holds every key of the Secret as it was when the split started, and every target pod moves onto the copy when the split starts. If the Secret also carries values that rotate, such as credentials, the pods keep reading the values from the start of the split, and an application that hot-reloads the Secret misses every rotation until the split ends.
 * The Secret with the session's version of the file holds its full text and is deleted with the session. Limit who can read it the way you limit access to your original Secret.
 
