@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt, ops::Deref, sync::Arc};
+use std::{borrow::Cow, ops::Deref, sync::Arc};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use x509_certificate::{InMemorySigningKeyPair, KeyAlgorithm, X509CertificateError};
@@ -8,10 +8,11 @@ use x509_certificate::{InMemorySigningKeyPair, KeyAlgorithm, X509CertificateErro
 /// Can be (de)serialized from/to either valid or buggy format. The format can also be switched in
 /// memory with [`Self::bug_der`] and [`Self::fix_der`]. See <https://github.com/briansmith/ring/issues/1464>.
 ///
-/// The [`fmt::Debug`] output leaves out the private key, so logs cannot leak it.
-#[derive(Clone, derive_more::Eq, derive_more::PartialEq)]
+/// The [`Debug`] output leaves out the private key, so logs cannot leak it.
+#[derive(Clone, derive_more::Debug, derive_more::Eq, derive_more::PartialEq)]
 pub struct KeyPair {
     /// PEM-encoded document containing the key pair.
+    #[debug(skip)]
     pem: String,
     /// Whether the DER-encoded key pair container in [`Self::pem`] is in buggy format.
     der_bugged: bool,
@@ -19,6 +20,7 @@ pub struct KeyPair {
     /// The key pair is wrapped in [`Arc`] only because [`InMemorySigningKeyPair`] is not
     /// cloneable.
     #[eq(skip)]
+    #[debug(skip)]
     key_pair: Arc<InMemorySigningKeyPair>,
 }
 
@@ -114,14 +116,6 @@ impl KeyPair {
 
         self.pem = pem_document;
         self.der_bugged = false;
-    }
-}
-
-impl fmt::Debug for KeyPair {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("KeyPair")
-            .field("der_bugged", &self.der_bugged)
-            .finish_non_exhaustive()
     }
 }
 
@@ -260,5 +254,6 @@ mod test {
 
         assert!(debug.contains(key_pair.document()).not(), "{debug}");
         assert!(debug.contains("PRIVATE KEY").not(), "{debug}");
+        assert_eq!(debug, "KeyPair { der_bugged: false, .. }");
     }
 }
