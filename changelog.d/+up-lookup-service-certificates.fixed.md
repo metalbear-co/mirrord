@@ -1,0 +1,1 @@
+`mirrord up` and `mirrord preview up` look up a service's workload with the `accept_invalid_certificates` its session uses, including one set in its `config_patch` or in `MIRRORD_ACCEPT_INVALID_CERTIFICATES`.

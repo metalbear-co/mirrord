@@ -1755,30 +1755,10 @@ fn write_rows(f: &mut std::fmt::Formatter<'_>, rows: &[(&str, &str)]) -> std::fm
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        net::{Ipv4Addr, SocketAddr},
-        sync::Arc,
-    };
-
-    use http_body_util::Full;
-    use hyper::{
-        Request, Response,
-        body::{Bytes, Incoming},
-        service::service_fn,
-    };
-    use hyper_util::{
-        rt::{TokioExecutor, TokioIo},
-        server::conn::auto::Builder,
-    };
     use k8s_openapi::api::core::v1::Pod;
     use kube::{Api, api::ListParams};
-    use rustls::{
-        ServerConfig,
-        crypto::aws_lc_rs::default_provider,
-        pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
-    };
-    use tokio::{net::TcpListener, sync::Notify};
-    use tokio_rustls::TlsAcceptor;
+
+    use crate::tls_test_server::self_signed_https_server;
 
     /// With this test we're trying to `assert` that our [`kube`] crate is (somewhat)
     /// version-synced with [`rustls`]. To give a friendlier error message on kube requests
@@ -1804,20 +1784,10 @@ mod tests {
     async fn kube_service_error_dependency_is_in_sync() {
         use kube::{Client, Config};
 
-        let provider = default_provider();
-        provider.install_default().unwrap();
+        // Any request is supposed to fail on the certificate, so the answer does not matter.
+        let address = self_signed_https_server(|_| String::new()).await;
 
-        let notify = Arc::new(Notify::new());
-        let wait_notify = notify.clone();
-
-        tokio::spawn(async move {
-            run_hyper_tls_server(notify).await;
-        });
-
-        // Wait until the server is listening before we start connecting.
-        wait_notify.notified().await;
-
-        let kube_config = Config::new("https://127.0.0.1:9669".parse().unwrap());
+        let kube_config = Config::new(format!("https://{address}").parse().unwrap());
         let client = Client::try_from(kube_config).unwrap();
 
         // Manage pods
@@ -1831,60 +1801,6 @@ mod tests {
                 .is_err_and(|fail| { format!("{fail:?}").contains("InvalidCertificate") }),
             "We were expecting an error with `InvalidCertificate`, but got {list:?}!"
         );
-    }
-
-    /// Creates an [`hyper`] server with a broken certificate and a _catch-all_ route on
-    /// `localhost:9669`.
-    ///
-    /// The certificate is generated here with [`rcgen::generate_simple_self_signed`].
-    async fn run_hyper_tls_server(notify: Arc<Notify>) {
-        use rcgen::generate_simple_self_signed;
-
-        let addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 9669);
-
-        let incoming = TcpListener::bind(&addr).await.unwrap();
-
-        // Generate a certificate that should not work with kube.
-        let cert_key = generate_simple_self_signed(vec!["mieszko.i".to_owned()]).unwrap();
-        let cert_pem = cert_key.cert.pem().into_bytes();
-        let cert = CertificateDer::from_pem_slice(&cert_pem).unwrap();
-
-        let key_pem = cert_key.signing_key.serialize_pem().into_bytes();
-        let key = PrivateKeyDer::from_pem_slice(&key_pem).unwrap();
-
-        // Build TLS configuration.
-        let mut server_config = ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(vec![cert], key)
-            .unwrap();
-
-        server_config.alpn_protocols =
-            vec![b"h2".to_vec(), b"http/1.1".to_vec(), b"http/1.0".to_vec()];
-        let tls_acceptor = TlsAcceptor::from(Arc::new(server_config));
-
-        /// Catch-all handler, we don't care about the response, any request is supposed
-        /// to fail due to `InvalidCertificate`.
-        async fn handle_any_route(
-            _: Request<Incoming>,
-        ) -> Result<Response<Full<Bytes>>, hyper::Error> {
-            Ok(Response::new(Full::default()))
-        }
-
-        let service = service_fn(handle_any_route);
-
-        // We're ready for the client side to start.
-        notify.notify_waiters();
-        let (tcp_stream, _remote_addr) = incoming.accept().await.unwrap();
-
-        let tls_acceptor = tls_acceptor.clone();
-        tokio::spawn(async move {
-            let tls_stream = tls_acceptor.accept(tcp_stream).await.unwrap();
-
-            Builder::new(TokioExecutor::new())
-                .serve_connection(TokioIo::new(tls_stream), service)
-                .await
-                .unwrap();
-        });
     }
 }
 
