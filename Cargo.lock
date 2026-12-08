@@ -5676,6 +5676,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ignore",
+ "json-patch",
  "k8s-openapi",
  "kube",
  "mirrord-analytics",
