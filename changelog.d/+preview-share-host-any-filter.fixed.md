@@ -1,1 +1,0 @@
-The description of the preview session's `status.shareHost` field now says that the operator gives a preview a share host whatever its HTTP filter, as it has since operator `3.198.0`, instead of saying that a preview with a custom HTTP filter gets none.
