@@ -37,6 +37,15 @@ pub async fn init_tracing_registry(
     command: &Commands,
     watch: drain::Watch,
 ) -> Result<(), CliError> {
+    // Choose the error format separately: the caller parses stderr regardless of the log sink.
+    let ide_errors = reports_json_errors(command);
+    if ide_errors
+        || (matches!(command, Commands::Exec(_) | Commands::Container(_))
+            && OutputFormat::of_session() == OutputFormat::Json)
+    {
+        report_errors_as_json();
+    }
+
     // Logging to the mirrord-console always takes precedence.
     if let Ok(console_addr) = std::env::var("MIRRORD_CONSOLE_ADDR") {
         mirrord_console::init_async_logger(&console_addr, watch.clone(), 124).await?;
@@ -48,24 +57,10 @@ pub async fn init_tracing_registry(
         // These commands are usually called from the plugins.
         //
         // They should log only when explicitly instructed.
-        command if reports_json_errors(command) => {
-            // The final error has to be in the JSON format.
-            report_errors_as_json();
-
-            std::env::var("MIRRORD_FORCE_LOG")
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(false)
-        }
-
-        // A session of `mirrord up --output json`, whose final error `up` reads off its stderr
-        // and puts on the service's `exited` event. It logs as any session does.
-        Commands::Exec(_) | Commands::Container(_)
-            if OutputFormat::of_session() == OutputFormat::Json =>
-        {
-            report_errors_as_json();
-            true
-        }
+        _ if ide_errors => std::env::var("MIRRORD_FORCE_LOG")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(false),
 
         // Proxies initialize tracing independently, after log file setup.
         Commands::InternalProxy { .. } | Commands::ExternalProxy { .. } => false,
