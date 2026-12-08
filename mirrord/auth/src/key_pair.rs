@@ -1,4 +1,4 @@
-use std::{borrow::Cow, ops::Deref, sync::Arc};
+use std::{borrow::Cow, fmt, ops::Deref, sync::Arc};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use x509_certificate::{InMemorySigningKeyPair, KeyAlgorithm, X509CertificateError};
@@ -7,7 +7,9 @@ use x509_certificate::{InMemorySigningKeyPair, KeyAlgorithm, X509CertificateErro
 ///
 /// Can be (de)serialized from/to either valid or buggy format. The format can also be switched in
 /// memory with [`Self::bug_der`] and [`Self::fix_der`]. See <https://github.com/briansmith/ring/issues/1464>.
-#[derive(Clone, Debug, derive_more::Eq, derive_more::PartialEq)]
+///
+/// The [`fmt::Debug`] output leaves out the private key, so logs cannot leak it.
+#[derive(Clone, derive_more::Eq, derive_more::PartialEq)]
 pub struct KeyPair {
     /// PEM-encoded document containing the key pair.
     pem: String,
@@ -115,6 +117,14 @@ impl KeyPair {
     }
 }
 
+impl fmt::Debug for KeyPair {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyPair")
+            .field("der_bugged", &self.der_bugged)
+            .finish_non_exhaustive()
+    }
+}
+
 impl From<InMemorySigningKeyPair> for KeyPair {
     fn from(key_pair: InMemorySigningKeyPair) -> Self {
         let der = key_pair.to_pkcs8_one_asymmetric_key_der();
@@ -178,6 +188,8 @@ impl<'de> Deserialize<'de> for KeyPair {
 
 #[cfg(test)]
 mod test {
+    use std::ops::Not;
+
     use x509_certificate::Signer;
 
     use super::KeyPair;
@@ -238,5 +250,15 @@ mod test {
         assert!(!deserialized.der_bugged);
         let signature = deserialized.sign(MESSAGE_TO_SIGN);
         assert_eq!(signature.as_ref(), expected_signature.as_ref());
+    }
+
+    /// Verifies that the [`Debug`] output of [`KeyPair`] does not contain the private key.
+    #[test]
+    fn debug_hides_private_key() {
+        let key_pair = KeyPair::new_random().unwrap();
+        let debug = format!("{key_pair:?}");
+
+        assert!(debug.contains(key_pair.document()).not(), "{debug}");
+        assert!(debug.contains("PRIVATE KEY").not(), "{debug}");
     }
 }

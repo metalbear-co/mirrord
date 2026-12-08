@@ -60,6 +60,7 @@ use crate::extract::extract_arm64;
 use crate::util::reparent_to_init;
 use crate::{
     CliResult, MirrordCi,
+    ci::MIRRORD_CI_API_KEY,
     connection::{AGENT_CONNECT_INFO_ENV_KEY, ConnectData, create_and_connect},
     error::{CliError, LocalShareError},
     extract::extract_library,
@@ -719,6 +720,7 @@ impl MirrordExecution {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .stdin(std::process::Stdio::null())
+            .env_remove(MIRRORD_CI_API_KEY)
             .env(
                 AGENT_CONNECT_INFO_ENV_KEY,
                 serde_json::to_string(&connect_info)?,
@@ -915,6 +917,7 @@ impl MirrordExecution {
             .stderr(std::process::Stdio::piped())
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true)
+            .env_remove(MIRRORD_CI_API_KEY)
             .env(LayerConfig::RESOLVED_CONFIG_ENV, &encoded_config);
 
         proxy_command

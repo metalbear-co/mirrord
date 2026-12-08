@@ -723,6 +723,7 @@ impl MirrordCi {
         let mut command = resolve_tokio_command(binary_path);
         command
             .args(binary_args.iter().skip(1))
+            .env_remove(MIRRORD_CI_API_KEY)
             .envs(env_vars)
             .stdin(Stdio::null())
             .stdout(File::create(ci_run_output_dir.join("stdout"))?)
