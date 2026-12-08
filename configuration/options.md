@@ -1,7 +1,7 @@
 ---
 title: Configuration Options
 date: 2023-05-17T12:59:39.000Z
-lastmod: 2026-12-03T00:00:00.000Z
+lastmod: 2026-12-08T00:00:00.000Z
 draft: false
 images: []
 menu:
@@ -1028,17 +1028,50 @@ Every entry, seeded with the `schema` copy mode instead of each entry's own `cop
 }
 ```
 
+Every entry, with the `orders-pg` entry running these migrations instead of its own (any
+flavor of [`feature.db_branches[].migrations`](#feature-db_branches-sql-migrations)):
+```json
+{
+  "feature": {
+    "db_branches": {
+      "entries": "*",
+      "migrations": { "orders-pg": { "flavor": "flyway", "path": "./migrations" } }
+    }
+  }
+}
+```
+
+When the workload has exactly one SQL entry, `migrations` can be the migrations object
+itself, without the entry id:
+```json
+{
+  "feature": {
+    "db_branches": {
+      "entries": "*",
+      "migrations": { "flavor": "flyway", "path": "./migrations" }
+    }
+  }
+}
+```
+
 With `"*"` or a list of ids the operator resolves the entries, and sessions started under
 the same key that point at the same entry share one branch (its id is the entry id plus the
 key). An id that matches no entry fails the session, naming the ids the workload has; a
-workload with no `dbBranches` gives no branches and the session continues. An operator
-that cannot resolve entries fails the session before it starts. Inline definitions always
-win: with them, any `dbBranches` on the workload are ignored with a warning.
+workload with no `dbBranches` gives no branches and the session continues, unless it
+requests `migrations` (see below). An operator that cannot resolve entries fails the
+session before it starts. Inline definitions always win: with them, any `dbBranches` on
+the workload are ignored with a warning.
 
 A requested `copy.mode` replaces only the `copy.mode` of each entry, and only for the entry's
 own database: the rest of its `copy` block and its additional databases stay as the entry
 defines them. The operator refuses a mode missing from the entry's `copy.allowedModes`, and
 ignores it for generic entries, which have no copy modes.
+
+Requested `migrations` replace the `migrations` of the entries they name, and only of those.
+A key that names no requested entry, or one whose engine runs no migrations, fails the session
+and lists the requested entries; so does the form without an entry id when the requested
+entries hold no SQL entry or more than one. A workload with no `dbBranches` fails the session
+too when `migrations` are set, since no entry is there to run them on.
 
 `"*"` or a list of entry ids, optionally with a copy mode, resolved by the operator
 against the target's `MirrordSplitConfig`.
@@ -1102,7 +1135,8 @@ Mutually exclusive with [`ttl_secs`](#feature-db_branches-sql-ttl_secs).
 
 The timeout in seconds to wait for a database branch to become ready after creation.
 Defaults to 60 seconds. Adjust this value based on your database size and cluster
-performance.
+performance. While the operator builds or pulls the copy-on-write snapshot a branch starts
+from, mirrord keeps waiting past this timeout, which starts over for the rest of the start.
 
 #### feature.db_branches[].version (type: mysql, mariadb, pg, mongodb, mssql, redis) {#feature-db_branches-sql-version}
 
@@ -1210,7 +1244,7 @@ of credentials. The branch init container applies it right after fetching the se
 { "params": { "password": { "aws_secrets_manager": "db-creds", "value_selector": ".password" } } }
 ```
 
-#### feature.db_branches[].migrations (type: mysql, mariadb, pg, mssql, clickhouse) {#feature-db_branches-sql-migrations}
+#### feature.db_branches[].migrations (type: cockroachdb, mariadb, mssql, mysql, pg) {#feature-db_branches-sql-migrations}
 
 Schema migrations to run on the branch after it is created. The `flavor` field selects how
 they run.
@@ -5171,7 +5205,9 @@ Allows mirrord to skip patching (macOS SIP) unwanted processes.
 When patching is skipped, mirrord will no longer be able to load into
 the process and its child processes.
 
-Defaults to `{ "skip_sip": "git" }`
+Defaults to `{ "skip_sip": ["git", "/usr/sbin/networksetup", "/usr/bin/pbcopy",
+"/usr/bin/pbpaste", "/usr/bin/codesign", "/usr/sbin/kextstat", "/usr/bin/kmutil",
+"/usr/bin/profiles"] }`
 
 When specified, the given value will replace the default list rather than
 being added to.
@@ -5185,6 +5221,10 @@ If you're having cluster connectivity issues when **starting** mirrord, consider
 [`max_retries`](#startup_retry-max_retries) and changing both
 [`min_ms`](#startup_retry-min_ms) and [`max_ms`](#startup_retry-max_ms) to have mirrord retry
 some of its initial Kubernetes API requests.
+
+With a multi-cluster mirrord Operator, the primary cluster's operator retries the connects it
+makes for your session to each cluster's operator, its own included, the same way, within
+limits of its own.
 
 ```json
 {
