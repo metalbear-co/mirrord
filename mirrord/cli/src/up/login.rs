@@ -95,7 +95,7 @@ impl OperatorTargets for LoginTargets {
 ///
 /// `None` when the login is gone by the time the client is built (a `mirrord logout` in
 /// between): the run then goes on through the kubeconfig, as its services will.
-pub(super) async fn workload_source(
+pub(crate) async fn workload_source(
     up_config: &UpConfig,
     login: &OperatorLogin,
 ) -> Result<Option<WorkloadSource>, UpCliError> {
@@ -167,10 +167,10 @@ pub(super) fn fit_services_to_login(
 #[cfg(test)]
 mod tests {
     use chrono::{TimeDelta, Utc};
-    use mirrord_config::config::EnvKey;
     use mirrord_operator::sso::OperatorLoginToken;
 
     use super::*;
+    use crate::up::tests::assemble;
 
     fn login() -> OperatorLogin {
         OperatorLogin {
@@ -180,26 +180,6 @@ mod tests {
             account: "dev@corp.example.com".to_owned(),
             expires_at: Utc::now() + TimeDelta::hours(1),
         }
-    }
-
-    /// The services of the up file `yaml` as `mirrord up` assembles them. Every target is named,
-    /// so nothing is looked up in a cluster.
-    async fn assemble(yaml: &str) -> Vec<SubprocessCfg> {
-        let directory = tempfile::tempdir().expect("create a temp dir");
-        let path = directory.path().join("mirrord-up.yaml");
-        std::fs::write(&path, yaml).expect("write the up file");
-        let key = EnvKey::Provided("key".to_owned());
-        let config = mirrord_up::load_up_config(&path, &key).expect("load the up file");
-        mirrord_up::resolve_services(
-            config,
-            &path,
-            None,
-            &key,
-            false,
-            &WorkloadSource::Kubeconfig,
-        )
-        .await
-        .expect("assemble the services")
     }
 
     /// Under a login, each ignored setting gets one warning for the whole run: the sessions get

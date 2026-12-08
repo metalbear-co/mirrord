@@ -322,6 +322,10 @@ use rust_embed as _;
 use semver::Version;
 use tracing::{error, info, trace, warn};
 use which::which;
+// Suppressor for the `unused-extern-crate` lint: the Windows dev-dependency `winapi` is only
+// used by the integration test `tests/up_without_terminal.rs`.
+#[cfg(all(test, windows))]
+use winapi as _;
 
 #[cfg(windows)]
 mod attach;
@@ -387,6 +391,8 @@ mod wsl;
 use error::LocalShareError;
 pub(crate) use error::{CliError, CliResult};
 #[cfg(target_os = "windows")]
+use mirrord_debug_hold::Trigger;
+#[cfg(target_os = "windows")]
 use mirrord_layer_lib::process::windows::{
     command_line::build_command_line, console, execution::LayerManagedProcess,
     injection::InjectionMethod,
@@ -450,7 +456,7 @@ async fn exec_process(
     // `mirrord up --debug` asks this on the `mirrord exec` of each service it names.
     let debug_hold = ExecHold::from_env();
     #[cfg(not(target_os = "windows"))]
-    if debug_hold == ExecHold::Requested
+    if debug_hold.is_requested()
         && let Some(reason) = no_layer
     {
         return Err(CliError::DebugHoldWithoutLayer {
@@ -460,7 +466,7 @@ async fn exec_process(
     }
     // The hold is bound to this pid, which only an `execve`d program keeps.
     #[cfg(not(target_os = "windows"))]
-    if debug_hold == ExecHold::Requested
+    if debug_hold.is_requested()
         && mirrord_for_ci
             .as_ref()
             .is_some_and(|ci| ci.spawns_the_program(&config.ci))
@@ -513,7 +519,7 @@ async fn exec_process(
             .then_some(NoLayer::UnpatchedSip)
     });
     #[cfg(target_os = "macos")]
-    if debug_hold == ExecHold::Requested
+    if debug_hold.is_requested()
         && let Some(reason) = no_layer
     {
         return Err(CliError::DebugHoldWithoutLayer {
@@ -530,11 +536,28 @@ async fn exec_process(
         &execution_info.environment,
         &execution_info.env_to_unset,
     );
-    debug_hold.hand_to_program(&mut env_vars);
+    // Decided on the final environment, which may turn the runtime's diagnostics off. A program
+    // that can't be found has no plan: the launch below fails on it anyway.
+    let debug_plan = process_which(&args.binary)
+        .ok()
+        .and_then(|root| debug_hold.plan(&root, &env_vars));
+    debug_hold.hand_to_program(debug_plan.as_ref(), &mut env_vars);
+    if let Some(plan) = &debug_plan {
+        // Before the program starts, so the IDE knows what to wait for.
+        println!("{plan}");
+    }
 
     // Put original executable in argv[0] even if actually running patched version.
-    let binary_args = std::iter::once(&args.binary)
+    let user_command = std::iter::once(&args.binary)
         .chain(args.binary_args.iter())
+        .map(Clone::clone)
+        .collect::<Vec<_>>();
+    // The target task's arguments can carry secrets, so they are counted in messages, never
+    // shown.
+    let appended_args = execution_info.remote_args.0.len();
+    let binary_args = user_command
+        .iter()
+        .chain(execution_info.remote_args.0.iter())
         .map(Clone::clone)
         .collect::<Vec<_>>();
 
@@ -549,11 +572,16 @@ async fn exec_process(
     let mut sub_progress_config = progress.subtask("config summary");
     print_config(
         &sub_progress_config,
-        Some(&binary_args),
+        Some(&user_command),
         &config,
         config_file_path,
         execution_info.uses_operator,
     );
+    if appended_args > 0 {
+        sub_progress_config.info(&format!(
+            "Appending the target task's {appended_args} arguments to the command"
+        ));
+    }
     sub_progress_config.success(Some("config summary"));
 
     let run_count = user_data
@@ -612,6 +640,8 @@ async fn exec_process(
     run_process_with_mirrord(
         binary,
         binary_args,
+        #[cfg(not(target_os = "windows"))]
+        appended_args,
         env_vars,
         #[cfg(target_os = "windows")]
         args.injection_method,
@@ -624,7 +654,7 @@ async fn exec_process(
         #[cfg(not(target_os = "windows"))]
         layer_ready,
         #[cfg(target_os = "windows")]
-        debug_hold,
+        debug_plan.map(|plan| plan.trigger),
     )
     .await
 }
@@ -662,6 +692,8 @@ fn process_which(binary: &str) -> Result<std::path::PathBuf, CliError> {
 async fn run_process_with_mirrord<P: Progress>(
     binary: String,
     binary_args: Vec<String>,
+    // How many of `binary_args`, at their end, are the target task's, which stay out of errors.
+    appended_args: usize,
     mut env_vars: HashMap<String, String>,
     _did_sip_patch: bool,
     mut progress: P,
@@ -727,7 +759,7 @@ async fn run_process_with_mirrord<P: Progress>(
             analytics.set_error(AnalyticsError::BinaryExecuteFailed);
 
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            if errno == Errno::from_raw(86) {
+            if errno == Errno::EBADARCH {
                 // "Bad CPU type in executable"
                 if _did_sip_patch {
                     return Err(CliError::RosettaMissing(binary));
@@ -738,7 +770,9 @@ async fn run_process_with_mirrord<P: Progress>(
                 return Err(CliError::ExecveE2Big);
             }
 
-            Err(CliError::BinaryExecuteFailed(binary, binary_args))
+            let mut user_args = binary_args;
+            user_args.truncate(user_args.len().saturating_sub(appended_args));
+            Err(CliError::BinaryExecuteFailed(binary, user_args))
         }
     }
 }
@@ -754,7 +788,7 @@ async fn run_process_with_mirrord<P>(
     progress: P,
     analytics: &mut AnalyticsReporter,
     _config: &LayerConfig,
-    debug_hold: ExecHold,
+    debug_trigger: Option<Trigger>,
 ) -> CliResult<()>
 where
     P: Progress,
@@ -790,8 +824,9 @@ where
         // abrupt kill can't leave the layer-loaded child (and thus the agent) alive.
         true,
         // On Windows `exec` holds the program itself, from outside: the launch keeps it suspended
-        // once its layer is ready, until an IDE releases it.
-        debug_hold == ExecHold::Requested,
+        // once its layer is ready, until an IDE releases it. A runtime hold needs none of that:
+        // the runtime pauses itself.
+        debug_trigger == Some(Trigger::Process),
         Some(progress),
     )
     .and_then(|managed_process| managed_process.wait_until_exit())
@@ -1031,7 +1066,10 @@ async fn exec(
         .add("key_length", config.key.analytics_len());
 
     #[cfg(target_os = "macos")]
-    if let Err(error) = prompt_sip_report(progress, watch.clone(), user_data.machine_id()).await {
+    if config.telemetry
+        && config.operator != Some(true)
+        && let Err(error) = prompt_sip_report(progress, watch.clone(), user_data.machine_id()).await
+    {
         progress.warning(&error.to_string());
     }
 
@@ -1386,7 +1424,7 @@ fn main() -> miette::Result<()> {
             Commands::Fix(args) => fix::fix_command(args).await?,
             Commands::Login(args) => login::login_command(*args).await?,
             Commands::Logout(args) => login::logout_command(*args).await?,
-            Commands::Whoami => login::whoami_command().await?,
+            Commands::Whoami(args) => login::whoami_command(args).await?,
             #[cfg(windows)]
             Commands::Attach(args) => {
                 let progress = ProgressTracker::from_env("mirrord attach");

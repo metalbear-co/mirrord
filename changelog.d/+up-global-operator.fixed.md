@@ -1,0 +1,1 @@
+`mirrord up` applies the global `operator` setting to its services before it checks them, as their sessions do. A service that sets no `operator` of its own no longer counts the operator as optional when the global config requires it, and no longer uses it when the global config turns it off.
