@@ -23,12 +23,21 @@ static CRYPTO_PROVIDER_INSTALLED: Once = Once::new();
 ///
 /// kube's retry of 429, 503 and 504 answers ([`Config::default_retry`]) runs outside the bound, so
 /// a call that keeps getting 503 for longer than a minute, such as while the operator restarts,
-/// still goes through once the server recovers, within the retry policy's budget. An attempt that
-/// gets no answer is an error, which that policy does not retry. kube's own retry sits inside any
-/// layer a [`ClientBuilder`] adds, so the client is built without it and the same retry is layered
-/// outside the bound, over a buffer: the retry clones the service it wraps, and kube's boxed stack
-/// is not `Clone`.
+/// still goes through once the server recovers, within [`CALL_TIMEOUT`]; one that keeps getting
+/// 503 past that fails with `request timed out`, not with the 503. An attempt that gets no answer
+/// is an error, which that policy does not retry. kube's own retry sits inside any layer a
+/// [`ClientBuilder`] adds, so the client is built without it and the same retry is layered outside
+/// the bound, over a buffer: the retry clones the service it wraps, and kube's boxed stack is not
+/// `Clone`.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long one call of a [`KubeClient`] built from a [`Config`] may take to return its response
+/// head, its retries and their backoff included. kube's retry budget runs from about 3 to 8
+/// minutes depending on jitter, past nextest's 6-minute kill, so without this bound a server that
+/// keeps answering 503 ends the test with no error. Four minutes still covers a 90-second outage
+/// that recovers on a late retry (about 3.5 minutes at worst), and leaves the test time to clean
+/// up before the kill. Like [`REQUEST_TIMEOUT`], it does not cut streams after their head.
+const CALL_TIMEOUT: Duration = Duration::from_secs(240);
 
 /// A kube [`Client`] bundled with the [`Config`] it was created from.
 ///
@@ -67,8 +76,10 @@ impl KubeClient {
 /// own [`Client::new`] gives its buffer.
 const RETRY_BUFFER_CAPACITY: usize = 1024;
 
-/// Builds the client with every attempt of a request bounded by [`REQUEST_TIMEOUT`] and kube's
-/// retry, when `config` enables it, outside that bound.
+/// Builds the client with every attempt of a request bounded by [`REQUEST_TIMEOUT`], kube's retry,
+/// when `config` enables it, outside that bound, and the whole call bounded by [`CALL_TIMEOUT`].
+/// The call bound is applied with or without the retry, so every client built here has the same
+/// stack; without the retry the attempt bound always ends a call first.
 ///
 /// The stored config keeps [`Config::default_retry`] as given, so clients rebuilt from it come out
 /// the same. Must run inside a Tokio runtime, which the buffer spawns its worker on.
@@ -86,6 +97,7 @@ impl TryFrom<Config> for KubeClient {
                     .default_retry
                     .then(|| RetryLayer::new(RetryPolicy::server_retry())),
             ))
+            .with_layer(&TimeoutLayer::new(CALL_TIMEOUT))
             .build();
         Ok(Self::new(client, config))
     }
