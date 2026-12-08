@@ -779,7 +779,8 @@ pub struct ServiceConfig {
     /// before any service starts. The entry must set `name`, the database the migrations run
     /// against. Services that share a branch start together and can set different migrations,
     /// and each session waits for a run of its own. While the branch is still being created, a
-    /// failure of the creating service's migrations fails every service on it. A `config_patch` that sets `feature.db_branches` to `"*"` or a list of entry ids gets
+    /// failure of the migration run that completes its creation fails every service on it. A
+    /// `config_patch` that sets `feature.db_branches` to `"*"` or a list of entry ids gets
     /// these migrations too. Ignored, with a message, when the service requests no DB
     /// branches, when its `config_patch` defines `feature.db_branches` inline, and when the
     /// request sets `migrations` itself.
