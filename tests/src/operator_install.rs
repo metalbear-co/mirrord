@@ -211,7 +211,7 @@ impl Drop for ResetOnFailure {
                 .enable_all()
                 .build()
                 .expect("failed to create a tokio runtime")
-                .block_on(async { reset(&Client::try_from(config).unwrap()).await })
+                .block_on(async { reset(&KubeClient::try_from(config).unwrap()).await })
         })
         .join();
     }
