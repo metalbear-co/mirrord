@@ -65,7 +65,10 @@ use yamlpath::{Document, route};
 
 pub use workloads::{OperatorTargets, WorkloadSource};
 
-use crate::{kube_context::UpKubeContext, workloads::Lister};
+use crate::{
+    kube_context::UpKubeContext,
+    workloads::{KubeConnection, Lister},
+};
 
 mod config;
 mod init;
@@ -694,54 +697,51 @@ async fn resolve_unresolved_workloads(
         return Ok(HashMap::new());
     }
 
-    // Kubeconfig clients, keyed by the certificate setting as well as the context: services of
-    // one context can reach it with different settings.
+    // Kubeconfig clients, keyed by the connection each was built from, shared by the services
+    // whose connections are equal.
     let mut clients = HashMap::new();
     // What `common` and the environment set, which a service's `config_patch` can override.
-    let common_accept_invalid_certificates = up_config
-        .common_layer_config(&mut ConfigContext::default())?
-        .accept_invalid_certificates;
+    let base = up_config.common_layer_config(&mut ConfigContext::default())?;
 
     let mut map = HashMap::new();
     for unresolved_target in unresolved {
-        // Looked up with the certificate setting the service's session uses, so one in its
-        // `config_patch` holds for the lookup that has to succeed first.
-        let accept_invalid_certificates = up_config
-            .services
-            .get(&unresolved_target.workload_name)
-            .map_or(common_accept_invalid_certificates, |service| {
-                service.accept_invalid_certificates(common_accept_invalid_certificates)
-            });
+        // The way the service's session reaches the cluster, so a setting in its `config_patch`
+        // holds for the lookup that has to succeed first.
+        let connection = KubeConnection::of_service(
+            &base,
+            up_context
+                .clone()
+                .get_context(unresolved_target.kube_context.clone()),
+            up_config
+                .services
+                .get(&unresolved_target.workload_name)
+                .and_then(|service| service.config_patch.as_ref()),
+        );
         let (lister, kube_context) = match source {
             WorkloadSource::Operator(targets) => (
                 Lister::Operator(
                     targets.as_ref(),
-                    accept_invalid_certificates.unwrap_or(false),
+                    connection.accept_invalid_certificates.unwrap_or(false),
                 ),
                 None,
             ),
             WorkloadSource::Kubeconfig => {
-                let kube_context = up_context
-                    .clone()
-                    .get_context(unresolved_target.kube_context.clone());
-                let client =
-                    match clients.entry((kube_context.clone(), accept_invalid_certificates)) {
-                        Entry::Occupied(client) => client.into_mut(),
-                        Entry::Vacant(vacant_entry) => {
-                            // Unset leaves the kubeconfig's own `insecure-skip-tls-verify`
-                            // in force, as it does for a session that reads the same
-                            // kubeconfig.
-                            let kube_config = create_kube_config(
-                                accept_invalid_certificates,
-                                None::<&str>,
-                                kube_context.as_deref().map(Into::into),
-                            )
-                            .await?;
-                            let client =
-                                kube::Client::try_from(kube_config).map_err(KubeApiError::from)?;
-                            vacant_entry.insert(client)
-                        }
-                    };
+                let kube_context = connection.kube_context.clone();
+                let client = match clients.entry(connection) {
+                    Entry::Occupied(client) => client.into_mut(),
+                    Entry::Vacant(vacant_entry) => {
+                        let connection = vacant_entry.key();
+                        let kube_config = create_kube_config(
+                            connection.accept_invalid_certificates,
+                            connection.kubeconfig.as_deref(),
+                            connection.kube_context.clone(),
+                        )
+                        .await?;
+                        let client =
+                            kube::Client::try_from(kube_config).map_err(KubeApiError::from)?;
+                        vacant_entry.insert(client)
+                    }
+                };
                 (Lister::Kube(client), kube_context)
             }
         };

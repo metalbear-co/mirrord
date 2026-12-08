@@ -1315,23 +1315,6 @@ impl ServiceConfig {
         })
     }
 
-    /// The `accept_invalid_certificates` this service's session runs with, `base` being what
-    /// `common` and the environment set. The `config_patch` is merged after them, so a value it
-    /// sets wins, and a `null` clears it, as in [`apply_config_patch`]. A value of another type
-    /// leaves `base` for the lookup; the service's session refuses that patch when its config is
-    /// assembled, after the lookup.
-    pub(crate) fn accept_invalid_certificates(&self, base: Option<bool>) -> Option<bool> {
-        match self
-            .config_patch
-            .as_ref()
-            .and_then(|patch| patch.get("accept_invalid_certificates"))
-        {
-            Some(serde_json::Value::Bool(accept)) => Some(*accept),
-            Some(serde_json::Value::Null) => None,
-            _ => base,
-        }
-    }
-
     /// `true` when this service's `config_patch` sets `feature.db_branches` to something the
     /// operator provisions: inline branches other than local Redis ones, or a `"*"` / ids request
     /// for it to look up. The patch is the only place a service without a target gets branches

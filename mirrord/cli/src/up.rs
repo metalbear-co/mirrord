@@ -798,8 +798,9 @@ mod tests {
     }
 
     /// Starts an API server with a self-signed certificate that lists one available
-    /// `deployment/api` and nothing else, and returns a kubeconfig pointing at it with nothing
-    /// that trusts the certificate.
+    /// `deployment/api` and nothing else, and returns a kubeconfig whose `self-signed` context
+    /// points at it with nothing that trusts the certificate. Its current context points at a
+    /// closed port, so only a lookup that takes the context from the service reaches the server.
     async fn self_signed_api_server(directory: &Path) -> PathBuf {
         let address = self_signed_https_server(|path| {
             let items = if path.ends_with("/deployments") {
@@ -821,6 +822,9 @@ clusters:
 - name: self-signed
   cluster:
     server: https://{address}
+- name: closed
+  cluster:
+    server: https://127.0.0.1:1
 users:
 - name: dev
   user:
@@ -830,7 +834,11 @@ contexts:
   context:
     cluster: self-signed
     user: dev
-current-context: self-signed
+- name: closed
+  context:
+    cluster: closed
+    user: dev
+current-context: closed
 "
             ),
         )
@@ -838,18 +846,19 @@ current-context: self-signed
         kubeconfig
     }
 
-    /// A service without `target.path` is looked up through the kubeconfig with the certificate
-    /// setting its own session uses: `common` and the environment, overridden by the service's
-    /// `config_patch`. Against an API server with a self-signed certificate, only a service whose
-    /// setting accepts it finds its workload; the others fail the run on the certificate, as their
-    /// sessions would.
+    /// A service without `target.path` is looked up through the kubeconfig the way its own
+    /// session connects: the kubeconfig and kube context its `config_patch` names, and the
+    /// certificate setting of `common` and the environment, overridden by the `config_patch`.
+    /// Against an API server with a self-signed certificate, only a service whose setting accepts
+    /// it finds its workload; the others fail the run on the certificate, as their sessions
+    /// would.
     #[rstest::rstest]
     #[case::accepted_by_the_config_patch_only(None, None, Some(true), true)]
     #[case::accepted_by_the_environment(Some(true), None, None, true)]
     #[case::verified_with_no_setting(None, None, None, false)]
     #[case::verified_when_the_config_patch_overrides_common(None, Some(true), Some(false), false)]
     #[tokio::test]
-    async fn kubeconfig_lookup_follows_the_services_certificate_setting(
+    async fn kubeconfig_lookup_connects_as_the_services_session(
         #[case] environment: Option<bool>,
         #[case] common: Option<bool>,
         #[case] config_patch: Option<bool>,
@@ -858,20 +867,25 @@ current-context: self-signed
         let directory = tempfile::tempdir().expect("create a temp dir");
         let kubeconfig = self_signed_api_server(directory.path()).await;
         // SAFETY: `cargo xtask test-ut` runs the tests with nextest, which gives each test its
-        // own process, so no other thread reads the environment meanwhile.
+        // own process, so no other thread reads the environment meanwhile. The variable is set
+        // or removed in every case, so the shell's value never decides one.
         unsafe {
-            std::env::set_var("KUBECONFIG", &kubeconfig);
-            if let Some(accept) = environment {
-                std::env::set_var("MIRRORD_ACCEPT_INVALID_CERTIFICATES", accept.to_string());
+            match environment {
+                Some(accept) => {
+                    std::env::set_var("MIRRORD_ACCEPT_INVALID_CERTIFICATES", accept.to_string())
+                }
+                None => std::env::remove_var("MIRRORD_ACCEPT_INVALID_CERTIFICATES"),
             }
         }
 
         let common = common
             .map(|accept| format!("common: {{ accept_invalid_certificates: {accept} }}"))
             .unwrap_or_default();
-        let config_patch = config_patch
-            .map(|accept| format!("config_patch: {{ accept_invalid_certificates: {accept} }}"))
+        let accept = config_patch
+            .map(|accept| format!("accept_invalid_certificates: {accept}"))
             .unwrap_or_default();
+        // A JSON string is a YAML string, whatever characters the temp path holds.
+        let kubeconfig = serde_json::to_string(&kubeconfig).expect("a path serializes");
         let path = directory.path().join("mirrord-up.yaml");
         std::fs::write(
             &path,
@@ -880,7 +894,10 @@ current-context: self-signed
 services:
   api:
     run: {{ command: [echo] }}
-    {config_patch}
+    config_patch:
+      kubeconfig: {kubeconfig}
+      kube_context: self-signed
+      {accept}
 "
             ),
         )
