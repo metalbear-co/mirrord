@@ -648,6 +648,10 @@ impl MirrordCi {
             CiError::BinaryExecuteFailed(binary.to_owned(), binary_args.to_vec())
         };
 
+        // Both the program of `mirrord ci start` and the container runtime of
+        // `mirrord ci container` would otherwise get the key from the CLI's environment.
+        command.env_remove(MIRRORD_CI_API_KEY);
+
         if self.ci_common_args.foreground {
             return command.spawn().map_err(spawn_failed);
         }
@@ -723,7 +727,6 @@ impl MirrordCi {
         let mut command = resolve_tokio_command(binary_path);
         command
             .args(binary_args.iter().skip(1))
-            .env_remove(MIRRORD_CI_API_KEY)
             .envs(env_vars)
             .stdin(Stdio::null())
             .stdout(File::create(ci_run_output_dir.join("stdout"))?)
