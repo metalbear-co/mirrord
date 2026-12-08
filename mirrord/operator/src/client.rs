@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt,
     ops::Not,
     sync::Arc,
@@ -10,7 +10,7 @@ use base64::{Engine, engine::general_purpose};
 use chrono::{DateTime, Utc};
 use connect_params::{BranchDbNames, ConnectParams};
 use error::{OperatorApiError, OperatorApiResult, OperatorOperation};
-use http::{HeaderName, HeaderValue, request::Request};
+use http::{HeaderName, HeaderValue, StatusCode, request::Request};
 use k8s_openapi::{
     ByteString, api::apps::v1::Deployment, apimachinery::pkg::apis::meta::v1::OwnerReference,
 };
@@ -76,7 +76,7 @@ use crate::{
             relay_source_compatibility_warnings, reused_branch_connection_sources,
             wait_for_pending_branches,
         },
-        queue_split_progress::{QueueSplitProgress, mirror_requested},
+        queue_split_progress::{QueueSplitProgress, TemporalWarnings},
         split_config_branches::{
             MIRRORD_SESSION_KEY_LABEL, MigrationPaths, ResolvedSplitConfigBranches,
             UP_SERVICE_ANNOTATION, apply_resolved_entries, check_attach_copy_mode,
@@ -353,9 +353,9 @@ impl SessionShareReader {
 
         match result {
             Ok(view) => Ok(view.spec.session.share),
-            Err(kube::Error::Api(status)) if status.code == 404 => Ok(None),
+            Err(kube::Error::Api(status)) if status.code == StatusCode::NOT_FOUND => Ok(None),
             Err(kube::Error::Api(status))
-                if status.code == 403
+                if status.code == StatusCode::FORBIDDEN
                     && status.details.as_ref().is_some_and(|details| {
                         details.kind == SessionCrd::plural(&())
                             && details.group == SessionCrd::group(&())
@@ -363,7 +363,12 @@ impl SessionShareReader {
             {
                 Err(SessionShareReadError::MissingPermission)
             }
-            Err(kube::Error::Api(status)) if matches!(status.code, 401 | 403) => {
+            Err(kube::Error::Api(status))
+                if matches!(
+                    StatusCode::from_u16(status.code),
+                    Ok(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+                ) =>
+            {
                 Err(SessionShareReadError::Refused(status.message.clone()))
             }
             Err(error) => Err(OperatorApiError::KubeError {
@@ -943,7 +948,7 @@ where
         ))?;
 
         match self.client.request(namespaced).await {
-            Err(kube::Error::Api(status)) if status.code == 404 => {
+            Err(kube::Error::Api(status)) if status.code == StatusCode::NOT_FOUND => {
                 let cluster = request(format!("/apis/operator.metalbear.co/v1/{resource}"))?;
 
                 self.client.request(cluster).await
@@ -1844,12 +1849,14 @@ where
                 });
             }
             if up_service.is_some() {
-                // `mirrord up` reads this line off the session's stdout, so it is printed as is.
-                progress.print(&format!(
+                // `mirrord up` reads this line off the session's stdout, so it is printed as is,
+                // past the progress tracker: `json` mode drops `print`, and `mirrord up` may ask
+                // its sessions for `json`.
+                println!(
                     "{UP_DB_BRANCHES_REPORT_PREFIX}{}",
                     serde_json::to_string(&up_report)
                         .expect("a branch report always serializes to JSON")
-                ));
+                );
             }
 
             // Two shared branches under this key copied from one database are usually one
@@ -2750,7 +2757,7 @@ impl OperatorApi<PreparedClientCert> {
             Err(OperatorApiError::KubeError {
                 error: kube::Error::Api(response),
                 operation: OperatorOperation::WebsocketConnection,
-            }) if response.code == 404 && reused_copy => {
+            }) if response.code == StatusCode::NOT_FOUND && reused_copy => {
                 connection_subtask.failure(Some("copied target is gone"));
                 self.reconnect_with_fresh_copy(
                     layer_config,
@@ -3214,7 +3221,11 @@ impl OperatorApi<PreparedClientCert> {
             // The rollout does not exist.
             // It might be that rollouts are not even installed in the cluster.
             // Depending on how hardened the cluster is, we might get one of these error codes.
-            Err(kube::Error::Api(response)) if [404, 403, 401].contains(&response.code) => {}
+            Err(kube::Error::Api(response))
+                if matches!(
+                    StatusCode::from_u16(response.code),
+                    Ok(StatusCode::NOT_FOUND | StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED)
+                ) => {}
             // A shared session is refused below without a copy, so saying that it will use
             // copy_target would be wrong.
             Err(error) if config.share.not() => {
@@ -3622,8 +3633,8 @@ impl OperatorApi<PreparedClientCert> {
 
         // A fresh copy's split is also visible to the connect that follows, under the same
         // session id, and every caller connects through `connect_reporting_split`, which reports
-        // it. Reporting it here too would name each Temporal queue twice.
-        self.wait_for_copy_ready(copied, BTreeSet::new(), progress)
+        // it. Warning here too would name each Temporal queue and hold twice.
+        self.wait_for_copy_ready(copied, TemporalWarnings::Deferred, progress)
             .await
     }
 
@@ -3666,12 +3677,9 @@ impl OperatorApi<PreparedClientCert> {
         // A reused copy's split belongs to the session that created the copy, so the connect that
         // follows (under a new session id) cannot see it; this wait is the only place to report
         // it.
-        let mirror_requested = mirror_requested(&layer_config.feature.split_queues);
+        let warnings = TemporalWarnings::printed(&layer_config.feature.split_queues);
         let existing = match existing {
-            Some(existing) => match self
-                .wait_for_copy_ready(existing, mirror_requested, progress)
-                .await
-            {
+            Some(existing) => match self.wait_for_copy_ready(existing, warnings, progress).await {
                 Ok(copied) => Some(copied),
                 Err(OperatorApiError::CopiedTargetFailed { .. }) => None,
                 Err(error) => return Err(error),
@@ -3689,11 +3697,12 @@ impl OperatorApi<PreparedClientCert> {
     }
 
     /// Polls the given [`CopyTargetCrd`] for readiness, reporting its queue split meanwhile.
-    /// `mirror_requested` is what [`QueueSplitProgress`] warns about, see [`mirror_requested`].
+    /// `warnings` says whether this wait prints the Temporal warnings or leaves them to the
+    /// connect that follows, see [`TemporalWarnings`].
     async fn wait_for_copy_ready<P: Progress>(
         &self,
         mut copied: CopyTargetCrd,
-        mirror_requested: BTreeSet<String>,
+        warnings: TemporalWarnings,
         progress: &P,
     ) -> OperatorApiResult<CopyTargetCrd> {
         let namespace = copied
@@ -3716,13 +3725,7 @@ impl OperatorApi<PreparedClientCert> {
             .then(|| copied.status.as_ref()?.creator_session().id.clone())
             .flatten()
             .map(|session| {
-                QueueSplitProgress::new(
-                    self.client.clone(),
-                    namespace,
-                    session,
-                    mirror_requested,
-                    progress,
-                )
+                QueueSplitProgress::new(self.client.clone(), namespace, session, warnings, progress)
             });
 
         loop {
@@ -3870,7 +3873,7 @@ impl OperatorApi<PreparedClientCert> {
             self.client.clone(),
             namespace,
             format!("{:X}", session.id),
-            mirror_requested(&layer_config.feature.split_queues),
+            TemporalWarnings::printed(&layer_config.feature.split_queues),
             progress,
         )
         .run(self.connect_to_session(session))

@@ -16,11 +16,12 @@ use std::{
     ops::Not,
 };
 
-use mirrord_config::{MIRRORD_LAYER_DEBUG_HOLD, MIRRORD_LAYER_READY, debug_hold};
+use mirrord_config::{MIRRORD_LAYER_DEBUG_HOLD, MIRRORD_LAYER_READY};
+use mirrord_debug_hold::env::layer_pid;
 use mirrord_layer_lib::{
     detour::DetourGuard,
     error::LayerError,
-    process::hold::{Gate, HoldError, hold},
+    process::hold::{Gate, HeldProcess, HoldError, hold},
 };
 use mirrord_progress::{
     LineMode, finished_task_line,
@@ -81,7 +82,7 @@ fn debug_hold() -> Result<(), HoldError> {
     unsafe { std::env::remove_var(MIRRORD_LAYER_DEBUG_HOLD) };
 
     let pid = std::process::id();
-    if debug_hold::layer_pid(&bound_to) != Some(pid) {
+    if layer_pid(&bound_to) != Some(pid) {
         tracing::debug!(?bound_to, pid, "the debug hold is bound to another process");
         return Ok(());
     }
@@ -89,8 +90,20 @@ fn debug_hold() -> Result<(), HoldError> {
     #[cfg(target_os = "linux")]
     allow_any_tracer();
 
+    let process = HeldProcess {
+        image: std::env::current_exe()
+            .ok()
+            .map(|image| image.to_string_lossy().into_owned()),
+        parent_pid: Some(std::os::unix::process::parent_id()),
+        command_line: Some(
+            std::env::args_os()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+    };
     // The process that waits is the held one, so the wait can only end in a release.
-    hold::<Gate>(pid, (), &mut ProgramStdout)?;
+    hold::<Gate>(pid, process, (), &mut ProgramStdout)?;
     Ok(())
 }
 
