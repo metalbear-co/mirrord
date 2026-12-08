@@ -41,7 +41,7 @@ When a session reuses an existing branch with a changed migration set, the opera
 
 Sessions that share a ready branch can set different migrations at the same time. Each session waits for the result of its own migrations, from mirrord CLI `3.295.0`. When the run that finishes ran another session's migrations, the session sets its own again, prints a line saying so, and waits for that run.
 
-When its own run doesn't finish within the session's timeout, the session fails. The error says when another session replaced its migrations; otherwise it says the run may have waited for an earlier Job on the branch. That timeout is the largest `creation_timeout_secs` among the session's branches, counted again for each branch.
+When its own run doesn't finish within the session's timeout, the session fails. The error says when another session replaced its migrations; otherwise it says that, from operator `3.242.0`, the run also waits for an earlier Job on the branch. That timeout is the largest `creation_timeout_secs` among the session's branches, counted again for each branch.
 
 A branch that is still being created fails as a whole when the migration run that completes its creation fails. Every session on it then fails with that run's error. A tool can record the failed migration on the database, as Flyway does for a migration it runs outside a transaction, and then fail every later run that reaches it. So fix the migrations, delete the branch with `mirrord db-branches destroy`, and start the sessions again.
 

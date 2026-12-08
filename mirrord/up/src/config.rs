@@ -777,10 +777,9 @@ pub struct ServiceConfig {
     /// database runs no migrations, a `path` that can't be uploaded, or `migrations` on a workload
     /// without `dbBranches` stop `mirrord up`, `mirrord preview up` and `mirrord preview sync`
     /// before any service starts. The entry must set `name`, the database the migrations run
-    /// against. Services that share a branch start together and can set different migrations:
-    /// from mirrord CLI `3.295.0`, each session waits for a run of its own. With an older CLI, give
-    /// them the same migrations, since one session can end up with another's or fail with its
-    /// error. A `config_patch` that sets `feature.db_branches` to `"*"` or a list of entry ids gets
+    /// against. Services that share a branch start together and can set different migrations,
+    /// and each session waits for a run of its own. While the branch is still being created, a
+    /// failure of the creating service's migrations fails every service on it. A `config_patch` that sets `feature.db_branches` to `"*"` or a list of entry ids gets
     /// these migrations too. Ignored, with a message, when the service requests no DB
     /// branches, when its `config_patch` defines `feature.db_branches` inline, and when the
     /// request sets `migrations` itself.

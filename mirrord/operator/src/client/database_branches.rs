@@ -2082,9 +2082,9 @@ pub async fn ensure_branch_migrations<P: Progress>(
         } else if own_set.is_some() {
             format!(
                 "the migrations of branch database `{name}` did not finish within {} seconds, the \
-                 largest `creation_timeout_secs` among the session's branches. The operator runs \
-                 one migration Job per branch at a time, so this run may have waited for an \
-                 earlier one. Raise that timeout",
+                 largest `creation_timeout_secs` among the session's branches. From operator \
+                 3.242.0, a run also waits for an earlier migration Job on the branch to finish. \
+                 Raise that timeout",
                 timeout.as_secs()
             )
         } else {
