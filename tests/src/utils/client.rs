@@ -36,7 +36,8 @@ impl KubeClient {
     /// Bundles `client` with the `config` it was built from.
     ///
     /// `config` is what [`ResourceGuard`](crate::utils::resource_guard::ResourceGuard) deleters
-    /// rebuild their own client from, so layers added to `client` don't reach them.
+    /// rebuild their own client from, through [`TryFrom<Config>`], so they get the request
+    /// timeout but no other layer added to `client`.
     pub fn new(client: Client, config: Config) -> Self {
         Self { client, config }
     }
