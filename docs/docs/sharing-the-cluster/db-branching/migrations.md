@@ -37,15 +37,21 @@ When your session starts a branch whose config has `migrations`:
 2. Once the branch database accepts connections, the operator runs your migrations as a one-shot Kubernetes Job next to it. The Job connects to the branch - never to the source database - using the branch's own admin credentials.
 3. The branch becomes ready only after the Job succeeds, and your session starts against the fully migrated branch. If the Job fails, your session aborts and mirrord prints the Job's log output, so your app never runs against a half-migrated schema.
 
-When a session reuses an existing branch with a changed migration set, the operator runs a new Job for the delta. A migration that conflicts with one already applied (for example, an edited already-applied Flyway file or Liquibase changeset) fails your session only; the branch stays usable for other sessions. With an operator older than `3.242.0`, that lasts until the branch's database pod is replaced (below).
+When a session reuses an existing branch with a changed migration set, the operator runs a new Job for the delta. A migration that conflicts with one already applied (for example, an edited already-applied Flyway file or Liquibase changeset) fails your session only; the branch stays usable for other sessions. With an operator older than `3.242.0`, the failed set fails the whole branch once its database pod is replaced (below).
 
 Sessions that share a ready branch can set different migrations at the same time. Each session waits for the result of its own migrations, from mirrord CLI `3.295.0`. When the run that finishes ran another session's migrations, the session sets its own again, prints a line saying so, and waits for that run.
 
 When its own run doesn't finish within the session's timeout, the session fails. The error says when another session replaced its migrations; otherwise it says that, from operator `3.242.0`, the run also waits for an earlier Job on the branch. That timeout is the largest `creation_timeout_secs` among the session's branches, counted again for each branch.
 
-A branch that is still being created fails as a whole when the migration run that completes its creation fails. So does a ready branch whose database pod is replaced, when migrations fail that had not finished when the pod went, or that a session set before the new pod was ready. Before operator `3.242.0`, a set that had already failed on the ready branch also fails it as a whole once the pod is replaced. Every session on the branch then fails with that run's error.
+A failed migration run fails the whole branch in these cases:
 
-A tool can record the failed migration on the database, as Flyway does for a migration it runs outside a transaction, and then fail every later run that reaches it. So fix the migrations, delete the branch with `mirrord db-branches destroy`, and start the sessions again.
+* The run that completes the branch's creation fails.
+* The branch's database pod is replaced, and a run fails that was still going when the pod went, or that a session set before the new pod was ready.
+* With an operator older than `3.242.0`, the branch's database pod is replaced after a set had already failed on it.
+
+Sessions still waiting for the branch, and every later session on it, then fail with that run's error. Sessions already running on a ready branch keep running and aren't told, and lose the branch when its TTL runs out.
+
+A failed branch stays failed: fix the migrations if their own error failed the run, delete the branch with `mirrord db-branches destroy`, and start the sessions again. The operator runs no more migrations on it, since a tool can record the failed migration on the database and then fail every later run that reaches it. Flyway does that for a migration it runs outside a transaction.
 
 From operator `3.242.0`, a branch also runs one migration Job at a time. A new set waits up to 10 minutes for the previous Job to finish instead of failing on the migration tool's lock.
 
