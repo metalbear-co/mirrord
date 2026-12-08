@@ -1386,9 +1386,9 @@ pub(crate) enum CliError {
         .startup_error.message
     )]
     #[diagnostic(help(
-        "This error comes from the cluster, for example an admission policy that denies the \
-        agent pod, or an agent image that can't be pulled. Ask your cluster administrator to \
-        allow the mirrord agent.{GENERAL_HELP}"
+        "The operator got this error while it started the agent in the cluster. Causes include \
+        an admission policy that denies the agent pod, and an agent image that can't be pulled. \
+        If the error doesn't say how to fix it, ask your cluster administrator.{GENERAL_HELP}"
     ))]
     AgentStartupFailed {
         startup_error: SessionStartupError,
