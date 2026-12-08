@@ -1,21 +1,33 @@
 use std::{sync::Once, time::Duration};
 
-use kube::{client::ClientBuilder, Client, Config};
+use kube::{
+    client::{retry::RetryPolicy, ClientBuilder},
+    Client, Config,
+};
 use rstest::fixture;
-use tower::timeout::TimeoutLayer;
+use tower::{buffer::BufferLayer, retry::RetryLayer, timeout::TimeoutLayer};
 
 static CRYPTO_PROVIDER_INSTALLED: Once = Once::new();
 
-/// How long one API request of a [`KubeClient`] built from a [`Config`] may take to return its
-/// response head. The API server ends an ordinary request after a minute of its own, so one still
-/// unanswered then means the connection or the server is gone. Past the bound the request fails
-/// with an error: a plain call returns it to the test, which fails instead of being held until
-/// the runner kills it, while a [`Watcher`](crate::utils::watch::Watcher) wait logs it and
-/// retries with backoff, so such a wait is bounded only by a timeout of its own or by the runner.
+/// How long one attempt of an API request of a [`KubeClient`] built from a [`Config`] may take to
+/// return its response head. The API server ends an ordinary request after a minute of its own, so
+/// one still unanswered then means the connection or the server is gone. Past the bound the
+/// request fails with an error: a plain call returns it to the test, which fails instead of being
+/// held until the runner kills it, while a [`Watcher`](crate::utils::watch::Watcher) wait logs it
+/// and retries with backoff, so such a wait is bounded only by a timeout of its own or by the
+/// runner.
 ///
 /// The bound covers the response head only, so streams that stay open for the rest of the test
 /// (watches, logs with `follow`, exec and port-forward upgrades) are not cut by it. That is also
 /// why it is not [`Config::read_timeout`], which would cut them.
+///
+/// kube's retry of 429, 503 and 504 answers ([`Config::default_retry`]) runs outside the bound, so
+/// a call that keeps getting 503 for longer than a minute, such as while the operator restarts,
+/// still goes through once the server recovers, within the retry policy's budget. An attempt that
+/// gets no answer is an error, which that policy does not retry. kube's own retry sits inside any
+/// layer a [`ClientBuilder`] adds, so the client is built without it and the same retry is layered
+/// outside the bound, over a buffer: the retry clones the service it wraps, and kube's boxed stack
+/// is not `Clone`.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A kube [`Client`] bundled with the [`Config`] it was created from.
@@ -51,13 +63,29 @@ impl KubeClient {
     }
 }
 
-/// Builds the client with every request bounded by [`REQUEST_TIMEOUT`].
+/// Capacity of the buffer that makes the timed service cloneable for the retry, the one kube's
+/// own [`Client::new`] gives its buffer.
+const RETRY_BUFFER_CAPACITY: usize = 1024;
+
+/// Builds the client with every attempt of a request bounded by [`REQUEST_TIMEOUT`] and kube's
+/// retry, when `config` enables it, outside that bound.
+///
+/// The stored config keeps [`Config::default_retry`] as given, so clients rebuilt from it come out
+/// the same. Must run inside a Tokio runtime, which the buffer spawns its worker on.
 impl TryFrom<Config> for KubeClient {
     type Error = kube::Error;
 
     fn try_from(config: Config) -> Result<Self, Self::Error> {
-        let client = ClientBuilder::try_from(config.clone())?
+        let mut unretried = config.clone();
+        unretried.default_retry = false;
+        let client = ClientBuilder::try_from(unretried)?
             .with_layer(&TimeoutLayer::new(REQUEST_TIMEOUT))
+            .with_layer(&BufferLayer::new(RETRY_BUFFER_CAPACITY))
+            .with_layer(&tower::util::option_layer(
+                config
+                    .default_retry
+                    .then(|| RetryLayer::new(RetryPolicy::server_retry())),
+            ))
             .build();
         Ok(Self::new(client, config))
     }
