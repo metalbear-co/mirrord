@@ -416,7 +416,13 @@ queue splits stay active even though the preview's pods are gone. When a request
 environment's filter arrives, it is **held** while the pods start and answered by the preview
 once ready - the caller just sees a slower first response. Queue messages don't need holding at
 all: they wait in the environment's split queue/topic until the preview consumes them, so
-nothing is lost either way. With [Kafka branching](../sharing-the-cluster/queue-splitting/kafka.md#kafka-branching),
+nothing is lost either way. Temporal tasks for the preview wait in the operator, up to the
+[task buffer cap](../sharing-the-cluster/queue-splitting/temporal.md#task-buffer-cap) on
+operator `3.241.0` or later, and their Temporal timeouts keep running while the preview is idle.
+Once the preview's queue is at the cap, the split stops polling that task queue for that task
+kind, so the target's deployed worker gets none of those tasks either until the preview takes
+tasks again or ends.
+With [Kafka branching](../sharing-the-cluster/queue-splitting/kafka.md#kafka-branching),
 a message waiting on a branch topic the preview consumes starts the preview pods.
 
 While idle, `mirrord preview status` shows the environment as `idle (waiting for traffic)`,
@@ -531,7 +537,13 @@ queue lag (for example with KEDA) and sit at zero replicas until messages arrive
 consumer group are read from the workload's spec, and messages flow through the queue itself.
 Matching messages reach the preview pod right away; unmatched ones wait on the target's
 temporary queue and are consumed when the service scales back up, whose new pods start with the
-split configuration already applied.
+split configuration already applied. For Temporal, unmatched tasks wait in operator memory
+instead, and once they reach the
+[task buffer cap](../sharing-the-cluster/queue-splitting/temporal.md#task-buffer-cap)
+(operator `3.241.0` or later) the split stops polling that task queue for that task kind, the
+preview's matching tasks included, until the target takes tasks; another split on the same task
+queue keeps polling. With
+`operator.manageKedaScaledObjects` set, the split keeps the target at one replica.
 
 See [Autoscaled Targets with KEDA](../sharing-the-cluster/queue-splitting.md#autoscaled-targets-with-keda)
 to see how KEDA autoscaling works with queue splitting.
