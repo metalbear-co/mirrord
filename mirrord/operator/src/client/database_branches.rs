@@ -6,6 +6,7 @@ use std::{
 };
 
 use flate2::{Compression, write::GzEncoder};
+use futures::StreamExt;
 use k8s_openapi::ByteString;
 use kube::{
     Api, Resource, ResourceExt,
@@ -1399,8 +1400,6 @@ async fn await_settled(
 async fn settle_all<E>(
     waits: Vec<impl std::future::Future<Output = Result<Option<BranchDatabase>, E>>>,
 ) -> Result<Vec<Result<Option<BranchDatabase>, E>>, Box<BranchDatabase>> {
-    use futures::StreamExt;
-
     let mut results: Vec<_> = waits.iter().map(|_| None).collect();
     let mut pending: futures::stream::FuturesUnordered<_> = waits
         .into_iter()
