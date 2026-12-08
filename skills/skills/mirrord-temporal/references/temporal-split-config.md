@@ -72,7 +72,7 @@ After the last session against a target ends (and after `spec.ttl`), the operato
 
 In a config that also splits another queue type, the split waits for that queue up to `drainTimeout`, or with no cap when unset. Temporal polling resumes 60 seconds after it stopped when `drainTimeout` is unset; with `drainTimeout` over 60, once the deployed worker took the held tasks and no sooner than 60 seconds after the stop; with 60 or less the split ends first. Tasks the deployed worker has not taken when the split ends are dropped.
 
-The drain also waits up to about 30 seconds for the operator's polls in flight to end, so an idle split still stays that long after `spec.ttl` (or `drainTimeout`, if shorter). Tasks still held when the split is removed are dropped with a warning in the operator log naming the task queue, `drainTimeout: 0` included; Temporal schedules a dropped workflow task again when its timeout runs out, and a dropped activity task only if its retry policy allows another attempt.
+The drain also waits up to about 30 seconds for the operator's polls in flight to end, so an idle split still stays that long after `spec.ttl` (or `drainTimeout`, if shorter). A poll still in flight when the split is removed before its drain ends, or after polling resumed for another queue type, can still take a task that no worker gets until it times out. Tasks still held when the split is removed are dropped with a warning in the operator log naming the task queue, `drainTimeout: 0` included; Temporal schedules a dropped workflow task again when its timeout runs out, and a dropped activity task only if its retry policy allows another attempt.
 
 ## Full example
 
