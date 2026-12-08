@@ -245,6 +245,7 @@ Every service is checked first. If any check fails, the command exits non-zero a
 * a `MIRRORD_<SERVICE>_IMAGE` variable maps to two services, for example `user-auth-service` and `user_auth_service`
 * a previewed service has `target: none`, or a target that can't be found. `mirrord preview up` never prompts for one.
 * two previewed services have the same target in the same namespace
+* two previewed services share a [database branch](../sharing-the-cluster/db-branching.md#branches-defined-on-the-workload) and ask for it with different copy modes (mirrord `3.295.0` or later)
 * a `config_patch` is invalid, or requests a feature the operator doesn't support
 * a key of `migrations` names no `dbBranches` entry of the workload, or an entry whose database runs no migrations, or the workload has no `dbBranches` at all
 * `migrations` has no entry id and the workload doesn't have exactly one SQL entry
@@ -284,7 +285,7 @@ The `slug` mirrors the preview's key with a random suffix (for example `pr-myrep
 Keeping a random-suffix host across a replacement requires mirrord `3.274.0` or later and mirrord operator `3.221.0` or later; with an older operator or CLI every start gets a new suffix unless `operator.shareIngress.stableSlugs` is enabled.
 
 {% hint style="info" %}
-The preview URL works with any HTTP filter. A preview with a custom filter (a path filter, a different header, composed filters) additionally routes requests carrying the share link's injected baggage header, so its own filter keeps working for regular traffic while the link always reaches the preview.
+The preview URL works with any HTTP filter. A preview with a custom filter (a path filter, a different header, composed filters) additionally routes requests carrying the share link's injected baggage header, so its own filter keeps working for regular traffic while the link always reaches the preview. This requires mirrord `3.232.0` or later and mirrord operator `3.198.0` or later. Earlier operators give no preview URL to a preview with a custom filter.
 {% endhint %}
 
 ### How it works
