@@ -69,7 +69,9 @@ mirrord up init -o path/to/mirrord-up.yaml
 
 **Step 2:** Or write / edit `mirrord-up.yaml` by hand using only fields from the official docs (below).
 
-**Step 3:** Run from the directory that contains the file (or pass `-f`):
+**Step 3:** Validate a file you wrote or edited before you run it. If the mirrord MCP server is connected, call its `validate_config` tool with the complete file content, fix every issue it reports, and validate again until `issues` is empty. Otherwise nothing can check a `mirrord-up.yaml` before it runs, since `mirrord verify-config` reads only a `mirrord.json`: tell the user the file is not validated, and that the [mirrord MCP server](https://metalbear.com/mirrord/docs/using-mirrord-with-ai/mcp-server) validates it against the mirrord version they run.
+
+**Step 4:** Run from the directory that contains the file (or pass `-f`):
 
 ```bash
 mirrord up

@@ -1,0 +1,1 @@
+The mirrord plugin for Claude Code, Codex and Cursor now registers the `mirrord mcp` server, and the `mirrord-up` skill tells the agent to validate a `mirrord-up.yaml` with it before running `mirrord up`.
