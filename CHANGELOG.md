@@ -8,6 +8,86 @@ This project uses [*towncrier*](https://towncrier.readthedocs.io/) and the chang
 
 <!-- towncrier release notes start -->
 
+## [3.295.0](https://github.com/metalbear-co/mirrord/tree/3.295.0) - 2026-12-08
+
+
+### Added
+
+- A `mirrord up` service with a serverless target can set `target.tag_filter`
+  or `target.jq_filter` to run one local process for every task whose AWS Batch
+  job tags match. Each process starts with its task's environment, and with the
+  task's arguments appended to `run.command`, and it stops when its task ends.
+  A process that exits doesn't stop the other services. These services need the
+  operator, through `operator: true` in the up file or the global config, or
+  through an operator login. They run with `type: exec`, and can't be named by
+  `--debug`. Requires an operator that supports selecting serverless tasks by
+  AWS Batch job tags.
+- A task-driven `mirrord up` service can set `replace_task: true` to replace
+  the AWS Batch jobs it matches with local processes: a matching job that turns
+  on `MIRRORD_REMOTE_ADMISSION` doesn't run its own code, and ends with the
+  exit code of the local process started for it, `128` plus the signal's number
+  when a signal killed it, or `214` when the session was lost first, which
+  includes stopping `mirrord up`. `replace_task` needs `target.tag_filter` or
+  `target.jq_filter`. Requires an operator that supports replacing serverless
+  tasks.
+- Added DB branch `migrations` per service in `mirrord-up.yaml` and in
+  `feature.db_branches: { "entries": ..., "migrations": ... }`, where `copy` is
+  now optional.
+- Added `mirrord whoami -o json` and an expired-login error code.
+- Experimental: `mirrord up --debug <service>` also holds each .NET program the
+  service starts, such as the app under `dotnet run`, before any of its .NET
+  code runs, until an IDE attaches its debugger and releases it. This needs
+  .NET 5 or later. Every session, debugged or not, now also leaves the target's
+  .NET diagnostic-port variables out of the local program's environment:
+  `DOTNET_DiagnosticPorts`, `COMPlus_DiagnosticPorts` and both spellings of
+  `DefaultDiagnosticPortSuspend`. They name sockets inside the pod, and one
+  that says `suspend` could keep a local .NET program paused. A value you set
+  locally, in an env file or in `env.override` still applies.
+- Show a held Temporal task queue in `mirrord queues status` and the TUI, and
+  warn about it at session start (requires operator 3.243.0).
+- `mirrord up` run with `MIRRORD_PROGRESS_MODE=json` now reports every
+  service's startup progress as JSON lines too, so an IDE reads each service's
+  steps the way it reads them from `mirrord exec`.
+- mirrord preview commands work through an SSO login
+
+
+### Changed
+
+- On macOS, mirrord no longer patches `/usr/sbin/networksetup`,
+  `/usr/bin/pbcopy`, `/usr/bin/pbpaste`, `/usr/bin/codesign`,
+  `/usr/sbin/kextstat`, `/usr/bin/kmutil` and `/usr/bin/profiles` by default.
+  They are added to the default `skip_sip` list.
+- With a multi-cluster mirrord Operator, the primary cluster's operator retries
+  the connects it makes for your session to each cluster's operator as your
+  `startup_retry` config says, within limits of its own. This needs an operator
+  release that reads the setting.
+
+
+### Fixed
+
+- Fixed `mirrord up --debug` on Windows ending a native program about a second
+  after Visual Studio's debugger attached to it, with `expected one suspension
+  before resume, got 2`.
+- On macOS, `mirrord exec` waits at most 15 seconds for an answer to the
+  Rosetta fallback report prompt, then continues without sending the report.
+  Sessions that use the mirrord operator don't show the prompt. `mirrord
+  diagnose sip-report` still sends the report at any time.
+- Suggest checking Kubernetes RBAC permissions when mirrord cannot find the
+  operator.
+- The description of the preview session's `status.shareHost` field now says
+  that the operator gives a preview a share host whatever its HTTP filter, as
+  it has since operator `3.198.0`, instead of saying that a preview with a
+  custom HTTP filter gets none.
+- `mirrord preview up` and `mirrord preview sync` refuse services that ask for
+  one shared DB branch with different copy modes, before replacing any preview.
+- `mirrord up` applies the global `operator` setting to its services before it
+  checks them, as their sessions do. A service that sets no `operator` of its
+  own no longer counts the operator as optional when the global config requires
+  it, and no longer uses it when the global config turns it off.
+- `mirrord up` keeps each service on the kube context that is current when it
+  starts, so switching the current context while it runs no longer moves
+  reconnects, or sessions started later, to another cluster.
+
 ## [3.294.0](https://github.com/metalbear-co/mirrord/tree/3.294.0) - 2026-12-03
 
 
