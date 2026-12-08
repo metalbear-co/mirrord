@@ -238,16 +238,18 @@ async fn read_share_link(
 const STARTUP_ERROR_READ_INTERVAL: Duration = Duration::from_secs(3);
 
 /// Runs the protocol handshake with the agent, and, through an operator that serves it, tells
-/// the user why the operator can't start the agent while the handshake waits.
+/// the user why the operator can't start or connect to the agent while the handshake waits.
 ///
 /// The operator keeps retrying an agent that fails to start, such as an agent pod that an
-/// admission policy denies, and the handshake only waits for an agent, so without this the user
-/// sees nothing until the handshake times out, and then only the timeout. So the CLI reads the
-/// session's latest start-up error every [`STARTUP_ERROR_READ_INTERVAL`] while the handshake
-/// runs, and shows it once for each failing agent target.
+/// admission policy denies, or that it fails to connect to, and the handshake only waits for an
+/// agent, so without this the user sees nothing until the handshake times out, and then only the
+/// timeout. So the CLI reads the session's latest start-up error every
+/// [`STARTUP_ERROR_READ_INTERVAL`] while the handshake runs, and shows it once for each failing
+/// agent target.
 ///
-/// The CLI keeps the error until a read finds none, which means that the operator cleared it,
-/// such as after an agent started. A failed read says nothing either way, so the CLI keeps the
+/// The CLI keeps the error until a read finds none. The operator usually serves none because it
+/// cleared the error, such as after an agent loaded, and a read that finds none is the only
+/// signal the CLI gets for that. A failed read says nothing either way, so the CLI keeps the
 /// error it has. When the handshake fails, one more read decides whether the session still has
 /// an error, and only a failed read falls back to the kept one. When the CLI has an error, it fails
 /// with [`CliError::AgentStartupFailed`]. That error shows the operator's error first, because
@@ -304,7 +306,8 @@ async fn connect_client(
                 Ok(Some(error)) => {
                     if shown_targets.insert(error.target.clone()) {
                         progress.warning(&format!(
-                            "The operator couldn't start the agent for {}, and keeps trying: {}",
+                            "The operator couldn't start or connect to the agent for {}, and \
+                            keeps trying: {}",
                             error.target, error.message
                         ));
                     }
@@ -322,8 +325,8 @@ async fn connect_client(
     };
 
     // The operator keeps serving the session for a while after its last connection closes, so a
-    // last read can still find an error that came after the latest periodic one, or find that
-    // the operator cleared it.
+    // last read can still find an error that came after the latest periodic one, or find none
+    // after the operator cleared it.
     let Some(startup_error) = reader.read().await.unwrap_or(latest_error) else {
         return Err(handshake_error.into());
     };

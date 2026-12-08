@@ -385,8 +385,9 @@ impl SessionShareReader {
 /// while its handshake waits, so a read that hangs longer only delays the next one.
 const STARTUP_ERROR_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Reads why the operator couldn't start a session's agents, as the operator serves it to the
-/// session's owner in [`Session::startup_error`](crate::crd::Session::startup_error).
+/// Reads why the operator couldn't start a session's agents or connect to them, as the operator
+/// serves it to the session's owner in
+/// [`Session::startup_error`](crate::crd::Session::startup_error).
 ///
 /// It reads the same namespaced `sessions` view as [`SessionShareReader`], but every read is best
 /// effort: the error only explains a start-up that is already failing, so
@@ -420,13 +421,17 @@ impl SessionStartupErrorReader {
         })
     }
 
-    /// Reads the session's start-up error. `Ok(None)` when the operator has none for the
-    /// session, such as before an agent failed to start, or after an agent started. Callers
-    /// should tell this apart from a failed read, because only a successful read shows that the
-    /// operator cleared an error that an earlier read found.
+    /// Reads the session's start-up error. `Ok(None)` when the operator serves no error for the
+    /// session. That is usually because there is none, such as before an agent failed to start,
+    /// or because the operator cleared it after an agent loaded. It also covers a session that
+    /// the operator doesn't keep errors for, or no longer keeps them for, and a read that the
+    /// operator doesn't treat as the session owner's. Callers should tell `Ok(None)` apart from a
+    /// failed read, because only a successful read can show that an error an earlier read found
+    /// is gone.
     ///
-    /// A failed read is logged at debug and nothing more, because it only leaves the CLI without
-    /// an explanation for a start-up that is already failing.
+    /// A failed read is logged at debug, and the caller decides what it means. It never fails
+    /// the session, because it only leaves the CLI without an explanation for a start-up that is
+    /// already failing.
     #[tracing::instrument(
         level = Level::TRACE,
         skip(self),
@@ -447,8 +452,8 @@ impl SessionStartupErrorReader {
 /// the read didn't say whether the session still has a start-up error.
 #[derive(Debug, Error)]
 pub enum SessionStartupErrorReadError {
-    /// The cluster or the operator answered the read with an error, such as for a session that the
-    /// operator doesn't serve yet (404), or roles without `get` on `sessions` (403).
+    /// The read failed, such as for a session that the operator doesn't serve yet (404), roles
+    /// without `get` on `sessions` (403), or a connection to the cluster that failed.
     #[error("failed to read the session's start-up error: {0}")]
     Kube(#[from] kube::Error),
 

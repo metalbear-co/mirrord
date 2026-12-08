@@ -625,10 +625,10 @@ pub struct Session {
     /// view of the session, such as [`MirrordOperatorStatus::sessions`] and the `sessions` list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share: Option<SessionShare>,
-    /// Why the operator couldn't start this session's agents: the latest error since the last
-    /// time an agent loaded for the session. Each failed start replaces the one before, because
-    /// the latest failure is the one that still keeps the session from starting. Absent once an
-    /// agent loads.
+    /// Why the operator couldn't start this session's agents or connect to them: the latest
+    /// error since the last time an agent loaded for the session. Each failure replaces the one
+    /// before, because the latest failure is the one that still keeps the session from starting.
+    /// Absent once an agent loads.
     ///
     /// Only a `get` of one session by its owner carries it, because the error can name cluster
     /// objects and policies. The operator leaves it out of every other view of the session, such
@@ -689,8 +689,8 @@ pub struct SessionShare {
     pub entry_port: u16,
 }
 
-/// Why the operator couldn't start an agent for a session, as it serves it to the session's owner
-/// in [`Session::startup_error`].
+/// Why the operator couldn't start or connect to an agent for a session, as it serves it to the
+/// session's owner in [`Session::startup_error`].
 ///
 /// The operator retries a failed agent without telling the client, and the client's handshake
 /// waits for an agent without a reason, so the session's owner reads it from the session
@@ -701,8 +701,8 @@ pub struct SessionStartupError {
     /// The agent target the error is about, as the operator names it, for example
     /// `pod/<namespace>/<pod>/<container>`.
     pub target: String,
-    /// Why one start of that agent failed, such as the API server's reason for denying the agent
-    /// pod.
+    /// Why one start of that agent, or one connection to it, failed, such as the API server's
+    /// reason for denying the agent pod.
     pub message: String,
 }
 
