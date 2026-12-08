@@ -43,7 +43,9 @@ Sessions that share a ready branch can set different migrations at the same time
 
 When its own run doesn't finish within the session's timeout, the session fails. The error says when another session replaced its migrations; otherwise it says that, from operator `3.242.0`, the run also waits for an earlier Job on the branch. That timeout is the largest `creation_timeout_secs` among the session's branches, counted again for each branch.
 
-A branch that is still being created fails as a whole when the migration run that completes its creation fails. Every session on it then fails with that run's error. A tool can record the failed migration on the database, as Flyway does for a migration it runs outside a transaction, and then fail every later run that reaches it. So fix the migrations, delete the branch with `mirrord db-branches destroy`, and start the sessions again.
+A branch that is still being created fails as a whole when the migration run that completes its creation fails. So does a ready branch whose database pod is replaced while a session's migrations still run, when that run fails. Every session on the branch then fails with that run's error.
+
+A tool can record the failed migration on the database, as Flyway does for a migration it runs outside a transaction, and then fail every later run that reaches it. So fix the migrations, delete the branch with `mirrord db-branches destroy`, and start the sessions again.
 
 From operator `3.242.0`, a branch also runs one migration Job at a time. A new set waits up to 10 minutes for the previous Job to finish instead of failing on the migration tool's lock.
 
@@ -326,7 +328,7 @@ A failed migration aborts your session, and the error mirrord prints is the Job'
 - The branch resource records the outcome: `kubectl get branchdatabases -n <namespace>` and look at `status.migrations` (phase, and the error text on failure).
 - The Jobs are named `mirrord-migrations-<branch-uid>-<generation>`; `kubectl logs job/<name>` shows the full run, including successful ones.
 
-Failures you may hit: a migration with a SQL error (fix the file and start again, after destroying a branch that failed while being created), an edited already-applied Flyway file or Liquibase changeset on a reused branch (checksum conflict - fails your session only), an image rejected by the admin's `allowedImages` list, an image that can't be pulled, a `DATABASECHANGELOGLOCK` row left held by an interrupted Liquibase migration, or a `container` migration whose `connection` variables the operator cannot redirect (see [The Job runs with your app's environment](#the-job-runs-with-your-apps-environment)).
+Failures you may hit: a migration with a SQL error (fix the file and start again, after destroying a branch that failed as a whole), an edited already-applied Flyway file or Liquibase changeset on a reused branch (checksum conflict - fails your session only), an image rejected by the admin's `allowedImages` list, an image that can't be pulled, a `DATABASECHANGELOGLOCK` row left held by an interrupted Liquibase migration, or a `container` migration whose `connection` variables the operator cannot redirect (see [The Job runs with your app's environment](#the-job-runs-with-your-apps-environment)).
 
 ## Restricting migration images
 

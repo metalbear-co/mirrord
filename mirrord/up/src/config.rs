@@ -778,9 +778,9 @@ pub struct ServiceConfig {
     /// without `dbBranches` stop `mirrord up`, `mirrord preview up` and `mirrord preview sync`
     /// before any service starts. The entry must set `name`, the database the migrations run
     /// against. Services that share a branch start together and can set different migrations,
-    /// and each session waits for a run of its own. While the branch is still being created, a
-    /// failure of the migration run that completes its creation fails every service on it. A
-    /// `config_patch` that sets `feature.db_branches` to `"*"` or a list of entry ids gets
+    /// and each session waits for a run of its own. A failed run fails every service on the
+    /// branch when it is the run that completes the branch's creation, or when the branch's
+    /// database pod was replaced while it ran. A `config_patch` that sets `feature.db_branches` to `"*"` or a list of entry ids gets
     /// these migrations too. Ignored, with a message, when the service requests no DB
     /// branches, when its `config_patch` defines `feature.db_branches` inline, and when the
     /// request sets `migrations` itself.
