@@ -779,11 +779,11 @@ pub struct ServiceConfig {
     /// before any service starts. The entry must set `name`, the database the migrations run
     /// against. Services that share a branch start together and can set different migrations,
     /// and each session waits for a run of its own. A failed run fails every service on the
-    /// branch when it is the run that completes the branch's creation, or when the branch's
-    /// database pod was replaced while it ran. A `config_patch` that sets `feature.db_branches` to `"*"` or a list of entry ids gets
-    /// these migrations too. Ignored, with a message, when the service requests no DB
-    /// branches, when its `config_patch` defines `feature.db_branches` inline, and when the
-    /// request sets `migrations` itself.
+    /// branch when it is the run that completes the branch's creation, or when it runs across a
+    /// replacement of the branch's database pod. A `config_patch` that sets
+    /// `feature.db_branches` to `"*"` or a list of entry ids gets these migrations too. Ignored,
+    /// with a message, when the service requests no DB branches, when its `config_patch` defines
+    /// `feature.db_branches` inline, and when the request sets `migrations` itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-mirrord-plan" = mirrord_config::plan::Plan::Team))]
     pub(crate) migrations: Option<SplitConfigMigrations>,
