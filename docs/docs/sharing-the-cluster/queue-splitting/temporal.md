@@ -22,11 +22,15 @@ Temporal has no native way to "split" a task queue, so the mirrord operator does
 
 ![Temporal queue splitting full system flow](../../.gitbook/assets/temporal-full-flow.svg)
 
-When a Temporal splitting session starts, the operator starts polling the real task queue itself, buffering the tasks it receives in memory. It then patches the deployed worker to poll a **main virtual task queue** instead of the real one, and to talk to an operator-hosted Temporal proxy instead of the real Temporal frontend. The proxy serves polls for the virtual queues from the buffered tasks, while forwarding everything else (task completions, heartbeats, and so on) to the real frontend unchanged.
+When a Temporal splitting session starts, the operator starts polling the real task queue itself, buffering the tasks it receives in memory. It then patches the deployed worker to poll a **main virtual task queue** instead of the real one, and to talk to an operator-hosted Temporal proxy instead of the real Temporal frontend. The proxy serves polls for the virtual queues from the buffered tasks, while forwarding everything else (task completions, heartbeats, and so on) to the real frontend.
 
 Each user who starts a session gets their own **session virtual task queue**. The operator evaluates the user's filter against each task and routes matching tasks to that user's session queue; everything else goes to the main virtual queue that the deployed worker reads. If a session ends with tasks still buffered for it, those tasks move to the main queue for the deployed worker. A split resumed after an operator restart routes a session's matching tasks to the main queue until the session re-attaches.
 
 If two users' filters both match the same task, only one of them gets it: the task goes to whichever of those sessions started most recently.
+
+An app whose Temporal client reads the same address and task queue settings as its worker sends its workflow starts, schedules, standalone activities and activity option updates through the proxy, with its virtual queue in them. With mirrord operator `3.242.0` or later, the proxy puts the real task queue in place of a running split's virtual queue in those requests, so the work runs on the real task queue and the filters route it like any other task. Such a workflow start does not use eager start: its first task goes through the filters too. With an earlier operator, have your client name the real task queue in those requests.
+
+Schedules, workflows and activities that were put on a virtual task queue (a `mirrord-` name, or one rendered from `tmpNameTemplate`) stay on it. An earlier operator leaves them there, and so can an update sent right after the operator restarts, before the split is back, or from a pod that outlives its split. Update those schedules and activity options to the real task queue by hand, and terminate those workflows and start them again.
 
 The operator applies the filter to each task, not to each workflow. A `workflow_id` filter matches the workflow tasks and the activity tasks of a workflow, because both carry the workflow ID. An `activity_type` filter matches activity tasks only, so the workflow tasks of the same workflow go to the deployed worker.
 
