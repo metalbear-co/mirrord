@@ -1718,18 +1718,6 @@ where
                 .map(|(id, params)| (id.clone(), params.spec.connection_source.clone()))
                 .collect();
 
-            // A reused branch that already has migrations, joined by a session that specified none,
-            // silently inherits whatever schema the previous session applied. Flag it so the
-            // mismatch is visible.
-            for (name, branch) in &existing.ready {
-                if !desired_migrations.contains_key(name) && branch.spec.migrations.is_some() {
-                    subtask.warning(&format!(
-                        "Reusing database branch {name} for id {}, which has migrations applied, but this session didn't specify any.",
-                        branch.spec.id
-                    ));
-                }
-            }
-
             create_params.retain(|name, _| {
                 !existing.ready.contains_key(name) && !existing.pending.contains_key(name)
             });
@@ -1768,6 +1756,24 @@ where
                     ) {
                         subtask.warning(&warning);
                     }
+                }
+            }
+
+            // A reused branch that already has migrations, joined by a session that specified none,
+            // silently inherits whatever schema the branch's runs left. Flag it on every reuse
+            // path so the mismatch is visible.
+            for (name, branch) in existing
+                .ready
+                .iter()
+                .chain(waited_branches.iter())
+                .chain(conflict_reused_branches.iter())
+            {
+                if desired_migrations.contains_key(name) {
+                    continue;
+                }
+                if let Some(warning) = database_branches::inherited_migrations_warning(name, branch)
+                {
+                    subtask.warning(&warning);
                 }
             }
 

@@ -25,6 +25,8 @@ Minimum versions per capability:
 | Image-native Flyway (`locations`), `container` flavor | `3.238.0` | `3.187.0` | `3.187.0` |
 | Inherited target environment (`container` flavor) | `3.238.0` | `3.191.0` | `3.191.0` |
 | Liquibase migrations (`liquibase` flavor) | `3.257.0` | `3.207.0` | `3.207.0` |
+| Each session waits for its own migrations on a shared ready branch | `3.295.0` | `3.182.0` | `3.182.0` |
+| One migration Job at a time per branch | `3.230.0` | `3.242.0` | `3.242.0` |
 {% endhint %}
 
 ## How it works
@@ -35,9 +37,27 @@ When your session starts a branch whose config has `migrations`:
 2. Once the branch database accepts connections, the operator runs your migrations as a one-shot Kubernetes Job next to it. The Job connects to the branch - never to the source database - using the branch's own admin credentials.
 3. The branch becomes ready only after the Job succeeds, and your session starts against the fully migrated branch. If the Job fails, your session aborts and mirrord prints the Job's log output, so your app never runs against a half-migrated schema.
 
-When a session reuses an existing branch with a changed migration set, the operator runs a new Job for the delta. A migration that conflicts with one already applied (for example, an edited already-applied Flyway file or Liquibase changeset) fails your session only; the branch stays usable for other sessions.
+When a session reuses an existing branch with a changed migration set, the operator runs a new Job for the delta. A migration that conflicts with one already applied (for example, an edited already-applied Flyway file or Liquibase changeset) fails your session only; the branch stays usable for other sessions. With an operator older than `3.242.0`, the failed set fails the whole branch once its database pod is replaced (below).
 
-Two sessions that start on one branch at the same time with different migrations don't each get their own. While one session's Job runs, the other can replace the migration set, and then a session can start with the other's migrations instead of its own, or fail with the other's error. Give sessions that share a branch the same migrations, or start them one after another.
+Sessions that share a ready branch can set different migrations at the same time. Each session waits for the result of its own migrations, from mirrord CLI `3.295.0`. When the run that finishes ran another session's migrations, the session sets its own again, prints a line saying so, and waits for that run.
+
+When its own run doesn't finish within the session's timeout, the session fails. The error says when another session replaced its migrations; otherwise it says that, from operator `3.242.0`, the run also waits for an earlier Job on the branch. That timeout is the largest `creation_timeout_secs` among the session's branches, counted again for each branch.
+
+A failed migration run fails the whole branch in these cases:
+
+* The run that completes the branch's creation fails.
+* The branch's database pod is replaced, and a run fails that was still going when the pod went, or that a session set before the new pod was ready.
+* With an operator older than `3.242.0`, the branch's database pod is replaced after a set had already failed on it.
+
+Sessions still waiting for the branch, and every later session on it, then fail with that run's error. Sessions already running on a ready branch keep running and aren't told, and lose the branch when its TTL runs out.
+
+A failed branch stays failed: fix the migrations if their own error failed the run, delete the branch with `mirrord db-branches destroy`, and start the sessions again. The operator runs no more migrations on it, since a tool can record the failed migration on the database and then fail every later run that reaches it. Flyway does that for a migration it runs outside a transaction.
+
+From operator `3.242.0`, a branch also runs one migration Job at a time. A new set waits up to 10 minutes for the previous Job to finish instead of failing on the migration tool's lock.
+
+A failed run keeps the migrations it applied before the one that failed, since Flyway and Liquibase commit each migration on its own. A `container` run keeps whatever its command committed. The sets that run after it start from there.
+
+With an older mirrord CLI, a session can take another session's run as its own. It then starts with the other's migrations instead of its own, or fails with the other's error. Give sessions on older CLIs that share a branch the same migrations, or start them one after another.
 
 The `flavor` field selects what the Job runs. Pick by where your migrations live:
 
@@ -314,7 +334,7 @@ A failed migration aborts your session, and the error mirrord prints is the Job'
 - The branch resource records the outcome: `kubectl get branchdatabases -n <namespace>` and look at `status.migrations` (phase, and the error text on failure).
 - The Jobs are named `mirrord-migrations-<branch-uid>-<generation>`; `kubectl logs job/<name>` shows the full run, including successful ones.
 
-Failures you may hit: a migration with a SQL error (fix the file; a fresh session re-runs it), an edited already-applied Flyway file or Liquibase changeset on a reused branch (checksum conflict - fails your session only), an image rejected by the admin's `allowedImages` list, an image that can't be pulled, a `DATABASECHANGELOGLOCK` row left held by an interrupted Liquibase migration, or a `container` migration whose `connection` variables the operator cannot redirect (see [The Job runs with your app's environment](#the-job-runs-with-your-apps-environment)).
+Failures you may hit: a migration with a SQL error (fix the file and start again, after destroying a branch that failed as a whole), an edited already-applied Flyway file or Liquibase changeset on a reused branch (checksum conflict - fails your session only), an image rejected by the admin's `allowedImages` list, an image that can't be pulled, a `DATABASECHANGELOGLOCK` row left held by an interrupted Liquibase migration, or a `container` migration whose `connection` variables the operator cannot redirect (see [The Job runs with your app's environment](#the-job-runs-with-your-apps-environment)).
 
 ## Restricting migration images
 
