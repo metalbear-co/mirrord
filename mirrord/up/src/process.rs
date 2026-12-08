@@ -1480,11 +1480,7 @@ async fn forward_output(
                 );
                 let Forwarded::SessionStdout(session) = &forwarded else {
                     let Some(slot) = error_slot else {
-                        if matches!(forwarded, Forwarded::InstanceStderr { .. }) {
-                            printer.print(&session_line_event(&name, &line));
-                        } else {
-                            output(&line);
-                        }
+                        output(&line);
                         continue;
                     };
                     let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2020,6 +2016,43 @@ mod output_tests {
             printed, expected,
             "text output passes each line on as it was, behind the service's name"
         );
+    }
+
+    #[tokio::test]
+    async fn task_stderr_reports_every_line_on_its_original_stream() {
+        let stderr = include_str!("testdata/output/stderr-error-last.txt");
+        let (printer, printed) = Printer::captured(OutputFormat::Json);
+        let (closing, _closed) = oneshot::channel();
+        forward_output(
+            stderr.as_bytes(),
+            Arc::from("api/task"),
+            printer,
+            Forwarded::InstanceStderr {
+                _closing: Arc::new(closing),
+            },
+        )
+        .await;
+
+        let printed = printed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let actual: Vec<Value> = printed
+            .iter()
+            .map(|event| serde_json::from_str(&event.line).expect("a JSON event"))
+            .collect();
+        let expected: Vec<_> = stderr
+            .lines()
+            .map(|line| {
+                serde_json::json!({
+                    "type": "output",
+                    "service": "api/task",
+                    "source": "session",
+                    "stream": "stderr",
+                    "line": line,
+                })
+            })
+            .collect();
+        assert_eq!(actual, expected, "task errors stay visible on stderr");
     }
 
     /// What forwarding a session's stderr kept as its final error.
