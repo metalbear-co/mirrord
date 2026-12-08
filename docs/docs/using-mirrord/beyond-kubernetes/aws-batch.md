@@ -348,6 +348,7 @@ The bootstrap prints only its errors by default. With `MIRRORD_LOG=warn` in the 
 | Symptom | Likely cause |
 | --- | --- |
 | mirrord waits, and no job matches | The job's tags don't match the filters, the job's bootstrap is older than TODO-OPERATOR-VERSION, the Operator's role lacks `batch:DescribeJobs` ([Let the Operator read job tags](#let-the-operator-read-job-tags)), or the job sets `MIRRORD_REMOTE_SERVICE_REPLICA`, which replaces the ECS task ARN that the Operator ties the job's tags to. |
+| With `replace_task`, no job matches while many jobs start at once, for example the children of a large array job | AWS slows down the Operator's reads of the jobs' tags, and a job's admission deadline passes before the Operator knows its tags. The job then runs its own code. Raise `MIRRORD_REMOTE_ADMISSION_TIMEOUT` in the job definition. |
 | A matched job runs its own code with `replace_task` | The job definition doesn't set `MIRRORD_REMOTE_ADMISSION`, or the job started before `mirrord up`. |
 | `mirrord up` says that the Operator's answer didn't reach a matched job within `MIRRORD_REMOTE_ADMISSION_TIMEOUT` | The job took the time to reach the Operator, and its admission deadline passed first. Raise `MIRRORD_REMOTE_ADMISSION_TIMEOUT` in the job definition. |
 | `Read-only file system` or `Permission denied` under `/tmp` | The application container has no writable `/tmp` ([Prerequisites](#prerequisites)). |
