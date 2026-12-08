@@ -793,7 +793,7 @@
           "uniqueItems": true
         },
         "migrations": {
-          "description": "Migrations that replace those of the service's DB branches, keyed by the id of the\n`dbBranches` entry on the workload's `MirrordSplitConfig`. Each value takes the shape of\n[`feature.db_branches[].migrations`](https://metalbear.com/mirrord/docs/config/options#feature-db_branches-sql-migrations),\nin any flavor, and a relative `path` is resolved against the directory that contains\n`mirrord-up.yaml`. Entries without a key here keep their own `migrations`. For example:\n\n```yaml\nmigrations:\n  orders-pg:\n    flavor: flyway\n    path: ./migrations\n```\n\nWhen the workload has exactly one SQL entry, the value can be the migrations object\nitself, without the entry id. A key that names no entry of the workload, an entry whose\ndatabase runs no migrations, a `path` that can't be uploaded, or `migrations` on a workload\nwithout `dbBranches` stop `mirrord up`, `mirrord preview up` and `mirrord preview sync`\nbefore any service starts. The entry must set `name`, the database the migrations run\nagainst. Give services that share a branch the same migrations: they start together, and\none session can then end up with another's migrations, or fail with its error. A\n`config_patch` that sets `feature.db_branches` to `\"*\"` or a list of entry ids gets them\ntoo. Ignored, with a message, when the service requests no DB\nbranches, when its `config_patch` defines `feature.db_branches` inline, and when the\nrequest sets `migrations` itself.",
+          "description": "Migrations that replace those of the service's DB branches, keyed by the id of the\n`dbBranches` entry on the workload's `MirrordSplitConfig`. Each value takes the shape of\n[`feature.db_branches[].migrations`](https://metalbear.com/mirrord/docs/config/options#feature-db_branches-sql-migrations),\nin any flavor, and a relative `path` is resolved against the directory that contains\n`mirrord-up.yaml`. Entries without a key here keep their own `migrations`. For example:\n\n```yaml\nmigrations:\n  orders-pg:\n    flavor: flyway\n    path: ./migrations\n```\n\nWhen the workload has exactly one SQL entry, the value can be the migrations object\nitself, without the entry id. A key that names no entry of the workload, an entry whose\ndatabase runs no migrations, a `path` that can't be uploaded, or `migrations` on a workload\nwithout `dbBranches` stop `mirrord up`, `mirrord preview up` and `mirrord preview sync`\nbefore any service starts. The entry must set `name`, the database the migrations run\nagainst. Services that share a branch start together and can set different migrations,\nand each session waits for a run of its own. A failed run fails the whole branch, and every\nservice still waiting for it, when it is the run that completes the branch's creation or a\nrun that was going, or set, while the branch's database pod was being replaced. With an\noperator older than `3.242.0`, a set that had already failed does so too once that pod is\nreplaced. A `config_patch` that sets\n`feature.db_branches` to `\"*\"` or a list of entry ids gets these migrations too. Ignored,\nwith a message, when the service requests no DB branches, when its `config_patch` defines\n`feature.db_branches` inline, and when the request sets `migrations` itself.",
           "anyOf": [
             {
               "$ref": "#/$defs/SplitConfigMigrations"
@@ -815,6 +815,11 @@
             }
           ],
           "x-mirrord-plan": "team"
+        },
+        "replace_task": {
+          "description": "Replaces the serverless tasks that `target.tag_filter` or `target.jq_filter` match with\nlocal processes: a matching task doesn't run its own code, and ends with the exit code of\nthe local process started for it. Only tasks that start while `mirrord up` runs, and that\nset `MIRRORD_REMOTE_ADMISSION`, are replaced. For example:\n\n```yaml\ntarget:\n  path: serverless/report-generator\n  tag_filter:\n    company_id: \"^1234$\"\nreplace_task: true\n```\n\nA task ends with the local process's exit code, `128 + <signal>` when a signal killed it,\nor 214 when the session was lost before the local process exited, which includes stopping\n`mirrord up`. Needs `target.tag_filter` or `target.jq_filter`, and `common.operator: true`.\nDefaults to `false`.",
+          "type": "boolean",
+          "x-mirrord-plan": "enterprise"
         },
         "run": {
           "description": "How to launch the service's local process.",
@@ -892,6 +897,14 @@
       "description": "The target workload of a service.",
       "type": "object",
       "properties": {
+        "jq_filter": {
+          "description": "Makes the service task-driven, as `tag_filter` does, with a jq program run on\n`{\"tags\": {\"<name>\": \"<value>\", ...}}`, the tags of a task's AWS Batch job. A task matches\nwhen the program outputs `true`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-mirrord-plan": "enterprise"
+        },
         "namespace": {
           "description": "Namespace of the target workload. Defaults to the namespace of the kube context.\n\nFor a serverless target, the environment of its service in sessions-manager, `default`\nwhen not set.",
           "type": [
@@ -912,6 +925,17 @@
               "type": "string"
             }
           ]
+        },
+        "tag_filter": {
+          "description": "Makes the service task-driven: instead of one local process, `mirrord up` starts one for\nevery task of a serverless `path` whose AWS Batch job tags match, each with that task's\nenvironment and arguments. A mapping of tag names to regexes, all of which a task's tags\nmust match. For example:\n\n```yaml\ntarget:\n  path: serverless/report-generator\n  tag_filter:\n    company_id: \"^1234$\"\n```\n\nEach local process gets the task's arguments appended to `run.command`, and is stopped\nwhen its task ends. A local process exiting doesn't stop the other services. Combined with\n`jq_filter`, a task must match both. Needs `common.operator: true`, and can't be named by\n`mirrord up --debug`.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          },
+          "x-mirrord-plan": "enterprise"
         }
       },
       "additionalProperties": false

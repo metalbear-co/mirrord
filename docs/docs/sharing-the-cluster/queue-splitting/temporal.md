@@ -22,11 +22,15 @@ Temporal has no native way to "split" a task queue, so the mirrord operator does
 
 ![Temporal queue splitting full system flow](../../.gitbook/assets/temporal-full-flow.svg)
 
-When a Temporal splitting session starts, the operator starts polling the real task queue itself, buffering the tasks it receives in memory. It then patches the deployed worker to poll a **main virtual task queue** instead of the real one, and to talk to an operator-hosted Temporal proxy instead of the real Temporal frontend. The proxy serves polls for the virtual queues from the buffered tasks, while forwarding everything else (task completions, heartbeats, and so on) to the real frontend unchanged.
+When a Temporal splitting session starts, the operator starts polling the real task queue itself, buffering the tasks it receives in memory. It then patches the deployed worker to poll a **main virtual task queue** instead of the real one, and to talk to an operator-hosted Temporal proxy instead of the real Temporal frontend. The proxy serves polls for the virtual queues from the buffered tasks, while forwarding everything else (task completions, heartbeats, and so on) to the real frontend.
 
-Each user who starts a session gets their own **session virtual task queue**. The operator evaluates the user's filter against each task and routes matching tasks to that user's session queue; everything else goes to the main virtual queue that the deployed worker reads. If a session ends with tasks still buffered for it, those tasks overflow back to the main queue so they are not lost.
+Each user who starts a session gets their own **session virtual task queue**. The operator evaluates the user's filter against each task and routes matching tasks to that user's session queue; everything else goes to the main virtual queue that the deployed worker reads. If a session ends with tasks still buffered for it, those tasks move to the main queue for the deployed worker. A split resumed after an operator restart routes a session's matching tasks to the main queue until the session re-attaches.
 
 If two users' filters both match the same task, only one of them gets it: the task goes to whichever of those sessions started most recently.
+
+An app whose Temporal client reads the same address and task queue settings as its worker sends its workflow starts, schedules, standalone activities and activity option updates through the proxy, with its virtual queue in them. With mirrord operator `3.242.0` or later, the proxy puts the real task queue in place of a running split's virtual queue in those requests, so the work runs on the real task queue and the filters route it like any other task. Such a workflow start does not use eager start: its first task goes through the filters too. With an earlier operator, have your client name the real task queue in those requests.
+
+Schedules, workflows and activities that were put on a virtual task queue (a `mirrord-` name, or one rendered from `tmpNameTemplate`) stay on it. An earlier operator leaves them there, and so can an update sent right after the operator restarts, before the split is back, or from a pod that outlives its split. Update those schedules and activity options to the real task queue by hand, and terminate those workflows and start them again.
 
 The operator applies the filter to each task, not to each workflow. A `workflow_id` filter matches the workflow tasks and the activity tasks of a workflow, because both carry the workflow ID. An `activity_type` filter matches activity tasks only, so the workflow tasks of the same workflow go to the deployed worker.
 
@@ -198,7 +202,7 @@ Each entry in the `spec.queues` list describes a Temporal task queue consumed by
 
 Temporal-specific options live in a `MirrordPropertyList` referenced by the queue's `queueConfig`:
 
-* `max_buffered_tasks` - the maximum number of tasks the operator buffers per virtual task queue. When the limit is reached, a session queue overflows to the main queue. Set to a positive integer to cap buffering; omit it (or set `0`) for unlimited buffering.
+* `max_buffered_tasks` - the maximum number of workflow tasks and, separately, activity tasks the operator buffers per virtual task queue. Operator `3.241.0` or later buffers 128 of each when the key is omitted, and when the queue has no `queueConfig` at all, as in the example above. Set a positive integer to raise or lower the cap, or `0` to turn it off. The operator reads it when a split starts or resumes after an operator restart, so a change applies from then on. [Task buffer cap](#task-buffer-cap) says what a full buffer does.
 
 ```yaml
 apiVersion: mirrord.metalbear.co/v1
@@ -209,7 +213,7 @@ metadata:
 spec:
   properties:
     - name: max_buffered_tasks
-      value: "1000"
+      value: "256"
 ```
 
 {% hint style="warning" %}
@@ -220,6 +224,18 @@ The mirrord operator can only read consumer's environment variables if they are 
 {% endhint %}
 {% endstep %}
 {% endstepper %}
+
+## Task buffer cap
+
+On operator `3.241.0` or later, the operator keeps at most `max_buffered_tasks` (128 by default) workflow tasks and, separately, activity tasks in memory per virtual task queue.
+
+* **A full queue pauses that split's polls.** While any virtual task queue of a split, the main one or a session's, is full for a task kind, the split stops polling that original task queue for that kind until the full queue is below the cap again. Another split polling the same task queue keeps polling.
+* **A queue no worker polls stays full.** It holds the split's polls until a worker polls it or the queue goes away: a session queue with its session (a developer paused on a breakpoint, a preview put to sleep), the main queue with the split (a target scaled to zero). After a session ends, the main queue can sit above the cap until the deployed worker brings it below.
+* **Nothing is dropped while the split runs.** A split that ends or an operator restart drops the buffered tasks, which Temporal dispatches again when their timeouts run out.
+* **Timeouts keep running.** A buffered task's Temporal timeouts keep running while it waits, a query or a Workflow Update held past its caller's deadline fails, and an activity left waiting in Temporal through a long pause can hit its ScheduleToStart timeout.
+* **The operator log shows a hold.** The warning `Virtual queue buffer is full, pausing polls of the original task queue` names the virtual queue, task queue and task kind, and how long the hold has lasted. It is logged once a hold lasts a second and again every minute while the queue stays held. A new hold on a queue the operator warned about for that task kind less than a minute ago is logged once that minute is up, if the hold lasts until then; a hold on any other queue, or on the same queue for the other task kind, is logged after a second.
+* **Size the operator's memory for it.** Set `operator.limits.memory` for the cap, times two task kinds, times the virtual task queues (the main one plus one per session), times the size of a task, summed over the split workloads and their task queues. At 200 KB per task, one workload with one task queue and one session comes to about 100 MB, half the chart's default limit of 200Mi, and the `256` in the [per-queue options](#per-queue-options) example doubles that.
+* **Earlier operators** buffer without a limit when the key is omitted; with a cap set, they drop new tasks at a full main queue and send a session's tasks to the main queue when the session queue is full.
 
 ## Keeping the split after the last session
 
