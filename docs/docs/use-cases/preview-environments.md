@@ -285,7 +285,7 @@ The `slug` mirrors the preview's key with a random suffix (for example `pr-myrep
 Keeping a random-suffix host across a replacement requires mirrord `3.274.0` or later and mirrord operator `3.221.0` or later; with an older operator or CLI every start gets a new suffix unless `operator.shareIngress.stableSlugs` is enabled.
 
 {% hint style="info" %}
-The preview URL works with any HTTP filter. A preview with a custom filter (a path filter, a different header, composed filters) additionally routes requests carrying the share link's injected baggage header, so its own filter keeps working for regular traffic while the link always reaches the preview.
+The preview URL works with any HTTP filter. A preview with a custom filter (a path filter, a different header, composed filters) additionally routes requests carrying the share link's injected baggage header, so its own filter keeps working for regular traffic while the link always reaches the preview. This requires mirrord `3.232.0` or later and mirrord operator `3.198.0` or later. Earlier operators give no preview URL to a preview with a custom filter.
 {% endhint %}
 
 ### How it works

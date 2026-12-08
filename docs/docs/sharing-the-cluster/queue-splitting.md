@@ -294,7 +294,7 @@ Set `operator.manageKedaScaledObjects` in the operator's Helm values to have the
 
 Only the queue a trigger reads is changed. Its credentials and every other setting stay as they are, and triggers about anything else, such as CPU, are left alone.
 
-Triggers are redirected wherever a split moves the target onto a temporary queue: Amazon SQS, Apache Kafka, Google Cloud Pub/Sub, Azure Service Bus queues, BullMQ, NATS JetStream, and RabbitMQ. Everywhere else, including Azure Service Bus subscriptions, the target keeps reading its own queue, and its triggers need no change.
+Triggers are redirected wherever a split moves the target onto a temporary queue: Amazon SQS, Apache Kafka (except triggers on the consumer groups of entries that share a topic, which you redirect with `scaleTriggerOverrides`), Google Cloud Pub/Sub, Azure Service Bus queues, BullMQ, NATS JetStream, and RabbitMQ. Everywhere else, including Azure Service Bus subscriptions, the target keeps reading its own queue, and its triggers need no change.
 
 A Temporal target polls a task queue the operator serves, which KEDA cannot measure, so KEDA is paused at one replica for the duration of the split instead.
 
