@@ -337,6 +337,7 @@ A replaced job counts the time its local process runs against its attempt durati
 * **No limit on matched jobs.** A `mirrord up` service starts a local process for every job its filters match.
 * **No reason for a miss.** When no job matches, mirrord says that it waits, and the Operator logs a warning the first time it can't read job tags from AWS, and later failures at debug level.
 * **Operator restarts.** A replaced job survives an Operator restart only if mirrord connects to it again within 30 seconds. Otherwise, it ends with `214`, and `mirrord up` says that the job was lost and stops its local process. `mirrord up` registers again on its own. A job held across an Operator restart logs `ERROR mirrord_protocol_io: failed to receive message` lines with `CloseFrame` code `4003` and reason `revoked`, as the restart closes its connections. They're expected there.
+* **A sleeping machine keeps taking jobs.** When the machine that runs `mirrord up` sleeps, or loses its network without closing its connections, the Operator still counts its `replace_task` services as running. They take the matching jobs that start meanwhile, also from a developer whose `mirrord up` started later. Each of these jobs ends with `214` after 30 seconds. This lasts until the connection to the Operator fails, which can take minutes. Stop `mirrord up` before you put the machine to sleep.
 * **No `--debug`.** `mirrord up --debug` can't name a service with a filter.
 * **Not shown in `mirrord ui`.** The matched jobs aren't listed there.
 * All the [limitations of workloads outside Kubernetes](README.md#limitations) also apply.
@@ -354,7 +355,7 @@ The bootstrap prints only its errors by default. With `MIRRORD_LOG=warn` in the 
 | `Read-only file system` or `Permission denied` under `/tmp` | The application container has no writable `/tmp` ([Prerequisites](#prerequisites)). |
 | Every job with admission on waits about 4 seconds before it starts | Admission is on, but the job can't reach the Operator, or the Operator is older than TODO-OPERATOR-VERSION. mirrord gives up on the answer a second before `MIRRORD_REMOTE_ADMISSION_TIMEOUT`. |
 | Every job runs without mirrord, and its log shows an error of the mirrord companion right after the job starts | The companion failed at once, for example because of a typo in the host of `MIRRORD_OPERATOR_API_URL`, or a `MIRRORD_OPERATOR_API_CA_DATA` of another cluster. The job then starts its application without mirrord, at once, whether admission is on or not. [Connecting ECS to the Operator](ecs-operator-hosted.md#troubleshooting) lists the companion's errors. |
-| A replaced job ends with `214` | The session was lost before the local process exited ([Exit codes](#exit-codes)). |
+| A replaced job ends with `214` | The session was lost before the local process exited ([Exit codes](#exit-codes)), or the job started while the machine that runs `mirrord up` slept ([Limitations](#limitations)). |
 
 A job whose image has no CA certificates, for example without the `ca-certificates` package, logs `no native root CA certificates found!` as a warning when it starts. The warning is harmless: the companion verifies the API server's certificate with `MIRRORD_OPERATOR_API_CA_DATA`, not with the image's certificates.
 
