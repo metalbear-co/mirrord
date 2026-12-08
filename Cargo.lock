@@ -2414,6 +2414,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
+name = "dotnot"
+version = "0.1.0"
+source = "git+https://github.com/metalbear-co/dotnot.git?rev=2960471c7deaf7676bc744eebe9077b58f0603b5#2960471c7deaf7676bc744eebe9077b58f0603b5"
+dependencies = [
+ "dataview",
+ "pelite",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "double_listen"
 version = "3.294.0"
 dependencies = [
@@ -4956,6 +4966,7 @@ dependencies = [
  "const-random",
  "crossterm",
  "dotenvy",
+ "dotnot",
  "drain",
  "dunce",
  "flate2",
@@ -4980,6 +4991,7 @@ dependencies = [
  "mirrord-command",
  "mirrord-config",
  "mirrord-console",
+ "mirrord-debug-hold",
  "mirrord-intproxy",
  "mirrord-intproxy-protocol",
  "mirrord-kube",
@@ -4992,6 +5004,7 @@ dependencies = [
  "mirrord-protocol",
  "mirrord-protocol-api",
  "mirrord-protocol-io",
+ "mirrord-remote-layer-protocol",
  "mirrord-session-monitor-client",
  "mirrord-session-monitor-protocol",
  "mirrord-sessions-manager-client",
@@ -5042,6 +5055,7 @@ dependencies = [
  "uuid",
  "which",
  "whoami",
+ "winapi",
  "xmas-elf",
  "yamlpatch",
  "yamlpath",
@@ -5251,6 +5265,7 @@ dependencies = [
  "mirrord-config-derive",
  "mirrord-jaq",
  "mirrord-protocol",
+ "mirrord-remote-layer-protocol",
  "nom",
  "prost",
  "prost-reflect",
@@ -5302,6 +5317,25 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "winapi",
+]
+
+[[package]]
+name = "mirrord-debug-hold"
+version = "3.294.0"
+dependencies = [
+ "libc",
+ "mirrord-command",
+ "nix 0.31.3",
+ "rstest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "utils-win",
+ "uuid",
  "winapi",
 ]
 
@@ -5432,6 +5466,7 @@ dependencies = [
  "futures",
  "libc",
  "mirrord-config",
+ "mirrord-debug-hold",
  "mirrord-intproxy",
  "mirrord-intproxy-protocol",
  "mirrord-layer-core",
@@ -5498,6 +5533,7 @@ dependencies = [
  "libc",
  "mirrord-config",
  "mirrord-console",
+ "mirrord-debug-hold",
  "mirrord-intproxy-protocol",
  "mirrord-layer-macro",
  "mirrord-progress",
@@ -5518,7 +5554,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "utils-win",
- "uuid",
  "winapi",
  "windows-strings 0.4.2",
 ]
@@ -5566,6 +5601,7 @@ dependencies = [
  "libc",
  "minhook-detours-rs",
  "mirrord-config",
+ "mirrord-debug-hold",
  "mirrord-intproxy-protocol",
  "mirrord-layer-lib",
  "mirrord-layer-macro",
@@ -5781,6 +5817,7 @@ name = "mirrord-remote-layer-protocol"
 version = "3.294.0"
 dependencies = [
  "bincode",
+ "tracing",
 ]
 
 [[package]]
@@ -6003,6 +6040,7 @@ dependencies = [
  "assert-json-diff",
  "dunce",
  "futures",
+ "http 1.5.0",
  "inquire",
  "itertools 0.14.0",
  "json-patch",
@@ -6012,12 +6050,18 @@ dependencies = [
  "mirrord-analytics",
  "mirrord-command",
  "mirrord-config",
+ "mirrord-debug-hold",
  "mirrord-kube",
+ "mirrord-operator-websocket",
  "mirrord-progress",
+ "mirrord-protocol",
+ "mirrord-remote-layer-protocol",
+ "mirrord-sessions-manager-client",
  "nix 0.31.3",
  "process-wrap",
  "rstest",
  "schemars 1.2.2",
+ "semver 1.0.28",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -6030,6 +6074,8 @@ dependencies = [
  "textwrap",
  "thiserror 2.0.20",
  "tokio",
+ "tokio-stream",
+ "tracing",
  "uuid",
  "winapi",
  "yamlpatch",
@@ -8572,10 +8618,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
  "indexmap 2.14.1",
  "itoa",
  "memchr",

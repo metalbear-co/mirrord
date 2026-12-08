@@ -293,7 +293,7 @@ pub(super) enum Commands {
     Logout(Box<LogoutArgs>),
 
     /// Show which operator mirrord uses, your other operator logins and your mirrord Cloud login.
-    Whoami,
+    Whoami(WhoamiArgs),
 
     /// Attach mirrord layer to an already-running process by PID.
     ///
@@ -1601,6 +1601,14 @@ pub(super) struct LogoutArgs {
     pub url: Url,
 }
 
+/// Arguments for the `mirrord whoami` command.
+#[derive(Args, Debug)]
+pub(super) struct WhoamiArgs {
+    /// Print the logins as JSON instead of a table, for the IDE extensions and scripts.
+    #[arg(short = 'o', long = "output", value_name = "FORMAT", value_enum)]
+    pub output: Option<Format>,
+}
+
 /// Arguments for the `mirrord subscribe` command.
 #[derive(Args, Debug)]
 pub(super) struct SubscribeArgs {
@@ -2238,7 +2246,10 @@ pub(super) struct UpArgs {
     pub context: Option<Arc<str>>,
 
     /// Experimental: hold this service's program at its entry point until an IDE releases it, so
-    /// a debugger attaches before its first line runs.
+    /// a debugger attaches before its first line runs. A .NET program, and every .NET program the
+    /// service starts, is held at its runtime's startup instead, on a diagnostic port `up` serves.
+    /// That pause needs .NET 5 or later: an older runtime doesn't read the port, and runs on
+    /// without being held.
     ///
     /// Repeat it to hold several services, e.g. `--debug api --debug web`. Each one must be
     /// among the services launched, and run with `type: exec`.
