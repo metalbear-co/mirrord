@@ -6,10 +6,12 @@ use tower::timeout::TimeoutLayer;
 
 static CRYPTO_PROVIDER_INSTALLED: Once = Once::new();
 
-/// How long one API request of a [`KubeClient`] built from a [`Config`] may take to answer. The
-/// API server gives up on a request after a minute of its own, so a request still unanswered then
-/// means the connection or the server is gone, and failing it fails the wait that made it instead
-/// of holding the test until the runner kills it.
+/// How long one API request of a [`KubeClient`] built from a [`Config`] may take to return its
+/// response head. The API server ends an ordinary request after a minute of its own, so one still
+/// unanswered then means the connection or the server is gone. Past the bound the request fails
+/// with an error: a plain call returns it to the test, which fails instead of being held until
+/// the runner kills it, while a [`Watcher`](crate::utils::watch::Watcher) wait logs it and
+/// retries with backoff, so such a wait is bounded only by a timeout of its own or by the runner.
 ///
 /// The bound covers the response head only, so streams that stay open for the rest of the test
 /// (watches, logs with `follow`, exec and port-forward upgrades) are not cut by it. That is also
