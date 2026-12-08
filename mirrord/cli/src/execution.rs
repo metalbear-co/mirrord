@@ -244,9 +244,15 @@ const STARTUP_ERROR_READ_INTERVAL: Duration = Duration::from_secs(3);
 /// admission policy denies, and the handshake only waits for an agent, so without this the user
 /// sees nothing until the handshake times out, and then only the timeout. So the CLI reads the
 /// session's latest start-up error every [`STARTUP_ERROR_READ_INTERVAL`] while the handshake
-/// runs, and shows it once for each failing agent target. When the handshake fails after the
-/// operator reported an error, the latest error replaces the handshake's error, which is only its
-/// symptom.
+/// runs, and shows it once for each failing agent target.
+///
+/// The CLI keeps the error until a read finds none, which means that the operator cleared it,
+/// such as after an agent started. A failed read says nothing either way, so the CLI keeps the
+/// error it has. When the handshake fails, one more read decides whether the session still has
+/// an error, and only a failed read falls back to the kept one. When the CLI has an error, it fails
+/// with [`CliError::AgentStartupFailed`]. That error shows the operator's error first, because
+/// the handshake's error, usually its timeout, is mostly a symptom of it, and then the
+/// handshake's error, in case the handshake failed for a reason of its own.
 ///
 /// The handshake isn't cut short on an error, because the operator keeps retrying, and a denial
 /// can clear, such as a resource quota that frees up.
@@ -294,8 +300,8 @@ async fn connect_client(
 
         select! {
             result = &mut client => break result,
-            error = read => {
-                if let Some(error) = error {
+            read = read => match read {
+                Ok(Some(error)) => {
                     if shown_targets.insert(error.target.clone()) {
                         progress.warning(&format!(
                             "The operator couldn't start the agent for {}, and keeps trying: {}",
@@ -304,26 +310,28 @@ async fn connect_client(
                     }
                     latest_error = Some(error);
                 }
+                Ok(None) => latest_error = None,
+                Err(..) => {}
             }
         }
     };
 
-    let error = match result {
+    let handshake_error = match result {
         Ok(client) => return Ok(client),
         Err(error) => error,
     };
 
     // The operator keeps serving the session for a while after its last connection closes, so a
-    // last read can still find an error that came after the latest periodic one.
-    let Some(startup_error) = reader.read().await.or(latest_error) else {
-        return Err(error.into());
+    // last read can still find an error that came after the latest periodic one, or find that
+    // the operator cleared it.
+    let Some(startup_error) = reader.read().await.unwrap_or(latest_error) else {
+        return Err(handshake_error.into());
     };
 
-    tracing::warn!(
-        %error,
-        "The handshake with the agent failed while the operator couldn't start the agent"
-    );
-    Err(CliError::AgentStartupFailed(startup_error))
+    Err(CliError::AgentStartupFailed {
+        startup_error,
+        handshake_error: Box::new(handshake_error),
+    })
 }
 
 /// Identifies the share link notification in the IDEs.

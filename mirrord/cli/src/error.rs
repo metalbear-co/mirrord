@@ -1376,15 +1376,25 @@ pub(crate) enum CliError {
     ProtocolError(#[from] mirrord_protocol_api::client::ClientError),
 
     /// The handshake with the agent failed while the operator couldn't start the session's
-    /// agents. The handshake's failure, usually its timeout, is only a symptom of the operator's
-    /// latest start-up error, so the CLI shows that error in its place.
-    #[error("The operator couldn't start the agent for {}: {}", .0.target, .0.message)]
+    /// agents. The handshake's failure, usually its timeout, is mostly a symptom of the
+    /// operator's latest start-up error, so the CLI shows that error first. The handshake's
+    /// error follows as the source, because the handshake can also fail for a reason of its own,
+    /// such as an agent that closed the connection with one.
+    #[error(
+        "The operator couldn't start the agent for {}: {}",
+        .startup_error.target,
+        .startup_error.message
+    )]
     #[diagnostic(help(
         "This error comes from the cluster, for example an admission policy that denies the \
         agent pod, or an agent image that can't be pulled. Ask your cluster administrator to \
         allow the mirrord agent.{GENERAL_HELP}"
     ))]
-    AgentStartupFailed(SessionStartupError),
+    AgentStartupFailed {
+        startup_error: SessionStartupError,
+        #[source]
+        handshake_error: Box<mirrord_protocol_api::client::ClientError>,
+    },
 
     #[error("agent connection dropped: {0}")]
     AgentConnectionDropped(#[from] crate::connector::ConnectionError),

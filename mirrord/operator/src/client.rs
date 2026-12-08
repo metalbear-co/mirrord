@@ -420,23 +420,41 @@ impl SessionStartupErrorReader {
         })
     }
 
-    /// Reads the session's start-up error. `None` when there is none, and when the read fails
-    /// for any reason, such as a session that the operator doesn't serve yet (404), roles
-    /// without `get` on `sessions` (403), or a timeout.
-    #[tracing::instrument(level = Level::TRACE, skip(self), fields(session = %self.name), ret)]
-    pub async fn read(&self) -> Option<SessionStartupError> {
-        match tokio::time::timeout(STARTUP_ERROR_READ_TIMEOUT, self.api.get(&self.name)).await {
-            Ok(Ok(view)) => view.spec.session.startup_error,
-            Ok(Err(error)) => {
-                tracing::debug!(%error, "Failed to read the session's start-up error");
-                None
-            }
-            Err(_) => {
-                tracing::debug!("Reading the session's start-up error timed out");
-                None
-            }
-        }
+    /// Reads the session's start-up error. `Ok(None)` when the operator has none for the
+    /// session, such as before an agent failed to start, or after an agent started. Callers
+    /// should tell this apart from a failed read, because only a successful read shows that the
+    /// operator cleared an error that an earlier read found.
+    ///
+    /// A failed read is logged at debug and nothing more, because it only leaves the CLI without
+    /// an explanation for a start-up that is already failing.
+    #[tracing::instrument(
+        level = Level::TRACE,
+        skip(self),
+        fields(session = %self.name),
+        ret,
+        err(level = Level::DEBUG)
+    )]
+    pub async fn read(&self) -> Result<Option<SessionStartupError>, SessionStartupErrorReadError> {
+        let view = tokio::time::timeout(STARTUP_ERROR_READ_TIMEOUT, self.api.get(&self.name))
+            .await
+            .map_err(|_| SessionStartupErrorReadError::TimedOut)??;
+
+        Ok(view.spec.session.startup_error)
     }
+}
+
+/// Why [`SessionStartupErrorReader::read`] failed. Callers don't fail on it: it only means that
+/// the read didn't say whether the session still has a start-up error.
+#[derive(Debug, Error)]
+pub enum SessionStartupErrorReadError {
+    /// The cluster or the operator answered the read with an error, such as for a session that the
+    /// operator doesn't serve yet (404), or roles without `get` on `sessions` (403).
+    #[error("failed to read the session's start-up error: {0}")]
+    Kube(#[from] kube::Error),
+
+    /// The cluster didn't answer the read in time. A later read may work.
+    #[error("reading the session's start-up error timed out")]
+    TimedOut,
 }
 
 /// A session started by `mirrord up`.
