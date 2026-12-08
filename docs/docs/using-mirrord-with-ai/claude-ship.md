@@ -8,17 +8,17 @@ tags: ["enterprise"]
 
 # Test Claude Ship Pull Requests Against Staging
 
-[Claude Ship](https://code.claude.com/docs/en/claude-ship) takes a GitHub pull request through review, fixes, and approval. It reads the diff and the code around it, but it does not run the change in the environment that the change deploys to. A change can pass review and still fail in staging.
+[Claude Ship](https://code.claude.com/docs/en/claude-ship) takes a GitHub pull request through review, fixes, and approval. It reads the diff and the code around it, but it does not run the change against your real services. A change can pass review and still fail in staging.
 
 This guide adds a pull request check that runs the pull request's code in staging with mirrord. The check starts the services under test on the CI runner, and mirrord runs each process as if it were the service's pod in staging. A test sends requests with the run's session key, and mirrord sends the requests and queue messages with that key to the services on the runner. Nothing is built or deployed. When the check fails, PR Steward reads the failure, pushes a fix, and the check runs again.
 
-For example, a pull request changes `orders` to reserve a whole cart with one call to a new `stock` endpoint, and adds the endpoint to `stock` in the same pull request. The diff looks correct. But `stock` deploys separately, so the new `orders` fails against the `stock` that runs in staging now. The check fails with the real error, and PR Steward changes `orders` to work with the deployed `stock`.
+For example, a pull request changes `orders` to read a new field from the response of `stock`, a service that another team owns in another repository. The diff looks correct, but review cannot see what the `stock` in staging returns. The check sends a real order through that `stock` and fails with the real error. PR Steward reads the error and fixes `orders`.
 
 ## How it works
 
 ![How the mirrord check tests a pull request against staging](../.gitbook/assets/claude-ship-staging-flow.svg)
 
-A GitHub Actions workflow starts the services under test with `mirrord up`, sends a test request through staging, and checks that the services on the runner handled it. A ruleset makes the check required, and a `CLAUDE.md` section tells Code Review and PR Steward what the check does. The workflow needs only a kubeconfig, the mirrord CLI, and your build tools, so the same steps work in other CI systems. See [mirrord for CI](../use-cases/mirrord-for-ci.md).
+A GitHub Actions workflow starts the services under test with `mirrord up`, sends a test request through staging, and checks that the services on the runner handled it. A ruleset makes the check required, and a `CLAUDE.md` section tells Code Review and PR Steward what the check does. The workflow needs only a kubeconfig, the mirrord CLI, and your build tools, so the same steps work in other CI systems.
 
 {% hint style="info" %}
 This guide targets services in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
@@ -227,7 +227,7 @@ If the test changes or deletes data that other people need, give each run its ow
 
 ## 5. Tell Claude what the check does
 
-Code Review and PR Steward read `CLAUDE.md` files in the repository. Add a section that explains the check. Name the services that the check does not run from the pull request: a change to one of them reaches staging only after it deploys, so the services under test must work with the version that is deployed now.
+Code Review and PR Steward read `CLAUDE.md` files in the repository. Add a section that explains the check. Name the services that the check does not run from the pull request: a change to one of them reaches staging only after it is deployed, so the services under test must work with the version that is deployed now.
 
 For the shop, the section looks like this. Change the services, the paths, and the step names for your repository:
 
@@ -266,7 +266,7 @@ Claude Approvals cannot require the check: its policy rules cannot read CI resul
 
 - **Each run needs its own key.** Runs with different keys can target the same services at the same time. Runs with the same key get each other's requests.
 - **Nothing is deployed.** The targets keep serving all requests and messages without the run's key.
-- **The check tests a fixed list of services.** The services in `mirrord-up.yaml` run from the pull request. All other services run as deployed, so a pull request that changes two services that deploy separately must work with each deployed version.
+- **The check tests a fixed list of services.** The services in `mirrord-up.yaml` run from the pull request. All other services run as deployed, so a pull request that changes two services that are deployed separately must work with each deployed version.
 - **Pull requests from forks skip the check.** GitHub counts a skipped required check as passed, so a pull request from a fork can merge with no staging test. To test the change of a fork, push its branch to the repository.
 - **Sessions with a CI API key take no seats.** They count towards the concurrent machine sessions of your [plan](https://metalbear.com/mirrord/pricing/).
 - **The first run on a cluster takes longer**, because mirrord starts its agent pods.
@@ -286,7 +286,7 @@ For other errors, see [Common Issues](../troubleshooting/common-issues.md).
 
 ### Does Code Review find the same problems?
 
-Sometimes. Code Review reads the diff and the code around it. It can find a problem that the code shows, and it can follow what `CLAUDE.md` says about deploys. It does not run the change, so it cannot show that a request fails against the services that run in staging now. The check shows it, and the check passes only when the fix works.
+Sometimes. Code Review reads the diff and the code around it. It can find a problem that the code shows, and it can follow what `CLAUDE.md` says about the deployed services. It does not run the change, so it cannot show that a request fails against the services that run in staging now. The check shows it, and the check passes only when the fix works.
 
 ## See also
 
