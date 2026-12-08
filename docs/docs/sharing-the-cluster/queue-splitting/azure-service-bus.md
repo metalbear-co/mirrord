@@ -528,7 +528,7 @@ From mirrord operator `3.241.0`, when Service Bus refuses the operator's receive
 * **Permission denied**: the credentials lack the `Listen` claim on the entity.
 * **Operation not allowed on this entity**: the entity doesn't allow the receiver, for example a receiver that doesn't take sessions on a queue that requires them.
 
-A queue, topic, or subscription that doesn't exist in the namespace the `MirrordPropertyList` points at when the split starts fails the split at once, before the operator receives anything. For a queue, the error ends with ``broker error: resource not found: `<queue>` does not exist``. For a topic or subscription, it includes ``broker error: resource not found: topic `<topic>` or its subscription `<subscription>` was not found``, followed by what to check and Service Bus's own answer.
+A queue, topic, or subscription that doesn't exist in the namespace the `MirrordPropertyList` points at when the split starts fails the split at once, before the operator receives anything. For a queue, it includes ``broker error: resource not found: queue `<queue>` was not found``, followed by what to check and Service Bus's own answer (mirrord operator `3.242.0` or later; before, the error ends with ``broker error: resource not found: `<queue>` does not exist``). For a topic or subscription, it includes ``broker error: resource not found: topic `<topic>` or its subscription `<subscription>` was not found``, followed by what to check and Service Bus's own answer.
 
 ### Temporary queues are not being cleaned up
 
