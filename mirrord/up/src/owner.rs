@@ -33,7 +33,7 @@ use mirrord_sessions_manager_client::{
 use thiserror::Error;
 use tokio::{
     sync::oneshot::{self, error::TryRecvError},
-    task::JoinHandle,
+    task::{AbortHandle, JoinSet},
     time::{Instant, MissedTickBehavior},
 };
 
@@ -73,7 +73,13 @@ impl TaskOwners {
     /// Starts opening the owner connection of the task on `replica`, pinned to that replica as
     /// the task's instance is. `name` is the instance's name, which prefixes what the connection
     /// prints.
-    pub(crate) fn open(&self, replica: &ReplicaId, name: Arc<str>, printer: Printer) -> Owner {
+    pub(crate) fn open(
+        &self,
+        replica: &ReplicaId,
+        name: Arc<str>,
+        printer: Printer,
+        output: &mut JoinSet<()>,
+    ) -> Owner {
         let connect_info = SessionsManagerConnectInfo {
             scope: self.scope.clone(),
             user_session_id: self.user_session_id.clone(),
@@ -87,18 +93,17 @@ impl TaskOwners {
         };
         let (opened_tx, opened_rx) = oneshot::channel();
         let (exit_tx, exit_rx) = oneshot::channel();
-        let task = tokio::spawn(own(
-            connect_info,
-            self.transport.clone(),
-            name,
-            printer,
-            opened_tx,
-            exit_rx,
-        ));
+        let transport = self.transport.clone();
+        let (closed_tx, closed_rx) = oneshot::channel();
+        let task = output.spawn(async move {
+            own(connect_info, transport, name, printer, opened_tx, exit_rx).await;
+            drop(closed_tx);
+        });
 
         Owner {
             opened_rx: Some(opened_rx),
             exit_tx: Some(exit_tx),
+            closed_rx,
             task,
         }
     }
@@ -112,7 +117,9 @@ pub(crate) struct Owner {
     /// supervision --the exit code of the task's instance--> owner connection. [`None`] once
     /// sent. Dropped unsent, it ends the connection without a code.
     exit_tx: Option<oneshot::Sender<i32>>,
-    task: JoinHandle<()>,
+    /// Closes when the task stops reporting, including if it panics or is cancelled.
+    closed_rx: oneshot::Receiver<()>,
+    task: AbortHandle,
 }
 
 impl Owner {
@@ -153,14 +160,15 @@ impl Owner {
         self.exit_tx.is_some() && self.task.is_finished()
     }
 
-    /// Drops the connection without a code, for a task that is gone or was withdrawn.
-    pub(crate) fn abort(self) {
-        self.task.abort();
-    }
-
     /// Waits until the connection sent its code and closed, or gave up.
-    pub(crate) async fn closed(self) {
-        let _ = self.task.await;
+    pub(crate) async fn closed(mut self) {
+        let _ = (&mut self.closed_rx).await;
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 

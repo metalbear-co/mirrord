@@ -863,7 +863,7 @@ impl TaskService {
                 );
                 return;
             }
-            let owner = owners.open(&task.0, name, self.printer.clone());
+            let owner = owners.open(&task.0, name, self.printer.clone(), output);
             self.owners.insert(task, owner);
             return;
         }
@@ -882,9 +882,7 @@ impl TaskService {
     /// have no owner left to end as lost on teardown.
     fn ended(&mut self, task: &TaskKey) -> Option<Service> {
         self.seen.remove(task);
-        if let Some(owner) = self.owners.remove(task) {
-            owner.abort();
-        }
+        drop(self.owners.remove(task));
         if let TaskPhase::Preparing { pending, .. } = &mut self.phase {
             pending.retain(|pending| pending != task);
         }
@@ -1585,6 +1583,7 @@ async fn supervise_with_second_signal(
         start: Instant::now(),
         tracker: ready,
     });
+    // Join every task that can forward output or print an owner warning before returning.
     let mut output = JoinSet::new();
     let mut services = Vec::with_capacity(total);
     let mut spawn_error = None;
