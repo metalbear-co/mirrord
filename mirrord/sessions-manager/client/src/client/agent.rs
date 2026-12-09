@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use mirrord_protocol_io::{Agent, Connection};
 use mirrord_sessions_manager_protocol::{
-    AdmissionVerdict, AgentIdentity, AgentSubscriptionOptions, AssignmentId, AwsBatchJob,
-    ConnectionAssignment, GateState, ReplicaId, ServiceScope,
+    AdmissionVerdict, AgentIdentity, AgentMetadata, AgentSubscriptionOptions, AssignmentId,
+    AwsBatchJob, ConnectionAssignment, GateState, ReplicaId, ServiceScope,
 };
 use tokio::{
     sync::{Notify, mpsc},
@@ -92,18 +92,27 @@ impl AgentClient {
     /// [`Self::take_gate`] hands out the [`AgentGate`] that receives the verdict and changes the
     /// state. Without one, the agent registers as agents that predate admission do.
     ///
+    /// `metadata` is passed on to every intproxy this agent pairs with. It is fixed for the
+    /// client's lifetime, like the `agent_instance_id` each call generates, so sessions-manager
+    /// never sees one instance change its metadata.
+    ///
     /// `cancellation` shuts the control plane down when fired, as does [`Self::shutdown`].
     pub fn start<T: SessionsManagerTransport>(
         scope: ServiceScope,
         replica_id: ReplicaId,
         aws_batch: Option<AwsBatchJob>,
         gate: Option<GateState>,
+        metadata: Option<AgentMetadata>,
         transport: T,
         cancellation: impl Into<Option<CancellationToken>>,
     ) -> Result<Self, SessionsManagerClientError> {
         let scope = validate_scope(scope)?;
         let identity = AgentIdentity::new(replica_id);
-        let options = SharedAgentOptions::new(AgentSubscriptionOptions { aws_batch, gate });
+        let options = SharedAgentOptions::new(AgentSubscriptionOptions {
+            aws_batch,
+            gate,
+            metadata,
+        });
         let cancellation = cancellation.into().unwrap_or_default();
         let (sender, receiver) = mpsc::channel(CONNECTIONS_QUEUE_CAPACITY);
         let queue = QueueSender { sender };
@@ -451,6 +460,7 @@ mod tests {
             "replica-a".to_owned().into(),
             None,
             None,
+            None,
             MockTransport::default(),
             None,
         )
@@ -482,6 +492,7 @@ mod tests {
         let mut client = AgentClient::start(
             scope,
             "replica-a".to_owned().into(),
+            None,
             None,
             None,
             transport.clone(),

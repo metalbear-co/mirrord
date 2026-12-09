@@ -17,9 +17,9 @@
 //! defined by `mirrord-protocol`.
 
 pub use control_plane::{
-    Admission, AdmissionVerdict, AgentIdentity, AssignmentId, AssignmentRole,
-    AssignmentSubscription, ControlPlaneEventName, IntproxyIdentity, ReplicaId, ServiceScope,
-    TaskEnded, TaskMatch,
+    Admission, AdmissionVerdict, AgentIdentity, AgentMetadata, AssignmentId, AssignmentRole,
+    AssignmentSubscription, ControlPlaneEventName, IntproxyIdentity, InvalidAgentMetadata,
+    ReplicaId, ServiceScope, TaskEnded, TaskMatch,
 };
 pub use data_plane::{
     DataPlaneAuthorization, DataPlaneEndpoint, OPERATOR_DATA_PLANE_AUTHORIZATION_HEADER,
@@ -59,6 +59,19 @@ pub struct ConnectionAssignment {
     /// assignment.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub task_owner: bool,
+
+    /// The [`AgentMetadata`] the paired agent registered with. Set only on intproxy assignments,
+    /// and only by a sessions-manager that supports it.
+    ///
+    /// A value this client's [`AgentMetadata`] rejects reads as absent, logged at debug, instead of
+    /// failing the assignment: a later sessions-manager may accept more, and a released client
+    /// must keep pairing with it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "control_plane::deserialize_lenient_agent_metadata"
+    )]
+    pub agent_metadata: Option<AgentMetadata>,
 }
 
 #[cfg(test)]
@@ -75,6 +88,7 @@ mod tests {
             authorization: DataPlaneAuthorization::new("Bearer secret".to_owned()),
             agent_replica_id: None,
             task_owner: false,
+            agent_metadata: None,
         };
 
         assert_eq!(
@@ -91,6 +105,7 @@ mod tests {
             authorization: DataPlaneAuthorization::new("Bearer secret".to_owned()),
             agent_replica_id: None,
             task_owner: false,
+            agent_metadata: None,
         };
 
         assert!(!format!("{assignment:?}").contains("secret"));

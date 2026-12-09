@@ -223,3 +223,131 @@ string_id!(
     /// It must be unique among concurrently running replicas of a service; nothing verifies this.
     ReplicaId
 );
+
+/// What an agent tells the intproxies it pairs with about the platform it serves, such as
+/// `platform=aws-lambda&invocation_port=8080` for a Lambda function's hub, so the CLI can prepare
+/// the local process for that platform.
+///
+/// Opaque to sessions-manager: it stores the value with the agent's registration and copies it
+/// into the [`crate::ConnectionAssignment`] of each intproxy paired with that agent, without
+/// parsing it. The agent sends it in
+/// [`AgentSubscriptionOptions::metadata`](crate::AgentSubscriptionOptions::metadata). A
+/// sessions-manager that predates it ignores the field, and the session still works without it, so
+/// a client must treat its absence as "no platform specifics". An operator that forwards it
+/// advertises `ServerlessAgentMetadata`. The MetalBear Cloud sessions-manager advertises nothing,
+/// since it always runs current code.
+///
+/// Never empty, bounded by [`AgentMetadata::MAX_LEN`], printable ASCII only, and without leading
+/// or trailing spaces, so that it reads the same in every log and tool that shows it. Checked when
+/// an agent builds one. Both sides read it leniently, dropping a value they don't accept, so a
+/// version skew loses only the metadata, never the registration or the assignment.
+///
+/// It describes the customer's platform, so it has no `Display`, and its
+/// [`Debug`](std::fmt::Debug) prints only the length: subscriptions and assignments get logged
+/// whole. [`AgentMetadata::as_str`] is the one way to read the value.
+///
+/// It has no `Deserialize`: the lenient readers ([`AgentMetadata::lenient`] and
+/// [`deserialize_lenient_agent_metadata`]) are the only way in, so no payload that embeds it can
+/// fail as a whole on a value this version rejects.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(into = "String")]
+pub struct AgentMetadata(String);
+
+/// Why a value can't be an [`AgentMetadata`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidAgentMetadata {
+    #[error("agent metadata must not be empty")]
+    Empty,
+    #[error(
+        "agent metadata must not be longer than {} bytes",
+        AgentMetadata::MAX_LEN
+    )]
+    TooLong,
+    #[error("agent metadata must be printable ASCII")]
+    NotPrintableAscii,
+    #[error("agent metadata must not start or end with whitespace")]
+    SurroundingWhitespace,
+}
+
+impl AgentMetadata {
+    /// It is a short platform descriptor, kept for the agent's lifetime and copied into every
+    /// assignment of its intproxies, so it is bounded well below the operator's limit on the
+    /// subscription options header it travels in.
+    pub const MAX_LEN: usize = 1024;
+
+    pub fn new(value: impl Into<String>) -> Result<Self, InvalidAgentMetadata> {
+        let value = value.into();
+        if value.is_empty() {
+            Err(InvalidAgentMetadata::Empty)
+        } else if value.len() > Self::MAX_LEN {
+            Err(InvalidAgentMetadata::TooLong)
+        } else if !value.bytes().all(|byte| matches!(byte, b' '..=b'~')) {
+            Err(InvalidAgentMetadata::NotPrintableAscii)
+        } else if value.trim() != value {
+            Err(InvalidAgentMetadata::SurroundingWhitespace)
+        } else {
+            Ok(Self(value))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Reads a value that this version may not accept, returning `None` for one it rejects, so
+    /// that agents and intproxies keep working across versions with different rules. The drop is
+    /// logged at debug: an agent sends the same value on every reconnect.
+    pub fn lenient(value: impl Into<String>) -> Option<Self> {
+        Self::new(value)
+            .inspect_err(|error| {
+                tracing::debug!(%error, "ignoring agent metadata this version doesn't accept");
+            })
+            .ok()
+    }
+}
+
+impl TryFrom<String> for AgentMetadata {
+    type Error = InvalidAgentMetadata;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl From<AgentMetadata> for String {
+    fn from(value: AgentMetadata) -> Self {
+        value.0
+    }
+}
+
+/// Reads an optional [`AgentMetadata`] field with [`AgentMetadata::lenient`], for
+/// [`crate::ConnectionAssignment::agent_metadata`] and
+/// [`crate::AgentSubscriptionOptions::metadata`]. Anything that isn't a string reads as absent too.
+pub(crate) fn deserialize_lenient_agent_metadata<'de, D>(
+    deserializer: D,
+) -> Result<Option<AgentMetadata>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Lenient {
+        Text(String),
+        Other(serde::de::IgnoredAny),
+    }
+
+    match Option::<Lenient>::deserialize(deserializer)? {
+        Some(Lenient::Text(value)) => Ok(AgentMetadata::lenient(value)),
+        Some(Lenient::Other(_)) => {
+            tracing::debug!("ignoring agent metadata that isn't a string");
+            Ok(None)
+        }
+        None => Ok(None),
+    }
+}
+
+impl std::fmt::Debug for AgentMetadata {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "AgentMetadata(<{} bytes>)", self.0.len())
+    }
+}
