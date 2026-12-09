@@ -578,7 +578,7 @@ impl OperatorApi<NoClientCert> {
     }
 
     #[mirrord_macros::boxed_future]
-    #[tracing::instrument(level = Level::TRACE, skip(reporter, progress))]
+    #[tracing::instrument(level = Level::TRACE, skip(reporter, progress, ci_api_key))]
     pub async fn with_ci_api_key<P, R>(
         self,
         reporter: &mut R,

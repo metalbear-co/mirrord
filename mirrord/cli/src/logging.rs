@@ -1,7 +1,9 @@
 use std::{fs::OpenOptions, future::Future, ops::Not, path::Path};
 
 use futures::StreamExt;
+use miette::{Diagnostic, JSONReportHandler, ReportHandler, set_hook};
 use mirrord_config::LayerConfig;
+use mirrord_up::OutputFormat;
 use tokio::io::AsyncWriteExt;
 use tokio_stream::Stream;
 use tracing_subscriber::{EnvFilter, prelude::*};
@@ -19,11 +21,31 @@ pub(crate) fn reports_json_errors(command: &Commands) -> bool {
     )
 }
 
+/// The handler [`report_errors_as_json`] installs, for every error the process reports.
+fn json_report_handler(_: &(dyn Diagnostic + 'static)) -> Box<dyn ReportHandler> {
+    Box::new(JSONReportHandler::new())
+}
+
+/// Makes the process's final error print as miette's JSON report, for a reader that parses it.
+fn report_errors_as_json() {
+    // Fails only when a hook is installed already, which then reports the error instead.
+    let _ = set_hook(Box::new(json_report_handler));
+}
+
 /// Tries to initialize tracing in the current process.
 pub async fn init_tracing_registry(
     command: &Commands,
     watch: drain::Watch,
 ) -> Result<(), CliError> {
+    // Choose the error format separately: the caller parses stderr regardless of the log sink.
+    let ide_errors = reports_json_errors(command);
+    if ide_errors
+        || (matches!(command, Commands::Exec(_) | Commands::Container(_))
+            && OutputFormat::of_session() == OutputFormat::Json)
+    {
+        report_errors_as_json();
+    }
+
     // Logging to the mirrord-console always takes precedence.
     if let Ok(console_addr) = std::env::var("MIRRORD_CONSOLE_ADDR") {
         mirrord_console::init_async_logger(&console_addr, watch.clone(), 124).await?;
@@ -35,15 +57,10 @@ pub async fn init_tracing_registry(
         // These commands are usually called from the plugins.
         //
         // They should log only when explicitly instructed.
-        command if reports_json_errors(command) => {
-            // The final error has to be in the JSON format.
-            let _ = miette::set_hook(Box::new(|_| Box::new(miette::JSONReportHandler::new())));
-
-            std::env::var("MIRRORD_FORCE_LOG")
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(false)
-        }
+        _ if ide_errors => std::env::var("MIRRORD_FORCE_LOG")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(false),
 
         // Proxies initialize tracing independently, after log file setup.
         Commands::InternalProxy { .. } | Commands::ExternalProxy { .. } => false,
