@@ -491,17 +491,17 @@ impl TcpStealerApi {
                     StealType::FilteredHttp(port, filter) => (
                         port,
                         Some(
-                            HttpFilter::try_from(&mirrord_protocol::tcp::HttpFilter::Header(
-                                filter,
-                            ))
-                            .map_err(Box::new)
-                            .map_err(AgentError::InvalidHttpFilter)?,
+                            HttpFilter::new(&mirrord_protocol::tcp::HttpFilter::Header(filter))
+                                .await
+                                .map_err(Box::new)
+                                .map_err(AgentError::InvalidHttpFilter)?,
                         ),
                     ),
                     StealType::FilteredHttpEx(port, filter) => (
                         port,
                         Some(
-                            HttpFilter::try_from(&filter)
+                            HttpFilter::new(&filter)
+                                .await
                                 .map_err(Box::new)
                                 .map_err(AgentError::InvalidHttpFilter)?,
                         ),

@@ -1,16 +1,52 @@
-use std::{fmt::Debug, io::Read, ops::Not, sync::LazyLock, time::Duration};
+use std::{
+    fmt::Debug,
+    io::{self, Read},
+    num::NonZeroU64,
+    ops::Not,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use fancy_regex::Regex;
 use http::HeaderMap;
 use hyper::http::request::Parts;
-use jaq_core::{Ctx, RcIter};
-use jaq_json::Val;
 use mirrord_agent_env::envs::JAQ_TIME_LIMIT;
-use mirrord_protocol::tcp::{HttpMethodFilter, JqQuery};
+use mirrord_jaq::sandbox::{self, Config, Filter, Sandbox};
+use mirrord_protocol::tcp::HttpMethodFilter;
 use serde_json::Value;
 use serde_json_path::JsonPath;
-use tokio_retry::strategy::ExponentialBackoff;
-use tracing::{Instrument, Level};
+use tracing::Level;
+
+/// Evaluates the [`HttpFilter::HeaderJq`] filters of every client, in worker processes that a
+/// hostile filter can exhaust without taking the agent down. Holds why it could not be started
+/// instead, so that only those filters fail.
+///
+/// Set by [`start_jq_sandbox`], and never in a process that serves no clients.
+static JQ_SANDBOX: OnceLock<Result<Sandbox, Arc<io::Error>>> = OnceLock::new();
+
+/// 16MiB heap memory of one jq worker. Small enough that both workers at their limit leave the agent
+/// room within its default 100Mi memory limit: running out of memory there kills the whole
+/// container, not only the worker.
+const JQ_WORKER_MEMORY: NonZeroU64 = NonZeroU64::new(16 << 20).unwrap();
+
+/// Starts the [`JQ_SANDBOX`].
+///
+/// Must be called before the process starts its first thread, so before the tokio runtime is
+/// built. See [`Sandbox::new`].
+pub fn start_jq_sandbox() {
+    let wall_time = JAQ_TIME_LIMIT.try_from_env().ok().flatten().unwrap_or(1);
+    let config = Config {
+        wall_time: Duration::from_secs(wall_time),
+        memory: JQ_WORKER_MEMORY,
+        ..Config::default()
+    };
+    let _ = JQ_SANDBOX.set(Sandbox::new(config).map_err(Arc::new));
+}
+
+/// Why the [`JQ_SANDBOX`] could not be started, if it could not.
+pub fn jq_sandbox_error() -> Option<&'static io::Error> {
+    JQ_SANDBOX.get()?.as_ref().err().map(AsRef::as_ref)
+}
 
 /// Currently supported filtering criterias.
 #[derive(Debug, Clone)]
@@ -33,53 +69,27 @@ pub enum HttpFilter {
     /// Filter based on request body
     Body(HttpBodyFilter),
 
-    /// Header based on header using jq
-    HeaderJq(JqQuery),
+    /// jq filter run on each header, formatted like in [`HttpFilter::Header`]. Matches when it
+    /// outputs `true` for any of them.
+    HeaderJq {
+        sandbox: Sandbox,
+        filter: Filter,
+    },
 }
 
 #[derive(thiserror::Error, Debug)]
 pub enum FilterCreationError {
     #[error("error compiling regex: {0}")]
-    Regex(#[from] fancy_regex::Error),
+    Regex(#[from] Box<fancy_regex::Error>),
 
     #[error("error compiling jsonpath query: {0}")]
     JsonPath(#[from] serde_json_path::ParseError),
 
     #[error("error compiling jq expression: {0}")]
-    Jq(String),
-}
+    Jq(#[from] sandbox::Error),
 
-impl TryFrom<&mirrord_protocol::tcp::HttpFilter> for HttpFilter {
-    type Error = FilterCreationError;
-
-    fn try_from(filter: &mirrord_protocol::tcp::HttpFilter) -> Result<Self, Self::Error> {
-        match filter {
-            mirrord_protocol::tcp::HttpFilter::Header(header) => {
-                Ok(Self::Header(Regex::new(&format!("(?i){header}"))?))
-            }
-            mirrord_protocol::tcp::HttpFilter::Path(path) => {
-                Ok(Self::Path(Regex::new(&format!("(?i){path}"))?))
-            }
-            mirrord_protocol::tcp::HttpFilter::Method(method) => Ok(Self::Method(method.clone())),
-            mirrord_protocol::tcp::HttpFilter::Composite { all, filters } => {
-                let all = *all;
-                let filters = filters
-                    .iter()
-                    .map(HttpFilter::try_from)
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(Self::Composite { all, filters })
-            }
-            mirrord_protocol::tcp::HttpFilter::Body(http_body_filter) => {
-                Ok(Self::Body(http_body_filter.try_into()?))
-            }
-            mirrord_protocol::tcp::HttpFilter::HeaderJq(header) => {
-                // Recompile to validate again
-                JqQuery::new(header)
-                    .map(HttpFilter::HeaderJq)
-                    .map_err(FilterCreationError::Jq)
-            }
-        }
-    }
+    #[error("jq filters are not available in this agent process")]
+    JqSandboxNotStarted,
 }
 
 #[derive(Debug, Clone)]
@@ -94,13 +104,51 @@ impl TryFrom<&mirrord_protocol::tcp::HttpBodyFilter> for HttpBodyFilter {
         Ok(match value {
             mirrord_protocol::tcp::HttpBodyFilter::Json { query, matches } => Self::Json {
                 query: JsonPath::parse(query)?,
-                matches: Regex::new(matches)?,
+                matches: Regex::new(matches).map_err(Box::new)?,
             },
         })
     }
 }
 
 impl HttpFilter {
+    /// Converts the client's filter. A jq filter is compiled in the [`JQ_SANDBOX`], since
+    /// compiling a hostile one can exhaust the stack just like running it.
+    pub async fn new(
+        filter: &mirrord_protocol::tcp::HttpFilter,
+    ) -> Result<Self, FilterCreationError> {
+        match filter {
+            mirrord_protocol::tcp::HttpFilter::Header(header) => Ok(Self::Header(
+                Regex::new(&format!("(?i){header}")).map_err(Box::new)?,
+            )),
+            mirrord_protocol::tcp::HttpFilter::Path(path) => Ok(Self::Path(
+                Regex::new(&format!("(?i){path}")).map_err(Box::new)?,
+            )),
+            mirrord_protocol::tcp::HttpFilter::Method(method) => Ok(Self::Method(method.clone())),
+            mirrord_protocol::tcp::HttpFilter::Composite { all, filters } => {
+                let mut converted = Vec::with_capacity(filters.len());
+                for filter in filters {
+                    converted.push(Box::pin(Self::new(filter)).await?);
+                }
+                Ok(Self::Composite {
+                    all: *all,
+                    filters: converted,
+                })
+            }
+            mirrord_protocol::tcp::HttpFilter::Body(http_body_filter) => {
+                Ok(Self::Body(http_body_filter.try_into()?))
+            }
+            mirrord_protocol::tcp::HttpFilter::HeaderJq(query) => {
+                let sandbox = JQ_SANDBOX
+                    .get()
+                    .ok_or(FilterCreationError::JqSandboxNotStarted)?
+                    .clone()
+                    .map_err(sandbox::Error::Unavailable)?;
+                let filter = sandbox.compile(query).await?;
+                Ok(Self::HeaderJq { sandbox, filter })
+            }
+        }
+    }
+
     /// Checks whether the given request [`Parts`] match this filter.
     #[tracing::instrument(level = Level::DEBUG, skip_all, fields(has_body = body.is_some()), ret)]
     pub async fn matches<T: Read + Copy>(&self, parts: &mut Parts, body: Option<T>) -> bool {
@@ -188,17 +236,21 @@ impl HttpFilter {
                     }
                 }
             }
-            Self::HeaderJq(filter) => {
+            Self::HeaderJq { sandbox, filter } => {
                 let headers = parts
                     .extensions
                     .get_or_insert_with(|| NormalizedHeaders::from_headers(&parts.headers));
 
                 for header in headers.0.iter() {
-                    match eval_jaq(filter.clone(), header.clone()).await {
+                    let verdict = match sandbox.input(header) {
+                        Ok(input) => sandbox.evaluate(filter, &input).await,
+                        Err(error) => Err(error),
+                    };
+                    match verdict {
                         Ok(true) => return true,
-                        Ok(false) => (),
-                        Err(err) => {
-                            tracing::error!(?err, ?header, ?filter, "failed to run jaq query");
+                        Ok(false) => {}
+                        Err(error) => {
+                            tracing::warn!(%error, header, ?filter, "failed to run jq filter");
                         }
                     }
                 }
@@ -213,60 +265,6 @@ impl HttpFilter {
             HttpFilter::Composite { filters, .. } => filters.iter().any(HttpFilter::needs_body),
             HttpFilter::Body(_) => true,
             _ => false,
-        }
-    }
-}
-
-async fn eval_jaq(query: JqQuery, payload: String) -> Result<bool, String> {
-    static TIME_LIMIT: LazyLock<Duration> = LazyLock::new(|| {
-        Duration::from_secs(JAQ_TIME_LIMIT.try_from_env().ok().flatten().unwrap_or(500))
-    });
-
-    let span = tracing::warn_span!("jaq eval", ?query);
-
-    let mut handle = tokio::task::spawn_blocking(move || {
-        let filter = mirrord_jaq::compile_jq(query.as_str()).map_err(|error| error.to_string())?;
-
-        let inputs = RcIter::new(core::iter::empty());
-        let mut out = filter.run((Ctx::new([], &inputs), Val::from(payload)));
-
-        let found_match = out
-            .find_map(|item| {
-                if let Ok(Val::Bool(value)) = &item {
-                    Some(*value)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(false);
-        Ok(found_match)
-    });
-
-    tokio::select! {
-        result = &mut handle => {
-            match result {
-                Ok(r) => r,
-                Err(join) => {
-                    tracing::error!(?join, "panic in jaq evaluation task");
-                    Ok(false)
-                }
-            }
-        }
-        _ = tokio::time::sleep(*TIME_LIMIT) => {
-            tracing::warn!("jq expr evaluation took longer than max allowed time");
-
-            tokio::spawn(async move {
-                let backoff = ExponentialBackoff::from_millis(5)
-                    .factor(200)
-                    .max_delay(Duration::from_secs(25));
-
-                for delay in backoff {
-                    tokio::time::sleep(delay).await;
-                    tracing::warn!("jq evaluation has not completed");
-                }
-            }.instrument(span));
-
-            Ok(false)
         }
     }
 }
@@ -334,7 +332,7 @@ mod test {
             .unwrap()
             .into_parts()
             .0;
-        let filter: HttpFilter = TryFrom::try_from(&tcp_filter).unwrap();
+        let filter = HttpFilter::new(&tcp_filter).await.unwrap();
         assert!(filter.matches::<&[u8]>(&mut input, None).await);
 
         // should fail
@@ -371,7 +369,7 @@ mod test {
             .unwrap()
             .into_parts()
             .0;
-        let filter: HttpFilter = TryFrom::try_from(&tcp_filter).unwrap();
+        let filter = HttpFilter::new(&tcp_filter).await.unwrap();
         assert!(filter.matches::<&[u8]>(&mut input, None).await);
 
         // should fail
@@ -383,7 +381,7 @@ mod test {
             .unwrap()
             .into_parts()
             .0;
-        let filter: HttpFilter = TryFrom::try_from(&tcp_filter).unwrap();
+        let filter = HttpFilter::new(&tcp_filter).await.unwrap();
         assert!(!filter.matches::<&[u8]>(&mut input, None).await);
     }
 }

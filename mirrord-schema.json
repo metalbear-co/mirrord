@@ -590,7 +590,7 @@
         },
         "jaq_time_limit": {
           "title": "agent.jaq_time_limit {#agent-jaq_time_limit}",
-          "description": "Time limit for running jaq queries, in milliseconds. Defaults to 500ms.",
+          "description": "How long, in seconds, the agent waits for a `header_jq` HTTP filter to answer for a header\nbefore it stops the filter and treats the header as not matching. Defaults to 1.\n\nRegardless of this limit, a filter is stopped once it has used 250 milliseconds of CPU\ntime.",
           "type": [
             "integer",
             "null"

@@ -1052,6 +1052,13 @@ async fn check_leftover_rules(
 /// starts background tasks and listens for client connections.
 #[tracing::instrument(level = Level::TRACE, ret, err)]
 async fn start_agent(args: Args) -> AgentResult<()> {
+    if let Some(error) = crate::http::filter::jq_sandbox_error() {
+        warn!(
+            error = %Report::new(error),
+            "Failed to start the jq sandbox, `header_jq` filters will be refused"
+        );
+    }
+
     let listener = {
         // Prefer a dual-stack IPv6 socket so both IPv4 and IPv6 clients can connect.
         // If anything in that setup fails (e.g. IPv6 is disabled in the cluster),
@@ -1744,6 +1751,12 @@ async fn start_iptable_guard(args: Args) -> AgentResult<()> {
     result
 }
 
+/// Whether this process is the one that serves clients: a targetless agent, or the child that
+/// [`start_iptable_guard`] starts.
+pub fn serves_clients(args: &Args) -> bool {
+    args.mode.is_targetless() || std::env::var(CHILD_PROCESS_ENV).is_ok()
+}
+
 /// mirrord-agent entrypoint.
 ///
 /// Installs a default [`CryptoProvider`](rustls::crypto::CryptoProvider) and initializes tracing.
@@ -1771,7 +1784,7 @@ async fn start_iptable_guard(args: Args) -> AgentResult<()> {
 /// This weird flow is a safety measure - should the real agent OOM (which means instant process
 /// termination) or be killed with a signal, the parent will a chance to clean iptables. If we leave
 /// the iptables dirty, the whole target pod is broken, probably forever.
-pub async fn main() -> AgentResult<()> {
+pub async fn main(args: Args) -> AgentResult<()> {
     rustls::crypto::CryptoProvider::install_default(rustls::crypto::aws_lc_rs::default_provider())
         .expect("Failed to install crypto provider");
 
@@ -1803,10 +1816,7 @@ pub async fn main() -> AgentResult<()> {
         env!("CARGO_PKG_VERSION")
     );
 
-    let args = cli::parse_args();
-    let second_process = std::env::var(CHILD_PROCESS_ENV).is_ok();
-
-    if args.mode.is_targetless() || second_process {
+    if serves_clients(&args) {
         start_agent(args).await
     } else if args.mode.is_workload_companion() {
         start_agent_workload_companion(args).await

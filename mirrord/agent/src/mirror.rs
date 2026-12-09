@@ -75,7 +75,8 @@ impl TcpMirrorApi {
             }
             LayerTcp::PortSubscribeFilteredHttp(port, filter) => {
                 // Convert from protocol HttpFilter to agent HttpFilter
-                let agent_filter = HttpFilter::try_from(&filter)
+                let agent_filter = HttpFilter::new(&filter)
+                    .await
                     .map_err(Box::new)
                     .map_err(AgentError::InvalidHttpFilter)?;
 
