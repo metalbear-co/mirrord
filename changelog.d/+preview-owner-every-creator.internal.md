@@ -1,1 +1,2 @@
 The `PreviewSession` `owner` field description says the operator records the creator of every session, including ones created straight through the Kubernetes API, and checks their access for every creator, not only SSO users. Removed `PreviewSessionOwner::logged_in_through_sso`, which the operator no longer uses.
+Added `PreviewSessionOwner::extra`, the creator's authenticated extra attributes, which the operator's access reviews about the creator carry.

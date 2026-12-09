@@ -3361,6 +3361,7 @@ mod tests {
         owned.spec.owner = Some(PreviewSessionOwner {
             username: "dev@example.com".to_owned(),
             groups: vec!["developers".to_owned()],
+            extra: Default::default(),
             auth_method: Some(SessionAuthMethod::Sso),
         });
         assert!(reusable(&[owned], false));

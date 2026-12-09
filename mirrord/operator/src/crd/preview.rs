@@ -238,6 +238,12 @@ pub struct PreviewSessionOwner {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,
 
+    /// The extra attributes the API server authenticated the creator with, such as the scopes of
+    /// a scoped token. Access reviews about the creator carry them, so an authorizer that reads
+    /// them answers as it would for the creator's own requests.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Vec<String>>,
+
     /// How the creator proved who they are. `None` when the operator could not tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_method: Option<SessionAuthMethod>,
