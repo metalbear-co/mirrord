@@ -411,12 +411,11 @@ async fn ambient_builtins(sandbox: &Sandbox) {
     assert_healthy(sandbox).await;
     let spawned = sandbox.workers_spawned();
 
-    // Refused like they are outside the sandbox, and there is no stream of further inputs.
+    // Refused like they are outside the sandbox.
     for filter in [
         "env | length == 0",
         "halt, true",
         r#""bye" | halt_error(3)"#,
-        "[inputs] == []",
     ] {
         let verdict = sandbox.eval(filter, &message()).await;
         assert!(
@@ -430,6 +429,7 @@ async fn ambient_builtins(sandbox: &Sandbox) {
         "now > 0",
         "(now | localtime | mktime) > 0",
         r#"("to stderr" | stderr | debug) == "to stderr""#,
+        "[inputs] == []",
     ] {
         let verdict = sandbox.eval(filter, &message()).await;
         assert!(matches!(verdict, Ok(true)), "`{filter}` gave {verdict:?}");

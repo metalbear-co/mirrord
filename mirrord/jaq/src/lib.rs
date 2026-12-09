@@ -83,11 +83,29 @@ fn compiler_error_to_string(error: CompileError) -> String {
 /// in a shared environment. Such program should fail to compile.
 pub(crate) const DENIED_BUILTINS: &[&str] = &["env", "halt", "halt_error"];
 
-/// Every definition a filter can call: jaq's library, minus [`DENIED_BUILTINS`].
+/// Definitions of jaq 2's library that jaq 3 dropped, so that every filter mirrord accepted on
+/// jaq 2 still compiles, with the same results:
+///
+/// * `@csv` and `@tsv`, which jaq 3 moved out of its standard library,
+/// * `path_values`, jaq 2's own helper, every `[path, value]` pair below the input,
+/// * `input` and `inputs`, which read further inputs, and a filter never has any: they produce
+///   nothing.
+const COMPAT_DEFS: &str = r#"
+def @csv: .[] |= if . >= "" then "\"\(split("\"") | join("\"\""))\"" elif . == null then "" else "\(.)" end | join(",");
+def @tsv: .[] |= if . >= "" then split("\\") | join("\\\\") | split("\n") | join("\\n") | split("\r") | join("\\r") | split("\t") | join("\\t") | split("\u0000") | join("\\0") elif . == null then "" else "\(.)" end | join("\t");
+def path_values: skip(1; path_value(..));
+def input: empty;
+def inputs: empty;
+"#;
+
+/// Every definition a filter can call: jaq's library and [`COMPAT_DEFS`], minus
+/// [`DENIED_BUILTINS`].
 pub(crate) fn library_defs() -> impl Iterator<Item = jaq_core::load::parse::Def<&'static str>> {
+    let compat = jaq_core::load::parse(COMPAT_DEFS, |parser| parser.defs()).unwrap_or_default();
     jaq_core::defs()
         .chain(jaq_std::defs())
         .chain(jaq_json::defs())
+        .chain(compat)
         .filter(|def| !DENIED_BUILTINS.contains(&def.name))
 }
 

@@ -538,13 +538,7 @@ mod tests {
 
     #[test]
     fn denied_builtins_do_not_compile() {
-        for code in [
-            "env | length",
-            "halt, true",
-            "halt_error(1)",
-            "input",
-            "[inputs]",
-        ] {
+        for code in ["env | length", "halt, true", "halt_error(1)"] {
             assert!(compile(code).is_err(), "`{code}`");
         }
     }
