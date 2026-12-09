@@ -65,6 +65,7 @@ Preview environments **deploy an image into a shared cluster and route live traf
 | **Helm flag** | The operator must be deployed with preview environments enabled (see below). |
 | **License** | Preview environments require the **Enterprise** plan. A [free trial](https://app.metalbear.com/account/sign-up) is minted as Enterprise, so previews work for its duration; an agent working on a cluster with no license can offer that trial and start it once the user agrees — see the `mirrord-operator` skill's Agent-Started Trials section. |
 | **Cluster access** | A valid kubeconfig reachable from wherever you run preview (laptop or CI runner). |
+| **Creator's reads** | From Operator 3.244.0 whoever creates the preview needs `get` and `proxy` on the target in `targets` (the chart roles grant these), `get` on the target workload (`list` on pods for a label target, `get` on the namespace without a target), and `get` on every ConfigMap and Secret the target's pods read. See [Cluster access for CI](#cluster-access-for-ci-least-privilege) for a Role. |
 | **A built, pushed image** | Preview deploys an *image*, not local source. The preview pod is a copy of the **target's pod spec with the image swapped**, so it pulls with the **same credentials as the target** — there is no separate registry config for previews. Push the preview tag to the **same registry and repository the target already pulls from**, or it fails with `ErrImagePull`. |
 
 `operator.previewEnv` must be `true` in the operator's Helm values. Recent chart versions default it to `true`; older chart versions default to `false`, so set it explicitly when installing one of those:
@@ -223,7 +224,7 @@ mirrord preview start -t deployment/app -i myrepo/app:pr-123 -k pr-123 --resourc
 
 mirrord only takes what can affect the preview pod from the files: **the target itself** (its pod template becomes the preview pod's spec, with your image — the live target is used if the files don't define it) and **the ConfigMaps/Secrets the pod uses** (via `env`, `envFrom`, or volumes). Everything else (an Ingress, another Deployment) is skipped even if it changed, and objects identical to what's live are skipped too. Live objects are never modified — a changed or new ConfigMap/Secret is created as a copy owned by the preview and deleted when the preview ends; Secret values are sent to the operator the same way as `secret_mounts`, never inlined on the `PreviewSession` resource.
 
-Before creating anything, mirrord validates the files: a non-YAML file fails with its line/column before the cluster is contacted, and every changed object is dry-run validated by the cluster (creates nothing) — a rejection stops the command with the API server's reason, and a preview already running under the same key is left alone. The comparison and dry runs use **your own credentials**, not the operator's, so the operator never reads your Secrets — you need `get` on the target and its ConfigMaps/Secrets, and `create` (dry-run) on their kinds. A CI identity that deploys the service usually has both; `mirrord-operator-ci` alone has neither, but `--resource` still works without them — mirrord says which objects it couldn't read or validate, falls back to the file version for those, and a rejected object fails the preview only when the operator creates it. The preview itself still needs the reads its creator always needs (see [Cluster access for CI](#cluster-access-for-ci-least-privilege)): `get` on the target workload and on every ConfigMap and Secret its pods read that your files do not supply.
+Before creating anything, mirrord validates the files: a non-YAML file fails with its line/column before the cluster is contacted, and every changed object is dry-run validated by the cluster (creates nothing) — a rejection stops the command with the API server's reason, and a preview already running under the same key is left alone. The comparison and dry runs use **your own credentials**, not the operator's, so the operator never reads your Secrets — you need `get` on the target and its ConfigMaps/Secrets, and `create` (dry-run) on their kinds. A CI identity that deploys the service usually has both; `mirrord-operator-ci` alone has neither, but `--resource` still works without them — mirrord says which objects it couldn't read or validate, falls back to the file version for those, and a rejected object fails the preview only when the operator creates it. The preview itself still needs the reads its creator always needs (see [Cluster access for CI](#cluster-access-for-ci-least-privilege)): `get` on the target workload and on every ConfigMap and Secret its pods read that your files do not supply. Two features read the live objects even when your files supply a copy: a database branch `value_pattern` override (everything the live container's env reads) and a queue split that fills a file your copy lacks (the target's volume).
 
 `mirrord preview diff` runs the same checks and prints what differs, without creating anything:
 
@@ -402,7 +403,8 @@ Set it up in three steps:
      name: mirrord-operator-ci
      apiGroup: rbac.authorization.k8s.io
    ---
-   # Reads of what a preview copies; keep the kinds you preview. A label target needs `list` on pods.
+   # Reads of what a preview copies; keep the kinds you preview. A label target needs `list` on pods,
+   # a preview without a target `get` on this namespace (the `namespaces` rule).
    apiVersion: rbac.authorization.k8s.io/v1
    kind: Role
    metadata: { name: preview-ci-target-reader, namespace: staging }
@@ -412,6 +414,7 @@ Set it up in three steps:
      - { apiGroups: ["argoproj.io"], resources: ["rollouts"], verbs: ["get"] }
      - { apiGroups: [""], resources: ["pods", "services"], verbs: ["get", "list"] }
      - { apiGroups: [""], resources: ["configmaps", "secrets"], verbs: ["get"] }
+     - { apiGroups: [""], resources: ["namespaces"], resourceNames: ["staging"], verbs: ["get"] }
    ---
    apiVersion: rbac.authorization.k8s.io/v1
    kind: RoleBinding

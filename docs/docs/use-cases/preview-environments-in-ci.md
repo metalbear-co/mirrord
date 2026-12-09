@@ -64,7 +64,8 @@ roleRef:
 # Reads of what a preview copies: the target workloads of every kind mirrord can preview, and
 # the ConfigMaps and Secrets their pods use. Keep the kinds you preview, and narrow
 # `resourceNames` to your targets and their objects if you prefer. A label target needs
-# `list` on pods instead of a workload `get`.
+# `list` on pods instead of a workload `get`, and a preview without a target needs `get` on
+# this namespace, which the `namespaces` rule grants.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -85,6 +86,10 @@ rules:
     verbs: ["get", "list"]
   - apiGroups: [""]
     resources: ["configmaps", "secrets"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["staging"]
     verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

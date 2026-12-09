@@ -700,7 +700,10 @@ it could not read or validate, uses the version from your files for those, and a
 cluster rejects fails the preview when the operator creates it, instead of before anything is
 created. From Operator 3.244.0 the preview itself still needs the reads in
 [Prerequisites](#prerequisites): `get` on the target workload and on every ConfigMap and Secret
-the target's pods read that your files do not supply.
+the target's pods read that your files do not supply. Two features read the live objects even
+when your files supply a copy, so they need `get` on those too: a database branch
+`value_pattern` override reads everything the live container's env reads, and a queue split
+that fills a file your copy lacks reads the target's volume.
 
 Running `mirrord preview start` again with the same key replaces the preview, built from the
 current files.
