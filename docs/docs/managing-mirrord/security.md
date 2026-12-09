@@ -32,7 +32,7 @@ You can also visit our [Trust Center](https://trust.metalbear.com) for an overvi
 
 * mirrord for Teams is completely on-prem. The only data sent to our cloud is license verification and usage metrics (see [details below](#what-data-does-the-mirrord-operator-send-to-metalbear-cloud)), which can be customized or disabled upon request. Usage metrics include developer usernames and session targets when identity sharing is on. It's ticked by default when an admin creates a key at app.metalbear.com, and a key that `mirrord operator install` creates keeps the organization's earlier choice. Your organization can turn it off to keep the metrics anonymized.
 * mirrord does not require root permissions on the user's machine.
-* mirrord for Teams uses Kubernetes RBAC: a developer can only use mirrord on a target if you grant them access to it through the `targets` resource, on top of `get` on the workload. That grant gives them the target's environment variables, including secrets, its files and its traffic, so grant it as you would `kubectl exec`. See [What can a developer access through mirrord?](#what-can-a-developer-access-through-mirrord).
+* mirrord for Teams uses Kubernetes RBAC: a developer can only use mirrord on a target if you grant them access to it through the `targets` resource, on top of `get` on the workload. That grant gives them the target's environment variables, including secrets, its files and its traffic. See [What can a developer access through mirrord?](#what-can-a-developer-access-through-mirrord).
 * Communication between the mirrord client and the mirrord Operator takes place over your existing Kubernetes API. If you’ve configured your cluster to encrypt this communication (as is commonly done), then mirrord for Teams’ client-server communication is encrypted as well.
 * mirrord for Teams defines a new CRD that can be used to limit access and use of mirrord, with plans of more fine-grained permissions in the future.
 * The operator requires permissions to create a pod with the following capabilities in its Kubernetes namespace:
@@ -79,7 +79,7 @@ The `mirrord-operator` ClusterRole then keeps only the rules for cluster-scoped 
 
 ## What can a developer access through mirrord?
 
-A developer who can use mirrord on a target gets what the target's process has: its environment variables, files, traffic and network. Grant mirrord on a target to the people you'd let run `kubectl exec` in it and see its traffic. Each part below says how to limit it.
+A developer who can use mirrord on a target gets what the target's process has: its environment variables, files, traffic and network. Each part below says how to limit it.
 
 ### Which targets a developer can use
 
@@ -113,7 +113,7 @@ Connections from the developer's process leave from the target's network, and na
 
 Developers get the target's environment variables, including those set from Secrets, and its files, including mounted Secrets and the service account token. Files are read, and written if the developer's config allows it.
 
-The [env policy](../sharing-the-cluster/policies.md#env-policy) excludes variables by name or pattern, and the [fs policy](../sharing-the-cluster/policies.md#fs-policy) makes paths read-only, local or not found. Both are convenience policies: they change what mirrord fetches in normal use, but don't rely on them to keep secrets from a developer who can target the workload.
+The [env policy](../sharing-the-cluster/policies.md#env-policy) excludes variables by name or pattern from the variables mirrord fetches. The [fs policy](../sharing-the-cluster/policies.md#fs-policy) makes paths read-only, local or not found, and the Operator checks it when a file is opened by its path. Other file operations aren't checked against it: opening a file relative to a directory, listing a directory, renaming, deleting or truncating a file, and reading file metadata.
 
 ### Database branches and queues
 
