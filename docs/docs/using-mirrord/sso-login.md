@@ -109,7 +109,7 @@ The `mirrord preview` commands work while you are logged in, with no kubeconfig 
 A preview you start through a login only uses the ConfigMaps and Secrets you may read yourself. Before it creates the preview's pods, the Operator checks every ConfigMap and Secret the target's pod template names, in env variables, `envFrom`, volumes and image pull Secrets, against your RBAC, and the preview fails with the first one you may not `get`. The preview's pods still run as the target's ServiceAccount, like every preview:
 
 ```text
-`dev@corp.example.com` created this preview through an SSO login and may not get Secret `payments-db` in namespace `payments`, which the target's pods use.
+`dev@corp.example.com` created this preview and may not get Secret `payments-db` in namespace `payments`, which the target's pods use. A preview only uses ConfigMaps and Secrets its creator may read: ask your admin for a Role that grants `get` on it, or preview a target that does not use it
 ```
 
 Ask your admin for a Role that grants `get` on it, then start the preview again. `mirrord preview logs` also needs `get` on `pods/log` in the namespace the preview's pods run in, the permission `kubectl logs` needs.
@@ -195,7 +195,8 @@ Logins are kept in `~/.mirrord/auth.json`, readable by your user only. Each entr
 | The IDE's namespace picker offers only the current namespace | Your roles predate the chart version that grants `list` on `namespaces` in the Operator's API group. | Ask your admin to upgrade the chart release to `3.239.0` or later. Until then, set the namespace in the config or with `mirrord ls -n`. |
 | `the login token was not issued by this operator or has expired` before the time `mirrord whoami` shows | The Operator stopped accepting your token, for example after its client secret was rotated. `mirrord login --url` alone reuses the saved token while it has not expired. | Run `mirrord logout --url <operator-url>`, then `mirrord login --url <operator-url>`. |
 | ``Feature `preview sessions served by the operator API` is not supported in mirrord operator ...`` | The Operator predates preview sessions over its URL. | Ask your admin to upgrade the Operator to `3.241.0` or later. |
-| `... created this preview through an SSO login and may not get Secret ...` | The target's pods use a Secret or ConfigMap your user and groups may not read. | Ask your admin for a Role that grants `get` on it in that namespace. |
+| `... created this preview and may not get Secret ...` | The target's pods use a Secret or ConfigMap your user and groups may not read. | Ask your admin for a Role that grants `get` on it in that namespace. |
+| `... created this preview and may not use target ... through mirrord` | Your user and groups may not start a mirrord session on the target. | Ask your admin for a Role that grants `get` on the `targets` name the message gives, in the `operator.metalbear.co` group. |
 | `... may not get pods/log in namespace ...` from `mirrord preview logs` | You may not read pod logs in the preview's namespace. | Ask your admin for a Role that grants `get` on `pods/log` there. |
 | `... can't be used while logged in to ...` from `mirrord preview` | The preview uses manifest files, `mirrord preview diff` or database branches, which read the cluster directly. | Run `mirrord logout --url` with that URL and use your kubeconfig for this preview. |
 | A command fails with `403` after a login | You are logged in, but RBAC grants your user or groups nothing in that namespace. | Ask your admin to bind your group, see [Granting a group access](../managing-mirrord/sso.md#granting-a-group-access-to-a-namespace). |
