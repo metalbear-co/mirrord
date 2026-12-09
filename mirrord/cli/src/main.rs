@@ -680,6 +680,7 @@ fn compose_exec_environment(
     for name in unset {
         env.remove(name);
     }
+    env.remove(ci::MIRRORD_CI_API_KEY);
     env
 }
 
@@ -1554,7 +1555,6 @@ async fn prompt_outdated_version(progress: &ProgressTracker) {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(windows)]
     use std::collections::HashMap;
 
     use clap::Parser;
@@ -1564,9 +1564,7 @@ mod tests {
     use mirrord_progress::MIRRORD_PROGRESS_ENV;
     use rstest::rstest;
 
-    #[cfg(windows)]
-    use crate::compose_exec_environment;
-    use crate::{Cli, Commands};
+    use crate::{Cli, Commands, ci::MIRRORD_CI_API_KEY, compose_exec_environment, process_env};
 
     /// On Windows an override or unset reaches an inherited variable spelled in another casing,
     /// so the child gets one `PATH`, holding the override.
@@ -1585,6 +1583,22 @@ mod tests {
             env.iter().collect::<Vec<_>>(),
             [(MIRRORD_PROGRESS_ENV, "off"), ("PATH", "C:\\override")]
         );
+    }
+
+    /// The user's process does not get the CI API key, also when an override sets it.
+    #[test]
+    fn exec_environment_drops_ci_api_key() {
+        let env = compose_exec_environment(
+            process_env::from_entries([
+                (MIRRORD_CI_API_KEY, "inherited".to_owned()),
+                ("KEPT", "value".to_owned()),
+            ]),
+            &HashMap::from([(MIRRORD_CI_API_KEY.to_owned(), "override".to_owned())]),
+            &[],
+        );
+
+        assert_eq!(process_env::get(&env, MIRRORD_CI_API_KEY), None);
+        assert_eq!(process_env::get(&env, "KEPT"), Some("value"));
     }
 
     /// Verifies that
