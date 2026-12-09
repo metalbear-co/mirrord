@@ -187,10 +187,12 @@ pub struct PreviewSessionSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<PreviewSyncConfig>,
 
-    /// Who created the session, written from the request's identity, never from the body: by
-    /// the operator's `previewsessions` route (`operator.metalbear.co/v1alpha1`), and for a
-    /// session created straight through the Kubernetes API, as older CLIs do, by the operator's
-    /// admission webhook, which replaces any owner the request names.
+    /// Who created the session, written from the request's identity: by the operator's
+    /// `previewsessions` route (`operator.metalbear.co/v1alpha1`), and for a session created
+    /// straight through the Kubernetes API, as older CLIs do, by the operator's admission webhook.
+    /// The webhook replaces the owner a request names, unless the caller may `create`
+    /// `mirrordclustersessions` cluster-wide (the operator, a multi-cluster primary or a cluster
+    /// admin): such a caller keeps the owner it names, on create and on update.
     ///
     /// The operator checks the target and the ConfigMaps and Secrets the preview's pods use
     /// against this user's RBAC, and refuses a session without one. Only this user may post the
