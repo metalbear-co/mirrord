@@ -113,7 +113,7 @@ Connections from the developer's process leave from the target's network, and na
 
 Developers get the target's environment variables, including those set from Secrets, and its files, including mounted Secrets and the service account token. Files are read, and written if the developer's config allows it.
 
-The [env policy](../sharing-the-cluster/policies.md#env-policy) excludes variables by name or pattern from the variables mirrord fetches. The [fs policy](../sharing-the-cluster/policies.md#fs-policy) makes paths read-only, local or not found, and the Operator checks it when a file is opened by its path. Other file operations aren't checked against it: opening a file relative to a directory, listing a directory, renaming, deleting or truncating a file, and reading file metadata.
+The [env policy](../sharing-the-cluster/policies.md#env-policy) excludes variables by name or pattern from the variables mirrord fetches. The [fs policy](../sharing-the-cluster/policies.md#fs-policy) makes paths read-only, local or not found. These policies should not be relied upon for security, and should instead be considered convenience policies: the Operator checks the fs policy only when a file is opened by its path, and it matches the path text that the application sends, so a path with `..` or one that goes through a symlink reaches a file that a rule names.
 
 ### Database branches and queues
 
