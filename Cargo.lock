@@ -5935,15 +5935,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mirrord-test-macros"
-version = "3.295.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "mirrord-test-utils"
 version = "3.295.0"
 dependencies = [

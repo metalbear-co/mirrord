@@ -207,7 +207,6 @@ mirrord-sessions-manager-client = { path = "mirrord/sessions-manager/client" }
 mirrord-cluster-auth = { path = "mirrord/cluster-auth" }
 mirrord-sessions-manager-protocol = { path = "mirrord/sessions-manager/protocol" }
 mirrord-remote-layer-protocol = { path = "mirrord/remote-layer-protocol" }
-mirrord-test-macros = { path = "mirrord/test-macros" }
 mockall = "0.13"
 nix = { version = "0.31", features = ["net"] }
 nom = "7.1"
