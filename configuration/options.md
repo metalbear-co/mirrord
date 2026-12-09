@@ -1,7 +1,7 @@
 ---
 title: Configuration Options
 date: 2023-05-17T12:59:39.000Z
-lastmod: 2026-12-08T00:00:00.000Z
+lastmod: 2026-12-09T00:00:00.000Z
 draft: false
 images: []
 menu:
@@ -40,7 +40,7 @@ We provide sane defaults for this option, so you don't have to set up anything h
 {
   "agent": {
     "log_level": "info",
-    "json_log": false,
+    "json_log": true,
     "namespace": "default",
     "image": "ghcr.io/metalbear-co/mirrord:latest",
     "image_pull_policy": "IfNotPresent",
@@ -286,10 +286,12 @@ Time limit for running jaq queries, in milliseconds. Defaults to 500ms.
 
 Controls whether the agent produces logs in a human-friendly format, or json.
 
+Defaults to `true`.
+
 ```json
 {
   "agent": {
-    "json_log": true
+    "json_log": false
   }
 }
 ```
