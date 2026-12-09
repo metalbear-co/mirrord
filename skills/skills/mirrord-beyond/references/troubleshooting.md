@@ -50,7 +50,7 @@ The bootstrap's messages appear in the application container's logs. Add `MIRROR
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `timed out connecting to the serverless target's agent through sessions-manager` | No registered workload matched: names, organization, or the task isn't registered. | Follow [Which side is it?](#which-side-is-it) |
-| ``Feature `target.path` requires a mirrord Enterprise plan.`` | mirrord connected through the Operator instead of MetalBear Cloud. | Track 2: set `common.operator: false` in `mirrord-up.yaml` (or `"operator": false` in the IDE's `mirrord.json`). |
+| ``Feature `serverless sessions-manager` (`target.path`) isn't included in the operator's mirrord license. It needs a mirrord Enterprise plan.`` | mirrord connected through the Operator instead of MetalBear Cloud. | Track 2: set `common.operator: false` in `mirrord-up.yaml` (or `"operator": false` in the IDE's `mirrord.json`). |
 | `mirrord operator does not serve the operator-hosted sessions-manager` | `mirrord-up.yaml` doesn't set `common.operator: false`, and the current kubeconfig context has an Operator. | Track 2: set `common.operator: false`. |
 | `` `<service>` is `split` mode with a serverless target `` | The mirrord CLI is older than 3.288.0. | Track 2: update mirrord. |
 | mirrord prints `connecting through the sessions-manager hosted by the mirrord operator` | `operator` is `true`, in `mirrord-up.yaml` or in `~/.mirrord/mirrord.json`, where mirrord sets it after a successful Operator session. | Track 2: set `common.operator: false` in `mirrord-up.yaml`. |

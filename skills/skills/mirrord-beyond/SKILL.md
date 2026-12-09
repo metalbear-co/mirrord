@@ -116,7 +116,7 @@ To upgrade the bootstrap later, rerun the merge with the new image tag and redep
 2. **Sign in.** Run `mirrord login`. It prints `Approve the login in your browser. If it does not open, visit:` and a URL, tries to open the browser, and waits up to 5 minutes. Run it so that the wait doesn't hit your tool's timeout (in the background, or with a timeout above 5 minutes), relay the URL from its output, and tell the user to approve and **pick the organization that owns the ECS service's API key** (if they don't know which, the platform team does). It finishes with `Logged in as <email>. The login is valid until <time>.` It doesn't show the organization, and there's no command that does: if in doubt, ask the user which one they picked. The sign-in isn't renewed automatically; when it expires, run `mirrord login` again.
 3. **Names.** Get the service name and environment from the platform team, or, with AWS read access, from the task definition (`MIRRORD_REMOTE_SERVICE`, `MIRRORD_REMOTE_ENVIRONMENT`, in the container's `environment` or in an S3 file listed in its `environmentFiles`; see [troubleshooting](references/troubleshooting.md#which-side-is-it)). mirrord can't list mirrord Beyond targets yet. Never guess. The environment is the exact `MIRRORD_REMOTE_ENVIRONMENT` value on the task, not the name of an ECS cluster, AWS account or stage: if the platform team says "staging", confirm that's the variable's value. If the variable isn't set, leave `namespace` out.
 4. **Run command.** Work out how the service starts locally from the project (`package.json` scripts, `Makefile`, `Procfile`, `pyproject.toml`, README) and confirm it with the user.
-5. **Write `mirrord-up.yaml`** in the project root. `common.operator: false` is required for MetalBear Cloud: without it, mirrord goes through the Operator if `~/.mirrord/mirrord.json` has `"operator": true` from an earlier Operator session, and fails with ``Feature `target.path` requires a mirrord Enterprise plan.``
+5. **Write `mirrord-up.yaml`** in the project root. `common.operator: false` is required for MetalBear Cloud: without it, mirrord goes through the Operator if `~/.mirrord/mirrord.json` has `"operator": true` from an earlier Operator session, and fails with ``Feature `serverless sessions-manager` (`target.path`) isn't included in the operator's mirrord license. It needs a mirrord Enterprise plan.``
 
    ```yaml mirrord-up
    common:
@@ -182,7 +182,7 @@ On the Enterprise plan, sessions-manager can run inside the mirrord Operator ins
 The three most common failures:
 
 - **`timed out connecting to the serverless target's agent through sessions-manager`**: names or organization don't match, or the task isn't registered. See [Which side is it?](references/troubleshooting.md#which-side-is-it)
-- **``Feature `target.path` requires a mirrord Enterprise plan.``**: the session went through the Operator. Set `common.operator: false`.
+- **``Feature `serverless sessions-manager` (`target.path`) isn't included in the operator's mirrord license. It needs a mirrord Enterprise plan.``**: the session went through the Operator. Set `common.operator: false`.
 - **`ResourceInitializationError: unable to pull secrets`** when the task starts: the execution role can't read the secret. Redo the grant on the role in `executionRoleArn`.
 
 Everything else: `references/troubleshooting.md`.

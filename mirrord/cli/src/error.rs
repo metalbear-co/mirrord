@@ -24,7 +24,7 @@ use mirrord_operator::{
     },
     share::LOCAL_SHARE_REJECTED_REASON,
     sso::LoginExpired,
-    types::PaidFeatureGate,
+    types::{PaidFeatureGate, RequiredPlan},
 };
 use mirrord_progress::messages::AGENT_OPERATOR_HINT;
 use mirrord_protocol_io::ProtocolError;
@@ -674,14 +674,21 @@ pub(crate) enum CliError {
     ))]
     OperatorApiForbidden(OperatorOperation, String),
 
-    #[error("{gate}")]
+    /// A license refusal that the CLI finds in the operator's license gates and advertised
+    /// features before it sends the request. Unlike [`Self::PaidFeatureRequiresPlan`], which the
+    /// operator returns without the feature, the CLI knows which feature was refused, so `summary`
+    /// names it next to its config key: several features share a key such as `target.path`.
+    /// `summary` is built in `From<OperatorApiError>` because its wording depends on the required
+    /// plan.
+    #[error("{summary}")]
     #[diagnostic(help(
-        "Ask your cluster administrator to add a license at https://app.metalbear.com/billing?utm_source=licensegate&utm_medium=cli&utm_content={}",
+        "Ask your cluster administrator to upgrade the operator's mirrord plan at https://app.metalbear.com/billing?utm_source=licensegate&utm_medium=cli&utm_content={}",
         gate.feature_config_key
     ))]
     LocalPaidFeatureRequiresPlan {
         feature: NewOperatorFeature,
         gate: PaidFeatureGate,
+        summary: String,
     },
 
     #[error("{gate}")]
@@ -1522,7 +1529,25 @@ impl From<OperatorApiError> for CliError {
                 },
             },
             OperatorApiError::LocalFeatureNotLicensed { feature, gate } => {
-                Self::LocalPaidFeatureRequiresPlan { feature, gate }
+                let key = &gate.feature_config_key;
+                // A Team gate means a Free license: the operator gives Team gates only to features
+                // that the Team plan allows. `KeylessCi` is the exception, denied to Enterprise with
+                // a Team gate, but it has no config key, so it never reaches this message.
+                let summary = match gate.required_plan {
+                    RequiredPlan::Team => format!(
+                        "Feature `{feature}` (`{key}`) isn't included in the mirrord Free plan. It \
+                         needs a mirrord Team or Enterprise plan."
+                    ),
+                    required_plan => format!(
+                        "Feature `{feature}` (`{key}`) isn't included in the operator's mirrord \
+                         license. It needs a mirrord {required_plan} plan."
+                    ),
+                };
+                Self::LocalPaidFeatureRequiresPlan {
+                    feature,
+                    gate,
+                    summary,
+                }
             }
             OperatorApiError::FeatureNotLicensed { gate } => Self::PaidFeatureRequiresPlan { gate },
             OperatorApiError::CreateKubeClient(e) => {
