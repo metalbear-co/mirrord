@@ -265,7 +265,10 @@ fn compile_with(
 
 /// Runs `filter` on `input` and reports its first boolean output.
 ///
-/// Outputs that are not booleans, and errors the filter raises, are skipped. A filter that
+/// Outputs that are not booleans are skipped. An error the filter raises before its first boolean
+/// ends the search with no match, as jq stops a program at its first uncaught error. Errors carry
+/// no kind that tells a harmless one from a native raising the same error forever, so none of them
+/// are skipped; a filter that expects some inputs to fail marks that step with `?`. A filter that
 /// produces no boolean at all does not match.
 pub fn matches(filter: &Filter, input: Val) -> bool {
     let ctx = Ctx::<Data>::new(&filter.lut, Vars::new([]));
@@ -274,7 +277,8 @@ pub fn matches(filter: &Filter, input: Val) -> bool {
         .run((ctx, input))
         .find_map(|output| match output {
             Ok(Val::Bool(value)) => Some(value),
-            _ => None,
+            Ok(_) => None,
+            Err(_) => Some(false),
         })
         .unwrap_or(false)
 }

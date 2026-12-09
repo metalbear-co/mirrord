@@ -232,7 +232,8 @@ impl Sandbox {
     }
 
     /// Runs `filter` on `input` and reports whether it matched: the filter's first boolean output
-    /// decides, and a filter that outputs no boolean does not match.
+    /// decides. A filter that raises an error before that boolean, or outputs no boolean, does not
+    /// match.
     ///
     /// Dropping the returned future kills the worker it runs on.
     pub async fn evaluate(&self, filter: &Filter, input: &Input) -> Result<bool, Error> {

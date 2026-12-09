@@ -135,11 +135,18 @@ async fn verdicts(sandbox: &Sandbox) {
         // No boolean output at all.
         (".tenant", false),
         ("empty", false),
-        // The first boolean decides, whatever comes before or after it.
+        // The first boolean decides, whatever values come before or after it.
         (r#"1, "x", true, false"#, true),
-        // An error raised by the filter is skipped like any other non-boolean output.
-        (r#"(.tenant | .[0]), true"#, true),
+        // An error before the first boolean ends the filter with no match, as in jq, even when a
+        // boolean would follow it. `?` on the failing step skips its error.
+        (r#"(.tenant | .[0]), true"#, false),
+        (r#"(.tenant | .[0]?), true"#, true),
         (r#".tenant | .[0]"#, false),
+        // A boolean before the error still decides.
+        (r#"true, error("x")"#, true),
+        // jaq's `fromjson` raises the same error forever on a string that is not JSON, so this
+        // reaches the CPU time limit unless the first error ends the filter.
+        (r#".tenant | fromjson | true"#, false),
     ] {
         let verdict = sandbox.eval(filter, &input).await;
         assert!(
