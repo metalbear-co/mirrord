@@ -20,9 +20,8 @@ use mirrord_protocol::DaemonMessage;
 use mirrord_protocol_io::ConnectionOutput;
 use mirrord_protocol_io::{Client, Connection, ProtocolError};
 use mirrord_sessions_manager_client::{
-    IntproxyClient, IntproxyConnection, LoginTokenSource, OperatorTransport,
-    SessionsManagerClientError, SessionsManagerConnectInfo, SessionsManagerEndpoint,
-    TargetPlatform,
+    IntproxyClient, LoginTokenSource, OperatorTransport, SessionsManagerClientError,
+    SessionsManagerConnectInfo, SessionsManagerEndpoint,
 };
 #[cfg(not(test))]
 use serde::Deserialize;
@@ -181,9 +180,6 @@ pub enum AgentConnectionMessage {
 pub struct AgentConnection {
     pub connection: Connection<Client>,
     pub reconnect: ReconnectFlow,
-    /// What the agent reported about its target's platform. Only an agent paired through
-    /// sessions-manager reports one.
-    pub platform: Option<TargetPlatform>,
 }
 
 impl AgentConnection {
@@ -201,7 +197,6 @@ impl AgentConnection {
     ) -> Result<Self, AgentConnectionError> {
         let kind = connect_info.discriminant();
 
-        let mut platform = None;
         let (connection, reconnect) = match connect_info {
             AgentConnectInfo::Operator(session) => {
                 let connection =
@@ -289,12 +284,9 @@ impl AgentConnection {
                 );
                 let proxy_client =
                     IntproxyClient::new(connect_info.clone(), endpoint, login_tokens.clone())?;
-                let IntproxyConnection {
-                    connection: conn,
-                    platform: reported,
-                    ..
-                } = Box::pin(proxy_client.connect(Duration::from_secs(60))).await?;
-                platform = reported;
+                let conn = Box::pin(proxy_client.connect(Duration::from_secs(60)))
+                    .await?
+                    .connection;
                 (
                     Connection::from_channel(conn),
                     ReconnectFlow::ConnectInfo {
@@ -314,12 +306,9 @@ impl AgentConnection {
                     .await?,
                 );
                 let proxy_client = IntproxyClient::with_transport(connect_info.clone(), transport)?;
-                let IntproxyConnection {
-                    connection: conn,
-                    platform: reported,
-                    ..
-                } = Box::pin(proxy_client.connect(Duration::from_secs(60))).await?;
-                platform = reported;
+                let conn = Box::pin(proxy_client.connect(Duration::from_secs(60)))
+                    .await?
+                    .connection;
                 (
                     Connection::from_channel(conn),
                     ReconnectFlow::ConnectInfo {
@@ -350,7 +339,6 @@ impl AgentConnection {
         Ok(Self {
             connection,
             reconnect,
-            platform,
         })
     }
 
@@ -364,7 +352,6 @@ impl AgentConnection {
         Ok(Self {
             connection,
             reconnect: ReconnectFlow::Break(AgentConnectInfoDiscriminants::DirectKubernetes),
-            platform: None,
         })
     }
 
@@ -377,7 +364,6 @@ impl fmt::Debug for AgentConnection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AgentConnection")
             .field("reconnect", &self.reconnect)
-            .field("platform", &self.platform)
             .finish()
     }
 }
