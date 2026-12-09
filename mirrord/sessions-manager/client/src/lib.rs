@@ -24,13 +24,14 @@ mod credentials;
 mod error;
 #[cfg(test)]
 mod intproxy_credentials_tests;
+mod platform;
 mod retry;
 mod tls;
 mod transport;
 
 pub use client::{
-    AgentClient, AgentGate, AssignedConnection, IntproxyClient, SessionsManagerConnectInfo,
-    TaskEvent, TaskWatcher,
+    AgentClient, AgentGate, AssignedConnection, IntproxyClient, IntproxyConnection,
+    SessionsManagerConnectInfo, TaskEvent, TaskWatcher,
 };
 pub use credentials::{
     CloudTokenCredentials, CredentialProvider, LoginToken, LoginTokenCredentials, LoginTokenSource,
@@ -41,6 +42,7 @@ pub use mirrord_sessions_manager_protocol::{
     AdmissionVerdict, AgentMetadata, AgentSelector, AwsBatchJob, GateState, IntproxyIdentity,
     ReplicaId, ServiceScope, SessionList, SessionOwner, SessionSummary, TaskEnded, TaskMatch,
 };
+pub use platform::{AwsLambdaTarget, TargetPlatform};
 pub use transport::{
     DirectTransport, EndpointSource, OperatorTransport, SESSIONS_MANAGER_URL_ENV,
     SessionsManagerEndpoint, SessionsManagerTransport,
