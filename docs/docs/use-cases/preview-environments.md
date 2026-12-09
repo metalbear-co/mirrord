@@ -30,7 +30,7 @@ This feature is available to users on the Enterprise pricing plan.
 * **An Enterprise license.** A [free trial](https://app.metalbear.com/account/sign-up) is minted as an Enterprise one, so preview environments work for its duration. An AI agent on a cluster with no license can provision that trial itself, without waiting for a person: see [Agent-Started Trials](../using-mirrord-with-ai/agent-started-trials.md).
 * **Operator 3.142.0 or later** — the feature was introduced in this version.
 * **CLI 3.189.0 or later** — the `mirrord preview` subcommand was introduced in this version.
-* **Permissions on what the preview copies.** From Operator 3.244.0, the user who creates a preview needs `get` on the target in the `targets` resource of the `operator.metalbear.co` group, `get` on the target workload, and `get` on every ConfigMap and Secret the target's pods read. The chart's `mirrord-operator-user` role grants the first two. See [Preview environments](../managing-mirrord/sso.md#preview-environments) for the details.
+* **Permissions on what the preview copies.** From Operator 3.244.0, the user who creates a preview needs `get` and `proxy` on the target in the `targets` resource of the `operator.metalbear.co` group, `get` on the target workload, and `get` on every ConfigMap and Secret the target's pods read. The chart's `mirrord-operator-user` role grants only the first; the other two come from your own roles. See [Preview environments](../managing-mirrord/sso.md#preview-environments) for the details.
 *   **Helm flag** — `operator.previewEnv` must be `true` in your Helm values. It defaults to `true`, but older chart versions default to `false`, so set it explicitly when installing one of those:
 
     ```yaml
@@ -695,9 +695,12 @@ copies it for the preview.) For the full check you need:
   nothing).
 
 A CI identity that deploys the service usually has both. The `mirrord-operator-user` role alone
-has neither. `--resource` still works without them: mirrord says which objects it could not
-read or validate, uses the version from your files for those, and an object the cluster rejects
-fails the preview when the operator creates it, instead of before anything is created.
+has neither. The comparison and dry runs still go ahead without them: mirrord says which objects
+it could not read or validate, uses the version from your files for those, and an object the
+cluster rejects fails the preview when the operator creates it, instead of before anything is
+created. From Operator 3.244.0 the preview itself still needs the reads in
+[Prerequisites](#prerequisites): `get` on the target workload and on every ConfigMap and Secret
+the target's pods read that your files do not supply.
 
 Running `mirrord preview start` again with the same key replaces the preview, built from the
 current files.

@@ -118,4 +118,4 @@ Routing: incoming traffic and queue splitting go to **all** Workload clusters (e
 ## RBAC roles created by the chart
 
 - Namespaced: `role.mirrord-operator-user` (per `roleNamespaces`).
-- Cluster: `clusterRole.mirrord-operator-user-basic`, `clusterRole.mirrord-operator-user`, `clusterRole.mirrord-operator-ci` (scoped for CI / preview environments). Each accepts `labels` (for aggregated RBAC). Bind these to your users/groups/service accounts yourself.
+- Cluster: `clusterRole.mirrord-operator-user-basic`, `clusterRole.mirrord-operator-user`, `clusterRole.mirrord-operator-ci` (scoped for CI / preview environments). Each accepts `labels` (for aggregated RBAC). Bind these to your users/groups/service accounts yourself. From Operator 3.244.0 the preview's creator also needs `get` on the target workload and on every ConfigMap and Secret the target's pods read, which no chart role grants.

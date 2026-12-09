@@ -61,8 +61,10 @@ roleRef:
   name: mirrord-operator-ci
   apiGroup: rbac.authorization.k8s.io
 ---
-# Reads of what a preview copies: the target workloads, and the ConfigMaps and Secrets
-# their pods use. Narrow `resourceNames` to your targets and their objects if you prefer.
+# Reads of what a preview copies: the target workloads of every kind mirrord can preview, and
+# the ConfigMaps and Secrets their pods use. Keep the kinds you preview, and narrow
+# `resourceNames` to your targets and their objects if you prefer. A label target needs
+# `list` on pods instead of a workload `get`.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -70,8 +72,17 @@ metadata:
   namespace: staging
 rules:
   - apiGroups: ["apps"]
-    resources: ["deployments"]
+    resources: ["deployments", "statefulsets", "replicasets"]
     verbs: ["get"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["rollouts"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods", "services"]
+    verbs: ["get", "list"]
   - apiGroups: [""]
     resources: ["configmaps", "secrets"]
     verbs: ["get"]
