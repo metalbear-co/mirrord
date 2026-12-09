@@ -329,34 +329,56 @@ impl MirrordOperatorSpec {
             .unwrap_or_default()
     }
 
+    /// The first operator version with [`NewOperatorFeature::LabelTargeting`], the minimum that the
+    /// docs give. Operators from this version advertise it with no Helm value to turn it off, and
+    /// only a Free plan license withholds it, so `require_feature` reports it as unlicensed when
+    /// it isn't advertised. Operators from 3.227.0 send a license gate for it instead, which
+    /// `require_feature` checks first.
+    #[cfg(feature = "client")]
+    const LABEL_TARGETING_MIN_OPERATOR_VERSION: Version = Version::new(3, 192, 0);
+
     /// Checks license gates before advertised support, so a license denial takes precedence over
     /// operator configuration. Otherwise, a feature listed as disabled needs its Helm value
     /// switched on, and a feature not advertised needs an operator upgrade.
+    ///
+    /// Label targeting is the exception to that last rule. An operator from
+    /// [`Self::LABEL_TARGETING_MIN_OPERATOR_VERSION`] withholds it only when its license is on the
+    /// Free plan, and operators before 3.227.0 send no gate that says so. When such an operator
+    /// neither gates nor advertises label targeting, the user gets the license error with its
+    /// billing link rather than advice to upgrade an operator that already supports it.
     #[cfg(feature = "client")]
     pub fn require_feature(&self, feature: NewOperatorFeature) -> Result<(), OperatorApiError> {
-        if let Some(gated) = self
+        let required_plan = if let Some(gated) = self
             .gated_features
             .iter()
             .find(|entry| entry.feature == feature)
         {
-            if let (required_plan @ (RequiredPlan::Team | RequiredPlan::Enterprise), Some(key)) =
-                (gated.required_plan, feature.feature_config_key())
-            {
-                return Err(OperatorApiError::LocalFeatureNotLicensed {
-                    feature,
-                    gate: PaidFeatureGate {
-                        feature_config_key: key.to_owned(),
-                        required_plan,
-                    },
-                });
-            }
             // Unrecognized gate metadata must not authorize an advertised feature.
+            Some(gated.required_plan)
         } else if feature != NewOperatorFeature::Unknown
             && self.supported_features().contains(&feature)
         {
             return Ok(());
         } else if self.disabled_features().contains(&feature) {
             return Err(OperatorApiError::FeatureDisabled { feature });
+        } else if feature == NewOperatorFeature::LabelTargeting
+            && self.operator_version >= Self::LABEL_TARGETING_MIN_OPERATOR_VERSION
+        {
+            Some(RequiredPlan::Team)
+        } else {
+            None
+        };
+
+        if let (Some(required_plan @ (RequiredPlan::Team | RequiredPlan::Enterprise)), Some(key)) =
+            (required_plan, feature.feature_config_key())
+        {
+            return Err(OperatorApiError::LocalFeatureNotLicensed {
+                feature,
+                gate: PaidFeatureGate {
+                    feature_config_key: key.to_owned(),
+                    required_plan,
+                },
+            });
         }
         Err(OperatorApiError::UnsupportedFeature {
             feature,
