@@ -15,6 +15,7 @@ use crate::{
     control_plane::subscriber::ControlPlaneSubscriber,
     credentials::LoginTokenSource,
     error::SessionsManagerClientError,
+    platform::TargetPlatform,
     retry::{RetryBudget, with_deadline},
     transport::{DirectTransport, SessionsManagerEndpoint, SessionsManagerTransport},
 };
@@ -56,6 +57,18 @@ pub struct SessionsManagerConnectInfo {
     /// that login, not the one selected now, so the session stays with its operator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_url: Option<String>,
+}
+
+/// A data-plane connection to the agent sessions-manager paired this intproxy with.
+#[derive(Debug)]
+pub struct IntproxyConnection {
+    pub connection: OperatorConnection<Client>,
+    /// The replica of the paired agent, when the sessions-manager names it
+    /// ([`ConnectionAssignment::agent_replica_id`]).
+    pub agent_replica_id: Option<ReplicaId>,
+    /// What the paired agent reported about its target's platform, if anything this client
+    /// understands.
+    pub platform: Option<TargetPlatform>,
 }
 
 /// Connects an intproxy to the data plane assigned by sessions-manager.
@@ -129,7 +142,7 @@ impl<T: SessionsManagerTransport> IntproxyClient<T> {
     pub async fn connect(
         &self,
         timeout: Duration,
-    ) -> Result<(OperatorConnection<Client>, Option<ReplicaId>), SessionsManagerClientError> {
+    ) -> Result<IntproxyConnection, SessionsManagerClientError> {
         let deadline = Instant::now() + timeout;
         self.retry(deadline, || self.connect_once(deadline)).await
     }
@@ -162,9 +175,18 @@ impl<T: SessionsManagerTransport> IntproxyClient<T> {
     async fn connect_once(
         &self,
         deadline: Instant,
-    ) -> Result<(OperatorConnection<Client>, Option<ReplicaId>), SessionsManagerClientError> {
+    ) -> Result<IntproxyConnection, SessionsManagerClientError> {
         let mut assignment = self.next_assignment(deadline).await?;
         let agent_replica_id = assignment.agent_replica_id.take();
+        let platform = assignment
+            .agent_metadata
+            .as_ref()
+            .and_then(TargetPlatform::from_metadata);
+        tracing::debug!(
+            agent_metadata = ?assignment.agent_metadata,
+            ?platform,
+            "Received an assignment from sessions-manager"
+        );
 
         let connection = with_deadline(
             Some(self.connect_deadline(deadline)),
@@ -172,7 +194,11 @@ impl<T: SessionsManagerTransport> IntproxyClient<T> {
         )
         .await??;
 
-        Ok((connection, agent_replica_id))
+        Ok(IntproxyConnection {
+            connection,
+            agent_replica_id,
+            platform,
+        })
     }
 
     async fn next_assignment(

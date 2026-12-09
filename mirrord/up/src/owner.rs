@@ -491,9 +491,10 @@ async fn open_once(
     client: &IntproxyClient<OperatorTransport>,
     deadline: Instant,
 ) -> Result<OperatorConnection, OpenError> {
-    let (mut connection, _) = client
+    let mut connection = client
         .connect(deadline.saturating_duration_since(Instant::now()))
-        .await?;
+        .await?
+        .connection;
     let version = tokio::time::timeout_at(deadline, async {
         connection
             .send(ClientMessage::SwitchProtocolVersion(

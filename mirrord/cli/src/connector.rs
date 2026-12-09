@@ -202,7 +202,9 @@ impl SessionsManagerConnector {
         transport: T,
     ) -> Result<(OperatorConnection, Option<ReplicaId>), SessionsManagerClientError> {
         let client = IntproxyClient::with_transport(self.connect_info.clone(), transport)?;
-        Box::pin(client.connect(Duration::from_mins(10))).await
+        Box::pin(client.connect(Duration::from_mins(10)))
+            .await
+            .map(|connected| (connected.connection, connected.agent_replica_id))
     }
 }
 
