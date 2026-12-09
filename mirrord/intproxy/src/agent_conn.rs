@@ -106,6 +106,16 @@ impl AgentConnectInfo {
     pub fn is_operator(&self) -> bool {
         matches!(self, Self::Operator(_) | Self::OperatorSessionsManager(_))
     }
+
+    /// The operator login URL that the run started under, `None` when it reaches the operator
+    /// through the kubeconfig or doesn't run through the operator.
+    pub fn operator_login_url(&self) -> Option<&str> {
+        match self {
+            Self::Operator(session) => session.login_url(),
+            Self::OperatorSessionsManager(info) => info.login_url.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for AgentConnectInfoDiscriminants {

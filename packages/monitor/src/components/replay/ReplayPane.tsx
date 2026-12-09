@@ -7,9 +7,12 @@ import type {
   CapturedRequestSummary,
 } from '../../types'
 import type { UseReplay } from '../../hooks/useReplay'
+import type { UseQueueReplay } from '../../hooks/useQueueReplay'
+import QueueMessages from './QueueMessages'
 import { strings } from '../../strings'
 import JsonHighlight from '../JsonHighlight'
 import { TONES, statusTone } from '../SubscribeEventsTable'
+import { visible } from './visible'
 
 function StatusChip({ status }: { status: number | null }) {
   if (status === null) {
@@ -48,22 +51,6 @@ function isDeeperThan(value: unknown, depth: number): boolean {
     value !== null &&
     (depth === 0 ||
       Object.values(value).some((child) => isDeeperThan(child, depth - 1)))
-  )
-}
-
-// The marks, embeddings, overrides and isolates of the Unicode bidirectional algorithm.
-const DIRECTION_CHANGES = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
-const HEX = 16
-
-/**
- * Returns `text` with the characters that change the direction of text escaped, as
- * `mirrord replay` prints them, because they would show the text in another order than the bytes
- * that a replay sends.
- */
-function visible(text: string): string {
-  return text.replace(
-    DIRECTION_CHANGES,
-    (c) => `\\u{${c.codePointAt(0)?.toString(HEX)}}`,
   )
 }
 
@@ -307,7 +294,14 @@ function RequestDetail({
   )
 }
 
-function ReplayPane({ replay }: { replay: UseReplay }) {
+function ReplayPane({
+  replay,
+  queue,
+}: {
+  replay: UseReplay
+  /** Set for a session through the operator, because only the operator keeps queue messages. */
+  queue: UseQueueReplay | null
+}) {
   const s = strings.replay
   const newestFirst = useMemo(
     () => [...replay.requests].reverse(),
@@ -359,12 +353,13 @@ function ReplayPane({ replay }: { replay: UseReplay }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {replay.loadError && (
-        <p className="text-meta text-destructive shrink-0 px-3.5 pt-2">
-          {s.loadFailed}
-        </p>
-      )}
       <div className="min-h-0 flex-1 overflow-y-auto">
+        {queue && <QueueMessages queue={queue} />}
+        {replay.loadError && (
+          <p className="text-meta text-destructive px-3.5 pt-2">
+            {s.loadFailed}
+          </p>
+        )}
         {newestFirst.map((request) => (
           <MemoRequestRow
             key={request.id}
