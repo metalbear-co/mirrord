@@ -95,6 +95,10 @@ A targetless session needs access to the `targetless` target and `get` on the na
 * To block targetless sessions, leave `targetless` out of the `targets` `resourceNames`.
 * To limit where their traffic goes, use an [outgoing traffic policy](../sharing-the-cluster/outgoing-traffic-policies.md) whose `targetPath` is `targetless`.
 
+### Previews
+
+The `targets` resource doesn't limit previews: a developer who can create `previewsessions` in a namespace can preview any workload in it, and the per-target roles that the Helm chart creates grant `previewsessions` for the whole namespace. A preview's pods read every ConfigMap and Secret that the workload reads. For a developer logged in through single sign-on, the Operator checks `get` on the workload and on each of those ConfigMaps and Secrets before it creates the pods.
+
 ### Incoming traffic
 
 Developers can mirror requests to the target, or steal them with or without an HTTP filter.
