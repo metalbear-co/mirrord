@@ -14,6 +14,14 @@
 //! records come out as that producer (the Java client) writes them: the same partition for the
 //! same key, records up to 10 MiB, and a topic that does not exist yet is created with one
 //! partition.
+//!
+//! Nothing here checks who the caller is or which brokers it names: the service writes to, and
+//! creates topics on, any bootstrap address its pod can reach. It is meant to be reached over a
+//! port-forward, which takes the right to port-forward to its pod. On staging the tests name only
+//! the plain listener of the test Kafka cluster, which accepts unauthenticated writes and topic
+//! creation from any pod in the cluster, so for those brokers it gives a caller nothing an
+//! in-cluster pod doesn't already have. The limits below keep one bad request or stalled client
+//! from taking the service down for every other run.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -34,7 +42,9 @@ use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
+    sync::Semaphore,
     task::JoinSet,
+    time::{sleep, timeout},
 };
 
 /// Env var that switches the app into producer mode, holding the address to listen on
@@ -47,7 +57,28 @@ const MAX_REQUEST_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Largest record the producer sends, the Java client's `max.request.size` the tests set for the
 /// oversized-message test. The broker side of that limit is the topic's own config.
-const MAX_MESSAGE_BYTES: &str = "10485760";
+const MAX_MESSAGE_BYTES: usize = 10 * 1024 * 1024;
+
+/// Largest sum of padded values in one request. The biggest test payload is 2 MiB; this leaves
+/// room for a few of them while keeping one request's memory bounded.
+const MAX_REQUEST_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
+
+/// How long a client may take to send its request line. A test writes it right after the
+/// port-forward opens, so a client still silent after this is stuck or gone.
+const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Connections served at once. Further ones wait in the kernel's listen backlog (128, tokio's
+/// default) and past that in TCP's connect retries, rather than being refused. Staging CI runs a
+/// job's Kafka tests at most 8 at a time (the `staging-kafka` test group) and each connection
+/// lasts one send, so this is room for 8 such jobs sending at the same moment.
+const MAX_CONNECTIONS: usize = 64;
+
+/// Distinct bootstrap addresses whose clients are kept. Staging tests use one cluster; past
+/// this the cache is emptied, and requests in flight keep the clients they hold.
+const MAX_CACHED_CLUSTERS: usize = 8;
+
+/// Pause after a failed `accept`, so a failure that repeats (no file descriptors free) doesn't spin.
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 /// How long a record may wait for delivery, the Java client's default `delivery.timeout.ms`.
 const DELIVERY_TIMEOUT_MS: &str = "120000";
@@ -136,7 +167,7 @@ impl Clients {
             // The default of the Java client the one-shot producer uses (3.9): no duplicates or
             // reordering on retry.
             .set("enable.idempotence", "true")
-            .set("message.max.bytes", MAX_MESSAGE_BYTES)
+            .set("message.max.bytes", MAX_MESSAGE_BYTES.to_string())
             .set("message.timeout.ms", DELIVERY_TIMEOUT_MS);
 
         Ok(Self {
@@ -203,6 +234,32 @@ impl Clients {
     }
 }
 
+/// Refuses the request when a message's value, once padded, exceeds [`MAX_MESSAGE_BYTES`], or
+/// when the request's padded values together exceed [`MAX_REQUEST_PAYLOAD_BYTES`]. Checked before
+/// any value is padded, any client created or any topic created.
+fn check_payload(topics: &[OutputTopic]) -> Result<(), String> {
+    let mut total: usize = 0;
+    for topic in topics {
+        for message in &topic.messages {
+            let size = message.value_size.unwrap_or(0).max(message.value.len());
+            if size > MAX_MESSAGE_BYTES {
+                return Err(format!(
+                    "a message to {} is {size} bytes, over the {MAX_MESSAGE_BYTES}-byte record limit",
+                    topic.name
+                ));
+            }
+            total = total.saturating_add(size);
+        }
+    }
+    if total > MAX_REQUEST_PAYLOAD_BYTES {
+        return Err(format!(
+            "the request's values add up to {total} bytes, over the {MAX_REQUEST_PAYLOAD_BYTES}-byte \
+             limit per request; split it into several sends"
+        ));
+    }
+    Ok(())
+}
+
 /// Pads `value` with `a` up to `size` bytes, keeping it as the prefix so a test can rebuild the
 /// expected payload. The fill is ASCII, so the byte count is the character count.
 fn inflate(mut value: String, size: Option<usize>) -> String {
@@ -214,7 +271,7 @@ fn inflate(mut value: String, size: Option<usize>) -> String {
     value
 }
 
-/// Clients per bootstrap address, shared by every connection.
+/// Clients per bootstrap address, shared by every connection, at most [`MAX_CACHED_CLUSTERS`].
 #[derive(Default, Clone)]
 struct Registry(Arc<Mutex<HashMap<String, Arc<Clients>>>>);
 
@@ -228,6 +285,9 @@ impl Registry {
             return Ok(existing.clone());
         }
         let created = Arc::new(Clients::new(bootstrap_servers)?);
+        if clients.len() >= MAX_CACHED_CLUSTERS {
+            clients.clear();
+        }
         clients.insert(bootstrap_servers.to_owned(), created.clone());
         Ok(created)
     }
@@ -238,6 +298,10 @@ async fn handle(request: Request, registry: &Registry) -> anyhow::Result<Reply> 
         return Ok(Reply::OtherSource {
             source_hash: source_hash(),
         });
+    }
+
+    if let Err(error) = check_payload(&request.topics) {
+        return Ok(Reply::Error { error });
     }
 
     let clients = registry.clients(&request.bootstrap_servers)?;
@@ -283,10 +347,15 @@ async fn serve_connection(stream: TcpStream, registry: Registry) -> anyhow::Resu
     let (read, mut write) = stream.into_split();
 
     let mut line = String::new();
-    BufReader::new(read.take(MAX_REQUEST_BYTES))
-        .read_line(&mut line)
-        .await
-        .context("failed to read the request")?;
+    timeout(
+        REQUEST_READ_TIMEOUT,
+        BufReader::new(read.take(MAX_REQUEST_BYTES)).read_line(&mut line),
+    )
+    .await
+    .with_context(|| {
+        anyhow!("{peer} sent no complete request line within {REQUEST_READ_TIMEOUT:?}, closing")
+    })?
+    .context("failed to read the request")?;
 
     let reply = match parse(&line) {
         Ok(request) => handle(request, &registry)
@@ -329,16 +398,30 @@ pub async fn serve(listen: &str) -> anyhow::Result<()> {
     );
 
     let registry = Registry::default();
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
-        let (stream, _) = listener
-            .accept()
+        let slot = slots
+            .clone()
+            .acquire_owned()
             .await
-            .context("failed to accept a connection")?;
+            .context("the connection limit was closed")?;
+        // A failed accept is either about one connection (a client that went away before it was
+        // accepted) or passing (no file descriptor free until a connection closes), so the loop
+        // logs it, waits and accepts again rather than ending the service.
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(error) => {
+                eprintln!("failed to accept a connection: {error}");
+                sleep(ACCEPT_RETRY_DELAY).await;
+                continue;
+            }
+        };
         let registry = registry.clone();
         tokio::spawn(async move {
             if let Err(error) = serve_connection(stream, registry).await {
                 eprintln!("connection failed: {error:#}");
             }
+            drop(slot);
         });
     }
 }
