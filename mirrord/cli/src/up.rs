@@ -712,6 +712,7 @@ mod tests {
 
     use mirrord_config::target::TargetType;
     use mirrord_up::{IncompatibleTarget, SelectError, ServiceMode, TargetValidationError};
+    use tokio::sync::Mutex;
 
     use super::*;
     use crate::tls_test_server::self_signed_https_server;
@@ -846,6 +847,10 @@ current-context: closed
         kubeconfig
     }
 
+    /// Held by each case of [`kubeconfig_lookup_connects_as_the_services_session`] while it sets
+    /// `MIRRORD_ACCEPT_INVALID_CERTIFICATES` and reads it back through `mirrord up`.
+    static ACCEPT_INVALID_CERTIFICATES_ENV: Mutex<()> = Mutex::const_new(());
+
     /// A service without `target.path` is looked up through the kubeconfig the way its own
     /// session connects: the kubeconfig and kube context its `config_patch` names, and the
     /// certificate setting of `common` and the environment, overridden by the `config_patch`.
@@ -864,6 +869,9 @@ current-context: closed
         #[case] config_patch: Option<bool>,
         #[case] found: bool,
     ) {
+        // The cases take turns on the variable, also under a plain `cargo test`, which runs
+        // them as threads of one process.
+        let _environment = ACCEPT_INVALID_CERTIFICATES_ENV.lock().await;
         let directory = tempfile::tempdir().expect("create a temp dir");
         let kubeconfig = self_signed_api_server(directory.path()).await;
         // SAFETY: `cargo xtask test-ut` runs the tests with nextest, which gives each test its

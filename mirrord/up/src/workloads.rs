@@ -8,14 +8,12 @@
 
 use std::sync::Arc;
 
+use crate::{UpError, config::config_patch_setting, list_namespaces, list_workloads};
 use futures::future::BoxFuture;
 use mirrord_config::{
     LayerConfig,
     target::{Target, TargetType},
 };
-use serde::de::DeserializeOwned;
-
-use crate::{UpError, list_namespaces, list_workloads};
 
 /// Where [`crate::resolve_services`] looks up the workload of a service without a `target.path`.
 #[derive(Clone)]
@@ -43,38 +41,23 @@ pub(crate) struct KubeConnection {
 impl KubeConnection {
     /// `base` is the shared config (`common` and the environment) and `kube_context` the context
     /// `--context`, the service's `context` or `common.context` picks. The service's
-    /// `config_patch` is merged after them, so a value it sets wins, and a `null` clears it, as
-    /// in `apply_config_patch`. A value of another type keeps the earlier one here; the session
-    /// refuses that patch when its config is assembled, after the lookup.
+    /// `config_patch` is merged after them, so a value it sets wins and a `null` clears it (see
+    /// [`config_patch_setting`]).
     pub(crate) fn of_service(
         base: &LayerConfig,
         kube_context: Option<Arc<str>>,
         config_patch: Option<&serde_json::Value>,
     ) -> Self {
-        fn patched<T: DeserializeOwned>(
-            config_patch: Option<&serde_json::Value>,
-            key: &str,
-            earlier: Option<T>,
-        ) -> Option<T> {
-            match config_patch.and_then(|patch| patch.get(key)) {
-                None => earlier,
-                Some(serde_json::Value::Null) => None,
-                Some(value) => T::deserialize(value).ok().or(earlier),
-            }
-        }
-
         Self {
-            kubeconfig: patched(config_patch, "kubeconfig", base.kubeconfig.clone()),
-            kube_context: patched(
-                config_patch,
-                "kube_context",
-                kube_context.as_deref().map(str::to_owned),
-            ),
-            accept_invalid_certificates: patched(
+            kubeconfig: config_patch_setting(config_patch, "kubeconfig")
+                .unwrap_or_else(|| base.kubeconfig.clone()),
+            kube_context: config_patch_setting(config_patch, "kube_context")
+                .unwrap_or_else(|| kube_context.as_deref().map(str::to_owned)),
+            accept_invalid_certificates: config_patch_setting(
                 config_patch,
                 "accept_invalid_certificates",
-                base.accept_invalid_certificates,
-            ),
+            )
+            .unwrap_or(base.accept_invalid_certificates),
         }
     }
 }

@@ -32,7 +32,7 @@ use mirrord_config::{
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{
     Deserialize, Serialize,
-    de::{MapAccess, Unexpected, Visitor, value::MapAccessDeserializer},
+    de::{DeserializeOwned, MapAccess, Unexpected, Visitor, value::MapAccessDeserializer},
 };
 use strum::VariantArray;
 use strum_macros::{Display, IntoStaticStr, VariantArray};
@@ -1449,6 +1449,23 @@ enum ConfigPatchErrorKind {
     PreviewImage,
 }
 
+/// A top-level setting that a service's `config_patch` sets, read without merging the patch:
+/// `None` when the patch leaves it alone, `Some(None)` when a `null` clears it and
+/// `Some(Some(value))` when the patch sets it. A value of another type counts as left alone, since
+/// [`apply_config_patch`] refuses that patch when the service's config is assembled.
+///
+/// [`apply_config_patch`] merges the patch last, so a setting read here wins over what `common`,
+/// the environment and the context flags set.
+pub(crate) fn config_patch_setting<T: DeserializeOwned>(
+    config_patch: Option<&serde_json::Value>,
+    key: &str,
+) -> Option<Option<T>> {
+    match config_patch?.get(key)? {
+        serde_json::Value::Null => Some(None),
+        value => T::deserialize(value).ok().map(Some),
+    }
+}
+
 /// Here we merge the `config` with the `patch` (`config_patch` from the `mirrord-up.yaml` config
 /// file) for the service.
 ///
@@ -1795,10 +1812,10 @@ impl UpConfig {
     /// The mirrord config every service starts from, before its own settings, read with
     /// `context`: what the operator login's lookup clients are built from, so they send
     /// `common.baggage` and what `context` takes from the environment (`BAGGAGE`), as the
-    /// services' configs do when [`crate::resolve_services`] assembles them. Its
-    /// `accept_invalid_certificates` (from `common` or `MIRRORD_ACCEPT_INVALID_CERTIFICATES`) is
-    /// the default each service's lookup starts from, before the service's own `config_patch`
-    /// (`ServiceConfig::accept_invalid_certificates`).
+    /// services' configs do when [`crate::resolve_services`] assembles them. Its `kubeconfig` and
+    /// `accept_invalid_certificates` (from `common` or the environment, such as
+    /// `MIRRORD_ACCEPT_INVALID_CERTIFICATES`) are what each service's lookup starts from, on the
+    /// kubeconfig path and the operator login alike, before the service's own `config_patch`.
     pub fn common_layer_config(
         &self,
         context: &mut ConfigContext,

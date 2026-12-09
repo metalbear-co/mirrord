@@ -678,8 +678,10 @@ enum Resolution {
 /// When no workload matches, [`Resolution::Prompt`] has a wizard let the user
 /// pick a different namespace and workload, or exit. Otherwise that fails.
 ///
-/// With [`WorkloadSource::Kubeconfig`], the kube context the user specified via `--context`,
-/// `config.services.*.context` or `config.common.context` picks the cluster to look in. With
+/// With [`WorkloadSource::Kubeconfig`], each service is looked up the way its session connects
+/// (see [`KubeConnection::of_service`]): the kube context from `--context`,
+/// `config.services.*.context` or `config.common.context`, and the kubeconfig and certificate
+/// setting of `common` and the environment, all overridden by the service's `config_patch`. With
 /// [`WorkloadSource::Operator`], the operator lists the targets and contexts are not used.
 async fn resolve_unresolved_workloads(
     up_config: &UpConfig,
