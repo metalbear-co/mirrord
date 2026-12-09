@@ -174,6 +174,8 @@ If you bind your own roles instead, give SSO users both rules in every namespace
 
 A role that grants every resource in `operator.metalbear.co` covers only the second rule, so its users still need the `dbs.mirrord.metalbear.co` one.
 
+The Operator builds a branch with its own permissions, so before it creates one for an SSO user, it checks that the user may `get` the target workload. The same goes for each ConfigMap and Secret the target's pod template or the branch names. The chart's user roles grant none of these, so give them where SSO users branch. When a multi-cluster primary builds branches on a separate default cluster in another namespace than the request names, the user also needs `create` on `branchdatabases` in that namespace there.
+
 ## Preview environments
 
 From Operator `3.241.0` and mirrord `3.295.0`, every `mirrord preview` command reaches preview sessions through the Operator's own API, whether the developer logs in through SSO or uses a kubeconfig. An older mirrord still writes the `PreviewSession` resource directly and records no creator, so none of the checks below runs for its previews. The chart's `mirrord-operator-user` roles grant it. A custom role that gives developers preview environments needs this rule next to its `previewsessions` rule in the `preview.mirrord.metalbear.co` group, because the Kubernetes API authorizes the Operator's API on its own:
