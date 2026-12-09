@@ -9,7 +9,7 @@ tags:
 # AWS Batch
 
 {% hint style="warning" %}
-Targeting AWS Batch jobs is in **alpha**, and may change without notice. It works only in the [Operator-hosted](operator-hosted.md) deployment mode, and requires the Operator and the remote bootstrap image **3.243.0 or later**, and the mirrord CLI **3.295.0 or later**.
+Targeting AWS Batch jobs is in **alpha**, and may change without notice. It works only in the [Operator-hosted](operator-hosted.md) deployment mode. See [Required versions](README.md#required-versions) for the Operator, bootstrap image and CLI versions.
 {% endhint %}
 
 With mirrord, developers can run their local code against real AWS Batch jobs, with each job's environment and arguments. They pick the jobs by the tags the jobs were submitted with, and use them in one of three ways:
@@ -234,7 +234,7 @@ To turn on admission, add this to the application container's `environment`:
 | `MIRRORD_REMOTE_ADMISSION_TIMEOUT` | How long a job waits for the Operator's answer, in whole seconds. Defaults to `5`. mirrord stops waiting one second before the timeout, so set it to `2` or more. With `0` or `1`, jobs are never replaced, and with `1` a job can still wait up to a second before it starts. |
 
 {% hint style="warning" %}
-When the Operator is unreachable, or older than 3.243.0, no answer comes. Every job with admission on then waits the timeout minus one second, 4 seconds by default, before it starts its application. Turn admission on only for jobs used in development, and only with a supported Operator.
+When the Operator is unreachable, or older than the [required version](README.md#required-versions), no answer comes. Every job with admission on then waits the timeout minus one second, 4 seconds by default, before it starts its application. Turn admission on only for jobs used in development, and only with a supported Operator.
 {% endhint %}
 
 ### Who can replace jobs
@@ -391,17 +391,17 @@ The bootstrap prints nothing by default, not even its errors. With `MIRRORD_LOG=
 When mirrord waits and no job matches, check these causes:
 
 * The job's tags don't match the filters ([Selecting jobs by their tags](#selecting-jobs-by-their-tags)).
-* The job's bootstrap is older than 3.243.0.
+* The job's bootstrap is older than the [required version](README.md#required-versions).
 * The Operator's role lacks `batch:DescribeJobs` ([Let the Operator read job tags](#let-the-operator-read-job-tags)).
 * The job sets `MIRRORD_REMOTE_SERVICE_REPLICA`. It replaces the ECS task ARN, which the Operator ties the job's tags to.
 
 | Symptom | Likely cause |
 | --- | --- |
 | With `replace_task`, no job matches while many jobs start at once, for example the children of a large array job | AWS slows down the Operator's reads of the jobs' tags, and a job's admission deadline passes before the Operator knows its tags. The job then runs its own code. Raise `MIRRORD_REMOTE_ADMISSION_TIMEOUT` in the job definition. |
-| A matched job runs its own code with `replace_task` | The job definition doesn't set `MIRRORD_REMOTE_ADMISSION`, or the job started before `mirrord up`. |
-| `mirrord up` says that the Operator's answer didn't reach a matched job within `MIRRORD_REMOTE_ADMISSION_TIMEOUT` | The job took too long to reach the Operator, and its admission deadline passed first. Raise `MIRRORD_REMOTE_ADMISSION_TIMEOUT` in the job definition. |
+| A matched job runs its own code with `replace_task`, and `mirrord up` prints nothing about it | The job definition doesn't set `MIRRORD_REMOTE_ADMISSION`, the job started before `mirrord up`, or it started while `mirrord up` was reconnecting to the Operator. |
+| `mirrord up` prints `a task matched that runs its own code, so nothing starts for it` | The job took too long to reach the Operator, and its admission deadline passed first. Raise `MIRRORD_REMOTE_ADMISSION_TIMEOUT` in the job definition. |
 | `Read-only file system` or `Permission denied` under `/tmp` | The application container has no writable `/tmp` ([Prerequisites](#prerequisites)). |
-| Every job with admission on waits about 4 seconds before it starts | Admission is on, but the job can't reach the Operator, or the Operator is older than 3.243.0. A job waits the timeout minus one second, 4 seconds by default. |
+| Every job with admission on waits about 4 seconds before it starts | Admission is on, but the job can't reach the Operator, or the Operator is older than the [required version](README.md#required-versions). A job waits the timeout minus one second, 4 seconds by default. |
 | Every job runs without mirrord, and its log shows an error of the workload-companion right after the job starts | The workload-companion failed at once, for example because of a typo in the host of `MIRRORD_OPERATOR_API_URL`, or a `MIRRORD_OPERATOR_API_CA_DATA` of another cluster. The job then starts its application without mirrord, at once, whether admission is on or not. [Connecting ECS to the Operator](ecs-operator-hosted.md#troubleshooting) lists the workload-companion's errors. |
 | A replaced job ends with `214` | The session was lost before the local process exited ([Exit codes](#exit-codes)), or the job started while the machine that runs `mirrord up` slept ([Limitations](#limitations)). |
 | A held job logs `ERROR mirrord_protocol_io: failed to receive message` lines with `CloseFrame` code `4003` and reason `revoked` | The Operator restarted, which closes its connections. The lines are expected then, and harmless. |

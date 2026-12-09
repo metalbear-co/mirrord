@@ -236,7 +236,7 @@ All the [limitations of workloads outside Kubernetes](beyond-kubernetes/README.m
 #### Tasks selected by tags
 
 {% hint style="info" %}
-This feature requires mirrord 3.295.0 or later, and the Operator and the remote bootstrap image 3.243.0 or later.
+This feature requires the versions that [Required versions](beyond-kubernetes/README.md#required-versions) lists for AWS Batch.
 {% endhint %}
 
 AWS Batch runs each job as an ECS **task**, so this page and mirrord's messages call a matching job a task. A service whose serverless target sets `tag_filter` or `jq_filter` is **task-driven**: instead of one local process, `mirrord up` starts one for every task whose AWS Batch job tags match, including the tasks that start later.

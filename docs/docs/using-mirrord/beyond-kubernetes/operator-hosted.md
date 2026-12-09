@@ -126,7 +126,7 @@ Each workload authenticates as a Kubernetes identity bound to this role. How its
 * [Connecting ECS to the Operator](ecs-operator-hosted.md)
 * [AWS Batch](aws-batch.md#connect-the-jobs-to-the-operator)
 
-To let developers select AWS Batch jobs by their tags, the Operator needs version 3.243.0 or later, and its IAM role also needs `batch:DescribeJobs`; see [Let the Operator read job tags](aws-batch.md#let-the-operator-read-job-tags).
+To let developers select AWS Batch jobs by their tags, the Operator needs the version that [Required versions](README.md#required-versions) lists for AWS Batch, and its IAM role also needs `batch:DescribeJobs`; see [Let the Operator read job tags](aws-batch.md#let-the-operator-read-job-tags).
 
 ### Connection variables
 
