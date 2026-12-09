@@ -236,7 +236,7 @@ All the [limitations of workloads outside Kubernetes](beyond-kubernetes/README.m
 #### Tasks selected by tags
 
 {% hint style="info" %}
-This feature requires at least mirrord version TODO-MIRRORD-VERSION, and the Operator TODO-OPERATOR-VERSION or later.
+This feature requires at least mirrord version 3.295.0, and the Operator 3.243.0 or later.
 {% endhint %}
 
 A service whose serverless target sets `tag_filter` or `jq_filter` is **task-driven**: instead of one local process, `mirrord up` starts one for every task whose AWS Batch job tags match, including the tasks that start later. Each local process starts with its task's environment, with the task's arguments appended to `run.command`, and is stopped when its task ends. The arguments are everything after the task's program, a script path included, so for a task that runs `python generate.py`, `run.command` is `["python"]`. See [A local process for every matching job](beyond-kubernetes/aws-batch.md#a-local-process-for-every-matching-job) for where the arguments come from. A local process exiting doesn't stop the run, and a run with only task-driven services lasts until you stop it.
