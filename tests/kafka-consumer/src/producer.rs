@@ -16,8 +16,8 @@
 //! partition.
 //!
 //! Nothing here checks who the caller is or which brokers it names: the service writes to, and
-//! creates topics on, any bootstrap address its pod can reach. It is meant to be reached over a
-//! port-forward, which takes the right to port-forward to its pod. On staging the tests name only
+//! creates topics on, any bootstrap address its pod can reach. It is meant to listen on loopback
+//! and be reached over a port-forward, which takes the right to port-forward to its pod. On staging the tests name only
 //! the plain listener of the test Kafka cluster, which accepts unauthenticated writes and topic
 //! creation from any pod in the cluster, so for those brokers it gives a caller nothing an
 //! in-cluster pod doesn't already have. The limits below keep one bad request or stalled client
@@ -48,7 +48,7 @@ use tokio::{
 };
 
 /// Env var that switches the app into producer mode, holding the address to listen on
-/// (`0.0.0.0:9000`).
+/// (`127.0.0.1:9000`; a port-forward reaches loopback inside the pod).
 pub const LISTEN_VAR: &str = "KAFKA_PRODUCER_LISTEN";
 
 /// Largest request line accepted. A test sends at most a few dozen short messages per call; the
@@ -110,10 +110,17 @@ fn source_hash() -> String {
     format!("{SOURCE_HASH:016x}")
 }
 
+/// The part of a request every producer version reads the same way, checked before the rest so
+/// a client written for other producer code gets [`Reply::OtherSource`] even when the rest of
+/// its request has another shape.
 #[derive(Deserialize)]
-struct Request {
+struct Envelope {
     /// [`SOURCE_HASH`] of the producer source the client expects, as 16 hex digits.
     source_hash: String,
+}
+
+#[derive(Deserialize)]
+struct Request {
     /// Bootstrap servers of the cluster to write to.
     bootstrap_servers: String,
     topics: Vec<OutputTopic>,
@@ -294,12 +301,6 @@ impl Registry {
 }
 
 async fn handle(request: Request, registry: &Registry) -> anyhow::Result<Reply> {
-    if request.source_hash != source_hash() {
-        return Ok(Reply::OtherSource {
-            source_hash: source_hash(),
-        });
-    }
-
     if let Err(error) = check_payload(&request.topics) {
         return Ok(Reply::Error { error });
     }
@@ -333,6 +334,14 @@ fn parse(line: &str) -> Result<Request, Reply> {
                 "the request must be one line ending in a newline and at most \
                  {MAX_REQUEST_BYTES} bytes"
             ),
+        });
+    }
+    let envelope: Envelope = serde_json::from_str(line).map_err(|error| Reply::Error {
+        error: format!("the request is not JSON with a source_hash: {error}"),
+    })?;
+    if envelope.source_hash != source_hash() {
+        return Err(Reply::OtherSource {
+            source_hash: source_hash(),
         });
     }
     serde_json::from_str(line).map_err(|error| Reply::Error {
