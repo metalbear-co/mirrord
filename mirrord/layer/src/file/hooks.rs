@@ -279,14 +279,19 @@ pub(super) unsafe extern "C" fn sendfile_detour(
             return FN_SENDFILE(out_fd, in_fd, offset, count);
         }
 
-        // A read without an explicit offset consumes bytes before the write can fail.
-        // Check for positioned reads too, since descriptors such as eventfd accept lseek
-        // without supporting a file position.
-        if offset.is_null() {
-            let position = libc::lseek(in_fd, 0, libc::SEEK_CUR);
-            if position < 0 || libc::pread(in_fd, ptr::null_mut(), 0, position) < 0 {
-                return -1;
-            }
+        // Some devices accept lseek even though reads consume data that a seek cannot restore.
+        // Check the file type before reading, including when an explicit offset is given.
+        let mut input_stat = std::mem::MaybeUninit::<stat>::uninit();
+        if libc::fstat(in_fd, input_stat.as_mut_ptr()) != 0 {
+            return -1;
+        }
+        let input_type = input_stat.assume_init().st_mode & libc::S_IFMT;
+        if !matches!(input_type, libc::S_IFREG | libc::S_IFBLK) {
+            Errno::EINVAL.set();
+            return -1;
+        }
+        if offset.is_null() && libc::lseek(in_fd, 0, libc::SEEK_CUR) < 0 {
+            return -1;
         }
 
         let offset = offset.as_mut();

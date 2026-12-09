@@ -8,8 +8,9 @@ use std::{
 use mirrord_protocol::{
     ClientMessage, DaemonMessage, FileRequest, FileResponse,
     file::{
-        CloseFileRequest, ReadFileRequest, ReadFileResponse, ReadLimitedFileRequest,
-        SeekFileRequest, SeekFileResponse, WriteFileRequest, WriteFileResponse,
+        CloseFileRequest, OpenOptionsInternal, ReadFileRequest, ReadFileResponse,
+        ReadLimitedFileRequest, SeekFileRequest, SeekFileResponse, WriteFileRequest,
+        WriteFileResponse,
     },
 };
 use rstest::rstest;
@@ -101,7 +102,14 @@ async fn sendfile_partial() {
     }
 
     intproxy
-        .expect_file_open_for_reading("/sendfile_partial_destination", DESTINATION_FD)
+        .expect_file_open_with_options(
+            "/sendfile_partial_destination",
+            DESTINATION_FD,
+            OpenOptionsInternal {
+                write: true,
+                ..Default::default()
+            },
+        )
         .await;
     // The layer must reject each unseekable input before it attempts a remote write.
     intproxy.expect_file_close(DESTINATION_FD).await;

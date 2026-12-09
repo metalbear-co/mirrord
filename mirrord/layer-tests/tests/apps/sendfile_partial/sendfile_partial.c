@@ -200,7 +200,7 @@ static void partial_socket_to_pipe(int pipe_read, int pipe_write, unsigned char 
 
 static void unseekable_input_to_remote_file(unsigned char *chunk)
 {
-  int destination = open(DESTINATION_PATH, O_RDONLY);
+  int destination = open(DESTINATION_PATH, O_WRONLY);
   assert(destination >= 0);
 
   int sockets[2];
