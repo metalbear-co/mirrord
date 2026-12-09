@@ -65,11 +65,12 @@ const SOURCE_HASH: u64 = fnv1a(include_str!("producer.rs").as_bytes());
 /// published algorithm.
 const fn fnv1a(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut index = 0;
-    while index < bytes.len() {
-        hash ^= bytes[index] as u64;
+    let mut rest = bytes;
+    // A slice pattern rather than an iterator, which a const fn can't use.
+    while let [byte, tail @ ..] = rest {
+        hash ^= *byte as u64;
         hash = hash.wrapping_mul(0x0100_0000_01b3);
-        index += 1;
+        rest = tail;
     }
     hash
 }
