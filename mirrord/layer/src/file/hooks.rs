@@ -267,6 +267,28 @@ pub(super) unsafe extern "C" fn sendfile_detour(
     count: size_t,
 ) -> ssize_t {
     unsafe {
+        let Some(guard) = DetourGuard::new() else {
+            return FN_SENDFILE(out_fd, in_fd, offset, count);
+        };
+        let both_local = crate::file::OPEN_FILES
+            .lock()
+            .is_ok_and(|files| !files.contains_key(&in_fd) && !files.contains_key(&out_fd));
+        // The emulation needs the other file hooks to access remote descriptors.
+        drop(guard);
+        if both_local {
+            return FN_SENDFILE(out_fd, in_fd, offset, count);
+        }
+
+        // A read without an explicit offset consumes bytes before the write can fail.
+        // Check for positioned reads too, since descriptors such as eventfd accept lseek
+        // without supporting a file position.
+        if offset.is_null() {
+            let position = libc::lseek(in_fd, 0, libc::SEEK_CUR);
+            if position < 0 || libc::pread(in_fd, ptr::null_mut(), 0, position) < 0 {
+                return -1;
+            }
+        }
+
         let offset = offset.as_mut();
 
         match sendfile_impl(in_fd, out_fd, offset.as_deref().copied(), count) {

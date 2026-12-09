@@ -1,0 +1,1 @@
+On Linux, `sendfile` from a local socket into a local pipe leaves unsent bytes in the socket. Transfers involving a remote file return an error before consuming input that rejects seeking or positioned reads.

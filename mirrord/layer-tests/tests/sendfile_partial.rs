@@ -1,5 +1,17 @@
 #![cfg(target_os = "linux")]
 
+use std::{
+    io::{Read, Seek, Write},
+    os::unix::fs::FileExt,
+};
+
+use mirrord_protocol::{
+    ClientMessage, DaemonMessage, FileRequest, FileResponse,
+    file::{
+        CloseFileRequest, ReadFileRequest, ReadFileResponse, ReadLimitedFileRequest,
+        SeekFileRequest, SeekFileResponse, WriteFileRequest, WriteFileResponse,
+    },
+};
 use rstest::rstest;
 
 mod common;
@@ -15,12 +27,12 @@ async fn sendfile_partial() {
     let _tracing = init_tracing();
 
     let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("sendfile_partial_local_fs.json");
+    let config_path = dir.path().join("sendfile_partial.json");
     let config = serde_json::json!({
         "feature": {
             "fs": {
                 "mode": "localwithoverrides",
-                "local": ["^/tmp/sendfile_partial_.*"]
+                "read_write": ["^/sendfile_partial_(source|destination)$"]
             }
         }
     });
@@ -32,6 +44,67 @@ async fn sendfile_partial() {
         .start_process(Default::default(), Some(&config_path))
         .await;
 
+    const SOURCE_FD: u64 = 1;
+    const DESTINATION_FD: u64 = 2;
+
+    intproxy
+        .expect_file_open_for_writing("/sendfile_partial_source", SOURCE_FD)
+        .await;
+    let mut source = tempfile::tempfile().unwrap();
+    loop {
+        let response = match intproxy.consume_xstats().await {
+            ClientMessage::FileRequest(FileRequest::Write(WriteFileRequest {
+                fd: SOURCE_FD,
+                write_bytes,
+            })) => FileResponse::Write(Ok(WriteFileResponse {
+                written_amount: source.write(&write_bytes).unwrap() as u64,
+            })),
+            ClientMessage::FileRequest(FileRequest::Read(ReadFileRequest {
+                remote_fd: SOURCE_FD,
+                buffer_size,
+            })) => {
+                let mut bytes = Vec::new();
+                Read::by_ref(&mut source)
+                    .take(buffer_size)
+                    .read_to_end(&mut bytes)
+                    .unwrap();
+                FileResponse::Read(Ok(ReadFileResponse {
+                    read_amount: bytes.len() as u64,
+                    bytes: bytes.into(),
+                }))
+            }
+            ClientMessage::FileRequest(FileRequest::ReadLimited(ReadLimitedFileRequest {
+                remote_fd: SOURCE_FD,
+                buffer_size,
+                start_from,
+            })) => {
+                let mut bytes = vec![0; buffer_size as usize];
+                let read_amount = source.read_at(&mut bytes, start_from).unwrap();
+                bytes.truncate(read_amount);
+                FileResponse::ReadLimited(Ok(ReadFileResponse {
+                    read_amount: read_amount as u64,
+                    bytes: bytes.into(),
+                }))
+            }
+            ClientMessage::FileRequest(FileRequest::Seek(SeekFileRequest {
+                fd: SOURCE_FD,
+                seek_from,
+            })) => FileResponse::Seek(Ok(SeekFileResponse {
+                result_offset: source.seek(seek_from.into()).unwrap(),
+            })),
+            ClientMessage::FileRequest(FileRequest::Close(CloseFileRequest { fd: SOURCE_FD })) => {
+                break;
+            }
+            message => panic!("Unexpected request for the source file: {message:?}"),
+        };
+        intproxy.send(DaemonMessage::File(response)).await;
+    }
+
+    intproxy
+        .expect_file_open_for_reading("/sendfile_partial_destination", DESTINATION_FD)
+        .await;
+    // The layer must reject each unseekable input before it attempts a remote write.
+    intproxy.expect_file_close(DESTINATION_FD).await;
     assert_eq!(intproxy.try_recv().await, None);
 
     test_process.wait_assert_success().await;
