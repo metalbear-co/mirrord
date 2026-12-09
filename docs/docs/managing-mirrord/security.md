@@ -79,25 +79,62 @@ The `mirrord-operator` ClusterRole then keeps only the rules for cluster-scoped 
 
 ## What can a developer access through mirrord?
 
-What a developer can reach through mirrord, and how you limit each part:
+A developer who can use mirrord on a target gets what the target's process has: its environment variables, files, traffic and network. Grant mirrord on a target to the people you'd let run `kubectl exec` in it and see its traffic. Each part below says how to limit it.
 
-| Access | How to limit it |
-|---|---|
-| Which targets the developer can use. | RBAC on the `targets` resource, per namespace, or per target with `resourceNames`. See [How do I configure Role Based Access Control for mirrord for Teams?](#how-do-i-configure-role-based-access-control-for-mirrord-for-teams). In [multi-cluster](../using-mirrord/multi-cluster.md#access-control) mode, the Operator doesn't check `get` on the workload: `targets` access on the Primary cluster decides, and covers that target on every connected cluster. To block operations on a specific cluster, use policies on that cluster. Label targets check `list` on pods instead, and a `label` grant covers every label selector in the namespace. A copy target can scale the original workload down. To prevent it, block `copy-target-scale-down`, on the Primary cluster in multi-cluster mode. |
-| Targetless sessions. The developer's outgoing traffic leaves from the cluster. This needs access to the `targetless` target and `get` on the namespace. | Leave `targetless` out of the `targets` `resourceNames`, or restrict its outgoing traffic with a policy whose `targetPath` is `targetless`. |
-| Incoming traffic. Requests to the target can be mirrored, or stolen with or without an HTTP filter. | Block `mirror`, `steal` or `steal-without-filter` with a [policy](../sharing-the-cluster/policies.md#blockable-features). To make every steal filter by header, block `steal-without-filter` and require a header filter pattern, such as `^baggage: .+`, with a [network policy](../sharing-the-cluster/policies.md#network-policy). The pattern checks the filter's form, not whose requests it matches, and doesn't apply to mirroring. |
-| Outgoing traffic and DNS. Connections from the developer's process leave from the target's network, and names resolve through it. | [Outgoing traffic policies](../sharing-the-cluster/outgoing-traffic-policies.md) for TCP and UDP connections, by CIDR, hostname and port. To allow only the destinations developers need, add allow rules: with no rules, every destination is allowed. DNS lookups and Unix sockets aren't covered. |
-| Environment variables, including those set from Secrets. | The [env policy](../sharing-the-cluster/policies.md#env-policy) excludes variables by name or pattern. |
-| Files in the target's container, including mounted Secrets and the service account token. Files are read, and written if the developer's config allows it. | The [fs policy](../sharing-the-cluster/policies.md#fs-policy) makes paths read-only, local or not found. |
-| Database branches, which can copy data from the source database, and queue messages split to the developer. | The [db branching policy](../sharing-the-cluster/policies.md#db-branching-policy) and the [split queues policy](../sharing-the-cluster/policies.md#split-queues-policy). |
+### Which targets a developer can use
+
+Grant access through RBAC on the `targets` resource, per namespace or per target with `resourceNames` (see [How do I limit user access to a specific target?](#how-do-i-limit-user-access-to-a-specific-target)).
+
+* In [multi-cluster](../using-mirrord/multi-cluster.md#access-control) mode, the Operator doesn't check `get` on the workload: `targets` access on the Primary cluster decides, and it covers that target on every connected cluster. To block operations on a specific cluster, use policies on that cluster.
+* Label targets check `list` on pods instead of `get` on a workload, and a `label` grant covers every label selector in the namespace.
+
+### Targetless sessions
+
+A targetless session needs access to the `targetless` target and `get` on the namespace, and the developer's outgoing traffic leaves from inside the cluster.
+
+* To block targetless sessions, leave `targetless` out of the `targets` `resourceNames`.
+* To limit where their traffic goes, use an [outgoing traffic policy](../sharing-the-cluster/outgoing-traffic-policies.md) whose `targetPath` is `targetless`.
+
+### Incoming traffic
+
+Developers can mirror requests to the target, or steal them with or without an HTTP filter.
+
+* To stop either, block `mirror`, `steal` or `steal-without-filter` with a [policy](../sharing-the-cluster/policies.md#blockable-features).
+* To make every steal filter by header, block `steal-without-filter` and require a header filter pattern, such as `^baggage: .+`, with a [network policy](../sharing-the-cluster/policies.md#network-policy). The pattern checks the filter's form, not whose requests it matches, and it doesn't apply to mirroring.
+
+### Outgoing traffic and DNS
+
+Connections from the developer's process leave from the target's network, and names resolve through it.
+
+* To allow only the destinations developers need, add allow rules to an [outgoing traffic policy](../sharing-the-cluster/outgoing-traffic-policies.md): with no rules, every destination is allowed. Rules match TCP and UDP connections by CIDR, hostname and port.
+* DNS lookups and Unix sockets aren't covered.
+
+### Environment variables and files
+
+Developers get the target's environment variables, including those set from Secrets, and its files, including mounted Secrets and the service account token. Files are read, and written if the developer's config allows it.
+
+The [env policy](../sharing-the-cluster/policies.md#env-policy) excludes variables by name or pattern, and the [fs policy](../sharing-the-cluster/policies.md#fs-policy) makes paths read-only, local or not found. Both are convenience policies: they change what mirrord fetches in normal use, but don't rely on them to keep secrets from a developer who can target the workload.
+
+### Database branches and queues
+
+Database branches can copy data from the source database, and split queues send matching messages to the developer. Limit them with the [db branching policy](../sharing-the-cluster/policies.md#db-branching-policy) and the [split queues policy](../sharing-the-cluster/policies.md#split-queues-policy).
+
+### Copy targets
 
 A policy's blocks and its env, fs, network and split queues rules skip copy-target sessions unless it sets `appliesToCopyTargets: true`. The `copy-target-scale-down` block and the db branching rules always apply.
 
-The env and fs policies are convenience policies: they change what mirrord fetches in normal use, but don't rely on them to keep secrets from a developer who can target the workload. Grant mirrord on a target to the people you'd let run `kubectl exec` in it and see its traffic.
+To stop a copy target from scaling the original workload down, block `copy-target-scale-down`, on the Primary cluster in multi-cluster mode.
+
+### Where session data goes
 
 Traffic, environment variables and files from a session reach the machine mirrord runs on. If your data loss prevention tools don't cover developer laptops, run mirrord on a machine they do cover, such as a cloud development environment or a remote desktop.
 
-Sessions through the Operator on Kubernetes targets are logged with the developer's Kubernetes user and the target, as JSON by default, so you can send them to your SIEM (see [How do I audit mirrord usage?](#how-do-i-audit-mirrord-usage)). To make sure every session goes through the Operator, see [How can I prevent users from using mirrord without going through the Operator?](#how-can-i-prevent-users-from-using-mirrord-without-going-through-the-operator). To keep cluster credentials off developer machines, set up [single sign-on](sso.md) (Enterprise): developers keep an Operator login token instead of a kubeconfig.
+### Audit and credentials
+
+Sessions through the Operator on Kubernetes targets are logged with the developer's Kubernetes user and the target, as JSON by default, so you can send them to your SIEM (see [How do I audit mirrord usage?](#how-do-i-audit-mirrord-usage)).
+
+* To make sure every session goes through the Operator, see [How can I prevent users from using mirrord without going through the Operator?](#how-can-i-prevent-users-from-using-mirrord-without-going-through-the-operator).
+* To keep cluster credentials off developer machines, set up [single sign-on](sso.md) (Enterprise): developers keep an Operator login token instead of a kubeconfig.
 
 ### Workloads outside Kubernetes
 
