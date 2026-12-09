@@ -219,7 +219,7 @@ terraform destroy
 | Symptom | Likely cause |
 | --- | --- |
 | `mirrord operator does not serve the operator-hosted sessions-manager` | `mirrord-up.yaml` has no `operator: false` under `common`, and you've used an Operator on this machine before. Add `operator: false` under `common`. |
-| ``Feature `serverless sessions-manager` (`target.path`) isn't included in the operator's mirrord license. It needs a mirrord Enterprise plan.`` | `mirrord-up.yaml` has no `operator: false` under `common`, and you've used an Operator with a Free or Team license on this machine before. Add `operator: false` under `common`. |
+| ``Feature `serverless sessions-manager` (`target.path`) isn't included in the operator's mirrord license. It needs a mirrord Enterprise plan.``, or ``Feature `target.path` requires a mirrord Enterprise plan.`` from older CLIs | `mirrord-up.yaml` has no `operator: false` under `common`, and you've used an Operator with a Free or Team license on this machine before. Add `operator: false` under `common`. |
 | `mirrord up` cannot find the target | `target.path` or `target.namespace` in `mirrord-up.yaml` does not match the task's `MIRRORD_REMOTE_SERVICE` or `MIRRORD_REMOTE_ENVIRONMENT`, or the task is not running. |
 | A request with the header gets `"version": "v1"` | The header does not match the filter. Send `baggage: mirrord-session=<key>`, with the key that you gave to `--key`. |
 | `mirrord up` asks you to sign in, or refuses the session | Your sign-in expired, or it is to a different organization from the API key's. Run `mirrord login` again. |
