@@ -2,6 +2,7 @@ use std::{borrow::Cow, fmt, sync::LazyLock};
 
 use chrono::NaiveDate;
 use chrono::{DateTime, Utc};
+use http::StatusCode;
 use kube::core::response::StatusCause;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -73,7 +74,7 @@ impl PaidFeatureGate {
     /// Only the structured operator contract identifies a license refusal. Ordinary Kubernetes
     /// authorization errors and legacy reason-only responses keep their original diagnostics.
     pub fn from_status(status: &kube::core::Status) -> Option<Self> {
-        if status.code != 403 || status.reason != Self::STATUS_REASON {
+        if status.code != StatusCode::FORBIDDEN || status.reason != Self::STATUS_REASON {
             return None;
         }
         let mut causes = status

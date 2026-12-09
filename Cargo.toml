@@ -18,6 +18,7 @@ members = [
     "mirrord/config",
     "mirrord/config/derive",
     "mirrord/console",
+    "mirrord/debug-hold",
     "mirrord/intproxy",
     "mirrord/intproxy/protocol",
     "mirrord/jaq",
@@ -101,7 +102,7 @@ ignored = [
 # latest commits on rustls suppress certificate verification
 [workspace.package]
 edition = "2024"
-version = "3.294.0"
+version = "3.296.0"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/metalbear/mirrord"
@@ -165,9 +166,10 @@ clap_complete = "4.4.1"
 containerd-client = "0.9"
 crossterm = { version = "0.29.0", features = ["event-stream"] }
 ctor = "0.2"
-derive_more = { version = "2.0.1", features = ["eq", "from", "into", "deref", "display"] }
+derive_more = { version = "2.0.1", features = ["debug", "eq", "from", "into", "deref", "display"] }
 dns-lookup = "3"
 dotenvy = "0.15"
+dotnot = { git = "https://github.com/metalbear-co/dotnot.git", rev = "2960471c7deaf7676bc744eebe9077b58f0603b5" }
 drain = "0.1"
 dunce = "1"
 enum_dispatch = "0.3"
@@ -241,6 +243,7 @@ mirrord-auth = { path = "mirrord/auth" }
 mirrord-command = { path = "mirrord/command" }
 mirrord-config = { path = "mirrord/config" }
 mirrord-config-derive = { path = "mirrord/config/derive" }
+mirrord-debug-hold = { path = "mirrord/debug-hold" }
 mirrord-console = { path = "mirrord/console" }
 mirrord-intproxy = { path = "mirrord/intproxy" }
 mirrord-intproxy-protocol = { path = "mirrord/intproxy/protocol" }
@@ -451,6 +454,7 @@ windows-sys = { version = "0.59", features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Wdk_System_Threading",
+    "Win32_Graphics_Dwm",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",

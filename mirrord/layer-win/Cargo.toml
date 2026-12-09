@@ -17,6 +17,7 @@ categories.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+mirrord-debug-hold.workspace = true
 mirrord-layer-macro.workspace = true
 mirrord-layer-lib.workspace = true
 mirrord-protocol.workspace = true

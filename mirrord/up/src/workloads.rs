@@ -113,7 +113,11 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{INFERRED_TARGET_TYPES, load_up_config, resolve_services};
+    use crate::{
+        INFERRED_TARGET_TYPES, load_up_config,
+        output::{OutputFormat, Printer},
+        resolve_services,
+    };
 
     fn target(path: &str) -> Target {
         Target::from_str(path).expect("a valid target path")
@@ -174,13 +178,16 @@ mod tests {
         let (_directory, path) = up_file(yaml);
         let key = EnvKey::Provided("key".to_owned());
         let config = load_up_config(&path, &key).expect("load the up file");
+        let interactive = false;
+        let printer = Printer::new(OutputFormat::Text);
         block_on(resolve_services(
             config,
             &path,
             None,
             &key,
-            false,
+            interactive,
             &WorkloadSource::Operator(operator),
+            &printer,
         ))
     }
 

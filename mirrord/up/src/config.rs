@@ -16,8 +16,8 @@ use mirrord_config::{
         FeatureFileConfig,
         copy_target::CopyTargetConfig,
         database_branches::{
-            AllSplitConfigDbBranches, BranchCopyMode, DatabaseBranchesConfig, SplitConfigCopy,
-            SplitConfigDbBranches, SplitConfigRequest, SplitConfigRequestWithCopy,
+            AllSplitConfigDbBranches, BranchCopyMode, DatabaseBranchesConfig,
+            SplitConfigDbBranches, SplitConfigMigrations, SplitConfigRequest,
         },
         env::{EnvConfig, EnvFileConfig},
         network::incoming::{
@@ -376,7 +376,7 @@ impl CommonConfig {
 /// The target workload of a service.
 // Separate from [`mirrord_config::target::TargetConfig`] because we use custom serde attributes
 // for this that we don't want on the other one.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema, Default)]
+#[derive(Clone, PartialEq, Deserialize, Serialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub struct SpecifiedTarget {
     /// The workload to target, e.g. `deployment/my-app` or `pod/my-pod/container/my-container`.
@@ -398,6 +398,49 @@ pub struct SpecifiedTarget {
     /// when not set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) namespace: Option<Arc<str>>,
+
+    /// Makes the service task-driven: instead of one local process, `mirrord up` starts one for
+    /// every task of a serverless `path` whose AWS Batch job tags match, each with that task's
+    /// environment and arguments. A mapping of tag names to regexes, all of which a task's tags
+    /// must match. For example:
+    ///
+    /// ```yaml
+    /// target:
+    ///   path: serverless/report-generator
+    ///   tag_filter:
+    ///     company_id: "^1234$"
+    /// ```
+    ///
+    /// Each local process gets the task's arguments appended to `run.command`, and is stopped
+    /// when its task ends. A local process exiting doesn't stop the other services. Combined with
+    /// `jq_filter`, a task must match both. Needs `common.operator: true`, and can't be named by
+    /// `mirrord up --debug`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-mirrord-plan" = mirrord_config::plan::Plan::Enterprise))]
+    pub(crate) tag_filter: Option<BTreeMap<String, String>>,
+
+    /// Makes the service task-driven, as `tag_filter` does, with a jq program run on
+    /// `{"tags": {"<name>": "<value>", ...}}`, the tags of a task's AWS Batch job. A task matches
+    /// when the program outputs `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-mirrord-plan" = mirrord_config::plan::Plan::Enterprise))]
+    pub(crate) jq_filter: Option<String>,
+}
+
+impl std::fmt::Debug for SpecifiedTarget {
+    /// Leaves the filters out: they describe the customer's workload.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SpecifiedTarget")
+            .field("path", &self.path)
+            .field("namespace", &self.namespace)
+            .field(
+                "tag_filter",
+                &self.tag_filter.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("jq_filter", &self.jq_filter.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 /// The three states a service's `target` field can be in.
@@ -511,6 +554,8 @@ impl TargetConfig {
     pub const UNSPECIFIED: Self = Self::Specified(SpecifiedTarget {
         path: None,
         namespace: None,
+        tag_filter: None,
+        jq_filter: None,
     });
 
     #[cfg(test)]
@@ -545,6 +590,7 @@ impl TargetConfig {
             Self::Specified(SpecifiedTarget {
                 path: None,
                 namespace,
+                ..
             }) => Err(UnresolvedTarget {
                 workload_name: Arc::clone(name),
                 namespace: namespace.clone(),
@@ -554,6 +600,7 @@ impl TargetConfig {
             Self::Specified(SpecifiedTarget {
                 path: path @ Some(_),
                 namespace,
+                ..
             }) => Ok(mirrord_config::target::TargetConfig {
                 path: path.clone(),
                 namespace: namespace.as_deref().map(Into::into),
@@ -650,6 +697,27 @@ pub struct ServiceConfig {
     #[serde(default)]
     pub(crate) target: TargetConfig,
 
+    /// Replaces the serverless tasks that `target.tag_filter` or `target.jq_filter` match with
+    /// local processes: a matching task doesn't run its own code, and ends with the exit code of
+    /// the local process started for it. Only tasks that start while `mirrord up` runs, and that
+    /// set `MIRRORD_REMOTE_ADMISSION`, are replaced. For example:
+    ///
+    /// ```yaml
+    /// target:
+    ///   path: serverless/report-generator
+    ///   tag_filter:
+    ///     company_id: "^1234$"
+    /// replace_task: true
+    /// ```
+    ///
+    /// A task ends with the local process's exit code, `128 + <signal>` when a signal killed it,
+    /// or 214 when the session was lost before the local process exited, which includes stopping
+    /// `mirrord up`. Needs `target.tag_filter` or `target.jq_filter`, and `common.operator: true`.
+    /// Defaults to `false`.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    #[schemars(extend("x-mirrord-plan" = mirrord_config::plan::Plan::Enterprise))]
+    pub(crate) replace_task: bool,
+
     /// Environment variable settings for the local process.
     ///
     /// For example:
@@ -690,6 +758,37 @@ pub struct ServiceConfig {
     /// Ports whose incoming traffic is not stolen or mirrored.
     #[serde(default)]
     pub(crate) ignore_ports: BTreeSet<u16>,
+
+    /// Migrations that replace those of the service's DB branches, keyed by the id of the
+    /// `dbBranches` entry on the workload's `MirrordSplitConfig`. Each value takes the shape of
+    /// [`feature.db_branches[].migrations`](https://metalbear.com/mirrord/docs/config/options#feature-db_branches-sql-migrations),
+    /// in any flavor, and a relative `path` is resolved against the directory that contains
+    /// `mirrord-up.yaml`. Entries without a key here keep their own `migrations`. For example:
+    ///
+    /// ```yaml
+    /// migrations:
+    ///   orders-pg:
+    ///     flavor: flyway
+    ///     path: ./migrations
+    /// ```
+    ///
+    /// When the workload has exactly one SQL entry, the value can be the migrations object
+    /// itself, without the entry id. A key that names no entry of the workload, an entry whose
+    /// database runs no migrations, a `path` that can't be uploaded, or `migrations` on a workload
+    /// without `dbBranches` stop `mirrord up`, `mirrord preview up` and `mirrord preview sync`
+    /// before any service starts. The entry must set `name`, the database the migrations run
+    /// against. Services that share a branch start together and can set different migrations,
+    /// and each session waits for a run of its own. A failed run fails the whole branch, and every
+    /// service still waiting for it, when it is the run that completes the branch's creation or a
+    /// run that was going, or set, while the branch's database pod was being replaced. With an
+    /// operator older than `3.242.0`, a set that had already failed does so too once that pod is
+    /// replaced. A `config_patch` that sets
+    /// `feature.db_branches` to `"*"` or a list of entry ids gets these migrations too. Ignored,
+    /// with a message, when the service requests no DB branches, when its `config_patch` defines
+    /// `feature.db_branches` inline, and when the request sets `migrations` itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-mirrord-plan" = mirrord_config::plan::Plan::Team))]
+    pub(crate) migrations: Option<SplitConfigMigrations>,
 
     /// Don't launch this service unless it is named on the `mirrord up` command line, and don't
     /// preview it with `mirrord preview sync` unless `--image` or `MIRRORD_<SERVICE>_IMAGE` gives
@@ -928,9 +1027,51 @@ pub const SERVICE_LAYER_PATHS: &[(&str, &str)] = &[
 ];
 
 impl ServiceConfig {
+    /// Resolves the relative `path`s of [`Self::migrations`] against `config_directory`, the
+    /// directory of the `mirrord-up.yaml`, since the session reads them from the service's own
+    /// working directory.
+    pub(crate) fn resolve_migrations_paths(&mut self, config_directory: &Path) {
+        let migrations = match &mut self.migrations {
+            Some(SplitConfigMigrations::Only(migrations)) => vec![migrations],
+            Some(SplitConfigMigrations::ByEntry(by_entry)) => by_entry.values_mut().collect(),
+            None => Vec::new(),
+        };
+        for path in migrations.into_iter().filter_map(|m| m.path_mut()) {
+            *path = config_directory.join(&*path);
+        }
+    }
+
     /// The name of the mode this service runs in, unless `mirrord up --mode` overrides it.
     pub fn default_mode(&self) -> &str {
         &self.default_mode
+    }
+
+    /// Whether the service is task-driven: it runs no local process of its own, and starts one
+    /// for every serverless task that matches its target's `tag_filter` or `jq_filter` instead.
+    /// `replace_task` makes it task-driven too, so that a service setting it without a filter is
+    /// refused rather than run as one session.
+    ///
+    /// The one place that decides it. A filter that `config_patch` sets doesn't count: the
+    /// service then runs one session, which attaches to one matching task as `mirrord exec`
+    /// does.
+    ///
+    /// Neither a task's local process exiting nor a task ending stops the run. The watch for the
+    /// tasks failing for good does: like a crash of a service that isn't task-driven, it ends the
+    /// run with [`UpError::TaskWatch`].
+    pub(crate) fn is_task_driven(&self) -> bool {
+        self.replace_task || self.has_task_selector()
+    }
+
+    /// Whether the service's target sets `tag_filter` or `jq_filter`.
+    pub(crate) fn has_task_selector(&self) -> bool {
+        matches!(
+            &self.target,
+            TargetConfig::Specified(SpecifiedTarget {
+                tag_filter,
+                jq_filter,
+                ..
+            }) if tag_filter.is_some() || jq_filter.is_some()
+        )
     }
 
     /// Build a ([`LayerConfig`], [`RunConfig`]) pair for this service, on top of `base` from
@@ -943,6 +1084,8 @@ impl ServiceConfig {
     /// For [`SessionKind::Preview`], the config is for the service's `mirrord preview up` or
     /// `mirrord preview sync` session instead: it is assembled without `env`, and `mode` is the
     /// `split` mode whatever the service's `default_mode`.
+    ///
+    /// Also returns why the service's `migrations` are ignored, when they are.
     #[allow(clippy::too_many_arguments)]
     fn assemble(
         mut self,
@@ -954,8 +1097,10 @@ impl ServiceConfig {
         up_context: UpKubeContext,
         invocation_directory: Option<&Path>,
         kind: SessionKind,
-    ) -> Result<SubprocessCfg, ConfigPatchErrorKind> {
+    ) -> Result<(SubprocessCfg, Option<String>), ConfigPatchErrorKind> {
         let preview = kind == SessionKind::Preview;
+        let task_driven = self.is_task_driven();
+        let replace_task = self.replace_task;
         if preview {
             self.default_mode = ServiceMode::Split.into();
             self.env = EnvConfig::default();
@@ -993,17 +1138,16 @@ impl ServiceConfig {
                 ),
             },
         };
+        if let TargetConfig::Specified(target) = &self.target {
+            cfg.target.tag_filter = target.tag_filter.clone();
+            cfg.target.jq_filter = target.jq_filter.clone();
+        }
 
         // Every service of a run shares the key, so services pointing at one entry land on one
         // branch. Branches set in the base config, or by `config_patch` below, take precedence.
         let single_workload = is_single_workload(cfg.target.path.as_ref());
         let all = || SplitConfigDbBranches::All(AllSplitConfigDbBranches::All);
-        let copy = |mode| {
-            SplitConfigRequest::WithCopy(SplitConfigRequestWithCopy {
-                entries: all(),
-                copy: SplitConfigCopy { mode },
-            })
-        };
+        let copy = |mode| SplitConfigRequest::new(all(), Some(mode), None);
         let shares_traffic = matches!(mode.incoming(), ServiceMode::Split | ServiceMode::Mirror);
         let request = match mode.db_branching {
             _ if cfg.feature.db_branches.is_empty().not() => None,
@@ -1018,6 +1162,10 @@ impl ServiceConfig {
             None if shares_traffic && single_workload => Some(SplitConfigRequest::Entries(all())),
             None => None,
         };
+        let patch_sets_db_branches = self
+            .config_patch
+            .as_ref()
+            .is_some_and(|patch| patch.pointer("/feature/db_branches").is_some());
         let mut db_branches_origin = match (&request, mode.db_branching) {
             (None, _) => RequestOrigin::Config,
             (Some(_), None) => RequestOrigin::Default,
@@ -1043,13 +1191,38 @@ impl ServiceConfig {
 
             // A patch that sets `db_branches` or `split_queues` decides them itself, `[]`
             // included, so whatever it holds afterwards was asked for by the user.
-            if patch.pointer("/feature/db_branches").is_some() {
+            if patch_sets_db_branches {
                 db_branches_origin = RequestOrigin::Config;
                 // The merge would otherwise go into an object form key by key.
                 cfg.feature.db_branches = DatabaseBranchesConfig::default();
             }
             cfg = apply_config_patch(cfg, patch, &key, invocation_directory)?;
         }
+
+        // The service's own `migrations` go on the `"*"` / ids request it ends up with, whether
+        // its mode or its `config_patch` made it (the shared config sets no
+        // `feature.db_branches`), unless that request sets `migrations` itself. Otherwise they
+        // are ignored, with the reason for the message.
+        let ignored_migrations = match (self.migrations.take(), &cfg.feature.db_branches) {
+            (None, _) => None,
+            (Some(_), DatabaseBranchesConfig::FromSplitConfig(request))
+                if request.migrations().is_some() =>
+            {
+                Some("`feature.db_branches` sets `migrations` itself".to_owned())
+            }
+            (Some(migrations), DatabaseBranchesConfig::FromSplitConfig(request)) => {
+                let request = request.clone().with_migrations(migrations);
+                cfg.feature.db_branches = DatabaseBranchesConfig::FromSplitConfig(request);
+                None
+            }
+            (Some(_), DatabaseBranchesConfig::Inline(_)) if patch_sets_db_branches => {
+                Some("`config_patch` defines `feature.db_branches` inline".to_owned())
+            }
+            (Some(_), DatabaseBranchesConfig::Inline(_)) => Some(format!(
+                "the service requests no DB branches in mode `{}` with its target",
+                self.default_mode
+            )),
+        };
 
         // A preview without a target runs no pod to receive traffic. The mode comes from the
         // `split` mode every preview session runs as, not from the service, so it goes back to
@@ -1099,7 +1272,7 @@ impl ServiceConfig {
             };
         }
 
-        Ok(SubprocessCfg {
+        let service = SubprocessCfg {
             config: cfg,
             service_name: service_name.clone(),
             run: self.run,
@@ -1108,8 +1281,11 @@ impl ServiceConfig {
             incoming: mode.incoming(),
             db_branches_origin,
             queues_origin,
+            task_driven,
+            replace_task,
             autoscale_origin,
-        })
+        };
+        Ok((service, ignored_migrations))
     }
 
     /// The mirrord config `mirrord up` merges this service's `config_patch` into, as JSON, but
@@ -1385,6 +1561,15 @@ pub struct SubprocessCfg {
     /// are the `"*"` splits `mirrord up` adds, which a preview session asks its operator to drop
     /// where it can't serve them rather than failing.
     pub queues_origin: RequestOrigin,
+    /// Whether the service is task-driven (see [`ServiceConfig::is_task_driven`]): `config` then
+    /// holds the target's filters, which select the tasks `mirrord up` watches for, and each
+    /// task gets a session of its own, with the filters removed and the target pinned to the
+    /// task.
+    pub task_driven: bool,
+    /// Whether the service replaces its tasks (`replace_task`): its watch asks for every task it
+    /// matches to be held for it, and `mirrord up` reports each local process's exit code to its
+    /// task.
+    pub replace_task: bool,
     /// Where `config.feature.preview.autoscale` came from, `None` when it isn't set. A preview
     /// whose target has no autoscaler fails when the setting is the service's own, and runs a
     /// fixed number of pods when it comes from `common`, which speaks for services that may not
@@ -1617,6 +1802,16 @@ impl UpConfig {
         }
     }
 
+    /// Uses `operator` as the common `operator` setting when the config sets none.
+    ///
+    /// A service's `config_patch` still overrides it, so each service ends up with the setting
+    /// its session would apply.
+    pub fn default_operator(&mut self, operator: Option<bool>) {
+        if self.common.operator.is_none() {
+            self.common.operator = operator;
+        }
+    }
+
     /// The mirrord config every service starts from, before its own settings, read with
     /// `context`: what the operator login's lookup clients are built from, so they send
     /// `common.baggage` and what `context` takes from the environment (`BAGGAGE`), as the
@@ -1659,6 +1854,7 @@ impl UpConfig {
                             container: None,
                         })),
                         namespace: unresolved.namespace.clone(),
+                        ..Default::default()
                     },
                 };
                 (unresolved, resolved)
@@ -1672,7 +1868,7 @@ impl UpConfig {
             let Ok(mode) = ModeConfig::named(&self.modes, &service.default_mode) else {
                 continue;
             };
-            let subprocess = match service.clone().assemble(
+            let (subprocess, _) = match service.clone().assemble(
                 service_name,
                 base.clone(),
                 &mode,
@@ -1815,6 +2011,21 @@ impl UpConfig {
         if in_containers.is_empty().not() {
             return Err(SelectError::DebugNotExec {
                 services: in_containers,
+            });
+        }
+
+        let task_driven: Vec<String> = debug
+            .iter()
+            .filter(|name| {
+                self.services
+                    .get(name.as_str())
+                    .is_some_and(ServiceConfig::is_task_driven)
+            })
+            .cloned()
+            .collect();
+        if task_driven.is_empty().not() {
+            return Err(SelectError::DebugTaskDriven {
+                services: task_driven,
             });
         }
 
@@ -2015,7 +2226,7 @@ impl UpConfig {
                     }
                 }
                 let mode_name = svc.default_mode.clone();
-                let service = svc
+                let (service, ignored_migrations) = svc
                     .assemble(
                         &service_name,
                         base_config.clone(),
@@ -2031,6 +2242,9 @@ impl UpConfig {
                         service: service_name.clone(),
                         source,
                     })?;
+                if let Some(reason) = ignored_migrations {
+                    eprintln!("{service_name}: `migrations` is ignored, {reason}");
+                }
                 let serverless =
                     matches!(service.config.target.path, Some(Target::Serverless(_)));
                 if kind == SessionKind::Up
@@ -2152,6 +2366,18 @@ pub enum SelectError {
     ))]
     DebugNotExec {
         /// The services named by `--debug` that run with `type: container`.
+        services: Vec<String>,
+    },
+
+    /// Services named by `--debug` are task-driven. They start their local processes only when
+    /// tasks match, so there is no program to hold when the debugger attaches.
+    #[error("cannot debug task-driven service(s): {}", services.join(", "))]
+    #[diagnostic(help(
+        "Services with `target.tag_filter` or `target.jq_filter` start a local process for each \
+         matching task, and can't be held for a debugger. Drop these from `--debug`."
+    ))]
+    DebugTaskDriven {
+        /// The task-driven services named by `--debug`.
         services: Vec<String>,
     },
 }
@@ -2321,6 +2547,7 @@ impl CollectAnalytics for &UpConfig {
         let mut count_config_patch: u32 = 0;
         let mut count_directory: u32 = 0;
         let mut count_pre_command: u32 = 0;
+        let mut count_migrations: u32 = 0;
 
         let mut count_exec: u32 = 0;
         let mut count_container: u32 = 0;
@@ -2333,6 +2560,7 @@ impl CollectAnalytics for &UpConfig {
         for svc in self.services.values() {
             let ServiceConfig {
                 target,
+                replace_task: _,
                 env,
                 default_mode,
                 http_filter,
@@ -2341,6 +2569,7 @@ impl CollectAnalytics for &UpConfig {
                 run,
                 context,
                 config_patch,
+                migrations,
                 // `mirrord up` ignores them.
                 sync: _,
                 preview: _,
@@ -2384,6 +2613,9 @@ impl CollectAnalytics for &UpConfig {
             if run.pre_command.is_empty().not() {
                 count_pre_command += 1;
             }
+            if migrations.is_some() {
+                count_migrations += 1;
+            }
 
             match run.r#type {
                 RunType::Exec => count_exec += 1,
@@ -2402,6 +2634,7 @@ impl CollectAnalytics for &UpConfig {
         config_fields_used.add("config_patch", count_config_patch);
         config_fields_used.add("directory", count_directory);
         config_fields_used.add("pre_command", count_pre_command);
+        config_fields_used.add("migrations", count_migrations);
         analytics.add("config_fields_used", config_fields_used);
 
         let mut run_types = Analytics::default();
@@ -3164,6 +3397,198 @@ mod tests {
         );
     }
 
+    /// `services.<name>.migrations` paths resolve against the directory of `mirrord-up.yaml` in
+    /// both forms, and a flavor without a `path` is left as it is.
+    #[test]
+    fn resolve_migrations_paths_joins_the_config_directory() {
+        let mut config = parse(
+            r#"
+            services:
+              only:
+                target:
+                  path: "deployment/web"
+                migrations: { flavor: flyway, path: ./migrations }
+                run:
+                  command: ["echo"]
+              keyed:
+                target:
+                  path: "deployment/api"
+                migrations:
+                  orders-pg: { flavor: liquibase, path: db, changelog_file: changelog.xml }
+                  users-pg: { flavor: container, image: "example.com/migrate:1" }
+                run:
+                  command: ["echo"]
+            "#,
+        );
+        let directory = Path::new("/repo");
+        for service in config.services.values_mut() {
+            service.resolve_migrations_paths(directory);
+        }
+
+        let path_of = |service: &str, entry: Option<&str>| {
+            let migrations = config
+                .services
+                .get(service)
+                .and_then(|service| service.migrations.as_ref());
+            let migrations = match (migrations, entry) {
+                (Some(SplitConfigMigrations::Only(migrations)), None) => migrations,
+                (Some(SplitConfigMigrations::ByEntry(by_entry)), Some(id)) => {
+                    by_entry.get(id).expect("the entry is keyed")
+                }
+                other => panic!("unexpected migrations {other:?}"),
+            };
+            migrations.path().map(Path::to_path_buf)
+        };
+        assert_eq!(path_of("only", None), Some(directory.join("./migrations")));
+        assert_eq!(
+            path_of("keyed", Some("orders-pg")),
+            Some(directory.join("db"))
+        );
+        assert_eq!(path_of("keyed", Some("users-pg")), None);
+    }
+
+    /// The copy mode of the mode's `db_branching` line stays on the request that carries the
+    /// service's `migrations`, which asks for every entry as before.
+    #[test]
+    fn migrations_keep_the_mode_copy_mode() {
+        let config = only_config(
+            r#"
+            modes:
+              seeded:
+                db_branching: schema
+            services:
+              svc:
+                default_mode: seeded
+                target:
+                  path: "deployment/web"
+                migrations: { flavor: container, image: "example.com/migrate:1" }
+                run:
+                  command: ["echo"]
+            "#,
+        );
+
+        let request = config
+            .feature
+            .db_branches
+            .split_config_request()
+            .expect("the mode requests DB branches");
+        assert_eq!(request.copy_mode(), Some(BranchCopyMode::Schema));
+        assert!(matches!(
+            request.entries(),
+            SplitConfigDbBranches::All(AllSplitConfigDbBranches::All)
+        ));
+        assert!(matches!(
+            request.migrations(),
+            Some(SplitConfigMigrations::Only(_))
+        ));
+    }
+
+    /// The service's `migrations` ride on its DB branch request, so they are ignored, with the
+    /// reason, when its mode requests no branches, its `config_patch` defines
+    /// `feature.db_branches` inline, or the request sets `migrations` itself. They reach the
+    /// request otherwise, a patched `"*"` / ids request included, even in a mode that requests
+    /// no branches. A preview session gets the reason too, naming the `split` mode it runs in.
+    #[rstest]
+    #[case::requested(SessionKind::Up, "split", "", None)]
+    #[case::no_branches(
+        SessionKind::Up,
+        "replace",
+        "",
+        Some("the service requests no DB branches in mode `replace` with its target")
+    )]
+    #[case::patched_inline(
+        SessionKind::Up,
+        "split",
+        "config_patch: { feature: { db_branches: [] } }",
+        Some("`config_patch` defines `feature.db_branches` inline")
+    )]
+    #[case::patched_ids(
+        SessionKind::Up,
+        "split",
+        r#"config_patch: { feature: { db_branches: ["orders-pg"] } }"#,
+        None
+    )]
+    #[case::patched_all_without_mode_request(
+        SessionKind::Up,
+        "replace",
+        r#"config_patch: { feature: { db_branches: "*" } }"#,
+        None
+    )]
+    #[case::patched_own_migrations(
+        SessionKind::Up,
+        "split",
+        r#"config_patch:
+                  feature:
+                    db_branches:
+                      entries: "*"
+                      migrations: { flavor: container, image: "example.com/migrate:2" }"#,
+        Some("`feature.db_branches` sets `migrations` itself")
+    )]
+    #[case::preview_requested(SessionKind::Preview, "replace", "", None)]
+    #[case::preview_patched_inline(
+        SessionKind::Preview,
+        "replace",
+        "config_patch: { feature: { db_branches: [] } }",
+        Some("`config_patch` defines `feature.db_branches` inline")
+    )]
+    fn migrations_reach_the_request_or_are_ignored(
+        #[case] kind: SessionKind,
+        #[case] mode: &str,
+        #[case] patch: &str,
+        #[case] reason: Option<&str>,
+    ) {
+        let config = parse(&format!(
+            r#"
+            services:
+              svc:
+                default_mode: {mode}
+                target:
+                  path: "deployment/web"
+                migrations: {{ flavor: container, image: "example.com/migrate:1" }}
+                {patch}
+                run:
+                  command: ["echo"]
+            "#,
+        ));
+        let base = config
+            .common
+            .base_config(&mut ConfigContext::default().strict_env(true))
+            .unwrap();
+        let (name, service) = config.services.into_iter().next().expect("one service");
+        // As `assemble_services` picks it: a preview session runs as `split` whatever the mode.
+        let mode_name = match kind {
+            SessionKind::Up => &*service.default_mode,
+            SessionKind::Preview => <&str>::from(ServiceMode::Split),
+        };
+        let mode = ModeConfig::named(&config.modes, mode_name).unwrap();
+
+        let (service, ignored) = service
+            .assemble(
+                &name,
+                base,
+                &mode,
+                EnvKey::Provided("key".to_owned()),
+                &mut HashMap::new(),
+                UpKubeContext::default(),
+                None,
+                kind,
+            )
+            .unwrap();
+        assert_eq!(ignored.as_deref(), reason);
+        // The service's own migrations are the ones with `migrate:1`.
+        let image = service
+            .config
+            .feature
+            .db_branches
+            .split_config_request()
+            .and_then(SplitConfigRequest::migrations)
+            .map(|migrations| serde_json::to_value(migrations).unwrap()["image"].clone());
+        assert_eq!(
+            image == Some(serde_json::Value::from("example.com/migrate:1")),
+            reason.is_none()
+        );
+    }
+
     /// `incoming: replace` copies the target like built-in `replace`, and splits no queues even
     /// when the mode sets `queues`.
     #[test]
@@ -3456,11 +3881,13 @@ mod tests {
             SpecifiedTarget {
                 path: Some(Target::from_str("deployment/web").unwrap()),
                 namespace: Some("staging".into()),
+                ..Default::default()
             }
             .into(),
             SpecifiedTarget {
                 path: None,
                 namespace: Some("staging".into()),
+                ..Default::default()
             }
             .into(),
         ] {
@@ -3554,6 +3981,7 @@ mod tests {
             resolved: SpecifiedTarget {
                 path: Some(Target::from_str(path).unwrap()),
                 namespace: namespace.map(Into::into),
+                ..Default::default()
             },
         }
     }
@@ -3777,6 +4205,7 @@ mod tests {
                 resolved: SpecifiedTarget {
                     path: None,
                     namespace: None,
+                    ..Default::default()
                 },
             },
         )]);
@@ -4311,7 +4740,8 @@ mod tests {
                     "context": 0,
                     "config_patch": 0,
                     "directory": 0,
-                    "pre_command": 0
+                    "pre_command": 0,
+                    "migrations": 0
                 },
                 "run_types": {
                     "exec": 1,

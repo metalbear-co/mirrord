@@ -22,6 +22,7 @@ mirrord-command.workspace = true
 mirrord-analytics.workspace = true
 mirrord-protocol.workspace = true
 mirrord-jaq.workspace = true
+mirrord-remote-layer-protocol.workspace = true
 
 clap.workspace = true
 itertools.workspace = true

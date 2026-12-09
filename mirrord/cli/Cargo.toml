@@ -17,6 +17,7 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+mirrord-debug-hold.workspace = true
 mirrord-macros.workspace = true
 mirrord-console.workspace = true
 mirrord-operator.workspace = true
@@ -38,11 +39,13 @@ mirrord-auth.workspace = true
 mirrord-protocol-api.workspace = true
 mirrord-operator-websocket.workspace = true
 mirrord-runfiles.workspace = true
+mirrord-remote-layer-protocol.workspace = true
 
 actix-codec.workspace = true
 atomic-write-file.workspace = true
 clap.workspace = true
 dotenvy.workspace = true
+dotnot.workspace = true
 tracing.workspace = true
 serde_json.workspace = true
 serde-saphyr.workspace = true
@@ -141,6 +144,9 @@ tokio-tungstenite.workspace = true
 [target.'cfg(unix)'.dev-dependencies]
 flate2.workspace = true
 tar.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+winapi.workspace = true
 
 [features]
 # Embeds the layer's files and the UI in the CLI, rather than reading them from its runfiles.

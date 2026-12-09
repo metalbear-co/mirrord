@@ -173,6 +173,8 @@ async fn filter_ports(
     let mut attempt = 0;
     let (mut test_process, mut intproxy, port, behavior, _config_file) = loop {
         attempt += 1;
+        // The shared-session tests below run their apps on fixed ports above this range, so a
+        // higher upper bound could make this test pick one of their ports.
         let port = rand::random_range(10000..60000);
         // A replacement port must preserve the inclusion/filter case being tested.
         let ports_at = |offsets: Option<&[u16]>| {
@@ -298,13 +300,27 @@ async fn excluded_port_in_use_fails_bind() {
 
 /// In a shared session, a custom AST must survive session widening, and filter scope follows the
 /// mapped remote port.
+///
+/// Each case starts its app on a fixed local port that no other test in the `mirrord-layer-tests`
+/// package uses, because nextest runs the tests of every test binary in the package in parallel,
+/// and each test starts its own app. The layer binds and listens on the app's real local port even
+/// when that port is stolen or mapped to a stolen remote port, so two apps on the same local port
+/// collide when their starts overlap, and the second one to `listen` fails with `EADDRINUSE`.
+///
+/// When you add a case to either of these tests, copy one of them, or copy a `session_*.toml`
+/// fixture, give the new case, test or fixture a local port that no other test in the package uses,
+/// and grep the package for the number before you use it. A case's port must equal the local port in its
+/// fixture's `port_mapping`, or the layer never subscribes and the test hangs until nextest times
+/// it out. The ports lie above the default Linux ephemeral range (32768-60999) and above the ports
+/// that the `filter_ports` test picks at random (10000-60000), so neither the OS nor that test
+/// gives them to another test.
 #[rstest]
-#[case::body("session_body.toml", HttpFilter::Body(HttpBodyFilter::Json {
+#[case::body("session_body.toml", 61001, HttpFilter::Body(HttpBodyFilter::Json {
     query: JsonPathQuery::new_unchecked("$.selected".to_owned()),
     matches: Filter::new("^true$".to_owned()).unwrap(),
 }))]
-#[case::jq("session_jq.toml", HttpFilter::HeaderJq(JqQuery::new("contains(\"x-team: local\")").unwrap()))]
-#[case::composite("session_composite.toml", HttpFilter::Composite {
+#[case::jq("session_jq.toml", 61002, HttpFilter::HeaderJq(JqQuery::new("contains(\"x-team: local\")").unwrap()))]
+#[case::composite("session_composite.toml", 61003, HttpFilter::Composite {
     all: true,
     filters: vec![
         HttpFilter::Path(Filter::new("^/custom$".to_owned()).unwrap()),
@@ -319,11 +335,12 @@ async fn excluded_port_in_use_fails_bind() {
 async fn filter_ports_preserves_custom_ast_and_mapping(
     config_dir: &std::path::Path,
     #[case] fixture: &str,
+    #[case] local_port: u16,
     #[case] custom: HttpFilter,
 ) {
     let (_process, mut intproxy) = Application::RustListenPorts
         .start_process(
-            vec![("APP_PORTS", "54321")],
+            vec![("APP_PORTS", &local_port.to_string())],
             Some(&config_dir.join(fixture)),
         )
         .await;
@@ -341,20 +358,23 @@ async fn filter_ports_preserves_custom_ast_and_mapping(
 /// `mirrord-session=<key>`, which is how share-ingress tags them, and keep keys apart: a longer
 /// key, a key with regex metacharacters, another case, and the key among other members.
 /// This fake-agent harness checks the generated regex, not cluster request routing.
+///
+/// Each case starts its app on its own fixed local port, for the reason that
+/// `filter_ports_preserves_custom_ast_and_mapping` explains.
 #[rstest]
-#[case("alice")]
-#[case("Alice")]
-#[case("alice.*")]
-#[case("a=b")]
-#[case("")]
+#[case("alice", 61004)]
+#[case("Alice", 61005)]
+#[case("alice.*", 61006)]
+#[case("a=b", 61007)]
+#[case("", 61008)]
 #[tokio::test]
-async fn filter_ports_session_key_wire_contract(#[case] key: &str) {
+async fn filter_ports_session_key_wire_contract(#[case] key: &str, #[case] port: u16) {
     let config = json!({
         "key": key,
         "share": true,
         "feature": {"network": {"incoming": {
             "mode": "steal",
-            "ports": [54321],
+            "ports": [port],
             "http_filter": {"path_filter": "^/independent$"}
         }}}
     });
@@ -363,15 +383,19 @@ async fn filter_ports_session_key_wire_contract(#[case] key: &str) {
         .write_all(serde_json::to_string(&config).unwrap().as_bytes())
         .unwrap();
     let (_process, mut intproxy) = Application::RustListenPorts
-        .start_process(vec![("APP_PORTS", "54321")], Some(config_file.path()))
+        .start_process(
+            vec![("APP_PORTS", &port.to_string())],
+            Some(config_file.path()),
+        )
         .await;
     let ClientMessage::TcpSteal(LayerTcpSteal::PortSubscribe(StealType::FilteredHttpEx(
-        54321,
+        stolen_port,
         filter,
     ))) = intproxy.recv().await
     else {
         panic!("expected filtered subscription")
     };
+    assert_eq!(stolen_port, port);
     let custom = HttpFilter::Path(Filter::new("^/independent$".to_owned()).unwrap());
     // Check the complete OR composition, then its independently matching custom path.
     let HttpFilter::Composite { filters, .. } = &filter else {

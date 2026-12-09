@@ -9,7 +9,6 @@ pub mod agent;
 pub mod ci;
 pub mod config;
 pub mod container;
-pub mod debug_hold;
 pub mod env_key;
 pub mod experimental;
 pub mod external_proxy;
@@ -53,6 +52,7 @@ use k8s_openapi::api::core::v1::PodSpec;
 use mirrord_analytics::CollectAnalytics;
 use mirrord_config_derive::MirrordConfig;
 use mirrord_protocol::tcp::JsonPathQuery;
+use mirrord_remote_layer_protocol::{APP_ARGV_ENV, APP_ARGV_ERROR_ENV};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use target::Target;
@@ -123,15 +123,24 @@ pub const MIRRORD_LAYER_READY: &str = "MIRRORD_LAYER_READY";
 /// own code runs, until an IDE releases it. `mirrord up --debug` sets it on each named service's
 /// `mirrord exec`, and only `exec` reads it.
 ///
-/// Experimental, like `--debug`. [`debug_hold`] has how the hold travels on.
+/// Experimental, like `--debug`. `mirrord_debug_hold::env` has how the hold travels on.
 pub const MIRRORD_DEBUG_HOLD: &str = "MIRRORD_DEBUG_HOLD";
 
 /// Environment variable asking the layer to hold the program for a debugger: the pid of the one
 /// process whose layer holds. Linux and macOS `mirrord exec` sets it to its own pid, which
 /// `execve` hands to the program, and the layer removes it.
 ///
-/// Experimental, like `--debug`. [`debug_hold`] has how the hold travels.
+/// Experimental, like `--debug`. `mirrord_debug_hold::env` has how the hold travels.
 pub const MIRRORD_LAYER_DEBUG_HOLD: &str = "MIRRORD_LAYER_DEBUG_HOLD";
+
+/// Environment variable handing `mirrord exec` the address of the .NET diagnostic port that
+/// `mirrord up --debug` serves for the service: a named pipe's name on Windows, a Unix socket's
+/// path elsewhere. `exec` merges it into the program's `DOTNET_DiagnosticPorts`, so each .NET
+/// runtime in the program's tree pauses at its startup until an IDE releases it. Only `exec`
+/// reads it, and the program never gets it.
+///
+/// Experimental, like `--debug`. `mirrord_debug_hold::env` has how the hold travels.
+pub const MIRRORD_DEBUG_DOTNET_PORT: &str = "MIRRORD_DEBUG_DOTNET_PORT";
 
 /// Environment variable controlling Windows layer crash reporting.
 ///
@@ -908,7 +917,15 @@ impl LayerConfig {
     }
 
     /// Applies enabled fixes to environment variables fetched from the target.
+    ///
+    /// Always removes [`APP_ARGV_ENV`] and [`APP_ARGV_ERROR_ENV`], the task's command line, or why
+    /// there is none, that a serverless workload companion serves along with the environment.
+    /// They aren't part of the task's environment, and `mirrord exec` asks for them on its own
+    /// when `mirrord up` wants the task's arguments.
     pub fn sanitize_remote_env(&self, env: &mut HashMap<String, String>) {
+        env.remove(APP_ARGV_ENV);
+        env.remove(APP_ARGV_ERROR_ENV);
+
         if self.feature.magic.java_agents
             && let Some(options) = env.get_mut(JAVA_OPTIONS_ENV)
             && let Some(sanitized) = without_java_agents(options)

@@ -17,6 +17,7 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+mirrord-debug-hold.workspace = true
 mirrord-config.workspace = true
 mirrord-protocol.workspace = true
 mirrord-progress.workspace = true
@@ -37,7 +38,6 @@ http.workspace = true
 itertools.workspace = true
 libc.workspace = true
 serde_json.workspace = true
-uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true

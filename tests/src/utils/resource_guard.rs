@@ -7,12 +7,12 @@ use futures::FutureExt;
 use futures_util::future::BoxFuture;
 use k8s_openapi::{ClusterResourceScope, NamespaceResourceScope};
 use kube::{
-    Api, Client, Config, Error, Resource,
+    Api, Config, Error, Resource,
     api::{ApiResource, DeleteParams, DynamicObject, PostParams},
 };
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::utils::origin_labels;
+use crate::utils::{origin_labels, KubeClient};
 
 /// RAII-style guard for deleting kube resources after tests.
 /// This guard deletes the kube resource when dropped.
@@ -85,14 +85,15 @@ impl ResourceGuard {
             // We create a fresh client from the captured `Config` (the same cluster config used
             // at resource creation time) so that multi-cluster setups are handled correctly —
             // `Config::infer()` would read the current kubeconfig default context which may
-            // have changed by the time `Drop` runs.
+            // have changed by the time `Drop` runs. It is built as a `KubeClient` so its requests
+            // carry the same timeout as the test's, and a hung delete cannot hold the drop.
             //
             // Deletion only requires the resource name and GVK (group/version/kind), which
             // `ApiResource::erase` captures from `K` at creation time. `DynamicObject`
             // is sufficient here since the deleter doesn't need a typed representation of `K`.
             let dyntype = ApiResource::erase::<K>(&());
-            let client = match Client::try_from(config) {
-                Ok(client) => client,
+            let client = match KubeClient::try_from(config) {
+                Ok(client) => client.get_client(),
                 Err(e) => {
                     println!("failed to create client for deletion: {e}");
                     return;

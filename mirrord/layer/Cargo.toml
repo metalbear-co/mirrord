@@ -17,6 +17,7 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+mirrord-debug-hold.workspace = true
 mirrord-config.workspace = true
 mirrord-protocol.workspace = true
 mirrord-layer-core.workspace = true
