@@ -8,9 +8,9 @@ tags: ["enterprise"]
 
 # Run AI Sandbox Code Against Staging
 
-Many AI agents run their code in a remote sandbox, such as an E2B or Modal sandbox. The sandbox isolates the code from your machines and your cluster. It does not give the code the services, queues, and databases of your real environment. The agent then can only check that the code compiles and that the unit tests pass.
+Sandbox platforms such as E2B and Modal give AI agents an isolated sandbox to run the code they write. The sandbox holds whatever you put in it: the repo, its dependencies, its unit tests. Putting the whole architecture in there too isn't practical, so the sandbox doesn't have the APIs, queues, and databases the code talks to. The agent can check that the code builds and that unit tests pass, but not that the change works against the rest of the system.
 
-mirrord adds that connection. The sandbox runs the code, and mirrord in the sandbox connects the code to a target in your staging cluster. The agent can then test a change against the real APIs, queues, and databases. The process steals only the requests that carry its own session key, so other developers and agents continue to use staging.
+mirrord runs the code in the sandbox as if it were a pod in your shared staging cluster. Its outgoing traffic reaches the real services through the cluster, and requests to the target that carry the agent's own session key are routed to the sandbox. The agent can then test its change end to end, while other developers and agents keep using staging as usual.
 
 This page holds the setup that all sandbox platforms share: the cluster access, the mirrord configuration, and the check script. Each platform page gives a Python script that creates a sandbox, starts a service under mirrord, sends one request through staging, checks the answer, and stops mirrord:
 

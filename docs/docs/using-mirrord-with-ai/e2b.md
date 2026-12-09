@@ -8,23 +8,20 @@ tags: ["enterprise"]
 
 # Test E2B Sandbox Code Against Staging
 
-Many AI agents run their code in an E2B sandbox. The sandbox isolates the code from your machines and your cluster. It does not give the code the services, queues, and databases of your real environment. The agent then can only check that the code compiles and that the unit tests pass.
+E2B gives AI agents an isolated sandbox to run the code they write. With mirrord, that code runs as if it were a pod in your shared staging cluster, so the agent can test its change end to end against the real services while other developers and agents keep using staging.
 
-mirrord adds that connection. The E2B sandbox runs the code, and mirrord in the sandbox connects the code to a target in your staging cluster. The agent can then test a change against the real APIs, queues, and databases. The process steals only the requests that carry its own header, so other developers and agents continue to use staging.
-
-This page shows a Python script that creates an E2B sandbox, starts a service under mirrord, sends one request through staging, checks the answer, and stops mirrord.
+This page runs the check from [Run AI Sandbox Code Against Staging](./sandboxes.md) in an E2B sandbox. A Python script creates the sandbox, starts a service under mirrord, sends one request through staging, checks the answer, and stops mirrord.
 
 ## How it works
 
-The script creates an E2B sandbox from a template that contains mirrord, and gives the sandbox a kubeconfig and a CI API key. mirrord starts the service in the sandbox and connects to the mirrord Operator in the staging cluster. The staging target continues to serve all requests, except the requests whose header carries the session key of the agent. mirrord sends those requests to the service in the sandbox. For the full flow, see [How it works](./sandboxes.md#how-it-works).
+The script creates an E2B sandbox from a template that contains mirrord, and gives it a kubeconfig and a CI API key. For the full flow, see [How it works](./sandboxes.md#how-it-works).
 
 ![How mirrord connects an E2B sandbox to the staging cluster](../.gitbook/assets/ai-sandbox-flow-e2b.svg)
 
 ## What you need
 
-- The setup in [Run AI Sandbox Code Against Staging](./sandboxes.md): the mirrord Operator on the Enterprise plan or the 7-day trial, a CI API key, an agent identity with its RBAC, a kubeconfig without an auth plugin, a Kubernetes API server and a staging endpoint that the sandbox can reach, and the files `mirrord-up.yaml` and `check.sh`. Sessions with a CI API key are machine sessions and do not take up seats.
-- An E2B account and an API key.
-- The E2B Python SDK on the machine that runs the script.
+- The setup in [Run AI Sandbox Code Against Staging](./sandboxes.md): the mirrord Operator on the Enterprise plan or the 7-day trial, cluster access for the agents, a CI API key, and the files `mirrord-up.yaml` and `check.sh`.
+- An E2B account and an API key, and the E2B Python SDK on the machine that runs the script.
 
 ## E2B behavior and limits
 
@@ -98,18 +95,13 @@ finally:
 
 ## Troubleshooting
 
-| Problem | Cause and fix |
-|---|---|
-| `` `MIRRORD_CI_API_KEY` is required `` or the key does not decode. | The variable holds the placeholder of an E2B secret. Give the real key with `envs`. |
-| A timeout when mirrord connects to the Kubernetes API. | The `network` setting of the sandbox blocks the API server, or the cluster blocks the sandbox. Allow the IP address of the API server in `network`, and allow the sandbox in the authorized networks of the cluster. |
-
-For the problems on all platforms, see [Troubleshooting](./sandboxes.md#troubleshooting).
+See [Troubleshooting](./sandboxes.md#troubleshooting). On E2B, a key that does not decode usually means the variable holds an E2B secret placeholder, and a timeout to the Kubernetes API usually means the sandbox's `network` setting blocks the API server. See [E2B behavior and limits](#e2b-behavior-and-limits).
 
 ## FAQ
 
 ### Can I use mirrord in an E2B sandbox?
 
-Yes. Install mirrord in the sandbox template, and give the sandbox a kubeconfig and a CI API key. The sandbox must reach the Kubernetes API server of your cluster.
+Yes, as long as the sandbox can reach the Kubernetes API server of your cluster. See [What you need](#what-you-need).
 
 For more questions, see [FAQ](./sandboxes.md#faq).
 
