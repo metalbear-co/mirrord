@@ -1,1 +1,1 @@
-On Linux, `sendfile` from a local socket into a local pipe leaves unsent bytes in the socket. When a descriptor is remote, the layer rejects unsupported inputs such as sockets and eventfds before consuming them.
+On Linux, `sendfile` from a local socket into a local pipe leaves unsent bytes in the socket. When either descriptor is remote, the input must be a regular file or block device.
