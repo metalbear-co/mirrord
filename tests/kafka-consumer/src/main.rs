@@ -1,3 +1,5 @@
+mod producer;
+
 use std::{collections::BTreeMap, io::Write};
 
 use anyhow::Context;
@@ -84,6 +86,10 @@ fn select_yaml(doc: &rust_yaml::Value, path: &str) -> anyhow::Result<String> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if let Ok(listen) = std::env::var(producer::LISTEN_VAR) {
+        return producer::serve(&listen).await;
+    }
+
     let mut config = Figment::new()
         .merge(Env::raw())
         .extract::<Config>()

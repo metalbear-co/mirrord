@@ -1,0 +1,343 @@
+//! Producer mode: a long-running service that writes the messages it is handed to Kafka.
+//!
+//! The operator's Kafka e2e tests run outside the cluster, where the brokers' in-cluster
+//! addresses don't resolve, so each send used to start a Job whose pod ran a one-shot producer.
+//! On a cluster shared by many runs (staging), one deployment of this mode replaces those pods:
+//! a test opens a port-forward to it and hands it the messages.
+//!
+//! Protocol, one exchange per TCP connection:
+//!
+//! 1. The client writes one [`Request`] as a JSON line.
+//! 2. The service answers one [`Reply`] as a JSON line and closes the connection.
+//!
+//! The messages take the shape of the one-shot producer's `OUTPUT_TOPIC_<name>` env vars, and the
+//! records come out as that producer (the Java client) writes them: the same partition for the
+//! same key, records up to 10 MiB, and a topic that does not exist yet is created with one
+//! partition.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use anyhow::{Context, anyhow, bail};
+use rdkafka::{
+    ClientConfig,
+    admin::{AdminClient, AdminOptions, NewTopic, TopicReplication},
+    client::DefaultClientContext,
+    error::RDKafkaErrorCode,
+    message::{Header, OwnedHeaders},
+    producer::{FutureProducer, FutureRecord},
+};
+use serde::{Deserialize, Serialize};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, TcpStream},
+    task::JoinSet,
+};
+
+/// Env var that switches the app into producer mode, holding the address to listen on
+/// (`0.0.0.0:9000`).
+pub const LISTEN_VAR: &str = "KAFKA_PRODUCER_LISTEN";
+
+/// Largest request line accepted. A test sends at most a few dozen short messages per call; the
+/// one-shot producer this replaces took each topic's messages in one env var, capped at 128 KiB.
+const MAX_REQUEST_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Largest record the producer sends, the Java client's `max.request.size` the tests set for the
+/// oversized-message test. The broker side of that limit is the topic's own config.
+const MAX_MESSAGE_BYTES: &str = "10485760";
+
+/// How long a record may wait for delivery, the Java client's default `delivery.timeout.ms`.
+const DELIVERY_TIMEOUT_MS: &str = "120000";
+
+/// How long a send waits for room in the local queue before it fails.
+const QUEUE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Hash of this file, which the client compares with the hash of the producer source it expects.
+/// A client built for different producer code then sends its messages another way (or fails, when
+/// it was pointed at this producer by address) rather than through a service that may handle them
+/// differently.
+const SOURCE_HASH: u64 = fnv1a(include_str!("producer.rs").as_bytes());
+
+/// 64-bit FNV-1a. Clients compute the same hash over the same file, so this stays the plain
+/// published algorithm.
+const fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut index = 0;
+    while index < bytes.len() {
+        hash ^= bytes[index] as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+        index += 1;
+    }
+    hash
+}
+
+fn source_hash() -> String {
+    format!("{SOURCE_HASH:016x}")
+}
+
+#[derive(Deserialize)]
+struct Request {
+    /// [`SOURCE_HASH`] of the producer source the client expects, as 16 hex digits.
+    source_hash: String,
+    /// Bootstrap servers of the cluster to write to.
+    bootstrap_servers: String,
+    topics: Vec<OutputTopic>,
+}
+
+#[derive(Deserialize)]
+struct OutputTopic {
+    name: String,
+    messages: Vec<OutputMessage>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutputMessage {
+    key: String,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    #[serde(default)]
+    value: String,
+    /// Size in bytes to pad the value to with `a`, for payloads too large to send literally.
+    #[serde(default)]
+    value_size: Option<usize>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+enum Reply {
+    /// Every message was written and acknowledged by the broker.
+    Sent,
+    /// Nothing was written: this service runs other producer code than the client expects.
+    OtherSource { source_hash: String },
+    /// The request was refused or a write failed; messages before the failure may be written.
+    Error { error: String },
+}
+
+/// The Kafka clients of one cluster, created on its first request and kept for the next.
+struct Clients {
+    producer: FutureProducer,
+    admin: AdminClient<DefaultClientContext>,
+}
+
+impl Clients {
+    fn new(bootstrap_servers: &str) -> anyhow::Result<Self> {
+        let mut config = ClientConfig::new();
+        config
+            .set("bootstrap.servers", bootstrap_servers)
+            // librdkafka's Java-compatible hash: a key lands on the partition the Java client
+            // picks, the empty key the tests send included, so ordering matches the one-shot
+            // producer's.
+            .set("partitioner", "murmur2")
+            // The default of the Java client the one-shot producer uses (3.9): no duplicates or
+            // reordering on retry.
+            .set("enable.idempotence", "true")
+            .set("message.max.bytes", MAX_MESSAGE_BYTES)
+            .set("message.timeout.ms", DELIVERY_TIMEOUT_MS);
+
+        Ok(Self {
+            producer: config
+                .create()
+                .with_context(|| anyhow!("failed to create a producer for {bootstrap_servers}"))?,
+            admin: config.create().with_context(|| {
+                anyhow!("failed to create an admin client for {bootstrap_servers}")
+            })?,
+        })
+    }
+
+    /// Creates the topics that don't exist yet, with one partition, as the one-shot producer did.
+    async fn create_missing_topics(&self, names: &[&str]) -> anyhow::Result<()> {
+        let topics = names
+            .iter()
+            .map(|name| NewTopic::new(name, 1, TopicReplication::Fixed(1)))
+            .collect::<Vec<_>>();
+
+        for result in self
+            .admin
+            .create_topics(&topics, &AdminOptions::new())
+            .await
+            .context("failed to create topics")?
+        {
+            match result {
+                Ok(_) | Err((_, RDKafkaErrorCode::TopicAlreadyExists)) => {}
+                Err((name, code)) => bail!("failed to create topic {name}: {code}"),
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Writes one topic's messages in order, each acknowledged before the next is sent.
+    async fn send(&self, topic: OutputTopic) -> anyhow::Result<()> {
+        for message in topic.messages {
+            let headers =
+                message
+                    .headers
+                    .iter()
+                    .fold(OwnedHeaders::new(), |headers, (key, value)| {
+                        headers.insert(Header {
+                            key,
+                            value: Some(value),
+                        })
+                    });
+            let value = inflate(message.value, message.value_size);
+
+            self.producer
+                .send(
+                    FutureRecord::to(&topic.name)
+                        .key(&message.key)
+                        .payload(&value)
+                        .headers(headers),
+                    QUEUE_TIMEOUT,
+                )
+                .await
+                .map_err(|(error, _)| error)
+                .with_context(|| anyhow!("failed to write a message to {}", topic.name))?;
+        }
+
+        Ok(())
+    }
+}
+
+/// Pads `value` with `a` up to `size` bytes, keeping it as the prefix so a test can rebuild the
+/// expected payload. The fill is ASCII, so the byte count is the character count.
+fn inflate(mut value: String, size: Option<usize>) -> String {
+    if let Some(size) = size
+        && size > value.len()
+    {
+        value.extend(std::iter::repeat_n('a', size - value.len()));
+    }
+    value
+}
+
+/// Clients per bootstrap address, shared by every connection.
+#[derive(Default, Clone)]
+struct Registry(Arc<Mutex<HashMap<String, Arc<Clients>>>>);
+
+impl Registry {
+    fn clients(&self, bootstrap_servers: &str) -> anyhow::Result<Arc<Clients>> {
+        let mut clients = self
+            .0
+            .lock()
+            .map_err(|_| anyhow!("a request panicked while holding the client registry"))?;
+        if let Some(existing) = clients.get(bootstrap_servers) {
+            return Ok(existing.clone());
+        }
+        let created = Arc::new(Clients::new(bootstrap_servers)?);
+        clients.insert(bootstrap_servers.to_owned(), created.clone());
+        Ok(created)
+    }
+}
+
+async fn handle(request: Request, registry: &Registry) -> anyhow::Result<Reply> {
+    if request.source_hash != source_hash() {
+        return Ok(Reply::OtherSource {
+            source_hash: source_hash(),
+        });
+    }
+
+    let clients = registry.clients(&request.bootstrap_servers)?;
+    let names = request
+        .topics
+        .iter()
+        .map(|topic| topic.name.as_str())
+        .collect::<Vec<_>>();
+    clients.create_missing_topics(&names).await?;
+
+    // Topics go out side by side and each topic's messages in order, as in the one-shot producer.
+    let mut sends = JoinSet::new();
+    for topic in request.topics {
+        let clients = clients.clone();
+        sends.spawn(async move { clients.send(topic).await });
+    }
+    while let Some(sent) = sends.join_next().await {
+        sent.context("a send task panicked")??;
+    }
+
+    Ok(Reply::Sent)
+}
+
+/// Reads the request out of one line, or the reply that refuses it.
+fn parse(line: &str) -> Result<Request, Reply> {
+    if !line.ends_with('\n') {
+        return Err(Reply::Error {
+            error: format!(
+                "the request must be one line ending in a newline and at most \
+                 {MAX_REQUEST_BYTES} bytes"
+            ),
+        });
+    }
+    serde_json::from_str(line).map_err(|error| Reply::Error {
+        error: format!("the request is not JSON of the expected shape: {error}"),
+    })
+}
+
+async fn serve_connection(stream: TcpStream, registry: Registry) -> anyhow::Result<()> {
+    let peer = stream
+        .peer_addr()
+        .context("failed to read the client's address")?;
+    let (read, mut write) = stream.into_split();
+
+    let mut line = String::new();
+    BufReader::new(read.take(MAX_REQUEST_BYTES))
+        .read_line(&mut line)
+        .await
+        .context("failed to read the request")?;
+
+    let reply = match parse(&line) {
+        Ok(request) => handle(request, &registry)
+            .await
+            .unwrap_or_else(|error| Reply::Error {
+                error: format!("{error:#}"),
+            }),
+        Err(reply) => reply,
+    };
+    eprintln!("{peer}: {}", outcome(&reply));
+
+    let mut reply = serde_json::to_vec(&reply).context("failed to serialize the reply")?;
+    reply.push(b'\n');
+    write
+        .write_all(&reply)
+        .await
+        .context("failed to write the reply")?;
+    write
+        .shutdown()
+        .await
+        .context("failed to close the connection")
+}
+
+fn outcome(reply: &Reply) -> String {
+    match reply {
+        Reply::Sent => "sent".to_owned(),
+        Reply::OtherSource { .. } => "refused: the client expects other producer code".to_owned(),
+        Reply::Error { error } => format!("failed: {error}"),
+    }
+}
+
+/// Serves producer requests on `listen` until the process is stopped.
+pub async fn serve(listen: &str) -> anyhow::Result<()> {
+    let listener = TcpListener::bind(listen)
+        .await
+        .with_context(|| anyhow!("failed to listen on {listen}"))?;
+    eprintln!(
+        "producer listening on {listen}, source hash {}",
+        source_hash()
+    );
+
+    let registry = Registry::default();
+    loop {
+        let (stream, _) = listener
+            .accept()
+            .await
+            .context("failed to accept a connection")?;
+        let registry = registry.clone();
+        tokio::spawn(async move {
+            if let Err(error) = serve_connection(stream, registry).await {
+                eprintln!("connection failed: {error:#}");
+            }
+        });
+    }
+}
