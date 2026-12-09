@@ -221,7 +221,7 @@ Use `replicas` when preview traffic enters through a load balancer spanning your
 
 A preview with [code sync](../use-cases/preview-environments-code-sync.md) gets its code on the Default cluster. With `replicas`, the preview's pods on the other workload clusters fetch the code from that pod, and start once the first sync has landed there.
 
-Code sync to replicas needs mirrord operator `3.242.0` or later, with operator Helm chart `3.242.0` or later, on the Primary and on every workload cluster. Every workload cluster also meets the code sync [Requirements](../use-cases/preview-environments-code-sync.md#requirements), such as Kubernetes `1.29`: one that doesn't fails its replica, and with it the preview. A value that you set under `operator.preview.codeSync` on the Default cluster, such as `storageClassName`, goes on every workload cluster's chart too.
+Code sync to replicas needs mirrord operator `3.244.0` or later, with operator Helm chart `3.244.0` or later, on the Primary and on every workload cluster. Every workload cluster also meets the code sync [Requirements](../use-cases/preview-environments-code-sync.md#requirements), such as Kubernetes `1.29`: one that doesn't fails its replica, and with it the preview. A value that you set under `operator.preview.codeSync` on the Default cluster, such as `storageClassName`, goes on every workload cluster's chart too.
 
 In some cases a preview with code sync runs its pods on the Default cluster only, in `replicas` mode too, so HTTP that enters another cluster doesn't reach it. The `operator.metalbear.co/preview-replicas-degraded` annotation of the preview's `PreviewSession` on the Primary names the reason:
 
