@@ -3,7 +3,7 @@ mod intproxy;
 mod watcher;
 
 pub use agent::{AgentClient, AgentGate, AssignedConnection};
-pub use intproxy::{IntproxyClient, SessionsManagerConnectInfo};
+pub use intproxy::{IntproxyClient, IntproxyConnection, SessionsManagerConnectInfo};
 use mirrord_sessions_manager_protocol::ServiceScope;
 pub use watcher::{TaskEvent, TaskWatcher};
 
