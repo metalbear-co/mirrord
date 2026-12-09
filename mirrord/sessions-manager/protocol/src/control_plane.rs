@@ -52,6 +52,9 @@ pub struct TaskMatch {
     /// developer's exit code. Always `false` for a watch without [`crate::Watch::replace`]. For a
     /// replacing watch, `false` means that the watch took the task, but the task's admission
     /// deadline passed first, so it runs its own code.
+    ///
+    /// Sent with `true` only once the task's agent registered with [`crate::GateState::Held`], so
+    /// a developer starts its local process only for a task whose own code is sure not to run.
     #[serde(default)]
     pub replace: bool,
 }
