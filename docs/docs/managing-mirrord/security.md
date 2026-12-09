@@ -125,9 +125,9 @@ Database branches can copy data from the source database, and split queues send 
 
 ### Copy targets
 
-A policy's blocks and its env, fs, network and split queues rules skip copy-target sessions unless it sets `appliesToCopyTargets: true`. The `copy-target-scale-down` block and the db branching rules always apply.
+A policy's blocks and its env, fs, network and split queues rules skip copy-target sessions unless it sets `appliesToCopyTargets: true`. The `copy-target-scale-down` block and the db branching rules always apply. In multi-cluster mode, the policies on the connected clusters apply to copy-target sessions whatever `appliesToCopyTargets` says.
 
-To stop a copy target from scaling the original workload down, block `copy-target-scale-down`, on the Primary cluster in multi-cluster mode.
+The `copy-target-scale-down` block refuses every copy target of a matching workload, including copies that don't scale it down. In multi-cluster mode, the Operator reads it from the Primary cluster.
 
 ### Where session data goes
 
