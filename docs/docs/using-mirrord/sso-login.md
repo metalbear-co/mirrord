@@ -46,7 +46,7 @@ Session ID  Target               Namespace  User                  Auth  Ports  S
 8f1c...     deployment/payments  payments   dev@corp.example.com  sso          5m
 ```
 
-Sessions opened through a kubeconfig show `kube` there, so an admin can tell the two apart. The local `mirrord ui` daemon is the exception to the rule above: it still watches the Operator through your kubeconfig.
+Sessions opened through a kubeconfig show `kube` there, so an admin can tell the two apart.
 
 A config that names a kubeconfig or a context is still accepted: mirrord warns that the setting is ignored while you are logged in and runs against the Operator. A config with `operator: false` cannot run, because without the Operator there is nothing to log in to:
 
@@ -62,13 +62,19 @@ A [MetalBear Cloud](beyond-kubernetes/metalbear-cloud.md) config selects Cloud w
 
 Profiles work as before: the Operator reads the `MirrordClusterProfile` or `MirrordProfile` your config names on your behalf, because only the Operator's own API is reachable through its URL. That needs an Operator of version `3.239.0` or later; with an older one, a profile fails with ``Feature `mirrord profiles served by the operator API` is not supported in mirrord operator <version>.``
 
+Database branches work the same way: through its own API, the Operator creates, lists, watches and patches the branches your session asks for, and lists and deletes the ones `mirrord db-branches status` and `destroy` work on, once RBAC allows it for your SSO user. That needs mirrord `3.294.0` or later and an Operator of version `3.241.0` or later; with an older Operator, they fail with ``Feature `database branches served by the operator API` is not supported in mirrord operator <version>.`` `mirrord db-branches connections` reads local files only and works with any Operator.
+
 If the Operator's license drops below Enterprise while you are logged in, the next command fails with the same message every paid feature gives, naming SSO and the Enterprise plan. Log out, or wait for the admin to restore the license.
 
 Because only the Operator's API is reachable, mirrord does not read the target workload itself: the Operator resolves it, the way it does for a multi-cluster session. Two things follow from that. The `auto_mount` option is skipped with a warning, since it reads the pod spec locally, and Kafka branching is not available while logged in. A config without a namespace runs in the `default` namespace, not in the kubeconfig's.
 
 A running session keeps its connection when the login expires, but it cannot reconnect after a network cut once the login has expired: it stops with the expiry message, and you log in again before the next run.
 
-`mirrord db-branches status`, `mirrord db-branches destroy` and `mirrord vpn` are not served through the Operator's URL yet, whether or not you have a kubeconfig. While you are logged in, `status` and `destroy` end with `No active DB branch found` even when branches exist, because the branch resources are not reachable, and `vpn` fails with a not-found error. Log out of each Operator first, then run them with your kubeconfig. `mirrord db-branches connections` reads local files only and keeps working.
+`mirrord queues status` and `mirrord subscribe` work while you are logged in: the Operator serves the queue splits and the event stream from its own API, once RBAC allows your SSO user to list queue splits or watch events. The chart's user roles grant the queue split read only while queue splitting is on, that is with at least one `operator.<broker>Splitting` value (for example `operator.sqsSplitting`) set to `true`; otherwise `mirrord queues status` fails with a `403` for your user.
+
+`mirrord ui` uses the login too, from mirrord `3.294.0`: it shows the login as its only context, the namespaces and targets the Operator lists for you, and your sessions. A `mirrord login` or `mirrord logout` applies to a running `mirrord ui` without restarting it; reload the page to see the new context in its picker. Targets listed through the login come without detected ports. The config wizard's workload and port pages read workloads from the cluster, which your login does not reach: they say so and name the `mirrord logout` command that lets you use them with your kubeconfig.
+
+`mirrord vpn` is not served through the Operator's URL yet, whether or not you have a kubeconfig: while you are logged in it prints `unable to lookup relevant configmaps to create our vpn config` and stops without starting the VPN, with a successful exit code. Log out of each Operator first, then run it with your kubeconfig.
 
 ### Picking a target
 
@@ -94,7 +100,7 @@ kube_context is ignored while logged in to mirrord.corp.example.com
 
 The run stops before any service starts when the login has expired, with the command to log in again, and when a service's `config_patch` sets `operator: false`, naming the service and the logout command.
 
-The local UI that `mirrord up` opens reads your kubeconfig, so it is not started while you are logged in. `mirrord up list` shows the Operator each service runs through instead of a context. `mirrord up init` still reads the cluster through your kubeconfig: run it before you log in, or write the up file by hand.
+`mirrord up` does not start the local UI while you are logged in; run `mirrord ui` on its own to see your sessions through the login. `mirrord up list` shows the Operator each service runs through instead of a context. `mirrord up init` still reads the cluster through your kubeconfig: run it before you log in, or write the up file by hand.
 
 ### Preview environments
 
@@ -180,6 +186,10 @@ Logins are kept in `~/.mirrord/auth.json`, readable by your user only. Each entr
 | `operator: false can't be used while logged in to ...` | Your config turns the Operator off while a login is in use. | Run `mirrord logout --url` with that URL, or drop `operator: false`. |
 | `Feature sso requires a mirrord Enterprise plan.` while running | The Operator's license dropped below Enterprise after you logged in. | Ask your admin about the license, or log out and use your kubeconfig. |
 | ``Feature `mirrord profiles served by the operator API` is not supported in mirrord operator ...`` | Your config names a profile, and the Operator predates profile reads over its URL. | Ask your admin to upgrade the Operator to `3.239.0` or later, or drop the profile. |
+| The config wizard says it reads the cluster's workloads, which the login does not reach | The wizard's workload and port pages read the cluster directly. | Run the `mirrord logout --url` command it names, or write the config by hand. |
+| ``Feature `database branches served by the operator API` is not supported in mirrord operator ...`` | Your config branches a database the Operator provisions, or you ran `mirrord db-branches status` or `destroy`, and the Operator predates branch databases over its URL. | Ask your admin to upgrade the Operator to `3.241.0` or later, or log out and use your kubeconfig. |
+| While logged in, `mirrord db-branches status` or `destroy --all` prints `No active DB branch found`, or `destroy <name>` prints `branch not found: <name>`, though the branches exist | Your mirrord predates `3.294.0`, so it asks the Operator's URL for branches in a group the URL does not forward, and reads the not-found answer as no branches. | Upgrade mirrord to `3.294.0` or later. |
+| A session that branches a database the Operator provisions fails to start while logged in, with `database branching failed` and `404 page not found` | Your mirrord predates `3.294.0`, so it creates the branch in a group the Operator's URL does not forward. | Upgrade mirrord to `3.294.0` or later. |
 | ``no workload named `...` found in namespace `...` `` from `mirrord up` while logged in | The service has no `target.path`, and the Operator lists only the kinds of workloads RBAC lets your user or groups `list`, such as deployments. | Set `target.path` for the service, or ask your admin for `list` on that kind of workload in the namespace. |
 | `your login to ... may not list targets in namespace "..."` from `mirrord up` | A service has no `target.path`, and RBAC does not let your user or groups list targets in its namespace. Run from a terminal, `mirrord up` prints this and offers the other namespaces you may list targets in; run from an IDE, or with no other namespace to pick, it stops here. | Set `target.path` for the service, or ask your admin for `list` on `targets` in the `operator.metalbear.co` API group in that namespace. |
 | The IDE's namespace picker offers only the current namespace | Your roles predate the chart version that grants `list` on `namespaces` in the Operator's API group. | Ask your admin to upgrade the chart release to `3.239.0` or later. Until then, set the namespace in the config or with `mirrord ls -n`. |

@@ -777,12 +777,15 @@ pub struct ServiceConfig {
     /// database runs no migrations, a `path` that can't be uploaded, or `migrations` on a workload
     /// without `dbBranches` stop `mirrord up`, `mirrord preview up` and `mirrord preview sync`
     /// before any service starts. The entry must set `name`, the database the migrations run
-    /// against. Give services that share a branch the same migrations: they start together, and
-    /// one session can then end up with another's migrations, or fail with its error. A
-    /// `config_patch` that sets `feature.db_branches` to `"*"` or a list of entry ids gets them
-    /// too. Ignored, with a message, when the service requests no DB
-    /// branches, when its `config_patch` defines `feature.db_branches` inline, and when the
-    /// request sets `migrations` itself.
+    /// against. Services that share a branch start together and can set different migrations,
+    /// and each session waits for a run of its own. A failed run fails the whole branch, and every
+    /// service still waiting for it, when it is the run that completes the branch's creation or a
+    /// run that was going, or set, while the branch's database pod was being replaced. With an
+    /// operator older than `3.242.0`, a set that had already failed does so too once that pod is
+    /// replaced. A `config_patch` that sets
+    /// `feature.db_branches` to `"*"` or a list of entry ids gets these migrations too. Ignored,
+    /// with a message, when the service requests no DB branches, when its `config_patch` defines
+    /// `feature.db_branches` inline, and when the request sets `migrations` itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-mirrord-plan" = mirrord_config::plan::Plan::Team))]
     pub(crate) migrations: Option<SplitConfigMigrations>,
