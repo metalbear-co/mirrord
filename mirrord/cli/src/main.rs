@@ -308,6 +308,7 @@ use mirrord_progress::{
 use mirrord_progress::{LineMode, messages::EXEC_RUNNING_TASK};
 use mirrord_protocol_api::client::ProtocolConnector;
 use mirrord_protocol_io::Connection;
+use mirrord_up::SESSION_OUTPUT_ENV;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use nix::errno::Errno;
 #[cfg(not(target_os = "windows"))]
@@ -679,6 +680,8 @@ fn compose_exec_environment(
         mirrord_progress::MIRRORD_PROGRESS_ENV,
         "off".to_owned(),
     );
+    // Only the CLI reports errors to `up`; the app must not pass this request on.
+    env.remove(SESSION_OUTPUT_ENV);
     for name in unset {
         env.remove(name);
     }
@@ -1564,12 +1567,16 @@ mod tests {
     use mirrord_layer_lib::process::windows::environment::WindowsEnv;
     #[cfg(windows)]
     use mirrord_progress::MIRRORD_PROGRESS_ENV;
+    #[cfg(windows)]
+    use mirrord_up::SESSION_OUTPUT_JSON;
     use rstest::rstest;
 
+    #[cfg(windows)]
+    use crate::SESSION_OUTPUT_ENV;
     use crate::{Cli, Commands, ci::MIRRORD_CI_API_KEY, compose_exec_environment, process_env};
 
-    /// On Windows an override or unset reaches an inherited variable spelled in another casing,
-    /// so the child gets one `PATH`, holding the override.
+    /// Windows matches names case-insensitively when overriding or removing them, including
+    /// the CLI's JSON error request, which the app must not inherit.
     #[cfg(windows)]
     #[test]
     fn exec_environment_matches_names_case_insensitively() {
@@ -1577,13 +1584,24 @@ mod tests {
             WindowsEnv::from_ordered_entries([
                 ("Path".to_owned(), "C:\\inherited".to_owned()),
                 ("Temp".to_owned(), "C:\\temp".to_owned()),
+                (
+                    SESSION_OUTPUT_ENV.to_owned(),
+                    SESSION_OUTPUT_JSON.to_owned(),
+                ),
             ]),
-            &HashMap::from([("PATH".to_owned(), "C:\\override".to_owned())]),
+            &HashMap::from([
+                ("PATH".to_owned(), "C:\\override".to_owned()),
+                (
+                    SESSION_OUTPUT_ENV.to_ascii_lowercase(),
+                    SESSION_OUTPUT_JSON.to_owned(),
+                ),
+            ]),
             &["TEMP".to_owned()],
         );
         assert_eq!(
             env.iter().collect::<Vec<_>>(),
-            [(MIRRORD_PROGRESS_ENV, "off"), ("PATH", "C:\\override")]
+            [(MIRRORD_PROGRESS_ENV, "off"), ("PATH", "C:\\override")],
+            "the app inherits neither unset variables nor the CLI's JSON error request",
         );
     }
 
