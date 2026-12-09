@@ -683,6 +683,7 @@ fn compose_exec_environment(
     for name in unset {
         env.remove(name);
     }
+    env.remove(ci::MIRRORD_CI_API_KEY);
     env
 }
 
@@ -1557,7 +1558,6 @@ async fn prompt_outdated_version(progress: &ProgressTracker) {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(windows)]
     use std::collections::HashMap;
 
     use clap::Parser;
@@ -1569,9 +1569,9 @@ mod tests {
     use mirrord_up::SESSION_OUTPUT_JSON;
     use rstest::rstest;
 
-    use crate::{Cli, Commands};
     #[cfg(windows)]
-    use crate::{SESSION_OUTPUT_ENV, compose_exec_environment};
+    use crate::SESSION_OUTPUT_ENV;
+    use crate::{Cli, Commands, ci::MIRRORD_CI_API_KEY, compose_exec_environment, process_env};
 
     /// Windows matches names case-insensitively when overriding or removing them, including
     /// the CLI's JSON error request, which the app must not inherit.
@@ -1601,6 +1601,22 @@ mod tests {
             [(MIRRORD_PROGRESS_ENV, "off"), ("PATH", "C:\\override")],
             "the app inherits neither unset variables nor the CLI's JSON error request",
         );
+    }
+
+    /// The user's process does not get the CI API key, also when an override sets it.
+    #[test]
+    fn exec_environment_drops_ci_api_key() {
+        let env = compose_exec_environment(
+            process_env::from_entries([
+                (MIRRORD_CI_API_KEY, "inherited".to_owned()),
+                ("KEPT", "value".to_owned()),
+            ]),
+            &HashMap::from([(MIRRORD_CI_API_KEY.to_owned(), "override".to_owned())]),
+            &[],
+        );
+
+        assert_eq!(process_env::get(&env, MIRRORD_CI_API_KEY), None);
+        assert_eq!(process_env::get(&env, "KEPT"), Some("value"));
     }
 
     /// Verifies that

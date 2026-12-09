@@ -26,6 +26,7 @@ client = [
   "dep:http",
   "dep:hyper",
   "dep:hyper-util",
+  "dep:json-patch",
   "dep:mirrord-analytics",
   "dep:mirrord-auth",
   "dep:mirrord-command",
@@ -78,8 +79,9 @@ http = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
 ignore.workspace = true
+json-patch = { workspace = true, optional = true }
 k8s-openapi = { workspace = true, optional = true }
-kube = { workspace = true, features = ["derive", "ws"], optional = true }
+kube = { workspace = true, features = ["derive", "jsonpatch", "ws"], optional = true }
 rand = { workspace = true, optional = true }
 schemars = { workspace = true, features = ["chrono04", "url2"] }
 semver = { workspace = true, features = ["serde"], optional = true }
