@@ -10,16 +10,16 @@ tags: ["enterprise"]
 
 Sandbox platforms such as E2B and Modal give AI agents an isolated sandbox to run the code they write. The sandbox holds whatever you put in it: the repo, its dependencies, its unit tests. Putting the whole architecture in there too isn't practical, so the sandbox doesn't have the APIs, queues, and databases the code talks to. The agent can check that the code builds and that unit tests pass, but not that the change works against the rest of the system.
 
-mirrord runs the code in the sandbox as if it were a pod in your shared staging cluster. Its outgoing traffic reaches the real services through the cluster, and requests to the target that carry the agent's own session key are routed to the sandbox. The agent can then test its change end to end, while other developers and agents keep using staging as usual.
+mirrord runs the code in the sandbox as if it were a pod of a service in your shared staging cluster, called the target. Its outgoing traffic reaches the real services through the cluster, and requests to the target that carry the agent's own session key are routed to the sandbox. The agent can then test its change end to end, while other developers and agents keep using staging as usual.
 
-This page holds the setup that all sandbox platforms share: the cluster access, the mirrord configuration, and the check script. Each platform page gives a Python script that creates a sandbox, starts a service under mirrord, sends one request through staging, checks the answer, and stops mirrord:
+This page holds the setup that all sandbox platforms share: the cluster access, the mirrord configuration, and a check script that runs in the sandbox, starts the service under mirrord, and confirms that requests with the agent's session key reach the sandbox while other requests still reach staging. Each specific platform page gives a Python script that creates a sandbox, starts a service under mirrord, sends one request through staging, checks the answer, and stops mirrord:
 
 - [Test E2B Sandbox Code Against Staging](./e2b.md)
 - [Test Modal Sandbox Code Against Staging](./modal.md)
 
 ## How it works
 
-The agent, or a script that the agent calls, creates a sandbox from an image that contains mirrord. The sandbox gets a kubeconfig and a CI API key as secrets. mirrord starts the service in the sandbox and connects to the mirrord Operator in the staging cluster. The Operator starts a session on the staging target. The target continues to serve all requests, except the requests whose `baggage` header carries the session key of the agent. mirrord sends those requests to the service in the sandbox.
+The agent, or a script that the agent calls, creates a sandbox from an image that contains mirrord. The sandbox gets a kubeconfig and a CI API key as secrets. mirrord starts the service in the sandbox and connects it to the target in the staging cluster, through the mirrord Operator. The target continues to serve all requests, except the requests whose `baggage` header carries the session key of the agent. mirrord sends those requests to the service in the sandbox.
 
 ![How mirrord connects a sandbox to the staging cluster](../.gitbook/assets/ai-sandbox-flow.svg)
 
