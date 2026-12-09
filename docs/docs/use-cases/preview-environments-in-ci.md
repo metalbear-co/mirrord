@@ -33,9 +33,11 @@ Your CI job needs a kubeconfig to run `mirrord preview` commands, but it doesn't
 
 Setting this up takes three steps: create an identity for CI, grant it the role, and package its credentials as a kubeconfig your CI can use.
 
+From operator 3.244.0, the operator also checks that whoever creates a preview may read what the preview copies: the target workload, and every ConfigMap and Secret its pods use. `mirrord-operator-ci` does not grant those reads, so step 1 adds a Role for them in the target's namespace.
+
 ### 1. Create a ServiceAccount, bind the role, mint a token
 
-Kubernetes RBAC separates identity from permissions, so this needs three objects: the **ServiceAccount** is the identity CI authenticates as, the **ClusterRoleBinding** attaches the chart's `mirrord-operator-ci` ClusterRole to it, and the **Secret** asks Kubernetes to issue a long-lived token for it:
+Kubernetes RBAC separates identity from permissions, so this needs these objects: the **ServiceAccount** is the identity CI authenticates as, the **ClusterRoleBinding** attaches the chart's `mirrord-operator-ci` ClusterRole to it, the **Role** and its **RoleBinding** let it read what a preview copies, and the **Secret** asks Kubernetes to issue a long-lived token for it:
 
 ```yaml
 # The identity CI authenticates as.
@@ -57,6 +59,35 @@ subjects:
 roleRef:
   kind: ClusterRole
   name: mirrord-operator-ci
+  apiGroup: rbac.authorization.k8s.io
+---
+# Reads of what a preview copies: the target workloads, and the ConfigMaps and Secrets
+# their pods use. Narrow `resourceNames` to your targets and their objects if you prefer.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: preview-ci-target-reader
+  namespace: staging
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["configmaps", "secrets"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: preview-ci-target-reader
+  namespace: staging
+subjects:
+  - kind: ServiceAccount
+    name: preview-ci
+    namespace: staging
+roleRef:
+  kind: Role
+  name: preview-ci-target-reader
   apiGroup: rbac.authorization.k8s.io
 ---
 # A long-lived token for the ServiceAccount, consumed in step 2.
@@ -113,7 +144,7 @@ Base64-encode the file (`base64 -w0 preview-ci.kubeconfig`) and save it as a CI 
     echo "KUBECONFIG=$PWD/kubeconfig" >> "$GITHUB_ENV"
 ```
 
-A token with only this ClusterRole can manage preview environments but can't read or modify other cluster resources.
+A token with only these roles can manage preview environments and read the workloads, ConfigMaps and Secrets in its namespace, but can't modify other cluster resources.
 
 ## Choosing the Preview Key
 
