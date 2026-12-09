@@ -250,6 +250,7 @@ async fn supervisor_helper() {
         vec![service(&directory, "service", &service_mode)],
         Vec::new(),
         ready.clone(),
+        Printer::new(OutputFormat::Text),
     )
     .await
     .unwrap();
@@ -514,9 +515,13 @@ async fn second_shutdown_error_forces_cleanup_before_returning() {
             vec![service(directory.path(), "serving", "serve")],
             Vec::new(),
             ReadyTracker::default(),
+            Printer::new(OutputFormat::Text),
             first_shutdown,
             second_shutdown,
-            TEST_GRACE,
+            Timing {
+                grace: TEST_GRACE,
+                ..Timing::default()
+            },
         ),
     )
     .await
