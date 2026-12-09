@@ -18,18 +18,52 @@ workspace = true
 
 [dependencies]
 jaq-core.workspace = true
-jaq-json = { workspace = true, features = ["serde_json"] }
+jaq-json.workspace = true
 jaq-std.workspace = true
-serde_json = {workspace = true, optional = true}
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true}
 tokio = { workspace = true, features = ["rt", "sync", "time"], optional = true }
 
-[dev-dependencies]
-mirrord-test-macros.workspace = true
+[target.'cfg(target_os = "linux")'.dependencies]
+caps = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }
+nix = { workspace = true, optional = true, features = [
+    "env",
+    "fs",
+    "process",
+    "resource",
+    "signal",
+    "socket",
+    "time",
+    "uio",
+] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { workspace = true, features = ["resource", "signal"] }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 
 [features]
-default = ["eval"]
-eval = ["dep:tokio", "dep:serde_json"]
+# Evaluating untrusted filters in sandboxed worker processes (`mirrord_jaq::sandbox`). Linux only:
+# on other targets the feature builds nothing.
+sandbox = [
+    "dep:caps",
+    "dep:libc",
+    "dep:nix",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:tokio",
+    "tokio/io-util",
+    "tokio/net",
+]
+
+[[test]]
+name = "sandbox"
+path = "tests/sandbox/main.rs"
+harness = false
+required-features = ["sandbox"]
 
 [lib]
 doctest = false
