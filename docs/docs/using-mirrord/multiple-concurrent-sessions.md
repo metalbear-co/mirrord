@@ -233,6 +233,43 @@ Serverless targets work with these limitations:
 
 All the [limitations of workloads outside Kubernetes](beyond-kubernetes/README.md#limitations) also apply.
 
+#### Tasks selected by tags
+
+{% hint style="info" %}
+This feature requires the versions that [Required versions](beyond-kubernetes/README.md#required-versions) lists for AWS Batch.
+{% endhint %}
+
+AWS Batch runs each job as an ECS **task**, so this page and mirrord's messages call a matching job a task. A service whose serverless target sets `tag_filter` or `jq_filter` is **task-driven**: instead of one local process, `mirrord up` starts one for every task whose AWS Batch job tags match, including the tasks that start later.
+
+```yaml
+common:
+  operator: true
+services:
+  reports:
+    target:
+      path: serverless/report-generator
+      namespace: staging
+      tag_filter:
+        company_id: "^1234$"
+    run:
+      command: ["python"]
+```
+
+Each local process starts with its task's environment, and is stopped when its task ends. The task's arguments are appended to `run.command`. They are everything after the task's program, a script path included, so for a task that runs `python generate.py`, `run.command` is `["python"]`. [A local process for every matching job](beyond-kubernetes/aws-batch.md#a-local-process-for-every-matching-job) explains where the arguments come from. A local process that exits doesn't stop the run, and a run with only task-driven services lasts until you stop it.
+
+With `replace_task: true` on the service, a matching task doesn't run its own code: the local process runs in its place, and the task ends with the local process's exit code. [Replacing jobs](beyond-kubernetes/aws-batch.md#replacing-jobs) says what the job definition needs, and lists the exit codes.
+
+A task-driven service:
+
+* needs the Operator, through `operator: true` in the up file or the [global configuration](../installing-mirrord/global-configuration.md), or through an [Operator login](../managing-mirrord/sso.md);
+* needs `run.type: exec`;
+* names a serverless service without a replica in its target, such as `serverless/report-generator`;
+* runs `run.pre_command` once, before its first local process starts;
+* can't be named by `mirrord up --debug`;
+* is refused by `mirrord preview up` and `mirrord preview sync`.
+
+Only filters in the service's own `target` make it task-driven. A filter set only through `config_patch` runs one session, which attaches to one matching task, as `mirrord exec` does. See [AWS Batch](beyond-kubernetes/aws-batch.md#selecting-jobs-by-their-tags) for how the filters match.
+
 ### Context
 
 `mirrord up` allows you to specify which Kubernetes context to run services in. You can do this either with the `--context` flag, or by setting it in `context` in the config file.
@@ -299,7 +336,7 @@ When `path` is omitted, `mirrord up` infers it from the service id (the key in t
 
 To run a service without a target (outgoing traffic only), set `target: none`.
 
-For a [serverless target](#serverless-targets), `namespace` is the environment of the service in sessions-manager, `default` when not set. Serverless targets aren't inferred, so set `path` explicitly.
+For a [serverless target](#serverless-targets), `namespace` is the environment of the service in sessions-manager, `default` when not set. Serverless targets aren't inferred, so set `path` explicitly. A serverless target can also set `tag_filter` and `jq_filter`, which make the service [task-driven](#tasks-selected-by-tags).
 
 Examples:
 
@@ -479,6 +516,10 @@ sync:
     command: ["npm", "run", "dev"]
     directory: /app
 ```
+
+##### `services.*.replace_task`
+
+Runs a local process in place of each task that a [task-driven](#tasks-selected-by-tags) service's filters match: the task doesn't run its own code. The task ends with the local process's exit code, or with `214` when the session is lost first, which includes stopping `mirrord up` ([Exit codes](beyond-kubernetes/aws-batch.md#exit-codes)). Only tasks that start while `mirrord up` runs, and that turn on [admission](beyond-kubernetes/aws-batch.md#allow-developers-to-replace-jobs), are replaced. Needs `target.tag_filter` or `target.jq_filter`. Defaults to `false`.
 
 ##### `services.*.skip`
 

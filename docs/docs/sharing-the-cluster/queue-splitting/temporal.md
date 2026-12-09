@@ -22,11 +22,15 @@ Temporal has no native way to "split" a task queue, so the mirrord operator does
 
 ![Temporal queue splitting full system flow](../../.gitbook/assets/temporal-full-flow.svg)
 
-When a Temporal splitting session starts, the operator starts polling the real task queue itself, buffering the tasks it receives in memory. It then patches the deployed worker to poll a **main virtual task queue** instead of the real one, and to talk to an operator-hosted Temporal proxy instead of the real Temporal frontend. The proxy serves polls for the virtual queues from the buffered tasks, while forwarding everything else (task completions, heartbeats, and so on) to the real frontend unchanged.
+When a Temporal splitting session starts, the operator starts polling the real task queue itself, buffering the tasks it receives in memory. It then patches the deployed worker to poll a **main virtual task queue** instead of the real one, and to talk to an operator-hosted Temporal proxy instead of the real Temporal frontend. The proxy serves polls for the virtual queues from the buffered tasks, while forwarding everything else (task completions, heartbeats, and so on) to the real frontend.
 
 Each user who starts a session gets their own **session virtual task queue**. The operator evaluates the user's filter against each task and routes matching tasks to that user's session queue; everything else goes to the main virtual queue that the deployed worker reads. If a session ends with tasks still buffered for it, those tasks move to the main queue for the deployed worker. A split resumed after an operator restart routes a session's matching tasks to the main queue until the session re-attaches.
 
 If two users' filters both match the same task, only one of them gets it: the task goes to whichever of those sessions started most recently.
+
+An app whose Temporal client reads the same address and task queue settings as its worker sends its workflow starts, schedules, standalone activities and activity option updates through the proxy, with its virtual queue in them. With mirrord operator `3.242.0` or later, the proxy puts the real task queue in place of a running split's virtual queue in those requests, so the work runs on the real task queue and the filters route it like any other task. Such a workflow start does not use eager start: its first task goes through the filters too. With an earlier operator, have your client name the real task queue in those requests.
+
+Schedules, workflows and activities that were put on a virtual task queue (a `mirrord-` name, or one rendered from `tmpNameTemplate`) stay on it. An earlier operator leaves them there, and so can an update sent right after the operator restarts, before the split is back, or from a pod that outlives its split. Update those schedules and activity options to the real task queue by hand, and terminate those workflows and start them again.
 
 The operator applies the filter to each task, not to each workflow. A `workflow_id` filter matches the workflow tasks and the activity tasks of a workflow, because both carry the workflow ID. An `activity_type` filter matches activity tasks only, so the workflow tasks of the same workflow go to the deployed worker.
 
@@ -227,7 +231,7 @@ On operator `3.241.0` or later, the operator keeps at most `max_buffered_tasks` 
 
 * **A full queue pauses that split's polls.** While any virtual task queue of a split, the main one or a session's, is full for a task kind, the split stops polling that original task queue for that kind until the full queue is below the cap again. Another split polling the same task queue keeps polling.
 * **A queue no worker polls stays full.** It holds the split's polls until a worker polls it or the queue goes away: a session queue with its session (a developer paused on a breakpoint, a preview put to sleep), the main queue with the split (a target scaled to zero). After a session ends, the main queue can sit above the cap until the deployed worker brings it below.
-* **Nothing is dropped while the split runs.** A split that ends or an operator restart drops the buffered tasks, which Temporal dispatches again when their timeouts run out.
+* **Nothing is dropped while the split runs.** A split that ends drops the tasks its drain left (see [Keeping the split after the last session](#keeping-the-split-after-the-last-session)), and an operator restart drops every buffered task. Temporal dispatches them again when their timeouts run out.
 * **Timeouts keep running.** A buffered task's Temporal timeouts keep running while it waits, a query or a Workflow Update held past its caller's deadline fails, and an activity left waiting in Temporal through a long pause can hit its ScheduleToStart timeout.
 * **The operator log shows a hold.** The warning `Virtual queue buffer is full, pausing polls of the original task queue` names the virtual queue, task queue and task kind, and how long the hold has lasted. It is logged once a hold lasts a second and again every minute while the queue stays held. A new hold on a queue the operator warned about for that task kind less than a minute ago is logged once that minute is up, if the hold lasts until then; a hold on any other queue, or on the same queue for the other task kind, is logged after a second.
 * **Size the operator's memory for it.** Set `operator.limits.memory` for the cap, times two task kinds, times the virtual task queues (the main one plus one per session), times the size of a task, summed over the split workloads and their task queues. At 200 KB per task, one workload with one task queue and one session comes to about 100 MB, half the chart's default limit of 200Mi, and the `256` in the [per-queue options](#per-queue-options) example doubles that.
@@ -235,19 +239,31 @@ On operator `3.241.0` or later, the operator keeps at most `max_buffered_tasks` 
 
 ## Keeping the split after the last session
 
-When the last session against a target ends, the operator removes the split and restarts the deployed worker back onto the real task queue. Tasks that are still buffered for a session go to the main virtual task queue first. The operator does not wait for in-flight work to finish.
+When the last session against a target ends, tasks that are still buffered for a session go to the main virtual task queue. Once `spec.ttl` runs out, the operator drains the split, as described below, restarts the deployed worker back onto the real task queue, and removes the split.
 
 To keep the split for a time so that a new session reuses it with no restart, set `spec.ttl` on the `MirrordSplitConfig`:
 
 | `spec.ttl`  | Behavior                                                                                   |
 | ----------- | ------------------------------------------------------------------------------------------ |
 | `N`         | Keep the split for up to `N` seconds. A session that starts in that time reuses it.        |
-| `0` / unset | Remove the split as soon as the last session ends.                                         |
+| `0` / unset | Start the drain as soon as the last session ends.                                          |
 
-Temporal splitting has no drain step, so `spec.drainTimeout` has no effect on a Temporal split.
+After `spec.ttl`, the operator drains the split. It stops polling the real task queue and waits for the deployed worker to take the tasks it holds in the main virtual task queue. The deployed worker gets no new tasks from the task queue during the drain. A session that starts during the drain reuses the split, and the operator polls the task queue again. `spec.drainTimeout` caps the drain:
+
+| `spec.drainTimeout` | Behavior |
+| ------------------- | -------- |
+| `N`                 | Wait up to `N` seconds for the deployed worker to take the held tasks. The drain ends early once it took them all. |
+| `0`                 | Remove the split at once. Tasks the operator holds are dropped. |
+| unset               | Wait up to 60 seconds. |
+
+Unlike the other queue types, an unset `spec.drainTimeout` on a Temporal split is a 60 second cap, not an unlimited wait. In a `MirrordSplitConfig` that also splits another queue type, the split waits for that queue up to `spec.drainTimeout`, or with no cap when it is unset. Meanwhile, the operator polls the Temporal task queue again and holds its tasks for the deployed worker. It does so 60 seconds after polling stopped when `spec.drainTimeout` is unset. With a `spec.drainTimeout` over 60 seconds, it does so once the deployed worker took the held tasks, and no sooner than 60 seconds after polling stopped. With a `spec.drainTimeout` of 60 seconds or less, the split ends first. Tasks the deployed worker has not taken when the split ends are dropped, as described below.
+
+The drain also waits for the operator's polls in flight on the task queue to end, which takes up to about 30 seconds. So a split that holds no task still stays for up to about 30 seconds after `spec.ttl`, or for `spec.drainTimeout` when that is shorter.
+
+When the split is removed with tasks still held, the operator logs a warning with the task queue and the number of tasks it drops. This holds with `spec.drainTimeout: 0` too. A poll still in flight when the split is removed can still take a task, which then reaches no worker until it times out. That happens only when the split is removed before its drain ends, or after the operator polled the task queue again while another queue of the split drained. Temporal schedules a dropped workflow task again once its timeout runs out, and a dropped activity task once its timeout runs out if its retry policy allows another attempt.
 
 {% hint style="info" %}
-`spec.ttl` requires mirrord operator `3.194.0` or later.
+`spec.ttl` requires mirrord operator `3.194.0` or later. The drain requires mirrord operator `3.243.0` or later. Earlier operators remove the split without a drain, drop the tasks the split holds, and ignore `spec.drainTimeout` on a Temporal split.
 {% endhint %}
 
 ## Queue mode
