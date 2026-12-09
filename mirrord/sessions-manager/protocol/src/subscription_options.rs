@@ -7,7 +7,8 @@
 //! client that has nothing to ask sends no header, which is how every client registered before
 //! the header existed.
 //!
-//! Only the operator-hosted sessions-manager reads the header. It looks up a task's tags itself
+//! The operator-hosted sessions-manager reads all of the header; the standalone one reads only
+//! [`AgentSubscriptionOptions::metadata`]. The operator looks up a task's tags itself
 //! from what the agent sends ([`AgentSubscriptionOptions::aws_batch`]), and selects tasks for a
 //! developer by matching those tags against [`AgentSelector`]. A [`Watch`] turns a developer's
 //! registration into one that receives every matching task, and with [`Watch::replace`] the
@@ -21,6 +22,8 @@ use base64::{
     engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::AgentMetadata;
 
 /// Header carrying the encoded [`IntproxySubscriptionOptions`] or [`AgentSubscriptionOptions`] of
 /// an assignments subscription.
@@ -200,6 +203,18 @@ pub struct AgentSubscriptionOptions {
     /// for a verdict. Absent for a task without a gate, or one told to run its own code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<GateState>,
+
+    /// What the agent tells the intproxies it pairs with about its platform, passed on unread in
+    /// their [`ConnectionAssignment::agent_metadata`](crate::ConnectionAssignment::agent_metadata).
+    ///
+    /// Unlike the other fields, the standalone sessions-manager reads it too. A value this version
+    /// rejects reads as absent, so it never fails the rest of the options.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::control_plane::deserialize_lenient_agent_metadata"
+    )]
+    pub metadata: Option<AgentMetadata>,
 }
 
 /// Identifies an AWS Batch job, as its container sees it.

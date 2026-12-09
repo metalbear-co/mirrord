@@ -1084,6 +1084,11 @@ pub enum NewOperatorFeature {
     /// session with any task of the service.
     ServerlessTaskSelection,
 
+    /// The operator's sessions-manager passes an agent's registration `metadata` on to the
+    /// intproxies paired with it. Without it, an intproxy gets no metadata even from an agent that
+    /// sent some, so the CLI can tell a dropped value from an agent that reports none.
+    ServerlessAgentMetadata,
+
     /// Reporting is available on Free so locally rejected demand can be observed without granting
     /// permission to use the rejected feature.
     LicenseGateReporting,
@@ -1279,7 +1284,8 @@ impl NewOperatorFeature {
             | Self::PreviewGenericDbBranches => Some("feature.preview"),
             Self::LabelTargeting
             | Self::ServerlessSessionsManager
-            | Self::ServerlessTaskSelection => Some("target.path"),
+            | Self::ServerlessTaskSelection
+            | Self::ServerlessAgentMetadata => Some("target.path"),
             Self::SsoLogin => Some("sso"),
             Self::MultiClusterPrimary
             | Self::MultiClusterRemote
@@ -1428,6 +1434,7 @@ impl Display for NewOperatorFeature {
             }
             NewOperatorFeature::ServerlessSessionsManager => "serverless sessions-manager",
             NewOperatorFeature::ServerlessTaskSelection => "serverless task selection",
+            NewOperatorFeature::ServerlessAgentMetadata => "serverless agent metadata",
             NewOperatorFeature::SsoLogin => "SSO login",
             NewOperatorFeature::KafkaBranching => "Kafka branching",
             NewOperatorFeature::DbBranchSecretManagerExtract => {
@@ -1539,7 +1546,8 @@ impl NewOperatorFeature {
             }
             NewOperatorFeature::DbBranchDedicatedNamespace => &["operator.dbBranchNamespaces"],
             NewOperatorFeature::ServerlessSessionsManager
-            | NewOperatorFeature::ServerlessTaskSelection => &["operator.sessionsManager"],
+            | NewOperatorFeature::ServerlessTaskSelection
+            | NewOperatorFeature::ServerlessAgentMetadata => &["operator.sessionsManager"],
             NewOperatorFeature::SsoLogin => &["sso.enabled"],
             NewOperatorFeature::ProxyApi
             | NewOperatorFeature::ProfileRoutes
