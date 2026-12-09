@@ -35,7 +35,7 @@ Unless overridden at install time, the operator uses the following resource defa
 | Resource | Request | Limit  |
 | -------- | ------- | ------ |
 | CPU      | 100m    | 500m   |
-| Memory   | 100Mi   | 200Mi  |
+| Memory   | 100Mi   | 384Mi (200Mi before operator `3.242.0`) |
 
 {% hint style="info" %}
 The chart also defines separate resource defaults for optional components such as the Kafka splitting sidecar. If you enable advanced features, treat those as additional capacity planning items.
