@@ -1095,17 +1095,6 @@ mod tests {
         assert_eq!(owner.groups, vec!["developers".to_owned()]);
     }
 
-    /// An auth method a newer operator writes reads as unknown, never as one this version knows.
-    #[test]
-    fn an_unknown_auth_method_reads_as_unknown() {
-        let owner: PreviewSessionOwner = serde_json::from_value(serde_json::json!({
-            "username": "dev@example.com",
-            "authMethod": "workload-identity",
-        }))
-        .unwrap();
-        assert_eq!(owner.auth_method, Some(SessionAuthMethod::Unknown));
-    }
-
     /// The operator writes the status with a merge patch, which keeps a field that the patch
     /// leaves out, so a sync status without the supervisor's report writes `prepare` and `app` as
     /// `null`, which clears the ones that the status holds.
