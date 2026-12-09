@@ -1,1 +1,1 @@
-License errors for paid features now name the feature, not only its config key.
+When the operator's license is on the mirrord Free plan, the error for label targeting now says that the Free plan doesn't include it. With operators before 3.227.0, the error asked you to upgrade the operator instead. License errors for other paid features now name the feature, not only its config key.
