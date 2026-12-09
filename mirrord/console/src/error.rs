@@ -11,7 +11,7 @@ pub enum ConsoleError {
     #[error("failed to connect to console `{0}`")]
     #[diagnostic(help("Please check that the console is running and address is correct."))]
     Connect(#[from] io::Error),
-    #[error("an error occured after connection `{0}`")]
+    #[error("an error occurred after connection `{0}`")]
     #[diagnostic(help("Please report a bug."))]
     Codec(#[from] CodecError),
     #[error("setting logger failed `{0}`")]
