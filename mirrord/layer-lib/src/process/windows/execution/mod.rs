@@ -12,7 +12,7 @@ use mirrord_config::{
 };
 use mirrord_progress::messages::SESSION_READY_MESSAGE;
 use mirrord_str_win::string_to_u16_buffer;
-use mirrord_utils_win::diagnostics::monitor::InitReport;
+use mirrord_utils_win::{diagnostics::monitor::InitReport, process::process_image_path};
 use stork::{BorrowedTarget, LoadTiming, LoaderState};
 use winapi::{
     shared::{
@@ -1036,7 +1036,7 @@ impl LayerManagedProcess {
             && hold::hold::<Gate>(
                 child_pid,
                 HeldProcess {
-                    image: utils_win::process::process_image_path(self.process_handle()),
+                    image: process_image_path(self.process_handle()),
                     // This launcher created it.
                     parent_pid: Some(std::process::id()),
                     command_line: Some(debug_hold.command_line.clone()),

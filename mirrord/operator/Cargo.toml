@@ -38,7 +38,7 @@ hyper-util.workspace = true
 ignore.workspace = true
 json-patch.workspace = true
 k8s-openapi.workspace = true
-kube = { workspace = true, features = ["jsonpatch"] }
+kube.workspace = true
 rand.workspace = true
 schemars.workspace = true
 semver.workspace = true

@@ -1,8 +1,8 @@
 use std::{sync::Once, time::Duration};
 
 use kube::{
-    client::{retry::RetryPolicy, ClientBuilder},
     Client, Config,
+    client::{ClientBuilder, retry::RetryPolicy},
 };
 use rstest::fixture;
 use tower::{buffer::BufferLayer, retry::RetryLayer, timeout::TimeoutLayer};

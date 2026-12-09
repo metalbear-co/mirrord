@@ -56,6 +56,11 @@ TESTS = {
         "configs": ["dns_sd.json"],
         "target_compatible_with": MACOS_ONLY,
     },
+    "dotnet_diagnostic_port": {
+        "apps": ["dotnet-diagnostic-port"],
+        "configs": ["unix_streams_all.toml"],
+        "target_compatible_with": UNIX_ONLY,
+    },
     "double_listen": {
         "apps": ["double-listen"],
         "target_compatible_with": UNIX_ONLY,
@@ -71,6 +76,7 @@ TESTS = {
     "exec_functionality": {
         "apps": [
             "exec-debug-hold",
+            "print-env-var",
             "up-greeter",
         ],
     },

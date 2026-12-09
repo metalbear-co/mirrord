@@ -14,7 +14,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-mirrord-debug-hold = { workspace = true, features = ["runtime-pause"] }
+mirrord-debug-hold.workspace = true
 mirrord-analytics.workspace = true
 mirrord-command.workspace = true
 mirrord-config.workspace = true
@@ -34,7 +34,7 @@ kube.workspace = true
 serde.workspace = true
 serde_yaml.workspace = true
 serde-saphyr.workspace = true
-serde_json = { workspace = true, features = ["raw_value"] }
+serde_json.workspace = true
 schemars.workspace = true
 semver.workspace = true
 miette.workspace = true

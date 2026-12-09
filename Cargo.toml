@@ -229,6 +229,7 @@ kube = { git = "https://github.com/metalbear-co/kube.git", rev = "34bac0268731d8
     "oidc",
     "socks5",
     "http-proxy",
+    "jsonpatch",
 ] }
 libc = "0.2"
 log = { version = "0.4", features = ["std"] }
@@ -243,8 +244,8 @@ mirrord-auth = { path = "mirrord/auth" }
 mirrord-command = { path = "mirrord/command" }
 mirrord-config = { path = "mirrord/config" }
 mirrord-config-derive = { path = "mirrord/config/derive" }
-mirrord-debug-hold = { path = "mirrord/debug-hold" }
 mirrord-console = { path = "mirrord/console" }
+mirrord-debug-hold = { path = "mirrord/debug-hold" }
 mirrord-intproxy = { path = "mirrord/intproxy" }
 mirrord-intproxy-protocol = { path = "mirrord/intproxy/protocol" }
 mirrord-jaq = { path = "mirrord/jaq" }
@@ -348,7 +349,7 @@ rustls-webpki = "0.103"
 schemars = { version = "1.0", features = ["chrono04", "url2"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive", "rc"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 serde_json_path = "0.7.2"
 serde_json_path_macros = "0.1.6"
 serde-saphyr = "0.0.29"
@@ -385,7 +386,7 @@ tokio-util = { version = "0.7", features = ["net", "codec", "rt"] }
 toml = "1.1.2"
 tokio-seqpacket = { version = "0.8.2" }
 tonic = "0.14"
-tower = { version = "0.5", features = ["retry"] }
+tower = { version = "0.5", features = ["buffer", "retry", "timeout", "util"] }
 tower-http = { version = "0.6.6", features = ["fs", "set-header", "trace", "cors"] }
 tower-test = "0.4"
 tracing = "0.1"

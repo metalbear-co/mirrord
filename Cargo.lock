@@ -5290,6 +5290,7 @@ version = "3.296.0"
 dependencies = [
  "libc",
  "mirrord-command",
+ "mirrord-runfiles",
  "mirrord-utils-win",
  "nix 0.31.3",
  "rstest",

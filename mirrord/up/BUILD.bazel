@@ -7,7 +7,7 @@ crate = crate_package(crate_data = crate_data())
 crate.library()
 
 crate.unit_tests(
-    compile_data = glob(["src/testdata/*.yaml"]),
+    compile_data = glob(["src/testdata/**"]),
 )
 
 crate.binary(name = "print_schema")

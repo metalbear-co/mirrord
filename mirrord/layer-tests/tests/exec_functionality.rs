@@ -1,6 +1,8 @@
 #[cfg(unix)]
 use std::{fs::OpenOptions, io::Write, net::SocketAddr, ops::Not, time::Duration};
 
+#[cfg(unix)]
+use mirrord_protocol::{ClientMessage, DaemonMessage, RemoteEnvVars};
 use rstest::rstest;
 use tokio::net::TcpListener;
 #[cfg(unix)]
@@ -328,8 +330,6 @@ async fn the_layers_own_env_fetch_drops_only_the_pods_diagnostic_ports(
     #[case] users_own: UsersOwn,
     #[case] expected: Option<&str>,
 ) {
-    use mirrord_protocol::{ClientMessage, DaemonMessage, RemoteEnvVars};
-
     let dir = tempfile::tempdir().expect("a temp dir");
     let mut local = vec![("MIRRORD_FILE_MODE", "local")];
     let mut env_config = serde_json::Map::new();
@@ -362,10 +362,9 @@ async fn the_layers_own_env_fetch_drops_only_the_pods_diagnostic_ports(
         .iter()
         .map(|(key, value)| (key.as_str(), value.as_str()))
         .collect();
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/apps/print_env_var.py");
     let cmdline = vec![
-        Application::get_python3_executable().await,
-        script.to_str().expect("a UTF-8 path").to_owned(),
+        python(),
+        app_script("print-env-var/main.py"),
         name.to_owned(),
     ];
     let mut process = run_exec(

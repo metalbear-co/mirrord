@@ -85,4 +85,3 @@ reqwest.workspace = true
 rstest.workspace = true
 tempfile.workspace = true
 rand.workspace = true
-tokio = { workspace = true, features = ["test-util"] }

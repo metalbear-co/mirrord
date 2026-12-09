@@ -126,7 +126,7 @@ async fn release_objects(client: &Client) -> Vec<String> {
                 Ok(list) => list,
                 // Discovery can still list the resources of a CRD that was just deleted.
                 Err(kube::Error::Api(status)) if status.code == StatusCode::NOT_FOUND => {
-                    return Vec::new()
+                    return Vec::new();
                 }
                 Err(error) => panic!("failed to list {}: {error}", resource.plural),
             };
