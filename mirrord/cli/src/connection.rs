@@ -597,6 +597,7 @@ pub(crate) async fn create_and_connect<R: Reporter>(
             replica_filter: agent_replica_filter.map(Into::into),
             agent_selector,
             assigned_replica: None,
+            task_owner: false,
             // Captured now, so a `mirrord login --url` elsewhere during the run does not move
             // the reconnect to another operator.
             login_url: active_operator_login().await?.map(|login| login.url),

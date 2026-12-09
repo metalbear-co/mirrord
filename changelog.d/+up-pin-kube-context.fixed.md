@@ -1,1 +1,0 @@
-`mirrord up` keeps each service on the kube context that is current when it starts, so switching the current context while it runs no longer moves reconnects, or sessions started later, to another cluster.

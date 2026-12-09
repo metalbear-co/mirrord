@@ -638,6 +638,7 @@ mod tests {
             context: Some("popper-deskpop".into()),
             config_patch: None,
             migrations: None,
+            replace_task: false,
             sync: None,
             preview: None,
         }
@@ -715,6 +716,7 @@ mod tests {
             context: None,
             config_patch: None,
             migrations: None,
+            replace_task: false,
             sync: None,
             preview: None,
         };
@@ -769,6 +771,7 @@ mod tests {
             context: None,
             config_patch: None,
             migrations: None,
+            replace_task: false,
             sync: None,
             preview: None,
         };
@@ -822,6 +825,7 @@ mod tests {
             context: None,
             config_patch: None,
             migrations: None,
+            replace_task: false,
             sync: None,
             preview: None,
         };

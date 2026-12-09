@@ -1,1 +1,0 @@
-On macOS, mirrord no longer patches `/usr/sbin/networksetup`, `/usr/bin/pbcopy`, `/usr/bin/pbpaste`, `/usr/bin/codesign`, `/usr/sbin/kextstat`, `/usr/bin/kmutil` and `/usr/bin/profiles` by default. They are added to the default `skip_sip` list.

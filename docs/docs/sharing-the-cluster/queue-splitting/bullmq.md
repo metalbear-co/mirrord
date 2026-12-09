@@ -60,12 +60,14 @@ Supported properties:
 
 | Property   |                              Description                             |        Required        | Default |
 | ---------- | :------------------------------------------------------------------: | :--------------------: | :-----: |
-| `url`      | Full Redis URL, e.g. `redis://host:6379/0`. Used as-is when present. | One of `url` or `host` |         |
-| `host`     |              Redis hostname, used when `url` is absent.              | One of `url` or `host` |         |
-| `port`     |                     Redis port, used with `host`.                    |           No           |  `6379` |
-| `password` |                               Password.                              |           No           |         |
-| `tls`      |          Set to `"true"` to connect over TLS (`rediss://`).          |           No           | `false` |
+| `url`      | Full Redis URL, e.g. `redis://host:6379/0`. Used as-is when present. With `tls` on, it must be a `rediss://` or `valkeys://` URL. | One of `url` or `host` |         |
+| `host`     | Redis hostname or IP address, used when `url` is absent. It may end in a port, e.g. `redis.example:6380` or `[::1]:6380`, which is used when `port` is unset and must match `port` when it is set. A scheme, credentials, path, query, or fragment in it is refused. | One of `url` or `host` |         |
+| `port`     | Redis port, used with `host`. A value that is not a port number, or is 0, is refused. |           No           |  `6379` |
+| `password` | Password. Give it as is, not percent-encoded; it is sent exactly as given, so a Secret ending in a line break, as `kubectl create secret --from-file` can make, fails to authenticate (create it with `--from-literal`). |           No           |         |
+| `tls`      | Set to `"true"` to connect over TLS (`rediss://`). `true`, `yes`, `on` and `1` turn TLS on, and `false`, `no`, `off`, `0` and a blank value leave it off, in any case and with whitespace around them ignored; any other value is refused. |           No           | `false` |
 | `db`       |                            Database index.                           |           No           |   `0`   |
+
+The `url`, `host`, `port`, `password` and `tls` rules above hold from mirrord operator `3.242.0`. Older operators use `url` as is whatever `tls` says, turn TLS on only for a `tls` of exactly `true` or `1`, and read `host`, `port` and `password` differently.
 {% endstep %}
 
 {% step %}

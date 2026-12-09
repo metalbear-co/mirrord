@@ -152,12 +152,10 @@ func main() {
 	defer c.Close()
 
 	if probeID := os.Getenv("TEMPORAL_PROBE_ALREADY_STARTED"); probeID != "" {
-		// Under mirrord TEMPORAL_TASK_QUEUE is the session's virtual queue, which only the
-		// operator serves. A workflow started on it would sit on the server forever, so the
-		// probe is told the original queue separately.
-		probeQueue := envOr("TEMPORAL_PROBE_TASK_QUEUE", taskQueue)
-		fmt.Fprintf(os.Stderr, "  probe: starting %s twice on %s\n", probeID, probeQueue)
-		probeAlreadyStarted(c, probeQueue, probeID)
+		// Under mirrord TEMPORAL_TASK_QUEUE is the session's virtual queue. The probe runs
+		// only when the operator's proxy puts the original queue back in the start.
+		fmt.Fprintf(os.Stderr, "  probe: starting %s twice on %s\n", probeID, taskQueue)
+		probeAlreadyStarted(c, taskQueue, probeID)
 	}
 
 	w := worker.New(c, taskQueue, worker.Options{})

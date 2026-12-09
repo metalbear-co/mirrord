@@ -697,6 +697,27 @@ pub struct ServiceConfig {
     #[serde(default)]
     pub(crate) target: TargetConfig,
 
+    /// Replaces the serverless tasks that `target.tag_filter` or `target.jq_filter` match with
+    /// local processes: a matching task doesn't run its own code, and ends with the exit code of
+    /// the local process started for it. Only tasks that start while `mirrord up` runs, and that
+    /// set `MIRRORD_REMOTE_ADMISSION`, are replaced. For example:
+    ///
+    /// ```yaml
+    /// target:
+    ///   path: serverless/report-generator
+    ///   tag_filter:
+    ///     company_id: "^1234$"
+    /// replace_task: true
+    /// ```
+    ///
+    /// A task ends with the local process's exit code, `128 + <signal>` when a signal killed it,
+    /// or 214 when the session was lost before the local process exited, which includes stopping
+    /// `mirrord up`. Needs `target.tag_filter` or `target.jq_filter`, and `common.operator: true`.
+    /// Defaults to `false`.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    #[schemars(extend("x-mirrord-plan" = mirrord_config::plan::Plan::Enterprise))]
+    pub(crate) replace_task: bool,
+
     /// Environment variable settings for the local process.
     ///
     /// For example:
@@ -756,12 +777,15 @@ pub struct ServiceConfig {
     /// database runs no migrations, a `path` that can't be uploaded, or `migrations` on a workload
     /// without `dbBranches` stop `mirrord up`, `mirrord preview up` and `mirrord preview sync`
     /// before any service starts. The entry must set `name`, the database the migrations run
-    /// against. Give services that share a branch the same migrations: they start together, and
-    /// one session can then end up with another's migrations, or fail with its error. A
-    /// `config_patch` that sets `feature.db_branches` to `"*"` or a list of entry ids gets them
-    /// too. Ignored, with a message, when the service requests no DB
-    /// branches, when its `config_patch` defines `feature.db_branches` inline, and when the
-    /// request sets `migrations` itself.
+    /// against. Services that share a branch start together and can set different migrations,
+    /// and each session waits for a run of its own. A failed run fails the whole branch, and every
+    /// service still waiting for it, when it is the run that completes the branch's creation or a
+    /// run that was going, or set, while the branch's database pod was being replaced. With an
+    /// operator older than `3.242.0`, a set that had already failed does so too once that pod is
+    /// replaced. A `config_patch` that sets
+    /// `feature.db_branches` to `"*"` or a list of entry ids gets these migrations too. Ignored,
+    /// with a message, when the service requests no DB branches, when its `config_patch` defines
+    /// `feature.db_branches` inline, and when the request sets `migrations` itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-mirrord-plan" = mirrord_config::plan::Plan::Team))]
     pub(crate) migrations: Option<SplitConfigMigrations>,
@@ -1024,6 +1048,8 @@ impl ServiceConfig {
 
     /// Whether the service is task-driven: it runs no local process of its own, and starts one
     /// for every serverless task that matches its target's `tag_filter` or `jq_filter` instead.
+    /// `replace_task` makes it task-driven too, so that a service setting it without a filter is
+    /// refused rather than run as one session.
     ///
     /// The one place that decides it. A filter that `config_patch` sets doesn't count: the
     /// service then runs one session, which attaches to one matching task as `mirrord exec`
@@ -1033,6 +1059,11 @@ impl ServiceConfig {
     /// tasks failing for good does: like a crash of a service that isn't task-driven, it ends the
     /// run with [`UpError::TaskWatch`].
     pub(crate) fn is_task_driven(&self) -> bool {
+        self.replace_task || self.has_task_selector()
+    }
+
+    /// Whether the service's target sets `tag_filter` or `jq_filter`.
+    pub(crate) fn has_task_selector(&self) -> bool {
         matches!(
             &self.target,
             TargetConfig::Specified(SpecifiedTarget {
@@ -1069,6 +1100,7 @@ impl ServiceConfig {
     ) -> Result<(SubprocessCfg, Option<String>), ConfigPatchErrorKind> {
         let preview = kind == SessionKind::Preview;
         let task_driven = self.is_task_driven();
+        let replace_task = self.replace_task;
         if preview {
             self.default_mode = ServiceMode::Split.into();
             self.env = EnvConfig::default();
@@ -1250,6 +1282,7 @@ impl ServiceConfig {
             db_branches_origin,
             queues_origin,
             task_driven,
+            replace_task,
             autoscale_origin,
         };
         Ok((service, ignored_migrations))
@@ -1533,6 +1566,10 @@ pub struct SubprocessCfg {
     /// task gets a session of its own, with the filters removed and the target pinned to the
     /// task.
     pub task_driven: bool,
+    /// Whether the service replaces its tasks (`replace_task`): its watch asks for every task it
+    /// matches to be held for it, and `mirrord up` reports each local process's exit code to its
+    /// task.
+    pub replace_task: bool,
     /// Where `config.feature.preview.autoscale` came from, `None` when it isn't set. A preview
     /// whose target has no autoscaler fails when the setting is the service's own, and runs a
     /// fixed number of pods when it comes from `common`, which speaks for services that may not
@@ -2523,6 +2560,7 @@ impl CollectAnalytics for &UpConfig {
         for svc in self.services.values() {
             let ServiceConfig {
                 target,
+                replace_task: _,
                 env,
                 default_mode,
                 http_filter,

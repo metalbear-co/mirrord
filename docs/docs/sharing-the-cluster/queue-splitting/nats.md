@@ -63,7 +63,7 @@ Supported properties:
 
 | Property      | Description                                                                                                                | Required | Default |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------- | :------: | :-----: |
-| `url`         | NATS server URL, e.g. `nats://host:4222`. For a NATS cluster, a comma-separated list of URLs. Use the `tls://` scheme to connect over TLS. | Yes      |         |
+| `url`         | NATS server URL, e.g. `nats://host:4222`. For a NATS cluster, a comma-separated list of URLs (mirrord operator `3.242.0` or later); write a literal comma as `%2C`. Use the `tls://` scheme to connect over TLS; one `tls://` URL in the list makes the whole connection use TLS (mirrord operator `3.242.0` or later). WebSocket (`ws://`, `wss://`) URLs are not supported. Credentials in the URL are not used: set `username` and `password`, or `token`. | Yes      |         |
 | `tls`         | Set to `"true"` to connect over TLS without changing the URL scheme.                                                        | No       | `false` |
 | `username`    | Username, used together with `password`.                                                                                    | No       |         |
 | `password`    | Password, used together with `username`.                                                                                    | No       |         |

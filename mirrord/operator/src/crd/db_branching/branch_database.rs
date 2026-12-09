@@ -197,7 +197,7 @@ fn immutable_except_migrations(schema: &mut Schema) {
 }
 
 /// Migrations to apply to a branch.
-#[derive(Clone, Debug, Deserialize, Serialize, EnumDiscriminants)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, EnumDiscriminants)]
 #[strum_discriminants(derive(Deserialize, Serialize, JsonSchema))]
 #[strum_discriminants(serde(rename_all = "camelCase"))]
 #[serde(tag = "flavor", rename_all = "camelCase")]

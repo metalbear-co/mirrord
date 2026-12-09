@@ -46,6 +46,11 @@ pub struct SessionsManagerConnectInfo {
     /// which keeps it on the task the first connection reached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assigned_replica: Option<ReplicaId>,
+    /// Registers the connection as an owner connection of the replaced task it reaches
+    /// ([`IntproxySubscriptionOptions::task_owner`]). Set only by `mirrord up`, for the connection
+    /// it keeps to each task it replaced.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub task_owner: bool,
     /// The operator login URL the run started under when the sessions-manager is the one the
     /// operator hosts; `None` for a kubeconfig or a standalone sessions-manager. A reconnect reads
     /// that login, not the one selected now, so the session stays with its operator.
@@ -90,14 +95,14 @@ impl<T: SessionsManagerTransport> IntproxyClient<T> {
             Some(replica) => (Some(replica), None),
             None => (connect_info.replica_filter, connect_info.agent_selector),
         };
-        let subscription_options = agent_selector.map(|agent_selector| {
-            IntproxySubscriptionOptions {
-                agent_selector: Some(agent_selector),
-                watch: None,
-                task_owner: false,
-            }
-            .encode()
-        });
+        let options = IntproxySubscriptionOptions {
+            agent_selector,
+            watch: None,
+            task_owner: connect_info.task_owner,
+        };
+        // A registration with nothing to ask sends no header, as clients did before it existed.
+        let subscription_options =
+            (options != IntproxySubscriptionOptions::default()).then(|| options.encode());
 
         Ok(Self {
             scope: validate_scope(connect_info.scope)?,
@@ -272,6 +277,7 @@ mod tests {
                 replica_filter: None,
                 agent_selector: Some(selector()),
                 assigned_replica,
+                task_owner: false,
                 login_url: None,
             },
             transport.clone(),
@@ -372,6 +378,7 @@ mod tests {
                     replica_filter,
                     agent_selector: None,
                     assigned_replica,
+                    task_owner: false,
                     login_url: None,
                 },
                 GoneTransport,

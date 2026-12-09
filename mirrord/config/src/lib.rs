@@ -11,7 +11,6 @@ pub mod agent;
 pub mod ci;
 pub mod config;
 pub mod container;
-pub mod debug_hold;
 pub mod env_key;
 pub mod experimental;
 pub mod external_proxy;
@@ -126,15 +125,24 @@ pub const MIRRORD_LAYER_READY: &str = "MIRRORD_LAYER_READY";
 /// own code runs, until an IDE releases it. `mirrord up --debug` sets it on each named service's
 /// `mirrord exec`, and only `exec` reads it.
 ///
-/// Experimental, like `--debug`. [`debug_hold`] has how the hold travels on.
+/// Experimental, like `--debug`. `mirrord_debug_hold::env` has how the hold travels on.
 pub const MIRRORD_DEBUG_HOLD: &str = "MIRRORD_DEBUG_HOLD";
 
 /// Environment variable asking the layer to hold the program for a debugger: the pid of the one
 /// process whose layer holds. Linux and macOS `mirrord exec` sets it to its own pid, which
 /// `execve` hands to the program, and the layer removes it.
 ///
-/// Experimental, like `--debug`. [`debug_hold`] has how the hold travels.
+/// Experimental, like `--debug`. `mirrord_debug_hold::env` has how the hold travels.
 pub const MIRRORD_LAYER_DEBUG_HOLD: &str = "MIRRORD_LAYER_DEBUG_HOLD";
+
+/// Environment variable handing `mirrord exec` the address of the .NET diagnostic port that
+/// `mirrord up --debug` serves for the service: a named pipe's name on Windows, a Unix socket's
+/// path elsewhere. `exec` merges it into the program's `DOTNET_DiagnosticPorts`, so each .NET
+/// runtime in the program's tree pauses at its startup until an IDE releases it. Only `exec`
+/// reads it, and the program never gets it.
+///
+/// Experimental, like `--debug`. `mirrord_debug_hold::env` has how the hold travels.
+pub const MIRRORD_DEBUG_DOTNET_PORT: &str = "MIRRORD_DEBUG_DOTNET_PORT";
 
 /// Environment variable controlling Windows layer crash reporting.
 ///

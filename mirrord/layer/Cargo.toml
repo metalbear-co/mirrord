@@ -20,6 +20,7 @@ workspace = true
 
 [dependencies]
 mirrord-config = { path = "../config" }
+mirrord-debug-hold = { path = "../debug-hold" }
 mirrord-protocol = { path = "../protocol" }
 mirrord-layer-core = { path = "./core" }
 mirrord-layer-macro = { path = "./macro" }
