@@ -74,7 +74,7 @@ Setup is split by what it touches, so you only redo the parts that change:
 * **Remote bootstrap:** `ghcr.io/metalbear-co/mirrord-remote-bootstrap:3.229.0` or later, used in the [ECS task definition](ecs.md#add-the-remote-bootstrap). Bootstrap tags follow Operator release versions, not mirrord CLI versions. Pin a release tag rather than `latest`.
 * **CLI:** mirrord **3.288.0 or later**, a regular release, installed as described in [Install mirrord](../../getting-started/install-mirrord.md).
 
-[AWS Batch](aws-batch.md) needs newer versions: the Operator and the remote bootstrap 3.243.0 or later, and mirrord 3.295.0 or later.
+[AWS Batch](aws-batch.md) needs newer versions: the Operator and the remote bootstrap image 3.243.0 or later, and mirrord 3.295.0 or later.
 
 Bootstraps earlier than 3.229.0 don't connect to the MetalBear Cloud sessions-manager by default. To use one with MetalBear Cloud, set `MIRRORD_SESSIONS_MANAGER_URL=https://sm-aws-use1.app.metalbear.com/sm` on the workload, or upgrade.
 
