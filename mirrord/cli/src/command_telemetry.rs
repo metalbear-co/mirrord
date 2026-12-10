@@ -16,6 +16,8 @@ use mirrord_analytics::{AnalyticsReporter, ReportTarget, Reporter, SanitizedStri
 use mirrord_command::resolve_command;
 use mirrord_config::{LayerConfig, config::ConfigContext, util::MIRRORD_BRANCH_NAME_ENV};
 use mirrord_up::UpConfig;
+#[cfg(unix)]
+use nix::sys::resource::{RLIM_INFINITY, Resource, getrlimit};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -46,6 +48,8 @@ const QUEUE_SIZE_LIMIT: u64 = 1024 * 1024;
 const QUEUE_TIME_LIMIT: Duration = Duration::from_secs(1);
 
 struct QueueThread {
+    /// queue thread --> command. A message means the sender was started, and a disconnect that
+    /// the thread ended.
     queued_rx: mpsc::Receiver<()>,
 }
 
@@ -335,8 +339,6 @@ fn started_by_mirrord() -> bool {
 fn has_file_size_limit() -> bool {
     #[cfg(unix)]
     {
-        use nix::sys::resource::{RLIM_INFINITY, Resource, getrlimit};
-
         getrlimit(Resource::RLIMIT_FSIZE).map_or(true, |(limit, _)| limit != RLIM_INFINITY)
     }
 
