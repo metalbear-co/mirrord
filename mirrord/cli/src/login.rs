@@ -408,8 +408,9 @@ pub(crate) enum LoginError {
         "Run `mirrord login` again. If this keeps happening, check the operator's logs."
     ))]
     UnexpectedOperatorAnswer { host: String, status: StatusCode },
-    /// The operator's license does not include SSO. Mapped to the paid-feature error every other
-    /// gated feature produces.
+    /// The operator's license does not include SSO. The operator's answer carries only the gate,
+    /// not a feature, so this maps to the error that the operator gives when it refuses other
+    /// paid features.
     #[error("{0}")]
     NotLicensed(PaidFeatureGate),
     /// No login to that URL is saved, so there is nothing to log out of.

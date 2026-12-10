@@ -308,6 +308,7 @@ use mirrord_progress::{
 use mirrord_progress::{LineMode, messages::EXEC_RUNNING_TASK};
 use mirrord_protocol_api::client::ProtocolConnector;
 use mirrord_protocol_io::Connection;
+use mirrord_up::SESSION_OUTPUT_ENV;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use nix::errno::Errno;
 #[cfg(not(target_os = "windows"))]
@@ -322,6 +323,10 @@ use rust_embed as _;
 use semver::Version;
 use tracing::{error, info, trace, warn};
 use which::which;
+// Suppressor for the `unused-extern-crate` lint: the Windows dev-dependency `winapi` is only
+// used by the integration test `tests/up_without_terminal.rs`.
+#[cfg(all(test, windows))]
+use winapi as _;
 
 #[cfg(windows)]
 mod attach;
@@ -387,6 +392,8 @@ mod wsl;
 use error::LocalShareError;
 pub(crate) use error::{CliError, CliResult};
 #[cfg(target_os = "windows")]
+use mirrord_debug_hold::Trigger;
+#[cfg(target_os = "windows")]
 use mirrord_layer_lib::process::windows::{
     command_line::build_command_line, console, execution::LayerManagedProcess,
     injection::InjectionMethod,
@@ -450,7 +457,7 @@ async fn exec_process(
     // `mirrord up --debug` asks this on the `mirrord exec` of each service it names.
     let debug_hold = ExecHold::from_env();
     #[cfg(not(target_os = "windows"))]
-    if debug_hold == ExecHold::Requested
+    if debug_hold.is_requested()
         && let Some(reason) = no_layer
     {
         return Err(CliError::DebugHoldWithoutLayer {
@@ -460,7 +467,7 @@ async fn exec_process(
     }
     // The hold is bound to this pid, which only an `execve`d program keeps.
     #[cfg(not(target_os = "windows"))]
-    if debug_hold == ExecHold::Requested
+    if debug_hold.is_requested()
         && mirrord_for_ci
             .as_ref()
             .is_some_and(|ci| ci.spawns_the_program(&config.ci))
@@ -513,7 +520,7 @@ async fn exec_process(
             .then_some(NoLayer::UnpatchedSip)
     });
     #[cfg(target_os = "macos")]
-    if debug_hold == ExecHold::Requested
+    if debug_hold.is_requested()
         && let Some(reason) = no_layer
     {
         return Err(CliError::DebugHoldWithoutLayer {
@@ -530,7 +537,16 @@ async fn exec_process(
         &execution_info.environment,
         &execution_info.env_to_unset,
     );
-    debug_hold.hand_to_program(&mut env_vars);
+    // Decided on the final environment, which may turn the runtime's diagnostics off. A program
+    // that can't be found has no plan: the launch below fails on it anyway.
+    let debug_plan = process_which(&args.binary)
+        .ok()
+        .and_then(|root| debug_hold.plan(&root, &env_vars));
+    debug_hold.hand_to_program(debug_plan.as_ref(), &mut env_vars);
+    if let Some(plan) = &debug_plan {
+        // Before the program starts, so the IDE knows what to wait for.
+        println!("{plan}");
+    }
 
     // Put original executable in argv[0] even if actually running patched version.
     let user_command = std::iter::once(&args.binary)
@@ -639,7 +655,7 @@ async fn exec_process(
         #[cfg(not(target_os = "windows"))]
         layer_ready,
         #[cfg(target_os = "windows")]
-        debug_hold,
+        debug_plan.map(|plan| plan.trigger),
     )
     .await
 }
@@ -662,9 +678,12 @@ fn compose_exec_environment(
         mirrord_progress::MIRRORD_PROGRESS_ENV,
         "off".to_owned(),
     );
+    // Only the CLI reports errors to `up`; the app must not pass this request on.
+    env.remove(SESSION_OUTPUT_ENV);
     for name in unset {
         env.remove(name);
     }
+    env.remove(ci::MIRRORD_CI_API_KEY);
     env
 }
 
@@ -744,7 +763,7 @@ async fn run_process_with_mirrord<P: Progress>(
             analytics.set_error(AnalyticsError::BinaryExecuteFailed);
 
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            if errno == Errno::from_raw(86) {
+            if errno == Errno::EBADARCH {
                 // "Bad CPU type in executable"
                 if _did_sip_patch {
                     return Err(CliError::RosettaMissing(binary));
@@ -773,7 +792,7 @@ async fn run_process_with_mirrord<P>(
     progress: P,
     analytics: &mut AnalyticsReporter,
     _config: &LayerConfig,
-    debug_hold: ExecHold,
+    debug_trigger: Option<Trigger>,
 ) -> CliResult<()>
 where
     P: Progress,
@@ -809,8 +828,9 @@ where
         // abrupt kill can't leave the layer-loaded child (and thus the agent) alive.
         true,
         // On Windows `exec` holds the program itself, from outside: the launch keeps it suspended
-        // once its layer is ready, until an IDE releases it.
-        debug_hold == ExecHold::Requested,
+        // once its layer is ready, until an IDE releases it. A runtime hold needs none of that:
+        // the runtime pauses itself.
+        debug_trigger == Some(Trigger::Process),
         Some(progress),
     )
     .and_then(|managed_process| managed_process.wait_until_exit())
@@ -1538,7 +1558,6 @@ async fn prompt_outdated_version(progress: &ProgressTracker) {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(windows)]
     use std::collections::HashMap;
 
     use clap::Parser;
@@ -1546,14 +1565,16 @@ mod tests {
     use mirrord_layer_lib::process::windows::environment::WindowsEnv;
     #[cfg(windows)]
     use mirrord_progress::MIRRORD_PROGRESS_ENV;
+    #[cfg(windows)]
+    use mirrord_up::SESSION_OUTPUT_JSON;
     use rstest::rstest;
 
     #[cfg(windows)]
-    use crate::compose_exec_environment;
-    use crate::{Cli, Commands};
+    use crate::SESSION_OUTPUT_ENV;
+    use crate::{Cli, Commands, ci::MIRRORD_CI_API_KEY, compose_exec_environment, process_env};
 
-    /// On Windows an override or unset reaches an inherited variable spelled in another casing,
-    /// so the child gets one `PATH`, holding the override.
+    /// Windows matches names case-insensitively when overriding or removing them, including
+    /// the CLI's JSON error request, which the app must not inherit.
     #[cfg(windows)]
     #[test]
     fn exec_environment_matches_names_case_insensitively() {
@@ -1561,14 +1582,41 @@ mod tests {
             WindowsEnv::from_ordered_entries([
                 ("Path".to_owned(), "C:\\inherited".to_owned()),
                 ("Temp".to_owned(), "C:\\temp".to_owned()),
+                (
+                    SESSION_OUTPUT_ENV.to_owned(),
+                    SESSION_OUTPUT_JSON.to_owned(),
+                ),
             ]),
-            &HashMap::from([("PATH".to_owned(), "C:\\override".to_owned())]),
+            &HashMap::from([
+                ("PATH".to_owned(), "C:\\override".to_owned()),
+                (
+                    SESSION_OUTPUT_ENV.to_ascii_lowercase(),
+                    SESSION_OUTPUT_JSON.to_owned(),
+                ),
+            ]),
             &["TEMP".to_owned()],
         );
         assert_eq!(
             env.iter().collect::<Vec<_>>(),
-            [(MIRRORD_PROGRESS_ENV, "off"), ("PATH", "C:\\override")]
+            [(MIRRORD_PROGRESS_ENV, "off"), ("PATH", "C:\\override")],
+            "the app inherits neither unset variables nor the CLI's JSON error request",
         );
+    }
+
+    /// The user's process does not get the CI API key, also when an override sets it.
+    #[test]
+    fn exec_environment_drops_ci_api_key() {
+        let env = compose_exec_environment(
+            process_env::from_entries([
+                (MIRRORD_CI_API_KEY, "inherited".to_owned()),
+                ("KEPT", "value".to_owned()),
+            ]),
+            &HashMap::from([(MIRRORD_CI_API_KEY.to_owned(), "override".to_owned())]),
+            &[],
+        );
+
+        assert_eq!(process_env::get(&env, MIRRORD_CI_API_KEY), None);
+        assert_eq!(process_env::get(&env, "KEPT"), Some("value"));
     }
 
     /// Verifies that

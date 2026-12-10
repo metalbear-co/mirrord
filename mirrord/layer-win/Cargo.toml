@@ -23,6 +23,7 @@ mirrord-protocol = { path = "../protocol" }
 mirrord-progress = { path = "../progress" }
 mirrord-intproxy-protocol = { path = "../intproxy/protocol", features = ["codec"] }
 mirrord-config = { path = "../config" }
+mirrord-debug-hold = { path = "../debug-hold" }
 socket2.workspace = true
 
 # Used for logging and tracing

@@ -52,7 +52,7 @@ impl fmt::Display for LinuxCapability {
 /// {
 ///   "agent": {
 ///     "log_level": "info",
-///     "json_log": false,
+///     "json_log": true,
 ///     "namespace": "default",
 ///     "image": "ghcr.io/metalbear-co/mirrord:latest",
 ///     "image_pull_policy": "IfNotPresent",
@@ -98,14 +98,16 @@ pub struct AgentConfig {
     ///
     /// Controls whether the agent produces logs in a human-friendly format, or json.
     ///
+    /// Defaults to `true`.
+    ///
     /// ```json
     /// {
     ///   "agent": {
-    ///     "json_log": true
+    ///     "json_log": false
     ///   }
     /// }
     /// ```
-    #[config(env = "MIRRORD_AGENT_JSON_LOG", default = false)]
+    #[config(env = "MIRRORD_AGENT_JSON_LOG", default = true)]
     pub json_log: bool,
 
     /// ### agent.namespace {#agent-namespace}
