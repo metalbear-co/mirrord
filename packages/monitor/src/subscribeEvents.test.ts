@@ -103,6 +103,28 @@ describe('toEventRow', () => {
     })
   })
 
+  it('reports a share-link visitor as shared and consumed, not filtered', () => {
+    const row = toEventRow(
+      event({
+        http_request: {
+          mode: 'share',
+          connection_id: 2,
+          request_id: 0,
+          method: 'GET',
+          uri: '/',
+        },
+      }),
+      0,
+    )
+
+    expect(row).toMatchObject({
+      type: 'http',
+      status: 'shared',
+      filtered: false,
+      awaitingResponse: true,
+    })
+  })
+
   it('sources a kafka message from its topic', () => {
     const row = toEventRow(
       event({
