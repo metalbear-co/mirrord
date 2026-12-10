@@ -18,36 +18,48 @@
 //!   `OsThreadId` instead.
 //! - `std::io::stderr` and `std::io::stdout`, and the `println!`, `print!`, `eprintln!`, `eprint!`
 //!   and `dbg!` macros, which take a reentrant lock that asks for the thread id. Use
-//!   [`report_to_stderr`] instead, which is `eprintln!` on unix and a raw standard-error write on
+//!   [`report_notice`] instead, which is `eprintln!` on unix and a line in the layer log on
 //!   Windows.
 //!
 //! Writing to a [`File`] is safe, and so is allocating and formatting.
 //!
-//! The unix layer has no `DllMain` and no thread-attach callbacks, so these calls stay available
-//! there; code shared by both layers goes through the same helpers so that it is safe on either.
+//! # On Windows the layer never writes to its process's standard handles
+//!
+//! Not even through a raw handle. The layer starts inside `DllMain`, while the process that
+//! created this one waits inside `CreateProcess` for the load to finish. A parent that reads this
+//! process's piped stderr only once `CreateProcess` returns (Python's `communicate()`, for one)
+//! leaves a write there blocked on a full pipe, and the child stalls until mirrord's injection
+//! timeout. So trace events, notices, panic messages and crash stubs all go to the layer log (see
+//! `utils_win::layer_log`), and the CLI shows the user what they asked for.
+//!
+//! The unix layer has no `DllMain` and no thread-attach callbacks, and nothing waits on its load,
+//! so these calls stay available there, and it keeps its stderr sink; code shared by both layers
+//! goes through the same helpers so that it is safe on either.
 //!
 //! `layer-lib/clippy.toml` rejects these calls in this crate, so a new one fails CI instead of
 //! the application's process. The unix-only sites that keep them carry an `#[allow]` with the
 //! reason.
 
 use std::{
-    fs::{File, OpenOptions},
     io,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
 
-use chrono::Local;
-use tracing_subscriber::{EnvFilter, filter::Directive, fmt::format::FmtSpan, prelude::*};
+use tracing_subscriber::{
+    EnvFilter,
+    filter::Directive,
+    fmt::{MakeWriter, format::FmtSpan},
+    prelude::*,
+};
 #[cfg(windows)]
 use {
     crate::detour::LastErrorGuard,
     std::{
         any::TypeId,
-        io::Write as _,
         panic::{AssertUnwindSafe, catch_unwind},
     },
     tracing::{Dispatch, Event, Metadata, Subscriber, span, subscriber::Interest},
@@ -55,15 +67,21 @@ use {
         Layer,
         filter::LevelFilter,
         fmt::{
-            FmtContext, FormatEvent, FormatFields, MakeWriter,
+            FmtContext, FormatEvent, FormatFields,
             format::{Format, Writer},
         },
         layer::{Context, Filter},
         registry::LookupSpan,
     },
-    winapi::um::{
-        fileapi::WriteFile, processenv::GetStdHandle, processthreadsapi::GetCurrentThreadId,
-        winbase::STD_ERROR_HANDLE,
+    utils_win::layer_log::{self, LaunchIdentity, LogName, Relay},
+    winapi::um::processthreadsapi::GetCurrentThreadId,
+};
+#[cfg(not(windows))]
+use {
+    chrono::Local,
+    std::{
+        fs::{File, OpenOptions},
+        path::Path,
     },
 };
 
@@ -72,8 +90,10 @@ pub const MIRRORD_LAYER_LOG_PATH: &str = "MIRRORD_LAYER_LOG_PATH";
 
 /// The prefix of every layer log file name.
 ///
-/// On Windows the crash monitor opens a registered log only under a name of this shape, see
-/// `utils_win::diagnostics::monitor::is_log_name`.
+/// The Windows layer names its file with `utils_win::layer_log::LogName`, under the same prefix:
+/// the crash monitor opens a registered log only under a name of that shape, see
+/// `utils_win::diagnostics::monitor::is_log_name`. A test checks the two prefixes match.
+#[cfg(any(not(windows), test))]
 const LOG_FILE_PREFIX: &str = "mirrord-layer_";
 
 /// Address of a running mirrord-console. When set, the console owns the layer's logs.
@@ -86,10 +106,6 @@ const MIRRORD_CONSOLE_ADDR: &str = "MIRRORD_CONSOLE_ADDR";
 /// no use to anyone, so the file sink gets its own default. `info` holds the early snapshot, the
 /// module inventory, and every warning and error, and it keeps the crash bundle small enough to
 /// send.
-///
-/// stderr gets no default, so layer events stay off the user's terminal unless `MIRRORD_LOG`
-/// asks for them. The file sink still names its file there once per process, see
-/// [`build_log_file_path`].
 #[cfg(windows)]
 const DEFAULT_FILE_DIRECTIVE: Option<&str> = Some("mirrord=info");
 
@@ -117,7 +133,7 @@ static SINKS_INSTALLED: AtomicBool = AtomicBool::new(false);
 ///
 /// # Returns
 ///
-/// The log file path, or `None` when logs only go to stderr.
+/// The log file path, or `None` when no log file could be made.
 pub fn current_log_file() -> Option<PathBuf> {
     LOG_FILE_PATH.get().cloned()
 }
@@ -156,30 +172,18 @@ mod windows_support {
         }
     }
 
-    /// Writes to the standard error handle without going through [`std::io::stderr`].
+    /// Writes to this process's layer log, see `utils_win::layer_log`.
     ///
-    /// See the warning at the top of this module. Writing straight to the handle keeps the console
-    /// output and touches no Rust thread state.
+    /// The log is the layer's only output on Windows. Each event reaches it in one write, so lines
+    /// from different threads never interleave. A write that fails is counted and kept in memory
+    /// by the log itself, so this writer reports success either way.
     #[derive(Clone, Copy)]
-    pub(super) struct StderrHandle;
+    pub(super) struct LayerLogWriter;
 
-    impl io::Write for StderrHandle {
+    impl io::Write for LayerLogWriter {
         fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-            let mut written = 0u32;
-            let wrote = unsafe {
-                WriteFile(
-                    GetStdHandle(STD_ERROR_HANDLE),
-                    buffer.as_ptr().cast(),
-                    buffer.len() as u32,
-                    &mut written,
-                    std::ptr::null_mut(),
-                )
-            };
-
-            match wrote {
-                0 => Err(io::Error::last_os_error()),
-                _ => Ok(written as usize),
-            }
+            layer_log::write(buffer);
+            Ok(buffer.len())
         }
 
         fn flush(&mut self) -> io::Result<()> {
@@ -187,18 +191,17 @@ mod windows_support {
         }
     }
 
-    impl<'writer> MakeWriter<'writer> for StderrHandle {
-        type Writer = StderrHandle;
+    impl<'writer> MakeWriter<'writer> for LayerLogWriter {
+        type Writer = LayerLogWriter;
 
         fn make_writer(&'writer self) -> Self::Writer {
             *self
         }
     }
 
-    /// Event format for both sinks, with the thread id taken from the operating system.
+    /// Event format for the file sink, with the thread id taken from the operating system.
     ///
-    /// No ANSI codes in either sink: the file must not carry escape sequences, and the stderr sink
-    /// writes through a raw handle that no terminal has prepared.
+    /// No ANSI codes: the file must not carry escape sequences.
     pub(super) fn event_format() -> OsThreadId<Format<tracing_subscriber::fmt::format::Compact>> {
         OsThreadId(
             tracing_subscriber::fmt::format()
@@ -518,20 +521,20 @@ mod windows_support {
 
 #[cfg(windows)]
 use windows_support::{
-    ContainPanics, KeepLastError, SkipWhenStorageGone, StderrHandle, event_format,
+    ContainPanics, KeepLastError, LayerLogWriter, SkipWhenStorageGone, event_format,
 };
 
-/// Writes one line to standard error, safely from anywhere this module runs.
+/// Reports one line meant for the user, safely from anywhere this module runs.
 ///
-/// On Windows this runs on the `DllMain` path, so it writes straight to the standard error handle
-/// instead of using `eprintln!`. See the warning at the top of this module.
+/// On Windows it is a notice in the layer log, which the CLI always shows the user, and never a
+/// write to this process's stderr. See the warning at the top of this module.
 ///
-/// On platforms other than Windows there is no loader lock and no `DllMain`, so `eprintln!`
-/// stays the right call.
+/// On platforms other than Windows there is no loader lock, no `DllMain`, and nothing waits on
+/// the layer's load, so `eprintln!` stays the right call.
 ///
 /// # Arguments
 ///
-/// * `message` - the line to write, without a trailing newline.
+/// * `message` - the line to report, without a trailing newline.
 #[cfg_attr(
     not(windows),
     allow(
@@ -539,11 +542,12 @@ use windows_support::{
         reason = "no DllMain or loader lock outside Windows"
     )
 )]
-pub fn report_to_stderr(message: std::fmt::Arguments<'_>) {
+pub fn report_notice(message: std::fmt::Arguments<'_>) {
     #[cfg(windows)]
     {
-        let mut stderr = StderrHandle;
-        let _ = writeln!(stderr, "{message}");
+        let mut line = String::new();
+        let _ = layer_log::format_notice(&mut line, message);
+        layer_log::write(line.as_bytes());
     }
 
     #[cfg(not(windows))]
@@ -570,37 +574,44 @@ pub fn init_tracing() {
 ///
 /// The console installs a `log` logger and relies on `tracing` forwarding events to `log` while
 /// no subscriber is set, which is why [`init_tracing_sinks`] installs none in console mode. When
-/// the console cannot be reached, the failure goes to stderr and the file and stderr sinks take
-/// over, so a mistyped address or a console that is not running still leaves logs behind.
+/// the console cannot be reached, the failure is reported with [`report_notice`] and the layer's
+/// own sinks take over, so a mistyped address or a console that is not running still leaves logs
+/// behind.
 ///
 /// A console that fails later, after it connected, gets no such fallback: the logger notices on
 /// whatever thread logs next, often inside a hook, where opening a file and installing a
-/// subscriber is not safe. It reports once through [`report_to_stderr`] and drops the logs that
+/// subscriber is not safe. It reports once through [`report_notice`] and drops the logs that
 /// follow.
 pub fn init_console_logger() {
     let Ok(console_addr) = std::env::var(MIRRORD_CONSOLE_ADDR) else {
         return;
     };
 
-    if let Err(error) = mirrord_console::init_logger(&console_addr, report_to_stderr) {
-        report_to_stderr(format_args!(
+    if let Err(error) = mirrord_console::init_logger(&console_addr, report_notice) {
+        report_notice(format_args!(
             "mirrord-layer failed to connect to mirrord-console at {console_addr} (error: \
-             {error}), logging to the file and stderr sinks instead"
+             {error}), logging to its own sinks instead"
         ));
         install_sinks();
     }
 }
 
-/// Initializes the file and stderr sinks, and nothing that can load a module.
+/// Initializes the layer's own sinks, and nothing that can load a module.
 ///
 /// This is the half of [`init_tracing`] that is safe to run under the Windows loader lock: it
 /// reads environment variables, creates a directory, opens a file, and installs the subscriber.
 ///
-/// With `MIRRORD_CONSOLE_ADDR` set it installs nothing, and the console owns logging from
+/// With `MIRRORD_CONSOLE_ADDR` set it installs no subscriber, and the console owns logging from
 /// [`init_console_logger`] on. A subscriber here would stop `tracing` from forwarding to the
 /// console's `log` logger, and installing it also claims the global `log` logger slot, so the
 /// console could not attach at all. Events from before the console attaches are dropped.
+///
+/// On Windows the layer log is opened in console mode too: notices, panic messages and crash
+/// stubs go there whoever owns the trace events.
 pub fn init_tracing_sinks() {
+    #[cfg(windows)]
+    open_layer_log();
+
     if std::env::var(MIRRORD_CONSOLE_ADDR).is_ok() {
         return;
     }
@@ -617,12 +628,20 @@ fn install_sinks() {
         return;
     }
 
-    let log_file = std::env::var(MIRRORD_LAYER_LOG_PATH)
+    // Always a file sink on Windows: the layer log, or the memory it falls back to.
+    #[cfg(windows)]
+    let file_writer = {
+        open_layer_log();
+        Some(LayerLogWriter)
+    };
+
+    #[cfg(not(windows))]
+    let file_writer = std::env::var(MIRRORD_LAYER_LOG_PATH)
         .ok()
         .and_then(|log_dir| {
             open_log_file_from_env(&log_dir)
                 .map_err(|err| {
-                    report_to_stderr(format_args!(
+                    report_notice(format_args!(
                         "Failed to open log file from MIRRORD_LAYER_LOG_PATH (error: {err})"
                     ));
                     err
@@ -630,62 +649,141 @@ fn install_sinks() {
                 .ok()
         });
 
-    if let Err(error) = build_subscriber(log_file).try_init() {
-        report_to_stderr(format_args!(
+    if let Err(error) = build_subscriber(file_writer).try_init() {
+        report_notice(format_args!(
             "mirrord-layer failed to install its log sinks (error: {error})"
         ));
     }
 }
 
-/// Builds the subscriber that [`install_sinks`] installs.
+/// Opens this process's layer log, once, and makes it the process's one output (see
+/// `utils_win::layer_log`).
 ///
-/// Each sink carries its own filter. A single filter on the registry would force one choice on
-/// both: give the file a default and every `mirrord exec` prints layer logs to the user's terminal,
-/// or keep stderr quiet and the file stays empty.
+/// The folder is `MIRRORD_LAYER_LOG_PATH`, else `%TEMP%\mirrord\unsessioned`, so a process started
+/// outside a session keeps its lines too. With neither writable the lines stay in memory, and a
+/// notice says so. The name carries the session and launch ids the process's creator assigned,
+/// and the file is created exclusively: a name already taken is never truncated.
 ///
-/// Neither sink reports its own write failures. `tracing_subscriber` would do that with
-/// `eprintln!`, which on Windows is exactly the call this module must not make, and which panics
-/// when stderr itself is the sink that failed.
+/// The first line records whether the CLI may show the user every line, or only the notices: it
+/// may when `MIRRORD_LOG` asked for them.
+#[cfg(windows)]
+fn open_layer_log() {
+    static OPENED: AtomicBool = AtomicBool::new(false);
+    if OPENED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+
+    let name = LogName::for_this_process(LaunchIdentity::from_env());
+    let configured = std::env::var_os(MIRRORD_LAYER_LOG_PATH)
+        .filter(|directory| !directory.is_empty())
+        .map(PathBuf::from);
+    let unsessioned = layer_log::unsessioned_directory();
+
+    let mut failures = Vec::new();
+    for directory in configured.into_iter().chain([unsessioned]) {
+        match layer_log::create(&directory, &name) {
+            Ok((file, path)) => {
+                layer_log::install(file);
+                // Remember the path so the crash diagnostics can register and bundle this exact
+                // file.
+                let _ = LOG_FILE_PATH.set(path);
+                break;
+            }
+            Err(error) => failures.push((directory, error)),
+        }
+    }
+
+    let relay = match std::env::var_os("MIRRORD_LOG") {
+        Some(directives) if !directives.is_empty() => Relay::Everything,
+        _ => Relay::Notices,
+    };
+    layer_log::write_header(relay);
+
+    for (directory, error) in failures {
+        report_notice(format_args!(
+            "mirrord-layer could not create its log in {} ({error})",
+            directory.display()
+        ));
+    }
+    if !layer_log::has_file() {
+        report_notice(format_args!(
+            "mirrord-layer logs couldn't be written, kept in memory only"
+        ));
+    }
+}
+
+/// Builds the subscriber that [`install_sinks`] installs on Windows: the file sink alone.
 ///
-/// On Windows the whole subscriber is wrapped in `KeepLastError`, so that logging inside a hook
-/// leaves the caller's last error alone, and each sink in `ContainPanics`, so that a sink that
-/// panics loses its own line rather than the process.
+/// The file sink does not report its own write failures. `tracing_subscriber` would do that with
+/// `eprintln!`, which is exactly the call this module must not make. The layer log counts them
+/// instead.
+///
+/// The whole subscriber is wrapped in `KeepLastError`, so that logging inside a hook leaves the
+/// caller's last error alone, and the sink in `ContainPanics`, so that a sink that panics loses
+/// its own line rather than the process.
 ///
 /// It is separate from [`install_sinks`] so that the tests can install it for one thread only,
 /// instead of racing on the global default subscriber.
 ///
 /// # Arguments
 ///
-/// * `log_file` - open log file, when file logging is active.
+/// * `file_writer` - where the file sink writes. The layer log, except in tests.
 ///
 /// # Returns
 ///
-/// The subscriber, with a file layer when `log_file` is given, and always a stderr layer.
-fn build_subscriber(log_file: Option<File>) -> impl tracing::Subscriber + Send + Sync {
-    #[cfg(windows)]
-    let file_layer = log_file.map(|file| {
+/// The subscriber, with a file layer when `file_writer` is given.
+#[cfg(windows)]
+fn build_subscriber<W>(file_writer: Option<W>) -> impl tracing::Subscriber + Send + Sync
+where
+    W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
+{
+    let file_layer = file_writer.map(|writer| {
         ContainPanics(
             tracing_subscriber::fmt::layer()
                 .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE)
                 .with_ansi(false) // File logs should avoid ANSI escape codes
-                .with_writer(file)
+                .with_writer(writer)
                 .event_format(event_format())
                 .log_internal_errors(false)
                 .with_filter(SkipWhenStorageGone(env_filter(DEFAULT_FILE_DIRECTIVE))),
         )
     });
 
-    #[cfg(not(windows))]
+    KeepLastError(tracing_subscriber::registry().with(file_layer))
+}
+
+/// Builds the subscriber that [`install_sinks`] installs outside Windows: the file sink, when a
+/// log path is set, and the stderr sink.
+///
+/// Each sink carries its own filter. A single filter on the registry would force one choice on
+/// both: give the file a default and every run prints layer logs to the user's terminal, or keep
+/// stderr quiet and the file stays empty.
+///
+/// Neither sink reports its own write failures. `tracing_subscriber` would do that with
+/// `eprintln!`, which panics when stderr itself is the sink that failed.
+///
+/// # Arguments
+///
+/// * `file_writer` - the open log file, when file logging is active.
+///
+/// # Returns
+///
+/// The subscriber, with a file layer when `file_writer` is given, and always a stderr layer.
+#[cfg(not(windows))]
+fn build_subscriber<W>(file_writer: Option<W>) -> impl tracing::Subscriber + Send + Sync
+where
+    W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
+{
     #[allow(
         clippy::disallowed_methods,
         reason = "thread ids are safe to ask for outside Windows"
     )]
-    let file_layer = log_file.map(|file| {
+    let file_layer = file_writer.map(|writer| {
         tracing_subscriber::fmt::layer()
             .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE)
             .with_thread_ids(true)
             .with_ansi(false) // File logs should avoid ANSI escape codes
-            .with_writer(file)
+            .with_writer(writer)
             .with_file(true)
             .with_line_number(true)
             .with_target(true)
@@ -694,18 +792,8 @@ fn build_subscriber(log_file: Option<File>) -> impl tracing::Subscriber + Send +
             .with_filter(env_filter(DEFAULT_FILE_DIRECTIVE))
     });
 
-    // Always add stderr layer
-    #[cfg(windows)]
-    let stderr_layer = ContainPanics(
-        tracing_subscriber::fmt::layer()
-            .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE)
-            .with_writer(StderrHandle)
-            .event_format(event_format())
-            .log_internal_errors(false)
-            .with_filter(SkipWhenStorageGone(env_filter(None))),
-    );
-
-    #[cfg(not(windows))]
+    // Unix only: no `DllMain`, and no parent waits on the layer's load, so a write to the
+    // process's stderr cannot stall its start.
     #[allow(
         clippy::disallowed_methods,
         reason = "thread ids and std::io::stderr are safe outside Windows"
@@ -721,14 +809,9 @@ fn build_subscriber(log_file: Option<File>) -> impl tracing::Subscriber + Send +
     // Note (Daniel): to disable ansi code properly in file, stderr must be last
     // according to this Stackoverflow comment:
     // https://stackoverflow.com/questions/79118770/strange-symbols-ansi-in-a-log-file-when-using-tracing-subscriber#comment139523806_79119452
-    let subscriber = tracing_subscriber::registry()
+    tracing_subscriber::registry()
         .with(file_layer)
-        .with(stderr_layer);
-
-    #[cfg(windows)]
-    let subscriber = KeepLastError(subscriber);
-
-    subscriber
+        .with(stderr_layer)
 }
 
 /// Builds a filter from `MIRRORD_LOG`.
@@ -751,6 +834,10 @@ fn env_filter(default_directive: Option<&str>) -> EnvFilter {
     }
 }
 
+/// Opens a log file named after this process in `log_dir`, truncating any it replaces.
+///
+/// Unix only. The Windows layer creates its file exclusively, see `open_layer_log`.
+#[cfg(not(windows))]
 fn open_log_file_from_env(log_dir: &str) -> io::Result<File> {
     let path = build_log_file_path(log_dir)?;
 
@@ -769,6 +856,7 @@ fn open_log_file_from_env(log_dir: &str) -> io::Result<File> {
 /// Build the log file path inside the provided directory, ensuring it exists.
 ///
 /// Also names the file on stderr, so whoever reads the terminal knows where the layer logs went.
+#[cfg(not(windows))]
 fn build_log_file_path(log_dir: &str) -> io::Result<String> {
     let timestamp = Local::now().format("%Y%m%d_%H%M%S");
     let pid = std::process::id();
@@ -786,7 +874,7 @@ fn build_log_file_path(log_dir: &str) -> io::Result<String> {
     let file_name = format!("{LOG_FILE_PREFIX}{timestamp}_{process_name}_pid{pid}");
     let full_path = dir_path.join(file_name);
 
-    report_to_stderr(format_args!(
+    report_notice(format_args!(
         "mirrord-layer initializing file logger for process '{process_name}' (pid={pid}), \
          logging to file: {full_path:?}"
     ));
@@ -794,6 +882,7 @@ fn build_log_file_path(log_dir: &str) -> io::Result<String> {
     Ok(full_path.to_string_lossy().into_owned())
 }
 
+#[cfg(not(windows))]
 fn sanitized_process_name() -> String {
     let raw_name = std::env::current_exe()
         .ok()
@@ -820,7 +909,12 @@ fn sanitized_process_name() -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, net::TcpListener, sync::Mutex};
+    use std::{
+        fs::{self, File},
+        net::TcpListener,
+        path::Path,
+        sync::Mutex,
+    };
 
     use tempfile::tempdir;
     use tracing::subscriber::with_default;
@@ -837,21 +931,20 @@ mod tests {
     use super::*;
 
     /// The Windows crash monitor opens a registered log only under a name that passes its rule,
-    /// and it repeats the prefix, because it cannot depend on this crate. A name this logger builds
-    /// that failed the rule would drop the log from every crash bundle without a word.
+    /// and it repeats the prefix, because it cannot depend on this crate. A name the Windows layer
+    /// builds that failed the rule would drop the log from every crash bundle without a word.
     #[cfg(windows)]
     #[test]
     fn the_crash_monitor_accepts_the_log_file_name() {
         assert_eq!(LOG_FILE_PREFIX, utils_win::diagnostics::monitor::LOG_PREFIX);
 
-        let directory = tempdir().expect("temp dir");
-        let path = build_log_file_path(&directory.path().to_string_lossy()).expect("log path");
-        let name = Path::new(&path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .expect("a file name");
+        let name = LogName::for_this_process(LaunchIdentity::from_values(
+            Some("00000000075bcd15"),
+            Some("0000000000003039"),
+        ))
+        .to_string();
         assert!(
-            utils_win::diagnostics::monitor::is_log_name(name),
+            utils_win::diagnostics::monitor::is_log_name(&name),
             "{name} is refused by the crash monitor"
         );
     }
@@ -904,16 +997,11 @@ mod tests {
 
         let prev_log_level = swap_env("MIRRORD_LOG", mirrord_log);
 
-        let log_file =
-            open_log_file_from_env(&temp_dir.path().to_string_lossy()).expect("log file");
+        let log_path = temp_dir.path().join("layer.log");
+        let log_file = File::create(&log_path).expect("log file");
         with_default(build_subscriber(Some(log_file)), emit);
 
         swap_env("MIRRORD_LOG", prev_log_level.as_deref());
-
-        let log_path = files_in(temp_dir.path())
-            .into_iter()
-            .next()
-            .expect("log file not created");
 
         fs::read_to_string(&log_path).expect("read log file")
     }

@@ -261,9 +261,8 @@ fn fail_startup(reason: &str) -> ! {
     // Tell the monitor this is an init failure before exiting; otherwise the exit runs
     // `DLL_PROCESS_DETACH`, signals a clean shutdown, and the failure is lost.
     diagnostics::signal_init_failure(reason);
-    // Nothing to flush: the layer's sinks are an unbuffered `File` and a raw `WriteFile` to the
-    // standard error handle. `std::io::stdout`/`stderr` would only take the reentrant lock this
-    // layer must never take.
+    // Nothing to flush: the layer's one sink is its log, written unbuffered.
+    // `std::io::stdout`/`stderr` would only take the reentrant lock this layer must never take.
     std::process::exit(EXIT_FAILURE);
 }
 
