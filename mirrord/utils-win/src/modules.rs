@@ -485,6 +485,10 @@ pub static SECURITY_VENDORS: &[SecurityVendor] = &[
         needles: &["fireeye", "mandiant", "xagt"],
     },
     SecurityVendor {
+        name: "Forcepoint / Websense",
+        needles: &["forcepoint", "websense"],
+    },
+    SecurityVendor {
         name: "Webroot",
         needles: &["webroot", "wrsa"],
     },
@@ -651,6 +655,18 @@ mod tests {
         assert_eq!(
             match_vendor("driver.sys", Some("Sophos Ltd")),
             Some("Sophos")
+        );
+    }
+
+    #[test]
+    fn match_vendor_by_forcepoint_brand_aliases() {
+        assert_eq!(
+            match_vendor("vendor.dll", Some("Forcepoint")),
+            Some("Forcepoint / Websense")
+        );
+        assert_eq!(
+            match_vendor("vendor.dll", Some("Websense")),
+            Some("Forcepoint / Websense")
         );
     }
 
