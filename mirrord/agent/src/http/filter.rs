@@ -291,6 +291,15 @@ impl HttpFilter {
             _ => false,
         }
     }
+
+    /// Whether a [`Self::matches`] can `await`.
+    pub fn is_async(&self) -> bool {
+        match self {
+            HttpFilter::Composite { filters, .. } => filters.iter().any(HttpFilter::is_async),
+            HttpFilter::HeaderJq { .. } => true,
+            _ => false,
+        }
+    }
 }
 
 /// [`HeaderMap`] entries formatted like `k: v` (format expected by
