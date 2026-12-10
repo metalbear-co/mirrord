@@ -69,7 +69,7 @@ runs:
       uses: metalbear-co/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
       with:
         disk-cache: false
-        bazelisk-version: 1.30.0
+        bazelisk-version: 1.31.0
         bazelisk-cache: true
         repository-cache: |
           - MODULE.bazel

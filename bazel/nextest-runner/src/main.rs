@@ -270,8 +270,10 @@ fn main() -> anyhow::Result<ExitCode> {
 
     let mut command = Command::new(startable_program(nextest.clone()));
 
+    // Scenario coverage checks list the tests using the same binaries and metadata as a run.
+    let list = env::var_os("NEXTEST_LIST").is_some();
     command
-        .args(["nextest", "run"])
+        .args(["nextest", if list { "list" } else { "run" }])
         .arg("--cargo-metadata")
         .arg(&cargo_metadata)
         .arg("--binaries-metadata")
@@ -308,7 +310,7 @@ fn main() -> anyhow::Result<ExitCode> {
     }
 
     // Without Bazel's `--test_runner_fail_fast`, nextest's default applies, which also fails fast.
-    if env::var("TESTBRIDGE_TEST_RUNNER_FAIL_FAST").as_deref() == Ok("1") {
+    if !list && env::var("TESTBRIDGE_TEST_RUNNER_FAIL_FAST").as_deref() == Ok("1") {
         command.arg("--fail-fast");
     }
 
@@ -350,22 +352,22 @@ fn main() -> anyhow::Result<ExitCode> {
         .status()
         .with_context(|| format!("can't run {}", nextest.display()))?;
 
-    // The store holds no other XML file, so this finds nextest's report whatever
-    // `.config/nextest.toml` names it.
-    let report = WalkDir::new(&store)
-        .into_iter()
-        .filter_map(Result::ok)
-        .find(|entry| {
-            entry.file_type().is_file()
-                && entry
-                    .path()
-                    .extension()
-                    .is_some_and(|extension| extension == "xml")
-        });
-
     // Bazel keeps the file at `XML_OUTPUT_FILE` as the target's `test.xml`, and otherwise writes
     // one with a single test case for the whole target.
-    if let (Some(xml_output), Some(report)) = (env::var_os("XML_OUTPUT_FILE"), report) {
+    if !list
+        && let Some(xml_output) = env::var_os("XML_OUTPUT_FILE")
+        // The store holds no other XML file, so this finds nextest's report under any name.
+        && let Some(report) = WalkDir::new(&store)
+            .into_iter()
+            .filter_map(Result::ok)
+            .find(|entry| {
+                entry.file_type().is_file()
+                    && entry
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension == "xml")
+            })
+    {
         fs::copy(report.path(), &xml_output).with_context(|| {
             format!(
                 "can't copy {} to {}",
