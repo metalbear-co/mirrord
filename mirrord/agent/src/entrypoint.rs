@@ -1052,12 +1052,7 @@ async fn check_leftover_rules(
 /// starts background tasks and listens for client connections.
 #[tracing::instrument(level = Level::TRACE, ret, err)]
 async fn start_agent(args: Args) -> AgentResult<()> {
-    if let Some(error) = crate::http::filter::jq_sandbox_error() {
-        warn!(
-            error = %Report::new(error),
-            "Failed to start the jq sandbox, `header_jq` filters will be refused"
-        );
-    }
+    crate::http::filter::warn_if_jq_sandbox_failed();
 
     let listener = {
         // Prefer a dual-stack IPv6 socket so both IPv4 and IPv6 clients can connect.
@@ -1439,6 +1434,7 @@ async fn start_control_plane(
 /// `sessions-manager <-> workload companion <-> remote layer`
 #[tracing::instrument(level = Level::TRACE, ret, err)]
 async fn start_agent_workload_companion(args: Args) -> AgentResult<()> {
+    crate::http::filter::warn_if_jq_sandbox_failed();
     let mut state = State::new(&args).await?;
     let cancellation_token = CancellationToken::new();
 
@@ -1751,7 +1747,7 @@ async fn start_iptable_guard(args: Args) -> AgentResult<()> {
     result
 }
 
-/// Whether this process is the one that serves clients: a targetless agent, or the child that
+/// Whether this process runs [`start_agent`]: a targetless agent, or the child that
 /// [`start_iptable_guard`] starts.
 pub fn serves_clients(args: &Args) -> bool {
     args.mode.is_targetless() || std::env::var(CHILD_PROCESS_ENV).is_ok()

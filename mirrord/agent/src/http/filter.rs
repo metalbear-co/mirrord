@@ -12,6 +12,7 @@ use http::HeaderMap;
 use hyper::http::request::Parts;
 use mirrord_agent_env::envs::JAQ_TIME_LIMIT;
 use mirrord_jaq::sandbox::{self, Config, Filter, Sandbox};
+use mirrord_nightly_polyfill::error::Report;
 use mirrord_protocol::tcp::HttpMethodFilter;
 use serde_json::Value;
 use serde_json_path::JsonPath;
@@ -47,9 +48,15 @@ static JQ_TIME_LIMIT: LazyLock<Duration> = LazyLock::new(|| {
     Duration::from_secs(JAQ_TIME_LIMIT.try_from_env().ok().flatten().unwrap_or(1))
 });
 
-/// Why the [`JQ_SANDBOX`] could not be started, if it could not.
-pub fn jq_sandbox_error() -> Option<&'static io::Error> {
-    JQ_SANDBOX.get()?.as_ref().err().map(AsRef::as_ref)
+/// Logs why the [`JQ_SANDBOX`] could not be started, if it could not, so the agent's log says why
+/// it refuses `header_jq` filters before any client asks for one.
+pub fn warn_if_jq_sandbox_failed() {
+    if let Some(Err(error)) = JQ_SANDBOX.get() {
+        tracing::warn!(
+            error = %Report::new(error.as_ref()),
+            "Failed to start the jq sandbox, `header_jq` filters will be refused"
+        );
+    }
 }
 
 /// Currently supported filtering criterias.
