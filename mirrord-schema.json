@@ -590,7 +590,7 @@
         },
         "jaq_time_limit": {
           "title": "agent.jaq_time_limit {#agent-jaq_time_limit}",
-          "description": "How long, in seconds, the agent waits for a `header_jq` HTTP filter to answer for a header\nbefore it stops the filter and treats the header as not matching. Defaults to 1.\n\nRegardless of this limit, a filter is stopped once it has used 250 milliseconds of CPU\ntime.",
+          "description": "How long, in seconds, the agent spends on a `header_jq` HTTP filter for one request, all\nits headers together, before it stops the filter and treats the request as not matching.\nDefaults to 1.\n\nRegardless of this limit, a filter is stopped once it has used 250 milliseconds of CPU\ntime on one header.",
           "type": [
             "integer",
             "null"

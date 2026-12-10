@@ -3,7 +3,7 @@ use std::{
     io::{self, Read},
     num::NonZeroU64,
     ops::Not,
-    sync::{Arc, OnceLock},
+    sync::{Arc, LazyLock, OnceLock},
     time::Duration,
 };
 
@@ -34,14 +34,18 @@ const JQ_WORKER_MEMORY: NonZeroU64 = NonZeroU64::new(16 << 20).unwrap();
 /// Must be called before the process starts its first thread, so before the tokio runtime is
 /// built. See [`Sandbox::new`].
 pub fn start_jq_sandbox() {
-    let wall_time = JAQ_TIME_LIMIT.try_from_env().ok().flatten().unwrap_or(1);
     let config = Config {
-        wall_time: Duration::from_secs(wall_time),
+        wall_time: *JQ_TIME_LIMIT,
         memory: JQ_WORKER_MEMORY,
         ..Config::default()
     };
     let _ = JQ_SANDBOX.set(Sandbox::new(config).map_err(Arc::new));
 }
+
+/// `agent.jaq_time_limit`: how long a [`HttpFilter::HeaderJq`] filter may take on one request.
+static JQ_TIME_LIMIT: LazyLock<Duration> = LazyLock::new(|| {
+    Duration::from_secs(JAQ_TIME_LIMIT.try_from_env().ok().flatten().unwrap_or(1))
+});
 
 /// Why the [`JQ_SANDBOX`] could not be started, if it could not.
 pub fn jq_sandbox_error() -> Option<&'static io::Error> {
@@ -241,27 +245,41 @@ impl HttpFilter {
                     .extensions
                     .get_or_insert_with(|| NormalizedHeaders::from_headers(&parts.headers));
 
-                for header in headers.0.iter() {
-                    let verdict = match sandbox.input(header) {
-                        Ok(input) => sandbox.evaluate(filter, &input).await,
-                        Err(error) => Err(error),
-                    };
-                    match verdict {
-                        Ok(true) => return true,
-                        Ok(false) => {}
-                        Err(error) => {
-                            // Only the name: the value can be a secret, such as an
-                            // `Authorization` token, in a request that isn't even mirrored or
-                            // stolen.
-                            let name = header
-                                .split_once(':')
-                                .map_or(header.as_str(), |(name, _)| name);
-                            tracing::warn!(%error, header = name, ?filter, "failed to run jq filter");
+                let any_header_matches = async {
+                    for header in headers.0.iter() {
+                        let verdict = match sandbox.input(header) {
+                            Ok(input) => sandbox.evaluate(filter, &input).await,
+                            Err(error) => Err(error),
+                        };
+                        match verdict {
+                            Ok(true) => return true,
+                            Ok(false) => {}
+                            Err(error) => {
+                                // Only the name: the value can be a secret, such as an
+                                // `Authorization` token, in a request that isn't even mirrored
+                                // or stolen.
+                                let name = header
+                                    .split_once(':')
+                                    .map_or(header.as_str(), |(name, _)| name);
+                                tracing::warn!(%error, header = name, ?filter, "failed to run jq filter");
+                            }
                         }
                     }
+                    false
+                };
+                let time_limit = *JQ_TIME_LIMIT;
+                // Dropping an evaluation that is still running kills its worker.
+                match tokio::time::timeout(time_limit, any_header_matches).await {
+                    Ok(matched) => matched,
+                    Err(_) => {
+                        tracing::warn!(
+                            ?time_limit,
+                            ?filter,
+                            "jq filter ran past its time limit on a request, which does not match"
+                        );
+                        false
+                    }
                 }
-
-                false
             }
         }
     }

@@ -559,11 +559,12 @@ pub struct AgentConfig {
 
     /// ### agent.jaq_time_limit {#agent-jaq_time_limit}
     ///
-    /// How long, in seconds, the agent waits for a `header_jq` HTTP filter to answer for a header
-    /// before it stops the filter and treats the header as not matching. Defaults to 1.
+    /// How long, in seconds, the agent spends on a `header_jq` HTTP filter for one request, all
+    /// its headers together, before it stops the filter and treats the request as not matching.
+    /// Defaults to 1.
     ///
     /// Regardless of this limit, a filter is stopped once it has used 250 milliseconds of CPU
-    /// time.
+    /// time on one header.
     #[config(default = 1)]
     pub jaq_time_limit: u64,
 
