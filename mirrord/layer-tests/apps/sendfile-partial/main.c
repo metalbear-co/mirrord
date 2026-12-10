@@ -9,10 +9,13 @@
 #include <unistd.h>
 
 #ifdef __linux__
+#include <sys/eventfd.h>
 #include <sys/sendfile.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
 #endif
 
-/// Writes a source file twice the size of a pipe, then `sendfile`s it into a non-blocking pipe
+/// Writes a remote source file twice the size of a pipe, then `sendfile`s it into a non-blocking pipe
 /// that has room for less than what is asked:
 ///
 /// 1. With an offset, into a pipe with one free page. Checks that one page is sent, `*offset`
@@ -26,7 +29,8 @@
 ///
 /// The pipe is filled one page at a time, so freeing one page leaves exactly one page of room.
 /// Only Linux accepts a pipe as the `sendfile` output, so elsewhere the app does nothing.
-static const char *SOURCE_PATH = "/tmp/sendfile_partial_source";
+static const char *SOURCE_PATH = "/sendfile_partial_source";
+static const char *DESTINATION_PATH = "/sendfile_partial_destination";
 
 #ifdef __linux__
 
@@ -34,12 +38,17 @@ static size_t page;
 static size_t source_size;
 static unsigned char *source_data;
 
-static void fill_pipe(int pipe_write, unsigned char *chunk)
+static size_t fill_pipe(int pipe_write, unsigned char *chunk)
 {
-  while (write(pipe_write, chunk, page) > 0)
+  size_t pages = 0;
+  ssize_t written;
+  while ((written = write(pipe_write, chunk, page)) > 0)
   {
+    assert(written == (ssize_t)page);
+    pages++;
   }
   assert(errno == EAGAIN);
+  return pages;
 }
 
 static void drain_pipe(int pipe_read, unsigned char *chunk)
@@ -50,13 +59,14 @@ static void drain_pipe(int pipe_read, unsigned char *chunk)
   assert(errno == EAGAIN);
 }
 
-/// Leaves the pipe with exactly one free page.
-static void fill_pipe_but_one_page(int pipe_read, int pipe_write, unsigned char *chunk)
+/// Leaves one free pipe slot and returns the number of filler pages still in the pipe.
+static size_t fill_pipe_but_one_page(int pipe_read, int pipe_write, unsigned char *chunk)
 {
   drain_pipe(pipe_read, chunk);
-  fill_pipe(pipe_write, chunk);
+  size_t pages = fill_pipe(pipe_write, chunk);
   ssize_t read_size = read(pipe_read, chunk, page);
   assert(read_size == (ssize_t)page);
+  return pages - 1;
 }
 
 static void partial_write_with_offset(int source, int pipe_read, int pipe_write, unsigned char *chunk)
@@ -166,6 +176,109 @@ static void copy_whole_file(int source, int pipe_read, int pipe_write, unsigned 
   free(received);
 }
 
+static void partial_socket_to_pipe(int pipe_read, int pipe_write, unsigned char *chunk)
+{
+  // Linux versions without socket-to-pipe sendfile support return EINVAL without consuming input.
+  // Use the system call directly to determine what libc should do on this kernel.
+  int reference[2];
+  int socketpair_result = socketpair(AF_UNIX, SOCK_STREAM, 0, reference);
+  assert(socketpair_result == 0);
+  ssize_t written = write(reference[0], source_data, 2 * page);
+  assert(written == (ssize_t)(2 * page));
+  fill_pipe_but_one_page(pipe_read, pipe_write, chunk);
+  ssize_t reference_result = syscall(SYS_sendfile, pipe_write, reference[1], NULL, 2 * page);
+  int supported = reference_result >= 0;
+  assert(supported || (reference_result == -1 && errno == EINVAL));
+  close(reference[0]);
+  close(reference[1]);
+
+  int sockets[2];
+  socketpair_result = socketpair(AF_UNIX, SOCK_STREAM, 0, sockets);
+  assert(socketpair_result == 0);
+  // The first socket fragment can fill the free pipe slot with less than a page.
+  size_t first_chunk = page / 2;
+  size_t second_chunk = 2 * page - first_chunk;
+  written = write(sockets[0], source_data, first_chunk);
+  assert(written == (ssize_t)first_chunk);
+  written = write(sockets[0], source_data + first_chunk, second_chunk);
+  assert(written == (ssize_t)second_chunk);
+  close(sockets[0]);
+  size_t filler_pages = fill_pipe_but_one_page(pipe_read, pipe_write, chunk);
+
+  ssize_t result = sendfile(pipe_write, sockets[1], NULL, 2 * page);
+  if (supported)
+  {
+    assert(result > 0 && result < (ssize_t)(2 * page));
+  }
+  else
+  {
+    assert(result == -1 && errno == EINVAL);
+  }
+
+  unsigned char *received = malloc(2 * page);
+  assert(received != NULL);
+  for (size_t i = 0; i < filler_pages; i++)
+  {
+    ssize_t read_size = read(pipe_read, chunk, page);
+    assert(read_size == (ssize_t)page);
+  }
+  size_t sent = result > 0 ? (size_t)result : 0;
+  if (sent > 0)
+  {
+    ssize_t read_size = read(pipe_read, received, sent);
+    assert(read_size == (ssize_t)sent);
+  }
+  ssize_t read_size = read(pipe_read, chunk, 1);
+  assert(read_size == -1 && errno == EAGAIN);
+  size_t remaining = 2 * page - sent;
+  ssize_t received_size = recv(sockets[1], received + sent, remaining, MSG_WAITALL);
+  assert(received_size == (ssize_t)remaining);
+  received_size = recv(sockets[1], chunk, 1, MSG_DONTWAIT);
+  assert(received_size == 0);
+  int comparison = memcmp(received, source_data, 2 * page);
+  assert(comparison == 0);
+
+  free(received);
+  close(sockets[1]);
+}
+
+static void unseekable_input_to_remote_file(unsigned char *chunk)
+{
+  int destination = open(DESTINATION_PATH, O_WRONLY);
+  assert(destination >= 0);
+
+  int sockets[2];
+  int socketpair_result = socketpair(AF_UNIX, SOCK_STREAM, 0, sockets);
+  assert(socketpair_result == 0);
+  ssize_t written = write(sockets[0], source_data, page);
+  assert(written == (ssize_t)page);
+  close(sockets[0]);
+
+  ssize_t sent = sendfile(destination, sockets[1], NULL, 0);
+  assert(sent == 0);
+  sent = sendfile(destination, sockets[1], NULL, page);
+  assert(sent == -1);
+  ssize_t read_size = read(sockets[1], chunk, page);
+  assert(read_size == (ssize_t)page);
+  int comparison = memcmp(chunk, source_data, page);
+  assert(comparison == 0);
+
+  close(sockets[1]);
+
+  // eventfd can accept lseek without having a file position. Reading it clears its counter.
+  int event = eventfd(1, EFD_NONBLOCK);
+  assert(event >= 0);
+  sent = sendfile(destination, event, NULL, sizeof(eventfd_t));
+  assert(sent == -1);
+  eventfd_t counter = 0;
+  int read_result = eventfd_read(event, &counter);
+  assert(read_result == 0);
+  assert(counter == 1);
+  close(event);
+
+  close(destination);
+}
+
 int main()
 {
   page = (size_t)sysconf(_SC_PAGESIZE);
@@ -193,8 +306,6 @@ int main()
   assert(source >= 0);
   ssize_t written = write(source, source_data, source_size);
   assert(written == (ssize_t)source_size);
-  result = unlink(SOURCE_PATH);
-  assert(result == 0);
 
   unsigned char *chunk = malloc(page);
   assert(chunk != NULL);
@@ -205,6 +316,9 @@ int main()
   partial_write_without_offset(source, pipe_read, pipe_write, chunk);
   copy_whole_file(source, pipe_read, pipe_write, chunk, 1);
   copy_whole_file(source, pipe_read, pipe_write, chunk, 0);
+  close(source);
+  unseekable_input_to_remote_file(chunk);
+  partial_socket_to_pipe(pipe_read, pipe_write, chunk);
 
   free(chunk);
   free(source_data);
@@ -216,6 +330,7 @@ int main()
 int main()
 {
   (void)SOURCE_PATH;
+  (void)DESTINATION_PATH;
   return 0;
 }
 
