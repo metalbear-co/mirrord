@@ -17,6 +17,7 @@ use itertools::Itertools;
 use miette::Diagnostic;
 use mirrord_analytics::{AnalyticsReporter, ExecutionKind, ReportTarget, Reporter};
 use mirrord_config::{
+    LayerConfig,
     config::{ConfigContext, EnvKey},
     env_key::MIRRORD_ENV_KEY,
     feature::{
@@ -42,16 +43,16 @@ use mirrord_operator::{
 };
 use mirrord_progress::{Progress, ProgressTracker};
 use mirrord_up::{
-    AutoscaleOrigin, PreviewImageSource, PreviewRun, RequestOrigin, SkipReason, SubprocessCfg,
-    UpError, WorkloadSource, load_preview_up_config, preview_image_env,
+    AutoscaleOrigin, PreviewImageError, PreviewImageSource, PreviewRun, RequestOrigin, SkipReason,
+    SubprocessCfg, UpError, WorkloadSource, load_preview_up_config, preview_image_env,
 };
 
 use super::{
-    PreparedPreview, StopMode, create_preview_api,
-    error::{PreviewError, PreviewSyncError},
+    PreparedPreview, StopMode, SyncTask, TELEMETRY_ENV, create_preview_api,
+    error::{PreviewError, PreviewSyncError, failure_reason},
     load_manifests, manifest_sources, preview_branch_feature, preview_namespace, preview_stop,
-    report_local_feature_gate, sync,
-    sync::ServiceSync,
+    report_local_feature_gate,
+    sync::{self, ServiceAnalytics, ServiceSync},
     sync_task_error, target_namespace,
 };
 use crate::{
@@ -78,16 +79,23 @@ pub(super) async fn preview_up(
     watch: drain::Watch,
     user_data: &UserData,
 ) -> CliResult<()> {
-    // The `mirrord-up.yaml` that can turn telemetry off isn't read yet. Enabled until it is, so a
-    // run that fails to read it is still reported.
+    // Resolve only telemetry here. The services take their configuration from mirrord-up.yaml,
+    // and the telemetry setting also applies if that file fails to load.
+    let telemetry = LayerConfig::resolve(
+        &mut ConfigContext::default()
+            .strict_env(true)
+            .override_env_opt(TELEMETRY_ENV, std::env::var_os(TELEMETRY_ENV)),
+    )?
+    .telemetry;
     let mut analytics = AnalyticsReporter::for_event(
         ReportTarget::PreviewUp,
-        true,
+        telemetry,
         watch.clone(),
         user_data.machine_id(),
     );
 
     analytics.get_mut().add("sync", run == PreviewRun::Sync);
+    analytics.get_mut().add("watch", watch_files);
 
     let result = run_preview_up(
         common,
@@ -160,12 +168,25 @@ async fn run_preview_up(
         result => result?,
     };
     up_config.default_context(GlobalConfig::load().await.kube_context().map(Arc::from));
-    analytics.enabled = up_config.telemetry_enabled();
+    analytics.enabled &= up_config.telemetry_enabled();
 
-    let mut images =
-        up_config.select_preview_images(&args.image, &ConfigContext::default(), run)?;
+    let mut images = up_config
+        .select_preview_images(&args.image, &ConfigContext::default(), run)
+        .inspect_err(|error| {
+            if matches!(error, PreviewImageError::NothingToSync) {
+                analytics.get_mut().add("sync_services", 0u32);
+            }
+        })?;
     let analytics_data = analytics.get_mut();
     analytics_data.add("services_previewed", up_config.services.len());
+    analytics_data.add(
+        "sync_services",
+        if run == PreviewRun::Sync {
+            up_config.services.len()
+        } else {
+            0
+        },
+    );
     analytics_data.add("services_skipped", images.skipped.len());
     for (property, source) in [
         ("images_from_flag", PreviewImageSource::Flag),
@@ -215,7 +236,9 @@ async fn run_preview_up(
     services.sort_by(|a, b| a.service_name.cmp(&b.service_name));
 
     let args = &args;
-    let prepared = join_all(services.into_iter().map(|service| {
+    let telemetry = analytics.enabled;
+    let prepared = join_all(services.into_iter().map(|mut service| {
+        service.config.telemetry &= telemetry;
         let name = service.service_name.clone();
         let progress = progress.subtask(&name).prefixed(&name);
         let watch = watch.clone();
@@ -327,20 +350,30 @@ async fn run_preview_up(
         return Err(PreviewError::UpInvalid(failed).into());
     }
 
+    let collect_sync_analytics = analytics.enabled && run == PreviewRun::Sync;
     let started = join_all(ready_to_start.into_iter().map(|mut service| async move {
+        let mut sync_analytics = (collect_sync_analytics
+            && service.preview.layer_config.telemetry
+            && service.preview.sync.is_some())
+        .then(ServiceAnalytics::default);
         let result = service
             .preview
-            .start(watch_files, &mut service.progress)
+            .start(watch_files, &mut service.progress, sync_analytics.as_mut())
             .await;
-        (service.name, service.progress, result)
+        if let (Some(analytics), Err(error)) = (&mut sync_analytics, &result) {
+            analytics.start_failure = Some(failure_reason(error));
+        }
+        (service.name, service.progress, result, sync_analytics)
     }))
     .await;
 
     let mut syncs = Vec::new();
-    for (name, mut service_progress, result) in started {
+    let mut sync_services = Vec::new();
+    for (name, mut service_progress, result, sync_analytics) in started {
+        sync_services.extend(sync_analytics);
         match result {
             Ok((summary, sync_task)) => {
-                syncs.extend(sync_task.map(|sync_task| (name.clone(), sync_task)));
+                syncs.extend(sync_task.map(|sync_task| (name, sync_task)));
                 summary.report(&service_progress);
                 summary.report_scaling(&service_progress, "`preview.autoscale` in mirrord-up.yaml");
                 service_progress.success(Some(if summary.idle {
@@ -357,28 +390,53 @@ async fn run_preview_up(
     }
 
     analytics.get_mut().add("services_failed", failed.len());
-    if failed.is_empty().not() {
+    let result = if failed.is_empty().not() {
+        drop(syncs);
         progress.failure(Some("some preview environments failed to start"));
-        return Err(match run {
+        Err(match run {
             PreviewRun::Up => PreviewError::UpFailed(failed),
             PreviewRun::Sync => PreviewError::Sync(PreviewSyncError::StartFailed(failed)),
         }
-        .into());
-    }
-
-    if watch_files.not() || syncs.is_empty() {
+        .into())
+    } else if !watch_files || syncs.is_empty() {
+        drop(syncs);
         progress.success(Some("preview environments are up"));
-        return Ok(());
+        Ok(())
+    } else {
+        watch_services(syncs, &mut progress).await
+    };
+
+    if collect_sync_analytics {
+        let data = analytics.get_mut();
+        if watch_files {
+            data.add(
+                "push_count",
+                sync_services
+                    .iter()
+                    .map(ServiceAnalytics::push_count)
+                    .sum::<u64>(),
+            );
+        }
+        data.add(
+            "sync_service_results",
+            sync_services.iter().map(Into::into).collect::<Vec<_>>(),
+        );
     }
 
+    result
+}
+
+/// Watches until Ctrl-C, a sync fails, or every sync stops because its session was deleted or
+/// taken over. Dropping the remaining handles stops their sync tasks.
+async fn watch_services(
+    syncs: Vec<(Arc<str>, SyncTask)>,
+    progress: &mut ProgressTracker,
+) -> CliResult<()> {
     progress.info("watching the `sync` directories for changes, press Ctrl-C to stop");
-    // A sync only ends when it fails, when another CLI takes it over, or when its session is
-    // deleted, and the last two stop only that service's sync. The first failure stops the others
-    // and fails the run: dropping a sync's task stops it.
-    let watches = try_join_all(syncs.into_iter().map(|(name, sync_task)| {
+    let watches = try_join_all(syncs.into_iter().map(|(name, task)| {
         let mut sync_progress = progress.subtask("watching for changes").prefixed(&name);
         async move {
-            match sync_task.await {
+            match task.await {
                 Ok(CliError::Preview(PreviewError::Sync(PreviewSyncError::Replaced))) => {
                     sync_progress.success(Some(&format!(
                         "{}, so this one stopped and left the preview environment as it is",

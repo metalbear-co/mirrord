@@ -666,7 +666,7 @@ async fn a_failed_push_is_retried_once_unless_it_would_repeat() {
     write(local.path(), "app.js", "v1");
     let io = || RejectReason::Io("disk error".to_owned());
 
-    let (sync, mut operators, _activity) = start(vec![entry(local.path())], false);
+    let (sync, mut operators, activity) = start(vec![entry(local.path())], false);
     for attempt in 0..2 {
         let mut operator = next_connection(&mut operators).await;
         operator
@@ -691,11 +691,15 @@ async fn a_failed_push_is_retried_once_unless_it_would_repeat() {
                 super::with_causes(&error).contains("disk error"),
                 "{error:?}"
             );
+            assert_eq!(
+                activity.borrow().push_failures,
+                BTreeMap::from([("volume_io", 2)])
+            );
             break;
         }
     }
 
-    let (sync, mut operators, _activity) = start(vec![entry(local.path())], false);
+    let (sync, mut operators, activity) = start(vec![entry(local.path())], false);
     let mut operator = next_connection(&mut operators).await;
     operator
         .send(SyncFrame::Paired {
@@ -721,6 +725,10 @@ async fn a_failed_push_is_retried_once_unless_it_would_repeat() {
     assert!(
         operators.try_recv().is_err(),
         "the CLI connected again after a rejection that would repeat"
+    );
+    assert_eq!(
+        activity.borrow().push_failures,
+        BTreeMap::from([("file_conflict", 1)])
     );
 }
 
@@ -793,6 +801,7 @@ async fn the_activity_reports_busy_work_and_counts_progress() {
         }
     };
     assert_eq!(pushed.first_push, Some(1));
+    assert_eq!(pushed.applied_pushes, 1);
     assert!(pushed.busy.not());
 
     let preparing = SupervisorReport {

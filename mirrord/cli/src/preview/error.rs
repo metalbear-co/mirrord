@@ -4,7 +4,7 @@ use miette::Diagnostic;
 use mirrord_operator::{
     client::preview_sync::PreviewSyncError as PreviewSyncConnectionError,
     crd::preview::{PreviewPodLogs, PreviewSyncConfigError},
-    sync::UnpairReason,
+    sync::{RejectReason, UnpairReason},
 };
 use mirrord_up::{PreviewImageError, UpError};
 use thiserror::Error;
@@ -424,6 +424,54 @@ impl From<PreviewSyncConnectionError> for CliError {
 impl From<PreviewSyncConfigError> for CliError {
     fn from(error: PreviewSyncConfigError) -> Self {
         PreviewSyncError::ConfigInvalid(error).into()
+    }
+}
+
+/// Failure category for telemetry. Error messages can contain project paths or pod output.
+pub(super) fn failure_reason(error: &CliError) -> &'static str {
+    let CliError::Preview(error) = error else {
+        return "other_start_error";
+    };
+    match error {
+        PreviewError::SessionFailed { .. } => "session_failed",
+        PreviewError::SessionRejected(_) => "session_create_rejected",
+        PreviewError::SessionDeleted => "session_deleted",
+        PreviewError::Timeout { .. } => "start_timeout",
+        PreviewError::WatchFailed(_) => "status_watch",
+        PreviewError::DeleteFailed { .. } => "delete_previous_session",
+        PreviewError::SecretMountFailed(_) => "secret_mount",
+        PreviewError::Sync(error) => match error {
+            PreviewSyncError::ReadFailed { .. } => "local_read",
+            PreviewSyncError::WatchFailed { .. } | PreviewSyncError::WatchInitFailed(_) => {
+                "file_watch"
+            }
+            PreviewSyncError::PrepareFailed => "prepare_failed",
+            PreviewSyncError::Replaced => "sync_replaced",
+            PreviewSyncError::Paused { .. } => "preview_paused",
+            PreviewSyncError::NotReady { .. } => "start_timeout",
+            PreviewSyncError::TaskFailed(_) => "sync_task_failed",
+            PreviewSyncError::Connection(error) => match error.as_ref() {
+                PreviewSyncConnectionError::Rejected(reason) => match reason {
+                    RejectReason::StaleBase => "stale_base",
+                    RejectReason::NotReady => "sidecar_not_ready",
+                    RejectReason::Invalid(_) => "invalid_push",
+                    RejectReason::Conflict(_) => "file_conflict",
+                    RejectReason::Space => "volume_full",
+                    RejectReason::Limit(_) => "push_limit",
+                    RejectReason::Io(_) => "volume_io",
+                },
+                PreviewSyncConnectionError::WebSocket(_) | PreviewSyncConnectionError::Closed => {
+                    "sync_connection"
+                }
+                PreviewSyncConnectionError::Decode(_)
+                | PreviewSyncConnectionError::Unexpected(_) => "sync_protocol",
+                PreviewSyncConnectionError::Operator(_) => "operator_stopped_sync",
+                PreviewSyncConnectionError::Unpaired(_) => "unpaired",
+                PreviewSyncConnectionError::RulesTooLarge(_) => "ignore_rules_limit",
+            },
+            _ => "other_start_error",
+        },
+        _ => "other_start_error",
     }
 }
 

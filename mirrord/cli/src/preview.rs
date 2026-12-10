@@ -33,7 +33,7 @@ use kube::{
     },
 };
 use mirrord_analytics::{
-    AnalyticsReporter, ExecutionKind,
+    AnalyticsReporter, ExecutionKind, SanitizedString,
     preview::{PreviewEvent, PreviewEventKind},
 };
 use mirrord_config::{
@@ -197,7 +197,7 @@ async fn preview_start(
         analytics,
     )
     .await?
-    .start(false, &mut progress)
+    .start(false, &mut progress, None)
     .await?;
 
     progress.success(Some("preview environment created successfully"));
@@ -808,12 +808,13 @@ impl PreparedPreview {
     /// it to be ready. A session with `sync` and no image of its own reuses the live session under
     /// the same key and target when its spec is the same (see [`reusable_session`]). Once a
     /// session with `sync` is ready, its sync has pushed the local code, and the preview pod is
-    /// done with that push. With `watch_files`, also returns the sync's task, which
-    /// keeps pushing the changes; without it, the sync stops once the session is ready.
+    /// done with that push. The caller keeps the sync task alive until the run ends, so the
+    /// operator can tell when the CLI stops syncing the preview.
     async fn start(
         self,
         watch_files: bool,
         progress: &mut ProgressTracker,
+        mut sync_analytics: Option<&mut sync::ServiceAnalytics>,
     ) -> CliResult<(PreviewSummary, Option<SyncTask>)> {
         let Self {
             mut layer_config,
@@ -827,6 +828,13 @@ impl PreparedPreview {
             mut spec,
             sync,
         } = self;
+
+        if let Some(analytics) = &mut sync_analytics
+            && let Some(fingerprint) = operator_api.operator().spec.license.fingerprint.as_deref()
+        {
+            analytics.preview_key_identifier =
+                Some(SanitizedString::for_session_key(&spec.key, fingerprint));
+        }
 
         // Read before `spec` goes to the operator.
         let autoscale_requested = spec.autoscale.is_some();
@@ -1009,6 +1017,14 @@ impl PreparedPreview {
             }
         };
         let session_name = session.name_any();
+        if let Some(analytics) = &mut sync_analytics {
+            analytics.reused = Some(!created);
+            analytics.preview_id = session
+                .metadata
+                .uid
+                .as_deref()
+                .and_then(|uid| uid.parse().ok());
+        }
 
         let Started {
             share_host,
@@ -1025,6 +1041,7 @@ impl PreparedPreview {
             watch_files,
             Duration::from_secs(layer_config.feature.preview.creation_timeout_secs),
             progress,
+            sync_analytics,
         )
         .await?;
 
@@ -1095,7 +1112,7 @@ struct Started {
     /// How the operator resolved the session's scaling, when it reports it.
     autoscaling: Option<PreviewAutoscalingStatus>,
 
-    /// With `watch_files`, the task of the session's sync, which keeps pushing the changes.
+    /// The session's sync task, which stays connected until the run ends.
     sync_task: Option<SyncTask>,
 }
 
@@ -1117,6 +1134,7 @@ async fn wait_until_started(
     watch_files: bool,
     creation_timeout: Duration,
     progress: &mut ProgressTracker,
+    sync_analytics: Option<&mut sync::ServiceAnalytics>,
 ) -> CliResult<Started> {
     let mut subtask = progress.subtask("waiting for preview to be ready");
 
@@ -1178,6 +1196,9 @@ async fn wait_until_started(
                 Ok(driver) => driver,
                 Err(error) => return Err(fail(error, &mut subtask).await),
             };
+            if let Some(analytics) = sync_analytics {
+                analytics.activity = Some(activity.clone());
+            }
             let api = api.clone();
             let client = client.clone();
             let (namespace, name) = (session_namespace.to_owned(), session_name.to_owned());
@@ -1203,19 +1224,20 @@ async fn wait_until_started(
         let first_push_handled = match &mut activity {
             None => true,
             Some(activity) => {
-                let activity = activity.borrow_and_update().clone();
-                deadline.on_activity(&activity);
-                match activity.first_push {
-                    Some(first_push) if activity.handled >= Some(first_push) => {
-                        if activity.prepare_failed {
-                            return Err(
-                                fail(PreviewSyncError::PrepareFailed.into(), &mut subtask).await
-                            );
-                        }
-                        true
-                    }
-                    _ => false,
+                let (handled, prepare_failed) = {
+                    let activity = activity.borrow_and_update();
+                    deadline.on_activity(&activity);
+                    (
+                        activity
+                            .first_push
+                            .is_some_and(|first| activity.handled >= Some(first)),
+                        activity.prepare_failed,
+                    )
+                };
+                if handled && prepare_failed {
+                    return Err(fail(PreviewSyncError::PrepareFailed.into(), &mut subtask).await);
                 }
+                handled
             }
         };
         if first_push_handled && let Some(outcome) = started.take() {
@@ -1345,10 +1367,6 @@ async fn wait_until_started(
             }
         }
     };
-
-    // Without `--watch`, nothing needs the sync once the session is ready, and dropping the
-    // task stops it.
-    let sync_task = sync_task.filter(|_| watch_files);
 
     subtask.success(Some(if idle {
         "preview session is idle (pods will boot on first traffic)"
@@ -2734,7 +2752,8 @@ fn label_session_target(label_target: &LabelTarget) -> SessionTarget {
 }
 
 /// Resolves the mirrord config of a `mirrord preview` command from `env_overrides` (the CLI
-/// flags) over the process environment. With `strict_env`, only `env_overrides` are read.
+/// flags) over the process environment. Strict loads read only the flags and
+/// [`STRICT_PREVIEW_ENVS`].
 async fn load_preview_config(
     mut env_overrides: HashMap<&OsStr, Cow<'_, OsStr>>,
     strict_env: bool,
@@ -2743,7 +2762,7 @@ async fn load_preview_config(
     let mut subtask = progress.subtask("loading configuration");
 
     if strict_env {
-        keep_connection_envs(&mut env_overrides, |name| std::env::var_os(name));
+        keep_strict_preview_envs(&mut env_overrides, |name| std::env::var_os(name));
     }
     let mut cfg_context = ConfigContext::default()
         .override_envs(env_overrides)
@@ -2754,7 +2773,6 @@ async fn load_preview_config(
         .inspect_err(|_| {
             subtask.failure(None);
         })?;
-
     let result = config.verify_for_preview_env(&mut cfg_context);
     for warning in cfg_context.into_warnings() {
         subtask.warning(&warning);
@@ -2766,18 +2784,19 @@ async fn load_preview_config(
     Ok(config)
 }
 
-/// Variables a strict config load (`mirrord preview down`, `mirrord preview wake`) still takes
-/// from the environment. They decide only how the CLI reaches the operator, never what the
-/// command acts on, and under an operator login, which ignores the kubeconfig's TLS settings,
-/// they are the only way to accept the operator's certificate.
-const CONNECTION_ENVS: [&str; 1] = ["MIRRORD_ACCEPT_INVALID_CERTIFICATES"];
+const TELEMETRY_ENV: &str = "MIRRORD_TELEMETRY";
 
-/// Adds each of [`CONNECTION_ENVS`] that `lookup` finds to `overrides`, unless the command set it.
-fn keep_connection_envs(
+/// The settings that `mirrord preview down` and `mirrord preview wake` still read from the
+/// environment. Under an operator login, the TLS option is the only way to accept the operator's
+/// certificate because the login ignores the kubeconfig's TLS settings.
+const STRICT_PREVIEW_ENVS: [&str; 2] = ["MIRRORD_ACCEPT_INVALID_CERTIFICATES", TELEMETRY_ENV];
+
+/// Adds each of [`STRICT_PREVIEW_ENVS`] that `lookup` finds to `overrides`, unless the command set it.
+fn keep_strict_preview_envs(
     overrides: &mut HashMap<&OsStr, Cow<'_, OsStr>>,
     lookup: impl Fn(&str) -> Option<OsString>,
 ) {
-    for name in CONNECTION_ENVS {
+    for name in STRICT_PREVIEW_ENVS {
         if let Some(value) = lookup(name) {
             overrides
                 .entry(OsStr::new(name))
@@ -3418,33 +3437,37 @@ mod tests {
         }
     }
 
-    /// `mirrord preview down` and `wake` read no mirrord config from the environment, but still
-    /// accept the operator's certificate when `MIRRORD_ACCEPT_INVALID_CERTIFICATES` says so: under
-    /// an operator login nothing else can. A value the command set itself wins, and no other
-    /// variable comes through.
+    /// `mirrord preview down` and `wake` let the environment control TLS and telemetry
+    /// without letting it select a target. A value the command sets takes precedence.
     #[test]
-    fn strict_loads_keep_only_the_connection_envs() {
-        let env = |name: &str| {
-            matches!(
-                name,
-                "MIRRORD_ACCEPT_INVALID_CERTIFICATES" | "MIRRORD_TARGET"
-            )
-            .then(|| OsString::from("true"))
+    fn strict_loads_keep_tls_and_telemetry() {
+        let env = |name: &str| match name {
+            "MIRRORD_ACCEPT_INVALID_CERTIFICATES" => Some(OsString::from("true")),
+            TELEMETRY_ENV => Some(OsString::from("false")),
+            "MIRRORD_TARGET" => Some(OsString::from("deployment/app")),
+            _ => None,
         };
 
         let mut overrides = HashMap::new();
-        keep_connection_envs(&mut overrides, env);
+        keep_strict_preview_envs(&mut overrides, env);
         assert_eq!(
             overrides.get(OsStr::new("MIRRORD_ACCEPT_INVALID_CERTIFICATES")),
             Some(&Cow::Owned(OsString::from("true")))
         );
         assert!(!overrides.contains_key(OsStr::new("MIRRORD_TARGET")));
+        let config = LayerConfig::resolve(
+            &mut ConfigContext::default()
+                .override_envs(overrides)
+                .strict_env(true),
+        )
+        .unwrap();
+        assert!(!config.telemetry);
 
         let mut set_by_command = HashMap::from([(
             OsStr::new("MIRRORD_ACCEPT_INVALID_CERTIFICATES"),
             Cow::Borrowed(OsStr::new("false")),
         )]);
-        keep_connection_envs(&mut set_by_command, env);
+        keep_strict_preview_envs(&mut set_by_command, env);
         assert_eq!(
             set_by_command.get(OsStr::new("MIRRORD_ACCEPT_INVALID_CERTIFICATES")),
             Some(&Cow::Borrowed(OsStr::new("false")))
