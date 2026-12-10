@@ -10,7 +10,7 @@ tags: ["enterprise"]
 
 Sandbox platforms such as E2B and Modal give AI agents an isolated sandbox to run the code they write. The sandbox holds whatever you put in it: the repo, its dependencies, its unit tests. Putting the whole architecture in there too isn't practical, so the sandbox doesn't have the APIs, queues, and databases the code talks to. The agent can check that the code builds and that unit tests pass, but not that the change works against the rest of the system.
 
-mirrord runs the code in the sandbox as if it were a pod of a service in your shared staging cluster, called the target. Its outgoing traffic reaches the real services through the cluster, and requests to the target that carry the agent's own session key are routed to the sandbox. The agent can then test its change end to end, while other developers and agents keep using staging as usual.
+mirrord runs the code in the sandbox as if it were a pod of a service in your shared staging cluster. That service is called the target. Its outgoing traffic reaches the real services through the cluster, and requests to the target that carry the agent's own session key are routed to the sandbox. The agent can then test its change end to end, while other developers and agents keep using staging as usual.
 
 This page holds the setup that all sandbox platforms share: the cluster access, the mirrord configuration, and a check script that runs in the sandbox, starts the service under mirrord, and confirms that requests with the agent's session key reach the sandbox while other requests still reach staging. Each specific platform page gives a Python script that creates a sandbox, starts a service under mirrord, sends one request through staging, checks the answer, and stops mirrord:
 
@@ -234,13 +234,12 @@ echo "The sandbox got the request with the key, and staging got the request with
 
 Each Python script reads these environment variables on your machine:
 
-- `SANDBOX_KUBECONFIG`: the path of the kubeconfig from [Give the sandboxes access to staging](#give-the-sandboxes-access-to-staging), for example `sandbox.kubeconfig`.
+- `SANDBOX_KUBECONFIG`: the path on your machine of the kubeconfig that you built in step 3 of [Give the sandboxes access to staging](#give-the-sandboxes-access-to-staging), for example `sandbox.kubeconfig` if you run the Python script from the directory where step 3 wrote it.
 - `MIRRORD_CI_API_KEY`: the CI API key from the same section.
 - `STAGING_URL`: the staging URL to send the request to, for example `https://orders.staging.example.com/health`.
 
 Each script also has these constants. Change them to match your service:
 
-- `MIRRORD_VERSION`: the mirrord release to install in the image. Use the same version for all sandboxes.
 - `APP_REPO`: the repository of the service. In an agent sandbox, the code is usually there already. Then remove the `git clone` step.
 - `APP_CMD`: the command that starts the service, for example `python3 app.py`.
 - `APP_PORT`: the port that the service listens on. It must be the port of the target container.
@@ -259,7 +258,7 @@ These limits apply on all platforms. Each platform page adds the limits of that 
 - **Each sandbox needs its own session key.** Sandboxes with different keys can target the same service at the same time. Sandboxes with the same key get each other's requests.
 - **The session ends with mirrord.** The session ends when the check script stops `mirrord up`, or when the platform stops the sandbox. Set the sandbox timeout longer than the tests.
 - **Nothing from the sandbox is deployed.** The staging target continues to serve all requests without the session key.
-- **Queues and databases need their own filters.** For queues and databases, use [queue splitting](../sharing-the-cluster/queue-splitting.md) and [DB branching](../sharing-the-cluster/db-branching.md) with the session key.
+- **Queues and databases are shared.** The service in the sandbox uses the same staging queues and databases as everyone else. That is fine when the change only serves HTTP requests and reads data. If the service consumes a queue, it competes with the staging service for the messages: use [queue splitting](../sharing-the-cluster/queue-splitting.md) so the sandbox gets only its own messages. If the change writes data or changes the schema, use [DB branching](../sharing-the-cluster/db-branching.md) so the sandbox works on its own copy of the database.
 
 ## Troubleshooting
 

@@ -59,7 +59,6 @@ import uuid
 
 import modal
 
-MIRRORD_VERSION = "3.288.0"
 APP_REPO = "https://github.com/your-org/orders-api.git"
 APP_CMD = "python3 app.py"
 APP_PORT = "8080"
@@ -71,7 +70,7 @@ image = (
     .apt_install("curl", "ca-certificates", "git")
     .run_commands(
         "curl -fsSL https://raw.githubusercontent.com/metalbear-co/mirrord/main/scripts/install.sh"
-        f" | MIRRORD_INSTALL_DIR=/usr/local/bin bash -s -- {MIRRORD_VERSION}"
+        " | MIRRORD_INSTALL_DIR=/usr/local/bin bash"
     )
 )
 
