@@ -16,7 +16,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mirrord_jaq::sandbox::{Config, Error, Filter, Limit, Sandbox};
+use mirrord_jaq::sandbox::{
+    Config, Error, Filter,
+    Limit::{self, CpuTime, Memory, Stack},
+    Sandbox,
+};
 use nix::{
     sys::{
         resource::{Resource, setrlimit},
@@ -362,8 +366,6 @@ async fn foreign_handles(sandbox: &Sandbox, other: &Sandbox) {
 /// Filters that, evaluated in-process, would hang a thread forever, exhaust the process's memory,
 /// or abort the process.
 async fn hostile_filters(sandbox: &Sandbox) {
-    use Limit::{CpuTime, Memory, Stack};
-
     // 7,000 nested parentheses: overflows the stack in the compiler, before anything runs.
     let nested = format!("{}1{}", "(".repeat(7000), ")".repeat(7000));
     let cases: &[(&str, &[Limit])] = &[

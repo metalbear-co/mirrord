@@ -28,6 +28,7 @@ static JQ_SANDBOX: OnceLock<Result<Sandbox, Arc<io::Error>>> = OnceLock::new();
 /// 16MiB heap memory of one jq worker. Small enough that both workers at their limit leave the agent
 /// room within its default 100Mi memory limit: running out of memory there kills the whole
 /// container, not only the worker.
+// `unwrap` on a constant that is not zero, checked when compiling.
 const JQ_WORKER_MEMORY: NonZeroU64 = NonZeroU64::new(16 << 20).unwrap();
 
 /// Starts the [`JQ_SANDBOX`].

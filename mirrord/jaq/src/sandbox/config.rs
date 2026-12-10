@@ -60,6 +60,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
+        // Every `unwrap` below is on a constant that is not zero.
         Self {
             workers: NonZeroUsize::new(2).unwrap(),
             cpu_time: Duration::from_millis(250),
