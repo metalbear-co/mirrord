@@ -101,7 +101,9 @@ def inputs: empty;
 /// Every definition a filter can call: jaq's library and [`COMPAT_DEFS`], minus
 /// [`DENIED_BUILTINS`].
 pub(crate) fn library_defs() -> impl Iterator<Item = jaq_core::load::parse::Def<&'static str>> {
-    let compat = jaq_core::load::parse(COMPAT_DEFS, |parser| parser.defs()).unwrap_or_default();
+    // `COMPAT_DEFS` is a constant, so this fails on every call or on none, and the tests call it.
+    let compat = jaq_core::load::parse(COMPAT_DEFS, |parser| parser.defs())
+        .expect("`COMPAT_DEFS` should parse");
     jaq_core::defs()
         .chain(jaq_std::defs())
         .chain(jaq_json::defs())
