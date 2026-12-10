@@ -19,7 +19,7 @@ use mirrord_up::UpConfig;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{data, ui::MIRRORD_SERVER_PORT_ENV_NAME};
+use crate::{config::DEFAULT_PREVIEW_CONFIG_FILE, data, ui::MIRRORD_SERVER_PORT_ENV_NAME};
 
 #[cfg(unix)]
 pub(crate) mod sender;
@@ -123,6 +123,10 @@ impl CommandReport {
         let reads_up_file = names
             .first()
             .is_some_and(|name| UP_FILE_COMMANDS.contains(name));
+        // `mirrord preview` takes a bare `-f` to mean its up file when this file is missing.
+        let config_file = config_file.filter(|path| {
+            !reads_up_file || path != Path::new(DEFAULT_PREVIEW_CONFIG_FILE) || path.exists()
+        });
 
         Some(Self {
             command,
