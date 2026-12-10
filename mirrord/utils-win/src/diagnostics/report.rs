@@ -41,6 +41,8 @@ use winapi::shared::{
 };
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
+use super::crash::REGISTERS_HEADER;
+
 /// Where to file a bug report.
 const GITHUB_NEW_ISSUE_URL: &str = "https://github.com/metalbear-co/mirrord/issues/new/choose";
 /// Where to reach the team directly.
@@ -384,18 +386,30 @@ fn dialog_subtitle(report: &CrashReport) -> String {
     subtitle
 }
 
-/// Builds the dialog's scrollable body: the friendly report first, then the full technical crash
-/// record (code, address, faulting module, stack) as an appendix at the bottom for whoever digs in.
+/// Builds the dialog's scrollable body: the friendly report first, then the technical crash record
+/// (code, address, faulting module, stack) as an appendix at the bottom for whoever digs in.
+///
+/// The record's register block stays in the file and the bundle only. People paste the dialog in
+/// public, and a register can hold application data, or a pointer to it.
 fn dialog_body(report: &CrashReport, report_text: &str) -> String {
     let mut body = String::from(report_text);
     if let Some(record) = report.record
         && let Ok(text) = std::fs::read_to_string(record)
     {
         body.push('\n');
-        body.push_str(text.trim_end());
+        body.push_str(without_registers(&text).trim_end());
         body.push('\n');
     }
     body
+}
+
+/// A crash record without its register block, which is its last part.
+fn without_registers(record: &str) -> &str {
+    let header = format!("\n{REGISTERS_HEADER}");
+    record
+        .find(&header)
+        .and_then(|start| record.get(..start))
+        .unwrap_or(record)
 }
 
 /// Builds the ancestry tree, drawn with box characters like the `tree` command.
@@ -1250,6 +1264,28 @@ mod tests {
     fn format_tree_survives_a_cycle() {
         let nodes = [node(20, 30, "a.exe"), node(30, 20, "b.exe")];
         let _ = format_tree(&report(Outcome::Crashed, &nodes, 10, "a.exe", 10));
+    }
+
+    /// The dialog is what people paste in public, so it shows the record's stack but not its
+    /// registers, which can hold application data. The file keeps them.
+    #[test]
+    fn the_dialog_shows_the_record_without_its_registers() {
+        let record = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/diagnostics/testdata/null-call.record.txt");
+        let nodes = [node(10, 0, "crasher.exe")];
+        let mut with_record = report(Outcome::Crashed, &nodes, 50, "crasher.exe", 10);
+        with_record.record = Some(record.as_path());
+
+        let body = dialog_body(&with_record, "the report");
+
+        assert!(
+            body.contains("crasher.exe+0x351a"),
+            "the stack is shown: {body}"
+        );
+        assert!(!body.contains(REGISTERS_HEADER), "{body}");
+        assert!(!body.contains("rdx="), "no register value: {body}");
+        let file = std::fs::read_to_string(&record).expect("the record file");
+        assert!(file.contains("rdx="), "the file keeps the registers");
     }
 
     #[test]
