@@ -5540,6 +5540,7 @@ dependencies = [
  "apple-codesign",
  "fancy-regex 0.14.0",
  "futures",
+ "http 1.5.0",
  "libc",
  "mirrord-command",
  "mirrord-config",

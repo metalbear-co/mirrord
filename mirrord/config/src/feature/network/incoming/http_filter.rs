@@ -101,9 +101,9 @@ use crate::{
 /// }
 /// ```
 ///
-/// A session started with [`share`](#root-share) steals a request that matches the filter above,
-/// or that carries the session key in `baggage` (see [`key`](#root-key)). The examples above
-/// describe the filter on its own.
+/// In mode `"steal"`, a session started with [`share`](#root-share) steals a request that matches
+/// the filter above, or that carries the session key in `baggage` (see [`key`](#root-key)). The
+/// examples above describe the filter on its own.
 #[derive(MirrordConfig, Default, PartialEq, Eq, Clone, Debug, Serialize, Deserialize)]
 #[config(map_to = "HttpFilterFileConfig", derive = "JsonSchema, Serialize")]
 #[cfg_attr(test, config(derive = "PartialEq, Eq"))]

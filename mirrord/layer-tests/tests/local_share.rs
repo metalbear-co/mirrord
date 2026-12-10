@@ -1,10 +1,20 @@
 #![cfg(target_os = "linux")]
 
-use std::{io::Write, ops::Not};
+use std::{io::Write, net::SocketAddr, ops::Not};
 
+use http::{HeaderMap, HeaderValue, Method, Version, header};
 use mirrord_config::{
     LayerConfig, LayerFileConfig,
     config::{ConfigContext, MirrordConfig},
+};
+use mirrord_layer_tests::*;
+use mirrord_protocol::{
+    ClientMessage, DaemonMessage,
+    tcp::{
+        ChunkedRequest, ChunkedRequestStartV2, ChunkedResponse, DaemonTcp, HttpRequestMetadata,
+        IncomingTrafficTransportType, InternalHttpBodyFrame, InternalHttpBodyNew,
+        InternalHttpRequest, LayerTcp, LayerTcpSteal,
+    },
 };
 
 /// The order of `feature.network.incoming.ports`, which picks the port the link opens, survives
@@ -77,9 +87,9 @@ async fn local_share_resolved_config_keeps_port_order() {
 /// `mirrord exec --share` refuses a config that a shared session can't use before it starts
 /// anything, and prints the reason as it is, without the generic config error around it.
 #[rstest::rstest]
-#[case::mirror(
-    "share = false\n[feature.network]\nincoming = 'mirror'\n",
-    "Can't share this session yet: share links need incoming mode 'steal'."
+#[case::off(
+    "share = false\n[feature.network]\nincoming = 'off'\n",
+    "Can't share this session yet: share links need incoming mode 'steal' or"
 )]
 #[case::copy_target(
     "[feature]\ncopy_target = true\n[feature.network]\nincoming = 'steal'\n",
@@ -116,4 +126,133 @@ async fn local_share_exec_rejects_unsupported_config(
             && stderr.contains("Conflicting configuration").not(),
         "{stderr}"
     );
+}
+
+/// Sends the request the operator injects for a share-link visitor of `port` on the steal
+/// channel, and returns the status and body of the response the intproxy sends back.
+async fn send_share_visitor(
+    intproxy: &mut TestIntProxy,
+    connection_id: u64,
+    port: u16,
+) -> (u16, String) {
+    intproxy
+        .send(DaemonMessage::TcpSteal(DaemonTcp::HttpRequestChunked(
+            ChunkedRequest::StartV2(ChunkedRequestStartV2 {
+                connection_id,
+                request_id: 0,
+                metadata: HttpRequestMetadata::V1 {
+                    source: "10.0.0.1:55555".parse().unwrap(),
+                    destination: SocketAddr::from(([10, 0, 0, 2], port)),
+                },
+                transport: IncomingTrafficTransportType::Tcp,
+                request: InternalHttpRequest {
+                    method: Method::GET,
+                    uri: "/".parse().unwrap(),
+                    version: Version::HTTP_11,
+                    headers: HeaderMap::from_iter([(
+                        header::HOST,
+                        HeaderValue::from_static("share.example.com"),
+                    )]),
+                    body: InternalHttpBodyNew {
+                        frames: Default::default(),
+                        is_last: true,
+                    },
+                },
+            }),
+        )))
+        .await;
+
+    let data = |frames: &mut dyn Iterator<Item = InternalHttpBodyFrame>| -> Vec<u8> {
+        frames
+            .filter_map(|frame| match frame {
+                InternalHttpBodyFrame::Data(data) => Some(data.to_vec()),
+                InternalHttpBodyFrame::Trailers(..) => None,
+            })
+            .flatten()
+            .collect()
+    };
+    let (status, body) = loop {
+        match intproxy.recv().await {
+            ClientMessage::TcpSteal(LayerTcpSteal::HttpResponse(response)) => {
+                break (
+                    response.internal_response.status,
+                    response.internal_response.body.to_vec(),
+                );
+            }
+            ClientMessage::TcpSteal(LayerTcpSteal::HttpResponseFramed(response)) => {
+                break (
+                    response.internal_response.status,
+                    data(&mut response.internal_response.body.0.into_iter()),
+                );
+            }
+            ClientMessage::TcpSteal(LayerTcpSteal::HttpResponseChunked(
+                ChunkedResponse::Start(response),
+            )) => {
+                let mut body = data(&mut response.internal_response.body.into_iter());
+                while let ClientMessage::TcpSteal(LayerTcpSteal::HttpResponseChunked(
+                    ChunkedResponse::Body(chunk),
+                )) = intproxy.recv().await
+                {
+                    let is_last = chunk.is_last;
+                    body.extend(data(&mut chunk.frames.into_iter()));
+                    if is_last {
+                        break;
+                    }
+                }
+                break (response.internal_response.status, body);
+            }
+            _ => {}
+        }
+    };
+
+    (status.as_u16(), String::from_utf8(body).unwrap())
+}
+
+/// A share-link request that the operator injects on the steal channel reaches the application
+/// of a shared session that doesn't steal, and gets the application's response; a request for a
+/// port the application doesn't listen on gets a 502 that names the ports it listens on.
+#[rstest::rstest]
+#[case::mirror("mirror")]
+#[tokio::test]
+async fn local_share_delivers_injected_visitors_to_the_application(#[case] mode: &str) {
+    let application = Application::GoHTTP(GoVersion::GO_1_27);
+    let port = application.get_app_port();
+    let config = serde_json::json!({
+        "share": true,
+        "feature": {
+            "network": { "incoming": { "mode": mode } },
+            "fs": "local",
+        },
+    });
+    let mut config_file = tempfile::NamedTempFile::with_suffix(".json").unwrap();
+    config_file
+        .write_all(serde_json::to_string(&config).unwrap().as_bytes())
+        .unwrap();
+
+    let (mut test_process, mut intproxy) = application
+        .start_process(vec![], Some(config_file.path()))
+        .await;
+
+    assert_eq!(
+        intproxy.recv().await,
+        ClientMessage::Tcp(LayerTcp::PortSubscribe(port))
+    );
+    intproxy
+        .send(DaemonMessage::Tcp(DaemonTcp::SubscribeResult(Ok(port))))
+        .await;
+
+    let (status, body) = send_share_visitor(&mut intproxy, 0, port).await;
+    assert_eq!((status, body.as_str()), (200, "GET"));
+
+    let (status, body) = send_share_visitor(&mut intproxy, 1, port + 1).await;
+    assert_eq!(status, 502, "{body}");
+    assert!(
+        body.trim_end().ends_with(&format!(
+            "the application isn't listening on port {}; it listens on {port}",
+            port + 1
+        )),
+        "{body}"
+    );
+
+    test_process.child.kill().await.unwrap();
 }

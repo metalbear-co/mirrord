@@ -20,17 +20,21 @@ pub const LOCAL_SHARE_REJECTED_REASON: &str = "LocalShareRejected";
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct LocalShareRequest {
     /// `feature.network.incoming.ports` in the order the user listed them. The operator opens the
-    /// first port in this list that it can steal and that a port of the target's Service leads
-    /// to. `None` when the user listed none, and the operator picks one of the ports the target
-    /// container declares that it can steal and that the Service leads to, as for previews: the
-    /// one behind the Service's port 80, or else behind the Service's first such port.
+    /// first port in this list that the link can open (outside `ignored_ports`, and inside
+    /// `http_filter_ports` when that is set) and that a port of the target's Service leads to.
+    /// `None` when the user listed none, and the operator picks one of the ports the target
+    /// container declares that the link can open and that the Service leads to, as for previews:
+    /// the one behind the Service's port 80, or else behind the Service's first such port.
     pub allowed_ports: Option<Vec<u16>>,
     /// `feature.network.incoming.ignore_ports`, so the operator applies the same exclusions when
     /// it picks the port, also when `allowed_ports` is `None`.
     #[serde(default)]
     pub ignored_ports: Vec<u16>,
-    /// `feature.network.incoming.http_filter.ports`, so the operator applies the same scope when
-    /// it picks the port, also when `allowed_ports` is `None`.
+    /// `feature.network.incoming.http_filter.ports` of a session that steals, so the operator
+    /// applies the same scope when it picks the port, also when `allowed_ports` is `None`: such a
+    /// session takes the link's requests with its HTTP filter. `None` when the filter sets no
+    /// ports, and always for a session that doesn't steal, whose filter doesn't apply to share
+    /// links.
     #[serde(default)]
     pub http_filter_ports: Option<Vec<u16>>,
     /// Whether the client takes share links through the operator
@@ -52,12 +56,17 @@ impl LocalShareRequest {
         let incoming = &config.feature.network.incoming;
         let mut ignored_ports: Vec<_> = incoming.ignore_ports.iter().copied().collect();
         ignored_ports.sort_unstable();
-        let http_filter_ports = incoming.http_filter.ports.as_ref().map(|ports| {
-            let mut ports: Vec<_> = ports.iter().copied().collect();
-            ports.sort_unstable();
-            ports.dedup();
-            ports
-        });
+        let http_filter_ports = incoming
+            .http_filter
+            .ports
+            .as_ref()
+            .filter(|_| incoming.is_steal())
+            .map(|ports| {
+                let mut ports: Vec<_> = ports.iter().copied().collect();
+                ports.sort_unstable();
+                ports.dedup();
+                ports
+            });
         Some(Self {
             allowed_ports: incoming.ports.clone(),
             ignored_ports,
@@ -75,6 +84,7 @@ mod tests {
     use mirrord_config::{
         LayerFileConfig,
         config::{ConfigContext, MirrordConfig},
+        feature::network::incoming::IncomingMode,
     };
 
     use super::LocalShareRequest;
@@ -108,5 +118,29 @@ mod tests {
             request.get("via_operator"),
             Some(&serde_json::Value::Bool(true))
         );
+    }
+
+    /// The operator only opens a port in `http_filter_ports`. A session that doesn't steal gets
+    /// its share-link requests from the operator whatever its filter covers, so sending the
+    /// filter's ports would keep the link off a port it can serve.
+    #[cfg(feature = "client")]
+    #[rstest::rstest]
+    #[case::mirror(IncomingMode::Mirror, None)]
+    #[case::off(IncomingMode::Off, None)]
+    #[case::steal(IncomingMode::Steal, Some(vec![9000]))]
+    fn http_filter_ports_limit_the_link_only_when_stealing(
+        #[case] mode: IncomingMode,
+        #[case] expected: Option<Vec<u16>>,
+    ) {
+        let mut config = LayerFileConfig::default()
+            .generate_config(&mut ConfigContext::default().strict_env(true))
+            .expect("the default config is valid");
+        config.share = true;
+        config.feature.network.incoming.mode = mode;
+        config.feature.network.incoming.http_filter.ports = Some(vec![9000].into());
+
+        let request = LocalShareRequest::from_config(&config).expect("the session is shared");
+
+        assert_eq!(request.http_filter_ports, expected);
     }
 }

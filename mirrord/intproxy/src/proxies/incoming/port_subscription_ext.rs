@@ -26,6 +26,11 @@ pub trait PortSubscriptionExt {
 
     /// Returns an unsubscribe request to be sent to the agent.
     fn wrap_agent_unsubscribe(&self) -> ClientMessage;
+
+    /// The mode the session monitor shows for this subscription, and for each request or
+    /// connection it takes. The session monitor replaces a port's mode with that of its latest
+    /// hit, so a hit must report the subscription's mode, not the channel it came on.
+    fn monitor_mode(&self) -> &'static str;
 }
 
 impl PortSubscriptionExt for PortSubscription {
@@ -33,6 +38,13 @@ impl PortSubscriptionExt for PortSubscription {
         match self {
             Self::Mirror(mirror_type) => mirror_type.get_port(),
             Self::Steal(steal_type) => get_port(steal_type),
+        }
+    }
+
+    fn monitor_mode(&self) -> &'static str {
+        match self {
+            Self::Steal(..) => "steal",
+            Self::Mirror(..) => "mirror",
         }
     }
 
