@@ -60,7 +60,7 @@ use {
     crate::detour::LastErrorGuard,
     std::{
         any::TypeId,
-        panic::{AssertUnwindSafe, catch_unwind},
+        panic::{AssertUnwindSafe, PanicHookInfo, catch_unwind},
     },
     tracing::{Dispatch, Event, Metadata, Subscriber, span, subscriber::Interest},
     tracing_subscriber::{
@@ -673,6 +673,8 @@ fn open_layer_log() {
         return;
     }
 
+    install_panic_hook();
+
     let name = LogName::for_this_process(LaunchIdentity::from_env());
     let configured = std::env::var_os(MIRRORD_LAYER_LOG_PATH)
         .filter(|directory| !directory.is_empty())
@@ -709,6 +711,34 @@ fn open_layer_log() {
         report_notice(format_args!(
             "mirrord-layer logs couldn't be written, kept in memory only"
         ));
+    }
+}
+
+/// Sends the layer's panic messages to its log.
+///
+/// Without a hook, Rust's default one prints them to this process's stderr (see the warning at
+/// the top of this module), and asks for the current thread's name to do it. The hook belongs to
+/// the layer's own copy of the standard library, so the application's panics are not affected.
+#[cfg(windows)]
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(report_panic));
+}
+
+/// Reports a panic as a notice: a panic in the layer is a bug the user should see.
+#[cfg(windows)]
+fn report_panic(info: &PanicHookInfo<'_>) {
+    let payload = info.payload();
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("<non-string panic>");
+
+    match info.location() {
+        Some(location) => report_notice(format_args!(
+            "mirrord-layer panicked at {location}: {message}"
+        )),
+        None => report_notice(format_args!("mirrord-layer panicked: {message}")),
     }
 }
 
@@ -1075,6 +1105,9 @@ mod tests {
 
         init_tracing();
         init_console_logger();
+        // The Windows layer's panic hook writes to the layer log; the test harness wants its own.
+        #[cfg(windows)]
+        drop(std::panic::take_hook());
 
         swap_env(MIRRORD_CONSOLE_ADDR, prev_console_addr.as_deref());
         swap_env(MIRRORD_LAYER_LOG_PATH, prev_log_path.as_deref());
