@@ -847,7 +847,7 @@ where
     });
 
     // Unix only: no `DllMain`, and no parent waits on the layer's load, so a write to the
-    // process's stderr cannot stall its start.
+    // process's stderr cannot stall its start. See #5494.
     #[allow(
         clippy::disallowed_methods,
         reason = "thread ids and std::io::stderr are safe outside Windows"

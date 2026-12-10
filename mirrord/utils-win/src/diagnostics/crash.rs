@@ -536,7 +536,7 @@ unsafe fn write_crash_record(state: &CrashState, info: *mut EXCEPTION_POINTERS) 
 /// something even without the monitor.
 ///
 /// Never to stderr: the process's stderr may be a pipe nobody reads yet, and a crash handler that
-/// blocks on it never gets to the dump.
+/// blocks on it never gets to the dump. See #5494.
 ///
 /// # Arguments
 ///

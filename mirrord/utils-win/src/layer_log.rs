@@ -6,7 +6,7 @@
 //! finish. A parent that reads the child's piped stderr only once `CreateProcess` returns would
 //! leave a write there blocked on a full pipe, until mirrord's injection timeout. So every line
 //! the layer has for anyone (trace events, notices for the user, panic messages, crash stubs) goes
-//! to this file, and the CLI shows the user what they asked to see.
+//! to this file, and the CLI shows the user what they asked to see. See #5494.
 //!
 //! - [`LaunchIdentity`]: the session and the launch a process belongs to. Whoever creates the
 //!   process assigns them before the layer loads, and passes them in its environment.
