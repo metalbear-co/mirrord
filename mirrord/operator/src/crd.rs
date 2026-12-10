@@ -955,6 +955,11 @@ pub enum NewOperatorFeature {
     /// `mirrord ls` without reading the cluster's namespaces, which its URL does not reach.
     NamespaceRoutes,
 
+    /// This operator serves the branch databases of the `dbs.mirrord.metalbear.co` group under
+    /// its own API ([`db_branching::branch_database::branch_databases_api_path`]), so a CLI
+    /// logged in through SSO can create, watch, list and delete them without reaching that group.
+    DbBranchRoutes,
+
     /// This operator resolves `configmap` connection param sources for DB branching (values
     /// read out of a ConfigMap entry, optionally a field inside a mounted JSON/YAML file).
     /// Gated so the CLI fails fast on older operators: the branch CRD schema lets the new
@@ -1149,6 +1154,18 @@ pub enum NewOperatorFeature {
     /// field, so the preview would silently keep the source database, and the stored spec would
     /// never match the one the CLI proposes, so a rerun could never reuse the preview.
     PreviewGenericDbBranches,
+    /// Takes `mirrord preview sync` in a multi-cluster setup. A primary that isn't the Default
+    /// cluster relays the sync websocket to the Default cluster's operator, which runs the
+    /// preview's pod; an operator with the pod takes the relayed sync. The CLI refuses a
+    /// multi-cluster primary without it, and the primary refuses a Default cluster without it.
+    PreviewCodeSyncMultiCluster,
+
+    /// Runs the replicas of a preview with `sync` in the other workload clusters of a multi-cluster
+    /// setup: the sidecar of the pod on the Default cluster serves the synced code, and the
+    /// sidecar of each replica fetches it through the operator's branch tunnel. A primary fans a
+    /// synced preview out to replicas only when every workload cluster advertises it; otherwise
+    /// the preview's pod runs on the Default cluster only.
+    PreviewCodeSyncReplicas,
 
     /// This variant is what a client sees when the operator includes a feature the client is not
     /// yet aware of, because it was introduced in a version newer than the client's.
@@ -1221,6 +1238,8 @@ impl NewOperatorFeature {
             | Self::PreviewTlsClientAuthFromTarget
             | Self::PreviewAutoQueueSplitting
             | Self::PreviewCodeSync
+            | Self::PreviewCodeSyncMultiCluster
+            | Self::PreviewCodeSyncReplicas
             | Self::PreviewSpecResources
             | Self::PreviewWake
             | Self::PreviewSessionRoutes
@@ -1247,6 +1266,7 @@ impl NewOperatorFeature {
             | Self::LicenseGateReporting
             | Self::ProfileRoutes
             | Self::NamespaceRoutes
+            | Self::DbBranchRoutes
             | Self::Unknown => None,
         }
     }
@@ -1320,6 +1340,7 @@ impl Display for NewOperatorFeature {
             NewOperatorFeature::NatsPubSubQueueSplitting => "NATS pub/sub queue splitting",
             NewOperatorFeature::ProfileRoutes => "mirrord profiles served by the operator API",
             NewOperatorFeature::NamespaceRoutes => "namespace listing served by the operator API",
+            NewOperatorFeature::DbBranchRoutes => "database branches served by the operator API",
             NewOperatorFeature::PreviewAutoQueueSplitting => {
                 "default queue splitting in preview environments"
             }
@@ -1327,6 +1348,12 @@ impl Display for NewOperatorFeature {
                 "Azure Service Bus queue splitting"
             }
             NewOperatorFeature::PreviewCodeSync => "code sync in preview environments",
+            NewOperatorFeature::PreviewCodeSyncMultiCluster => {
+                "code sync in multi-cluster preview environments"
+            }
+            NewOperatorFeature::PreviewCodeSyncReplicas => {
+                "code sync to the replicas of multi-cluster preview environments"
+            }
             NewOperatorFeature::PreviewWake => "waking preview environments",
             NewOperatorFeature::PreviewSessionRoutes => {
                 "preview sessions served by the operator API"
@@ -1431,6 +1458,8 @@ impl NewOperatorFeature {
             | NewOperatorFeature::PreviewSpecResources
             | NewOperatorFeature::PreviewAutoQueueSplitting
             | NewOperatorFeature::PreviewCodeSync
+            | NewOperatorFeature::PreviewCodeSyncMultiCluster
+            | NewOperatorFeature::PreviewCodeSyncReplicas
             | NewOperatorFeature::PreviewWake
             | NewOperatorFeature::PreviewSessionRoutes => &["operator.previewEnv"],
             NewOperatorFeature::SqsQueueSplitting
@@ -1480,6 +1509,7 @@ impl NewOperatorFeature {
             NewOperatorFeature::ProxyApi
             | NewOperatorFeature::ProfileRoutes
             | NewOperatorFeature::NamespaceRoutes
+            | NewOperatorFeature::DbBranchRoutes
             | NewOperatorFeature::CopyTarget
             | NewOperatorFeature::CopyTargetExcludeContainers
             | NewOperatorFeature::SessionManagement

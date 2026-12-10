@@ -1009,6 +1009,13 @@ mod main {
     /// repeated runs of the same version stay cheap.
     pub fn extract_sip_binaries(binaries_dir: &Path, archive_bytes: &[u8]) -> Result<()> {
         let version_path = &*MIRRORD_BINARIES_VERSION_PATH_BUF;
+        // The version marker is always under `.mirrord`.
+        let cache_dir = version_path.parent().expect("missing SIP cache directory");
+        std::fs::create_dir_all(cache_dir)?;
+        // Extraction replaces `binaries_dir`, so lock its parent. Opening the parent read-only
+        // also lets sessions reuse a bundle from a read-only cache.
+        let lock = std::fs::File::open(cache_dir)?;
+        fs4::fs_std::FileExt::lock_exclusive(&lock)?;
         match std::fs::read_to_string(version_path) {
             Ok(extracted) if extracted == APPLE_UTILS_VERSION => {
                 debug!(
@@ -1040,9 +1047,6 @@ mod main {
         let mut archive = tar::Archive::new(gz);
         archive.unpack(binaries_dir)?;
 
-        if let Some(parent) = version_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         std::fs::write(version_path, APPLE_UTILS_VERSION)?;
         Ok(())
     }
