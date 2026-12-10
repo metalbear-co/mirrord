@@ -8,7 +8,7 @@ use std::{
         unix::fs::MetadataExt,
     },
     process, thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures::{StreamExt, stream};
@@ -64,6 +64,7 @@ const QUEUE_READ_LIMIT: u64 = 2 * QUEUE_SIZE_LIMIT;
 ///   child of the program that `mirrord exec` turns into.
 /// - It gets its own session, so that it doesn't get the signals of the terminal of the command.
 pub(crate) fn run() -> ! {
+    let started = Instant::now();
     let _ = alarm::set(SENDER_TIME_LIMIT.as_secs().try_into().unwrap_or(u32::MAX));
 
     // SAFETY: `reparent_to_init` forks, which is safe in a process that has started no thread
@@ -72,8 +73,8 @@ pub(crate) fn run() -> ! {
         && let Some(queue) = inherited_queue()
         && unsafe { reparent_to_init() }.is_ok()
     {
-        thread::spawn(|| {
-            thread::sleep(SENDER_TIME_LIMIT);
+        thread::spawn(move || {
+            thread::sleep(SENDER_TIME_LIMIT.saturating_sub(started.elapsed()));
             process::exit(0);
         });
         let _ = setsid();
