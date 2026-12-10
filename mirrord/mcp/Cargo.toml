@@ -19,6 +19,8 @@ workspace = true
 [dependencies]
 mirrord-analytics = { path = "../analytics" }
 mirrord-config = { path = "../config" }
+mirrord-session-monitor-client.workspace = true
+mirrord-session-monitor-protocol.workspace = true
 mirrord-up = { path = "../up" }
 
 drain.workspace = true
@@ -38,7 +40,7 @@ strum.workspace = true
 strum_macros.workspace = true
 tar.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-std", "rt", "macros"] }
+tokio = { workspace = true, features = ["io-std", "rt", "macros", "time"] }
 uuid.workspace = true
 
 [build-dependencies]
