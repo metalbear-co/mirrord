@@ -6,7 +6,7 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Empty};
 use hyper::{
     Request,
-    header::{ACCEPT, AUTHORIZATION, HeaderMap},
+    header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue},
     upgrade::Upgraded,
 };
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
@@ -20,7 +20,8 @@ use mirrord_operator_websocket::{
 };
 use mirrord_protocol_io::ProtocolEndpoint;
 use mirrord_sessions_manager_protocol::{
-    AssignmentSubscription, ConnectionAssignment, ServiceScope, SessionList,
+    AssignmentSubscription, ConnectionAssignment, SUBSCRIPTION_OPTIONS_HEADER, ServiceScope,
+    SessionList,
 };
 use reqwest::StatusCode;
 use tokio::time::Instant;
@@ -268,13 +269,15 @@ impl DirectTransport {
 }
 
 impl SessionsManagerTransport for DirectTransport {
-    /// Ignores `subscription_options`: only the operator-hosted sessions-manager reads them, and
-    /// the standalone and MetalBear Cloud sessions-managers select no tasks by their tags.
+    /// Sends `subscription_options` too, for the agent's
+    /// [`AgentSubscriptionOptions::metadata`](mirrord_sessions_manager_protocol::AgentSubscriptionOptions::metadata),
+    /// the one option the standalone sessions-manager reads. It selects no tasks by their tags, so
+    /// it ignores the rest.
     async fn subscribe_assignments(
         &self,
         scope: &ServiceScope,
         subscription: &AssignmentSubscription,
-        _subscription_options: Option<&str>,
+        subscription_options: Option<&str>,
     ) -> Result<ControlPlaneEventStream, SessionsManagerClientError> {
         let deadline = Instant::now() + RESPONSE_HEADER_TIMEOUT;
         let endpoint = self
@@ -290,13 +293,20 @@ impl SessionsManagerTransport for DirectTransport {
         let credentials =
             with_deadline(Some(deadline), self.credentials.control_plane_headers()).await??;
         let sent_authorization = credentials.contains_key(AUTHORIZATION);
-        let request = self
+        let mut request = self
             .http
             .get(endpoint)
             .query(subscription)
             .headers(credentials)
-            .header(ACCEPT, "text/event-stream")
-            .send();
+            .header(ACCEPT, "text/event-stream");
+        if let Some(options) = subscription_options {
+            let mut options = HeaderValue::from_str(options)
+                .map_err(|_| SessionsManagerClientError::InvalidSubscriptionOptions)?;
+            // Filters and tags describe the customer's workload.
+            options.set_sensitive(true);
+            request = request.header(SUBSCRIPTION_OPTIONS_HEADER, options);
+        }
+        let request = request.send();
         let response = with_deadline(Some(deadline), request).await??;
         self.check_refused(response.status(), sent_authorization)?;
         verify_event_stream(response.status(), response.headers())?;
