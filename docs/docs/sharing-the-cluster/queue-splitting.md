@@ -514,6 +514,8 @@ To stop sessions from setting their own filter on a queue, add `enforceFilter: t
 
 `keyJqFilter` is a jq filter, so what applies to a session's `jq_filter` applies here too: a queue filter policy rule that covers the queue rejects it, and with the Kafka Java client it runs on jq 1.6, see [jq with the Java client](queue-splitting/kafka.md#jq-with-the-java-client).
 
+From mirrord operator `3.244.0`, a jq program can be at most 4 KiB. For a session, the operator wraps `keyJqFilter` in a program that compares its result with the session's `key`, and the 4 KiB limit applies to that whole program: `keyJqFilter`, the `key` written as a JSON string, and about 70 more bytes. A `keyJqFilter` that fits the limit on its own is accepted on the split config, but a session whose `key` makes the whole program too long fails at start. Leave room for your longest `key`.
+
 {% hint style="warning" %}
 Filters in the split config require mirrord `3.283.0` or later, and mirrord operator `3.230.0` or later. Against an older operator the CLI refuses to start a session whose entry has no filter and names the missing feature.
 {% endhint %}
