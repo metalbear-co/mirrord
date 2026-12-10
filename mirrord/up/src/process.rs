@@ -4,12 +4,13 @@
 //! watch matched, come and go with the tasks, and none of them ends the run.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     future::Future,
     io,
     ops::Not,
+    process::ExitStatus,
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -21,7 +22,14 @@ use futures::{
     stream::{BoxStream, FuturesUnordered},
 };
 use mirrord_analytics::{UP_DB_BRANCHES_REPORT_PREFIX, UpSessionDbBranch};
+use mirrord_debug_hold::{
+    ANNOUNCEMENT_PREFIX, ENDED_PREFIX, PLAN_PREFIX, Trigger,
+    runtime::dotnet::{DiagnosticPort, Report},
+};
+#[cfg(test)]
 use mirrord_progress::messages::SESSION_READY_MESSAGE;
+use mirrord_progress::{is_progress_line, is_session_ready_line};
+use mirrord_remote_layer_protocol::LOST_SESSION_EXIT_CODE;
 use mirrord_sessions_manager_client::{ReplicaId, SessionsManagerClientError, TaskEvent};
 #[cfg(unix)]
 use nix::sys::signal::killpg;
@@ -32,6 +40,10 @@ use process_wrap::tokio::JobObject;
 #[cfg(unix)]
 use process_wrap::tokio::ProcessGroup;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
+use serde_json::{
+    Map, Value,
+    value::{RawValue, to_raw_value},
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
     process::Command,
@@ -41,7 +53,14 @@ use tokio::{
 use tokio_stream::{StreamExt, StreamMap};
 use uuid::Uuid;
 
-use crate::{ReadyTracker, UpError};
+use crate::{
+    ReadyTracker, UpError,
+    output::{
+        Event, ExitReason, OutputFormat, PreCommandStage, Printer, Remaining, ServiceState, Source,
+        Stream, session_error, session_error_line,
+    },
+    owner::{Owner, TaskOwners},
+};
 
 mod platform;
 use platform::{ShutdownSignal, SignalStreams, receive_signal, signal_streams};
@@ -51,15 +70,21 @@ use platform::{ShutdownSignal, SignalStreams, receive_signal, signal_streams};
 // kills the runtime client that is responsible for removing the container.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
-/// How long an exited session's stdout is still read before telling whether it got as far as
-/// [`SESSION_READY_MESSAGE`]. The exit can be seen before the forwarding task has read the last
-/// lines, and a descendant still holding the pipe open must not hold up the error.
-const STDOUT_DRAIN: Duration = Duration::from_secs(1);
+/// How long an exited process's output is still read before saying how it ended, such as whether
+/// a session got as far as
+/// [`SESSION_READY_MESSAGE`](mirrord_progress::messages::SESSION_READY_MESSAGE).
+///
+/// The exit can be seen before the forwarding tasks have read the last lines, and a descendant
+/// still holding a pipe open must not hold up the error.
+///
+/// Under `--output json`, it also gives a line after a session's error report the time to show the
+/// report wasn't the session's last.
+const OUTPUT_DRAIN: Duration = Duration::from_secs(1);
 
-/// How the line a held program's `mirrord exec` prints starts: `debug-hold pid=<pid>
-/// release=<release>`. `mirrord-layer-lib`'s debug hold prints it once the program is held and
-/// an IDE may attach.
-const DEBUG_HOLD_LINE_PREFIX: &str = "debug-hold ";
+/// How long after a debugged session's program started `up` says that none of its .NET runtimes
+/// has paused yet, when one was to. A runtime pauses as it starts, but `dotnet run` builds first,
+/// so it's only a note: the runtime may still come.
+const NO_RUNTIME_PAUSED_AFTER: Duration = Duration::from_secs(15);
 
 /// Records when every service has emitted its session-ready marker.
 ///
@@ -116,39 +141,119 @@ struct Service {
     /// Unix process-group ID retained to probe surviving descendants.
     #[cfg(unix)]
     group: Pid,
-    /// Set once the session printed [`SESSION_READY_MESSAGE`], i.e. it got as far as launching
-    /// the service's process. Tells a session that failed to start from a service that crashed.
-    started: Arc<AtomicBool>,
-    /// Set once the session printed its [`DEBUG_HOLD_LINE_PREFIX`] line, i.e. the program is held
-    /// and an IDE may attach. From then on a debugged program's exit is the debugger's doing.
+    /// Set once the session printed
+    /// [`SESSION_READY_MESSAGE`](mirrord_progress::messages::SESSION_READY_MESSAGE), to when it
+    /// did, i.e. once it got as far as launching the service's process. Tells a session that
+    /// failed to start from a service that crashed.
+    started: Arc<OnceLock<Instant>>,
+    /// Set once something of the service is held and an IDE may attach: the session printed its
+    /// [`ANNOUNCEMENT_PREFIX`] line, or a .NET runtime paused on the service's diagnostic port.
+    /// From then on a debugged program's exit is the debugger's doing.
     held: Arc<AtomicBool>,
-    /// Resolves once the forwarding of the session's stdout ended, so `started` and `held` are
+    /// What the session's `debug-plan` line said holds its program, once it said it.
+    planned: Arc<Mutex<Option<Trigger>>>,
+    /// The final error the session's `mirrord exec` reported, under `--output json`, once its
+    /// stderr closed.
+    error: Arc<Mutex<Option<Box<RawValue>>>>,
+    /// Whether `up` already said no .NET runtime paused while the service runs.
+    runtime_note: RuntimeNote,
+    /// Resolves once the forwarding of the child's stdout and stderr ended, so what they report is
     /// final.
+    output_closed: oneshot::Receiver<()>,
+    /// A task instance uses stdout alone to decide whether it ran the developer's program.
     stdout_closed: Option<oneshot::Receiver<()>>,
+    /// Writes what `up` says about the service.
+    printer: Printer,
 }
+
+/// What forwarding a child's stdout watches for.
+#[derive(Clone, Copy)]
+enum StdoutWatch<'a> {
+    /// Nothing: a pre-command.
+    Nothing,
+    /// The lines of a service's session, whose readiness marker counts toward the run's
+    /// readiness.
+    Session(&'a Arc<Readiness>),
+    /// The lines of an instance of a task-driven service. Its readiness marker counts for the
+    /// instance only: it tells the exit of the developer's program from the session failing
+    /// before it ran it.
+    Instance,
+}
+
+/// Whether [`Service::say_if_no_runtime_paused_yet`] said so already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RuntimeNote {
+    Pending,
+    Said,
+}
+
+/// Which of a child's streams a forwarding task reads, and what it reports back.
+enum Forwarded {
+    /// A pre-command's stream, which reports nothing.
+    PreCommand { stream: Stream, _closing: Closing },
+    /// A session's stdout.
+    SessionStdout(SessionOutput),
+    /// A session's stderr.
+    SessionStderr(SessionErrors),
+    /// A task instance's stderr. Its errors don't end the run and are forwarded as output.
+    InstanceStderr { _closing: Closing },
+}
+
+/// Dropped by each of a child's two forwarding tasks when it ends; the last one dropped resolves
+/// [`Service::output_closed`].
+type Closing = Arc<oneshot::Sender<()>>;
 
 /// What forwarding a session's stdout (not a pre-command's) reports back.
 struct SessionOutput {
-    readiness: Arc<Readiness>,
-    started: Arc<AtomicBool>,
+    /// A task instance marks its own readiness, not the whole run's.
+    readiness: Option<Arc<Readiness>>,
+    started: Arc<OnceLock<Instant>>,
     held: Arc<AtomicBool>,
-    /// Dropped when forwarding ends, which resolves [`Service::stdout_closed`].
-    _closed: oneshot::Sender<()>,
+    planned: Arc<Mutex<Option<Trigger>>>,
+    _closing: Closing,
+}
+
+/// What forwarding a session's stderr reports back.
+struct SessionErrors {
+    /// Under `--output json`, the session's final error: its last line so far, while that's an
+    /// error report. Taking it makes it the error, and the line then isn't printed as output.
+    error: Arc<Mutex<Option<Box<RawValue>>>>,
+    _closing: Closing,
+}
+
+impl Forwarded {
+    fn stream(&self) -> Stream {
+        match self {
+            Self::PreCommand { stream, .. } => *stream,
+            Self::SessionStdout(_) => Stream::Stdout,
+            Self::SessionStderr(_) | Self::InstanceStderr { .. } => Stream::Stderr,
+        }
+    }
+
+    fn source(&self) -> Source {
+        match self {
+            Self::PreCommand { .. } => Source::PreCommand,
+            Self::SessionStdout(_) | Self::SessionStderr(_) | Self::InstanceStderr { .. } => {
+                Source::Session
+            }
+        }
+    }
 }
 
 impl Service {
     /// Spawns `command` in its own process tree and forwards its output.
     ///
-    /// `session` is the readiness a session child's stdout reports its readiness marker to.
-    /// [`None`] for a process that doesn't count toward readiness: a pre-command, or an instance
-    /// of a task-driven service.
+    /// `watch` says what the child's stdout is read for.
+    #[allow(clippy::too_many_arguments)]
     fn spawn(
         name: Arc<str>,
         debugged: bool,
+        held: Arc<AtomicBool>,
         command: Command,
         then: Option<Command>,
-        session: Option<&Arc<Readiness>>,
+        watch: StdoutWatch<'_>,
         output: &mut JoinSet<()>,
+        printer: &Printer,
     ) -> io::Result<Self> {
         // Terminal Ctrl-C must reach the supervisor first so child signal exits
         // cannot race it and become spurious service-crash telemetry.
@@ -164,24 +269,61 @@ impl Service {
             .id()
             .map(|pid| Pid::from_raw(pid as i32))
             .ok_or_else(|| io::Error::other("spawned child has no process ID"))?;
-        let started = Arc::new(AtomicBool::new(false));
-        let held = Arc::new(AtomicBool::new(false));
-        let mut stdout_closed = None;
-        if let Some(stdout) = child.stdout().take() {
-            let session = session.map(|readiness| {
-                let (closed, receiver) = oneshot::channel();
-                stdout_closed = Some(receiver);
-                SessionOutput {
-                    readiness: readiness.clone(),
+        let started = Arc::new(OnceLock::new());
+        let planned = Arc::new(Mutex::new(None));
+        let error = Arc::new(Mutex::new(None));
+        let (closing, output_closed) = oneshot::channel();
+        let closing = Arc::new(closing);
+        let stdout_closed = child.stdout().take().and_then(|stdout| {
+            let readiness = match watch {
+                StdoutWatch::Nothing => None,
+                StdoutWatch::Session(readiness) => Some(Some(readiness.clone())),
+                StdoutWatch::Instance => Some(None),
+            };
+            let forwarded = match readiness {
+                None => Forwarded::PreCommand {
+                    stream: Stream::Stdout,
+                    _closing: closing.clone(),
+                },
+                Some(readiness) => Forwarded::SessionStdout(SessionOutput {
+                    readiness,
                     started: started.clone(),
                     held: held.clone(),
-                    _closed: closed,
-                }
-            });
-            output.spawn(forward_output(stdout, name.clone(), session));
-        }
+                    planned: planned.clone(),
+                    _closing: closing.clone(),
+                }),
+            };
+            let forward = forward_output(stdout, name.clone(), printer.clone(), forwarded);
+            if matches!(watch, StdoutWatch::Instance) {
+                let (closed, receiver) = oneshot::channel();
+                output.spawn(async move {
+                    forward.await;
+                    drop(closed);
+                });
+                Some(receiver)
+            } else {
+                output.spawn(forward);
+                None
+            }
+        });
         if let Some(stderr) = child.stderr().take() {
-            output.spawn(forward_output(stderr, name.clone(), None));
+            let forwarded = match watch {
+                StdoutWatch::Nothing => Forwarded::PreCommand {
+                    stream: Stream::Stderr,
+                    _closing: closing,
+                },
+                StdoutWatch::Session(_) => Forwarded::SessionStderr(SessionErrors {
+                    error: error.clone(),
+                    _closing: closing,
+                }),
+                StdoutWatch::Instance => Forwarded::InstanceStderr { _closing: closing },
+            };
+            output.spawn(forward_output(
+                stderr,
+                name.clone(),
+                printer.clone(),
+                forwarded,
+            ));
         }
         Ok(Self {
             name,
@@ -192,8 +334,80 @@ impl Service {
             group,
             started,
             held,
+            planned,
+            error,
+            runtime_note: RuntimeNote::Pending,
+            output_closed,
             stdout_closed,
+            printer: printer.clone(),
         })
+    }
+
+    /// Waits, for up to [`OUTPUT_DRAIN`], until the child's output was all read.
+    async fn drain_output(&mut self) {
+        let _ = tokio::time::timeout(OUTPUT_DRAIN, &mut self.output_closed).await;
+    }
+
+    /// Whether the session's program is to pause at its .NET runtime's startup, and nothing has.
+    fn no_runtime_paused(&self) -> bool {
+        let planned = *self
+            .planned
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.debugged
+            && planned == Some(Trigger::Runtime)
+            && self.held.load(Ordering::Relaxed).not()
+    }
+
+    /// Says so once, while the service runs, when its program started `after` ago and none of
+    /// its .NET runtimes paused, though one was to. The IDE can then tell the user, instead of
+    /// waiting in silence.
+    fn say_if_no_runtime_paused_yet(&mut self, after: Duration) {
+        let started_long_ago = self
+            .started
+            .get()
+            .is_some_and(|started| started.elapsed() >= after);
+        if self.runtime_note == RuntimeNote::Pending && started_long_ago && self.no_runtime_paused()
+        {
+            self.runtime_note = RuntimeNote::Said;
+            self.printer.print(&Event::DebugNoRuntimePaused {
+                service: &self.name,
+                service_state: ServiceState::Running,
+            });
+        }
+    }
+
+    /// Says so when the session's program was to pause at its .NET runtime's startup, but nothing
+    /// ever paused: the IDE then knows to stop waiting, and why nothing was attached.
+    ///
+    /// A runtime that never connects can't be told apart from one still starting, so this is
+    /// final only once the session is gone. [`Self::say_if_no_runtime_paused_yet`] says it
+    /// earlier, as a note.
+    fn say_if_no_runtime_paused(&self) {
+        if self.no_runtime_paused() {
+            self.printer.print(&Event::DebugNoRuntimePaused {
+                service: &self.name,
+                service_state: ServiceState::Exited,
+            });
+        }
+    }
+
+    /// Prints the session's held-back error report as the stderr line it was, when no `exited`
+    /// took it: another session ended the run first, or `up` was stopped.
+    fn print_unreported_error(&self) {
+        let error = self
+            .error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(error) = error {
+            self.printer.print(&Event::Output {
+                service: &self.name,
+                source: Source::Session,
+                stream: Stream::Stderr,
+                line: &session_error_line(&error),
+            });
+        }
     }
 
     /// Gracefully signals the Unix process group, escalating after `grace`.
@@ -387,6 +601,9 @@ pub(super) struct ServiceCommands {
     pub(super) debugged: bool,
     /// `run.pre_command`, run to completion without mirrord before `session`.
     pub(super) pre: Option<Command>,
+    /// The .NET diagnostic port of a debugged service, whose address `session` carries. Its
+    /// runtimes pause on it, and are held until the IDE releases them.
+    pub(super) dotnet_port: Option<DiagnosticPort>,
     /// The `mirrord exec`/`mirrord container` child that runs `run.command`.
     pub(super) session: Command,
 }
@@ -398,6 +615,8 @@ pub(super) struct TaskServiceCommands {
     pub(super) pre: Option<Command>,
     /// Builds the `mirrord exec` child of the instance for the task on a replica.
     pub(super) instance: InstanceCommand,
+    /// Set for a service with `replace_task`: how it reaches the tasks it replaces.
+    pub(super) replace: Option<TaskOwners>,
     /// What the service's watch reports. Ends only after an error.
     pub(super) tasks: BoxStream<'static, Result<TaskEvent, SessionsManagerClientError>>,
 }
@@ -408,12 +627,97 @@ pub(super) type InstanceCommand = Box<dyn Fn(&ReplicaId) -> Result<Command, UpEr
 /// A task, as its watch names it: the agent instance on a replica.
 type TaskKey = (ReplicaId, Uuid);
 
-/// The instances of ended tasks while they are stopped, each with its name and how its stop went.
+/// The instances of ended tasks while they are stopped, and the trees of instances that exited
+/// while they are killed, each with its name and how its stop went. Also the owner connections of
+/// the tasks of a service whose `run.pre_command` failed, while they end the tasks as lost.
 ///
 /// Stopped apart from the supervision loop, which would otherwise wait out each one's grace
 /// period before it reads the next event. Each future owns its instance, so dropping one kills
 /// the instance's tree at once (`KillOnDrop`).
 type Stopping = FuturesUnordered<LocalBoxFuture<'static, (Arc<str>, io::Result<()>)>>;
+
+/// Kills what is left of the tree of `instance`, whose leader exited, as a future of
+/// `stopping`. A failure is reported and leaves the run going.
+fn force_stop_instance(stopping: &mut Stopping, mut instance: Service) {
+    stopping.push(
+        async move {
+            let result = instance.force_stop().await;
+            (instance.name.clone(), result)
+        }
+        .boxed_local(),
+    );
+}
+
+/// Waits, as a future of `stopping`, for `owners` to end their tasks with the code they were
+/// given, bounded by `grace` as on teardown.
+fn wait_for_owners(stopping: &mut Stopping, name: Arc<str>, owners: Vec<Owner>, grace: Duration) {
+    if owners.is_empty() {
+        return;
+    }
+    stopping.push(
+        async move {
+            let _ = tokio::time::timeout(
+                grace,
+                futures::future::join_all(owners.into_iter().map(Owner::closed)),
+            )
+            .await;
+            (name, Ok(()))
+        }
+        .boxed_local(),
+    );
+}
+
+/// A running instance of a task-driven service.
+struct Instance {
+    task: TaskKey,
+    service: Service,
+    /// The exit status of the instance's leader, and when it was seen, while its stdout is still
+    /// read for the readiness marker.
+    exited: Option<(ExitStatus, Instant)>,
+}
+
+impl Instance {
+    /// The code the instance's task ends with, once the instance's leader exited. [`None`] while
+    /// it runs, and while it's unknown whether it ran the developer's program.
+    ///
+    /// The readiness marker says the session got as far as running the developer's program, so
+    /// the exit is that program's. Without it, the session failed before, and the task ends as
+    /// lost rather than with mirrord's own exit code. The exit can be seen before the forwarding
+    /// of stdout read the marker, so that is waited for, up to [`OUTPUT_DRAIN`]. Never waits
+    /// itself: the code is decided in one go, so that a run that ends meanwhile can't lose it.
+    fn exit_code(&mut self) -> io::Result<Option<i32>> {
+        let (status, exited_at) = match self.exited {
+            Some(exited) => exited,
+            None => {
+                let Some(status) = self.service.child.try_wait()? else {
+                    return Ok(None);
+                };
+                *self.exited.insert((status, Instant::now()))
+            }
+        };
+        let name = &self.service.name;
+        if self.service.started.get().is_none() {
+            let drained = self.service.stdout_closed.as_mut().is_none_or(|closed| {
+                matches!(closed.try_recv(), Err(oneshot::error::TryRecvError::Empty)).not()
+            });
+            if drained.not() && exited_at.elapsed() < OUTPUT_DRAIN {
+                return Ok(None);
+            }
+        }
+        if self.service.started.get().is_some() {
+            self.service
+                .printer
+                .note(Some(name), &format!("exited with {status}"));
+            Ok(Some(replaced_task_exit_code(status)))
+        } else {
+            self.service.printer.warn(
+                name,
+                &format!("exited with {status} before it ran the local process"),
+            );
+            Ok(Some(LOST_SESSION_EXIT_CODE.into()))
+        }
+    }
+}
 
 /// Stops `instance` with `grace`, as a future of `stopping`.
 fn stop_instance(stopping: &mut Stopping, mut instance: Service, grace: Duration) {
@@ -434,8 +738,14 @@ struct TaskService {
     /// Every task an instance was started or queued for, also after the instance exited, so
     /// that a task the watch reports again starts no second instance.
     seen: HashSet<TaskKey>,
-    /// The running instances, by their tasks.
-    instances: Vec<(TaskKey, Service)>,
+    /// The running instances.
+    instances: Vec<Instance>,
+    /// Set for a service with `replace_task`: how it reaches the tasks it replaces.
+    replace: Option<TaskOwners>,
+    /// The owner connection of each replaced task (see [`crate::owner`]), from the match until it
+    /// sent the exit code. A task whose connection is still opening has no instance yet.
+    owners: HashMap<TaskKey, Owner>,
+    printer: Printer,
 }
 
 enum TaskPhase {
@@ -457,8 +767,10 @@ impl TaskService {
         name: Arc<str>,
         pre: Option<Command>,
         instance: InstanceCommand,
+        replace: Option<TaskOwners>,
         readiness: &Arc<Readiness>,
         output: &mut JoinSet<()>,
+        printer: &Printer,
     ) -> Result<Self, UpError> {
         let mut service = Self {
             name: name.clone(),
@@ -466,13 +778,26 @@ impl TaskService {
             phase: TaskPhase::Running,
             seen: HashSet::new(),
             instances: Vec::new(),
+            replace,
+            owners: HashMap::new(),
+            printer: printer.clone(),
         };
         let Some(pre) = pre else {
             service.run(readiness);
             return Ok(service);
         };
-        println!("{name}: running `run.pre_command`");
-        match Service::spawn(name.clone(), false, pre, None, None, output) {
+        printer.print(&Event::pre_command(&name, PreCommandStage::Started));
+        let held = Arc::new(AtomicBool::new(false));
+        match Service::spawn(
+            name.clone(),
+            false,
+            held,
+            pre,
+            None,
+            StdoutWatch::Nothing,
+            output,
+            printer,
+        ) {
             Ok(pre) => {
                 service.phase = TaskPhase::Preparing {
                     pre: Box::new(pre),
@@ -481,7 +806,7 @@ impl TaskService {
                 Ok(service)
             }
             Err(source) => {
-                eprintln!("{name}: `run.pre_command` failed to start: {source}");
+                printer.print(&Event::pre_command_spawn_failed(&name, &source));
                 Err(UpError::PreCommandSpawn { name, source })
             }
         }
@@ -492,12 +817,22 @@ impl TaskService {
     fn run(&mut self, readiness: &Arc<Readiness>) {
         self.phase = TaskPhase::Running;
         readiness.mark();
-        println!(
-            "{}: waiting for tasks whose AWS Batch job tags match `target.tag_filter` and \
-             `target.jq_filter`. A task can match only when its mirrord companion is new enough \
-             to send its job ID to the operator.",
-            self.name
+        let replace = if self.replace.is_some() {
+            " A task is replaced only when it sets `MIRRORD_REMOTE_ADMISSION`."
+        } else {
+            ""
+        };
+        self.printer.note(
+            Some(&self.name),
+            &format!(
+                "waiting for tasks whose AWS Batch job tags match `target.tag_filter` and \
+                 `target.jq_filter`. A task can match only when its mirrord companion is new \
+                 enough to send its job ID to the operator.{replace}"
+            ),
         );
+        self.printer.print(&Event::Ready {
+            service: &self.name,
+        });
     }
 
     fn is_dropped(&self) -> bool {
@@ -506,8 +841,30 @@ impl TaskService {
 
     /// Starts an instance for a task the watch matched, unless one was started or queued for it
     /// before.
-    fn matched(&mut self, task: TaskKey, output: &mut JoinSet<()>) {
-        if self.seen.insert(task.clone()).not() {
+    ///
+    /// A replaced task gets its owner connection first, also while `run.pre_command` runs, so
+    /// that the task isn't lost meanwhile. Its instance starts in [`Self::reap_instances`], once
+    /// the connection is open and the service runs.
+    ///
+    /// `replace` is whether the sessions-manager replaced the task for the watch. A service with
+    /// `replace_task` starts nothing for a task that wasn't: the task runs its own code.
+    fn matched(&mut self, task: TaskKey, replace: bool, output: &mut JoinSet<()>) {
+        if self.seen.insert(task.clone()).not() || self.is_dropped() {
+            return;
+        }
+        if let Some(owners) = &self.replace {
+            let name = self.instance_name(&task.0);
+            if replace.not() {
+                self.printer.warn(
+                    &name,
+                    "a task matched that runs its own code, so nothing starts for it. It was \
+                     already running, doesn't wait for admission (`MIRRORD_REMOTE_ADMISSION`), \
+                     or the operator's answer didn't reach it in time.",
+                );
+                return;
+            }
+            let owner = owners.open(&task.0, name, self.printer.clone(), output);
+            self.owners.insert(task, owner);
             return;
         }
         match &mut self.phase {
@@ -519,45 +876,171 @@ impl TaskService {
 
     /// Forgets a task that ended, so that the watch can match it again, should it come back.
     /// Returns its instance, for the caller to stop.
+    ///
+    /// A replaced task's owner connection is dropped without a code: the task is gone, or was
+    /// withdrawn and runs its own code. The instances being stopped for ended tasks therefore
+    /// have no owner left to end as lost on teardown.
     fn ended(&mut self, task: &TaskKey) -> Option<Service> {
         self.seen.remove(task);
+        drop(self.owners.remove(task));
         if let TaskPhase::Preparing { pending, .. } = &mut self.phase {
             pending.retain(|pending| pending != task);
         }
-        let position = self.instances.iter().position(|(key, _)| key == task)?;
-        let (_, instance) = self.instances.swap_remove(position);
-        println!("{}: the task ended, stopping", instance.name);
+        let position = self
+            .instances
+            .iter()
+            .position(|instance| &instance.task == task)?;
+        let instance = self.instances.swap_remove(position).service;
+        self.printer
+            .note(Some(&instance.name), "the task ended, stopping");
         Some(instance)
     }
 
     /// Starts the instance for `task`. A failure is reported and leaves the other instances
     /// running.
     fn spawn_instance(&mut self, task: TaskKey, output: &mut JoinSet<()>) {
-        let name: Arc<str> = format!("{}/{}", self.name, short_replica(&task.0)).into();
-        println!("{name}: a task matched, starting");
+        let name = self.instance_name(&task.0);
+        self.printer.note(Some(&name), "a task matched, starting");
         let spawned = (self.instance)(&task.0).and_then(|command| {
-            Service::spawn(name.clone(), false, command, None, None, output).map_err(UpError::Io)
+            let held = Arc::new(AtomicBool::new(false));
+            Service::spawn(
+                name.clone(),
+                false,
+                held,
+                command,
+                None,
+                StdoutWatch::Instance,
+                output,
+                &self.printer,
+            )
+            .map_err(UpError::Io)
         });
         match spawned {
-            Ok(instance) => self.instances.push((task, instance)),
-            Err(error) => eprintln!("{name}: failed to start: {error}"),
+            Ok(service) => self.instances.push(Instance {
+                task,
+                service,
+                exited: None,
+            }),
+            Err(error) => {
+                self.printer
+                    .warn(&name, &format!("failed to start: {error}"));
+                if let Some(owner) = self.owners.get_mut(&task) {
+                    owner.report_lost();
+                }
+            }
         }
     }
 
-    /// Reaps the instances that exited. Their exit doesn't end the run.
-    async fn reap_instances(&mut self) -> io::Result<()> {
+    /// The name of the instance for the task on `replica`, which prefixes its output.
+    fn instance_name(&self, replica: &ReplicaId) -> Arc<str> {
+        format!("{}/{}", self.name, short_replica(replica)).into()
+    }
+
+    /// Starts the instances of the replaced tasks whose owner connections opened, stops those of
+    /// the replaced tasks whose owner connections gave up, and reaps the instances that exited,
+    /// reporting their exit codes to replaced tasks. Their exit doesn't end the run, and neither
+    /// does a failure to reap one: its task ends as lost.
+    ///
+    /// Never waits, so that a run that ends meanwhile can't lose a code. What is left of an
+    /// exited instance's tree is killed in `stopping`, and a stopped instance is given `grace`
+    /// there.
+    fn reap_instances(
+        &mut self,
+        output: &mut JoinSet<()>,
+        stopping: &mut Stopping,
+        grace: Duration,
+    ) {
+        self.stop_lost_tasks(stopping, grace);
+        if matches!(self.phase, TaskPhase::Running) {
+            let opened: Vec<_> = self
+                .owners
+                .iter_mut()
+                .filter_map(|(task, owner)| Some((task.clone(), owner.opened()?)))
+                .collect();
+            for (task, opened) in opened {
+                if opened {
+                    self.spawn_instance(task, output);
+                } else {
+                    self.owners.remove(&task);
+                }
+            }
+        }
+        self.owners.retain(|_, owner| owner.is_done().not());
+
         let mut index = 0;
-        while let Some((_, instance)) = self.instances.get_mut(index) {
-            let Some(status) = instance.child.try_wait()? else {
-                index += 1;
+        while let Some(instance) = self.instances.get_mut(index) {
+            let code = match instance.exit_code() {
+                Ok(Some(code)) => code,
+                Ok(None) => {
+                    index += 1;
+                    continue;
+                }
+                Err(error) => {
+                    self.printer.warn(
+                        &instance.service.name,
+                        &format!("failed to check whether it exited, stopping: {error}"),
+                    );
+                    LOST_SESSION_EXIT_CODE.into()
+                }
+            };
+            let Instance { task, service, .. } = self.instances.swap_remove(index);
+            if let Some(owner) = self.owners.get_mut(&task) {
+                owner.report_exit(code);
+            }
+            // Only the leader has exited, as with a pre-command.
+            force_stop_instance(stopping, service);
+        }
+    }
+
+    /// Stops the instances of the replaced tasks whose owner connections gave up (see
+    /// [`Owner::gave_up`]) and printed why. The companion has ended such a task as lost, or the
+    /// operator says it is gone, so no exit code can reach it, and its local process has nothing
+    /// left to run for. The task stays seen, so that it starts no second instance.
+    fn stop_lost_tasks(&mut self, stopping: &mut Stopping, grace: Duration) {
+        let lost: Vec<_> = self
+            .owners
+            .iter()
+            .filter(|(_, owner)| owner.gave_up())
+            .map(|(task, _)| task.clone())
+            .collect();
+        for task in lost {
+            self.owners.remove(&task);
+            if let Some(position) = self
+                .instances
+                .iter()
+                .position(|instance| instance.task == task)
+            {
+                let instance = self.instances.swap_remove(position);
+                stop_instance(stopping, instance.service, grace);
+            }
+        }
+    }
+
+    /// Ends every task the service replaces as lost, rather than after the companion's 30
+    /// seconds without connections, and hands over their owner connections to wait for. For a
+    /// run that is ending, before its instances are stopped, and for a service that won't
+    /// start.
+    ///
+    /// An instance that exited after it ran the developer's program, while its stdout was still
+    /// read, ends its task with its own code.
+    fn lose_tasks(&mut self) -> Vec<Owner> {
+        for instance in &self.instances {
+            let Some((status, _)) = instance.exited else {
                 continue;
             };
-            // Only the leader has exited, as with a pre-command.
-            instance.force_stop().await?;
-            println!("{}: exited with {status}", instance.name);
-            self.instances.swap_remove(index);
+            if instance.service.started.get().is_some()
+                && let Some(owner) = self.owners.get_mut(&instance.task)
+            {
+                owner.report_exit(replaced_task_exit_code(status));
+            }
         }
-        Ok(())
+        self.owners
+            .drain()
+            .map(|(_, mut owner)| {
+                owner.report_lost();
+                owner
+            })
+            .collect()
     }
 
     /// Every process of the service that is still supervised.
@@ -566,9 +1049,25 @@ impl TaskService {
             TaskPhase::Preparing { pre, .. } => Some(pre.as_mut()),
             TaskPhase::Running | TaskPhase::Dropped => None,
         };
-        pre.into_iter()
-            .chain(self.instances.iter_mut().map(|(_, instance)| instance))
+        pre.into_iter().chain(
+            self.instances
+                .iter_mut()
+                .map(|instance| &mut instance.service),
+        )
     }
+}
+
+/// The exit code a replaced task ends with for its instance's exit `status`: the instance's code,
+/// or `128 + <signal>` when a signal killed it.
+fn replaced_task_exit_code(status: ExitStatus) -> i32 {
+    if let Some(code) = status.code() {
+        return code;
+    }
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return 128 + signal;
+    }
+    LOST_SESSION_EXIT_CODE.into()
 }
 
 /// A few characters that tell a task's instance apart in the output: the start of the last
@@ -596,15 +1095,17 @@ pub(super) async fn run(
     commands: Vec<ServiceCommands>,
     task_commands: Vec<TaskServiceCommands>,
     ready: ReadyTracker,
+    printer: Printer,
 ) -> Result<(), UpError> {
     let shutdown = shutdown_signals()?;
     let (result, forced_signal) = supervise_with_second_signal(
         commands,
         task_commands,
         ready,
+        printer,
         receive_first_signal(shutdown.first),
         receive_second_signal(shutdown.second),
-        SHUTDOWN_GRACE,
+        Timing::default(),
     )
     .await?;
     if let Some(signal) = forced_signal {
@@ -615,6 +1116,24 @@ pub(super) async fn run(
     result
 }
 
+/// The waits of supervision, which only tests shorten.
+#[derive(Debug, Clone, Copy)]
+struct Timing {
+    /// How long services get to exit on their own before they're killed.
+    grace: Duration,
+    /// See [`NO_RUNTIME_PAUSED_AFTER`].
+    no_runtime_paused: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            grace: SHUTDOWN_GRACE,
+            no_runtime_paused: NO_RUNTIME_PAUSED_AFTER,
+        }
+    }
+}
+
 /// Returns when the first session child of a service that isn't task-driven exits, or when the
 /// watch of a task-driven service fails.
 ///
@@ -622,6 +1141,7 @@ pub(super) async fn run(
 /// is spawned in its place, and on failure only that service is dropped, unless
 /// it was the last one left. Neither is an instance of a task-driven service exiting, so a run
 /// with only task-driven services lasts until it is stopped.
+#[allow(clippy::too_many_arguments)]
 async fn wait_for_first_exit(
     services: &mut Vec<Service>,
     tasks: &mut [TaskService],
@@ -632,8 +1152,15 @@ async fn wait_for_first_exit(
     stopping: &mut Stopping,
     readiness: &Arc<Readiness>,
     output: &mut JoinSet<()>,
-    grace: Duration,
+    printer: &Printer,
+    Timing {
+        grace,
+        no_runtime_paused: no_runtime_paused_after,
+    }: Timing,
 ) -> Result<(), UpError> {
+    // JSON events stay in order, so an exit is said after the last line the child wrote. Text
+    // output reads it only to tell how a session failed.
+    let drains_every_exit = printer.format() == OutputFormat::Json;
     loop {
         // Instances come and go for as long as the run lasts, so the forwarding of their output
         // is reaped as it ends.
@@ -642,51 +1169,74 @@ async fn wait_for_first_exit(
         let mut index = 0;
         while let Some(service) = services.get_mut(index) {
             let Some(status) = service.child.try_wait()? else {
+                service.say_if_no_runtime_paused_yet(no_runtime_paused_after);
                 index += 1;
                 continue;
             };
             let Some(session) = service.then.take() else {
-                if status.success() {
-                    return Ok(());
+                if status.success().not() || drains_every_exit {
+                    service.drain_output().await;
                 }
-                if let Some(closed) = service.stdout_closed.take() {
-                    let _ = tokio::time::timeout(STDOUT_DRAIN, closed).await;
-                }
-                let name = service.name.clone();
-                let started = service.started.load(Ordering::Relaxed);
+                service.say_if_no_runtime_paused();
                 // A hold that failed before announcing never reached a debugger, so its exit
                 // still reports as a crash or a failed start.
-                if service.debugged && service.held.load(Ordering::Relaxed) {
-                    println!("{name}: exited with {status} while debugged, stopping");
-                    return Ok(());
-                }
-                return Err(if started {
-                    UpError::ServiceCrashed { name, status }
+                let reason = if status.success() {
+                    ExitReason::Succeeded
+                } else if service.debugged && service.held.load(Ordering::Relaxed) {
+                    ExitReason::WhileDebugged
+                } else if service.started.get().is_some() {
+                    ExitReason::Crashed
                 } else {
-                    UpError::ServiceFailedToStart { name }
-                });
+                    ExitReason::FailedToStart
+                };
+                let error = service
+                    .error
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
+                let name = service.name.clone();
+                printer.print(&Event::exited(&name, reason, status, error.as_deref()));
+                return match reason {
+                    ExitReason::Succeeded | ExitReason::WhileDebugged => Ok(()),
+                    ExitReason::Crashed => Err(UpError::ServiceCrashed { name, status }),
+                    ExitReason::FailedToStart => Err(UpError::ServiceFailedToStart { name }),
+                };
             };
             // Only the leader has exited. Anything it left running in its tree
             // would outlive `mirrord up`, because shutdown only reaches the
             // trees of services still supervised here.
             service.force_stop().await?;
+            if drains_every_exit {
+                service.drain_output().await;
+            }
             if status.success() {
-                println!("{}: `run.pre_command` succeeded, starting", service.name);
+                printer.print(&Event::pre_command(
+                    &service.name,
+                    PreCommandStage::Succeeded,
+                ));
                 *service = Service::spawn(
                     service.name.clone(),
                     service.debugged,
+                    service.held.clone(),
                     session,
                     None,
-                    Some(readiness),
+                    StdoutWatch::Session(readiness),
                     output,
+                    printer,
                 )?;
                 index += 1;
             } else {
                 let name = services.swap_remove(index).name;
-                if services.is_empty() && tasks.iter().all(TaskService::is_dropped) {
+                let remaining = if services.is_empty() && tasks.iter().all(TaskService::is_dropped)
+                {
+                    Remaining::NoneLeft
+                } else {
+                    Remaining::Others
+                };
+                printer.print(&Event::pre_command_failed(&name, status, remaining));
+                if remaining == Remaining::NoneLeft {
                     return Err(UpError::PreCommandFailed { name, status });
                 }
-                eprintln!("{name}: `run.pre_command` failed with {status}, not starting");
             }
         }
 
@@ -694,7 +1244,7 @@ async fn wait_for_first_exit(
             let Some(task) = tasks.get_mut(index) else {
                 break;
             };
-            task.reap_instances().await?;
+            task.reap_instances(output, stopping, grace);
             let TaskPhase::Preparing { pre, .. } = &mut task.phase else {
                 continue;
             };
@@ -702,6 +1252,9 @@ async fn wait_for_first_exit(
                 continue;
             };
             pre.force_stop().await?;
+            if drains_every_exit {
+                pre.drain_output().await;
+            }
             let TaskPhase::Preparing { pending, .. } =
                 std::mem::replace(&mut task.phase, TaskPhase::Dropped)
             else {
@@ -709,7 +1262,7 @@ async fn wait_for_first_exit(
             };
             let name = task.name.clone();
             if status.success() {
-                println!("{name}: `run.pre_command` succeeded, starting");
+                printer.print(&Event::pre_command(&name, PreCommandStage::Succeeded));
                 task.run(readiness);
                 for pending in pending {
                     task.spawn_instance(pending, output);
@@ -717,17 +1270,24 @@ async fn wait_for_first_exit(
                 continue;
             }
             watches.remove(&index);
-            if services.is_empty() && tasks.iter().all(TaskService::is_dropped) {
+            // Nothing will start for the tasks it held, so they end as lost.
+            wait_for_owners(stopping, name.clone(), task.lose_tasks(), grace);
+            let remaining = if services.is_empty() && tasks.iter().all(TaskService::is_dropped) {
+                Remaining::NoneLeft
+            } else {
+                Remaining::Others
+            };
+            printer.print(&Event::pre_command_failed(&name, status, remaining));
+            if remaining == Remaining::NoneLeft {
                 return Err(UpError::PreCommandFailed { name, status });
             }
-            eprintln!("{name}: `run.pre_command` failed with {status}, not starting");
         }
 
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_millis(20)) => {}
             Some((name, result)) = stopping.next() => {
                 if let Err(error) = result {
-                    eprintln!("{name}: failed to stop: {error}");
+                    printer.warn(&name, &format!("failed to stop: {error}"));
                 }
             }
             Some((index, event)) = watches.next() => {
@@ -737,6 +1297,7 @@ async fn wait_for_first_exit(
                 match event {
                     Ok(TaskEvent::Matched(task_match)) => task.matched(
                         (task_match.replica_id, task_match.agent_instance_id),
+                        task_match.replace,
                         output,
                     ),
                     Ok(TaskEvent::Ended(ended)) => {
@@ -758,8 +1319,120 @@ async fn wait_for_first_exit(
     }
 }
 
-/// Prints each line of `stream` prefixed with the service's name. On a session's stdout, also
-/// picks up the readiness marker and the branch databases report, which is not printed.
+/// The trigger a `debug-plan` line's JSON names, or `None` for one that doesn't parse.
+fn planned_trigger(plan: &str) -> Option<Trigger> {
+    let plan = serde_json::from_str::<serde_json::Value>(plan).ok()?;
+    match plan.get("trigger")?.as_str()? {
+        "runtime" => Some(Trigger::Runtime),
+        "process" => Some(Trigger::Process),
+        _ => None,
+    }
+}
+
+/// Prints what a service's diagnostic port reports, prefixed with the service's name like the
+/// service's own output, and marks the service `held` once a runtime is.
+fn report_runtime_holds(
+    name: Arc<str>,
+    held: Arc<AtomicBool>,
+    printer: Printer,
+) -> impl Fn(Report) + Send + Sync + 'static {
+    move |report| match report {
+        Report::Held(announcement) => {
+            held.store(true, Ordering::Relaxed);
+            let text = announcement.to_string();
+            let hold =
+                to_raw_value(&announcement).expect("a hold announcement always serializes to JSON");
+            printer.print(&Event::DebugHold {
+                service: &name,
+                hold: &hold,
+                text: &text,
+            });
+        }
+        Report::Ended(ended) => {
+            let text = ended.to_string();
+            let ended = to_raw_value(&ended).expect("a hold's end always serializes to JSON");
+            printer.print(&Event::DebugHoldEnded {
+                service: &name,
+                ended: &ended,
+                text: &text,
+            });
+        }
+        Report::Refused(why) => printer.print(&Event::DebugNote {
+            service: &name,
+            message: &why,
+        }),
+        Report::Skipped {
+            pid,
+            entry_assembly,
+        } => tracing::debug!(
+            service = %name,
+            pid,
+            entry_assembly,
+            "resumed a paused .NET runtime of the SDK without holding it"
+        ),
+    }
+}
+
+/// The event that passes on `line` of a session's stdout: a progress message, a debug line, or
+/// the program's own output.
+///
+/// A debug line whose JSON isn't an object with a version `v`, as `mirrord_debug_hold` writes every
+/// one, is passed on as output, as is any other line.
+fn session_line_event<'a>(service: &'a str, line: &'a str) -> Event<'a> {
+    let payload = |prefix: &str| {
+        let json = line.strip_prefix(prefix)?;
+        serde_json::from_str::<Map<String, Value>>(json)
+            .ok()?
+            .get("v")
+            .is_some_and(Value::is_u64)
+            .then(|| serde_json::from_str::<&RawValue>(json).ok())
+            .flatten()
+    };
+    if let Some(hold) = payload(ANNOUNCEMENT_PREFIX) {
+        Event::DebugHold {
+            service,
+            hold,
+            text: line,
+        }
+    } else if let Some(ended) = payload(ENDED_PREFIX) {
+        Event::DebugHoldEnded {
+            service,
+            ended,
+            text: line,
+        }
+    } else if let Some(plan) = payload(PLAN_PREFIX) {
+        Event::DebugPlan {
+            service,
+            plan,
+            text: line,
+        }
+    } else if let Some(progress) = is_progress_line(line)
+        .then(|| serde_json::from_str::<&RawValue>(line).ok())
+        .flatten()
+    {
+        Event::Progress {
+            service,
+            progress,
+            text: line,
+        }
+    } else {
+        Event::Output {
+            service,
+            source: Source::Session,
+            stream: Stream::Stdout,
+            line,
+        }
+    }
+}
+
+/// Passes on each line of `stream` as the service's: in text, prefixed with the service's name.
+/// On a session's stdout, also picks up the readiness marker and the branch databases report,
+/// which is not printed.
+///
+/// Under `--output json`, a session's last stderr line is its final error when it's an error
+/// report. It's held back, and its report put in [`SessionErrors::error`] at once, so `exited`
+/// finds it even while a descendant keeps the pipe open. A next line shows it wasn't the last: it's
+/// then printed as output, unless `exited` already took it.
 ///
 /// Lines are decoded lossily: a program may write in another encoding (a Windows console's code
 /// page, say), and one bad byte must not stop the forwarding, which would close the pipe on the
@@ -767,8 +1440,28 @@ async fn wait_for_first_exit(
 async fn forward_output(
     stream: impl AsyncRead + Unpin,
     name: Arc<str>,
-    session: Option<SessionOutput>,
+    printer: Printer,
+    forwarded: Forwarded,
 ) {
+    let source = forwarded.source();
+    let stream_name = forwarded.stream();
+    let output = |line: &str| {
+        printer.print(&Event::Output {
+            service: &name,
+            source,
+            stream: stream_name,
+            line,
+        })
+    };
+    let error_slot = match &forwarded {
+        Forwarded::SessionStderr(errors) if printer.format() == OutputFormat::Json => {
+            Some(&errors.error)
+        }
+        _ => None,
+    };
+    // The line whose report is in `error_slot`.
+    let mut held_back: Option<String> = None;
+
     let mut reader = BufReader::new(stream);
     let mut buffer = Vec::new();
     let mut counted = false;
@@ -783,31 +1476,64 @@ async fn forward_output(
                         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
                         .unwrap_or(&buffer),
                 );
-                if let Some(session) = &session {
-                    if counted.not() && line.trim() == SESSION_READY_MESSAGE {
-                        counted = true;
-                        session.started.store(true, Ordering::Relaxed);
-                        session.readiness.mark();
-                    } else if let Some(report) = line.strip_prefix(UP_DB_BRANCHES_REPORT_PREFIX) {
-                        // Only analytics read the report, so one that doesn't parse is dropped
-                        // rather than shown.
-                        if let Ok(branches) = serde_json::from_str::<Vec<UpSessionDbBranch>>(report)
-                        {
-                            session
-                                .readiness
-                                .tracker
-                                .record_db_branches(name.clone(), branches);
-                        }
+                let Forwarded::SessionStdout(session) = &forwarded else {
+                    let Some(slot) = error_slot else {
+                        output(&line);
                         continue;
-                    } else if line.starts_with(DEBUG_HOLD_LINE_PREFIX) {
-                        // Still printed: the IDE reads the hold line from `mirrord up`'s output.
-                        session.held.store(true, Ordering::Relaxed);
+                    };
+                    let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    // An empty slot means `exited` took the report as the session's error.
+                    if let Some(previous) = held_back.take()
+                        && slot.take().is_some()
+                    {
+                        output(&previous);
                     }
+                    match session_error(&line) {
+                        Some(error) => {
+                            *slot = Some(error);
+                            held_back = Some(line.into_owned());
+                        }
+                        None => output(&line),
+                    }
+                    continue;
+                };
+                let ready = counted.not() && is_session_ready_line(&line);
+                if ready {
+                    counted = true;
+                    let _ = session.started.set(Instant::now());
+                    if let Some(readiness) = &session.readiness {
+                        readiness.mark();
+                    }
+                } else if let Some(report) = line.strip_prefix(UP_DB_BRANCHES_REPORT_PREFIX) {
+                    // Only analytics read the report, so one that doesn't parse is dropped
+                    // rather than shown.
+                    if let (Some(readiness), Ok(branches)) = (
+                        &session.readiness,
+                        serde_json::from_str::<Vec<UpSessionDbBranch>>(report),
+                    ) {
+                        readiness.tracker.record_db_branches(name.clone(), branches);
+                    }
+                    continue;
+                } else if line.starts_with(ANNOUNCEMENT_PREFIX) {
+                    // Still printed: the IDE reads the hold line from `mirrord up`'s output.
+                    session.held.store(true, Ordering::Relaxed);
+                } else if let Some(plan) = line.strip_prefix(PLAN_PREFIX) {
+                    *session
+                        .planned
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = planned_trigger(plan);
                 }
-                println!("{name}: {line}");
+                printer.print(&session_line_event(&name, &line));
+                if ready && session.readiness.is_some() {
+                    printer.print(&Event::Ready { service: &name });
+                }
             }
             Err(error) => {
-                eprintln!("{name} output error: {error}");
+                printer.print(&Event::OutputError {
+                    service: &name,
+                    stream: stream_name,
+                    error: error.to_string(),
+                });
                 break;
             }
         }
@@ -821,13 +1547,18 @@ async fn supervise(
     shutdown: impl Future<Output = io::Result<ShutdownSignal>>,
     grace: Duration,
 ) -> Result<(), UpError> {
+    let timing = Timing {
+        grace,
+        ..Timing::default()
+    };
     supervise_with_second_signal(
         commands,
         Vec::new(),
         ready,
+        Printer::new(OutputFormat::Text),
         shutdown,
         std::future::pending(),
-        grace,
+        timing,
     )
     .await?
     .0
@@ -837,9 +1568,13 @@ async fn supervise_with_second_signal(
     commands: Vec<ServiceCommands>,
     task_commands: Vec<TaskServiceCommands>,
     ready: ReadyTracker,
+    printer: Printer,
     shutdown: impl Future<Output = io::Result<ShutdownSignal>>,
     second_shutdown: impl Future<Output = io::Result<SignalDelivery>>,
-    grace: Duration,
+    Timing {
+        grace,
+        no_runtime_paused,
+    }: Timing,
 ) -> Result<(Result<(), UpError>, Option<SignalDelivery>), UpError> {
     let total = commands.len() + task_commands.len();
     let readiness = Arc::new(Readiness {
@@ -848,33 +1583,48 @@ async fn supervise_with_second_signal(
         start: Instant::now(),
         tracker: ready,
     });
+    // Join every task that can forward output or print an owner warning before returning.
     let mut output = JoinSet::new();
     let mut services = Vec::with_capacity(total);
     let mut spawn_error = None;
     let mut pre_command_spawn_error = None;
 
+    // Each debugged service's diagnostic port, served until supervision ends. Dropping the set
+    // closes them, after the services' processes are gone.
+    let mut ports = JoinSet::new();
     for ServiceCommands {
         name,
         debugged,
         pre,
+        dotnet_port,
         session,
     } in commands
     {
+        let held = Arc::new(AtomicBool::new(false));
+        if let Some(port) = dotnet_port {
+            ports.spawn(port.serve(report_runtime_holds(
+                name.clone(),
+                held.clone(),
+                printer.clone(),
+            )));
+        }
         let spawned = match pre {
             Some(pre) => {
-                println!("{name}: running `run.pre_command`");
+                printer.print(&Event::pre_command(&name, PreCommandStage::Started));
                 // Like a failing pre-command, one that can't start (e.g. its
                 // program is not on PATH) only drops its own service.
                 match Service::spawn(
                     name.clone(),
                     debugged,
+                    held,
                     pre,
                     Some(session),
-                    None,
+                    StdoutWatch::Nothing,
                     &mut output,
+                    &printer,
                 ) {
                     Err(error) => {
-                        eprintln!("{name}: `run.pre_command` failed to start: {error}");
+                        printer.print(&Event::pre_command_spawn_failed(&name, &error));
                         pre_command_spawn_error = Some(UpError::PreCommandSpawn {
                             name,
                             source: error,
@@ -884,7 +1634,16 @@ async fn supervise_with_second_signal(
                     spawned => spawned,
                 }
             }
-            None => Service::spawn(name, debugged, session, None, Some(&readiness), &mut output),
+            None => Service::spawn(
+                name,
+                debugged,
+                held,
+                session,
+                None,
+                StdoutWatch::Session(&readiness),
+                &mut output,
+                &printer,
+            ),
         };
         match spawned {
             Ok(service) => services.push(service),
@@ -903,10 +1662,19 @@ async fn supervise_with_second_signal(
             name,
             pre,
             instance,
+            replace,
             tasks: watch,
         } in task_commands
         {
-            match TaskService::start(name, pre, instance, &readiness, &mut output) {
+            match TaskService::start(
+                name,
+                pre,
+                instance,
+                replace,
+                &readiness,
+                &mut output,
+                &printer,
+            ) {
                 Ok(task) => {
                     watches.insert(tasks.len(), watch);
                     tasks.push(task);
@@ -935,7 +1703,11 @@ async fn supervise_with_second_signal(
                 &mut stopping,
                 &readiness,
                 &mut output,
-                grace,
+                &printer,
+                Timing {
+                    grace,
+                    no_runtime_paused,
+                },
             );
             tokio::select! {
                 // A deliberate signal wins a same-poll tie so the session remains
@@ -955,16 +1727,27 @@ async fn supervise_with_second_signal(
     // fill a pipe and prevent a cooperative child from exiting.
     // The watches go first, so that no task is matched to a run that is ending.
     drop(watches);
-    let cleanup = Box::pin(futures::future::join(
-        futures::future::join_all(
-            all_processes(&mut services, &mut tasks)
-                .map(|service| service.stop(received_signal, grace)),
-        ),
-        // The instances of ended tasks keep stopping as they were.
-        (&mut stopping)
-            .map(|(_, result)| result)
-            .collect::<Vec<_>>(),
-    ));
+    // The replaced tasks end as lost before their instances are stopped, at once rather than
+    // after the companion's 30 seconds without connections.
+    let owners: Vec<_> = tasks.iter_mut().flat_map(TaskService::lose_tasks).collect();
+    let cleanup = Box::pin(async {
+        let (stopped, ended, _) = futures::future::join3(
+            futures::future::join_all(
+                all_processes(&mut services, &mut tasks)
+                    .map(|service| service.stop(received_signal, grace)),
+            ),
+            // The instances of ended tasks keep stopping as they were.
+            (&mut stopping)
+                .map(|(_, result)| result)
+                .collect::<Vec<_>>(),
+            tokio::time::timeout(
+                grace,
+                futures::future::join_all(owners.into_iter().map(Owner::closed)),
+            ),
+        )
+        .await;
+        (stopped, ended)
+    });
     // Keep this receiver alive through output cleanup too. A second signal can
     // arrive after the service trees finish but before supervision returns.
     tokio::pin!(second_shutdown);
@@ -995,6 +1778,9 @@ async fn supervise_with_second_signal(
     })
     .await;
     output.shutdown().await;
+    for service in &services {
+        service.print_unreported_error();
+    }
 
     let (forced_signal, second_shutdown_error) = if let Some(signal) = forced_signal {
         (Some(signal), None)
@@ -1014,7 +1800,9 @@ async fn supervise_with_second_signal(
     // A failed cleanup is useful diagnostic information, not evidence that a
     // deliberate user stop or an already-recorded service crash changed outcome.
     if let Some(error) = cleanup_error {
-        eprintln!("Failed to stop a mirrord up child: {error}");
+        printer.print(&Event::StopFailed {
+            error: error.to_string(),
+        });
     }
     if let Some(error) = second_shutdown_error {
         return Err(UpError::Io(error));
@@ -1027,7 +1815,11 @@ mod test_support;
 
 #[cfg(test)]
 mod output_tests {
+    use rstest::rstest;
+    use tokio::io::AsyncWriteExt;
+
     use super::*;
+    use crate::output::Printed;
 
     /// A line in another encoding (`£` in a Windows console's code page 850, here) doesn't stop
     /// the forwarding: the readiness marker after it is still read.
@@ -1039,8 +1831,8 @@ mod output_tests {
             start: Instant::now(),
             tracker: ReadyTracker::default(),
         });
-        let started = Arc::new(AtomicBool::new(false));
-        let (closed, _receiver) = oneshot::channel();
+        let started = Arc::new(OnceLock::new());
+        let (closing, _closed) = oneshot::channel();
         let output = [
             b"price: \x9c5\r\n".as_slice(),
             SESSION_READY_MESSAGE.as_bytes(),
@@ -1051,22 +1843,405 @@ mod output_tests {
         forward_output(
             output.as_slice(),
             Arc::from("shop"),
-            Some(SessionOutput {
-                readiness: readiness.clone(),
+            Printer::new(OutputFormat::Text),
+            Forwarded::SessionStdout(SessionOutput {
+                readiness: Some(readiness.clone()),
                 started: started.clone(),
                 held: Arc::new(AtomicBool::new(false)),
-                _closed: closed,
+                planned: Arc::new(Mutex::new(None)),
+                _closing: Arc::new(closing),
             }),
         )
         .await;
 
         assert!(
-            started.load(Ordering::Relaxed),
+            started.get().is_some(),
             "the readiness marker comes after the bad byte, so it must still be read"
         );
         assert_eq!(readiness.count.load(Ordering::Relaxed), 1);
     }
+
+    /// Whether a session's output counted it ready.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Counted {
+        Ready,
+        NotReady,
+    }
+
+    /// Only a `Ready!` line counts a session ready: `Ready!` alone in `simple` mode, or in `json`
+    /// a successful finish whose message is `Ready!`, whatever its task. No other progress
+    /// message does.
+    #[rstest]
+    // `simple` mode prints the running task's finish as its message alone.
+    #[case::simple_ready(include_str!("testdata/session-output/simple-ready.txt"), Counted::Ready)]
+    // `json` mode finishes the running task with `Ready!`.
+    #[case::json_ready(include_str!("testdata/session-output/json-ready.txt"), Counted::Ready)]
+    // The running task started, but the layer never reported.
+    #[case::json_running_task_alone(
+        include_str!("testdata/session-output/json-running-task.txt"),
+        Counted::NotReady
+    )]
+    // A failed finish isn't ready, even with `Ready!` as its message.
+    #[case::json_failed_with_ready(
+        include_str!("testdata/session-output/json-failed-ready.txt"),
+        Counted::NotReady
+    )]
+    // With `apc` or `iat`, the running task finishes at the handoff, before the layer reports:
+    // a successful finish with another message isn't ready.
+    #[case::json_handoff_without_ready(
+        include_str!("testdata/session-output/json-handoff.txt"),
+        Counted::NotReady
+    )]
+    #[tokio::test]
+    async fn only_a_ready_line_counts_as_ready(#[case] output: &str, #[case] expected: Counted) {
+        let readiness = Arc::new(Readiness {
+            count: AtomicUsize::new(0),
+            total: 1,
+            start: Instant::now(),
+            tracker: ReadyTracker::default(),
+        });
+        let started = Arc::new(OnceLock::new());
+        let (closing, _closed) = oneshot::channel();
+
+        forward_output(
+            output.as_bytes(),
+            Arc::from("shop"),
+            Printer::new(OutputFormat::Text),
+            Forwarded::SessionStdout(SessionOutput {
+                readiness: Some(readiness.clone()),
+                started: started.clone(),
+                held: Arc::new(AtomicBool::new(false)),
+                planned: Arc::new(Mutex::new(None)),
+                _closing: Arc::new(closing),
+            }),
+        )
+        .await;
+
+        let counted = match readiness.count.load(Ordering::Relaxed) {
+            0 => Counted::NotReady,
+            _ => Counted::Ready,
+        };
+        assert_eq!(counted, expected, "the session's output was {output:?}");
+        assert_eq!(
+            started.get().is_some(),
+            expected == Counted::Ready,
+            "a session got as far as its program exactly when it counted ready"
+        );
+    }
+
+    /// A session's progress, debug lines, readiness and the program's own lines, from
+    /// `session-stdout.txt`.
+    const SESSION_STDOUT: &str = include_str!("testdata/output/session-stdout.txt");
+
+    /// Forwards `output` as the stdout of the session of a service called `api`, and returns what
+    /// was printed and the tracker of what the session reported.
+    async fn forward_session_stdout(
+        output: &str,
+        format: OutputFormat,
+    ) -> (Vec<Printed>, ReadyTracker) {
+        let tracker = ReadyTracker::default();
+        let readiness = Arc::new(Readiness {
+            count: AtomicUsize::new(0),
+            total: 1,
+            start: Instant::now(),
+            tracker: tracker.clone(),
+        });
+        let (printer, printed) = Printer::captured(format);
+        let (closing, _closed) = oneshot::channel();
+        forward_output(
+            output.as_bytes(),
+            Arc::from("api"),
+            printer,
+            Forwarded::SessionStdout(SessionOutput {
+                readiness: Some(readiness),
+                started: Arc::new(OnceLock::new()),
+                held: Arc::new(AtomicBool::new(false)),
+                planned: Arc::new(Mutex::new(None)),
+                _closing: Arc::new(closing),
+            }),
+        )
+        .await;
+        let printed = printed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        (printed, tracker)
+    }
+
+    /// Under `--output json`, each line of a session's stdout is its event: progress and debug
+    /// lines carry their object as `mirrord exec` printed it, `Ready!` is followed by `ready`,
+    /// and the rest, a line that only looks like a debug line or progress included, is output.
+    /// The branch databases report is read, not printed.
+    #[tokio::test]
+    async fn json_turns_each_session_line_into_its_event() {
+        let (printed, tracker) = forward_session_stdout(SESSION_STDOUT, OutputFormat::Json).await;
+
+        let lines = printed
+            .iter()
+            .map(|printed| {
+                assert_eq!(printed.stream, Stream::Stdout, "every event goes to stdout");
+                printed.line.as_str()
+            })
+            .collect::<Vec<_>>();
+        let expected = include_str!("testdata/output/session-stdout.events.jsonl")
+            .lines()
+            .collect::<Vec<_>>();
+        assert_eq!(
+            lines, expected,
+            "each session line becomes the event in `session-stdout.events.jsonl`"
+        );
+        assert_eq!(
+            tracker.db_branches().get("api").map(Vec::len),
+            Some(1),
+            "the report was read"
+        );
+    }
+
+    /// Without `--output json`, every line of a session's stdout is printed as it was, behind the
+    /// service's name, except the branch databases report.
+    #[tokio::test]
+    async fn text_passes_each_session_line_on_as_it_was() {
+        let (printed, _) = forward_session_stdout(SESSION_STDOUT, OutputFormat::Text).await;
+
+        let expected = SESSION_STDOUT
+            .lines()
+            .filter(|line| line.starts_with(UP_DB_BRANCHES_REPORT_PREFIX).not())
+            .map(|line| Printed {
+                stream: Stream::Stdout,
+                line: format!("api: {line}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            printed, expected,
+            "text output passes each line on as it was, behind the service's name"
+        );
+    }
+
+    #[tokio::test]
+    async fn task_stderr_reports_every_line_on_its_original_stream() {
+        let stderr = include_str!("testdata/output/stderr-error-last.txt");
+        let (printer, printed) = Printer::captured(OutputFormat::Json);
+        let (closing, _closed) = oneshot::channel();
+        forward_output(
+            stderr.as_bytes(),
+            Arc::from("api/task"),
+            printer,
+            Forwarded::InstanceStderr {
+                _closing: Arc::new(closing),
+            },
+        )
+        .await;
+
+        let printed = printed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let actual: Vec<Value> = printed
+            .iter()
+            .map(|event| serde_json::from_str(&event.line).expect("a JSON event"))
+            .collect();
+        let expected: Vec<_> = stderr
+            .lines()
+            .map(|line| {
+                serde_json::json!({
+                    "type": "output",
+                    "service": "api/task",
+                    "source": "session",
+                    "stream": "stderr",
+                    "line": line,
+                })
+            })
+            .collect();
+        assert_eq!(actual, expected, "task errors stay visible on stderr");
+    }
+
+    /// What forwarding a session's stderr kept as its final error.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Kept {
+        /// The last line, which was an error report, and isn't printed.
+        LastLine,
+        /// No error: every line was printed.
+        Nothing,
+    }
+
+    /// Under `--output json`, a session's last stderr line is its final error only if it's an
+    /// error report: it then goes on `exited`, not printed. Every other line is printed as
+    /// output, a report that isn't last too. Text output keeps nothing back.
+    #[rstest]
+    // The session's last line is an error report, so it's the session's error.
+    #[case::report_last(
+        include_str!("testdata/output/stderr-error-last.txt"),
+        OutputFormat::Json,
+        Kept::LastLine
+    )]
+    // The program printed a report and went on, so the report isn't the session's error.
+    #[case::report_not_last(
+        include_str!("testdata/output/stderr-error-not-last.txt"),
+        OutputFormat::Json,
+        Kept::Nothing
+    )]
+    // The program's last line is JSON, but no error report.
+    #[case::json_that_is_no_report(
+        include_str!("testdata/output/stderr-json-not-a-report.txt"),
+        OutputFormat::Json,
+        Kept::Nothing
+    )]
+    // `Error: ` and JSON, but no miette report: it has no `message`.
+    #[case::report_without_a_message(
+        include_str!("testdata/output/stderr-error-without-message.txt"),
+        OutputFormat::Json,
+        Kept::Nothing
+    )]
+    // Without the flag no session reports JSON errors, so a report-like line is the program's.
+    #[case::text_keeps_nothing(
+        include_str!("testdata/output/stderr-error-last.txt"),
+        OutputFormat::Text,
+        Kept::Nothing
+    )]
+    #[tokio::test]
+    async fn only_a_last_report_line_is_kept_as_the_session_error(
+        #[case] stderr: &str,
+        #[case] format: OutputFormat,
+        #[case] expected: Kept,
+    ) {
+        let (printer, printed) = Printer::captured(format);
+        let error = Arc::new(Mutex::new(None));
+        let (closing, _closed) = oneshot::channel();
+        forward_output(
+            stderr.as_bytes(),
+            Arc::from("api"),
+            printer,
+            Forwarded::SessionStderr(SessionErrors {
+                error: error.clone(),
+                _closing: Arc::new(closing),
+            }),
+        )
+        .await;
+
+        let lines = stderr.lines().collect::<Vec<_>>();
+        let printed_lines = match expected {
+            Kept::LastLine => lines.split_last().map(|(_, rest)| rest).unwrap_or_default(),
+            Kept::Nothing => lines.as_slice(),
+        };
+        // JSON lines compare as values, so the test doesn't depend on the order of their keys.
+        let expected_printed = printed_lines
+            .iter()
+            .map(|line| match format {
+                OutputFormat::Json => serde_json::json!({
+                    "type": "output",
+                    "service": "api",
+                    "source": "session",
+                    "stream": "stderr",
+                    "line": line,
+                }),
+                OutputFormat::Text => serde_json::Value::from(format!("api: {line}")),
+            })
+            .collect::<Vec<_>>();
+        let printed = printed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .map(|printed| match format {
+                OutputFormat::Json => {
+                    serde_json::from_str(&printed.line).expect("every JSON line parses")
+                }
+                OutputFormat::Text => serde_json::Value::from(printed.line.clone()),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            printed, expected_printed,
+            "every line but a kept report is printed as output"
+        );
+
+        let kept = error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        match expected {
+            Kept::LastLine => {
+                let kept = kept.expect("the last line was a report");
+                let last = lines.last().expect("the fixture has lines");
+                assert_eq!(
+                    Some(kept.get()),
+                    last.strip_prefix("Error: "),
+                    "the report is kept as it was printed"
+                );
+            }
+            Kept::Nothing => assert!(kept.is_none(), "kept {kept:?}"),
+        }
+    }
+
+    /// Under `--output json`, a session's error report is its error as soon as it's the last line
+    /// so far, so `exited` finds it though a descendant keeps the session's stderr open past the
+    /// drain. Once taken, a later line doesn't print it as output too.
+    #[tokio::test]
+    async fn a_report_is_the_session_error_while_stderr_stays_open() {
+        let (printer, printed) = Printer::captured(OutputFormat::Json);
+        let error = Arc::new(Mutex::new(None));
+        let (closing, _closed) = oneshot::channel();
+        let (mut stderr, read_end) = tokio::io::duplex(64 * 1024);
+        let forwarding = tokio::spawn(forward_output(
+            read_end,
+            Arc::from("api"),
+            printer,
+            Forwarded::SessionStderr(SessionErrors {
+                error: error.clone(),
+                _closing: Arc::new(closing),
+            }),
+        ));
+        let report = include_str!("testdata/output/ls-error.txt");
+        stderr
+            .write_all(report.as_bytes())
+            .await
+            .expect("the forwarding reads the pipe");
+
+        let taken = tokio::time::timeout(test_support::TIMEOUT, async {
+            loop {
+                let taken = error
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
+                if let Some(taken) = taken {
+                    break taken;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the report is the error while the pipe is still open");
+        assert_eq!(
+            Some(taken.get()),
+            report.trim_end().strip_prefix("Error: "),
+            "the report is kept as it was printed"
+        );
+
+        stderr
+            .write_all(b"a descendant's line\n")
+            .await
+            .expect("the forwarding reads the pipe");
+        drop(stderr);
+        forwarding.await.expect("the forwarding doesn't panic");
+        let lines = printed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .map(|printed| {
+                serde_json::from_str::<serde_json::Value>(&printed.line)
+                    .expect("every JSON line parses")
+                    .get("line")
+                    .cloned()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            lines,
+            [Some(serde_json::Value::from("a descendant's line"))],
+            "the report `exited` took isn't output too"
+        );
+    }
 }
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing)]
+mod event_tests;
 
 #[cfg(all(test, windows))]
 mod windows_tests;
@@ -1106,6 +2281,7 @@ mod tests {
             name: Arc::from("test"),
             debugged: false,
             pre: None,
+            dotnet_port: None,
             session: command,
         }
     }
@@ -1140,6 +2316,7 @@ mod tests {
                 command.env("REPLICA", replica.as_str());
                 Ok(command)
             }),
+            replace: None,
             tasks: Box::pin(
                 futures::stream::iter(events.into_iter().map(Ok)).chain(futures::stream::pending()),
             ),
@@ -1170,9 +2347,13 @@ mod tests {
             Vec::new(),
             vec![service],
             ReadyTracker::default(),
+            Printer::new(OutputFormat::Text),
             shutdown,
             std::future::pending(),
-            TEST_GRACE,
+            Timing {
+                grace: TEST_GRACE,
+                ..Timing::default()
+            },
         )
         .await?
         .0
@@ -1342,9 +2523,13 @@ mod tests {
                 vec![command],
                 Vec::new(),
                 ReadyTracker::default(),
+                Printer::new(OutputFormat::Text),
                 first_shutdown,
                 second_shutdown,
-                TEST_GRACE,
+                Timing {
+                    grace: TEST_GRACE,
+                    ..Timing::default()
+                },
             ),
         )
         .await
@@ -1474,7 +2659,10 @@ mod tests {
     /// its siblings, as any exit does, but isn't a crash.
     #[tokio::test]
     async fn debugged_service_exit_stops_siblings_without_a_crash() {
-        let result = supervise_debugged_exit(Some("debug-hold pid=1 release=test")).await;
+        let result = supervise_debugged_exit(Some(
+            r#"debug-hold {"v":2,"trigger":"process","pid":1,"release":"test"}"#,
+        ))
+        .await;
         assert!(
             result.is_ok(),
             "the program was held, so its exit is the debugger's doing: {result:?}"
@@ -1520,6 +2708,7 @@ mod tests {
             name: Arc::from("missing"),
             debugged: false,
             pre: None,
+            dotnet_port: None,
             session: resolve_tokio_command(directory.path().join("missing")),
         };
         let result = supervise(
@@ -1558,7 +2747,14 @@ mod tests {
             },
             directory,
         );
-        run(vec![command], Vec::new(), ready.clone()).await.unwrap();
+        run(
+            vec![command],
+            Vec::new(),
+            ready.clone(),
+            Printer::new(OutputFormat::Text),
+        )
+        .await
+        .unwrap();
         assert!(ready.time_to_ready().is_some());
         if std::env::var_os("MIRRORD_UP_SIGNAL_TEST_DRAIN").is_some() {
             std::fs::write(directory.join("draining"), []).unwrap();

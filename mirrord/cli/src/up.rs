@@ -24,8 +24,8 @@ use mirrord_sessions_manager_client::{
     AgentSelector, OperatorTransport, SessionsManagerClientError, TaskWatcher,
 };
 use mirrord_up::{
-    InitError, ReadyTracker, SERVICE_NAME_ENV, ServiceMode, SubprocessCfg, TaskWatch, UpConfig,
-    UpError, UpListing, WorkloadSource, load_up_config, run_wizard,
+    InitError, Printer, ReadyTracker, SERVICE_NAME_ENV, ServiceMode, SubprocessCfg, TaskOwners,
+    TaskWatch, UpConfig, UpError, UpListing, WorkloadSource, load_up_config, run_wizard,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -245,7 +245,9 @@ pub(crate) async fn up_command(
     // `config_validation` event; downgrade once the config is read.
     let mut analytics = AnalyticsReporter::for_up_event(true, watch, user_data.machine_id());
 
-    let result = normalize_cancellation(run_up(args, &mut analytics).await);
+    let printer = Printer::new(args.output.into());
+    let result = normalize_cancellation(run_up(args, &mut analytics, &printer).await);
+    printer.finished(result.as_ref().err().map(|error| error as &dyn Diagnostic));
 
     record_outcome(&result, analytics.get_mut());
     result
@@ -300,7 +302,11 @@ async fn list_services(args: &UpArgs, format: UpListFormat) -> Result<(), UpCliE
     Ok(())
 }
 
-async fn run_up(args: UpArgs, analytics: &mut AnalyticsReporter) -> Result<(), UpCliError> {
+async fn run_up(
+    args: UpArgs,
+    analytics: &mut AnalyticsReporter,
+    printer: &Printer,
+) -> Result<(), UpCliError> {
     let key = session_key(args.key.clone())?;
     let mut up_config = load_config(&args, &key)?;
     // Before anything else can fail, so `common.telemetry: false` holds for every failure after
@@ -367,10 +373,13 @@ async fn run_up(args: UpArgs, analytics: &mut AnalyticsReporter) -> Result<(), U
     let start_ui = match &login {
         // The local UI reads the cluster through the kubeconfig, which the login replaces.
         Some(login) if !args.no_ui => {
-            println!(
-                "The local UI is not started while logged in to {}, since it reads the \
-                 kubeconfig.",
-                login.host()
+            printer.note(
+                None,
+                &format!(
+                    "The local UI is not started while logged in to {}, since it reads the \
+                     kubeconfig.",
+                    login.host()
+                ),
             );
             false
         }
@@ -401,8 +410,9 @@ async fn run_up(args: UpArgs, analytics: &mut AnalyticsReporter) -> Result<(), U
     }
 
     // IDEs run `up` without a terminal on stdin. A prompt then waits on a console no one sees, or
-    // fails as "not a TTY" when there's none, so a missing target fails at once instead.
-    let interactive = std::io::stdin().is_terminal();
+    // fails as "not a TTY" when there's none, so a missing target fails at once instead. JSON
+    // output never prompts either: its reader is a program, and a prompt would print text.
+    let interactive = std::io::stdin().is_terminal() && printer.can_prompt();
     let mut services = mirrord_up::resolve_services(
         up_config,
         &args.config_file,
@@ -410,19 +420,20 @@ async fn run_up(args: UpArgs, analytics: &mut AnalyticsReporter) -> Result<(), U
         &key,
         interactive,
         &source,
+        printer,
     )
     .await?;
     match &login {
         Some(login) => {
             for warning in login::fit_services_to_login(&mut services, login, global.operator())? {
-                println!("{warning}");
+                printer.note(None, &warning);
             }
         }
         None => pin_kube_contexts(&mut services),
     }
     let mut operators = checks::usable_operators(&services).await?;
-    checks::check_queue_splits(&services, &operators)?;
-    let requesting = checks::check_db_branches(&mut services, &mut operators).await?;
+    checks::check_queue_splits(&services, &operators, printer)?;
+    let requesting = checks::check_db_branches(&mut services, &mut operators, printer).await?;
     let modes = services
         .iter()
         .map(|service| (service.service_name.clone(), service.mode.clone()))
@@ -437,6 +448,7 @@ async fn run_up(args: UpArgs, analytics: &mut AnalyticsReporter) -> Result<(), U
         &args.debug,
         ready.clone(),
         watches,
+        printer.clone(),
     )
     .await;
 
@@ -511,32 +523,39 @@ async fn open_task_watch(
         .await
         .map_err(setup_error)?;
     let scope = serverless_scope(config, target).map_err(setup_error)?;
+    let session_id = Uuid::new_v4().to_string();
     let selector = AgentSelector {
         tag_filter: config.target.tag_filter.clone(),
         jq_filter: config.target.jq_filter.clone(),
     };
+    let transport = login_transport(config, login_url);
     let watcher = TaskWatcher::open(
-        login_transport(config, login_url),
-        scope,
-        Uuid::new_v4().to_string(),
+        transport.clone(),
+        scope.clone(),
+        session_id.clone(),
         selector,
-        false,
+        service.replace_task,
     )
     .await
     .map_err(|error| UpCliError::TaskWatch {
         service: service.service_name.clone(),
         error: Box::new(error),
     })?;
+    let owners = service
+        .replace_task
+        .then(|| TaskOwners::new(transport, scope, session_id.clone()));
 
     Ok(TaskWatch {
         tasks: watcher.into_stream().boxed(),
+        owners,
     })
 }
 
 /// A transport to the operator that builds its client again for every request, as the intproxy
 /// does when it reconnects. Under `login_url`, each client reads that login from the store, so a
-/// watch that reconnects after its token expired uses the token of a later `mirrord login`. A
-/// client that can't be built for about 70 s ends the watch, and the run with it.
+/// watch or an owner connection that reconnects after its token expired uses the token of a later
+/// `mirrord login`. A client that can't be built for about 70 s ends the request: for the watch,
+/// that ends the run.
 fn login_transport(config: &LayerConfig, login_url: Option<&str>) -> OperatorTransport {
     let config = Arc::new(config.clone());
     let login_url = login_url.map(Arc::<str>::from);
@@ -634,6 +653,7 @@ impl From<&UpCliError> for ErrorCategory {
             | UpCliError::Up(UpError::NoInferredTarget { .. })
             | UpCliError::Up(UpError::TaskDrivenContainer { .. })
             | UpCliError::Up(UpError::TaskSelector { .. })
+            | UpCliError::Up(UpError::ReplaceWithoutSelector { .. })
             | UpCliError::Up(UpError::TaskDrivenTarget { .. })
             | UpCliError::Up(UpError::TaskDrivenPreview { .. })
             | UpCliError::Up(UpError::WindowsUnsupported(_)) => Self::ConfigValidation,
@@ -660,6 +680,7 @@ impl From<&UpCliError> for ErrorCategory {
             UpCliError::Up(UpError::PreCommandFailed { .. })
             | UpCliError::Up(UpError::PreCommandSpawn { .. }) => Self::PreCommandFailed,
             UpCliError::Up(UpError::Io(_))
+            | UpCliError::Up(UpError::DiagnosticPort { .. })
             | UpCliError::Up(UpError::Panic(_))
             | UpCliError::Up(UpError::Kube(_))
             | UpCliError::Up(UpError::OperatorTargets { .. })
@@ -698,7 +719,9 @@ mod tests {
     use std::process::ExitStatus;
 
     use mirrord_config::target::TargetType;
-    use mirrord_up::{IncompatibleTarget, SelectError, ServiceMode, TargetValidationError};
+    use mirrord_up::{
+        IncompatibleTarget, OutputFormat, SelectError, ServiceMode, TargetValidationError,
+    };
 
     use super::*;
 
@@ -710,13 +733,16 @@ mod tests {
         std::fs::write(&path, yaml).expect("write the up file");
         let key = EnvKey::Provided("key".to_owned());
         let config = mirrord_up::load_up_config(&path, &key).expect("load the up file");
+        let interactive = false;
+        let printer = Printer::new(OutputFormat::Text);
         mirrord_up::resolve_services(
             config,
             &path,
             None,
             &key,
-            false,
+            interactive,
             &WorkloadSource::Kubeconfig,
+            &printer,
         )
         .await
         .expect("assemble the services")

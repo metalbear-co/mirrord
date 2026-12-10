@@ -562,9 +562,12 @@ For previews that use database branching:
 
 * **Each workload cluster needs Kubernetes `1.29` or later.** The operator adds a native sidecar container to the preview replicas. Older versions of Kubernetes do not run it correctly.
 * **Upgrade the Primary and workload operators together.** Mismatched versions refuse to establish the branch tunnel; non-branching previews are unaffected.
-* If your workload namespaces restrict egress, **allow traffic to the operator's namespace on port `4980`** (the `db-tunnel` port on the operator Service).
 
-`operator.multiCluster.preview.maxTunnelStreams` (default `256`) limits how many database connections all the preview replicas in one workload cluster can hold open to branch databases at the same time. It does not limit previews or branches - only open connections. A connection is one entry in an app's database pool: 20 running previews whose apps each pool 10 connections hold 200, and an idle preview holds none because its pods are gone. The default is sized well above what typical setups hold open at once; raise it if you run more. At the limit, new connections fail and the database driver retries; running connections are unaffected.
+`operator.multiCluster.preview.maxTunnelStreams` (default `256`) limits how many database connections all the preview replicas in one workload cluster can hold open to branch databases at the same time. It does not limit previews or branches - only open connections. A connection is one entry in an app's database pool: 20 running previews whose apps each pool 10 connections hold 200, and an idle preview holds none because its pods are gone. The default is sized well above what typical setups hold open at once; raise it if you run more. At the limit, new connections fail and the database driver retries; running connections are unaffected. The stream that each running code sync replica holds to get its code doesn't count toward it.
+
+Previews that use [code sync](../use-cases/preview-environments-code-sync.md) in this mode need newer versions than the ones above. With an older operator on a workload cluster, they run on the Default cluster only. A workload cluster that doesn't meet the code sync requirements fails the preview: see [Code Sync in Multi-Cluster](multi-cluster.md#code-sync-in-multi-cluster).
+
+If your workload namespaces restrict egress, **allow traffic to the operator's namespace on port `4980`** (the `db-tunnel` port on the operator Service). Previews that use database branching need it, and so do the replicas of previews that use code sync. Without it, those replicas never get the code and never start.
 
 ## RBAC — How Permissions Work
 
@@ -575,7 +578,7 @@ The chart creates two ClusterRoles (permission definitions):
 | ClusterRole | What it allows | Where it's granted |
 |-------------|---------------|-------------------|
 | `mirrord-operator-envoy` | General operations: listing targets, managing parent sessions, syncing database branches, reading pods/deployments, health checks | All member clusters |
-| `mirrord-operator-envoy-remote` | Creating and managing child sessions | Member clusters only (not Primary) |
+| `mirrord-operator-envoy-remote` | Creating and managing child sessions, and passing `mirrord preview sync` and `mirrord preview wake` on to the clusters that run the preview | Member clusters only (not Primary) |
 
 These multi-cluster roles are separate from the Operator API roles used by mirrord clients. Interactive users are usually bound to `mirrord-operator-user`, while CI runner identities for machine sessions such as `mirrord ci` and `mirrord preview` should be bound to the CI-specific `mirrord-operator-ci` role.
 
