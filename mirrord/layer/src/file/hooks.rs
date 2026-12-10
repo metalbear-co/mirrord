@@ -267,6 +267,41 @@ pub(super) unsafe extern "C" fn sendfile_detour(
     count: size_t,
 ) -> ssize_t {
     unsafe {
+        let Some(guard) = DetourGuard::new() else {
+            return FN_SENDFILE(out_fd, in_fd, offset, count);
+        };
+        let (input_is_local, output_is_local) = crate::file::OPEN_FILES
+            .lock()
+            .map(|files| (!files.contains_key(&in_fd), !files.contains_key(&out_fd)))
+            .unwrap_or_default();
+        // The emulation needs the other file hooks to access remote descriptors.
+        drop(guard);
+        if input_is_local && output_is_local {
+            return FN_SENDFILE(out_fd, in_fd, offset, count);
+        }
+
+        // Some devices accept lseek even though reads consume data that a seek cannot restore.
+        // Check the file type before reading, including when an explicit offset is given.
+        let mut input_stat = std::mem::MaybeUninit::<stat>::uninit();
+        if libc::fstat(in_fd, input_stat.as_mut_ptr()) != 0 {
+            return -1;
+        }
+        let input_type = input_stat.assume_init().st_mode & libc::S_IFMT;
+        match input_type {
+            libc::S_IFREG | libc::S_IFBLK => {
+                if offset.is_null() && libc::lseek(in_fd, 0, libc::SEEK_CUR) < 0 {
+                    return -1;
+                }
+            }
+            // A zero-byte read on a local socket or pipe checks the descriptor without consuming
+            // input. A remote read can trigger read-ahead even when the caller asks for zero bytes.
+            libc::S_IFSOCK | libc::S_IFIFO if input_is_local && count == 0 && offset.is_null() => {}
+            _ => {
+                Errno::EINVAL.set();
+                return -1;
+            }
+        }
+
         let offset = offset.as_mut();
 
         match sendfile_impl(in_fd, out_fd, offset.as_deref().copied(), count) {

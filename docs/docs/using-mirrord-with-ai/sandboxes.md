@@ -12,6 +12,8 @@ Sandbox platforms such as E2B, Modal, and Daytona give AI agents an isolated san
 
 mirrord runs the code in the sandbox as if it were a pod of a service in your shared staging cluster. That service is called the target. Its outgoing traffic reaches the real services through the cluster, and requests to the target that carry the agent's own session key are routed to the sandbox. The agent can then test its change end to end, while other developers and agents keep using staging as usual.
 
+![Without mirrord, agents in sandboxes take turns deploying to staging or collide. With mirrord, they all test against staging at the same time.](../.gitbook/assets/ai-sandbox-why.svg)
+
 Each platform guide walks you through the whole setup, from cluster access to a Python script that creates a sandbox and checks that requests with the agent's session key reach it:
 
 - [Test E2B Sandbox Code Against Staging](./e2b.md)
