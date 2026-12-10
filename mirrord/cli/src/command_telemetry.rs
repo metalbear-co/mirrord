@@ -334,7 +334,11 @@ impl RunConfigs {
                 .chain([data::default_path(USER_CONFIG_FILE)])
                 .all(|path| match fs::metadata(&path) {
                     Ok(file) => file.is_file() && file_allows_telemetry(&path),
-                    Err(error) => error.kind() == io::ErrorKind::NotFound,
+                    // Not a symbolic link whose target is missing, such as one to a volume
+                    // that isn't mounted, because its setting is unknown.
+                    Err(error) => {
+                        error.kind() == io::ErrorKind::NotFound && path.symlink_metadata().is_err()
+                    }
                 })
     }
 

@@ -23,7 +23,7 @@ The command adds the event while it runs. A command that ends sooner waits until
 mirrord sends these events on a best-effort basis, and each event at most once. An event is lost when `mirrord report-command` is stopped before it sends the event, or when it can't reach the server in time.
 
 These runs send no such event:
-- process 1 of a container, which starts no `mirrord report-command`. Its event is sent only if a later command runs in the same container.
+- process 1 of a container, which starts no `mirrord report-command`. Its event is sent only if another command in the same container starts one.
 - a command that mirrord's help hides: mostly commands that mirrord itself and the IDE extensions run, and a few commands that are alpha, deprecated or not supported on the platform, such as `mirrord vpn`
 - a `mirrord` process that mirrord itself started: each service that `mirrord up` runs, the daemon of `mirrord ui`, and the commands that `mirrord tui` runs
 - `mirrord completions` and `mirrord up list`, which are made for shells and IDE extensions to run in the background. A person who runs them sends no event either.
@@ -86,7 +86,7 @@ Alternatively, on the commands that have the flag, such as `mirrord exec` and `m
 mirrord wizard --no-telemetry
 ```
 
-The environment variable `MIRRORD_TELEMETRY=false` also turns off the event of each command that the "Commands" section describes. For `mirrord operator install`, `mirrord operator uninstall` and `mirrord mcp`, which read no mirrord config file, it is the only way to disable telemetry:
+The environment variable `MIRRORD_TELEMETRY=false` also turns off the event of each command that the "Commands" section describes. It is the only way to disable the other events of `mirrord operator install`, `mirrord operator uninstall` and `mirrord mcp`, which don't follow a mirrord config file:
 
 ```bash
 MIRRORD_TELEMETRY=false mirrord operator install
