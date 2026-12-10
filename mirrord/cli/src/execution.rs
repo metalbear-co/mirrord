@@ -53,6 +53,8 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{Level, debug, trace};
+#[cfg(windows)]
+use utils_win::layer_log::{MIRRORD_LAYER_SESSION_ID, SessionId};
 
 #[cfg(target_os = "macos")]
 use crate::extract::extract_arm64;
@@ -483,6 +485,12 @@ impl MirrordExecution {
         #[cfg(windows)]
         let crash_monitor = {
             env_vars.insert(MIRRORD_LAYER_FILE_ENV.to_owned(), lib_path);
+            // Every process of the session names its layer log after it, so the session's own
+            // logs are told apart from another session's in a shared folder.
+            env_vars.insert(
+                MIRRORD_LAYER_SESSION_ID.to_owned(),
+                SessionId::generate().to_string(),
+            );
             if crash_reporting.configure_environment(&mut env_vars) {
                 Self::spawn_crash_monitor(&mut env_vars).await
             } else {

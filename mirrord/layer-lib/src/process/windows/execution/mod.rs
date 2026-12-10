@@ -13,7 +13,12 @@ use mirrord_config::{
 use mirrord_progress::messages::SESSION_READY_MESSAGE;
 use stork::{BorrowedTarget, LoadTiming, LoaderState};
 use str_win::string_to_u16_buffer;
-use utils_win::diagnostics::monitor::InitReport;
+use utils_win::{
+    diagnostics::monitor::InitReport,
+    layer_log::{
+        self, LaunchId, LaunchIdentity, MIRRORD_LAYER_LAUNCH_ID, MIRRORD_LAYER_SESSION_ID,
+    },
+};
 use winapi::{
     shared::{
         minwindef::{BOOL, DWORD, LPVOID},
@@ -156,6 +161,8 @@ struct StartupReporting {
     monitor: Option<SocketAddr>,
     /// The directory the child's layer writes its log to.
     log_dir: Option<String>,
+    /// The session and launch the child's layer names its log after.
+    identity: LaunchIdentity,
 }
 
 impl StartupReporting {
@@ -168,14 +175,25 @@ impl StartupReporting {
                 .get(MIRRORD_LAYER_LOG_PATH)
                 .filter(|directory| !directory.is_empty())
                 .map(str::to_owned),
+            identity: LaunchIdentity::from_values(
+                environment.get(MIRRORD_LAYER_SESSION_ID),
+                environment.get(MIRRORD_LAYER_LAUNCH_ID),
+            ),
         }
     }
 
     /// One sentence that tells the reader where the child's layer log is.
     fn log_hint(&self) -> String {
-        match &self.log_dir {
-            Some(directory) => format!("Its layer log is in {directory}."),
-            None => "It wrote no layer log: MIRRORD_LAYER_LOG_PATH was not set.".to_owned(),
+        let directory = self.log_dir.clone().unwrap_or_else(|| {
+            layer_log::unsessioned_directory()
+                .to_string_lossy()
+                .into_owned()
+        });
+        match self.identity.launch {
+            Some(launch) => {
+                format!("Its layer log is in {directory}, the file whose name ends in _l{launch}.")
+            }
+            None => format!("Its layer log is in {directory}."),
         }
     }
 }
@@ -232,6 +250,7 @@ const FORWARDED_ENV_VARS: &[&str] = &[
     MIRRORD_LAYER_ID_ENV,
     MIRRORD_LAYER_FILE_ENV,
     MIRRORD_LAYER_LOG_PATH,
+    MIRRORD_LAYER_SESSION_ID,
     MIRRORD_LAYER_FULL_MEMORY_DUMP,
     MIRRORD_LAYER_CRASH_MONITOR_ADDR,
     MIRRORD_LAYER_CRASH_REPORTING,
@@ -679,6 +698,9 @@ impl LayerManagedProcess {
         };
         Self::add_mirrord_env_vars(parent, &mut environment);
         environment.set(MIRRORD_INJECTION_METHOD_ENV, injection_method.to_string());
+        // A fresh one for every creation, whatever the parent's environment held: it names this
+        // one process's layer log, and identifies this launch in what is reported about it.
+        environment.set(MIRRORD_LAYER_LAUNCH_ID, LaunchId::generate().to_string());
         let mut env_storage = environment.to_block();
         let environment_ptr = env_storage.as_mut_ptr() as LPVOID;
         let reporting = StartupReporting::from_environment(&environment);
@@ -831,6 +853,7 @@ impl LayerManagedProcess {
             %method,
             caller_suspended = plan.caller_suspended,
             debugger_wait = plan.debugger_wait,
+            identity = ?plan.reporting.identity,
             "inject: begin"
         );
         let injector = injector_for(method, plan.debugger_wait);
@@ -2010,6 +2033,34 @@ mod tests {
             launched.child_environment.get(MIRRORD_LAYER_INTPROXY_ADDR),
             Some("127.0.0.1:1"),
             "a setting the child's environment leaves out still comes from the parent"
+        );
+    }
+
+    /// Every launch gets a launch id of its own, never the parent's, so no two processes name their
+    /// layer log alike; the session id is the parent's, so the CLI finds all of the session's logs.
+    #[test]
+    fn each_launch_gets_its_own_launch_id_in_the_parents_session() {
+        const SESSION: &str = "00000000075bcd15";
+        const PARENTS_LAUNCH: &str = "0000000000003039";
+        let mut launch = Launch::new(InjectionMethod::LoadLibrary, Layer::Ready);
+        launch
+            .parent
+            .set(MIRRORD_LAYER_SESSION_ID, SESSION.to_owned());
+        launch
+            .parent
+            .set(MIRRORD_LAYER_LAUNCH_ID, PARENTS_LAUNCH.to_owned());
+        let launched = launch.run();
+
+        assert_eq!(launched.exit_code(), RAN);
+        assert_eq!(
+            launched.child_environment.get(MIRRORD_LAYER_SESSION_ID),
+            Some(SESSION),
+            "the child is in its parent's session"
+        );
+        let launch_id = launched.child_environment.get(MIRRORD_LAYER_LAUNCH_ID);
+        assert!(
+            launch_id.is_some_and(|id| id != PARENTS_LAUNCH && id.parse::<LaunchId>().is_ok()),
+            "a fresh launch id, not the parent's: {launch_id:?}"
         );
     }
 
