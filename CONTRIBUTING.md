@@ -706,10 +706,6 @@ automated review is not needed, such as for a typo-only or other trivial change.
 useful helps keep usage within the included monthly review quota. If Greptile's input becomes useful later, tag
 `@greptileai` in the pull request to request a review explicitly.
 
-Greptile doesn't start a review on its own when every file a pull request changes is under `docs/` or `changelog.d/`.
-The `.greptile/config.json` in each of those directories turns automatic reviews off for its files, and a pull request
-that also changes a file anywhere else is reviewed as usual. Tag `@greptileai` to get a review of such a pull request.
-
 ## Typo Checks
 
 mirrord uses [`typos`](https://github.com/crate-ci/typos) to catch typos in CI. If the pipeline fails
