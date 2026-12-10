@@ -75,11 +75,9 @@ use winapi::{
         fileapi::{CREATE_ALWAYS, CreateFileW, WriteFile},
         handleapi::{CloseHandle, INVALID_HANDLE_VALUE},
         minwinbase::{EXCEPTION_ACCESS_VIOLATION, EXCEPTION_STACK_OVERFLOW},
-        processenv::GetStdHandle,
         processthreadsapi::{
             GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, SetThreadStackGuarantee,
         },
-        winbase::STD_ERROR_HANDLE,
         winnt::{
             EXCEPTION_POINTERS, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, GENERIC_WRITE, HANDLE,
         },
@@ -94,7 +92,7 @@ use super::{
     report::is_native_fault,
     stack::{self, Frame},
 };
-use crate::{fixed_buf::FixedBuf, modules::ModuleTable};
+use crate::{fixed_buf::FixedBuf, layer_log, modules::ModuleTable};
 
 mod codes;
 
@@ -398,7 +396,8 @@ unsafe extern "system" fn vectored_handler(info: *mut EXCEPTION_POINTERS) -> LON
     EXCEPTION_CONTINUE_SEARCH
 }
 
-/// Produces the crash record, stderr stub, and dump. Runs at most once per process.
+/// Produces the crash record, the notice in the layer log, and the dump. Runs at most once per
+/// process.
 unsafe fn handle_crash(info: *mut EXCEPTION_POINTERS) {
     // This runs on the faulting thread, which is one of the target's. The report below is
     // written with `CreateFileW` and `WriteFile`, and in an injected process those are hooked:
@@ -409,8 +408,10 @@ unsafe fn handle_crash(info: *mut EXCEPTION_POINTERS) {
 
     // The filter is in place before `register_monitor` has run. An exception in that window
     // has nothing to be recorded with, and a filter further down the chain may still recover
-    // from it, so it must not use up the one record this process gets.
+    // from it, so it must not use up the one record this process gets. The layer log is open
+    // from `DllMain` on, so it still gets a line.
     let Some(state) = STATE.get() else {
+        unsafe { write_unrecorded_notice(info) };
         return;
     };
 
@@ -427,7 +428,7 @@ unsafe fn handle_crash(info: *mut EXCEPTION_POINTERS) {
 
     unsafe {
         let recorded = write_crash_record(state, info);
-        write_stderr_stub(info, recorded);
+        write_crash_notice(info, recorded);
 
         // Prefer the out-of-process dump. It reads the crashed process from the outside, which
         // is the safe model. Fall back to the in-process dump only if the monitor is absent or
@@ -531,13 +532,17 @@ unsafe fn write_crash_record(state: &CrashState, info: *mut EXCEPTION_POINTERS) 
     }
 }
 
-/// Writes a one-line crash notice to stderr so the user sees something even without the monitor.
+/// Writes a one-line crash notice to the layer log, which the CLI shows the user, so they see
+/// something even without the monitor.
+///
+/// Never to stderr: the process's stderr may be a pipe nobody reads yet, and a crash handler that
+/// blocks on it never gets to the dump.
 ///
 /// # Arguments
 ///
 /// * `recorded` - whether [`write_crash_record`] wrote the record, so the notice never points at a
 ///   file that does not exist.
-unsafe fn write_stderr_stub(info: *mut EXCEPTION_POINTERS, recorded: bool) {
+unsafe fn write_crash_notice(info: *mut EXCEPTION_POINTERS, recorded: bool) {
     let exception = unsafe { (*info).ExceptionRecord };
     let code = unsafe { (*exception).ExceptionCode };
     let address = unsafe { (*exception).ExceptionAddress } as usize;
@@ -546,20 +551,44 @@ unsafe fn write_stderr_stub(info: *mut EXCEPTION_POINTERS, recorded: bool) {
         .and_then(|modules| modules.resolve(address))
         .unwrap_or("unknown");
 
-    let mut storage = [0u8; 256];
+    let mut storage = [0u8; 320];
     let mut line = FixedBuf::new(&mut storage);
     let _ = if recorded {
-        writeln!(
-            line,
-            "mirrord: crashed ({code:#010x}) in {module}; crash record written next to the layer log",
+        layer_log::format_notice(
+            &mut line,
+            format_args!(
+                "mirrord: crashed ({code:#010x}) in {module}; crash record written next to the \
+                 layer log"
+            ),
         )
     } else {
-        writeln!(
-            line,
-            "mirrord: crashed ({code:#010x}) in {module}; the crash record could not be written",
+        layer_log::format_notice(
+            &mut line,
+            format_args!(
+                "mirrord: crashed ({code:#010x}) in {module}; the crash record could not be \
+                 written"
+            ),
         )
     };
-    unsafe { write_stderr(line.filled()) };
+    layer_log::write(line.filled());
+}
+
+/// Writes a notice for a native fault that reached the filter before [`register_monitor`] ran, so
+/// no record is made for it. A filter further down the chain may still recover from it, so the
+/// notice does not call it a crash.
+unsafe fn write_unrecorded_notice(info: *mut EXCEPTION_POINTERS) {
+    let code = unsafe { exception_code(info) };
+    let mut storage = [0u8; 256];
+    let mut line = FixedBuf::new(&mut storage);
+    let _ = layer_log::format_notice(
+        &mut line,
+        format_args!(
+            "mirrord: unhandled {code:#010x} ({}) before the crash handler was ready, so no \
+             crash record was written",
+            code_name(code)
+        ),
+    );
+    layer_log::write(line.filled());
 }
 
 /// Signals the out-of-process monitor and waits for it to finish the dump.
@@ -600,28 +629,15 @@ unsafe fn write_in_process_dump(state: &CrashState, info: *mut EXCEPTION_POINTER
     unsafe { CloseHandle(file) };
 }
 
-/// Logs a severe first-chance exception to stderr.
+/// Logs a severe first-chance exception to the layer log.
 unsafe fn log_first_chance(code: DWORD) {
-    let mut storage = [0u8; 128];
+    let mut storage = [0u8; 192];
     let mut line = FixedBuf::new(&mut storage);
-    let _ = writeln!(
-        line,
-        "mirrord: first-chance {code:#010x} ({})",
-        code_name(code)
+    let _ = layer_log::format_notice(
+        &mut line,
+        format_args!("mirrord: first-chance {code:#010x} ({})", code_name(code)),
     );
-    unsafe { write_stderr(line.filled()) };
-}
-
-/// Writes to stderr with raw `WriteFile`. Allocation-free and lock-free.
-///
-/// Rust's `stderr()` takes a lock, which a crashed thread may be holding, so crash-time output
-/// goes around it.
-pub(super) unsafe fn write_stderr(bytes: &[u8]) {
-    let stderr = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
-    if stderr.is_null() || stderr == INVALID_HANDLE_VALUE {
-        return;
-    }
-    unsafe { write_all(stderr as HANDLE, bytes) };
+    layer_log::write(line.filled());
 }
 
 /// Opens a null-terminated wide path for writing, truncating any existing content.
