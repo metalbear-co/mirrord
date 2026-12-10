@@ -65,7 +65,7 @@ Preview environments **deploy an image into a shared cluster and route live traf
 | **Helm flag** | The operator must be deployed with preview environments enabled (see below). |
 | **License** | Preview environments require the **Enterprise** plan. A [free trial](https://app.metalbear.com/account/sign-up) is minted as Enterprise, so previews work for its duration; an agent working on a cluster with no license can offer that trial and start it once the user agrees — see the `mirrord-operator` skill's Agent-Started Trials section. |
 | **Cluster access** | A valid kubeconfig reachable from wherever you run preview (laptop or CI runner). |
-| **Creator's reads** | From Operator 3.244.0 whoever creates the preview needs `get` and `proxy` on the target in `targets` (the chart roles grant these), `get` on the target workload (`list` on pods for a label target, `get` on the namespace without a target), and `get` on every ConfigMap and Secret the target's pods read. See [Cluster access for CI](#cluster-access-for-ci-least-privilege) for a Role. |
+| **Creator's reads** | From Operator 3.245.0 whoever creates the preview needs `get` and `proxy` on the target in `targets` (the chart roles grant these), `get` on the target workload (`list` on pods for a label target, and for a Service target too, `get` on the namespace without a target, `get` on the workload a Rollout's `workloadRef` names), and `get` on every ConfigMap and Secret the target's pods read. See [Cluster access for CI](#cluster-access-for-ci-least-privilege) for a Role. |
 | **A built, pushed image** | Preview deploys an *image*, not local source. The preview pod is a copy of the **target's pod spec with the image swapped**, so it pulls with the **same credentials as the target** — there is no separate registry config for previews. Push the preview tag to the **same registry and repository the target already pulls from**, or it fails with `ErrImagePull`. |
 
 `operator.previewEnv` must be `true` in the operator's Helm values. Recent chart versions default it to `true`; older chart versions default to `false`, so set it explicitly when installing one of those:
@@ -384,7 +384,7 @@ The CI job needs a kubeconfig to run `mirrord preview`, but **not** cluster-admi
 
 Set it up in three steps:
 
-1. **Create an identity and grant it the role** — a `ServiceAccount` (the identity), a `ClusterRoleBinding` attaching `mirrord-operator-ci` to it, a Role and RoleBinding for the reads a preview's creator needs, and a `kubernetes.io/service-account-token` Secret to mint a token. From Operator 3.244.0 the preview's creator also needs `get` on the target workload and on every ConfigMap and Secret the target's pods read, which no chart role grants: the operator refuses the preview with `may not read target` or `may not get Secret` without them.
+1. **Create an identity and grant it the role** — a `ServiceAccount` (the identity), a `ClusterRoleBinding` attaching `mirrord-operator-ci` to it, a Role and RoleBinding for the reads a preview's creator needs, and a `kubernetes.io/service-account-token` Secret to mint a token. From Operator 3.245.0 the preview's creator also needs `get` on the target workload and on every ConfigMap and Secret the target's pods read, which no chart role grants: the operator refuses the preview with `may not read target` or `may not get Secret` without them.
 
    ```yaml k8s
    apiVersion: v1
@@ -579,7 +579,7 @@ The typical flow: on PR open/push, CI builds the image(s), pushes to a registry,
 |-------|----------|
 | Preview feature unavailable / operator error | Need Operator 3.142.0+ with `operator.previewEnv: true` (default on recent chart versions, but must be set explicitly on older ones), CLI 3.189.0+, and the **Enterprise** plan. See `mirrord-operator` skill. |
 | Traffic never reaches the preview pod | Check the `header_filter` regex matches the header you send, the env key matches, and that intermediate services **propagate the header** on outgoing calls. On a service mesh other than Istio/Linkerd, the sidecar may be rejecting the operator's inbound connection — see [Service meshes](#how-preview-environments-work). |
-| Preview fails with `created this preview and may not use target`, `may not read target` or `may not get Secret` | From Operator 3.244.0 the operator checks the preview's creator: `get` and `proxy` on the target in `targets` (the chart roles grant these), `get` on the target workload, and `get` on every ConfigMap and Secret the target's pods read. Grant the missing one with a Role in the target's namespace, as in the CI RBAC example above. |
+| Preview fails with `created this preview and may not use target`, `may not read target` or `may not get Secret` | From Operator 3.245.0 the operator checks the preview's creator: `get` and `proxy` on the target in `targets` (the chart roles grant these), `get` on the target workload, and `get` on every ConfigMap and Secret the target's pods read. Grant the missing one with a Role in the target's namespace, as in the CI RBAC example above. |
 | `ErrImagePull` / `401 Unauthorized` on the preview pod | The preview pulls with the **target's** credentials (no separate registry config). Push the preview tag to the same registry and repository the target already pulls from. Common trap: a brand-new `ghcr.io` package created by a workflow's `GITHUB_TOKEN` starts **private**. |
 | `preview start` refuses — session already exists | A previous run's session for that key+target is still alive. Pass `--force` to replace it. |
 | Preview pod never becomes "Ready" | Expected — the inserted readinessGate keeps it un-Ready so the Service doesn't route to it. Filtered traffic still reaches it via the headless service. |
@@ -609,7 +609,7 @@ The typical flow: on PR open/push, CI builds the image(s), pushes to a registry,
 **User:** "Set up per-PR preview environments for my service in GitHub Actions."
 
 **Response:**
-1. Confirm: Operator 3.142.0+ with `previewEnv: true` and Enterprise license? Which cloud (for cluster auth)? Target deployment + namespace? Does the CI identity have `get` on the target workload and its ConfigMaps and Secrets (needed from Operator 3.244.0)?
+1. Confirm: Operator 3.142.0+ with `previewEnv: true` and Enterprise license? Which cloud (for cluster auth)? Target deployment + namespace? Does the CI identity have `get` on the target workload and its ConfigMaps and Secrets (needed from Operator 3.245.0)?
 2. Provide a `pull_request` workflow that builds+pushes the image, authenticates to the cluster, then runs `metalbear-co/mirrord-preview` with `action: start`, `target`, `image`, `filter` keyed to `{{ key }}`, `key: pr-...`, and a TTL.
 3. Add a `closed`-event job with `action: stop` and the same `key`.
 4. Recommend `concurrency` per PR and reminding the user to propagate the filter header across services.

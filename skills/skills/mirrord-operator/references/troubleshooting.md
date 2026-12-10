@@ -56,7 +56,7 @@ Users lack permission on mirrord's CRDs.
      - staging
      - development
    ```
-2. `helm upgrade`, then bind users/groups/service accounts to the chart's roles with your own RoleBinding/ClusterRoleBinding. Available cluster roles: `mirrord-operator-user-basic`, `mirrord-operator-user`, and `mirrord-operator-ci` (scoped for CI / preview environments). From Operator 3.244.0 the preview's creator also needs `get` on the target workload and on every ConfigMap and Secret the target's pods read, which no chart role grants, so bind a Role with those reads to preview creators too. Example:
+2. `helm upgrade`, then bind users/groups/service accounts to the chart's roles with your own RoleBinding/ClusterRoleBinding. Available cluster roles: `mirrord-operator-user-basic`, `mirrord-operator-user`, and `mirrord-operator-ci` (scoped for CI / preview environments). From Operator 3.245.0 the preview's creator also needs `get` on the target workload and on every ConfigMap and Secret the target's pods read, which no chart role grants, so bind a Role with those reads to preview creators too. Example:
    ```yaml k8s
    apiVersion: rbac.authorization.k8s.io/v1
    kind: ClusterRoleBinding

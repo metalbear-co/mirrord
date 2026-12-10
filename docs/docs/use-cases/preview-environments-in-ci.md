@@ -33,7 +33,7 @@ Your CI job needs a kubeconfig to run `mirrord preview` commands, but it doesn't
 
 Setting this up takes three steps: create an identity for CI, grant it the role, and package its credentials as a kubeconfig your CI can use.
 
-From operator 3.244.0, the operator also checks that whoever creates a preview may read what the preview copies: the target workload, and every ConfigMap and Secret its pods use. `mirrord-operator-ci` does not grant those reads, so step 1 adds a Role for them in the target's namespace.
+From operator 3.245.0, the operator also checks that whoever creates a preview may read what the preview copies: the target workload, and every ConfigMap and Secret its pods use. `mirrord-operator-ci` does not grant those reads, so step 1 adds a Role for them in the target's namespace.
 
 ### 1. Create a ServiceAccount, bind the role, mint a token
 
@@ -64,8 +64,9 @@ roleRef:
 # Reads of what a preview copies: the target workloads of every kind mirrord can preview, and
 # the ConfigMaps and Secrets their pods use. Keep the kinds you preview, and narrow
 # `resourceNames` to your targets and their objects if you prefer. A label target needs
-# `list` on pods instead of a workload `get`, and a preview without a target needs `get` on
-# this namespace, which the `namespaces` rule grants.
+# `list` on pods instead of a workload `get`, a Service target needs both, a Rollout with
+# `workloadRef` also needs `get` on the workload it names, and a preview without a target
+# needs `get` on this namespace, which the `namespaces` rule grants.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -84,6 +85,9 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "services"]
     verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["podtemplates"]
+    verbs: ["get"]
   - apiGroups: [""]
     resources: ["configmaps", "secrets"]
     verbs: ["get"]

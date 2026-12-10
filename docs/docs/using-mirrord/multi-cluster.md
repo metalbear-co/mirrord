@@ -100,7 +100,7 @@ Responses from all clusters are merged into the single connection back to your l
 
 In multi-cluster mode, users only need access to the operator API on the **Primary cluster** to start sessions. The Primary operator connects to downstream clusters using its own credentials, so users don't need any RBAC on downstream clusters for sessions. The per-target permission check of sessions does not apply in multi-cluster — if a user can reach the Primary operator, they can target workloads on any connected cluster.
 
-Preview environments are the exception: from Operator `3.244.0`, each workload cluster that runs a preview checks its creator against its own RBAC, so the creator's user name or group needs the permissions in [Preview environments](../managing-mirrord/sso.md#preview-environments) on every workload cluster.
+Preview environments are the exception: from Operator `3.245.0`, each workload cluster that runs a preview checks its creator against its own RBAC, so the creator's user name or group needs the permissions in [Preview environments](../managing-mirrord/sso.md#preview-environments) on every workload cluster.
 
 To restrict what users can do per target, use [MirrordPolicy](../sharing-the-cluster/policies.md) resources on each cluster.
 
