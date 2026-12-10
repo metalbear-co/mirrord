@@ -85,6 +85,8 @@ Use your maintained `values.yaml`, including your license or cloud authenticatio
 If your values override the Operator image or tag, update the override to version **3.223.0 or later** too. For mirrored images, follow [Using an Internal Registry](../../managing-mirrord/operator.md#using-an-internal-registry-optional). The chart's default image needs no override.
 {% endhint %}
 
+From Operator **3.244.0**, a session that doesn't name a replica covers every replica of its service; see [How It Works](README.md#how-it-works). To keep one replica per session, set `operator.sessionsManagerMultiReplicaRouting: false` in your `values.yaml`.
+
 ### Confirm sessions-manager is served
 
 Confirm the Operator now serves the three resources:
