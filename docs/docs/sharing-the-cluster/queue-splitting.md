@@ -407,8 +407,8 @@ Filter definition contains the following fields:
   * For **Temporal**, it runs a jq program on a JSON document the operator builds for each task. See the [Temporal page](queue-splitting/temporal.md#setting-a-filter) for the document shape.
   * For **BullMQ**, it runs a jq program on the parsed JSON value of the job's `data` field.
   * For **NATS** and **NATS pub/sub**, the JSON object has `subject`, `headers`, and `payload` fields. `payload` is the message body parsed as JSON when the body is JSON, and a string otherwise.
-  * A message matches if the jq program outputs `true`. From mirrord operator `3.242.0`, a message doesn't match if the program raises an error before its first `true` or `false`. Add `?` to a step that can fail, for example `.items[] | .sku? == "A1"`.
-  * From mirrord operator `3.242.0`, a message whose JSON representation is larger than 1 MiB doesn't match.
+  * A message matches if the jq program outputs `true`. From mirrord operator `3.244.0`, a message doesn't match if the program raises an error before its first `true` or `false`. Add `?` to a step that can fail, for example `.items[] | .sku? == "A1"`.
+  * From mirrord operator `3.244.0`, a message whose JSON representation is larger than 1 MiB doesn't match. Kafka with the Java client is the exception: it runs the program on messages of any size (see [jq with the Java client](queue-splitting/kafka.md#jq-with-the-java-client)).
 * `payload_protobuf` - optional, `Kafka` only. Decodes record values that carry plain protobuf instead of JSON with a schema you provide, and exposes the decoded message to `jq_filter` as a `payload_decoded` field. See [Filtering on protobuf payloads](queue-splitting/kafka.md#filtering-on-protobuf-payloads).
 
 If a `filter` (or `message_filter`) and a `jq_filter` are specified for the same queue, both must match for a message to be matched.

@@ -122,7 +122,7 @@ Each entry in the `spec.queues` list describes a BullMQ queue consumed by the wo
 * `clientConfig` (optional) - name of a `MirrordPropertyList` with the Redis connection. Can also be set once for all BullMQ queues with `spec.clientConfigs.bullMq`.
 * `queueConfig` (optional) - name of a `MirrordPropertyList` with forwarder tuning. Supported properties:
   * `dequeue_timeout_secs` - how long `BLMOVE` waits before retrying, in seconds (default: `5`).
-  * `jq_time_limit_ms` - max milliseconds for jq filter evaluation per job (default: `200`). Has no effect from mirrord operator `3.242.0`.
+  * `jq_time_limit_ms` - max milliseconds for jq filter evaluation per job (default: `200`). Has no effect from mirrord operator `3.244.0`.
 * `appConfig.queue` - the BullMQ queue name. Uses the same structure as other queue services (`env`, `envLike`, `volume`, `fallback`, `valueSelector`, `valuePattern`, `containerNames`).
 
 {% hint style="warning" %}
