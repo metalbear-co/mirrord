@@ -14,23 +14,27 @@ When there's an error, we send the name of the error (out of a hard-coded list, 
 
 ## Commands
 
-For each run of a mirrord command, mirrord sends one anonymous event with the name of the command, such as `exec` or `operator status`. The name comes from a fixed list of mirrord's own commands. No argument, flag value, path or config value is included.
+mirrord reports each run of a mirrord command with an anonymous event that has the name of the command, such as `exec` or `operator status`. The name comes from a fixed list of mirrord's own commands. No argument, flag value, path or config value is included.
 
-The command doesn't send the event itself, so it doesn't wait for it. It adds the event to the file `~/.mirrord/command-reports.jsonl`, which holds only the events, the time at which each was added, and up to where the file has been sent. A separate `mirrord report-command` process, which the commands that run within the same second share, removes the file about a second later, sends its events, and exits about 6 seconds after it started at the latest.
+The command doesn't send the event itself, so it doesn't wait for the server. It adds the event to the file `~/.mirrord/command-reports.jsonl`, which holds only the events, the time at which each was added, and up to where the file has been sent. A separate `mirrord report-command` process, which the commands that run within the same second share, removes the file about a second later, sends its events, and exits. It ends itself when it hasn't finished about 6 seconds after it started.
 
-mirrord sends these events on a best-effort basis. An event is lost when `mirrord report-command` is stopped before it sends the event, or when it can't reach the server in time.
+The command adds the event while it runs. A command that ends sooner waits until the event is in the file, which takes about a millisecond, and for a second at most when the file system of `~/.mirrord` doesn't answer.
+
+mirrord sends these events on a best-effort basis, and each event at most once. An event is lost when `mirrord report-command` is stopped before it sends the event, or when it can't reach the server in time.
 
 These runs send no such event:
 - a command that mirrord's help hides: mostly commands that mirrord itself and the IDE extensions run, and a few commands that are alpha, deprecated or not supported on the platform, such as `mirrord vpn`
 - a `mirrord` process that mirrord itself started: each service that `mirrord up` runs, the daemon of `mirrord ui`, and the commands that `mirrord tui` runs
 - `mirrord completions` and `mirrord up list`, which are made for shells and IDE extensions to run in the background. A person who runs them sends no event either.
+- a run that only prints help or the version, such as `mirrord exec --help` or `mirrord help exec`, and a command line that mirrord rejects
 - a run whose config file only the command itself can read, such as a config on standard input (`-f -`) or from a pipe (`-f <(...)`)
+- a command that ends before mirrord knows the git branch, when a config file of the run needs the branch: a mirrord config that uses `git_branch`, and every `mirrord-up.yaml`. mirrord looks the branch up with `git`, and the command doesn't wait for that. With `MIRRORD_BRANCH_NAME` set, mirrord runs no `git`, and the event is sent.
 - a run on Windows: mirrord sends this event on Linux and macOS only
 - a run with a limit on the size of the files that it writes (`ulimit -f`), or with `~/.mirrord` on a file system that doesn't support file locks
 
 The command decides whether the event is off before it adds the event to the file. The event is off when one of these turns telemetry off:
 - `MIRRORD_TELEMETRY=false`, or `--no-telemetry` on a command that has the flag
-- the mirrord config file that `-f` or `MIRRORD_CONFIG_FILE` names, as described below. A file that can't be read or isn't a valid config also turns the event off. As for the events of a session, `MIRRORD_TELEMETRY=true` overrides the file.
+- the mirrord config file that `-f` or `MIRRORD_CONFIG_FILE` names, as described below. A file that can't be read or isn't a valid config also turns the event off. As for the events of a session, `MIRRORD_TELEMETRY=true` overrides the file. The file turns this event off for every command, also for one that doesn't read the file itself, such as `mirrord mcp`. The other events of such a command follow only the environment variable.
 - for `mirrord up` and `mirrord preview`, `common.telemetry: false` in the `mirrord-up.yaml` that `-f` names, or in the one of the working directory when `-f` names none. A `mirrord-up.yaml` that can't be read or isn't valid also turns the event off.
 
 ## `mirrord mcp`

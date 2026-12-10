@@ -14,7 +14,7 @@ use std::{
 use futures::{StreamExt, stream};
 use itertools::Itertools;
 use mirrord_analytics::{ReportClient, ReportTarget};
-use nix::unistd::{close, setsid};
+use nix::unistd::{alarm, close, setsid};
 
 use super::{QUEUE_FILE, QUEUE_SIZE_LIMIT, QueueLine, QueuedReport, seconds_since_epoch};
 use crate::{data, util::reparent_to_init};
@@ -50,6 +50,8 @@ const QUEUE_READ_LIMIT: u64 = 2 * QUEUE_SIZE_LIMIT;
 /// `main` must call this before anything else, for two reasons. The sender closes the files that
 /// it inherited, which must not include a file that the process opened itself. And nothing that
 /// can wait, such as the lock of the user data, may run before the sender has set its time limit.
+/// The limit is an alarm until the fork, which the forked process doesn't inherit, and a thread
+/// after it.
 ///
 /// The sender cuts itself off from the command that started it, so that nothing that waits for
 /// the command waits for the sender:
@@ -62,31 +64,32 @@ const QUEUE_READ_LIMIT: u64 = 2 * QUEUE_SIZE_LIMIT;
 ///   child of the program that `mirrord exec` turns into.
 /// - It gets its own session, so that it doesn't get the signals of the terminal of the command.
 pub(crate) fn run() -> ! {
-    close_inherited_files();
+    let _ = alarm::set(SENDER_TIME_LIMIT.as_secs().try_into().unwrap_or(u32::MAX));
 
     // SAFETY: `reparent_to_init` forks, which is safe in a process that has started no thread
     // yet. `main` has done nothing before this.
-    if let Some(queue) = inherited_queue()
+    if close_inherited_files().is_ok()
+        && let Some(queue) = inherited_queue()
         && unsafe { reparent_to_init() }.is_ok()
-        // Succeeds for the lock that the command took, because that lock belongs to the open
-        // file. Where a lock belongs to a process instead, as on NFS on Linux, the lock of the
-        // command ended with its descriptor, and the sender takes its own after the fork, which
-        // such a lock doesn't pass through. Fails when another sender locked the file, which
-        // then sends its reports.
-        && queue.try_lock().is_ok()
     {
-        let _ = setsid();
         thread::spawn(|| {
             thread::sleep(SENDER_TIME_LIMIT);
             process::exit(0);
         });
+        let _ = setsid();
 
         let _ = rustls::crypto::CryptoProvider::install_default(
             rustls::crypto::aws_lc_rs::default_provider(),
         );
-        if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
+        // The lock succeeds for the one that the command took, because that lock belongs to the
+        // open file. Where a lock belongs to a process instead, as on NFS on Linux, the lock of
+        // the command ended with its descriptor, and the sender takes its own after the fork,
+        // which such a lock doesn't pass through. It fails when another sender locked the file,
+        // which then sends its reports.
+        if queue.try_lock().is_ok()
+            && let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
             && let Ok(client) = ReportClient::new()
         {
             runtime.block_on(send_reports(queue, &client));
@@ -103,10 +106,10 @@ pub(crate) fn run() -> ! {
 ///
 /// Otherwise the sender would keep them open after the command has ended, and a program that
 /// waits for one of them to close, such as the reader of a pipe, would wait for the sender.
-fn close_inherited_files() {
-    let inherited = fs::read_dir("/dev/fd")
-        .into_iter()
-        .flatten()
+///
+/// Fails when the files can't be listed, as in a root directory without `/dev/fd`.
+fn close_inherited_files() -> io::Result<()> {
+    let inherited = fs::read_dir("/dev/fd")?
         .filter_map(|file| file.ok()?.file_name().to_str()?.parse::<RawFd>().ok())
         .filter(|fd| *fd > 2)
         .collect_vec();
@@ -114,6 +117,8 @@ fn close_inherited_files() {
     for fd in inherited {
         let _ = close(fd);
     }
+
+    Ok(())
 }
 
 /// The queue file that the command that started this sender locked and handed over as the

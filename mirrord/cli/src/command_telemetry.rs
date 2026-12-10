@@ -21,12 +21,12 @@
 use std::{
     env,
     fs::{self, File, OpenOptions, TryLockError},
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Mutex, mpsc},
+    sync::{LazyLock, Mutex, mpsc},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use clap::{ArgMatches, Command, parser::ValueSource};
@@ -35,13 +35,14 @@ use mirrord_command::resolve_command;
 use mirrord_config::{
     LayerConfig,
     config::{ConfigContext, EnvKey},
-    util::MIRRORD_BRANCH_NAME_ENV,
+    env_key::MIRRORD_ENV_KEY,
+    util::{GIT_BRANCH, MIRRORD_BRANCH_NAME_ENV},
 };
 use mirrord_up::{UpConfig, load_preview_up_config};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{data, ui::MIRRORD_SERVER_PORT_ENV_NAME};
+use crate::{config::DEFAULT_PREVIEW_CONFIG_FILE, data, ui::MIRRORD_SERVER_PORT_ENV_NAME};
 
 #[cfg(unix)]
 pub(crate) mod sender;
@@ -79,25 +80,28 @@ const QUEUE_SIZE_LIMIT: u64 = 1024 * 1024;
 
 /// The longest time that a command waits for the thread that queues its report.
 ///
-/// The thread takes a few milliseconds at most, or as long as a `git` process when a config of the
-/// run names the git branch. The limit is for a thread that doesn't end, for example because the
-/// file system of the queue file doesn't answer. Its report is then lost.
+/// The thread takes a few milliseconds at most. The limit is for a thread that doesn't end, for
+/// example because the file system of the queue file doesn't answer. Its report is then lost.
 const QUEUE_TIME_LIMIT: Duration = Duration::from_secs(1);
 
 /// The thread that queues the report of this command, as [`CommandReport::queue`] describes.
 struct QueueThread {
-    /// Disconnects when the report is in the queue file and that file has a sender, or when the
-    /// thread gave the report up.
+    /// Disconnects when the thread ends. A thread that started the sender ends when the
+    /// `mirrord report-command` process that it started has ended, which that process does as
+    /// soon as it has forked the sender.
     ///
     /// the thread --> the command
-    queued_rx: mpsc::Receiver<()>,
+    progress_rx: mpsc::Receiver<Progress>,
+}
 
-    /// Disconnects when the thread ends. A thread that started the sender ends later than
-    /// `queued_rx` disconnects: when the `mirrord report-command` process that it started has
-    /// ended, which that process does as soon as it has forked the sender.
-    ///
-    /// the thread --> the command
-    ended_rx: mpsc::Receiver<()>,
+/// What the thread that queues the report tells the command.
+enum Progress {
+    /// The thread is about to read a config of the run that names the git branch, which starts
+    /// a `git` process unless the command already looked the branch up.
+    LooksUpGitBranch,
+
+    /// The report is in the queue file, and that file has a sender.
+    Queued,
 }
 
 /// The thread that queues the report of this command, until the command waited for it.
@@ -119,6 +123,9 @@ pub(crate) struct CommandReport {
 struct RunConfigs {
     /// The file that the user named with `-f`.
     config_file: Option<PathBuf>,
+
+    /// The session key that the user set with `--key`, which the templates of the files can use.
+    key: Option<String>,
 
     /// Whether the command is one of the [`UP_FILE_COMMANDS`].
     reads_up_file: bool,
@@ -159,9 +166,6 @@ impl CommandReport {
     /// - One of the [`UNREPORTED_COMMANDS`].
     /// - A run with `--no-telemetry`, or with a `MIRRORD_TELEMETRY` that isn't `true`. A config
     ///   file can also turn telemetry off, which [`CommandReport::queue`] checks.
-    /// - A run with a config that can be read only once, so that only the command itself can read
-    ///   it: one that isn't a regular file, such as a pipe or standard input, and one below `/dev`
-    ///   or `/proc`, such as `/dev/fd/3`, which names a file that the command has open.
     /// - A run on Windows. A process there inherits every inheritable handle of the process that
     ///   starts it, so the sender would keep the output of the command open, and a program that
     ///   reads that output to its end would wait for the sender.
@@ -175,13 +179,14 @@ impl CommandReport {
 
         let mut names = Vec::new();
         let mut config_file = None;
+        let mut key = None;
 
         let (mut definition, mut matches) = (cli_definition, matches);
         while let Some((name, subcommand_matches)) = matches.subcommand()
             && let Some(subcommand) = definition.find_subcommand(name)
         {
-            // Every command names `--no-telemetry` and `-f` the same way, so they are read by
-            // name rather than from each command's own arguments.
+            // Every command names `--no-telemetry`, `-f` and `--key` the same way, so they are
+            // read by name rather than from each command's own arguments.
             let no_telemetry = matches!(
                 subcommand_matches.try_get_one::<bool>("no_telemetry"),
                 Ok(Some(true))
@@ -197,6 +202,13 @@ impl CommandReport {
             {
                 config_file = paths.next().map(PathBuf::from).or(config_file);
             }
+            if let Ok(Some(mut keys)) = subcommand_matches.try_get_raw("key") {
+                key = keys
+                    .next()
+                    .and_then(|key| key.to_str())
+                    .map(str::to_owned)
+                    .or(key);
+            }
 
             (definition, matches) = (subcommand, subcommand_matches);
         }
@@ -209,28 +221,12 @@ impl CommandReport {
         let reads_up_file = names
             .first()
             .is_some_and(|name| UP_FILE_COMMANDS.contains(name));
-        let config_in_environment = env::var_os(LayerConfig::FILE_PATH_ENV).map(PathBuf::from);
-        // `-` names the standard input, even when the working directory has a file of that name.
-        let named_configs_can_be_read_twice = [&config_file, &config_in_environment]
-            .into_iter()
-            .flatten()
-            .all(|path| {
-                path.as_os_str() != "-"
-                    && path.is_file()
-                    && !path.starts_with("/dev")
-                    && !path.starts_with("/proc")
-            });
-        // A `mirrord-up.yaml` that is missing is no config of the run.
-        let up_file_can_be_read_twice =
-            !reads_up_file || fs::metadata(DEFAULT_UP_FILE).map_or(true, |file| file.is_file());
-        if !named_configs_can_be_read_twice || !up_file_can_be_read_twice {
-            return None;
-        }
 
         Some(Self {
             command,
             configs: RunConfigs {
                 config_file,
+                key,
                 reads_up_file,
             },
         })
@@ -245,31 +241,24 @@ impl CommandReport {
     ///
     /// The report is lost when it can't be queued, because a command must not fail for it.
     pub(crate) fn queue(self, machine_id: Uuid, watch: drain::Watch) {
-        let (queued_tx, queued_rx) = mpsc::channel();
-        let (ended_tx, ended_rx) = mpsc::channel();
+        let (progress_tx, progress_rx) = mpsc::channel();
         // Not `thread::spawn`, which panics when the thread can't start.
-        let thread = thread::Builder::new().spawn(move || {
-            self.queue_and_start_sender(machine_id, watch, queued_tx);
-            drop(ended_tx);
-        });
+        let thread = thread::Builder::new()
+            .spawn(move || self.queue_and_start_sender(machine_id, watch, &progress_tx));
 
         if thread.is_ok()
             && let Ok(mut queue_thread) = QUEUE_THREAD.lock()
         {
-            queue_thread.replace(QueueThread {
-                queued_rx,
-                ended_rx,
-            });
+            queue_thread.replace(QueueThread { progress_rx });
         }
     }
 
-    /// What the thread of [`CommandReport::queue`] runs. Dropping `queued_tx` tells the command
-    /// that the report is queued or given up.
+    /// What the thread of [`CommandReport::queue`] runs.
     fn queue_and_start_sender(
         self,
         machine_id: Uuid,
         watch: drain::Watch,
-        queued_tx: mpsc::Sender<()>,
+        progress_tx: &mpsc::Sender<Progress>,
     ) {
         // Before anything that can take long, because the command waits at its end until `watch`
         // is dropped, which `into_serialized` does.
@@ -282,7 +271,7 @@ impl CommandReport {
             return;
         };
 
-        if !self.configs.allow_telemetry() || has_file_size_limit() {
+        if !self.configs.allow_telemetry(progress_tx) || has_file_size_limit() {
             return;
         }
 
@@ -290,10 +279,12 @@ impl CommandReport {
             queued_at: seconds_since_epoch(),
             report,
         });
-        let Ok(mut line) = serde_json::to_string(&queued) else {
+        let Ok(line) = serde_json::to_string(&queued) else {
             return;
         };
-        line.push('\n');
+        // Starts with a line end, so that a line before it that was cut short, as by a full disk,
+        // doesn't make this line unreadable.
+        let line = format!("\n{line}\n");
 
         // The sender reads the file through this descriptor, hence `read`.
         let Ok(mut queue) = open_owner_only(
@@ -323,7 +314,7 @@ impl CommandReport {
         // report, or this command gets the lock, and starts the next sender of the file. A file
         // that is too large to append to gets a sender too, which removes it.
         if lock.is_ok() || queue.try_lock().is_ok() {
-            start_sender(queue, queued_tx);
+            start_sender(queue, progress_tx);
         }
     }
 }
@@ -338,24 +329,42 @@ impl RunConfigs {
     /// working directory that exists and can't be read as one.
     ///
     /// The command reads its config files again when it uses them, which mirrord can't hook into
-    /// for every command.
-    fn allow_telemetry(&self) -> bool {
-        // The `-f` of `mirrord preview` names a mirrord config or a `mirrord-up.yaml`.
+    /// for every command. So a file that can be read only once allows no telemetry either,
+    /// because only the command itself can read it, as [`RunConfigs::can_be_read_twice`]
+    /// describes.
+    ///
+    /// Sends [`Progress::LooksUpGitBranch`] before it reads a file whose templates get the git
+    /// branch.
+    fn allow_telemetry(&self, progress_tx: &mpsc::Sender<Progress>) -> bool {
+        if !self.can_be_read_twice() {
+            return false;
+        }
+
+        // The `-f` of `mirrord preview` names a mirrord config or a `mirrord-up.yaml`. Without a
+        // value it stands for a mirrord config, also for `mirrord preview up`, which then reads
+        // the `mirrord-up.yaml` of the working directory.
         let named_up_file = self
             .config_file
             .as_deref()
-            .filter(|_| self.reads_up_file)
-            .and_then(read_up_file);
+            .filter(|path| self.reads_up_file && *path != Path::new(DEFAULT_PREVIEW_CONFIG_FILE))
+            .and_then(|path| self.read_up_file(path, progress_tx));
         let default_up_file = Path::new(DEFAULT_UP_FILE);
         let up_file_allows_telemetry = match &named_up_file {
             Some(up_file) => up_file.telemetry_enabled(),
-            None if self.reads_up_file && default_up_file.exists() => {
-                read_up_file(default_up_file).is_some_and(|up_file| up_file.telemetry_enabled())
-            }
+            None if self.reads_up_file => match default_up_file.try_exists() {
+                Ok(true) => self
+                    .read_up_file(default_up_file, progress_tx)
+                    .is_some_and(|up_file| up_file.telemetry_enabled()),
+                Ok(false) => true,
+                Err(_) => false,
+            },
             None => true,
         };
 
         let mut context = ConfigContext::default();
+        if let Some(key) = &self.key {
+            context = context.override_env(MIRRORD_ENV_KEY, key);
+        }
         let mirrord_config = match &self.config_file {
             Some(path) if named_up_file.is_none() => {
                 context = context.override_env(LayerConfig::FILE_PATH_ENV, path);
@@ -368,16 +377,65 @@ impl RunConfigs {
         };
 
         // Resolving a config looks up the git branch for the templates of the file, with a `git`
-        // process that a command that ends at once would wait for. A file that doesn't name the
-        // branch resolves to the same config with any branch.
+        // process. A file that doesn't name the branch resolves to the same config with any
+        // branch, so it needs no lookup.
         let uses_git_branch = fs::read_to_string(&mirrord_config)
             .map_or(true, |content| content.contains(GIT_BRANCH_IN_TEMPLATES));
-        if !uses_git_branch {
+        if uses_git_branch {
+            let _ = progress_tx.send(Progress::LooksUpGitBranch);
+        } else {
             context = context.override_env(MIRRORD_BRANCH_NAME_ENV, "unused");
         }
 
         up_file_allows_telemetry
             && LayerConfig::resolve(&mut context).is_ok_and(|config| config.telemetry)
+    }
+
+    /// Whether each config file of the run can be read more than once.
+    ///
+    /// A file that isn't a regular file can't, such as a pipe or the standard input. Neither can
+    /// a file below `/dev` or `/proc`, such as `/dev/fd/3`, which names a file that the command
+    /// has open, so that reading it would move the position at which the command reads.
+    fn can_be_read_twice(&self) -> bool {
+        let config_in_environment = env::var_os(LayerConfig::FILE_PATH_ENV).map(PathBuf::from);
+        // `-` names the standard input, even when the working directory has a file of that name.
+        let named_configs_can_be_read_twice = [&self.config_file, &config_in_environment]
+            .into_iter()
+            .flatten()
+            .all(|path| {
+                path.as_os_str() != "-"
+                    && path.is_file()
+                    // The path without its symbolic links, so that a link to such a file counts.
+                    && fs::canonicalize(path).is_ok_and(|path| {
+                        !path.starts_with("/dev") && !path.starts_with("/proc")
+                    })
+            });
+        // A `mirrord-up.yaml` that is missing is no config of the run. One that can't be looked
+        // up leaves the setting unknown.
+        let up_file_can_be_read_twice = !self.reads_up_file
+            || match fs::metadata(DEFAULT_UP_FILE) {
+                Ok(file) => file.is_file(),
+                Err(error) => error.kind() == io::ErrorKind::NotFound,
+            };
+
+        named_configs_can_be_read_twice && up_file_can_be_read_twice
+    }
+
+    /// Reads the `mirrord-up.yaml` at `path`. Returns `None` when there is no such regular file,
+    /// or the file can't be read as a `mirrord-up.yaml`.
+    fn read_up_file(&self, path: &Path, progress_tx: &mpsc::Sender<Progress>) -> Option<UpConfig> {
+        if !path.is_file() {
+            return None;
+        }
+
+        // The key fills the templates of the file. Without `--key`, each command finds the key in
+        // its own way, and a fixed key gives the wrong answer only for a file that sets
+        // `common.telemetry` from the key.
+        let key = EnvKey::Provided(self.key.clone().unwrap_or_else(|| "key".to_owned()));
+        // The templates of every `mirrord-up.yaml` get the git branch.
+        let _ = progress_tx.send(Progress::LooksUpGitBranch);
+
+        load_preview_up_config(path, &key).ok()
     }
 }
 
@@ -387,10 +445,26 @@ impl RunConfigs {
 ///
 /// A command calls this before it ends. Otherwise a command that ends at once would end before
 /// its report is queued, and the report would be lost.
+///
+/// It doesn't wait for a `git` process, which can take as long as the command itself: the report
+/// of a command that ends before the git branch that its config names is looked up is lost.
 pub(crate) fn wait_for_queued_report() {
-    if let Some(queue_thread) = take_queue_thread() {
-        // Fails when the thread dropped its end, which is what this waits for, and at the limit.
-        let _ = queue_thread.queued_rx.recv_timeout(QUEUE_TIME_LIMIT);
+    let Some(queue_thread) = take_queue_thread() else {
+        return;
+    };
+
+    let deadline = Instant::now() + QUEUE_TIME_LIMIT;
+    loop {
+        let time_left = deadline.saturating_duration_since(Instant::now());
+        match queue_thread.progress_rx.recv_timeout(time_left) {
+            // The branch is known when the lookup has ended, which the command's own reading of
+            // the config can also have done.
+            Ok(Progress::LooksUpGitBranch)
+                if env::var_os(MIRRORD_BRANCH_NAME_ENV).is_some()
+                    || LazyLock::get(&GIT_BRANCH).is_some() => {}
+            // Also when the thread gave the report up, and at the limit.
+            Ok(Progress::LooksUpGitBranch | Progress::Queued) | Err(_) => return,
+        }
     }
 }
 
@@ -400,11 +474,19 @@ pub(crate) fn wait_for_queued_report() {
 ///
 /// `mirrord exec` calls this before it turns into the program of the user. Otherwise that program
 /// would get the process that forks the sender as a child that it never started.
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn wait_for_sender_detach() {
-    if let Some(queue_thread) = take_queue_thread() {
-        // As in `wait_for_queued_report`.
-        let _ = queue_thread.ended_rx.recv_timeout(QUEUE_TIME_LIMIT);
-    }
+    let Some(queue_thread) = take_queue_thread() else {
+        return;
+    };
+
+    let deadline = Instant::now() + QUEUE_TIME_LIMIT;
+    // Until the thread ends, which disconnects the channel.
+    while queue_thread
+        .progress_rx
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .is_ok()
+    {}
 }
 
 fn take_queue_thread() -> Option<QueueThread> {
@@ -418,13 +500,13 @@ fn take_queue_thread() -> Option<QueueThread> {
 /// `queue`, which this command locked, as its standard input. So the file stays locked while the
 /// sender needs it, however the sender ends, and is unlocked when the sender can't start.
 ///
-/// Drops `queued_tx` when the process exists, and returns when the process has ended, so that it
-/// doesn't stay a zombie of the command. The process ends as soon as it has forked the sender, as
-/// `sender::run` describes.
+/// Sends [`Progress::Queued`] when the process exists, and returns when the process has ended, so
+/// that it doesn't stay a zombie of the command. The process ends as soon as it has forked the
+/// sender, as `sender::run` describes.
 ///
 /// The standard output and error of the sender are `/dev/null`, so that it doesn't keep the
 /// output of the command open.
-fn start_sender(queue: File, queued_tx: mpsc::Sender<()>) {
+fn start_sender(queue: File, progress_tx: &mpsc::Sender<Progress>) {
     let Ok(mirrord) = env::current_exe() else {
         return;
     };
@@ -437,7 +519,7 @@ fn start_sender(queue: File, queued_tx: mpsc::Sender<()>) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
-    drop(queued_tx);
+    let _ = progress_tx.send(Progress::Queued);
 
     if let Ok(mut started) = started {
         let _ = started.wait();
@@ -457,18 +539,6 @@ fn started_by_mirrord() -> bool {
     ]
     .into_iter()
     .any(|name| env::var_os(name).is_some())
-}
-
-/// Reads the `mirrord-up.yaml` at `path`. Returns `None` when there is no such regular file, or
-/// the file can't be read as a `mirrord-up.yaml`.
-fn read_up_file(path: &Path) -> Option<UpConfig> {
-    // The key fills the templates of the file. A fixed key gives the wrong answer only for a file
-    // that sets `common.telemetry` from the key.
-    let key = EnvKey::Provided("key".to_owned());
-
-    path.is_file()
-        .then(|| load_preview_up_config(path, &key).ok())
-        .flatten()
 }
 
 /// Whether the process has a limit on the size of the files that it writes, as `ulimit -f` sets.
