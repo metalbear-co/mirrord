@@ -1,8 +1,4 @@
 //! The tools served by `mirrord mcp`.
-//!
-//! Adding a tool takes a `#[tool]` method in the router below.
-//! [`McpServer::call_tool`](rmcp::ServerHandler::call_tool) reports every call with the name of
-//! its tool.
 
 use rmcp::{
     Json,

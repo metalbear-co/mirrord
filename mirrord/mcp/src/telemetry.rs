@@ -1,9 +1,7 @@
 //! Usage reporting for `mirrord mcp`, sent through the CLI's regular analytics reporter so the
 //! events carry the same `machine_id` and AI agent detection as every other mirrord event.
 //!
-//! Tools, client names and outcomes are sent as a `u32` from the `#[repr(u32)]` enums below. A
-//! tool is also reported by its name, which the server defines. Tool arguments and config content
-//! are never reported.
+//! Tool arguments and config content are never reported.
 
 use std::time::Duration;
 
@@ -48,8 +46,7 @@ impl McpTelemetry {
         }
     }
 
-    /// Reports `mcp_tool_called` for one finished `tools/call`. `name` is the name of the called
-    /// tool as the server defines it, or `None` when the server serves no such tool.
+    /// Reports `mcp_tool_called` for one finished `tools/call`.
     pub(crate) fn tool_called(&self, name: Option<&str>, outcome: ToolOutcome, duration: Duration) {
         let tool: McpTool = name.and_then(|name| name.parse().ok()).unwrap_or_default();
 
@@ -72,17 +69,12 @@ impl McpTelemetry {
     }
 }
 
-/// The number that `mcp_tool` reports for a tool, parsed from the tool's MCP name (the variant
-/// name in snake case).
-///
-/// A tool needs no variant here, because every tool is also reported as `mcp_tool_name`. The
-/// variants keep the reports of these tools comparable with the reports of mirrord versions that
-/// send no name.
+/// Numeric tool ids, kept for comparison with older versions. New tools need no variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, EnumString)]
 #[strum(serialize_all = "snake_case")]
 #[repr(u32)]
 enum McpTool {
-    /// A tool without a variant, or a name that the server doesn't serve.
+    /// A tool without a variant.
     #[default]
     #[strum(disabled)]
     Unknown = 0,

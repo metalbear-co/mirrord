@@ -171,8 +171,7 @@ impl ServerHandler for McpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        // Taken from the server's own definition, so that a report never carries a name that a
-        // client made up.
+        // Never report a name that the client made up.
         let tool_name = self
             .tool_router
             .get(&request.name)

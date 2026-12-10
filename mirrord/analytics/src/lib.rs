@@ -377,10 +377,7 @@ pub enum ReportTarget {
 
 /// Header the client sets to tell the analytics-server which event a report is.
 ///
-/// The server derives the PostHog event name from the value, so `mcp-tool-called` becomes
-/// `mirrord_mcp_tool_called_v1`. Only `client-session` keeps its older name, `client_session_v1`.
-/// A missing header is taken as a client session, for older CLIs. A value that is empty, longer
-/// than 64 bytes or has anything but lowercase letters, digits and hyphens is rejected with 400.
+/// The server derives the PostHog event name from the value.
 pub const EVENT_KIND_HEADER: &str = "x-mirrord-event-kind";
 
 impl ReportTarget {
@@ -583,10 +580,7 @@ impl AnalyticsReporter {
         send_analytics(report, self.target).await
     }
 
-    /// Serializes this report instead of sending it, for a [`ReportClient`] to send later,
-    /// possibly from another process. This reporter then sends nothing when it is dropped.
-    ///
-    /// Returns `None` when this reporter is disabled.
+    /// Serializes this report for a [`ReportClient`] to send later.
     pub fn into_serialized(mut self) -> Option<String> {
         if !self.enabled {
             return None;
@@ -707,15 +701,11 @@ async fn send_analytics(
     Ok(())
 }
 
-/// Sends reports that [`AnalyticsReporter::into_serialized`] returned.
-///
-/// One client sends any number of reports and can reuse its connections between them, so that
-/// not every report waits for a new connection to [`ANALYTICS_ENDPOINT`].
+/// Sends serialized reports over one reused connection.
 #[derive(Debug)]
 pub struct ReportClient(reqwest::Client);
 
 impl ReportClient {
-    /// Each report that this client sends times out after [`ANALYTICS_TIMEOUT`].
     pub fn new() -> Result<Self, reqwest::Error> {
         reqwest::Client::builder()
             .timeout(ANALYTICS_TIMEOUT)
@@ -723,8 +713,6 @@ impl ReportClient {
             .map(Self)
     }
 
-    /// Sends `report`, which [`AnalyticsReporter::into_serialized`] returned for a reporter of
-    /// `target`.
     #[tracing::instrument(level = Level::TRACE, skip(self))]
     pub async fn send_serialized(
         &self,

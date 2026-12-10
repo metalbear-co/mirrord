@@ -30,8 +30,7 @@ mod widgets;
 use app::App;
 pub use telemetry::Session as TelemetrySession;
 
-/// Environment variable that the interface sets for the `mirrord` commands that it runs, so that
-/// they aren't reported as commands that the user ran.
+/// Marks commands that the TUI runs, so that they aren't counted.
 pub const STARTED_BY_TUI_ENV: &str = "MIRRORD_STARTED_BY_TUI";
 
 /// Runs the interface until the user quits.

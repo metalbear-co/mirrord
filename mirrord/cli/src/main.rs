@@ -1254,7 +1254,6 @@ fn main() -> miette::Result<()> {
     #[cfg(target_os = "windows")]
     utils_win::diagnostics::stack::report_stack_overflows();
 
-    // Not a command of the CLI, because it must run before anything else here.
     #[cfg(unix)]
     if std::env::args_os()
         .nth(1)
