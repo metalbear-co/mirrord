@@ -28,7 +28,7 @@ A chaos rule pairs a selector, which picks the traffic to disrupt, with an effec
 A selector matches outgoing connections by their destination:
 
 - `upstream`: the destination host, or `host:port` to match a specific port.
-- `percentage`: roughly how often a matched connection gets the effect (0 to 100).
+- `percentage`: roughly how often matching traffic gets the effect (0 to 100). mirrord decides it separately for each read and each write, not once per connection, so a request that reads several times can be affected on some reads and not on others.
 
 {% hint style="info" %}
 Currently selectors can only match outgoing TCP connections. Selectors for file operations and HTTP requests are planned.
@@ -39,6 +39,10 @@ Currently selectors can only match outgoing TCP connections. Selectors for file 
 An effect defines what happens to a matched connection. Two effects are supported:
 
 - `latency`: delays the connection's read and/or write operations.
+
+{% hint style="warning" %}
+`read_ms` and `write_ms` apply to each read and each write, not to each request. A request that reads three times is delayed by three times `read_ms`, so a request is usually delayed by more than the value you set. Time a real request to choose a value.
+{% endhint %}
 
 ```json
 {
@@ -58,7 +62,7 @@ An effect defines what happens to a matched connection. Two effects are supporte
 }
 ```
 
-- `connection_error`: fails the connection. `type` can be one of: `reset` (can be applied to ongoing connections), `timed_out`, `refused`.
+- `connection_error`: fails the connection. `type` can be one of: `reset` (can be applied to ongoing connections), `timed_out`, `refused`. `after_ms` delays the error on a connection that is already open. When the rule fails a new connection, the error comes at once and `after_ms` is ignored.
 
 ```json
 {
