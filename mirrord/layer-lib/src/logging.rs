@@ -51,7 +51,7 @@ use std::{
 
 use tracing_subscriber::{
     EnvFilter,
-    filter::Directive,
+    filter::{Directive, LevelFilter, ParseError},
     fmt::{MakeWriter, format::FmtSpan},
     prelude::*,
 };
@@ -65,10 +65,10 @@ use {
     tracing::{Dispatch, Event, Metadata, Subscriber, span, subscriber::Interest},
     tracing_subscriber::{
         Layer,
-        filter::LevelFilter,
+        field::RecordFields,
         fmt::{
             FmtContext, FormatEvent, FormatFields,
-            format::{Format, Writer},
+            format::{DefaultFields, Format, Writer},
         },
         layer::{Context, Filter},
         registry::LookupSpan,
@@ -106,6 +106,9 @@ const MIRRORD_CONSOLE_ADDR: &str = "MIRRORD_CONSOLE_ADDR";
 /// no use to anyone, so the file sink gets its own default. `info` holds the early snapshot, the
 /// module inventory, and every warning and error, and it keeps the crash bundle small enough to
 /// send.
+///
+/// `MIRRORD_LOG` adds to it rather than replacing it, unless it sets a level for mirrord's own
+/// targets (see [`env_filter`]): asking for one library's debug lines must not empty the file.
 #[cfg(windows)]
 const DEFAULT_FILE_DIRECTIVE: Option<&str> = Some("mirrord=info");
 
@@ -196,6 +199,25 @@ mod windows_support {
 
         fn make_writer(&'writer self) -> Self::Writer {
             *self
+        }
+    }
+
+    /// Formats a span's fields the default way, and never reports a failure.
+    ///
+    /// `tracing-subscriber` answers a span whose fields fail to format with an `eprintln!`, which
+    /// is a write to this process's stderr (see the warning at the top of this module). A field
+    /// that cannot be formatted is left cut short in the line instead.
+    #[derive(Default)]
+    pub(super) struct NeverFailingFields(DefaultFields);
+
+    impl<'writer> FormatFields<'writer> for NeverFailingFields {
+        fn format_fields<R: RecordFields>(
+            &self,
+            writer: Writer<'writer>,
+            fields: R,
+        ) -> std::fmt::Result {
+            let _ = self.0.format_fields(writer, fields);
+            Ok(())
         }
     }
 
@@ -521,7 +543,8 @@ mod windows_support {
 
 #[cfg(windows)]
 use windows_support::{
-    ContainPanics, KeepLastError, LayerLogWriter, SkipWhenStorageGone, event_format,
+    ContainPanics, KeepLastError, LayerLogWriter, NeverFailingFields, SkipWhenStorageGone,
+    event_format,
 };
 
 /// Reports one line meant for the user, safely from anywhere this module runs.
@@ -770,6 +793,7 @@ where
     let file_layer = file_writer.map(|writer| {
         ContainPanics(
             tracing_subscriber::fmt::layer()
+                .fmt_fields(NeverFailingFields::default())
                 .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE)
                 .with_ansi(false) // File logs should avoid ANSI escape codes
                 .with_writer(writer)
@@ -846,22 +870,101 @@ where
 
 /// Builds a filter from `MIRRORD_LOG`.
 ///
+/// On Windows the value is parsed by [`quiet_filter`], since `tracing-subscriber`'s own parsing
+/// prints a bad directive to stderr, from inside `DllMain`. A bad directive becomes a notice
+/// instead.
+///
 /// # Arguments
 ///
 /// * `default_directive` - directive to use when `MIRRORD_LOG` is not set or holds no valid
-///   directive. A `MIRRORD_LOG` value that parses replaces it, so anyone who sets the variable
-///   keeps full control of both sinks.
+///   directive. Outside Windows a `MIRRORD_LOG` value that parses replaces it; on Windows it
+///   replaces it only for the targets it names, see [`quiet_filter`].
 ///
 /// # Returns
 ///
 /// The filter. Without a default directive and without `MIRRORD_LOG`, it enables nothing at all.
 fn env_filter(default_directive: Option<&str>) -> EnvFilter {
+    if cfg!(windows) {
+        let mirrord_log = std::env::var("MIRRORD_LOG").ok();
+        let (filter, rejected) = quiet_filter(default_directive, mirrord_log.as_deref());
+        for (directive, error) in rejected {
+            report_notice(format_args!(
+                "mirrord-layer is ignoring `{directive}` in MIRRORD_LOG: {error}"
+            ));
+        }
+        return filter;
+    }
+
     let builder = EnvFilter::builder().with_env_var("MIRRORD_LOG");
 
     match default_directive.and_then(|directive| directive.parse::<Directive>().ok()) {
         Some(directive) => builder.with_default_directive(directive).from_env_lossy(),
         None => builder.from_env_lossy(),
     }
+}
+
+/// Builds a filter from a default directive and a `MIRRORD_LOG` value, and prints nothing.
+///
+/// The directives are parsed here, one by one, and the ones that do not parse are handed back for
+/// the caller to report. `EnvFilter::add_directive` takes each parsed one without printing.
+///
+/// The default stays unless `MIRRORD_LOG` sets a level for mirrord's own targets or for every
+/// target: there the user's level is the one that applies. A level for another library only adds
+/// to it, so asking for, say, `kube_client=debug` does not empty the file of mirrord's own lines.
+///
+/// # Arguments
+///
+/// * `default_directive` - the file's default, see [`DEFAULT_FILE_DIRECTIVE`].
+/// * `mirrord_log` - `MIRRORD_LOG`'s value, when it is set.
+///
+/// # Returns
+///
+/// The filter, and each directive that did not parse, with the reason.
+fn quiet_filter(
+    default_directive: Option<&str>,
+    mirrord_log: Option<&str>,
+) -> (EnvFilter, Vec<(String, ParseError)>) {
+    let mut accepted = Vec::new();
+    let mut rejected = Vec::new();
+    for text in mirrord_log
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        match text.parse::<Directive>() {
+            Ok(directive) => accepted.push((text, directive)),
+            Err(error) => rejected.push((text.to_owned(), error)),
+        }
+    }
+
+    let keeps_default = !accepted
+        .iter()
+        .any(|(text, _)| sets_level_of_mirrord_targets(text));
+    let default = default_directive
+        .filter(|_| keeps_default)
+        .and_then(|directive| directive.parse::<Directive>().ok());
+
+    let filter = default
+        .into_iter()
+        .chain(accepted.into_iter().map(|(_, directive)| directive))
+        .fold(EnvFilter::default(), EnvFilter::add_directive);
+    (filter, rejected)
+}
+
+/// Whether a directive that parsed sets the level of mirrord's own targets: a bare level such as
+/// `debug`, which applies to every target, or a target that is `mirrord`, a prefix of it, or
+/// starts with it (targets match by prefix, so `mirrord` covers `mirrord_layer_win`).
+///
+/// A directive for spans only, such as `[connect_detour]=trace`, names no target, and sets no
+/// level outside its spans.
+fn sets_level_of_mirrord_targets(directive: &str) -> bool {
+    if !directive.contains(['[', '=']) && directive.parse::<LevelFilter>().is_ok() {
+        return true;
+    }
+
+    let target = directive.split(['[', '=']).next().unwrap_or_default();
+    !target.is_empty() && (target.starts_with("mirrord") || "mirrord".starts_with(target))
 }
 
 /// Opens a log file named after this process in `log_dir`, truncating any it replaces.
@@ -940,12 +1043,14 @@ fn sanitized_process_name() -> String {
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::BTreeSet,
         fs::{self, File},
         net::TcpListener,
         path::Path,
         sync::Mutex,
     };
 
+    use rstest::rstest;
     use tempfile::tempdir;
     use tracing::subscriber::with_default;
     use tracing_subscriber::{filter::LevelFilter, layer::Filter, registry::Registry};
@@ -1137,6 +1242,88 @@ mod tests {
 
         assert_eq!(stderr_hint, Some(LevelFilter::OFF));
         assert_eq!(file_hint, Some(expected_file_hint));
+    }
+
+    /// The directives a filter holds, as `EnvFilter` prints them.
+    fn directives(filter: &EnvFilter) -> BTreeSet<String> {
+        filter
+            .to_string()
+            .split(',')
+            .filter(|directive| !directive.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// `MIRRORD_LOG` adds to the file's default, unless it sets a level for mirrord's own targets
+    /// or for every target: there the user's level is the one that applies.
+    #[rstest]
+    // Unset: the default alone.
+    #[case::unset(None, &["mirrord=info"])]
+    // Another library's targets: added, and mirrord keeps its lines.
+    #[case::other_targets(
+        Some("kube_client::client::builder=debug,utils_win::diagnostics::monitor::server=debug"),
+        &["mirrord=info", "kube_client::client::builder=debug", "utils_win::diagnostics::monitor::server=debug"]
+    )]
+    // mirrord's own target: replaces the default.
+    #[case::mirrord_target(Some("mirrord=trace"), &["mirrord=trace"])]
+    // A crate of mirrord's, matched by prefix: replaces the default too.
+    #[case::a_mirrord_crate(Some("mirrord_layer_win=debug"), &["mirrord_layer_win=debug"])]
+    // A level for every target: replaces the default.
+    #[case::every_target(Some("warn"), &["warn"])]
+    // Spans only: no target's level changes outside them, so the default stays.
+    #[case::spans_only(Some("[connect_detour]=trace"), &["mirrord=info", "[connect_detour]=trace"])]
+    fn mirrord_log_adds_to_the_default_unless_it_sets_mirrords_level(
+        #[case] mirrord_log: Option<&str>,
+        #[case] expected: &[&str],
+    ) {
+        let (filter, rejected) = quiet_filter(Some("mirrord=info"), mirrord_log);
+
+        assert_eq!(
+            directives(&filter),
+            expected
+                .iter()
+                .map(|directive| (*directive).to_owned())
+                .collect()
+        );
+        assert!(rejected.is_empty(), "nothing to reject: {rejected:?}");
+    }
+
+    /// A directive that does not parse is handed back for a notice, and the rest still apply.
+    /// `tracing-subscriber`'s own parsing would print it to stderr instead.
+    #[test]
+    fn a_bad_directive_is_handed_back_and_the_rest_apply() {
+        let (filter, rejected) = quiet_filter(
+            Some("mirrord=info"),
+            Some("mirrord=trace,not a=directive=at all"),
+        );
+
+        assert_eq!(
+            directives(&filter),
+            BTreeSet::from(["mirrord=trace".to_owned()])
+        );
+        assert_eq!(
+            rejected
+                .iter()
+                .map(|(directive, _)| directive.as_str())
+                .collect::<Vec<_>>(),
+            ["not a=directive=at all"]
+        );
+    }
+
+    /// Asking for another library's debug lines keeps the layer's own info lines in the file. On a
+    /// release that replaced the default, every layer log stayed empty.
+    #[cfg(windows)]
+    #[test]
+    fn another_librarys_targets_keep_the_layers_own_lines() {
+        let contents = log_file_contents(Some("kube_client::client::builder=debug"), || {
+            tracing::info!("the layer's own line");
+            tracing::debug!(target: "kube_client::client::builder", "the library's line");
+        });
+
+        assert!(
+            contents.contains("the layer's own line") && contents.contains("the library's line"),
+            "expected both lines in the file, got {contents:?}"
+        );
     }
 
     /// What a hooked API leaves for its caller, and what writing a log line leaves behind.
