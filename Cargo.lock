@@ -4408,7 +4408,7 @@ dependencies = [
 [[package]]
 name = "kube"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
+source = "git+https://github.com/metalbear-co/kube.git?rev=8c7fd0b19eb349df177c750611f356145d37a16a#8c7fd0b19eb349df177c750611f356145d37a16a"
 dependencies = [
  "k8s-openapi",
  "kube-client",
@@ -4420,7 +4420,7 @@ dependencies = [
 [[package]]
 name = "kube-client"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
+source = "git+https://github.com/metalbear-co/kube.git?rev=8c7fd0b19eb349df177c750611f356145d37a16a#8c7fd0b19eb349df177c750611f356145d37a16a"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -4457,7 +4457,7 @@ dependencies = [
 [[package]]
 name = "kube-core"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
+source = "git+https://github.com/metalbear-co/kube.git?rev=8c7fd0b19eb349df177c750611f356145d37a16a#8c7fd0b19eb349df177c750611f356145d37a16a"
 dependencies = [
  "derive_more",
  "form_urlencoded",
@@ -4475,7 +4475,7 @@ dependencies = [
 [[package]]
 name = "kube-derive"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
+source = "git+https://github.com/metalbear-co/kube.git?rev=8c7fd0b19eb349df177c750611f356145d37a16a#8c7fd0b19eb349df177c750611f356145d37a16a"
 dependencies = [
  "darling 0.23.0",
  "proc-macro2",
@@ -4488,7 +4488,7 @@ dependencies = [
 [[package]]
 name = "kube-runtime"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
+source = "git+https://github.com/metalbear-co/kube.git?rev=8c7fd0b19eb349df177c750611f356145d37a16a#8c7fd0b19eb349df177c750611f356145d37a16a"
 dependencies = [
  "ahash",
  "async-broadcast",
