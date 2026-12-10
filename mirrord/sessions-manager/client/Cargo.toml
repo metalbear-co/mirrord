@@ -17,21 +17,16 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-mirrord-operator-websocket = { path = "../../operator-websocket" }
-mirrord-protocol-io = { path = "../../protocol-io" }
+mirrord-operator-websocket.workspace = true
+mirrord-protocol-io.workspace = true
 mirrord-sessions-manager-protocol.workspace = true
 bytes.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 kube.workspace = true
 hyper-rustls.workspace = true
-hyper-util = { workspace = true, features = [
-  "client",
-  "client-legacy",
-  "http1",
-  "tokio",
-] }
-tokio = { workspace = true, features = ["sync", "time"] }
+hyper-util.workspace = true
+tokio.workspace = true
 tokio-retry.workspace = true
 eventsource-stream.workspace = true
 futures.workspace = true
@@ -56,8 +51,8 @@ uuid.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
-tower = { workspace = true, features = ["util"] }
+tokio.workspace = true
+tower.workspace = true
 
 [lib]
 doctest = false

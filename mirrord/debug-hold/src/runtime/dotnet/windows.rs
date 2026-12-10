@@ -10,11 +10,11 @@ use std::{
     time::Duration,
 };
 
+use mirrord_utils_win::{process::process_image_path, security::CurrentUserSecurityAttributes};
 use tokio::{
     net::windows::named_pipe::{NamedPipeServer, ServerOptions},
     sync::oneshot,
 };
-use utils_win::security::CurrentUserSecurityAttributes;
 use uuid::Uuid;
 use winapi::{
     shared::minwindef::FALSE,
@@ -140,7 +140,7 @@ pub(super) fn open(pid: u32) -> io::Result<(HeldRuntime, HeldProcess)> {
     // SAFETY: a fresh handle this function owns.
     let process = unsafe { OwnedHandle::from_raw_handle(process.cast()) };
     let facts = HeldProcess {
-        image: utils_win::process::process_image_path(process.as_handle()),
+        image: process_image_path(process.as_handle()),
         parent_pid: None,
         command_line: None,
     };

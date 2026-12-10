@@ -33,9 +33,11 @@
   * [Agent-Started Trials](using-mirrord-with-ai/agent-started-trials.md)
   * [Using mirrord with Cloud Agents](using-mirrord-with-ai/cloud-agents.md)
   * [Test Devin Changes Against Staging](using-mirrord-with-ai/devin.md)
+  * [Test Factory Droid Changes Against Staging](using-mirrord-with-ai/factory.md)
   * [Run AI Sandbox Code Against Staging](using-mirrord-with-ai/sandboxes.md)
     * [Test E2B Sandbox Code Against Staging](using-mirrord-with-ai/e2b.md)
     * [Test Modal Sandbox Code Against Staging](using-mirrord-with-ai/modal.md)
+    * [Test Daytona Sandbox Code Against Staging](using-mirrord-with-ai/daytona.md)
 
 ## Using mirrord
 
