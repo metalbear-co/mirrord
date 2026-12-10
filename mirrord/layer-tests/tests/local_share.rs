@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 
-use std::{io::Write, net::SocketAddr, ops::Not};
+use std::{io::Write, net::SocketAddr, ops::Not, time::Duration};
 
 use http::{HeaderMap, HeaderValue, Method, Version, header};
 use mirrord_config::{
@@ -87,10 +87,6 @@ async fn local_share_resolved_config_keeps_port_order() {
 /// `mirrord exec --share` refuses a config that a shared session can't use before it starts
 /// anything, and prints the reason as it is, without the generic config error around it.
 #[rstest::rstest]
-#[case::off(
-    "share = false\n[feature.network]\nincoming = 'off'\n",
-    "Can't share this session yet: share links need incoming mode 'steal' or"
-)]
 #[case::copy_target(
     "[feature]\ncopy_target = true\n[feature.network]\nincoming = 'steal'\n",
     "Share links aren't supported with copy_target yet."
@@ -130,6 +126,9 @@ async fn local_share_exec_rejects_unsupported_config(
 
 /// Sends the request the operator injects for a share-link visitor of `port` on the steal
 /// channel, and returns the status and body of the response the intproxy sends back.
+///
+/// The agent never hears of a listener in incoming mode `off`, so any port subscription that
+/// reaches it before the response fails the test.
 async fn send_share_visitor(
     intproxy: &mut TestIntProxy,
     connection_id: u64,
@@ -201,6 +200,10 @@ async fn send_share_visitor(
                 }
                 break (response.internal_response.status, body);
             }
+            message @ (ClientMessage::Tcp(LayerTcp::PortSubscribe(..))
+            | ClientMessage::TcpSteal(LayerTcpSteal::PortSubscribe(..))) => {
+                panic!("the agent got a port subscription: {message:?}")
+            }
             _ => {}
         }
     };
@@ -209,18 +212,30 @@ async fn send_share_visitor(
 }
 
 /// A share-link request that the operator injects on the steal channel reaches the application
-/// of a shared session that doesn't steal, and gets the application's response; a request for a
-/// port the application doesn't listen on gets a 502 that names the ports it listens on.
+/// of a shared session that doesn't steal, on the port the application's listener subscribed
+/// (after `port_mapping`), and gets the application's response; a request for a port the
+/// application doesn't listen on gets a 502 that names the ports it listens on. In mode `off`
+/// the agent never hears of the listener.
 #[rstest::rstest]
-#[case::mirror("mirror")]
+#[case::mirror("mirror", None)]
+#[case::off("off", None)]
+#[case::off_with_port_mapping("off", Some(9999))]
 #[tokio::test]
-async fn local_share_delivers_injected_visitors_to_the_application(#[case] mode: &str) {
+async fn local_share_delivers_injected_visitors_to_the_application(
+    #[case] mode: &str,
+    #[case] remote_port: Option<u16>,
+) {
     let application = Application::GoHTTP(GoVersion::GO_1_27);
-    let port = application.get_app_port();
+    let local_port = application.get_app_port();
+    let port = remote_port.unwrap_or(local_port);
+    let port_mapping: Vec<[u16; 2]> = remote_port
+        .map(|remote_port| [local_port, remote_port])
+        .into_iter()
+        .collect();
     let config = serde_json::json!({
         "share": true,
         "feature": {
-            "network": { "incoming": { "mode": mode } },
+            "network": { "incoming": { "mode": mode, "port_mapping": port_mapping } },
             "fs": "local",
         },
     });
@@ -233,18 +248,32 @@ async fn local_share_delivers_injected_visitors_to_the_application(#[case] mode:
         .start_process(vec![], Some(config_file.path()))
         .await;
 
-    assert_eq!(
-        intproxy.recv().await,
-        ClientMessage::Tcp(LayerTcp::PortSubscribe(port))
-    );
-    intproxy
-        .send(DaemonMessage::Tcp(DaemonTcp::SubscribeResult(Ok(port))))
-        .await;
+    if mode == "mirror" {
+        assert_eq!(
+            intproxy.recv().await,
+            ClientMessage::Tcp(LayerTcp::PortSubscribe(port))
+        );
+        intproxy
+            .send(DaemonMessage::Tcp(DaemonTcp::SubscribeResult(Ok(port))))
+            .await;
+    }
 
-    let (status, body) = send_share_visitor(&mut intproxy, 0, port).await;
+    // A share-only subscription never reaches the agent, which this test plays, so the test
+    // can't wait for it. It retries the visitor until the application listens, as a visitor
+    // reloading the page would.
+    let mut connection_id = 0;
+    let (status, body) = loop {
+        let (status, body) = send_share_visitor(&mut intproxy, connection_id, port).await;
+        connection_id += 1;
+        if status == 502 && body.contains("it listens on no port") && connection_id < 100 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        }
+        break (status, body);
+    };
     assert_eq!((status, body.as_str()), (200, "GET"));
 
-    let (status, body) = send_share_visitor(&mut intproxy, 1, port + 1).await;
+    let (status, body) = send_share_visitor(&mut intproxy, connection_id, port + 1).await;
     assert_eq!(status, 502, "{body}");
     assert!(
         body.trim_end().ends_with(&format!(

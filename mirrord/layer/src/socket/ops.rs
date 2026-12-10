@@ -18,7 +18,7 @@ use std::{
 use libc::{AF_UNIX, c_int, c_void, hostent, sockaddr, socklen_t};
 #[cfg(target_os = "macos")]
 use libc::{SAE_ASSOCID_ANY, c_uint, iovec, sa_endpoints_t, sae_associd_t, sae_connid_t, size_t};
-use mirrord_config::feature::network::incoming::{IncomingConfig, IncomingMode};
+use mirrord_config::feature::network::incoming::IncomingConfig;
 use mirrord_intproxy_protocol::{
     ConnMetadataRequest, ConnMetadataResponse, NetProtocol, OutgoingConnMetadataRequest,
     PortSubscribe,
@@ -325,7 +325,7 @@ pub(super) fn listen(sockfd: RawFd, backlog: c_int) -> Detour<i32> {
 
     let setup = crate::setup();
 
-    if matches!(setup.incoming_config().mode, IncomingMode::Off) {
+    if setup.subscribes_listeners().not() {
         return Err(DetourError::Bypass(Bypass::DisabledIncoming));
     }
 

@@ -23,6 +23,9 @@ pub fn modify_config_for_trace_only(config: &mut LayerConfig) {
     config.feature.network.incoming.mode = IncomingMode::Off;
     config.feature.network.outgoing.tcp = false;
     config.feature.network.outgoing.udp = false;
+    // A shared session subscribes its listeners through the intproxy even in incoming mode
+    // `off`, and there is no intproxy to take them.
+    config.share = false;
 
     tracing::debug!("Configuration modified for trace-only mode");
 }

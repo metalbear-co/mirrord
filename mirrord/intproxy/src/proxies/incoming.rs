@@ -333,7 +333,7 @@ impl IncomingProxy {
         let subscription = self.subscriptions.get(request.port).filter(|subscription| {
             match &subscription.subscription {
                 PortSubscription::Mirror(..) => is_steal.not() || self.accepts_share_traffic,
-                PortSubscription::Steal(..) => is_steal,
+                PortSubscription::Steal(..) | PortSubscription::ShareOnly(..) => is_steal,
             }
         });
         let Some(subscription) = subscription else {
@@ -474,6 +474,7 @@ impl IncomingProxy {
                 // Share-link requests reach the session as HTTP requests only.
                 PortSubscription::Mirror(..) => is_steal.not(),
                 PortSubscription::Steal(..) => is_steal,
+                PortSubscription::ShareOnly(..) => false,
             });
         let Some(subscription) = subscription else {
             tracing::debug!(
@@ -904,13 +905,14 @@ impl IncomingProxy {
 
                 if self.restore_subscriptions_on_protocol_version_switch {
                     for subscription in self.subscriptions.iter_mut() {
+                        let Some(message) =
+                            subscription.resubscribe_message(self.protocol_version.as_ref())
+                        else {
+                            continue;
+                        };
                         tracing::info!(?subscription, "Resubscribing after connection refresh");
 
-                        message_bus
-                            .send_agent(
-                                subscription.resubscribe_message(self.protocol_version.as_ref()),
-                            )
-                            .await
+                        message_bus.send_agent(message).await
                     }
                     self.restore_subscriptions_on_protocol_version_switch = false;
                 }

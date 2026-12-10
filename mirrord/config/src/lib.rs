@@ -658,10 +658,11 @@ pub struct LayerConfig {
     /// `http_filter` still applies, so a shared session steals a request that matches the filter or
     /// that carries the key. Without a custom filter, a shared session steals only the requests
     /// that carry the key, not the whole port. `http_filter.ports` still limits the ports. A shared
-    /// session in mode `"mirror"` steals nothing, and gets the link's requests from the operator. A
-    /// session without `share` keeps its configured filter, so a service that the shared service
-    /// calls, such as `payments` behind a shared `web`, runs without `share` and with the
-    /// `header_filter` above, which also matches a `baggage` header that carries other members.
+    /// session in mode `"mirror"` or `"off"` steals nothing, and gets the link's requests from the
+    /// operator. A session without `share` keeps its configured filter, so a service that the
+    /// shared service calls, such as `payments` behind a shared `web`, runs without `share` and
+    /// with the `header_filter` above, which also matches a `baggage` header that carries other
+    /// members.
     ///
     /// The key of a shared session may hold only printable ASCII characters other than a space,
     /// `"`, `%`, `,`, `;` and `\`, because share-ingress sends it as it is in `baggage`, where
@@ -705,11 +706,11 @@ pub struct LayerConfig {
     /// as the session; starting the session again creates a different link.
     ///
     /// With an operator that delivers share-link requests to the session itself, the link works
-    /// with `feature.network.incoming.mode` set to `"steal"` or `"mirror"`, and its requests never
-    /// reach the target. They reach your application while it listens on the link's port, and get
-    /// an error page otherwise: before your application listens, after it stops listening, and
-    /// until the session ends after mirrord exits. While mirrord runs, the error page names the
-    /// ports your application listens on.
+    /// in every `feature.network.incoming.mode`, and its requests never reach the target. They
+    /// reach your application while it listens on the link's port, and get an error page
+    /// otherwise: before your application listens, after it stops listening, and until the
+    /// session ends after mirrord exits. While mirrord runs, the error page names the ports your
+    /// application listens on.
     ///
     /// With an older operator, the link needs `feature.network.incoming.mode` set to `"steal"`,
     /// and its requests reach the service running in the cluster whenever they don't reach your
@@ -1094,9 +1095,6 @@ impl LayerConfig {
             .is_some_and(|ports| ports.is_empty())
         {
             return Err(ConfigError::Share("The share link has no port to open, because feature.network.incoming.ports is empty. Add the port that the link should open to feature.network.incoming.ports.".to_owned()));
-        }
-        if matches!(incoming.mode, IncomingMode::Off) {
-            return Err(ConfigError::Share("Can't share this session yet: share links need incoming mode 'steal' or 'mirror'. Support for incoming - off is planned, contact us in case you need it sooner.".to_owned()));
         }
         if self.operator == Some(false) {
             return Err(ConfigError::Share("Share links need a Team or Enterprise mirrord operator, and `operator` is `false` in your configuration. Set it to `true` to share this session.".to_owned()));
@@ -2673,10 +2671,11 @@ mod tests {
     }
 
     /// `http_filter.ports` limits the share link's port only in steal mode, where the link's
-    /// requests have to match the session's HTTP filter. A mirror session that filters another
-    /// port must still be able to share its own.
+    /// requests have to match the session's HTTP filter. A mirror or off session that filters
+    /// another port must still be able to share its own.
     #[rstest]
     #[case::mirror("mirror", true)]
+    #[case::off("off", true)]
     #[case::steal("steal", false)]
     fn verify_share_applies_http_filter_ports_only_when_stealing(
         #[case] mode: &str,

@@ -298,6 +298,10 @@ pub enum PortSubscription {
     Steal(StealType),
     /// Wrapped [`MirrorType`] specifies how to execute port mirroring.
     Mirror(MirrorType),
+    /// A listener of a shared session in incoming mode `off`, which takes only share links
+    /// through the operator. The intproxy never subscribes the port in the agent, so the target's
+    /// traffic is untouched.
+    ShareOnly(Port),
 }
 
 /// A request to stop proxying incoming connections.

@@ -146,8 +146,8 @@ pub struct CapturedRequestSummary {
     pub captured_at_ms: u64,
 
     /// How the request reached the session: the mode of the port's subscription that took it,
-    /// `steal` or `mirror`. A share-link visitor that the operator delivers to a port the session
-    /// mirrors gets `mirror`, as the port shows in the session monitor.
+    /// `steal`, `mirror` or `share-only`. A share-link request that the operator delivers to a
+    /// port the session mirrors gets `mirror`, as the port shows in the session monitor.
     pub mode: String,
 
     /// The remote port that received the request.
