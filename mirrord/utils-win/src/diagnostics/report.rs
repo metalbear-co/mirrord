@@ -166,7 +166,7 @@ impl SessionLog {
 /// How the focused process ended.
 #[derive(Debug, Clone)]
 pub enum Outcome {
-    /// A handled crash. A dump was produced.
+    /// A handled crash. A dump was attempted; [`CrashReport::dump`] says how it went.
     Crashed,
     /// The process died with no handler firing. No dump is possible.
     Terminated {
@@ -213,8 +213,8 @@ pub struct CrashReport<'a> {
     pub nodes: &'a [ProcessNode],
     /// The root CLI process id.
     pub root_pid: u32,
-    /// The minidump path, when one was produced.
-    pub dump: Option<&'a Path>,
+    /// The minidump: written, failed, or not taken at all.
+    pub dump: Dump<'a>,
     /// The text crash record path, when one exists.
     pub record: Option<&'a Path>,
     /// The exact session log files to bundle, gathered from the registrations.
@@ -225,6 +225,20 @@ pub struct CrashReport<'a> {
     pub mirrord_version: &'a str,
     /// The shared incident stem all of this incident's artifact file names are built from.
     pub stem: &'a str,
+}
+
+/// What became of an incident's minidump.
+#[derive(Debug, Clone, Copy)]
+pub enum Dump<'a> {
+    /// None was attempted: no crash was signalled, so there was no fault to dump.
+    NotTaken,
+    /// Written to this path.
+    Written(&'a Path),
+    /// Attempted, and failed for this reason. No file is left for it.
+    Failed {
+        /// Why, with the error code and the access the monitor's handle had.
+        reason: &'a str,
+    },
 }
 
 /// One reported incident in a session, accumulated by the monitor so the session archive can be
@@ -650,6 +664,9 @@ fn report_text(report: &CrashReport) -> String {
                 "A process running under mirrord crashed: {} (pid {}).",
                 report.focus_name, report.focus_pid,
             );
+            if let Dump::Failed { reason } = report.dump {
+                let _ = writeln!(out, "dump failed: {reason}");
+            }
         }
         Outcome::InitFailed { reason } => {
             let _ = writeln!(
@@ -1093,7 +1110,7 @@ mod tests {
             outcome,
             nodes,
             root_pid,
-            dump: None,
+            dump: Dump::NotTaken,
             record: None,
             logs: &[],
             modules: None,
@@ -1286,6 +1303,23 @@ mod tests {
         assert!(!body.contains("rdx="), "no register value: {body}");
         let file = std::fs::read_to_string(&record).expect("the record file");
         assert!(file.contains("rdx="), "the file keeps the registers");
+    }
+
+    /// A failed dump used to leave an empty file and say nothing, so the report has to say why.
+    #[test]
+    fn a_failed_dump_is_named_in_the_report() {
+        let nodes = [node(10, 0, "crasher.exe")];
+        let mut failed = report(Outcome::Crashed, &nodes, 50, "crasher.exe", 10);
+        failed.dump = Dump::Failed {
+            reason: "MiniDumpWriteDump failed with 0x80070005",
+        };
+
+        let text = report_text(&failed);
+
+        assert!(
+            text.contains("dump failed: MiniDumpWriteDump failed with 0x80070005"),
+            "{text}"
+        );
     }
 
     #[test]

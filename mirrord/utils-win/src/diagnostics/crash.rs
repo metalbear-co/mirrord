@@ -73,14 +73,14 @@ use winapi::{
             AddVectoredExceptionHandler, LPTOP_LEVEL_EXCEPTION_FILTER,
             RemoveVectoredExceptionHandler, SetUnhandledExceptionFilter,
         },
-        fileapi::{CREATE_ALWAYS, CreateFileW, WriteFile},
+        fileapi::{CREATE_ALWAYS, CreateFileW, DeleteFileW, WriteFile},
         handleapi::{CloseHandle, INVALID_HANDLE_VALUE},
         minwinbase::{EXCEPTION_ACCESS_VIOLATION, EXCEPTION_STACK_OVERFLOW},
         processenv::GetStdHandle,
         processthreadsapi::{
             GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, SetThreadStackGuarantee,
         },
-        winbase::STD_ERROR_HANDLE,
+        winbase::{MOVEFILE_REPLACE_EXISTING, MoveFileExW, STD_ERROR_HANDLE},
         winnt::{
             EXCEPTION_POINTERS, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, GENERIC_WRITE, HANDLE,
         },
@@ -111,8 +111,11 @@ const STACK_FRAMES: usize = 64;
 struct CrashState {
     /// Null-terminated wide path for the crash record. Opened lazily on a crash.
     record_path: Vec<u16>,
-    /// Null-terminated wide path for the in-process dump. Opened lazily on a crash.
+    /// Null-terminated wide path for the in-process dump. Only a whole dump is moved here.
     dump_path: Vec<u16>,
+    /// Null-terminated wide path the in-process dump is written to first. Opened lazily on a
+    /// crash.
+    partial_dump_path: Vec<u16>,
     /// The out-of-process dump channel, when a monitor is configured.
     monitor: Option<MonitorChannel>,
     /// Whether to upgrade the dump to full memory.
@@ -243,6 +246,7 @@ pub fn register_monitor(options: InstallOptions) -> bool {
     let stem = super::monitor::incident_stem(&options.process_name, std::process::id());
     let record_path = options.directory.join(format!("{stem}.record.txt"));
     let dump_path = options.directory.join(format!("{stem}.dmp"));
+    let partial_dump_path = options.directory.join(format!("{stem}.dmp.partial"));
 
     let mut guarantee = HANDLER_STACK_GUARANTEE;
     unsafe { SetThreadStackGuarantee(&mut guarantee) };
@@ -275,6 +279,7 @@ pub fn register_monitor(options: InstallOptions) -> bool {
     let _ = STATE.set(CrashState {
         record_path: string_to_u16_buffer(record_path.to_string_lossy()),
         dump_path: string_to_u16_buffer(dump_path.to_string_lossy()),
+        partial_dump_path: string_to_u16_buffer(partial_dump_path.to_string_lossy()),
         monitor,
         full_memory: options.full_memory,
     });
@@ -659,8 +664,11 @@ unsafe fn signal_monitor(state: &CrashState, info: *mut EXCEPTION_POINTERS) -> b
 }
 
 /// Writes a minidump of the crashing process to the pre-named dump file.
+///
+/// The dump is written to a `.partial` file and moved into place only when it is whole, so a
+/// failed dump leaves no empty `.dmp` behind, and says why on stderr. Allocation-free.
 unsafe fn write_in_process_dump(state: &CrashState, info: *mut EXCEPTION_POINTERS) {
-    let file = unsafe { open_truncating(&state.dump_path) };
+    let file = unsafe { open_truncating(&state.partial_dump_path) };
     if file == INVALID_HANDLE_VALUE {
         return;
     }
@@ -670,15 +678,31 @@ unsafe fn write_in_process_dump(state: &CrashState, info: *mut EXCEPTION_POINTER
         ExceptionPointers: info as *mut _,
         ClientPointers: 0,
     };
-    super::dump::write_dump(
+    let written = super::dump::write_dump(
         unsafe { GetCurrentProcess() } as RawHandle,
         unsafe { GetCurrentProcessId() },
         file as RawHandle,
         Some(&mut exception),
         state.full_memory,
     );
-
     unsafe { CloseHandle(file) };
+
+    match written {
+        Ok(()) => unsafe {
+            MoveFileExW(
+                state.partial_dump_path.as_ptr(),
+                state.dump_path.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING,
+            );
+        },
+        Err(error) => {
+            unsafe { DeleteFileW(state.partial_dump_path.as_ptr()) };
+            let mut storage = [0u8; 128];
+            let mut line = FixedBuf::new(&mut storage);
+            let _ = writeln!(line, "mirrord: in-process dump failed: {error}");
+            unsafe { write_stderr(line.filled()) };
+        }
+    }
 }
 
 /// Logs a severe first-chance exception to stderr.

@@ -8,7 +8,7 @@
 
 #[cfg(windows)]
 use utils_win::diagnostics::report::{
-    CrashReport, Incident, Outcome, ProcessNode, show_dialog, write_artifacts,
+    CrashReport, Dump, Incident, Outcome, ProcessNode, show_dialog, write_artifacts,
 };
 #[cfg(windows)]
 use winapi::shared::ntstatus::STATUS_STACK_BUFFER_OVERRUN;
@@ -68,7 +68,11 @@ fn main() {
     let directory = std::env::temp_dir().join("mirrord-preview");
     let _ = std::fs::create_dir_all(&directory);
     let dump_path = directory.join("mirrord-crash_preview_crasher_pid32908.dmp");
-    let dump = matches!(scenario.as_str(), "crash").then_some(dump_path.as_path());
+    let dump = if scenario == "crash" {
+        Dump::Written(&dump_path)
+    } else {
+        Dump::NotTaken
+    };
 
     let report = CrashReport {
         focus_pid: 32908,
