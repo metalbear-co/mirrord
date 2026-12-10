@@ -2268,6 +2268,10 @@ where
     /// Refuses `share` when the operator can't serve a share link, with an upgrade error instead of
     /// a session whose share link nothing creates. Multi-cluster sessions run it against the
     /// primary, which refuses a shared session itself once it supports share links.
+    ///
+    /// A session that doesn't steal also needs share links through the operator
+    /// ([`NewOperatorFeature::LocalShareViaOperator`]). Otherwise its link would serve the
+    /// target's responses.
     fn check_share_support(&self, layer_config: &LayerConfig) -> OperatorApiResult<()> {
         if layer_config.share.not() {
             return Ok(());
@@ -2276,6 +2280,12 @@ where
         self.operator
             .spec
             .require_feature(NewOperatorFeature::LocalShare)?;
+
+        if layer_config.feature.network.incoming.is_steal().not() {
+            self.operator
+                .spec
+                .require_feature(NewOperatorFeature::LocalShareViaOperator)?;
+        }
 
         Ok(())
     }
@@ -4130,7 +4140,7 @@ mod test {
         env_key::EnvKey,
         feature::{
             database_branches::DatabaseBranchesConfig,
-            network::incoming::ConcurrentSteal,
+            network::incoming::{ConcurrentSteal, IncomingMode},
             split_queues::{QueueKind, QueueSplit, SplitQueuesConfig},
         },
         retry::StartupRetryConfig,
@@ -4282,6 +4292,72 @@ mod test {
                         panic!("unexpected serverless result for {plan:?}: {result:?}")
                     }
                 }
+            }
+        }
+    }
+
+    /// A `mirror` or `off` session needs share links through the operator. Against an operator
+    /// without them, it must be refused before it starts, or its link would serve the target's
+    /// responses.
+    #[rstest]
+    #[case::steal_on_an_older_operator(IncomingMode::Steal, &["LocalShare"], None)]
+    #[case::mirror_on_an_older_operator(
+        IncomingMode::Mirror,
+        &["LocalShare"],
+        Some(NewOperatorFeature::LocalShareViaOperator)
+    )]
+    #[case::off_on_an_older_operator(
+        IncomingMode::Off,
+        &["LocalShare"],
+        Some(NewOperatorFeature::LocalShareViaOperator)
+    )]
+    #[case::off_through_the_operator(
+        IncomingMode::Off,
+        &["LocalShare", "LocalShareViaOperator"],
+        None
+    )]
+    #[case::steal_without_share_links(IncomingMode::Steal, &[], Some(NewOperatorFeature::LocalShare))]
+    #[tokio::test]
+    async fn sharing_a_session_that_does_not_steal_needs_delivery_through_the_operator(
+        #[case] mode: IncomingMode,
+        #[case] supported_features: &[&str],
+        #[case] missing_feature: Option<NewOperatorFeature>,
+    ) {
+        let config = Config::new("http://127.0.0.1:9669".parse().unwrap());
+        let api = OperatorApi {
+            client: kube::Client::try_from(config.clone()).unwrap(),
+            cluster_url: config.cluster_url.to_string(),
+            client_cert: NoClientCert {
+                base_config: config,
+            },
+            operator: serde_json::from_value(serde_json::json!({
+                "apiVersion": "operator.metalbear.co/v1",
+                "kind": "MirrordOperator",
+                "metadata": {"name": "operator"},
+                "spec": {
+                    "operator_version": "3.296.0",
+                    "default_namespace": "default",
+                    "supported_features": supported_features,
+                    "license": {"name": "test", "organization": "test", "expire_at": "2099-01-01"}
+                }
+            }))
+            .unwrap(),
+            kube_context: None,
+            machine_id: None,
+            login_url: None,
+        };
+        let mut layer_config = LayerFileConfig::default()
+            .generate_config(&mut ConfigContext::default().strict_env(true))
+            .unwrap();
+        layer_config.share = true;
+        layer_config.feature.network.incoming.mode = mode;
+
+        match (api.check_share_support(&layer_config), missing_feature) {
+            (Ok(()), None) => {}
+            (Err(OperatorApiError::UnsupportedFeature { feature, .. }), Some(missing))
+                if feature == missing => {}
+            (result, missing) => {
+                panic!("expected {missing:?} to be the missing feature, got {result:?}")
             }
         }
     }
