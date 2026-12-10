@@ -432,7 +432,7 @@ async fn run_up(
         }
         None => pin_kube_contexts(&mut services),
     }
-    // Before anything runs the credential helper in a child process.
+    // Before anything runs the credential helper in a child process. See #5493.
     for service in &services {
         log_in_up_front(&service.config).await;
     }

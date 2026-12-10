@@ -330,7 +330,8 @@ where
     ///
     /// The internal proxy builds its kube client before it prints its port, so the kubeconfig's
     /// credential helper can ask the user to log in on this stderr. Held back until the port
-    /// line, that prompt would only show once the login it asks for had already timed out.
+    /// line, that prompt would only show once the login it asks for had already timed out. See
+    /// #5493.
     async fn stream_until<T>(&mut self, startup: impl Future<Output = T>) -> T {
         tokio::pin!(startup);
         loop {

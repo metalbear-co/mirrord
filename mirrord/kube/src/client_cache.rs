@@ -97,6 +97,7 @@ fn shared_client(config: &Config) -> Result<Client> {
     }
 
     // Without the headers: whoever builds it first must not leave theirs on everyone's requests.
+    // See #5493.
     let mut shared_config = config.clone();
     shared_config.headers.clear();
     let client = Client::try_from(shared_config)?;
