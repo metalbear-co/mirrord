@@ -1413,6 +1413,7 @@ fn main() -> miette::Result<()> {
                 .await?;
 
                 if exit_code != 0 {
+                    command_telemetry::wait_for_queued_report();
                     std::process::exit(exit_code);
                 }
             }),
