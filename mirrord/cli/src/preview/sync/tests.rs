@@ -23,7 +23,7 @@ use mirrord_config::{
 use mirrord_operator::{
     client::{
         error::{OperatorApiError, OperatorOperation},
-        preview_sync::{PreviewSyncConnection, PreviewSyncError},
+        preview_sync::{PreviewSyncConnection, PreviewSyncError as PreviewSyncConnectionError},
     },
     crd::preview::{
         PreviewSyncConfig, PreviewSyncConfigError, PreviewSyncEntry, PreviewSyncPrepare,
@@ -50,7 +50,10 @@ use super::{
     Connect, HandledBy, ServiceSync, Stop, SyncActivity, SyncDriver, WATCH_DEBOUNCE,
     WATCH_MAX_DELAY,
 };
-use crate::error::CliError;
+use crate::{
+    error::CliError,
+    preview::error::{PreviewError, PreviewSyncError},
+};
 
 /// How long a test waits for a frame that must come: the debounce of `--watch`, packing and the
 /// push.
@@ -741,7 +744,10 @@ async fn a_replaced_sync_stops_without_reconnecting() {
         .expect("the sync didn't end after another CLI took over")
         .unwrap();
     assert!(
-        matches!(result, CliError::PreviewSyncReplaced),
+        matches!(
+            result,
+            CliError::Preview(PreviewError::Sync(PreviewSyncError::Replaced))
+        ),
         "{result:?}"
     );
     assert!(operators.try_recv().is_err());
@@ -1338,7 +1344,7 @@ fn settings_that_a_sync_preview_cannot_run_are_refused() {
         assert!(
             matches!(
                 ServiceSync::of_service(&with_glob(glob)),
-                Err(CliError::PreviewSyncTriggeredByOutsideLocal(refused)) if refused == Path::new(glob)
+                Err(CliError::Preview(PreviewError::Sync(PreviewSyncError::TriggeredByOutsideLocal(refused)))) if refused == Path::new(glob)
             ),
             "{glob}"
         );
@@ -1348,23 +1354,27 @@ fn settings_that_a_sync_preview_cannot_run_are_refused() {
     prepare_without_run.sync.as_mut().unwrap().run = None;
     assert!(matches!(
         ServiceSync::of_service(&prepare_without_run),
-        Err(CliError::PreviewSyncConfigInvalid(
-            PreviewSyncConfigError::PrepareWithoutRun
-        ))
+        Err(CliError::Preview(PreviewError::Sync(
+            PreviewSyncError::ConfigInvalid(PreviewSyncConfigError::PrepareWithoutRun)
+        )))
     ));
 
     let mut start_idle = service(&[("frontend", "/app")], None);
     start_idle.config.feature.preview.idle.start_idle = true;
     assert!(matches!(
         ServiceSync::of_service(&start_idle),
-        Err(CliError::PreviewSyncStartIdle)
+        Err(CliError::Preview(PreviewError::Sync(
+            PreviewSyncError::StartIdle
+        )))
     ));
 
     let mut replicas = service(&[("frontend", "/app")], None);
     replicas.config.feature.preview.replicas = 2;
     assert!(matches!(
         ServiceSync::of_service(&replicas),
-        Err(CliError::PreviewSyncReplicas(2))
+        Err(CliError::Preview(PreviewError::Sync(
+            PreviewSyncError::Replicas(2)
+        )))
     ));
 
     let mut cron_job = service(&[("frontend", "/app")], None);
@@ -1374,12 +1384,14 @@ fn settings_that_a_sync_preview_cannot_run_are_refused() {
     }));
     assert!(matches!(
         ServiceSync::of_service(&cron_job),
-        Err(CliError::PreviewSyncCronJobTarget)
+        Err(CliError::Preview(PreviewError::Sync(
+            PreviewSyncError::CronJobTarget
+        )))
     ));
 
     assert!(matches!(
         ServiceSync::of_service(&service(&[("frontend", "/mirrord/app")], None)),
-        Err(CliError::PreviewSyncConfigInvalid(PreviewSyncConfigError::Reserved { path, .. }))
+        Err(CliError::Preview(PreviewError::Sync(PreviewSyncError::ConfigInvalid(PreviewSyncConfigError::Reserved { path, .. }))))
             if path == "/mirrord/app"
     ));
 }
@@ -1452,7 +1464,7 @@ async fn a_broken_connection_is_retried_once_without_watch() {
             attempts.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {
                 Err(Stop::Disconnected(Box::new(
-                    PreviewSyncError::Closed.into(),
+                    PreviewSyncConnectionError::Closed.into(),
                 )))
             })
         }

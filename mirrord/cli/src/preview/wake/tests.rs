@@ -17,8 +17,8 @@ use tokio_tungstenite::{
 };
 
 use super::{
-    Connect, PreviewCopy, Verdict, WakeOutcome, WakeTarget, copy_warnings, local_previews_request,
-    under_key, wake_all, wake_timeouts,
+    Connect, PreviewCopy, PreviewError, Verdict, WakeOutcome, WakeTarget, copy_warnings,
+    local_previews_request, under_key, wake_all, wake_timeouts,
 };
 use crate::error::CliError;
 
@@ -767,7 +767,7 @@ fn the_operator_default_is_needed_only_for_a_preview_without_its_own() {
     );
     assert!(matches!(
         wake_timeouts([Some(120), None], None, true),
-        Err(CliError::PreviewWakeTimeoutUnknown)
+        Err(CliError::Preview(PreviewError::WakeTimeoutUnknown))
     ));
     assert_eq!(wake_timeouts([None], None, false).unwrap().len(), 1);
     assert_eq!(

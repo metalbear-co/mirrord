@@ -84,9 +84,12 @@ use crate::{
     },
     connection::report_local_feature_gate,
     data::UserData,
-    error::{CliError, CliResult, format_preview_logs},
+    error::{CliError, CliResult},
 };
 
+use self::error::{PreviewError, PreviewSyncError, format_preview_logs};
+
+pub(crate) mod error;
 mod multicluster;
 pub(crate) mod resources;
 mod sync;
@@ -406,7 +409,7 @@ impl PreparedPreview {
                 .db_branches
                 .any_provisioned_by_operator()
             {
-                return Err(CliError::PreviewTargetOrDbBranchesRequired);
+                return Err(PreviewError::TargetOrDbBranchesRequired.into());
             }
             if !sources.is_empty() {
                 return Err(manifests_need_a_target());
@@ -563,7 +566,7 @@ impl PreparedPreview {
             None if targetless || sync.is_some() => String::new(),
             None => {
                 subtask.failure(None);
-                return Err(CliError::PreviewImageRequired);
+                return Err(PreviewError::ImageRequired.into());
             }
         };
 
@@ -969,18 +972,20 @@ impl PreparedPreview {
                     {
                         Err(_) => {
                             subtask.failure(None);
-                            return Err(CliError::PreviewDeleteFailed {
+                            return Err(PreviewError::DeleteFailed {
                                 name: name.clone(),
                                 reason: "timed out waiting for previous session to be deleted"
                                     .to_owned(),
-                            });
+                            }
+                            .into());
                         }
                         Ok(Err(e)) => {
                             subtask.failure(None);
-                            return Err(CliError::PreviewDeleteFailed {
+                            return Err(PreviewError::DeleteFailed {
                                 name,
                                 reason: e.to_string(),
-                            });
+                            }
+                            .into());
                         }
                         _ => continue,
                     };
@@ -1059,7 +1064,7 @@ impl PreparedPreview {
             }
             multicluster::ReplicaOutcome::Deleted => {
                 progress.failure(None);
-                return Err(CliError::PreviewSessionDeleted);
+                return Err(PreviewError::SessionDeleted.into());
             }
         }
 
@@ -1136,9 +1141,11 @@ async fn wait_until_started(
     let fail = async |error: CliError, subtask: &mut ProgressTracker| {
         let gone = matches!(
             error,
-            CliError::PreviewSyncReplaced
-                | CliError::PreviewSessionFailed { .. }
-                | CliError::PreviewSessionDeleted
+            CliError::Preview(
+                PreviewError::Sync(PreviewSyncError::Replaced)
+                    | PreviewError::SessionFailed { .. }
+                    | PreviewError::SessionDeleted
+            )
         );
         if created && gone.not() {
             abandon_session(api, session_name, subtask, error).await
@@ -1202,7 +1209,7 @@ async fn wait_until_started(
                     Some(first_push) if activity.handled >= Some(first_push) => {
                         if activity.prepare_failed {
                             return Err(
-                                fail(CliError::PreviewSyncPrepareFailed, &mut subtask).await
+                                fail(PreviewSyncError::PrepareFailed.into(), &mut subtask).await
                             );
                         }
                         true
@@ -1244,11 +1251,11 @@ async fn wait_until_started(
                     })
                     .unwrap_or_default();
                 let error = if paused {
-                    CliError::PreviewSyncPaused { logs }
+                    PreviewSyncError::Paused { logs }.into()
                 } else if let Some(reason) = not_ready {
-                    CliError::PreviewSyncNotReady { reason, logs }
+                    PreviewSyncError::NotReady { reason, logs }.into()
                 } else {
-                    CliError::PreviewTimeout { logs }
+                    CliError::Preview(PreviewError::Timeout { logs })
                 };
                 return Err(fail(error, &mut subtask).await);
             }
@@ -1320,19 +1327,19 @@ async fn wait_until_started(
                     }
 
                     Some(Ok(Event::Delete(_))) => {
-                        return Err(fail(CliError::PreviewSessionDeleted, &mut subtask).await);
+                        return Err(fail(CliError::Preview(PreviewError::SessionDeleted), &mut subtask).await);
                     }
 
                     Some(Ok(Event::Init | Event::InitDone)) => continue,
 
                     Some(Err(error)) => {
                         subtask.failure(None);
-                        return Err(CliError::PreviewWatchFailed(error.to_string()));
+                        return Err(PreviewError::WatchFailed(error.to_string()).into());
                     }
 
                     None => {
                         subtask.failure(None);
-                        return Err(CliError::PreviewWatchFailed("stream closed".to_owned()));
+                        return Err(PreviewError::WatchFailed("stream closed".to_owned()).into());
                     }
                 }
             }
@@ -1417,14 +1424,16 @@ async fn create_session(
     let session = api
         .create(&PostParams::default(), &session)
         .await
-        .map_err(|e| CliError::PreviewSessionRejected(e.to_string()))?;
+        .map_err(|e| PreviewError::SessionRejected(e.to_string()))?;
 
     // Now that the session exists we can hand its secret-mount contents to the operator, tagging
     // the Secret with the session's owner reference so it is garbage-collected together with the
     // session. Done after creation so a rejected session never leaves an orphaned Secret.
     if !secret_values.is_empty() {
         let owner_ref = session.owner_ref(&()).ok_or_else(|| {
-            CliError::PreviewSecretMountFailed("created session is missing a UID".to_owned())
+            CliError::Preview(PreviewError::SecretMountFailed(
+                "created session is missing a UID".to_owned(),
+            ))
         })?;
 
         if let Err(error) = operator_api
@@ -1433,7 +1442,7 @@ async fn create_session(
         {
             // The session can never become ready without its Secret, so remove it.
             let _ = api.delete(&session_name, &DeleteParams::default()).await;
-            return Err(CliError::PreviewSecretMountFailed(error.to_string()));
+            return Err(PreviewError::SecretMountFailed(error.to_string()).into());
         }
     }
 
@@ -1446,9 +1455,9 @@ async fn create_session(
 pub(crate) type SyncTask = AbortOnDropHandle<CliError>;
 
 /// The error that ended a code sync task. A panic of the task becomes
-/// [`CliError::PreviewSyncFailed`].
+/// [`PreviewSyncError::TaskFailed`].
 fn sync_task_error(result: Result<CliError, tokio::task::JoinError>) -> CliError {
-    result.unwrap_or_else(|error| CliError::PreviewSyncFailed(Box::new(error)))
+    result.unwrap_or_else(|error| PreviewSyncError::TaskFailed(error).into())
 }
 
 /// How long the CLI waits for the status of a session whose code sync ended, to tell whether the
@@ -1470,9 +1479,11 @@ async fn sync_end(
 ) -> CliError {
     if matches!(
         error,
-        CliError::PreviewSyncReplaced
-            | CliError::PreviewSyncReadFailed { .. }
-            | CliError::PreviewSyncWatchFailed { .. }
+        CliError::Preview(PreviewError::Sync(
+            PreviewSyncError::Replaced
+                | PreviewSyncError::ReadFailed { .. }
+                | PreviewSyncError::WatchFailed { .. }
+        ))
     ) {
         return error;
     }
@@ -1495,7 +1506,7 @@ async fn sync_end(
                 .unwrap_or_default();
             session_failed(client, namespace, name, message).await
         }
-        Ok(Ok(_)) => CliError::PreviewSessionDeleted,
+        Ok(Ok(_)) => PreviewError::SessionDeleted.into(),
         // The watch failed, or the session showed no failure or deletion in time.
         Ok(Err(_)) | Err(_) => error,
     }
@@ -1505,7 +1516,7 @@ async fn sync_end(
 /// its pods.
 async fn session_failed(client: &Client, namespace: &str, name: &str, message: String) -> CliError {
     let logs = fetch_preview_logs_best_effort(client, namespace, name).await;
-    CliError::PreviewSessionFailed { message, logs }
+    PreviewError::SessionFailed { message, logs }.into()
 }
 
 /// The least TTL a session must have left to be reused, enough for a push and a start. A session
@@ -2023,7 +2034,7 @@ async fn preview_logs(
     // finding nothing has to say so. `preview stop` treats an empty match the same way.
     if sessions.is_empty() {
         subtask.failure(None);
-        return Err(CliError::PreviewNotFound(matcher.as_str().to_owned()));
+        return Err(PreviewError::NotFound(matcher.as_str().to_owned()).into());
     }
 
     subtask.success(Some(&format!(
@@ -2036,7 +2047,7 @@ async fn preview_logs(
     let sessions: Vec<&PreviewSession> = sessions.iter().collect();
     print_session_logs(operator_api.client(), &sessions)
         .await
-        .map_err(|error| CliError::PreviewLogsFailed(error.to_string()))?;
+        .map_err(|error| PreviewError::LogsFailed(error.to_string()))?;
 
     Ok(())
 }
@@ -2177,7 +2188,7 @@ async fn preview_stop(
             return Ok(());
         }
         subtask.failure(None);
-        return Err(CliError::PreviewNotFound(matcher.as_str().to_owned()));
+        return Err(PreviewError::NotFound(matcher.as_str().to_owned()).into());
     }
 
     subtask.success(Some(&format!(
@@ -2225,19 +2236,21 @@ async fn preview_stop(
 
     if let [(name, error)] = failures.as_slice() {
         delete_subtask.failure(None);
-        return Err(CliError::PreviewDeleteFailed {
+        return Err(PreviewError::DeleteFailed {
             name: (*name).to_owned(),
             reason: error.to_string(),
-        });
+        }
+        .into());
     }
     if failures.is_empty().not() {
         delete_subtask.failure(None);
-        return Err(CliError::PreviewDeletesFailed(
+        return Err(PreviewError::DeletesFailed(
             failures
                 .iter()
                 .map(|(name, error)| format!("`{name}`: {error}"))
                 .collect(),
-        ));
+        )
+        .into());
     }
 
     delete_subtask.success(Some("all sessions deleted"));
@@ -2264,7 +2277,7 @@ async fn preview_diff(
 
     let sources = manifest_sources(args.manifests, &mut layer_config);
     if sources.is_empty() {
-        return Err(CliError::PreviewResourcesRequired);
+        return Err(PreviewError::ResourcesRequired.into());
     }
     let mut objects = if sources.paths.is_empty() {
         Vec::new()
@@ -2283,10 +2296,11 @@ async fn preview_diff(
     // The comparison reads the live objects themselves, which an SSO login's URL does not serve,
     // so it is refused before anything asks the operator for features the command never uses.
     if let Some(login) = active_operator_login().await? {
-        return Err(CliError::PreviewNeedsKubeconfig {
+        return Err(PreviewError::NeedsKubeconfig {
             feature: "`mirrord preview diff`",
             url: login.url,
-        });
+        }
+        .into());
     }
     let (operator_api, _) =
         create_preview_api(&layer_config, false, &[], &progress, &mut analytics).await?;
@@ -2309,7 +2323,7 @@ async fn preview_diff(
 
     let config_target = layer_config.target.path.as_ref().ok_or_else(|| {
         subtask.failure(None);
-        CliError::PreviewTargetRequired
+        CliError::Preview(PreviewError::TargetRequired)
     })?;
 
     let (session_target, _) = resolve_config_target(
@@ -2437,7 +2451,7 @@ async fn render_chart(
     let mut subtask = progress.subtask("rendering chart");
     let release_name = chart_release_name(chart, config).ok_or_else(|| {
         subtask.failure(None);
-        CliError::PreviewTargetRequired
+        CliError::Preview(PreviewError::TargetRequired)
     })?;
 
     if chart.values.is_empty() {
@@ -2559,11 +2573,11 @@ fn check_sync(sync: &sync::ServiceSync, spec: &MirrordOperatorSpec) -> CliResult
             .contains(&NewOperatorFeature::PreviewCodeSyncMultiCluster)
             .not()
     {
-        return Err(CliError::PreviewSyncMultiCluster);
+        return Err(PreviewSyncError::MultiCluster.into());
     }
 
     if let Some(entry) = sync.entries.iter().find(|entry| entry.local.is_dir().not()) {
-        return Err(CliError::PreviewSyncLocalNotADirectory(entry.local.clone()));
+        return Err(PreviewSyncError::LocalNotADirectory(entry.local.clone()).into());
     }
 
     Ok(())
@@ -2571,7 +2585,7 @@ fn check_sync(sync: &sync::ServiceSync, spec: &MirrordOperatorSpec) -> CliResult
 
 fn reject_management_only(spec: &MirrordOperatorSpec) -> CliResult<()> {
     if spec.operator_namespace.is_some() {
-        return Err(CliError::PreviewResourcesManagementOnly);
+        return Err(PreviewError::ResourcesManagementOnly.into());
     }
     Ok(())
 }
@@ -2683,12 +2697,12 @@ async fn resolve_config_target(
     let target_crd = target_api
         .get(&TargetCrd::urlfied_name(config_target))
         .await
-        .map_err(|e| CliError::PreviewTargetResolutionFailed(e.to_string()))?;
+        .map_err(|e| PreviewError::TargetResolutionFailed(e.to_string()))?;
     let mut target = target_crd
         .spec
         .target
         .as_known()
-        .map_err(|e| CliError::PreviewTargetResolutionFailed(e.to_string()))?
+        .map_err(|e| PreviewError::TargetResolutionFailed(e.to_string()))?
         .clone();
 
     // Older operators don't resolve the container in GET TargetCrd. Fall back to
@@ -2697,12 +2711,14 @@ async fn resolve_config_target(
         let runtime_data = config_target
             .runtime_data(client, namespace)
             .await
-            .map_err(|e| CliError::PreviewTargetResolutionFailed(e.to_string()))?;
+            .map_err(|e| PreviewError::TargetResolutionFailed(e.to_string()))?;
         target.set_container(runtime_data.container_name);
     }
 
     let session_target = SessionTarget::from_config(target).ok_or_else(|| {
-        CliError::PreviewTargetResolutionFailed("no valid container found".to_owned())
+        CliError::Preview(PreviewError::TargetResolutionFailed(
+            "no valid container found".to_owned(),
+        ))
     })?;
 
     Ok((session_target, target_crd.spec.image))
@@ -2820,7 +2836,9 @@ impl KeyMatcher<'_> {
                 .map(|sessions| sessions.items),
             Self::Glob(glob) => {
                 let pattern = Pattern::new(glob).map_err(|error| {
-                    CliError::PreviewListFailed(format!("invalid key glob `{glob}`: {error}"))
+                    CliError::Preview(PreviewError::ListFailed(format!(
+                        "invalid key glob `{glob}`: {error}"
+                    )))
                 })?;
 
                 api.list(&ListParams::default()).await.map(|sessions| {
@@ -2833,7 +2851,7 @@ impl KeyMatcher<'_> {
             }
         };
 
-        sessions.map_err(|error| CliError::PreviewListFailed(error.to_string()))
+        sessions.map_err(|error| CliError::Preview(PreviewError::ListFailed(error.to_string())))
     }
 }
 
@@ -2857,7 +2875,9 @@ fn resolve_secret_mounts(
             Some(ConfigMountType::Binary) => BASE64_STANDARD
                 .decode(resolved.payload.unwrap_or_default())
                 .map_err(|error| {
-                    CliError::PreviewSecretMountFailed(format!("decoding {key}: {error}"))
+                    CliError::Preview(PreviewError::SecretMountFailed(format!(
+                        "decoding {key}: {error}"
+                    )))
                 })?,
             _ => resolved.payload.unwrap_or_default().into_bytes(),
         };
@@ -2982,9 +3002,11 @@ fn resolve_tls_delivery(
 }
 
 fn read_tls_client_auth_file(path: &Path) -> CliResult<Vec<u8>> {
-    std::fs::read(path).map_err(|error| CliError::PreviewTlsClientAuthFile {
-        path: path.to_path_buf(),
-        error,
+    std::fs::read(path).map_err(|error| {
+        CliError::Preview(PreviewError::TlsClientAuthFile {
+            path: path.to_path_buf(),
+            error,
+        })
     })
 }
 
@@ -3055,10 +3077,10 @@ fn refuse_under_login(
     } else {
         return Ok(());
     };
-    Err(CliError::PreviewNeedsKubeconfig {
+    Err(CliError::Preview(PreviewError::NeedsKubeconfig {
         feature,
         url: url.to_owned(),
-    })
+    }))
 }
 
 /// Resolves the namespace a preview session and its resources live in.
@@ -3604,7 +3626,7 @@ mod tests {
         supported.operator_namespace = Some("mirrord".to_owned());
         assert!(matches!(
             require_spec_resources_support(&supported),
-            Err(CliError::PreviewResourcesManagementOnly)
+            Err(CliError::Preview(PreviewError::ResourcesManagementOnly))
         ));
     }
 
@@ -3643,7 +3665,9 @@ mod tests {
         ]);
         assert!(matches!(
             check_sync(&existing_dir, &old_primary),
-            Err(CliError::PreviewSyncMultiCluster)
+            Err(CliError::Preview(PreviewError::Sync(
+                PreviewSyncError::MultiCluster
+            )))
         ));
 
         let primary = operator_with(&[
@@ -3655,7 +3679,9 @@ mod tests {
 
         assert!(matches!(
             check_sync(&sync(local.path().join("missing")), &supported),
-            Err(CliError::PreviewSyncLocalNotADirectory(_))
+            Err(CliError::Preview(PreviewError::Sync(
+                PreviewSyncError::LocalNotADirectory(_)
+            )))
         ));
     }
 
@@ -3876,7 +3902,7 @@ mod tests {
             resolve_tls_delivery(Some(&config), &mut secret_values, &operator(true)).unwrap_err();
 
         assert!(
-            matches!(&error, CliError::PreviewTlsClientAuthFile { path, .. } if path == Path::new("/definitely/missing.pem")),
+            matches!(&error, CliError::Preview(PreviewError::TlsClientAuthFile { path, .. }) if path == Path::new("/definitely/missing.pem")),
             "{error}",
         );
     }

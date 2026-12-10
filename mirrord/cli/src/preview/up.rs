@@ -47,9 +47,12 @@ use mirrord_up::{
 };
 
 use super::{
-    PreparedPreview, StopMode, create_preview_api, load_manifests, manifest_sources,
-    preview_branch_feature, preview_namespace, preview_stop, report_local_feature_gate, sync,
-    sync::ServiceSync, sync_task_error, target_namespace,
+    PreparedPreview, StopMode, create_preview_api,
+    error::{PreviewError, PreviewSyncError},
+    load_manifests, manifest_sources, preview_branch_feature, preview_namespace, preview_stop,
+    report_local_feature_gate, sync,
+    sync::ServiceSync,
+    sync_task_error, target_namespace,
 };
 use crate::{
     config::{
@@ -123,8 +126,10 @@ enum ErrorCategory {
 impl From<&CliError> for ErrorCategory {
     fn from(error: &CliError) -> Self {
         match error {
-            CliError::PreviewUpInvalid(_) => Self::Checks,
-            CliError::PreviewUpFailed(_) | CliError::PreviewSyncStartFailed(_) => Self::Start,
+            CliError::Preview(PreviewError::UpInvalid(_)) => Self::Checks,
+            CliError::Preview(
+                PreviewError::UpFailed(_) | PreviewError::Sync(PreviewSyncError::StartFailed(_)),
+            ) => Self::Start,
             _ => Self::Setup,
         }
     }
@@ -150,7 +155,7 @@ async fn run_preview_up(
     let path = up_file_path(common.config_file.as_deref());
     let mut up_config = match load_preview_up_config(path, &key) {
         Err(UpError::Io(error)) if error.kind() == ErrorKind::NotFound => {
-            return Err(CliError::PreviewUpFileNotFound(path.to_owned()));
+            return Err(PreviewError::UpFileNotFound(path.to_owned()).into());
         }
         result => result?,
     };
@@ -319,7 +324,7 @@ async fn run_preview_up(
             service.progress.failure(Some("not started"));
         }
         progress.failure(Some("no preview environment was started"));
-        return Err(CliError::PreviewUpInvalid(failed));
+        return Err(PreviewError::UpInvalid(failed).into());
     }
 
     let started = join_all(ready_to_start.into_iter().map(|mut service| async move {
@@ -355,9 +360,10 @@ async fn run_preview_up(
     if failed.is_empty().not() {
         progress.failure(Some("some preview environments failed to start"));
         return Err(match run {
-            PreviewRun::Up => CliError::PreviewUpFailed(failed),
-            PreviewRun::Sync => CliError::PreviewSyncStartFailed(failed),
-        });
+            PreviewRun::Up => PreviewError::UpFailed(failed),
+            PreviewRun::Sync => PreviewError::Sync(PreviewSyncError::StartFailed(failed)),
+        }
+        .into());
     }
 
     if watch_files.not() || syncs.is_empty() {
@@ -373,14 +379,14 @@ async fn run_preview_up(
         let mut sync_progress = progress.subtask("watching for changes").prefixed(&name);
         async move {
             match sync_task.await {
-                Ok(CliError::PreviewSyncReplaced) => {
+                Ok(CliError::Preview(PreviewError::Sync(PreviewSyncError::Replaced))) => {
                     sync_progress.success(Some(&format!(
                         "{}, so this one stopped and left the preview environment as it is",
                         UnpairReason::Replaced
                     )));
                     Ok(())
                 }
-                Ok(CliError::PreviewSessionDeleted) => {
+                Ok(CliError::Preview(PreviewError::SessionDeleted)) => {
                     sync_progress.success(Some(
                         "the preview session was deleted, so `mirrord preview sync` stopped \
                          syncing into it",
@@ -734,7 +740,7 @@ pub(super) async fn preview_down(
 /// environment.
 pub(super) async fn key_scopes(common: &PreviewCommonArgs) -> CliResult<Vec<PreviewCommonArgs>> {
     let key =
-        findable_key_from_env(common.key.as_deref()).ok_or(CliError::PreviewFindableKeyRequired)?;
+        findable_key_from_env(common.key.as_deref()).ok_or(PreviewError::FindableKeyRequired)?;
     let context_arg = common.context.as_deref().map(Arc::from);
 
     let path = up_file_path(common.config_file.as_deref());
@@ -749,7 +755,7 @@ pub(super) async fn key_scopes(common: &PreviewCommonArgs) -> CliResult<Vec<Prev
             Default::default()
         }
         Err(UpError::Io(error)) if error.kind() == ErrorKind::NotFound => {
-            return Err(CliError::PreviewUpFileNotFound(path.to_owned()));
+            return Err(PreviewError::UpFileNotFound(path.to_owned()).into());
         }
         Err(error) => return Err(error.into()),
     };

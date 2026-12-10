@@ -22,8 +22,8 @@ use mirrord_operator::{
         MaybeClientCert, OperatorApi,
         error::OperatorApiError,
         preview_sync::{
-            PackedEntry, PreviewSyncConnection, PreviewSyncError, RuleSources, SyncEvent,
-            TreeListing, UpgradedConnection, pack_changes,
+            PackedEntry, PreviewSyncConnection, PreviewSyncError as PreviewSyncConnectionError,
+            RuleSources, SyncEvent, TreeListing, UpgradedConnection, pack_changes,
         },
     },
     crd::preview::{
@@ -47,6 +47,7 @@ use tokio::{
     sync::{Notify, watch},
 };
 
+use super::error::PreviewSyncError;
 use crate::error::{CliError, CliResult};
 
 // `mirrord preview sync` refuses to run on Windows, so its tests only run elsewhere.
@@ -86,31 +87,31 @@ impl ServiceSync {
         // every script, and the translated `triggered_by` globs would hold `\`, which the pod
         // doesn't read as a separator.
         if cfg!(windows) {
-            return Err(CliError::PreviewSyncOnWindows);
+            return Err(PreviewSyncError::OnWindows.into());
         }
 
         // A session that starts idle has no pod to push into, and the pod that the first request
         // wakes would wait for a push that nobody sends.
         let preview = &service.config.feature.preview;
         if preview.idle.start_idle {
-            return Err(CliError::PreviewSyncStartIdle);
+            return Err(PreviewSyncError::StartIdle.into());
         }
 
         // Only one pod at a time can write the code volume.
         if preview.replicas != 1 {
-            return Err(CliError::PreviewSyncReplicas(preview.replicas));
+            return Err(PreviewSyncError::Replicas(preview.replicas).into());
         }
         // `common.preview.autoscale` speaks for every service, so a sync service drops it (see
         // `prepare_service`); only the service's own setting is a conflict the user has to fix.
         if preview.autoscale_range().is_some()
             && service.autoscale_origin == Some(AutoscaleOrigin::Service)
         {
-            return Err(CliError::PreviewSyncAutoscale);
+            return Err(PreviewSyncError::Autoscale.into());
         }
 
         // A CronJob creates its pods on a schedule, after the CLI has pushed.
         if matches!(service.config.target.path, Some(Target::CronJob(_))) {
-            return Err(CliError::PreviewSyncCronJobTarget);
+            return Err(PreviewSyncError::CronJobTarget.into());
         }
 
         let prepare = match &sync.prepare {
@@ -125,7 +126,7 @@ impl ServiceSync {
                     .iter()
                     .map(|glob| {
                         container_glob(glob, &sync.files).ok_or_else(|| {
-                            CliError::PreviewSyncTriggeredByOutsideLocal(glob.clone())
+                            CliError::from(PreviewSyncError::TriggeredByOutsideLocal(glob.clone()))
                         })
                     })
                     .collect::<CliResult<_>>()?;
@@ -397,17 +398,17 @@ pub(super) enum Stop {
     Fatal(Box<CliError>),
 }
 
-impl From<PreviewSyncError> for Stop {
-    fn from(error: PreviewSyncError) -> Self {
+impl From<PreviewSyncConnectionError> for Stop {
+    fn from(error: PreviewSyncConnectionError) -> Self {
         match error {
-            PreviewSyncError::WebSocket(_) | PreviewSyncError::Closed => {
+            PreviewSyncConnectionError::WebSocket(_) | PreviewSyncConnectionError::Closed => {
                 Stop::Disconnected(Box::new(error.into()))
             }
-            PreviewSyncError::Rejected(RejectReason::Io(_) | RejectReason::NotReady) => {
+            PreviewSyncConnectionError::Rejected(RejectReason::Io(_) | RejectReason::NotReady) => {
                 Stop::Transient(Box::new(error.into()))
             }
-            PreviewSyncError::Unpaired(UnpairReason::Replaced) => {
-                Stop::Fatal(Box::new(CliError::PreviewSyncReplaced))
+            PreviewSyncConnectionError::Unpaired(UnpairReason::Replaced) => {
+                Stop::Fatal(Box::new(CliError::from(PreviewSyncError::Replaced)))
             }
             error => Stop::Fatal(Box::new(error.into())),
         }
@@ -543,7 +544,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
     }
 
     /// Syncs until the sync fails, or until another CLI takes it over, which fails it with
-    /// [`CliError::PreviewSyncReplaced`], and returns the error. It never ends on its own: the
+    /// [`PreviewSyncError::Replaced`], and returns the error. It never ends on its own: the
     /// caller drops it once it no longer needs the sync, such as when the session is ready and the
     /// run has no `--watch`.
     pub(super) async fn run(mut self) -> CliError {
@@ -656,7 +657,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                         self.push_full(&mut connection, None).await
                     }
                     Ok(SyncEvent::Unpaired(UnpairReason::Replaced)) => {
-                        return Stop::Fatal(Box::new(CliError::PreviewSyncReplaced));
+                        return Stop::Fatal(Box::new(CliError::from(PreviewSyncError::Replaced)));
                     }
                     Ok(SyncEvent::Unpaired(reason)) => {
                         self.unpaired(reason);
@@ -740,7 +741,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             .await;
         let mut wanted = match wanted {
             Ok(wanted) => wanted,
-            Err(PreviewSyncError::Unpaired(reason)) if reason != UnpairReason::Replaced => {
+            Err(PreviewSyncConnectionError::Unpaired(reason))
+                if reason != UnpairReason::Replaced =>
+            {
                 self.unpaired(reason);
                 return Ok(());
             }
@@ -759,9 +762,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                         let wanted = wanted.remove(&(index as u32)).unwrap_or_default();
                         listing
                             .pack_wanted(index as u32, &entry.local, &wanted)
-                            .map_err(|error| CliError::PreviewSyncReadFailed {
-                                path: entry.local.clone(),
-                                error,
+                            .map_err(|error| {
+                                CliError::from(PreviewSyncError::ReadFailed {
+                                    path: entry.local.clone(),
+                                    error,
+                                })
                             })
                     })
                     .collect::<Result<Vec<_>, _>>()
@@ -788,7 +793,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                 Ok(())
             }
             // A full push builds on no generation.
-            Pushed::StaleBase => Err(PreviewSyncError::Rejected(RejectReason::StaleBase).into()),
+            Pushed::StaleBase => {
+                Err(PreviewSyncConnectionError::Rejected(RejectReason::StaleBase).into())
+            }
         }
     }
 
@@ -882,7 +889,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             (watcher, result)
         })
         .await
-        .map_err(|error| Stop::Fatal(Box::new(CliError::PreviewSyncFailed(Box::new(error)))))?;
+        .map_err(|error| Stop::Fatal(Box::new(PreviewSyncError::TaskFailed(error).into())))?;
 
         if let (Some(tree_watcher), Some(watcher)) = (&mut self.watcher, watcher) {
             tree_watcher.put_back(watcher);
@@ -924,10 +931,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
 
         let generation = match result {
             Ok(generation) => generation,
-            Err(PreviewSyncError::Rejected(RejectReason::StaleBase)) => {
+            Err(PreviewSyncConnectionError::Rejected(RejectReason::StaleBase)) => {
                 return Ok(Pushed::StaleBase);
             }
-            Err(PreviewSyncError::Unpaired(reason)) if reason != UnpairReason::Replaced => {
+            Err(PreviewSyncConnectionError::Unpaired(reason))
+                if reason != UnpairReason::Replaced =>
+            {
                 return Ok(Pushed::Unpaired(reason));
             }
             Err(error) => return Err(error.into()),
@@ -1069,9 +1078,11 @@ fn list_entries(
 
     for (index, (entry, entry_sources)) in entries.iter().zip(sources.iter()).enumerate() {
         let failed = |error| read_failed(&entry.local, error);
-        let watch_failed = |error| CliError::PreviewSyncWatchFailed {
-            path: entry.local.clone(),
-            error,
+        let watch_failed = |error| {
+            CliError::from(PreviewSyncError::WatchFailed {
+                path: entry.local.clone(),
+                error,
+            })
         };
 
         // A watch follows its directory, so only a watch of the parent reports a directory that
@@ -1228,14 +1239,14 @@ impl DirectoryWatcher {
 /// listing that watches the directories it reads carries the watcher's error in an `io::Error`.
 fn read_failed(path: &Path, error: io::Error) -> CliError {
     match error.downcast::<notify::Error>() {
-        Ok(error) => CliError::PreviewSyncWatchFailed {
+        Ok(error) => CliError::from(PreviewSyncError::WatchFailed {
             path: path.to_owned(),
             error,
-        },
-        Err(error) => CliError::PreviewSyncReadFailed {
+        }),
+        Err(error) => CliError::from(PreviewSyncError::ReadFailed {
             path: path.to_owned(),
             error,
-        },
+        }),
     }
 }
 
@@ -1385,7 +1396,7 @@ impl TreeWatcher {
                 changed.notify_one();
             }
         })
-        .map_err(|error| CliError::PreviewSyncFailed(Box::new(error)))?;
+        .map_err(PreviewSyncError::WatchInitFailed)?;
 
         Ok(Self {
             watcher: Some(DirectoryWatcher {
