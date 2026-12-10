@@ -508,6 +508,10 @@ pub static SECURITY_VENDORS: &[SecurityVendor] = &[
         name: "BeyondTrust / Avecto",
         needles: &["beyondtrust", "avecto", "defendpoint", "pghook"],
     },
+    SecurityVendor {
+        name: "Forcepoint",
+        needles: &["forcepoint", "websense", "qipcap"],
+    },
 ];
 
 /// A loaded module attributed to a known security vendor.
