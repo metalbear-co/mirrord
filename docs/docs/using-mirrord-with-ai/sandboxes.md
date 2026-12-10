@@ -64,7 +64,7 @@ The identity only gets access to the services that agents work on, the targets. 
    type: kubernetes.io/service-account-token
    ```
 
-2. Let the service account use the Operator, and target the deployment. The `mirrord-operator-ci` ClusterRole comes with the Operator. It gives access to the Operator API for machine sessions. The Role gives `get` on the target deployment and `list` on its pods, which mirrord needs to find the target:
+2. Let the service account use the Operator, and target the deployment. The `mirrord-operator-ci` ClusterRole comes with the Operator. It gives access to the Operator API for machine sessions. The Role gives `get` on the target deployment and `list` on its pods, which mirrord needs to find the target. Save this as `mirrord-agent-rbac.yaml`, and apply it with `kubectl apply -f mirrord-agent-rbac.yaml`:
 
    ```yaml
    apiVersion: rbac.authorization.k8s.io/v1
@@ -109,8 +109,6 @@ The identity only gets access to the services that agents work on, the targets. 
        namespace: staging
    ```
 
-   Save this as `mirrord-agent-rbac.yaml`, and apply it with `kubectl apply -f mirrord-agent-rbac.yaml`.
-
 3. Build a kubeconfig from the token. Use the public address of the API server, because the sandbox connects from the internet:
 
    ```bash
@@ -147,7 +145,7 @@ The identity only gets access to the services that agents work on, the targets. 
    mirrord ci api-key
    ```
 
-   The command prints the key. On your machine, set it as an environment variable with `export MIRRORD_CI_API_KEY=<key>`. The platform's Python script reads it from there and passes it into the sandbox. Store it like any other secret, for example in your CI secrets.
+   The command prints the key. On your machine, set it as an environment variable with `export MIRRORD_CI_API_KEY=<key>`. The platform's Python script reads it from there and passes it into the sandbox. Keep it out of your repository and your logs.
 
 ## Prepare the files for the sandbox
 
@@ -169,7 +167,7 @@ services:
       command: ["/bin/sh", "-c", "exec $APP_CMD"]
 ```
 
-- By default, mirrord steals only the requests whose [OpenTelemetry `baggage`](https://opentelemetry.io/docs/concepts/signals/baggage/) header has `mirrord-session=<key>`, where `<key>` is the session key that the script gives with `--key`. Use keys that contain only letters, numbers, and dashes.
+- By default, mirrord steals only the requests whose [OpenTelemetry `baggage`](https://opentelemetry.io/docs/concepts/signals/baggage/) header has `mirrord-session=<key>`, where `<key>` is the session key that the script gives with `--key`. The Python script makes a new key for each run. If you make your own keys, use only letters, numbers, and dashes.
 - The `run` command in the file starts whatever command the `APP_CMD` environment variable holds, so the same file works for any service. The check script sets `APP_CMD` to the command that starts the service. The command runs in the directory that the script starts `mirrord up` from.
 
 ### The check script
@@ -237,6 +235,13 @@ Each Python script reads these environment variables on your machine:
 - `SANDBOX_KUBECONFIG`: the path on your machine of the kubeconfig that you built in step 3 of [Give the sandboxes access to staging](#give-the-sandboxes-access-to-staging), for example `sandbox.kubeconfig` if you run the Python script from the directory where step 3 wrote it.
 - `MIRRORD_CI_API_KEY`: the CI API key from the same section.
 - `STAGING_URL`: the staging URL to send the request to, for example `https://orders.staging.example.com/health`.
+
+You set `MIRRORD_CI_API_KEY` in step 4. Set the other two the same way, for example:
+
+```bash
+export SANDBOX_KUBECONFIG=sandbox.kubeconfig
+export STAGING_URL=https://orders.staging.example.com/health
+```
 
 Each script also has these constants. Change them to match your service:
 
