@@ -5428,6 +5428,7 @@ name = "mirrord-kube"
 version = "3.296.0"
 dependencies = [
  "async-stream",
+ "axum",
  "futures",
  "http 1.5.0",
  "itertools 0.14.0",
