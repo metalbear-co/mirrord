@@ -211,7 +211,7 @@ Most services behave identically everywhere, with small differences in where tem
 
 With `default-cluster`, a Temporal task matched on another cluster waits in that cluster's operator, and on operator `3.241.0` or later, once the preview's session queue there reaches the [task buffer cap](../sharing-the-cluster/queue-splitting/temporal.md#task-buffer-cap), that cluster's split stops polling the task queue for that task kind, its deployed worker included, until the preview ends. Everything else behaves the same in both modes. Previews do not read [`consumerCluster`](#splitting-from-one-cluster): they split on every cluster either way. With `replicas`, each cluster serves its own traffic and idles on it independently, and all replicas share one [branch database](../sharing-the-cluster/db-branching.md) - a write from any cluster is visible to all of them, and nothing reaches the source database.
 
-[Code sync](../use-cases/preview-environments-code-sync.md) doesn't run on a multi-cluster operator, in either mode.
+A preview with [code sync](../use-cases/preview-environments-code-sync.md) runs its pod on the Default cluster in both modes, and `mirrord preview sync` runs against the Primary. So with `replicas` too, HTTP that enters another cluster doesn't reach a preview with code sync.
 
 Replicas on other clusters reach the branch database through a tunnel between the operators, initiated by the Primary. Workload clusters need no route to the Default cluster, and no cluster credentials are ever placed in your namespaces.
 
