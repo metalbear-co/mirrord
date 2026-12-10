@@ -384,9 +384,7 @@ impl LayerSetup {
 
     /// Check if socket hooks should be enabled based on configuration
     pub fn socket_hooks_enabled(&self) -> bool {
-        self.config.feature.network.incoming.mode != ConfigIncomingMode::Off
-            || self.outgoing_config().tcp
-            || self.outgoing_config().udp
+        self.subscribes_listeners() || self.outgoing_config().tcp || self.outgoing_config().udp
     }
 
     /// Check if DNS hooks should be enabled based on configuration
@@ -515,10 +513,12 @@ impl IncomingMode {
     }
 }
 
-/// Helper trait for network hook decisions
+/// Helper trait for network hook decisions.
+///
+/// Whether the incoming hooks are needed is [`LayerSetup::subscribes_listeners`], because it also
+/// depends on [`LayerConfig::share`], outside the network config.
 #[cfg(windows)]
 pub trait NetworkHookConfig {
-    fn requires_incoming_hooks(&self) -> bool;
     fn requires_outgoing_hooks(&self) -> bool;
     fn requires_tcp_hooks(&self) -> bool;
     fn requires_udp_hooks(&self) -> bool;
@@ -526,10 +526,6 @@ pub trait NetworkHookConfig {
 
 #[cfg(windows)]
 impl NetworkHookConfig for NetworkConfig {
-    fn requires_incoming_hooks(&self) -> bool {
-        self.incoming.mode != ConfigIncomingMode::Off
-    }
-
     fn requires_outgoing_hooks(&self) -> bool {
         self.outgoing.tcp || self.outgoing.udp
     }
