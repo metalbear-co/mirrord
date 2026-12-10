@@ -4,7 +4,7 @@ use std::{
     io::ErrorKind,
     net::SocketAddr,
     process,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -22,15 +22,20 @@ use tower_http::{
 };
 use tracing::Level;
 
-use crate::inheritance::{ConnectionFd, Inheritance};
+use crate::{
+    inheritance::{ConnectionFd, Inheritance},
+    shop::Shop,
+};
 
 mod inheritance;
+mod shop;
 
 #[derive(Clone)]
 struct AppState {
     startup_unix_secs: u64,
     outgoing_timeout_ms: u64,
     inheritance: Inheritance,
+    shop: Shop,
 }
 
 #[derive(Debug, Serialize)]
@@ -104,6 +109,8 @@ async fn serve() {
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
         .unwrap_or(2_000);
+    let cart_store_url =
+        env::var("DEMO_CART_STORE_URL").unwrap_or_else(|_| format!("http://127.0.0.1:{bind_port}"));
     let startup_unix_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
@@ -119,6 +126,7 @@ async fn serve() {
         startup_unix_secs,
         outgoing_timeout_ms,
         inheritance,
+        shop: Shop::new(cart_store_url, Duration::from_millis(outgoing_timeout_ms)),
     };
     let cors = CorsLayer::new()
         .allow_origin(Any)
@@ -134,7 +142,8 @@ async fn serve() {
         .route("/sockets", get(inheritance::sockets))
         .route("/sockets/exec", get(inheritance::sockets_exec))
         .route("/sockets/fork", get(inheritance::sockets_fork))
-        .route("/listener/exec", get(inheritance::listener_exec));
+        .route("/listener/exec", get(inheritance::listener_exec))
+        .merge(shop::routes());
 
     let trace_layer = TraceLayer::new_for_http()
         .on_request(|request: &Request<_>, _span: &tracing::Span| {
@@ -212,7 +221,7 @@ async fn outgoing(
     Query(query): Query<OutgoingQuery>,
 ) -> impl IntoResponse {
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(state.outgoing_timeout_ms))
+        .timeout(Duration::from_millis(state.outgoing_timeout_ms))
         .build()
         .expect("client should build");
 
