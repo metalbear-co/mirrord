@@ -35,6 +35,7 @@ use crate::{
     connection::{operator_sessions_manager_client, serverless_scope},
     data::{AuthStore, GlobalConfig, UserData},
     error::CliError,
+    kube::log_in_up_front,
     ui::ui_command,
 };
 
@@ -430,6 +431,10 @@ async fn run_up(
             }
         }
         None => pin_kube_contexts(&mut services),
+    }
+    // Before anything runs the credential helper in a child process.
+    for service in &services {
+        log_in_up_front(&service.config).await;
     }
     let mut operators = checks::usable_operators(&services).await?;
     checks::check_queue_splits(&services, &operators, printer)?;
