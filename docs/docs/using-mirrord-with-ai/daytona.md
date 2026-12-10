@@ -47,7 +47,7 @@ For the limits on all platforms, see [Behavior and limits](./sandboxes.md#behavi
 
 The script reads `SANDBOX_KUBECONFIG`, `MIRRORD_CI_API_KEY`, and `STAGING_URL` from your environment. Change its constants to match your service. See [The values for the Python scripts](./sandboxes.md#the-values-for-the-python-scripts).
 
-1. Install the SDK with `pip install "daytona>=2,<3"`, and set `DAYTONA_API_KEY`. The script uses the `v0` API of version 2 of the SDK.
+1. Install the SDK with `pip install "daytona[v0-sdk]>=2,<3"`, and set `DAYTONA_API_KEY`. The script uses the `v0` API of version 2 of the SDK, which needs the `v0-sdk` extra.
 2. Save `mirrord-up.yaml` and `check.sh` from [Prepare the files for the sandbox](./sandboxes.md#prepare-the-files-for-the-sandbox) in one directory.
 3. Save this script as `run_daytona.py` in the same directory.
 4. Run `python3 run_daytona.py`.
