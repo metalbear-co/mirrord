@@ -12,7 +12,7 @@
 use bincode::{Decode, Encode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use strum_macros::{Display, IntoStaticStr};
+use strum_macros::{Display, EnumDiscriminants, IntoStaticStr};
 
 use self::rules::IgnoreSnapshot;
 
@@ -302,7 +302,9 @@ pub struct EntryCounts {
 }
 
 /// Why the sidecar rejected a push. Once released, it may only grow, as [`SyncFrame`] says.
-#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq, Display)]
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq, Display, EnumDiscriminants)]
+#[strum_discriminants(derive(IntoStaticStr))]
+#[strum_discriminants(strum(serialize_all = "snake_case"))]
 pub enum RejectReason {
     /// An incremental push named a base generation that the volume no longer holds. The CLI
     /// should send a full push instead.

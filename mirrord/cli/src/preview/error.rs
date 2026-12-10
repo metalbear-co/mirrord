@@ -7,6 +7,8 @@ use mirrord_operator::{
     sync::UnpairReason,
 };
 use mirrord_up::{PreviewImageError, UpError};
+use strum::IntoDiscriminant;
+use strum_macros::IntoStaticStr;
 use thiserror::Error;
 
 use super::resources::ResourcesError;
@@ -18,7 +20,8 @@ const SYNC_HELP: &str = "The operator relays the sync to a sidecar in the previe
     the operator is running and healthy, and see its logs and the logs of the pod's `mirrord-sync` \
     container for details.";
 
-#[derive(Debug, Error, Diagnostic)]
+#[derive(Debug, Error, Diagnostic, IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
 pub(crate) enum PreviewError {
     /// A `mirrord preview` feature that reads the cluster's own resources ran while logged in to
     /// an operator through SSO, whose URL serves only the operator's API.
@@ -226,7 +229,8 @@ pub(crate) enum PreviewError {
     UpFailed(Vec<String>),
 }
 
-#[derive(Debug, Error, Diagnostic)]
+#[derive(Debug, Error, Diagnostic, IntoStaticStr)]
+#[strum(serialize_all = "snake_case", prefix = "sync_")]
 pub(crate) enum PreviewSyncError {
     #[error("{SYNC_FAILED}")]
     #[diagnostic(help("{SYNC_HELP}{GENERAL_HELP}"))]
@@ -424,6 +428,21 @@ impl From<PreviewSyncConnectionError> for CliError {
 impl From<PreviewSyncConfigError> for CliError {
     fn from(error: PreviewSyncConfigError) -> Self {
         PreviewSyncError::ConfigInvalid(error).into()
+    }
+}
+
+/// Failure category for telemetry. Error messages can contain project paths or pod output.
+pub(super) fn failure_reason(error: &CliError) -> &'static str {
+    match error {
+        CliError::Preview(PreviewError::Sync(PreviewSyncError::Connection(error))) => {
+            match error.as_ref() {
+                PreviewSyncConnectionError::Rejected(reason) => reason.discriminant().into(),
+                other => other.into(),
+            }
+        }
+        CliError::Preview(PreviewError::Sync(error)) => error.into(),
+        CliError::Preview(error) => error.into(),
+        _ => "other_start_error",
     }
 }
 

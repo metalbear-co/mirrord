@@ -16,6 +16,7 @@ use std::{
 };
 
 use http::StatusCode;
+use mirrord_analytics::{Analytics, CollectAnalytics, SanitizedString};
 use mirrord_config::target::Target;
 use mirrord_operator::{
     client::{
@@ -30,8 +31,9 @@ use mirrord_operator::{
         PreviewSyncConfig, PreviewSyncEntry, PreviewSyncPrepare, PreviewSyncRestart, PreviewSyncRun,
     },
     sync::{
-        AppReport, ManifestPath, PrepareReport, PrepareState, PushMode, RejectReason, SidecarState,
-        SupervisorReport, UnpairReason, rules::IgnoreRules,
+        AppReport, ManifestPath, PrepareReport, PrepareState, PushMode, RejectReason,
+        RejectReasonDiscriminants, SidecarState, SupervisorReport, UnpairReason,
+        rules::IgnoreRules,
     },
 };
 use mirrord_progress::{Progress, ProgressTracker};
@@ -46,8 +48,9 @@ use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::{Notify, watch},
 };
+use uuid::Uuid;
 
-use super::error::PreviewSyncError;
+use super::error::{PreviewSyncError, failure_reason};
 use crate::error::{CliError, CliResult};
 
 // `mirrord preview sync` refuses to run on Windows, so its tests only run elsewhere.
@@ -261,6 +264,60 @@ pub(super) struct SyncActivity {
     /// the latest thing the operator answered, so that a start that times out says why. A
     /// connection the operator takes, or a failure of another kind, clears it.
     pub(super) not_ready: Option<String>,
+
+    /// Pushes acknowledged by the sidecar, including the initial push.
+    pub(super) applied_pushes: u64,
+
+    /// Failed attempts by reason, including attempts that the driver retries.
+    pub(super) push_failures: BTreeMap<&'static str, u32>,
+}
+
+#[derive(Default)]
+pub(super) struct ServiceAnalytics {
+    pub(super) preview_key_identifier: Option<SanitizedString>,
+    pub(super) preview_id: Option<Uuid>,
+    pub(super) reused: Option<bool>,
+    pub(super) start_failure: Option<&'static str>,
+    pub(super) activity: Option<watch::Receiver<SyncActivity>>,
+}
+
+impl ServiceAnalytics {
+    pub(super) fn push_count(&self) -> u64 {
+        self.activity
+            .as_ref()
+            .map_or(0, |activity| activity.borrow().applied_pushes)
+    }
+}
+
+impl CollectAnalytics for &ServiceAnalytics {
+    fn collect_analytics(&self, analytics: &mut Analytics) {
+        if let Some(identifier) = &self.preview_key_identifier {
+            analytics.add("preview_key_identifier", identifier.clone());
+        }
+        if let Some(id) = self.preview_id {
+            analytics.add("preview_id", id);
+        }
+        if let Some(reused) = self.reused {
+            analytics.add("reused", reused);
+        }
+        if let Some(reason) = self.start_failure {
+            analytics.add(
+                "start_failure_reason",
+                SanitizedString::new_plaintext(reason),
+            );
+        }
+        if let Some(activity) = &self.activity {
+            let activity = activity.borrow();
+            analytics.add("push_count", activity.applied_pushes);
+            if !activity.push_failures.is_empty() {
+                let mut failures = Analytics::default();
+                for (reason, count) in &activity.push_failures {
+                    failures.add(reason, *count);
+                }
+                analytics.add("push_failures", failures);
+            }
+        }
+    }
 }
 
 /// Opens a sync connection of the session, as many times as the sync needs one. A failure says
@@ -317,10 +374,6 @@ pub(super) struct SyncDriver<S> {
     /// don't repeat the ids of an earlier CLI, whose pushes the operator and the sidecar may
     /// still hold when this one takes over.
     next_push_id: u64,
-
-    /// How many pushes the sidecar applied, so that the one retry becomes available again after
-    /// one.
-    applied_pushes: u64,
 
     pairing: Pairing,
 
@@ -529,7 +582,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             progress,
             handled_by,
             next_push_id: rand::random(),
-            applied_pushes: 0,
             pairing: Pairing::Waiting,
             generation: None,
             sources: None,
@@ -552,7 +604,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
         let mut reconnect_delay = RECONNECT_DELAY;
 
         loop {
-            let applied_before = self.applied_pushes;
+            let applied_before = self.activity.borrow().applied_pushes;
             let connected = (self.connect)().await;
             // A connection the operator takes, or a failure of another kind, ends the wait for the
             // operator, so a start that times out later doesn't name an answer that no longer
@@ -574,7 +626,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             self.pushing = false;
             self.publish(false);
 
-            if self.applied_pushes > applied_before {
+            if self.activity.borrow().applied_pushes > applied_before {
                 may_retry = true;
                 reconnect_delay = RECONNECT_DELAY;
             }
@@ -707,6 +759,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
     ) -> Result<(), Stop> {
         self.set_pushing(true);
         let result = self.full_push(connection, pending).await;
+        if let Err(Stop::Fatal(error) | Stop::Transient(error) | Stop::Disconnected(error)) =
+            &result
+        {
+            self.record_push_failure(failure_reason(error));
+        }
         self.set_pushing(false);
         result
     }
@@ -741,9 +798,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             .await;
         let mut wanted = match wanted {
             Ok(wanted) => wanted,
-            Err(PreviewSyncConnectionError::Unpaired(reason))
+            Err(error @ PreviewSyncConnectionError::Unpaired(reason))
                 if reason != UnpairReason::Replaced =>
             {
+                self.record_push_failure((&error).into());
                 self.unpaired(reason);
                 return Ok(());
             }
@@ -808,6 +866,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
     ) -> Result<(), Stop> {
         match pending {
             Some(pending) => {
+                self.record_push_failure(failure_reason(&error));
                 self.progress.warning(&with_causes(&error));
                 pending.full = true;
                 Ok(())
@@ -828,6 +887,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
     ) -> Result<(), Stop> {
         self.set_pushing(true);
         let result = self.changes_push(connection, changes, pending).await;
+        if let Err(Stop::Fatal(error) | Stop::Transient(error) | Stop::Disconnected(error)) =
+            &result
+        {
+            self.record_push_failure(failure_reason(error));
+        }
         self.set_pushing(false);
         result
     }
@@ -854,6 +918,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             // A change touched the rules.
             Ok(None) => return self.full_push(connection, Some(pending)).await,
             Err(error) => {
+                self.record_push_failure(failure_reason(&error));
                 self.progress.warning(&with_causes(&error));
                 pending.full = true;
                 return Ok(());
@@ -868,7 +933,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
         let mode = PushMode::Incremental { base_generation };
         match self.send_push(connection, push_id, mode, packed).await? {
             Pushed::Applied(_) => Ok(()),
-            Pushed::StaleBase => self.full_push(connection, Some(pending)).await,
+            Pushed::StaleBase => {
+                self.record_push_failure(RejectReasonDiscriminants::StaleBase.into());
+                self.full_push(connection, Some(pending)).await
+            }
             Pushed::Unpaired(reason) => {
                 self.unpaired(reason);
                 Ok(())
@@ -925,7 +993,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
         // Without a supervisor, the applied generation is what `publish` reports as handled.
         if let Ok(generation) = &result {
             self.generation = Some(*generation);
-            self.applied_pushes += 1;
+            self.activity
+                .send_modify(|activity| activity.applied_pushes += 1);
         }
         self.publish(result.is_ok());
 
@@ -934,9 +1003,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             Err(PreviewSyncConnectionError::Rejected(RejectReason::StaleBase)) => {
                 return Ok(Pushed::StaleBase);
             }
-            Err(PreviewSyncConnectionError::Unpaired(reason))
+            Err(error @ PreviewSyncConnectionError::Unpaired(reason))
                 if reason != UnpairReason::Replaced =>
             {
+                self.record_push_failure((&error).into());
                 return Ok(Pushed::Unpaired(reason));
             }
             Err(error) => return Err(error.into()),
@@ -946,6 +1016,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             .info(&format!("synced the local code (generation {generation})"));
 
         Ok(Pushed::Applied(generation))
+    }
+
+    fn record_push_failure(&self, reason: &'static str) {
+        self.activity.send_modify(|activity| {
+            let count = activity.push_failures.entry(reason).or_default();
+            *count = count.saturating_add(1);
+        });
     }
 
     /// Waits for the next `Paired` after the operator unpaired the connection for `reason`.
