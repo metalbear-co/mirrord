@@ -70,6 +70,7 @@ mod worker;
 use std::{
     fmt, fs, io,
     num::NonZeroU32,
+    ops::Not,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -267,10 +268,23 @@ impl Sandbox {
                 .collect();
         }
 
+        // A filter compiled by another sandbox, with a larger limit. A worker of this sandbox
+        // fails to read the request it is in, and with it every other filter of that request.
+        let max_filter_len = self.0.config.max_filter_len;
+        let too_large = |filter: &&Filter| exceeds(filter.0.len(), max_filter_len);
+
         let mut results = Vec::with_capacity(filters.len());
         while let Some(rest) = filters.get(results.len()..)
-            && !rest.is_empty()
+            && let Some(first) = rest.first()
         {
+            if too_large(first) {
+                results.push(Err(Error::FilterTooLarge {
+                    len: first.0.len(),
+                    limit: max_filter_len.get(),
+                }));
+                continue;
+            }
+
             // As many filters as fit in one request, and at least one.
             let mut bytes = 0;
             let count = rest
@@ -278,7 +292,7 @@ impl Sandbox {
                 .take(wire::MAX_FILTERS)
                 .take_while(|filter| {
                     bytes += filter.0.len();
-                    bytes <= MAX_REQUEST_SOURCES
+                    bytes <= MAX_REQUEST_SOURCES && too_large(filter).not()
                 })
                 .count()
                 .max(1);
