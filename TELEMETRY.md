@@ -27,7 +27,7 @@ These runs send no such event:
 - a command that mirrord's help hides: mostly commands that mirrord itself and the IDE extensions run, and a few commands that are alpha, deprecated or not supported on the platform, such as `mirrord vpn`
 - a `mirrord` process that mirrord itself started: each service that `mirrord up` runs, the daemon of `mirrord ui`, and the commands that `mirrord tui` runs
 - `mirrord completions` and `mirrord up list`, which are made for shells and IDE extensions to run in the background. A person who runs them sends no event either.
-- a run that only prints help or the version, such as `mirrord exec --help` or `mirrord help exec`, and a command line that mirrord rejects
+- a run that only prints help or the version, such as `mirrord exec --help` or `mirrord help exec`, and a command line that mirrord rejects. `mirrord container` is the exception: it can send the event even when it rejects the container command after `--`, or only prints its help.
 - a run whose config file only the command itself can read, such as a config on standard input (`-f -`) or from a pipe (`-f <(...)`)
 - a run on Windows: mirrord sends this event on Linux and macOS only
 - a run with a limit on the size of the files that it writes (`ulimit -f`), or with `~/.mirrord` on a file system that doesn't support file locks
