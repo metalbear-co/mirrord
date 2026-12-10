@@ -33,6 +33,14 @@ pub struct LocalShareRequest {
     /// it picks the port, also when `allowed_ports` is `None`.
     #[serde(default)]
     pub http_filter_ports: Option<Vec<u16>>,
+    /// Whether the client takes share links through the operator
+    /// ([`NewOperatorFeature::LocalShareViaOperator`]). Set for every shared session, in every
+    /// incoming mode. `false` from older clients, which the operator never refuses for an old
+    /// share-ingress.
+    ///
+    /// [`NewOperatorFeature::LocalShareViaOperator`]: crate::crd::NewOperatorFeature::LocalShareViaOperator
+    #[serde(default)]
+    pub via_operator: bool,
 }
 
 impl LocalShareRequest {
@@ -54,6 +62,51 @@ impl LocalShareRequest {
             allowed_ports: incoming.ports.clone(),
             ignored_ports,
             http_filter_ports,
+            via_operator: true,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::Not;
+
+    #[cfg(feature = "client")]
+    use mirrord_config::{
+        LayerFileConfig,
+        config::{ConfigContext, MirrordConfig},
+    };
+
+    use super::LocalShareRequest;
+
+    /// A request from a client that predates `via_operator` must still decode, as `false`, or the
+    /// operator would refuse every older CLI's link.
+    #[test]
+    fn request_from_an_older_client_decodes_without_via_operator() {
+        let request: LocalShareRequest = serde_json::from_str(
+            r#"{"allowed_ports":[8080],"ignored_ports":[],"http_filter_ports":null}"#,
+        )
+        .expect("an older client's request must decode");
+
+        assert!(request.via_operator.not());
+    }
+
+    /// A shared session sends `via_operator: true`, so the operator can refuse an old
+    /// share-ingress instead of letting visitors reach the target.
+    #[cfg(feature = "client")]
+    #[test]
+    fn shared_session_asks_for_visitors_through_the_operator() {
+        let mut config = LayerFileConfig::default()
+            .generate_config(&mut ConfigContext::default().strict_env(true))
+            .expect("the default config is valid");
+        config.share = true;
+
+        let request = LocalShareRequest::from_config(&config).expect("the session is shared");
+
+        let request = serde_json::to_value(request).expect("the request serializes");
+        assert_eq!(
+            request.get("via_operator"),
+            Some(&serde_json::Value::Bool(true))
+        );
     }
 }

@@ -107,6 +107,7 @@ use crate::{
     types::{
         CLIENT_CERT_HEADER, CLIENT_HOSTNAME_HEADER, CLIENT_NAME_HEADER, CONNECT_PARAMS_HEADER,
         FeatureGateHitRequest, MIRRORD_CLI_VERSION_HEADER, PaidFeatureGate, SESSION_ID_HEADER,
+        SHARE_SINK_HEADER,
     },
 };
 
@@ -262,12 +263,23 @@ pub struct OperatorSession {
     /// --url` to another operator in the meantime never sends this session there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     login_url: Option<String>,
+    /// Whether connections to this session carry [`SHARE_SINK_HEADER`], set with
+    /// [`Self::mark_share_sink`]. Never serialized: the CLI hands the session to its child
+    /// processes through the environment, and only the intproxy may mark its own connections.
+    #[serde(skip)]
+    is_share_sink: bool,
 }
 
 impl OperatorSession {
     /// Returns the operator session ID.
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// Makes every connection to this session, reconnects included, carry
+    /// [`SHARE_SINK_HEADER`]. Only the intproxy of a shared session calls it.
+    pub fn mark_share_sink(&mut self) {
+        self.is_share_sink = true;
     }
 }
 
@@ -291,7 +303,8 @@ impl fmt::Debug for OperatorSession {
             .field("operator_version", &self.operator_version)
             .field("allow_reconnect", &self.allow_reconnect)
             .field("traceparent", &self.traceparent)
-            .field("baggage", &self.baggage);
+            .field("baggage", &self.baggage)
+            .field("is_share_sink", &self.is_share_sink);
         debug_struct.finish()
     }
 }
@@ -3501,6 +3514,7 @@ impl OperatorApi<PreparedClientCert> {
             traceparent,
             baggage,
             login_url: self.login_url.clone(),
+            is_share_sink: false,
         })
     }
 
@@ -4021,6 +4035,11 @@ impl OperatorApi<PreparedClientCert> {
         } else {
             request_builder
         };
+        let request_builder = if session.is_share_sink {
+            request_builder.header(SHARE_SINK_HEADER, "true")
+        } else {
+            request_builder
+        };
 
         let request = request_builder
             .body(vec![])
@@ -4154,8 +4173,9 @@ mod test {
     };
 
     use super::{
-        BAGGAGE_HEADER, NewOperatorFeature, NoClientCert, OperatorApi, add_baggage_header,
-        check_targetless_db_branches, disable_unsupported_auto_splits,
+        BAGGAGE_HEADER, NewOperatorFeature, NoClientCert, OperatorApi, OperatorSession,
+        PreparedClientCert, SHARE_SINK_HEADER, add_baggage_header, check_targetless_db_branches,
+        disable_unsupported_auto_splits,
     };
     use crate::{
         client::{
@@ -5147,6 +5167,55 @@ mod test {
         let params: HashMap<String, String> =
             serde_urlencoded::from_str(&params).expect("the params are a query string");
         assert_eq!(params.contains_key("startup_retry"), sent, "{params:?}");
+    }
+
+    /// Only a session the intproxy marked sends [`SHARE_SINK_HEADER`]. A mark on every connection
+    /// would let the operator pick one that can't answer visitors.
+    #[rstest]
+    #[case::marked_by_the_intproxy(true)]
+    #[case::unmarked(false)]
+    #[tokio::test]
+    async fn only_a_marked_session_connects_as_the_share_sink(#[case] marked: bool) {
+        let mut session: OperatorSession = serde_json::from_str(
+            r#"{
+                "id": 1,
+                "connect_url": "/apis/operator.metalbear.co/v1/namespaces/default/targets/deployment.app?connect=true",
+                "client_cert": "-----BEGIN CERTIFICATE-----\r\nMIICGTCCAcmgAwIBAgIBATAHBgMrZXAFADBwMUIwQAYDVQQDDDlUaGUgTWljaGHF\r\ngiBTbW9sYXJlayBPcmdhbml6YXRpb25gcyBUZWFtcyBMaWNlbnNlIChUcmlhbCkx\r\nKjAoBgNVBAoMIVRoZSBNaWNoYcWCIFNtb2xhcmVrIE9yZ2FuaXphdGlvbjAeFw0y\r\nNDAyMDgxNTUwNDFaFw0yNDEyMjQwMDAwMDBaMBsxGTAXBgNVBAMMEHJheno0Nzgw\r\nLW1hY2hpbmUwLDAHBgMrZW4FAAMhAAfxTouyk5L5lB3eFwC5Rg9iI4KmQaFpnGVM\r\n2sYpv9HOo4HYMIHVMIHSBhcvbWV0YWxiZWFyL2xpY2Vuc2UvaW5mbwEB/wSBs3si\r\ndHlwZSI6InRlYW1zIiwibWF4X3NlYXRzIjpudWxsLCJzdWJzY3JpcHRpb25faWQi\r\nOiJmMWIxZDI2ZS02NGQzLTQ4YjYtYjVkMi05MzAxMzAwNWE3MmUiLCJvcmdhbml6\r\nYXRpb25faWQiOiIzNTdhZmE4MS0yN2QxLTQ3YjEtYTFiYS1hYzM1ZjlhM2MyNjMi\r\nLCJ0cmlhbCI6dHJ1ZSwidmVyc2lvbiI6IjMuNzMuMCJ9MAcGAytlcAUAA0EAJbbo\r\nu42KnHJBbPMYspMdv9ZdTQMixJgQUheNEs/o4+XfwgYOaRjCVQTzYs1m9f720WQ9\r\n4J04GdQvcu7B/oTgDQ==\r\n-----END CERTIFICATE-----\r\n",
+                "operator_license_fingerprint": null,
+                "operator_version": "3.296.0",
+                "operator_protocol_version": null,
+                "allow_reconnect": true,
+                "traceparent": null,
+                "baggage": null
+            }"#,
+        )
+        .expect("the session the CLI hands to the intproxy decodes");
+        if marked {
+            session.mark_share_sink();
+        }
+        let (service, mut handle) = tower_test::mock::pair::<Request<Body>, Response<Body>>();
+        let client = Client::new(service, "default");
+
+        let (result, request) = tokio::join!(
+            OperatorApi::<PreparedClientCert>::connect_target(&client, &session),
+            async {
+                let (request, send) = handle
+                    .next_request()
+                    .await
+                    .expect("the connect request reaches the cluster");
+                send.send_response(
+                    Response::builder()
+                        .status(StatusCode::FORBIDDEN)
+                        .body(Body::empty())
+                        .unwrap(),
+                );
+                request
+            },
+        );
+
+        assert!(result.is_err(), "the cluster refused the upgrade");
+        let expected = marked.then(|| HeaderValue::from_static("true"));
+        assert_eq!(request.headers().get(SHARE_SINK_HEADER), expected.as_ref());
     }
 
     const NAMESPACED_CREDENTIALS: &str =
