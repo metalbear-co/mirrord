@@ -47,15 +47,11 @@ RUN sed -i '/^default-members = \[/,/^\]/d' /app/Cargo.toml && \
 # the rlibs a previous build of another revision left in the cached target directory. Without the
 # touch, an agent built from a new revision has linked against stale `mirrord-tls-util` and
 # `mirrord-agent-env` rlibs and failed with unresolved imports.
-#
-# The `.2.34` suffix links against glibc 2.34 instead of zig's older default. From 2.34 on, glibc
-# has `librt` (`timer_create`, used by the jq sandbox) in `libc.so.6`, and the runtime image below
-# ships no `librt.so.1`. Its own glibc is newer, so it runs the binary either way.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,id=cargo-registry-agent-$TARGETARCH,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,id=cargo-git-agent-$TARGETARCH,sharing=locked \
     --mount=type=cache,target=/app/target,id=target-agent-$TARGETARCH,sharing=locked \
     find /app/mirrord /app/Cargo.toml /app/Cargo.lock -type f -exec touch {} + && \
-    cargo zigbuild --manifest-path /app/mirrord/agent/Cargo.toml --target $(cat /.platform).2.34 --release && \
+    cargo zigbuild --manifest-path /app/mirrord/agent/Cargo.toml --target $(cat /.platform) --release && \
     # Copy binary out of cached target directory
     cp /app/target/$(cat /.platform)/release/mirrord-agent /mirrord-agent
 

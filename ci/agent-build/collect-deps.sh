@@ -53,6 +53,7 @@ cp --parents \
    /usr/lib/$DEB_HOST_MULTIARCH/libm.so.6 \
    /usr/lib/$DEB_HOST_MULTIARCH/libpthread.so.0 \
    /usr/lib/$DEB_HOST_MULTIARCH/libdl.so.2 \
+   /usr/lib/$DEB_HOST_MULTIARCH/librt.so.1 \
    "$DEST/"
 
 
