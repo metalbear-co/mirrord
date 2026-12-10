@@ -17,9 +17,11 @@ This page holds the setup that all sandbox platforms share: the cluster access, 
 - [Test E2B Sandbox Code Against Staging](./e2b.md)
 - [Test Modal Sandbox Code Against Staging](./modal.md)
 
+This guide keeps it simple: you work from your own machine and create one sandbox. In production, whatever starts your agents creates the sandboxes and runs the same steps for each one.
+
 ## How it works
 
-The agent, or a script that the agent calls, creates a sandbox from an image that contains mirrord. The sandbox gets a kubeconfig and a CI API key as secrets. mirrord starts the service in the sandbox and connects it to the target in the staging cluster, through the mirrord Operator. The target continues to serve all requests, except the requests whose `baggage` header carries the session key of the agent. mirrord sends those requests to the service in the sandbox.
+A Python script on your machine creates a sandbox from an image that contains mirrord. The sandbox gets a kubeconfig and a CI API key as secrets. mirrord starts the service in the sandbox and connects it to the target in the staging cluster, through the mirrord Operator. The target continues to serve all requests, except the requests whose `baggage` header carries the session key of the agent. mirrord sends those requests to the service in the sandbox.
 
 ![How mirrord connects a sandbox to the staging cluster](../.gitbook/assets/ai-sandbox-flow.svg)
 
@@ -31,17 +33,19 @@ The check script runs `mirrord up` in the background, so one shell script can st
 
 ## What you need
 
-- The mirrord Operator in the cluster, on the Enterprise plan or the 7-day trial. The sandboxes need a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md).
+- An account and an API key for the sandbox platform, and the Python SDK of that platform on your machine. Each platform page ([E2B](./e2b.md), [Modal](./modal.md)) gives a short Python script that creates the sandbox and runs the check.
+- A Kubernetes cluster that runs your staging services, with the mirrord Operator installed on the Enterprise plan or the 7-day trial. The sandboxes need a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md).
 - `kubectl` access to the cluster as a cluster admin, to make the agent identity.
 - A Kubernetes API server that the sandbox can reach from the internet. The sandbox platform must also let the sandbox open outbound connections to it.
 - A staging service with an HTTP endpoint that the sandbox can reach, for example through an ingress. The ingress must forward the [OpenTelemetry `baggage`](https://opentelemetry.io/docs/concepts/signals/baggage/) header to the service.
-- An account and an API key for the sandbox platform, and the Python SDK of that platform on the machine that runs the script.
 
 ## Give the sandboxes access to staging
 
-The sandboxes use their own Kubernetes identity and a CI API key. Sessions with a CI API key are machine sessions, and they do not take up seats. Do these steps on your machine, with your admin access to the cluster. The examples use the namespace `staging` and the deployment `orders-api`.
+The sandboxes use their own Kubernetes identity and a CI API key. Sessions with a CI API key are machine sessions, and they do not take up seats. Do these steps on your machine, with your admin access to the cluster.
 
-1. Make a service account for the agents, and a token for it:
+The identity only gets access to the services that agents work on, the targets. The examples use one target: the deployment `orders-api` in the namespace `staging`. Replace it with your own service, or add a rule for each service your agents change.
+
+1. Make a Kubernetes service account for the agents, and a token for it. Save this as `mirrord-agent.yaml`, and apply it with `kubectl apply -f mirrord-agent.yaml`:
 
    ```yaml
    apiVersion: v1
@@ -105,7 +109,7 @@ The sandboxes use their own Kubernetes identity and a CI API key. Sessions with 
        namespace: staging
    ```
 
-   Apply both files with `kubectl apply -f`.
+   Save this as `mirrord-agent-rbac.yaml`, and apply it with `kubectl apply -f mirrord-agent-rbac.yaml`.
 
 3. Build a kubeconfig from the token. Use the public address of the API server, because the sandbox connects from the internet:
 
@@ -143,7 +147,7 @@ The sandboxes use their own Kubernetes identity and a CI API key. Sessions with 
    mirrord ci api-key
    ```
 
-   Keep the key. The Python scripts read it from `MIRRORD_CI_API_KEY`.
+   The command prints the key. On your machine, set it as an environment variable with `export MIRRORD_CI_API_KEY=<key>`. The platform's Python script reads it from there and passes it into the sandbox. Store it like any other secret, for example in your CI secrets.
 
 ## Prepare the files for the sandbox
 
@@ -165,15 +169,15 @@ services:
       command: ["/bin/sh", "-c", "exec $APP_CMD"]
 ```
 
-- With no `http_filter`, mirrord steals the requests whose [OpenTelemetry `baggage`](https://opentelemetry.io/docs/concepts/signals/baggage/) header has `mirrord-session=<key>`, where `<key>` is the session key that the script gives with `--key`. Use keys that contain only letters, numbers, and dashes.
-- The check script sets `APP_CMD` to the command that starts the service. The command runs in the directory that the script starts `mirrord up` from.
+- By default, mirrord steals only the requests whose [OpenTelemetry `baggage`](https://opentelemetry.io/docs/concepts/signals/baggage/) header has `mirrord-session=<key>`, where `<key>` is the session key that the script gives with `--key`. Use keys that contain only letters, numbers, and dashes.
+- The `run` command in the file starts whatever command the `APP_CMD` environment variable holds, so the same file works for any service. The check script sets `APP_CMD` to the command that starts the service. The command runs in the directory that the script starts `mirrord up` from.
 
 ### The check script
 
 Save this file as `check.sh` next to the Python script. It runs in the sandbox, and it takes the command that starts the service as its arguments. The check passes when a request with the session key gets the answer of the service in the sandbox, and a request without the key gets the answer of staging.
 
-{% hint style="warning" %}
-The steal starts some seconds after the service listens. The script sends requests with the key until the service in the sandbox answers. Do not remove that loop.
+{% hint style="info" %}
+The steal starts some seconds after the service listens, so the script sends requests with the key until the service in the sandbox answers.
 {% endhint %}
 
 ```bash

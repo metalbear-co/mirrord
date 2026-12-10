@@ -21,7 +21,7 @@ The script creates a Modal sandbox from an image that contains mirrord, and give
 ## What you need
 
 - The setup in [Run AI Sandbox Code Against Staging](./sandboxes.md): the mirrord Operator on the Enterprise plan or the 7-day trial, cluster access for the agents, a CI API key, and the files `mirrord-up.yaml` and `check.sh`.
-- A Modal account, and the Modal Python SDK on the machine that runs the script.
+- A Modal account, and the Modal Python SDK on your machine.
 
 ## Modal behavior and limits
 

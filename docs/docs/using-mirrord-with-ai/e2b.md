@@ -21,7 +21,7 @@ The script creates an E2B sandbox from a template that contains mirrord, and giv
 ## What you need
 
 - The setup in [Run AI Sandbox Code Against Staging](./sandboxes.md): the mirrord Operator on the Enterprise plan or the 7-day trial, cluster access for the agents, a CI API key, and the files `mirrord-up.yaml` and `check.sh`.
-- An E2B account and an API key, and the E2B Python SDK on the machine that runs the script.
+- An E2B account and an API key, and the E2B Python SDK on your machine.
 
 ## E2B behavior and limits
 
