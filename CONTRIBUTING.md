@@ -1014,10 +1014,10 @@ The setup that the Sync skills with docs workflow relies on:
 
 A failed run of `main` that could open a pull request posts to `#ci-alerts`; a dry run doesn't. When a run fails:
 
-- If the error names `skills/.github/docs-sync-sha`, the file holds no commit in the history of `main`. Set it, with a
-  pull request, to the commit that the last merged docs-sync pull request moved it to, which its description names
-  after "moves `skills/.github/docs-sync-sha` to". If none has merged yet, set it to
-  `3a843d8d473b3bda5be3408998a01b261bf3d7e0`, the commit that imported the docs.
+- If the workflow rejects the SHA in `skills/.github/docs-sync-sha`, open the last merged docs-sync pull request.
+  Its description says which SHA the merge writes to the file. Set the file to that full SHA in a pull request.
+  If no docs-sync pull request has merged yet, use `3a843d8d473b3bda5be3408998a01b261bf3d7e0`, the commit that
+  imported the docs.
 - If the Claude step failed, run a dry run from `main`, and read Claude's full output in the log of that step. The
   Claude step fails on a missing `ANTHROPIC_API_KEY` too, for example when the `docs-sync` environment lost it.
 - If the step that puts back the git config failed, a file under `.git/` changed while Claude ran, for example HEAD

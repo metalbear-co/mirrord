@@ -11,3 +11,7 @@ skills/** text=auto eol=lf
 # Windows either.
 mirrord-schema.json text eol=lf
 mirrord-up-schema.json text eol=lf
+
+# Gazelle includes the carriage return in a Go checksum when it reads a CRLF line.
+go.sum text eol=lf
+*.work.sum text eol=lf

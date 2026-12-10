@@ -42,7 +42,7 @@ bazel_dep(name = "nasm", version = "3.02")
 
 # The `nasm` module asks for rules_cc_autoconf 0.21.0, whose checker misses an `#include <iterator>`
 # and so doesn't compile against the llvm toolchain's libc++.
-bazel_dep(name = "rules_cc_autoconf", version = "0.39.0", repo_name = None)
+bazel_dep(name = "rules_cc_autoconf", version = "0.39.0")
 bazel_dep(name = "xz", version = "5.4.5.bcr.9")
 
 cargo_packages = use_repo_rule("//bazel:cargo_packages.bzl", "cargo_packages")
