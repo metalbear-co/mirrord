@@ -23,7 +23,7 @@ The command adds the event while it runs. A command that ends sooner waits until
 mirrord sends these events on a best-effort basis, and each event at most once. An event is lost when `mirrord report-command` is stopped before it sends the event, or when it can't reach the server in time.
 
 These runs send no such event:
-- process 1 of a container, whose event waits for the sender of a later command
+- process 1 of a container, which starts no `mirrord report-command`. Its event is sent only if a later command runs in the same container.
 - a command that mirrord's help hides: mostly commands that mirrord itself and the IDE extensions run, and a few commands that are alpha, deprecated or not supported on the platform, such as `mirrord vpn`
 - a `mirrord` process that mirrord itself started: each service that `mirrord up` runs, the daemon of `mirrord ui`, and the commands that `mirrord tui` runs
 - `mirrord completions` and `mirrord up list`, which are made for shells and IDE extensions to run in the background. A person who runs them sends no event either.
@@ -34,8 +34,8 @@ These runs send no such event:
 
 The command decides whether the event is off before it adds the event to the file. The event is off when one of these turns telemetry off:
 - `MIRRORD_TELEMETRY=false`, or `--no-telemetry` on a command that has the flag
-- `telemetry: false` in the mirrord config file that `-f` or `MIRRORD_CONFIG_FILE` names, or in the user-wide `~/.mirrord/mirrord.json`, which `mirrord config set telemetry false` writes. As for the events of a session, `MIRRORD_TELEMETRY=true` overrides these files. They turn this event off for every command, also for one that doesn't read them itself, such as `mirrord mcp`. The other events of such a command follow only the environment variable.
-- for `mirrord up` and `mirrord preview`, `common.telemetry: false` in the `mirrord-up.yaml` that `-f` names, or in the one of the working directory when `-f` names none
+- `telemetry: false` in the mirrord config file that `-f` or `MIRRORD_CONFIG_FILE` names, or in the user-wide `~/.mirrord/mirrord.json`, which `mirrord config set telemetry false` writes. As for the events of a session, `MIRRORD_TELEMETRY=true` overrides these files. They turn this event off for every command, also for one that doesn't read them itself, such as `mirrord mcp`.
+- `common.telemetry: false` in the `mirrord-up.yaml` that `-f` names, and for `mirrord up` and `mirrord preview` also in the one of the working directory
 
 mirrord doesn't fill in the templates of a config file for this decision. So a file that mentions `telemetry` and has a template tag (`{{` or `{%`) turns the event off, as does a file that mentions `telemetry` and isn't valid, or that can't be read.
 
@@ -43,7 +43,7 @@ mirrord doesn't fill in the templates of a config file for this decision. So a f
 
 `mirrord mcp` sends one anonymous event when an MCP client connects. The event has which client it is, out of a fixed list, and, when the version of the client is a semantic version, its major, minor and patch numbers. `mirrord mcp` also sends one event for each tool call, with the name of the tool, how the call ended and how long it took. No tool argument or result is included, and a call to a tool that `mirrord mcp` doesn't have reports no name.
 
-`mirrord mcp` reads no mirrord config file. To disable its events, use the environment variable below.
+The events of this section don't follow a mirrord config file. To disable them, use the environment variable below.
 
 ## `mirrord up`
 

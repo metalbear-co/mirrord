@@ -26,7 +26,7 @@ use std::{
     process::{self, Stdio},
     sync::{Mutex, mpsc},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use clap::{ArgMatches, Command, parser::ValueSource};
@@ -37,7 +37,7 @@ use mirrord_up::UpConfig;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{config::DEFAULT_PREVIEW_CONFIG_FILE, data, ui::MIRRORD_SERVER_PORT_ENV_NAME};
+use crate::{data, ui::MIRRORD_SERVER_PORT_ENV_NAME};
 
 #[cfg(unix)]
 pub(crate) mod sender;
@@ -309,61 +309,45 @@ impl CommandReport {
 impl RunConfigs {
     /// Whether the config files of the run allow telemetry.
     ///
-    /// The files are the mirrord config that `-f` or `MIRRORD_CONFIG_FILE` names, the user-wide
-    /// `~/.mirrord/mirrord.json`, and for one of the [`UP_FILE_COMMANDS`] the `mirrord-up.yaml`
-    /// that `-f` names, or else the one of the working directory.
-    ///
-    /// Only a file that mentions `telemetry` can turn it off. Such a file allows no telemetry
-    /// when it is a template, because the command fills its templates with values that this
-    /// doesn't have, such as the session key, or can only get from a `git` process. Neither does
-    /// a file that can't be read, or that mentions `telemetry` and isn't a valid config,
-    /// because its setting is unknown.
+    /// The files are the mirrord config or `mirrord-up.yaml` that `-f` names, the mirrord config
+    /// that `MIRRORD_CONFIG_FILE` names, the user-wide `~/.mirrord/mirrord.json`, and for one of
+    /// the [`UP_FILE_COMMANDS`] the `mirrord-up.yaml` of the working directory. Any one of them
+    /// can turn telemetry off, also when the command ends up not using it.
     ///
     /// The command reads its config files again when it uses them, which mirrord can't hook into
-    /// for every command. So a file that can be read only once allows no telemetry either,
-    /// because only the command itself can read it, as [`RunConfigs::can_be_read_twice`]
-    /// describes.
+    /// for every command. So a file that can be read only once allows no telemetry, because only
+    /// the command itself can read it, as [`RunConfigs::can_be_read_twice`] describes.
     fn allow_telemetry(&self) -> bool {
         if !self.can_be_read_twice() {
             return false;
         }
 
-        // The `-f` of `mirrord preview` names a mirrord config or a `mirrord-up.yaml`. Without a
-        // value it stands for a mirrord config, also for `mirrord preview up`, which then reads
-        // the `mirrord-up.yaml` of the working directory.
-        let named_file = self
-            .config_file
-            .as_deref()
-            .filter(|path| *path != Path::new(DEFAULT_PREVIEW_CONFIG_FILE));
         let config_in_environment = env::var_os(LayerConfig::FILE_PATH_ENV).map(PathBuf::from);
-        let mirrord_config = named_file.or(config_in_environment.as_deref());
-        // A file that `-f` names can be either kind, so it is checked as both.
-        let up_file = self.reads_up_file.then(|| {
-            named_file
-                .filter(|path| is_yaml(path))
-                .unwrap_or(Path::new(DEFAULT_UP_FILE))
-        });
-        let user_config = data::default_path(USER_CONFIG_FILE);
+        let default_up_file = self.reads_up_file.then(|| PathBuf::from(DEFAULT_UP_FILE));
 
-        up_file.is_none_or(up_file_allows_telemetry)
-            && mirrord_config.is_none_or(|path| {
-                // Also a `mirrord-up.yaml` that `-f` named, which was checked above.
-                (self.reads_up_file && is_yaml(path) && up_file == Some(path))
-                    || mirrord_config_allows_telemetry(path)
-            })
-            && (!matches!(user_config.try_exists(), Ok(true))
-                || mirrord_config_allows_telemetry(&user_config))
+        [&self.config_file, &config_in_environment]
+            .into_iter()
+            .flatten()
+            .all(|path| file_allows_telemetry(path))
+            && default_up_file
+                .into_iter()
+                .chain([data::default_path(USER_CONFIG_FILE)])
+                .all(|path| match fs::metadata(&path) {
+                    Ok(file) => file.is_file() && file_allows_telemetry(&path),
+                    Err(error) => error.kind() == io::ErrorKind::NotFound,
+                })
     }
 
-    /// Whether each config file of the run can be read more than once.
+    /// Whether each config file that the run names can be read more than once.
     ///
     /// A file that isn't a regular file can't, such as a pipe or the standard input. Neither can
     /// a file below `/dev` or `/proc`, such as `/dev/fd/3`, which names a file that the command
     /// has open, so that reading it would move the position at which the command reads.
     fn can_be_read_twice(&self) -> bool {
         let config_in_environment = env::var_os(LayerConfig::FILE_PATH_ENV).map(PathBuf::from);
+
         // `-` names the standard input, even when the working directory has a file of that name.
-        let named_configs_can_be_read_twice = [&self.config_file, &config_in_environment]
+        [&self.config_file, &config_in_environment]
             .into_iter()
             .flatten()
             .all(|path| {
@@ -373,74 +357,38 @@ impl RunConfigs {
                     && fs::canonicalize(path).is_ok_and(|path| {
                         !path.starts_with("/dev") && !path.starts_with("/proc")
                     })
-            });
-        // A `mirrord-up.yaml` that is missing is no config of the run. One that can't be looked
-        // up leaves the setting unknown.
-        let up_file_can_be_read_twice = !self.reads_up_file
-            || match fs::metadata(DEFAULT_UP_FILE) {
-                Ok(file) => file.is_file(),
-                Err(error) => error.kind() == io::ErrorKind::NotFound,
-            };
-
-        named_configs_can_be_read_twice && up_file_can_be_read_twice
+            })
     }
 }
 
-fn is_yaml(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension == "yaml" || extension == "yml")
-}
-
-/// What the text of a config file says about telemetry.
-enum TelemetryMention {
-    /// The file doesn't mention it, so it can't turn it off.
-    None,
-
-    /// The file mentions it and is no template, so parsing it gives the setting.
-    Plain(String),
-
-    /// The file can't be read, or it mentions telemetry and is a template.
-    Unknown,
-}
-
-fn telemetry_mention(path: &Path) -> TelemetryMention {
-    match fs::read_to_string(path) {
-        Ok(content) if !content.contains(TELEMETRY_SETTING) => TelemetryMention::None,
-        Ok(content) if !TEMPLATE_TAGS.iter().any(|tag| content.contains(tag)) => {
-            TelemetryMention::Plain(content)
-        }
-        _ => TelemetryMention::Unknown,
-    }
-}
-
-/// Whether the `mirrord-up.yaml` at `path` allows telemetry. A missing file does.
-fn up_file_allows_telemetry(path: &Path) -> bool {
-    if matches!(path.try_exists(), Ok(false)) {
+/// Whether the file at `path`, a mirrord config or a `mirrord-up.yaml`, allows telemetry.
+///
+/// Only a file that mentions `telemetry` can turn it off. Such a file allows no telemetry when it
+/// is a template, because the command fills its templates with values that this doesn't have,
+/// such as the session key, or can only get from a `git` process. Neither does a file that can't
+/// be read, or that mentions `telemetry` and is neither kind of config, because its setting is
+/// unknown.
+fn file_allows_telemetry(path: &Path) -> bool {
+    let Ok(content) = fs::read_to_string(path) else {
+        return false;
+    };
+    if !content.contains(TELEMETRY_SETTING) {
         return true;
     }
-
-    match telemetry_mention(path) {
-        TelemetryMention::None => true,
-        TelemetryMention::Plain(content) => serde_yaml::from_str::<UpConfig>(&content)
-            .is_ok_and(|up_file| up_file.telemetry_enabled()),
-        TelemetryMention::Unknown => false,
+    if TEMPLATE_TAGS.iter().any(|tag| content.contains(tag)) {
+        return false;
     }
-}
 
-/// Whether the mirrord config at `path` allows telemetry.
-fn mirrord_config_allows_telemetry(path: &Path) -> bool {
-    match telemetry_mention(path) {
-        TelemetryMention::None => true,
-        TelemetryMention::Plain(_) => {
-            // The branch keeps the resolution from running `git` for the templates, which the
-            // file has none of.
-            let mut context = ConfigContext::default()
-                .override_env(LayerConfig::FILE_PATH_ENV, path)
-                .override_env(MIRRORD_BRANCH_NAME_ENV, "unused");
+    // The branch keeps the resolution from running `git` for the templates, which the file has
+    // none of.
+    let mut context = ConfigContext::default()
+        .override_env(LayerConfig::FILE_PATH_ENV, path)
+        .override_env(MIRRORD_BRANCH_NAME_ENV, "unused");
 
-            LayerConfig::resolve(&mut context).is_ok_and(|config| config.telemetry)
-        }
-        TelemetryMention::Unknown => false,
+    match LayerConfig::resolve(&mut context) {
+        Ok(config) => config.telemetry,
+        Err(_) => serde_saphyr::from_str::<UpConfig>(&content)
+            .is_ok_and(|up_file| up_file.telemetry_enabled()),
     }
 }
 
@@ -469,11 +417,11 @@ pub(crate) fn wait_for_sender_detach() {
         return;
     };
 
-    let deadline = Instant::now() + QUEUE_TIME_LIMIT;
+    let deadline = std::time::Instant::now() + QUEUE_TIME_LIMIT;
     // Until the thread ends, which disconnects the channel.
     while queue_thread
         .queued_rx
-        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
         .is_ok()
     {}
 }

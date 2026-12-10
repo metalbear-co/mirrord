@@ -204,11 +204,17 @@ pub async fn ui_command(
     // Inherited by the daemon, which reads its baggage and certificate setting from the
     // environment.
     if let Some(config_file) = &config_file {
+        // The thread that reports this command reads the environment, so it must have ended
+        // before the environment changes.
+        #[cfg(not(target_os = "windows"))]
+        crate::command_telemetry::wait_for_sender_detach();
+
         let mut context =
             ConfigContext::default().override_env(LayerConfig::FILE_PATH_ENV, config_file);
         let config = LayerConfig::resolve(&mut context)?;
         if let Some(baggage) = config.baggage {
-            // SAFETY: single-threaded at this point, before the daemon is spawned.
+            // SAFETY: no other thread reads the environment at this point, before the daemon is
+            // spawned.
             unsafe { env::set_var("MIRRORD_BAGGAGE", baggage) };
         }
         if config.accept_invalid_certificates == Some(true) {
