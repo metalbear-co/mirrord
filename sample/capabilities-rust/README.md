@@ -57,3 +57,24 @@ The backend serves each endpoint at its path and under `/demo/api`.
 - `GET /sockets`, `/sockets/exec`, `/sockets/fork` and `/listener/exec`: what a child process observes about the
   request's connection, or about the server's listener, after it inherits it. `backend/src/inheritance.rs` describes
   them.
+- `GET /shop/checkout`: the cart with its prices
+- `POST /shop/cart/items` with `{"sku": "croissant"}`: adds one item, and returns the checkout. The products are
+  `sourdough`, `croissant` and `coffee-beans`.
+- `DELETE /shop/cart`: puts the starting cart back, and returns the checkout
+- `GET`, `DELETE /shop/store/cart` and `POST /shop/store/cart/items`: the cart store, which only the backend calls
+
+## The shop
+
+The shop shows a session that changes code while it keeps using the deployed backend's state. The cart lives in the
+memory of the backend that serves the `/shop/store` routes. The checkout and cart routes never read that memory. They
+request the cart over HTTP from `DEMO_CART_STORE_URL`, which defaults to the backend's own port on loopback. Each
+backend task has its own cart, so the shop needs a service with one task.
+
+With `demo/ecs/mirrord.json`, a local backend makes that request from the target, so the deployed backend answers
+it. To show it:
+
+1. Request `/demo/api/shop/checkout` without a session header. The deployed backend prices the starting cart at $42.00.
+2. Start the local backend under mirrord, with a discount added to `discounts` in `backend/src/shop.rs`.
+3. Repeat the request with the session header. The total has the discount, and the items are the same.
+4. Add an item without the session header, then repeat both requests. Both show the new item, because both read the
+   cart that the deployed backend holds.
