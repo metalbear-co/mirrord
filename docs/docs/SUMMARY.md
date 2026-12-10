@@ -36,6 +36,7 @@
   * [Run AI Sandbox Code Against Staging](using-mirrord-with-ai/sandboxes.md)
     * [Test E2B Sandbox Code Against Staging](using-mirrord-with-ai/e2b.md)
     * [Test Modal Sandbox Code Against Staging](using-mirrord-with-ai/modal.md)
+    * [Test Daytona Sandbox Code Against Staging](using-mirrord-with-ai/daytona.md)
 
 ## Using mirrord
 

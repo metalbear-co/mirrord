@@ -357,5 +357,6 @@ For more questions, see [FAQ](./sandboxes.md#faq).
 
 - [Run AI Sandbox Code Against Staging](./sandboxes.md)
 - [Test E2B Sandbox Code Against Staging](./e2b.md)
+- [Test Daytona Sandbox Code Against Staging](./daytona.md)
 - [Using mirrord with Cloud Agents](./cloud-agents.md)
 - [CI/CD Integration](../use-cases/mirrord-for-ci.md)
