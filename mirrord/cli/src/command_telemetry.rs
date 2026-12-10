@@ -250,7 +250,8 @@ fn file_allows_telemetry(path: &Path) -> bool {
     let Ok(content) = fs::read_to_string(path) else {
         return false;
     };
-    if !content.contains(TELEMETRY_SETTING) {
+    // A backslash can escape a key, as in `telem\u0065try`.
+    if !content.contains(TELEMETRY_SETTING) && !content.contains('\\') {
         return true;
     }
     // Templates aren't rendered here, so their setting is unknown.
