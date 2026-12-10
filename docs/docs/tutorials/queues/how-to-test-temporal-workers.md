@@ -601,7 +601,7 @@ polling task_queue=orders address=temporal-frontend.temporal-demo.svc.cluster.lo
 
 ## How it works
 
-When the first session starts, the operator polls the real task queue and keeps the tasks in memory. It patches the deployed worker to poll the main virtual task queue through the operator's Temporal proxy. For each task, the operator applies the filter of each session. A task that matches a filter goes to the virtual task queue of that session. All other tasks go to the main virtual task queue. The proxy serves polls for the virtual task queues from the buffered tasks, and sends all other calls (task completions, heartbeats) to the real frontend with no change.
+When the first session starts, the operator polls the real task queue and keeps the tasks in memory. It patches the deployed worker to poll the main virtual task queue through the operator's Temporal proxy. For each task, the operator applies the filter of each session. A task that matches a filter goes to the virtual task queue of that session. All other tasks go to the main virtual task queue. The proxy serves polls for the virtual task queues from the buffered tasks, and sends all other calls (task completions, heartbeats, workflow starts) to the real frontend. With operator `3.242.0` or later, in workflow starts, schedules, standalone activities and activity option updates that name the virtual task queue of a running split, the proxy puts the real task queue in its place first. An earlier operator sends those requests with the virtual task queue.
 
 ```mermaid
 flowchart LR
@@ -614,7 +614,7 @@ flowchart LR
     mainq --> proxy
     proxy -->|poll| local[Local worker<br/>mirrord up]
     proxy -->|poll| deployed[Deployed worker<br/>orders-worker]
-    proxy -->|completions, heartbeats| frontend
+    proxy -->|completions, heartbeats, starts| frontend
 ```
 
 ## Behavior and tradeoffs
@@ -631,7 +631,7 @@ flowchart LR
   When you give more than one key, all of them must match.
 * **jq filters.** `jq_filter` runs on a JSON document that the operator makes for each task. Each document has a `task_type` field, with the value `"activity"` or `"workflow"`. An activity task document has `workflow_namespace`, `workflow_id`, `run_id`, `workflow_type`, `activity_type`, `activity_id`, `attempt`, `header`, and `input`. A workflow task document has `workflow_id`, `run_id`, `workflow_type`, `attempt`, `task_queue`, `cron_schedule`, `identity`, `first_execution_run_id`, `header`, `search_attributes`, `memo`, and `input`. The `input` field is an array of decoded payloads. If you set `message_filter` and `jq_filter` on the same queue, both must match.
 * **Workflow tasks and activity tasks.** The operator applies the filter to each task, not to each workflow. A `workflow_id` filter matches the workflow tasks and the activity tasks of a workflow, because both carry the workflow ID. An `activity_type` filter can match an activity task, but not the workflow tasks of the same workflow.
-* **Buffer size.** The operator keeps buffered tasks in memory. By default, the buffer has no limit. To set a limit, add the `max_buffered_tasks` property to a `MirrordPropertyList`, and refer to it with `queueConfig` on the queue entry. When a session queue reaches the limit, its tasks go to the main virtual task queue.
+* **Buffer size.** The operator keeps buffered tasks in memory, 128 workflow and 128 activity tasks per virtual task queue on operator `3.241.0` or later. To change the cap, add the `max_buffered_tasks` property to a `MirrordPropertyList`, and refer to it with `queueConfig` on the queue entry; `0` turns it off. While any virtual task queue is full for a task kind, the split stops polling the task queue for that kind until the queue is below the cap again, see [task buffer cap](../../sharing-the-cluster/queue-splitting/temporal.md#task-buffer-cap). Earlier operators buffer without a limit by default, and with a cap set send a full session queue's tasks to the main virtual task queue and drop new tasks once the main virtual task queue is full.
 * **Overlapping filters.** When two session filters match one task, the session that started most recently gets the task.
 * **gRPC compression.** Operator `3.205.0` and later accept gzip and deflate from workers. Older operators fail with `grpc compression not supported`, and Python `temporalio` releases use gzip by default. The worker in this tutorial turns compression off with `grpc_compression=GrpcCompression.NONE`, so it works with operator `3.198.0` and later.
 * **TLS.** TLS applies to the connection between the operator and the Temporal frontend. Deployed workers in a split connect to the operator's proxy over plaintext gRPC.

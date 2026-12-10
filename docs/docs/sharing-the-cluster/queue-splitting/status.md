@@ -59,7 +59,7 @@ Pass a `NAME` from the list to see the full detail of a single split:
 mirrord qs status e9f285ea68abf9f9.multi-broker-consumer.deployment
 ```
 
-It prints a summary (session, namespace, user, target, phase, duration), then a table each for the filters requested in the mirrord config, the queues the operator resolved, and the target pods. A single session can split several queues, and those queues can be of different broker types - they all show up together here.
+It prints a summary (session, namespace, user, target, phase, duration), then a table each for the filters requested in the mirrord config, the queues the operator resolved, the temporary queues it created, and the target pods. A single session can split several queues, and those queues can be of different broker types - they all show up together here. While the operator has paused one of the split's Temporal task queues, a last table lists that hold.
 
 ## The `queuesplits` API
 
@@ -141,6 +141,16 @@ status:
 * `message` - a human-friendly detail, such as a failure reason (present only when there is one).
 * `queues[]` - the queues the operator actually resolved from the target. There can be more than one per filter (for example when an `envLike` regex matches several environment variables). Each entry has an `id`, a `type`, and only the broker-specific names that apply: `queue` (SQS, RabbitMQ, Azure Service Bus, Temporal task queue), `topic` (Kafka, Azure Service Bus, Redis Pub/Sub channel, NATS stream, core NATS subject), `consumerGroup` (Kafka), or `subscription` (GCP Pub/Sub, Azure Service Bus, NATS durable consumer).
 * `targetPods[]` - the target pods seen for the session, each with `patched` (carries the split's env-var patch), `ready` (running with all containers ready), and, for a pod that is not ready, `reason` (what keeps it from being ready).
+* `tmpQueues[]` - the temporary broker resources mirrord created for the session. Use it to trace a resource you see in the broker back to its session. Each entry has an `id` and a `type`, plus:
+  * `kind` - the shape of the resource: `queue`, `topic`, `subscription`, `channel`, `taskQueue`, or `consumerGroup`.
+  * `scope` - `workload` for a resource the whole split shares, which the target's pods read from, or `session` for one created for this session alone. Every session on the same target lists the same `workload` resources.
+  * `original` - the original resource this one stands in for.
+  * `name` - the temporary resource's name.
+* `heldQueues[]` - the Temporal task queues the operator has stopped polling for now, because the buffer of a virtual task queue it fills is full. Requires operator `3.243.0` or later, and is present only while something is held. Every session on the same task queue lists the same hold, since it stops new tasks for all of them. Each entry has an `id` and a `type`, plus:
+  * `queue` - the original task queue that is not polled.
+  * `taskKind` - `workflow` or `activity`; each kind is held on its own.
+  * `fullQueue` - the virtual task queue whose buffer is full. It matches the `name` of a `tmpQueues` entry of this split or of another session's split on the same target. That entry's `scope` says whether the deployed workload or a session has to take tasks.
+  * `since` - when the hold started (present only when the operator reports it).
 
 ### Phases
 
