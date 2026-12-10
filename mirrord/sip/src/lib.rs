@@ -567,7 +567,10 @@ mod main {
         Ok(patched_path)
     }
 
-    const SF_RESTRICTED: u32 = 0x00080000; // entitlement required for writing, from stat.h (macos)
+    /// Entitlement required for writing, from macOS's
+    /// [`sys/stat.h`](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/stat.h).
+    /// libc doesn't define it.
+    const SF_RESTRICTED: u32 = 0x00080000;
 
     /// Extract shebang from first line of file.
     fn get_shebang_from_string(first_line: &str) -> Option<ScriptShebang> {
@@ -953,7 +956,7 @@ mod main {
 
             Ok(NoSip) => Ok(None),
 
-            Err(SipError::IO(err)) if err.raw_os_error() == Some(24) => {
+            Err(SipError::IO(err)) if err.raw_os_error() == Some(libc::EMFILE) => {
                 // The full error is: `{ code: 24, kind: Uncategorized, message: "Too many open
                 // files" }`. This error was encountered in the past when using mirrord with Air
                 // (hot reloader). We can't recover from this, but we can't `graceful_exit!` within
@@ -997,6 +1000,13 @@ mod main {
     /// repeated runs of the same version stay cheap.
     pub fn extract_sip_binaries(binaries_dir: &Path, archive_bytes: &[u8]) -> Result<()> {
         let version_path = &*MIRRORD_BINARIES_VERSION_PATH_BUF;
+        // The version marker is always under `.mirrord`.
+        let cache_dir = version_path.parent().expect("missing SIP cache directory");
+        std::fs::create_dir_all(cache_dir)?;
+        // Extraction replaces `binaries_dir`, so lock its parent. Opening the parent read-only
+        // also lets sessions reuse a bundle from a read-only cache.
+        let lock = std::fs::File::open(cache_dir)?;
+        fs4::fs_std::FileExt::lock_exclusive(&lock)?;
         match std::fs::read_to_string(version_path) {
             Ok(extracted) if extracted == APPLE_UTILS_VERSION => {
                 debug!(
@@ -1028,9 +1038,6 @@ mod main {
         let mut archive = tar::Archive::new(gz);
         archive.unpack(binaries_dir)?;
 
-        if let Some(parent) = version_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         std::fs::write(version_path, APPLE_UTILS_VERSION)?;
         Ok(())
     }

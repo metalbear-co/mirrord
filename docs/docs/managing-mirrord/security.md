@@ -32,7 +32,7 @@ You can also visit our [Trust Center](https://trust.metalbear.com) for an overvi
 
 * mirrord for Teams is completely on-prem. The only data sent to our cloud is license verification and usage metrics (see [details below](#what-data-does-the-mirrord-operator-send-to-metalbear-cloud)), which can be customized or disabled upon request. Usage metrics include developer usernames and session targets when identity sharing is on. It's ticked by default when an admin creates a key at app.metalbear.com, and a key that `mirrord operator install` creates keeps the organization's earlier choice. Your organization can turn it off to keep the metrics anonymized.
 * mirrord does not require root permissions on the user's machine.
-* mirrord for Teams uses Kubernetes RBAC, meaning it doesn't add a new attack vector to your cluster.
+* mirrord for Teams uses Kubernetes RBAC: a developer can only use mirrord on a target if you grant them access to it through the `targets` resource, on top of `get` on the workload. That grant gives them the target's environment variables, including secrets, its files and its traffic. See [What can a developer access through mirrord?](#what-can-a-developer-access-through-mirrord).
 * Communication between the mirrord client and the mirrord Operator takes place over your existing Kubernetes API. If you’ve configured your cluster to encrypt this communication (as is commonly done), then mirrord for Teams’ client-server communication is encrypted as well.
 * mirrord for Teams defines a new CRD that can be used to limit access and use of mirrord, with plans of more fine-grained permissions in the future.
 * The operator requires permissions to create a pod with the following capabilities in its Kubernetes namespace:
@@ -45,6 +45,7 @@ You can also visit our [Trust Center](https://trust.metalbear.com) for an overvi
 * With the alpha [MetalBear Cloud sessions-manager](../using-mirrord/beyond-kubernetes/metalbear-cloud.md), workloads outside Kubernetes authenticate with a MetalBear API key exchanged for short-lived tokens, developers with their MetalBear account through `mirrord login`, and every session is scoped to your organization. See [How do workloads outside Kubernetes authenticate to MetalBear Cloud?](#how-do-workloads-outside-kubernetes-authenticate-to-metalbear-cloud).
 * On the Enterprise plan, with the alpha [Operator-hosted sessions-manager](../using-mirrord/beyond-kubernetes/operator-hosted.md), workloads outside Kubernetes, such as Amazon ECS tasks, reach the Operator through your EKS API server as Kubernetes identities mapped from their IAM roles, with no shared secrets. See [How do ECS workloads authenticate to the Operator?](#how-do-ecs-workloads-authenticate-to-the-operator).
 * The Operator's own permissions are listed in [What can the Operator access in my cluster?](#what-can-the-operator-access-in-my-cluster), with how to limit it to some namespaces.
+* What a developer can reach in a target through mirrord, and how to limit each part, is in [What can a developer access through mirrord?](#what-can-a-developer-access-through-mirrord).
 * Operator activity is logged per session, including the Kubernetes user, the target, and the traffic filter in use. See [Auditing mirrord usage](#how-do-i-audit-mirrord-usage).
 * On the Enterprise plan, mirrord can run in air-gapped clusters, and you can turn off usage telemetry. See [Air-gapped operation](#can-mirrord-run-air-gapped).
 * Released container images and CLI binaries carry signed SLSA Build Level 2 provenance, so you can verify what you pulled before installing it. See [How is the Operator built and distributed](#how-is-the-operator-built-and-distributed).
@@ -75,6 +76,79 @@ allowedNamespaces:
 ```
 
 The `mirrord-operator` ClusterRole then keeps only the rules for cluster-scoped resources, such as nodes and `SubjectAccessReview`s. The rules for pods, workloads and Secrets move to a Role in each listed namespace and in the Operator's own namespace, and the Operator refuses sessions in any other namespace. The namespaces must exist before you install. If you set `agent.extraConfig.namespace`, `operator.applicationPauseAutoSync` or `operator.suspendFluxControllers`, also list the agent, Argo CD or Flux namespaces. This mode doesn't work with multi-cluster.
+
+## What can a developer access through mirrord?
+
+A developer who can use mirrord on a target gets what the target's process has: its environment variables, files, traffic and network. Each part below says how to limit it.
+
+### Which targets a developer can use
+
+Grant access through RBAC on the `targets` resource, per namespace or per target with `resourceNames` (see [How do I limit user access to a specific target?](#how-do-i-limit-user-access-to-a-specific-target)).
+
+* In [multi-cluster](../using-mirrord/multi-cluster.md#access-control) mode, the Operator doesn't check `get` on the workload: `targets` access on the Primary cluster decides, and it covers that target on every connected cluster. To block operations on a specific cluster, use policies on that cluster.
+* Label targets check `list` on pods instead of `get` on a workload, and a `label` grant covers every label selector in the namespace.
+
+### Targetless sessions
+
+A targetless session needs access to the `targetless` target and `get` on the namespace, and the developer's outgoing traffic leaves from inside the cluster.
+
+* To block targetless sessions, leave `targetless` out of the `targets` `resourceNames`.
+* To limit where their traffic goes, use an [outgoing traffic policy](../sharing-the-cluster/outgoing-traffic-policies.md) whose `targetPath` is `targetless`.
+
+### Previews
+
+The `targets` resource doesn't limit previews: a developer who can create `previewsessions` in a namespace can preview any workload in it, and the per-target roles that the Helm chart creates grant `previewsessions` for the whole namespace. A preview's pods read every ConfigMap and Secret that the workload reads. For a developer logged in through single sign-on, the Operator checks `get` on the workload and on each of those ConfigMaps and Secrets before it creates the pods.
+
+### Incoming traffic
+
+Developers can mirror requests to the target, or steal them with or without an HTTP filter.
+
+* To stop either, block `mirror`, `steal` or `steal-without-filter` with a [policy](../sharing-the-cluster/policies.md#blockable-features).
+* To make every steal filter by header, block `steal-without-filter` and require a header filter pattern, such as `^baggage: .+`, with a [network policy](../sharing-the-cluster/policies.md#network-policy). The pattern checks the filter's form, not whose requests it matches, and it doesn't apply to mirroring.
+
+### Outgoing traffic and DNS
+
+Connections from the developer's process leave from the target's network, and names resolve through it.
+
+* To allow only the destinations developers need, add allow rules to an [outgoing traffic policy](../sharing-the-cluster/outgoing-traffic-policies.md): with no rules, every destination is allowed. Rules match TCP and UDP connections by CIDR, hostname and port.
+* DNS lookups and Unix sockets aren't covered.
+
+### Environment variables and files
+
+Developers get the target's environment variables, including those set from Secrets, and its files, including mounted Secrets and the service account token. Files are read, and written if the developer's config allows it.
+
+The [env policy](../sharing-the-cluster/policies.md#env-policy) excludes variables by name or pattern from the variables mirrord fetches. The [fs policy](../sharing-the-cluster/policies.md#fs-policy) makes paths read-only, local or not found. These policies should not be relied upon for security, and should instead be considered convenience policies: the Operator checks the fs policy only when a file is opened by its path, and it matches the path text that the application sends, so a path with `..` or one that goes through a symlink reaches a file that a rule names.
+
+### Database branches and queues
+
+Database branches can copy data from the source database, and split queues send matching messages to the developer. Limit them with the [db branching policy](../sharing-the-cluster/policies.md#db-branching-policy) and the [split queues policy](../sharing-the-cluster/policies.md#split-queues-policy).
+
+### Copy targets
+
+A policy's blocks and its env, fs, network and split queues rules skip copy-target sessions unless it sets `appliesToCopyTargets: true`. The `copy-target-scale-down` block and the db branching rules always apply. In multi-cluster mode, the policies on the connected clusters apply to copy-target sessions whatever `appliesToCopyTargets` says.
+
+The `copy-target-scale-down` block refuses every copy target of a matching workload, including copies that don't scale it down. In multi-cluster mode, the Operator reads it from the Primary cluster.
+
+### Where session data goes
+
+Traffic, environment variables and files from a session reach the machine mirrord runs on. If your data loss prevention tools don't cover developer laptops, run mirrord on a machine they do cover, such as a cloud development environment or a remote desktop.
+
+### Audit and credentials
+
+Sessions through the Operator on Kubernetes targets are logged with the developer's Kubernetes user and the target, as JSON by default, so you can send them to your SIEM (see [How do I audit mirrord usage?](#how-do-i-audit-mirrord-usage)).
+
+* To make sure every session goes through the Operator, see [How can I prevent users from using mirrord without going through the Operator?](#how-can-i-prevent-users-from-using-mirrord-without-going-through-the-operator).
+* To keep cluster credentials off developer machines, set up [single sign-on](sso.md) (Enterprise): developers keep an Operator login token instead of a kubeconfig.
+
+### Workloads outside Kubernetes
+
+For [targets outside Kubernetes](../using-mirrord/beyond-kubernetes/README.md), such as Amazon ECS tasks (alpha):
+
+* In the Operator-hosted mode, developers need `proxy` on `serverlessclientassignments` and `get` on `serverlessdataplanes`. The built-in mirrord user roles grant both, for every service, once sessions-manager is on (see [Developer access](../using-mirrord/beyond-kubernetes/operator-hosted.md#developer-access)). To limit developers to some services, set `operator.sessionsManagerUserRbac: false` in the Helm chart, then grant `proxy` on `serverlessclientassignments` with `resourceNames` listing each `<environment>.<service>` as lowercase slugs, such as `staging-eu.payments-api`, and `get` on `serverlessdataplanes`, through your own ClusterRole and a ClusterRoleBinding to those developers.
+* Sessions on these targets aren't in the Operator's session logs. In the Operator-hosted mode, developers who connect with a kubeconfig go through your cluster's API server, so its audit log records their requests under their Kubernetes user when API server audit logging is on. Developers logged in with single sign-on connect to the Operator directly, so the API server audit log doesn't include them.
+* In the MetalBear Cloud mode, any developer signed in to your organization with `mirrord login` can target any workload registered in it. Control access through your organization's members, and give the API key only to workloads you want developers to reach.
+* In the MetalBear Cloud mode, session traffic is relayed through MetalBear's hosted sessions-manager. To keep it in your own infrastructure, use the Operator-hosted mode (Enterprise).
+* Policies, including the env and fs policies, don't apply to these targets: developers can get every environment variable the application container starts with, including those the platform injects from secrets.
 
 ## How do I audit mirrord usage?
 
@@ -200,9 +274,11 @@ roleRef:
 
 For CI runners, bind the runner's ServiceAccount, Kubernetes group, or other authenticated identity to `mirrord-operator-ci` instead of `mirrord-operator-user`.
 
-With `operator.sessionsManager` enabled, the built-in `mirrord-operator-user`, `mirrord-operator-ci` and `mirrord-operator-user-basic` roles also grant `proxy` on `serverlessclientassignments` and `get` on `serverlessdataplanes`, so developers bound to them can target workloads outside Kubernetes with no further RBAC changes, but can't register as a workload. The chart then also creates the `mirrord-operator-sessions-manager-agent` ClusterRole for workloads, such as ECS tasks, that register with the Operator: it grants only `proxy` on `serverlessagentassignments` and `get` on `serverlessdataplanes`, and none of the user permissions. Bind it to the Kubernetes identity the workload authenticates as; see [Operator-Hosted Sessions-Manager](../using-mirrord/beyond-kubernetes/operator-hosted.md#connecting-workloads). Registrations are named `<environment>.<service>`, so you can limit a workload identity to specific services with `resourceNames`; see [Limiting a workload to specific services](../using-mirrord/beyond-kubernetes/operator-hosted.md#limiting-a-workload-to-specific-services).
+With `operator.sessionsManager` enabled, the built-in `mirrord-operator-user`, `mirrord-operator-ci` and `mirrord-operator-user-basic` roles also grant `proxy` on `serverlessclientassignments` and `get` on `serverlessdataplanes`, so developers bound to them can target workloads outside Kubernetes with no further RBAC changes, but can't register as a workload. The same access lets them replace the AWS Batch jobs that turn on admission, so that a developer's local process runs in place of the job's code; see [Who can replace jobs](../using-mirrord/beyond-kubernetes/aws-batch.md#who-can-replace-jobs) for how to limit it. Selecting AWS Batch jobs by their tags also needs `batch:DescribeJobs` on the Operator's IAM role, which lets the Operator read every job in the account, including each job's command and environment variables; see [Let the Operator read job tags](../using-mirrord/beyond-kubernetes/aws-batch.md#let-the-operator-read-job-tags). The chart then also creates the `mirrord-operator-sessions-manager-agent` ClusterRole for workloads, such as ECS tasks, that register with the Operator: it grants only `proxy` on `serverlessagentassignments` and `get` on `serverlessdataplanes`, and none of the user permissions. Bind it to the Kubernetes identity the workload authenticates as; see [Operator-Hosted Sessions-Manager](../using-mirrord/beyond-kubernetes/operator-hosted.md#connecting-workloads). Registrations are named `<environment>.<service>`, so you can limit a workload identity to specific services with `resourceNames`; see [Limiting a workload to specific services](../using-mirrord/beyond-kubernetes/operator-hosted.md#limiting-a-workload-to-specific-services).
 
 In addition, the Operator verifies each caller's permissions with a Kubernetes `SubjectAccessReview` for the calling user's identity (user, groups and extra fields), and thus only operates on pods or deployments for which the user has `get` permissions. The Operator does not impersonate the user when making this check or when acting on their behalf.
+
+From Operator `3.241.0`, the Operator also serves `branchdatabases` in the `operator.metalbear.co` apiGroup, so developers logged in through [SSO](sso.md) can manage database branches. The Operator checks RBAC on that resource and then acts on the branch with its own account. A role that grants every resource in `operator.metalbear.co` (`resources: ["*"]`) therefore lets its users create, patch and delete database branches without any grant in `dbs.mirrord.metalbear.co`; check custom roles that use `*` in that apiGroup.
 
 To see the latest definition, we recommend checking our [Helm chart](https://github.com/metalbear-co/charts/blob/main/mirrord-operator/templates/cluster-role.yaml).
 
@@ -212,7 +288,7 @@ Create a ClusterRoleBinding between the user and the `mirrord-operator-user-basi
 
 ### How do I limit user access to a specific target?
 
-If the user doesn't have `get` access to the targets, then they won't be able to target them with mirrord. However, if you want to allow `get` access to targets but disallow using mirrord on them, we recommend creating a new role based on the `mirrord-operator-user` namespaced role above, and adding a `resourceNames` field to the `targets` resource. This will limit the user to only using the Operator on the specified targets. For example:
+If the user doesn't have `get` access to the workloads, then they won't be able to target them with mirrord in single-cluster sessions on named workloads. However, if you want to allow `get` access to targets but disallow using mirrord on them, we recommend creating a new role based on the `mirrord-operator-user` namespaced role above, and adding a `resourceNames` field to the `targets` resource. This will limit the user to only using the Operator on the specified targets. Sessions connect with either `get` or `proxy` on `targets`, so limit both, and list a deployment under both `deployment.<name>` and `deploy.<name>`: copy target creation and previews check the second. Add `<type>.<name>.container.<container>` entries for containers developers select explicitly (label targets keep the name `label`), and keep the role's `copytargets` rules. For example:
 
 ```yaml
 - apiGroups:
@@ -221,11 +297,15 @@ If the user doesn't have `get` access to the targets, then they won't be able to
   - targets
   resourceNames:
   - "deployment.my-deployment"
+  - "deploy.my-deployment"
   - "pod.my-pod"
   - "rollout.my-argo-rollout"
   verbs:
+  - get
   - proxy
 ```
+
+The Helm chart creates these roles for you if you set `roleNamespaces` to a map of namespaces, target names and the users or groups to bind.
 
 ## How do ECS workloads authenticate to the Operator?
 

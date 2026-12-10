@@ -329,34 +329,56 @@ impl MirrordOperatorSpec {
             .unwrap_or_default()
     }
 
+    /// The first operator version with [`NewOperatorFeature::LabelTargeting`], the minimum that the
+    /// docs give. Operators from this version advertise it with no Helm value to turn it off, and
+    /// only a Free plan license withholds it, so `require_feature` reports it as unlicensed when
+    /// it isn't advertised. Operators from 3.227.0 send a license gate for it instead, which
+    /// `require_feature` checks first.
+    #[cfg(feature = "client")]
+    const LABEL_TARGETING_MIN_OPERATOR_VERSION: Version = Version::new(3, 192, 0);
+
     /// Checks license gates before advertised support, so a license denial takes precedence over
     /// operator configuration. Otherwise, a feature listed as disabled needs its Helm value
     /// switched on, and a feature not advertised needs an operator upgrade.
+    ///
+    /// Label targeting is the exception to that last rule. An operator from
+    /// [`Self::LABEL_TARGETING_MIN_OPERATOR_VERSION`] withholds it only when its license is on the
+    /// Free plan, and operators before 3.227.0 send no gate that says so. When such an operator
+    /// neither gates nor advertises label targeting, the user gets the license error with its
+    /// billing link rather than advice to upgrade an operator that already supports it.
     #[cfg(feature = "client")]
     pub fn require_feature(&self, feature: NewOperatorFeature) -> Result<(), OperatorApiError> {
-        if let Some(gated) = self
+        let required_plan = if let Some(gated) = self
             .gated_features
             .iter()
             .find(|entry| entry.feature == feature)
         {
-            if let (required_plan @ (RequiredPlan::Team | RequiredPlan::Enterprise), Some(key)) =
-                (gated.required_plan, feature.feature_config_key())
-            {
-                return Err(OperatorApiError::LocalFeatureNotLicensed {
-                    feature,
-                    gate: PaidFeatureGate {
-                        feature_config_key: key.to_owned(),
-                        required_plan,
-                    },
-                });
-            }
             // Unrecognized gate metadata must not authorize an advertised feature.
+            Some(gated.required_plan)
         } else if feature != NewOperatorFeature::Unknown
             && self.supported_features().contains(&feature)
         {
             return Ok(());
         } else if self.disabled_features().contains(&feature) {
             return Err(OperatorApiError::FeatureDisabled { feature });
+        } else if feature == NewOperatorFeature::LabelTargeting
+            && self.operator_version >= Self::LABEL_TARGETING_MIN_OPERATOR_VERSION
+        {
+            Some(RequiredPlan::Team)
+        } else {
+            None
+        };
+
+        if let (Some(required_plan @ (RequiredPlan::Team | RequiredPlan::Enterprise)), Some(key)) =
+            (required_plan, feature.feature_config_key())
+        {
+            return Err(OperatorApiError::LocalFeatureNotLicensed {
+                feature,
+                gate: PaidFeatureGate {
+                    feature_config_key: key.to_owned(),
+                    required_plan,
+                },
+            });
         }
         Err(OperatorApiError::UnsupportedFeature {
             feature,
@@ -937,6 +959,11 @@ pub enum NewOperatorFeature {
     /// `mirrord ls` without reading the cluster's namespaces, which its URL does not reach.
     NamespaceRoutes,
 
+    /// This operator serves the branch databases of the `dbs.mirrord.metalbear.co` group under
+    /// its own API ([`db_branching::branch_database::branch_databases_api_path`]), so a CLI
+    /// logged in through SSO can create, watch, list and delete them without reaching that group.
+    DbBranchRoutes,
+
     /// This operator resolves `configmap` connection param sources for DB branching (values
     /// read out of a ConfigMap entry, optionally a field inside a mounted JSON/YAML file).
     /// Gated so the CLI fails fast on older operators: the branch CRD schema lets the new
@@ -1119,11 +1146,30 @@ pub enum NewOperatorFeature {
     /// reports its default wake timeout in [`MirrordOperatorSpec::preview_wake_timeout`].
     PreviewWake,
 
+    /// Serves `previewsessions` under its own API group
+    /// ([`preview::PREVIEW_SESSIONS_ROUTE_GROUP_VERSION`]): a pass-through to the
+    /// `PreviewSession` resource that checks the caller's RBAC on it and records the creator in
+    /// [`preview::PreviewSessionSpec::owner`]. The CLI then manages preview sessions through the
+    /// operator, which is the only way a CLI logged in through SSO reaches them.
+    PreviewSessionRoutes,
+
     /// This operator's `PreviewSession` CRD carries `spec.dbBranching.genericBranchNames`, and
     /// the operator points a preview's connection env at those branches. An older CRD drops the
     /// field, so the preview would silently keep the source database, and the stored spec would
     /// never match the one the CLI proposes, so a rerun could never reuse the preview.
     PreviewGenericDbBranches,
+    /// Takes `mirrord preview sync` in a multi-cluster setup. A primary that isn't the Default
+    /// cluster relays the sync websocket to the Default cluster's operator, which runs the
+    /// preview's pod; an operator with the pod takes the relayed sync. The CLI refuses a
+    /// multi-cluster primary without it, and the primary refuses a Default cluster without it.
+    PreviewCodeSyncMultiCluster,
+
+    /// Runs the replicas of a preview with `sync` in the other workload clusters of a multi-cluster
+    /// setup: the sidecar of the pod on the Default cluster serves the synced code, and the
+    /// sidecar of each replica fetches it through the operator's branch tunnel. A primary fans a
+    /// synced preview out to replicas only when every workload cluster advertises it; otherwise
+    /// the preview's pod runs on the Default cluster only.
+    PreviewCodeSyncReplicas,
 
     /// This variant is what a client sees when the operator includes a feature the client is not
     /// yet aware of, because it was introduced in a version newer than the client's.
@@ -1196,8 +1242,11 @@ impl NewOperatorFeature {
             | Self::PreviewTlsClientAuthFromTarget
             | Self::PreviewAutoQueueSplitting
             | Self::PreviewCodeSync
+            | Self::PreviewCodeSyncMultiCluster
+            | Self::PreviewCodeSyncReplicas
             | Self::PreviewSpecResources
             | Self::PreviewWake
+            | Self::PreviewSessionRoutes
             | Self::PreviewGenericDbBranches => Some("feature.preview"),
             Self::LabelTargeting
             | Self::ServerlessSessionsManager
@@ -1221,6 +1270,7 @@ impl NewOperatorFeature {
             | Self::LicenseGateReporting
             | Self::ProfileRoutes
             | Self::NamespaceRoutes
+            | Self::DbBranchRoutes
             | Self::Unknown => None,
         }
     }
@@ -1294,6 +1344,7 @@ impl Display for NewOperatorFeature {
             NewOperatorFeature::NatsPubSubQueueSplitting => "NATS pub/sub queue splitting",
             NewOperatorFeature::ProfileRoutes => "mirrord profiles served by the operator API",
             NewOperatorFeature::NamespaceRoutes => "namespace listing served by the operator API",
+            NewOperatorFeature::DbBranchRoutes => "database branches served by the operator API",
             NewOperatorFeature::PreviewAutoQueueSplitting => {
                 "default queue splitting in preview environments"
             }
@@ -1301,7 +1352,16 @@ impl Display for NewOperatorFeature {
                 "Azure Service Bus queue splitting"
             }
             NewOperatorFeature::PreviewCodeSync => "code sync in preview environments",
+            NewOperatorFeature::PreviewCodeSyncMultiCluster => {
+                "code sync in multi-cluster preview environments"
+            }
+            NewOperatorFeature::PreviewCodeSyncReplicas => {
+                "code sync to the replicas of multi-cluster preview environments"
+            }
             NewOperatorFeature::PreviewWake => "waking preview environments",
+            NewOperatorFeature::PreviewSessionRoutes => {
+                "preview sessions served by the operator API"
+            }
             NewOperatorFeature::PreviewGenericDbBranches => {
                 "generic DB branches in preview environments"
             }
@@ -1402,7 +1462,10 @@ impl NewOperatorFeature {
             | NewOperatorFeature::PreviewSpecResources
             | NewOperatorFeature::PreviewAutoQueueSplitting
             | NewOperatorFeature::PreviewCodeSync
-            | NewOperatorFeature::PreviewWake => &["operator.previewEnv"],
+            | NewOperatorFeature::PreviewCodeSyncMultiCluster
+            | NewOperatorFeature::PreviewCodeSyncReplicas
+            | NewOperatorFeature::PreviewWake
+            | NewOperatorFeature::PreviewSessionRoutes => &["operator.previewEnv"],
             NewOperatorFeature::SqsQueueSplitting
             | NewOperatorFeature::SqsQueueSplittingDirect
             | NewOperatorFeature::SqsQueueSplittingWithJqFilter => &["operator.sqsSplitting"],
@@ -1450,6 +1513,7 @@ impl NewOperatorFeature {
             NewOperatorFeature::ProxyApi
             | NewOperatorFeature::ProfileRoutes
             | NewOperatorFeature::NamespaceRoutes
+            | NewOperatorFeature::DbBranchRoutes
             | NewOperatorFeature::CopyTarget
             | NewOperatorFeature::CopyTargetExcludeContainers
             | NewOperatorFeature::SessionManagement
