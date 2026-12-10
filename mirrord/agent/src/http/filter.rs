@@ -250,7 +250,13 @@ impl HttpFilter {
                         Ok(true) => return true,
                         Ok(false) => {}
                         Err(error) => {
-                            tracing::warn!(%error, header, ?filter, "failed to run jq filter");
+                            // Only the name: the value can be a secret, such as an
+                            // `Authorization` token, in a request that isn't even mirrored or
+                            // stolen.
+                            let name = header
+                                .split_once(':')
+                                .map_or(header.as_str(), |(name, _)| name);
+                            tracing::warn!(%error, header = name, ?filter, "failed to run jq filter");
                         }
                     }
                 }

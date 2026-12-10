@@ -197,6 +197,21 @@ language such as `the existing implementation`, `the new approach`, `now`, `prev
 `we added/removed`. Include historical context only when it is necessary to explain why the current code deliberately
 differs from an otherwise-obvious alternative.
 
+## Secrets in Logs
+
+mirrord carries the cluster's traffic and the user's credentials, and its logs reach people who can't use the session:
+the agent's and the operator's logs go to the cluster's log system, and the intproxy's to a file. Keep secrets out of
+every log line, span field and error message, at every level.
+
+- Log a header, a queue message property or an environment variable by its name, not its value. Any value can hold a
+  secret, even in a request that the session never mirrors or steals.
+- Where a log needs the values, as the intproxy's request log does (`mirrord/intproxy/src/proxies/incoming.rs`), hide
+  those whose name `mirrord_protocol::tcp::is_sensitive_name` matches. It only knows the usual names, so it's a
+  fallback, not a reason to log values.
+- Don't log whole requests, messages, bodies, header maps or environments with `?` or `%`, and don't format them into
+  an error. `#[tracing::instrument]` records every argument it doesn't skip, so skip those arguments, or use `skip_all`
+  and add fields by name.
+
 ## Stack Usage
 
 The CLI polls its whole runtime on the main thread, and on Windows that thread only gets the `/STACK` linked in
