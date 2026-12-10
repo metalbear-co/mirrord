@@ -5611,6 +5611,7 @@ dependencies = [
  "phnt",
  "socket2 0.5.10",
  "str-win",
+ "tempfile",
  "tracing",
  "utils-win",
  "winapi",
