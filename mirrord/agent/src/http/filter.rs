@@ -270,6 +270,19 @@ impl HttpFilter {
                                     .split_once(':')
                                     .map_or(header.as_str(), |(name, _)| name);
                                 tracing::warn!(%error, header = name, ?filter, "failed to run jq filter");
+                                // A header the filter raises an error on doesn't match, and gets
+                                // no error here. Of the errors that do get here, those about one
+                                // header leave the others to check. The rest would fail every
+                                // header again, at the cost of a worker each for a limit.
+                                match error {
+                                    sandbox::Error::InvalidInput(_)
+                                    | sandbox::Error::InputTooLarge { .. } => {}
+                                    sandbox::Error::InvalidFilter(_)
+                                    | sandbox::Error::FilterTooLarge { .. }
+                                    | sandbox::Error::LimitExceeded(_)
+                                    | sandbox::Error::WorkerDied(_)
+                                    | sandbox::Error::Unavailable(_) => return false,
+                                }
                             }
                         }
                     }
