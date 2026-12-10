@@ -111,7 +111,10 @@ async fn sendfile_partial() {
             },
         )
         .await;
-    // The layer must reject each unseekable input before it attempts a remote write.
+    // Only the zero-byte call may reach the remote destination.
+    intproxy
+        .consume_xstats_then_expect_file_write("", DESTINATION_FD)
+        .await;
     intproxy.expect_file_close(DESTINATION_FD).await;
     assert_eq!(intproxy.try_recv().await, None);
 

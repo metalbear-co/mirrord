@@ -38,12 +38,17 @@ static size_t page;
 static size_t source_size;
 static unsigned char *source_data;
 
-static void fill_pipe(int pipe_write, unsigned char *chunk)
+static size_t fill_pipe(int pipe_write, unsigned char *chunk)
 {
-  while (write(pipe_write, chunk, page) > 0)
+  size_t pages = 0;
+  ssize_t written;
+  while ((written = write(pipe_write, chunk, page)) > 0)
   {
+    assert(written == (ssize_t)page);
+    pages++;
   }
   assert(errno == EAGAIN);
+  return pages;
 }
 
 static void drain_pipe(int pipe_read, unsigned char *chunk)
@@ -54,12 +59,13 @@ static void drain_pipe(int pipe_read, unsigned char *chunk)
   assert(errno == EAGAIN);
 }
 
-/// Leaves the pipe with exactly one free page.
-static void fill_pipe_but_one_page(int pipe_read, int pipe_write, unsigned char *chunk)
+/// Leaves one free pipe slot and returns the number of filler pages still in the pipe.
+static size_t fill_pipe_but_one_page(int pipe_read, int pipe_write, unsigned char *chunk)
 {
   drain_pipe(pipe_read, chunk);
-  fill_pipe(pipe_write, chunk);
+  size_t pages = fill_pipe(pipe_write, chunk);
   assert(read(pipe_read, chunk, page) == (ssize_t)page);
+  return pages - 1;
 }
 
 static void partial_write_with_offset(int source, int pipe_read, int pipe_write, unsigned char *chunk)
@@ -172,29 +178,49 @@ static void partial_socket_to_pipe(int pipe_read, int pipe_write, unsigned char 
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, reference) == 0);
   assert(write(reference[0], source_data, 2 * page) == (ssize_t)(2 * page));
   fill_pipe_but_one_page(pipe_read, pipe_write, chunk);
-  ssize_t expected = syscall(SYS_sendfile, pipe_write, reference[1], NULL, 2 * page);
-  assert(expected == (ssize_t)page || (expected == -1 && errno == EINVAL));
+  ssize_t reference_result = syscall(SYS_sendfile, pipe_write, reference[1], NULL, 2 * page);
+  int supported = reference_result >= 0;
+  assert(supported || (reference_result == -1 && errno == EINVAL));
   close(reference[0]);
   close(reference[1]);
 
   int sockets[2];
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
-  assert(write(sockets[0], source_data, 2 * page) == (ssize_t)(2 * page));
-  fill_pipe_but_one_page(pipe_read, pipe_write, chunk);
+  // The first socket fragment can fill the free pipe slot with less than a page.
+  size_t first_chunk = page / 2;
+  size_t second_chunk = 2 * page - first_chunk;
+  assert(write(sockets[0], source_data, first_chunk) == (ssize_t)first_chunk);
+  assert(write(sockets[0], source_data + first_chunk, second_chunk) == (ssize_t)second_chunk);
+  close(sockets[0]);
+  size_t filler_pages = fill_pipe_but_one_page(pipe_read, pipe_write, chunk);
 
   ssize_t result = sendfile(pipe_write, sockets[1], NULL, 2 * page);
-  assert(result == expected);
-  assert(result != -1 || errno == EINVAL);
+  if (supported)
+  {
+    assert(result > 0 && result < (ssize_t)(2 * page));
+  }
+  else
+  {
+    assert(result == -1 && errno == EINVAL);
+  }
 
   unsigned char *received = malloc(2 * page);
   assert(received != NULL);
-  drain_pipe(pipe_read, received);
+  for (size_t i = 0; i < filler_pages; i++)
+  {
+    assert(read(pipe_read, chunk, page) == (ssize_t)page);
+  }
   size_t sent = result > 0 ? (size_t)result : 0;
-  assert(recv(sockets[1], received + sent, 2 * page - sent, MSG_DONTWAIT) == (ssize_t)(2 * page - sent));
+  if (sent > 0)
+  {
+    assert(read(pipe_read, received, sent) == (ssize_t)sent);
+  }
+  assert(read(pipe_read, chunk, 1) == -1 && errno == EAGAIN);
+  assert(recv(sockets[1], received + sent, 2 * page - sent, MSG_WAITALL) == (ssize_t)(2 * page - sent));
+  assert(recv(sockets[1], chunk, 1, MSG_DONTWAIT) == 0);
   assert(memcmp(received, source_data, 2 * page) == 0);
 
   free(received);
-  close(sockets[0]);
   close(sockets[1]);
 }
 
@@ -208,6 +234,7 @@ static void unseekable_input_to_remote_file(unsigned char *chunk)
   assert(write(sockets[0], source_data, page) == (ssize_t)page);
   close(sockets[0]);
 
+  assert(sendfile(destination, sockets[1], NULL, 0) == 0);
   assert(sendfile(destination, sockets[1], NULL, page) == -1);
   assert(read(sockets[1], chunk, page) == (ssize_t)page);
   assert(memcmp(chunk, source_data, page) == 0);

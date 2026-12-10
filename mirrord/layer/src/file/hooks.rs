@@ -270,12 +270,13 @@ pub(super) unsafe extern "C" fn sendfile_detour(
         let Some(guard) = DetourGuard::new() else {
             return FN_SENDFILE(out_fd, in_fd, offset, count);
         };
-        let both_local = crate::file::OPEN_FILES
+        let (input_is_local, output_is_local) = crate::file::OPEN_FILES
             .lock()
-            .is_ok_and(|files| !files.contains_key(&in_fd) && !files.contains_key(&out_fd));
+            .map(|files| (!files.contains_key(&in_fd), !files.contains_key(&out_fd)))
+            .unwrap_or_default();
         // The emulation needs the other file hooks to access remote descriptors.
         drop(guard);
-        if both_local {
+        if input_is_local && output_is_local {
             return FN_SENDFILE(out_fd, in_fd, offset, count);
         }
 
@@ -286,12 +287,19 @@ pub(super) unsafe extern "C" fn sendfile_detour(
             return -1;
         }
         let input_type = input_stat.assume_init().st_mode & libc::S_IFMT;
-        if !matches!(input_type, libc::S_IFREG | libc::S_IFBLK) {
-            Errno::EINVAL.set();
-            return -1;
-        }
-        if offset.is_null() && libc::lseek(in_fd, 0, libc::SEEK_CUR) < 0 {
-            return -1;
+        match input_type {
+            libc::S_IFREG | libc::S_IFBLK => {
+                if offset.is_null() && libc::lseek(in_fd, 0, libc::SEEK_CUR) < 0 {
+                    return -1;
+                }
+            }
+            // A zero-byte read on a local socket or pipe checks the descriptor without consuming
+            // input. A remote read can trigger read-ahead even when the caller asks for zero bytes.
+            libc::S_IFSOCK | libc::S_IFIFO if input_is_local && count == 0 && offset.is_null() => {}
+            _ => {
+                Errno::EINVAL.set();
+                return -1;
+            }
         }
 
         let offset = offset.as_mut();
