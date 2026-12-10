@@ -23,11 +23,11 @@ This feature is available to users on the Enterprise pricing plan.
 * A StorageClass for the code volume. On a cluster without a default StorageClass, your administrator sets one in the Helm values, or stores the code on an `emptyDir` instead (see [Operator Setup](#operator-setup)).
 * Linux or macOS for the CLI.
 * An image that can run your code. By default, the preview runs the image of the target's container, so that image needs the tools that your `prepare` and `run` commands use, such as `node` and `npm`.
-* One preview pod. Leave `feature.preview.replicas`, the number of preview pods, at `1`, the default.
+* One preview pod per cluster. Leave `feature.preview.replicas`, the number of preview pods, at `1`, the default.
 * A target other than a CronJob.
 * On a [multi-cluster](../using-mirrord/multi-cluster-setup.md) operator, mirrord `3.297.0` or later. The Primary and the Default cluster need the mirrord operator and its Helm chart `3.244.0` or later.
 
-On a multi-cluster operator, in every [preview mode](../using-mirrord/multi-cluster.md#preview-environments-in-multi-cluster), the Default cluster runs the preview pod that your code is synced to. The requirements above apply to that cluster, and so do the `operator.preview.codeSync` values of [Operator Setup](#operator-setup): set them in the Default cluster's Helm values, not the Primary's.
+On a multi-cluster operator, the Default cluster runs the preview pod that your code is synced to. The requirements above apply to that cluster, and so do the `operator.preview.codeSync` values of [Operator Setup](#operator-setup): set them in the Default cluster's Helm values, not the Primary's. In the `replicas` preview mode, the preview's pods on the other workload clusters get the code from that pod. [Code Sync in Multi-Cluster](../using-mirrord/multi-cluster.md#code-sync-in-multi-cluster) lists what those clusters need, Helm values included.
 
 ## Examples
 
@@ -229,7 +229,7 @@ With `--watch`, the CLI keeps running and syncs each change:
 
 A preview with code sync can [scale to zero](preview-environments.md#auto-scaling-idle-mode) when it gets no traffic, as long as its code is on a PersistentVolumeClaim:
 
-* A woken pod starts with the code of the last sync.
+* A woken pod starts with the code of the last sync. On a [multi-cluster](../using-mirrord/multi-cluster.md#limitations) operator in the `replicas` preview mode, a replica woken while the Default cluster's pod is idle starts with its old code.
 * With `--watch`, your first change wakes an idle preview.
 * A sync or a `prepare` that is running keeps the preview from going idle.
 
