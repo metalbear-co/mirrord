@@ -36,14 +36,14 @@ use winapi::{
 };
 
 /// Set in the copy of the test binary that runs the layer's half.
-const ISOLATED: &str = "MIRRORD_LAYER_WIN_ISOLATED_TEST";
+pub(super) const ISOLATED: &str = "MIRRORD_LAYER_WIN_ISOLATED_TEST";
 
 /// Starts the ignored test `name` in a fresh copy of this test binary.
 #[allow(
     clippy::disallowed_methods,
     reason = "a full path to an .exe, which needs no shim lookup"
 )]
-fn spawn_isolated(name: &str, environment: &[(&str, String)]) -> Child {
+pub(super) fn spawn_isolated(name: &str, environment: &[(&str, String)]) -> Child {
     Command::new(std::env::current_exe().expect("test binary"))
         .args([
             name,
