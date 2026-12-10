@@ -110,7 +110,7 @@ The application container's `environment` loads the bootstrap and names the work
 | `MIRRORD_REMOTE_SERVICE` | `<YOUR_SERVICE_NAME>`. Developers target it as `serverless/<YOUR_SERVICE_NAME>`. |
 | `MIRRORD_REMOTE_ENVIRONMENT` | `<YOUR_ENVIRONMENT>`. Developers set it as `target.namespace`. |
 
-Load the bootstrap into the container whose files and environment variables developers need, usually the one running your application. A developer's local process reads files from that container, including the task volumes mounted into it, but not from the task's other containers.
+Load the bootstrap into one container per task: the one whose files and environment variables developers need, usually the one running your application. A developer's local process reads files from that container, including the task volumes mounted into it, but not from the task's other containers.
 
 ## Connect to your deployment mode
 
@@ -154,6 +154,7 @@ These apply in every deployment mode. For connection and authentication problems
 | The application starts without mirrord | The setup container failed or its `dependsOn` condition isn't wired up; check its logs and exit code. |
 | The task runs, but mirrord hangs while connecting, then fails | The task couldn't register with sessions-manager, for example because of a wrong API key or URL. Check the application container's logs. |
 | The task registers, but mirrord fails with `timed out connecting to the serverless target's agent through sessions-manager` | `MIRRORD_REMOTE_SERVICE`/`MIRRORD_REMOTE_ENVIRONMENT` on the task don't match `target.path`/`target.namespace` in `mirrord-up.yaml`. |
+| The session ends with an error saying ``No replica of `<SERVICE_NAME>` (environment `<ENVIRONMENT>`) has been connected to this session`` | No task of the service was connected to the session for 60 seconds (the default), for example because every task stopped. Rerun `mirrord up` once a task is running. |
 | `Read-only file system` or `Permission denied` under `/tmp` | The application container has no writable `/tmp` ([Prerequisites](#prerequisites)). |
 | The application container stops at startup: version `GLIBC_2.30` not found, required by `libmirrord_remote_bootstrap.so` | The application image's glibc is older than 2.30 ([Prerequisites](#prerequisites)). |
 | Requests reach your local server, but the responses come from the task's code, for example your local nginx passes PHP requests to the task's php-fpm | mirrord sends outgoing `localhost` connections to the task by default. Set [`feature.network.outgoing.ignore_localhost`](https://metalbear.com/mirrord/docs/config/options#feature-network-outgoing-ignore_localhost) to `true`. |
