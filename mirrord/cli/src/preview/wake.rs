@@ -37,7 +37,9 @@ use tokio_util::task::AbortOnDropHandle;
 use tracing::Level;
 
 use super::{
-    create_preview_api, deadline_after, load_preview_config,
+    create_preview_api, deadline_after,
+    error::PreviewError,
+    load_preview_config,
     sync::{MAX_RECONNECT_DELAY, RECONNECT_DELAY, refused, with_causes},
     up,
 };
@@ -172,7 +174,7 @@ pub(super) async fn preview_wake(
     }
     if failed.is_empty().not() {
         progress.failure(None);
-        return Err(CliError::PreviewWakeFailed(failed));
+        return Err(PreviewError::WakeFailed(failed).into());
     }
 
     progress.success(None);
@@ -234,7 +236,7 @@ async fn find_previews(
             .client()
             .request::<ObjectList<PreviewEnv>>(local_previews_request())
             .await
-            .map_err(|error| CliError::PreviewListFailed(error.to_string()))
+            .map_err(|error| CliError::Preview(PreviewError::ListFailed(error.to_string())))
             .inspect_err(|_| progress.failure(None))?
             .items,
         key,
@@ -322,7 +324,7 @@ fn wake_timeouts(
             }
             // `--timeout` replaces every preview's timeout, so this one is never read.
             (None, None) if default_timeout.not() => Ok(Duration::ZERO),
-            (None, None) => Err(CliError::PreviewWakeTimeoutUnknown),
+            (None, None) => Err(CliError::Preview(PreviewError::WakeTimeoutUnknown)),
         })
         .collect()
 }
