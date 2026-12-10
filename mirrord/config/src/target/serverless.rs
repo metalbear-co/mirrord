@@ -19,10 +19,9 @@ use crate::config::{ConfigError, Result};
 /// Restricts the session to the agent on this replica, as its `ReplicaId` (the agent's
 /// `MIRRORD_REMOTE_SERVICE_REPLICA`, which defaults to the hosting platform's replica id such as
 /// the ECS task ARN, and then to the container hostname). When unset, the session covers every
-/// replica of the service, including replicas that register later. With the MetalBear-hosted
-/// sessions-manager, an operator before 3.244.0, or the operator's Helm value
-/// `operator.sessionsManagerMultiReplicaRouting: false`, it is paired with the eligible agent with
-/// the lowest replica id instead.
+/// replica of the service, including replicas that register later. With an operator before
+/// 3.244.0, or with the operator's Helm value `operator.sessionsManagerMultiReplicaRouting:
+/// false`, it is paired with the eligible agent with the lowest replica id instead.
 #[derive(Serialize, Deserialize, Clone, Eq, PartialEq, Hash, Debug, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(extend("x-mirrord-plan" = crate::plan::Plan::Enterprise))]
