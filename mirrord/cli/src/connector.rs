@@ -160,7 +160,8 @@ impl SessionsManagerConnector {
             SessionsManagerRoute::Standalone(endpoint) => {
                 let transport = DirectTransport::intproxy_from_env(
                     endpoint.clone(),
-                    Some(Arc::new(StoredLogin)),
+                    self.connect_info
+                        .login_tokens(Some(Arc::new(StoredLogin)))?,
                 )?;
                 self.connect_with(transport).await
             }
@@ -497,6 +498,7 @@ mod test {
                 assigned_replica: None,
                 login_url: None,
                 task_owner: false,
+                api_key_client: false,
             },
             route: SessionsManagerRoute::Operator(Client::new(service, "default")),
             first_conn: None,

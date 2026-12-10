@@ -31,8 +31,8 @@ use mirrord_progress::{
     utm_medium,
 };
 use mirrord_sessions_manager_client::{
-    AgentSelector, EndpointSource, LoginTokenCredentials, ServiceScope, SessionsManagerClientError,
-    SessionsManagerConnectInfo, SessionsManagerEndpoint,
+    AgentSelector, CloudTokenCredentials, EndpointSource, LoginTokenCredentials, ServiceScope,
+    SessionsManagerClientError, SessionsManagerConnectInfo, SessionsManagerEndpoint,
 };
 use tracing::Level;
 
@@ -591,7 +591,7 @@ pub(crate) async fn create_and_connect<R: Reporter>(
             tag_filter: config.target.tag_filter.clone(),
             jq_filter: config.target.jq_filter.clone(),
         });
-        let connect_info = SessionsManagerConnectInfo {
+        let mut connect_info = SessionsManagerConnectInfo {
             scope: serverless_scope(config, target)?,
             user_session_id,
             replica_filter: agent_replica_filter.map(Into::into),
@@ -601,6 +601,7 @@ pub(crate) async fn create_and_connect<R: Reporter>(
             // Captured now, so a `mirrord login --url` elsewhere during the run does not move
             // the reconnect to another operator.
             login_url: active_operator_login().await?.map(|login| login.url),
+            api_key_client: false,
         };
         let standalone =
             standalone_sessions_manager(config).map_err(CliError::SessionsManagerUrl)?;
@@ -625,7 +626,14 @@ pub(crate) async fn create_and_connect<R: Reporter>(
                 operator_sessions_manager_client(config, progress, analytics).await?,
             ),
             Some(endpoint) => {
-                warn_without_login_token(progress, &endpoint).await?;
+                // Read here, so that a malformed key fails the session before it connects.
+                connect_info.api_key_client = mirrord_for_ci.is_some_and(MirrordCi::is_session)
+                    && CloudTokenCredentials::from_env()
+                        .map_err(CliError::SessionsManagerConnect)?
+                        .is_some();
+                if connect_info.api_key_client.not() {
+                    warn_without_login_token(progress, &endpoint).await?;
+                }
                 SessionsManagerRoute::Standalone(endpoint)
             }
         };

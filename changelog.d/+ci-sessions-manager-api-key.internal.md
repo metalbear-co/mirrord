@@ -1,0 +1,1 @@
+`mirrord ci` sessions with a serverless target and a standalone sessions-manager authenticate to it with `MIRRORD_SESSIONS_MANAGER_API_KEY` when it is set, so a CI job can run them without `mirrord login`. Only a sessions-manager that admits API-key clients, such as MetalBear Cloud staging's, accepts it.

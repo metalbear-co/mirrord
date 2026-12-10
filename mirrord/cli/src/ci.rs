@@ -592,6 +592,12 @@ pub(super) struct MirrordCi {
     /// - `mirrord ci start`
     /// - `mirrord ci container`
     ci_common_args: CiCommonArgs,
+
+    /// Whether this is a `mirrord ci` session, rather than `mirrord port-forward` using
+    /// [`Self::ci_api_key`] for the operator ([`MirrordCi::for_operator_key`]). Only a `mirrord ci`
+    /// session authenticates to a standalone sessions-manager with
+    /// `MIRRORD_SESSIONS_MANAGER_API_KEY`.
+    session: bool,
 }
 
 impl MirrordCi {
@@ -907,7 +913,23 @@ impl MirrordCi {
             ci_api_key,
             session_dir: MirrordCiStore::sessions_dir().join(Uuid::new_v4().to_string()),
             ci_common_args,
+            session: true,
         })
+    }
+
+    /// For a command that isn't a `mirrord ci` session but authenticates to the operator with the
+    /// [`CiApiKey`] when one is set, such as `mirrord port-forward`. [`None`] without a key.
+    pub(super) fn for_operator_key() -> CiResult<Option<Self>> {
+        let ci = Self {
+            session: false,
+            ..Self::new(CiCommonArgs::default())?
+        };
+        Ok(ci.ci_api_key.is_some().then_some(ci))
+    }
+
+    /// See [`Self::session`].
+    pub(super) fn is_session(&self) -> bool {
+        self.session
     }
 
     /// Converts a [`CiInfo`] into a [`SessionCiInfo`] used by the operator.
@@ -1251,6 +1273,7 @@ mod tests {
             ci_api_key: None,
             session_dir: session_dir.to_owned(),
             ci_common_args: CiCommonArgs::default(),
+            session: true,
         };
         let foreground = MirrordCi {
             ci_api_key: None,
@@ -1259,6 +1282,7 @@ mod tests {
                 foreground: true,
                 ..Default::default()
             },
+            session: true,
         };
 
         let lock = MirrordCiStore::lock_or_create_session(session_dir, Duration::ZERO)

@@ -120,11 +120,14 @@ impl CredentialProvider for EnvCredentials {
 
     /// Explains a 401 by the identity credential, the one sessions-manager itself checks. With a
     /// shared secret configured too, the 401 may as well come from the fronting proxy refusing
-    /// that secret, so a refused login names both.
+    /// that secret, so a refused login or exchanged API key names both.
     fn unauthorized_error(&self) -> Option<SessionsManagerClientError> {
         match self.identity.as_ref()?.unauthorized_error()? {
             SessionsManagerClientError::LoginTokenRejected if self.shared_secret.is_some() => {
                 Some(SessionsManagerClientError::LoginTokenOrSharedSecretRejected)
+            }
+            SessionsManagerClientError::ApiKeyClientRejected if self.shared_secret.is_some() => {
+                Some(SessionsManagerClientError::ApiKeyClientOrSharedSecretRejected)
             }
             error => Some(error),
         }
@@ -151,7 +154,10 @@ pub(crate) fn credentials_from_env(
 }
 
 /// The credentials an intproxy uses: the environment's shared secret and the developer's login
-/// token from `login_tokens`. Never the API key, which sessions-manager refuses from an intproxy.
+/// token from `login_tokens`. The API key in the environment is never read here, since
+/// sessions-manager refuses it from an intproxy unless it admits API-key clients: a `mirrord ci`
+/// session that relies on that passes it in as `login_tokens`
+/// ([`SessionsManagerConnectInfo::login_tokens`](crate::SessionsManagerConnectInfo::login_tokens)).
 pub(crate) fn intproxy_credentials_from_env(
     source: EndpointSource,
     login_tokens: Option<Arc<dyn LoginTokenSource>>,

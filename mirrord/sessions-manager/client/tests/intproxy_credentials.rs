@@ -31,11 +31,15 @@ impl LoginTokenSource for FixedLogin {
 
 /// The intproxy authenticates with the login token and never exchanges the API key, which
 /// sessions-manager refuses from an intproxy, and a refused login points the user at
-/// `mirrord login` rather than at a bare status.
+/// `mirrord login` rather than at a bare status. Only a session that recorded
+/// [`SessionsManagerConnectInfo::api_key_client`], as `mirrord ci` does, presents the token the
+/// key is exchanged for, and its refusal names the key.
+///
+/// One test, since both halves set the process-wide environment the client reads.
 #[tokio::test]
-async fn intproxy_presents_the_login_token_and_never_the_api_key() {
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let recorded = requests.clone();
+async fn intproxy_presents_the_api_key_token_only_when_the_session_says_so() {
+    let recorded_requests = Arc::new(Mutex::new(Vec::new()));
+    let recorded = recorded_requests.clone();
     let app = Router::new().fallback(move |uri: Uri, headers: axum::http::HeaderMap| {
         let recorded = recorded.clone();
         async move {
@@ -46,6 +50,13 @@ async fn intproxy_presents_the_login_token_and_never_the_api_key() {
                 .lock()
                 .unwrap()
                 .push((uri.path().to_owned(), authorization));
+            if uri.path() == "/api/v2/token" {
+                // `exp` far in the future, so the client may reuse it.
+                return axum::Json(serde_json::json!({
+                    "token": "e30.eyJleHAiOjQxMDI0NDQ4MDB9.sig"
+                }))
+                .into_response();
+            }
             StatusCode::UNAUTHORIZED.into_response()
         }
     });
@@ -60,24 +71,22 @@ async fn intproxy_presents_the_login_token_and_never_the_api_key() {
     }
 
     let endpoint = SessionsManagerEndpoint::resolve(Some(&format!("http://{address}/sm"))).unwrap();
-    let transport =
-        DirectTransport::intproxy_from_env(endpoint, Some(Arc::new(FixedLogin))).unwrap();
-    let client = IntproxyClient::with_transport(
-        SessionsManagerConnectInfo {
-            scope: ServiceScope {
-                environment: "staging".to_owned(),
-                service: "api".to_owned(),
-            },
-            user_session_id: "session".to_owned(),
-            replica_filter: None,
-            agent_selector: None,
-            assigned_replica: None,
-            task_owner: false,
-            login_url: None,
+    let connect_info = SessionsManagerConnectInfo {
+        scope: ServiceScope {
+            environment: "staging".to_owned(),
+            service: "api".to_owned(),
         },
-        transport,
-    )
-    .unwrap();
+        user_session_id: "session".to_owned(),
+        replica_filter: None,
+        agent_selector: None,
+        assigned_replica: None,
+        task_owner: false,
+        login_url: None,
+        api_key_client: false,
+    };
+    let transport =
+        DirectTransport::intproxy_from_env(endpoint.clone(), Some(Arc::new(FixedLogin))).unwrap();
+    let client = IntproxyClient::with_transport(connect_info.clone(), transport).unwrap();
 
     let error = client.connect(Duration::from_secs(5)).await.unwrap_err();
 
@@ -85,10 +94,42 @@ async fn intproxy_presents_the_login_token_and_never_the_api_key() {
         matches!(error, SessionsManagerClientError::LoginTokenRejected),
         "a 401 should be reported as a refused login, got {error:?}"
     );
-    let requests = requests.lock().unwrap();
-    assert!(!requests.is_empty());
-    for (path, authorization) in requests.iter() {
-        assert!(path.starts_with("/sm/"), "unexpected request to {path}");
-        assert_eq!(authorization.as_deref(), Some("Bearer login-token"));
+    {
+        let mut requests = recorded_requests.lock().unwrap();
+        assert!(!requests.is_empty());
+        for (path, authorization) in requests.iter() {
+            assert!(path.starts_with("/sm/"), "unexpected request to {path}");
+            assert_eq!(authorization.as_deref(), Some("Bearer login-token"));
+        }
+        requests.clear();
+    }
+
+    let client = IntproxyClient::new(
+        SessionsManagerConnectInfo {
+            api_key_client: true,
+            ..connect_info
+        },
+        endpoint,
+        Some(Arc::new(FixedLogin)),
+    )
+    .unwrap();
+
+    let error = client.connect(Duration::from_secs(5)).await.unwrap_err();
+
+    assert!(
+        matches!(error, SessionsManagerClientError::ApiKeyClientRejected),
+        "a 401 should be reported as a refused API-key token, got {error:?}"
+    );
+    let requests = recorded_requests.lock().unwrap();
+    assert!(
+        requests.iter().any(|(path, _)| path == "/api/v2/token"),
+        "the API key should be exchanged"
+    );
+    for (path, authorization) in requests.iter().filter(|(path, _)| path.starts_with("/sm/")) {
+        assert_eq!(
+            authorization.as_deref(),
+            Some("Bearer e30.eyJleHAiOjQxMDI0NDQ4MDB9.sig"),
+            "{path} should carry the exchanged token"
+        );
     }
 }
