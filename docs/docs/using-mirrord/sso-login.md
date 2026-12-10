@@ -23,7 +23,7 @@ mirrord opens your browser at your identity provider. Once you have signed in th
 Logged in to mirrord.corp.example.com as dev@corp.example.com. The login is valid until 2026-11-20 09:12. mirrord uses this operator now.
 ```
 
-Before the browser opens, mirrord checks the URL. An Operator without SSO, or one older than `3.239.0`, is refused with a message naming what is missing. An Operator whose license does not include SSO is refused with the same error every paid feature gives, naming SSO and the Enterprise plan. A URL that is neither an Operator nor mirrord Cloud is refused too, so a typo never sends you to a login page it should not.
+Before the browser opens, mirrord checks the URL. An Operator without SSO, or one older than `3.239.0`, is refused with a message naming what is missing. An Operator whose license does not include SSO is refused with ``Feature `sso` requires a mirrord Enterprise plan.`` A URL that is neither an Operator nor mirrord Cloud is refused too, so a typo never sends you to a login page it should not.
 
 If your browser does not open, the command prints the link to open by hand. The login finishes when the browser reaches mirrord's page on your machine, so both must run on the same computer.
 
@@ -64,7 +64,7 @@ Profiles work as before: the Operator reads the `MirrordClusterProfile` or `Mirr
 
 Database branches work the same way: through its own API, the Operator creates, lists, watches and patches the branches your session asks for, and lists and deletes the ones `mirrord db-branches status` and `destroy` work on, once RBAC allows it for your SSO user. That needs mirrord `3.294.0` or later and an Operator of version `3.241.0` or later; with an older Operator, they fail with ``Feature `database branches served by the operator API` is not supported in mirrord operator <version>.`` `mirrord db-branches connections` reads local files only and works with any Operator.
 
-If the Operator's license drops below Enterprise while you are logged in, the next command fails with the same message every paid feature gives, naming SSO and the Enterprise plan. Log out, or wait for the admin to restore the license.
+If the Operator's license drops below Enterprise while you are logged in, the next command fails with ``Feature `sso` requires a mirrord Enterprise plan.`` Log out, or wait for the admin to restore the license.
 
 Because only the Operator's API is reachable, mirrord does not read the target workload itself: the Operator resolves it, the way it does for a multi-cluster session. Two things follow from that. The `auto_mount` option is skipped with a warning, since it reads the pod spec locally, and Kafka branching is not available while logged in. A config without a namespace runs in the `default` namespace, not in the kubeconfig's.
 
@@ -177,14 +177,14 @@ Logins are kept in `~/.mirrord/auth.json`, readable by your user only. Each entr
 | Message | Why | What to do |
 | --- | --- | --- |
 | `the operator at ... does not support mirrord login yet` | The Operator predates the login flow. | Ask your admin to upgrade the Operator to `3.239.0` or later. |
-| `Feature sso requires a mirrord Enterprise plan.` | The Operator's license is Teams. | Ask your admin about the Enterprise plan. |
+| ``Feature `sso` requires a mirrord Enterprise plan.`` | The Operator's license is Teams. | Ask your admin about the Enterprise plan. |
 | `... is not a mirrord operator with SSO enabled, and it is not mirrord Cloud` | The URL answered, but not as an Operator with SSO or as mirrord Cloud does. | Check the URL with your admin: it is the chart's `sso.url`. |
 | `could not reach ...` | The Operator's URL is not reachable from your machine. | Check your network, VPN and the URL. |
 | `the login was not approved in the browser within 5 minutes` | The browser never came back to mirrord. | Run `mirrord login --url` again and finish the sign-in. |
 | The browser shows `mirrord could not complete the login` | The identity provider refused, or the login link was older than ten minutes. | Run `mirrord login --url` again. |
 | `kube_context is ignored while logged in to ...` | Your config names a kubeconfig or a context, and a login is in use. | Nothing, mirrord runs against the Operator. Log out of each Operator to use the kubeconfig again. |
 | `operator: false can't be used while logged in to ...` | Your config turns the Operator off while a login is in use. | Run `mirrord logout --url` with that URL, or drop `operator: false`. |
-| `Feature sso requires a mirrord Enterprise plan.` while running | The Operator's license dropped below Enterprise after you logged in. | Ask your admin about the license, or log out and use your kubeconfig. |
+| ``Feature `sso` requires a mirrord Enterprise plan.`` while running | The Operator's license dropped below Enterprise after you logged in. | Ask your admin about the license, or log out and use your kubeconfig. |
 | ``Feature `mirrord profiles served by the operator API` is not supported in mirrord operator ...`` | Your config names a profile, and the Operator predates profile reads over its URL. | Ask your admin to upgrade the Operator to `3.239.0` or later, or drop the profile. |
 | The config wizard says it reads the cluster's workloads, which the login does not reach | The wizard's workload and port pages read the cluster directly. | Run the `mirrord logout --url` command it names, or write the config by hand. |
 | ``Feature `database branches served by the operator API` is not supported in mirrord operator ...`` | Your config branches a database the Operator provisions, or you ran `mirrord db-branches status` or `destroy`, and the Operator predates branch databases over its URL. | Ask your admin to upgrade the Operator to `3.241.0` or later, or log out and use your kubeconfig. |

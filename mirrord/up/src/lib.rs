@@ -65,12 +65,14 @@ use yamlpath::{Document, route};
 
 pub use workloads::{OperatorTargets, WorkloadSource};
 
+pub use crate::output::{OutputFormat, Printer, SESSION_OUTPUT_ENV, SESSION_OUTPUT_JSON};
 use crate::{kube_context::UpKubeContext, workloads::Lister};
 
 mod config;
 mod init;
 mod kube_context;
 mod list;
+mod output;
 mod owner;
 mod process;
 mod workloads;
@@ -684,6 +686,7 @@ async fn resolve_unresolved_workloads(
     up_context: UpKubeContext,
     resolution: Resolution,
     source: &WorkloadSource,
+    printer: &Printer,
 ) -> Result<HashMap<UnresolvedTarget, ResolvedTarget>, UpError> {
     let unresolved = up_config.unresolved_targets(up_context.clone());
 
@@ -768,7 +771,7 @@ async fn resolve_unresolved_workloads(
         let resolved = match found {
             Some(path) => {
                 if resolution != Resolution::Quiet {
-                    println!("{name}: using {path}");
+                    printer.note(Some(name), &format!("using {path}"));
                 }
                 ResolvedTarget {
                     resolved: SpecifiedTarget {
@@ -1106,7 +1109,10 @@ fn save_target(
 ///
 /// A service with no `target.path` and no workload named after it gets a wizard to pick its
 /// target when `interactive` is set, and fails with [`UpError::NoInferredTarget`] otherwise.
-/// `source` says where those workloads are looked up.
+/// Set `interactive` only if the terminal can answer and [`Printer::can_prompt`] permits it.
+///
+/// `source` says where workloads are looked up. `printer` reports inferred targets and
+/// working-directory warnings in the run's output format.
 pub async fn resolve_services(
     up_config: UpConfig,
     config_path: &Path,
@@ -1114,6 +1120,7 @@ pub async fn resolve_services(
     key: &EnvKey,
     interactive: bool,
     source: &WorkloadSource,
+    printer: &Printer,
 ) -> Result<Vec<SubprocessCfg>, UpError> {
     let invocation_directory = std::env::current_dir()?;
     let config_directory = config_directory(config_path)?;
@@ -1121,11 +1128,14 @@ pub async fn resolve_services(
         let config_name = config_path.file_name().unwrap_or(config_path.as_os_str());
         for (service, config) in &up_config.services {
             if config.run.directory.is_none() {
-                println!(
-                    "{service}: no `run.directory` set, running from {} ({} is in {})",
-                    invocation_directory.display(),
-                    Path::new(config_name).display(),
-                    config_directory.display(),
+                printer.note(
+                    Some(service),
+                    &format!(
+                        "no `run.directory` set, running from {} ({} is in {})",
+                        invocation_directory.display(),
+                        Path::new(config_name).display(),
+                        config_directory.display(),
+                    ),
                 );
             }
         }
@@ -1147,6 +1157,7 @@ pub async fn resolve_services(
         up_context.clone(),
         resolution,
         source,
+        printer,
     )
     .await?;
 
@@ -1224,12 +1235,14 @@ pub async fn resolve_preview_services(
         });
     }
 
+    let printer = Printer::new(OutputFormat::Text);
     let mut resolved_targets = resolve_unresolved_workloads(
         &up_config,
         config_path,
         up_context.clone(),
         Resolution::Quiet,
         source,
+        &printer,
     )
     .await?;
 
@@ -1257,8 +1270,9 @@ pub async fn resolve_preview_services(
 /// [`UpConfig::select_services`] has checked that each is one of the services launched.
 ///
 /// Each session reports its progress in `simple` mode, or in `json` when `mirrord up`'s own
-/// [`MIRRORD_PROGRESS_ENV`] asks for it. An IDE then reads each session's steps as it reads a
-/// `mirrord exec` of its own, behind the service's prefix.
+/// [`MIRRORD_PROGRESS_ENV`] asks for it, or `printer` writes JSON. An IDE then reads each
+/// session's steps as it reads a `mirrord exec` of its own, behind the service's prefix, or as
+/// the service's `progress` events.
 ///
 /// Returns when the user stops the session, when one of the child sessions of a service that isn't
 /// task-driven exits, or when the watch of a task-driven service fails.
@@ -1268,12 +1282,17 @@ pub async fn launch(
     debug: &[String],
     ready: ReadyTracker,
     mut watches: HashMap<Arc<str>, TaskWatch>,
+    printer: Printer,
 ) -> Result<(), UpError> {
-    let line_mode = LineMode::from_env().unwrap_or(LineMode::Simple);
+    let output = printer.format();
+    let line_mode = match output {
+        OutputFormat::Json => LineMode::Json,
+        OutputFormat::Text => LineMode::from_env().unwrap_or(LineMode::Simple),
+    };
     let (task_driven, plain): (Vec<_>, Vec<_>) = service_configs
         .into_iter()
         .partition(|config| config.task_driven);
-    let commands = service_commands(plain, correlation_id, debug, line_mode)?;
+    let commands = service_commands(plain, correlation_id, debug, line_mode, output)?;
     let task_commands = task_driven
         .into_iter()
         .map(|config| {
@@ -1281,10 +1300,10 @@ pub async fn launch(
             let watch = watches
                 .remove(&config.service_name)
                 .expect("the caller of `launch` opens a watch for every task-driven service");
-            task_commands(config, correlation_id, watch, line_mode)
+            task_commands(config, correlation_id, watch, line_mode, output)
         })
         .collect::<Result<_, _>>()?;
-    process::run(commands, task_commands, ready).await
+    process::run(commands, task_commands, ready, printer).await
 }
 
 /// The `mirrord exec`/`mirrord container` command, and `run.pre_command`, of every service.
@@ -1294,13 +1313,13 @@ pub async fn launch(
 /// gets either, nor inherits them from `mirrord up`'s own environment, so it runs as usual whatever
 /// that holds: a pre-command builds without anything pausing.
 ///
-/// Every session reports its progress in `line_mode`. Must be called within a tokio runtime,
-/// which the ports register with.
+/// Must be called within a tokio runtime, which the ports register with.
 fn service_commands(
     service_configs: Vec<SubprocessCfg>,
     correlation_id: Uuid,
     debug: &[String],
     line_mode: LineMode,
+    output: OutputFormat,
 ) -> Result<Vec<process::ServiceCommands>, UpError> {
     service_configs
         .into_iter()
@@ -1337,6 +1356,7 @@ fn service_commands(
                 correlation_id,
                 dotnet_port.as_ref(),
                 line_mode,
+                output,
             )?;
 
             Ok(process::ServiceCommands {
@@ -1381,6 +1401,7 @@ fn task_commands(
     correlation_id: Uuid,
     watch: TaskWatch,
     line_mode: LineMode,
+    output: OutputFormat,
 ) -> Result<process::TaskServiceCommands, UpError> {
     let SubprocessCfg {
         mut config,
@@ -1410,6 +1431,7 @@ fn task_commands(
             correlation_id,
             None,
             line_mode,
+            output,
         )?;
         session.env(APPEND_REMOTE_ARGV_ENV, "1");
         Ok(session)
@@ -1425,6 +1447,9 @@ fn task_commands(
 }
 
 /// The `mirrord exec`/`mirrord container` child that runs `run.command` under `config`.
+///
+/// The session reports progress in `line_mode`; [`SESSION_OUTPUT_ENV`] asks it to report its
+/// final error in the run's output format.
 fn session_command(
     config: &LayerConfig,
     service_name: &str,
@@ -1432,6 +1457,7 @@ fn session_command(
     correlation_id: Uuid,
     dotnet_port: Option<&DiagnosticPort>,
     line_mode: LineMode,
+    output: OutputFormat,
 ) -> Result<Command, UpError> {
     let encoded_cfg = config.encode()?;
 
@@ -1443,6 +1469,10 @@ fn session_command(
         cmd.env_remove(MIRRORD_DEBUG_HOLD)
             .env_remove(MIRRORD_DEBUG_DOTNET_PORT);
     }
+    match output {
+        OutputFormat::Json => cmd.env(SESSION_OUTPUT_ENV, SESSION_OUTPUT_JSON),
+        OutputFormat::Text => cmd.env_remove(SESSION_OUTPUT_ENV),
+    };
     cmd.env(RESOLVED_CONFIG_ENV, encoded_cfg)
         .env(MIRRORD_PROGRESS_ENV, line_mode.as_str())
         .env(MIRRORD_UP_CORRELATION_ID_ENV, correlation_id.to_string())
@@ -1867,8 +1897,14 @@ services:
             .expect("assemble the services");
 
         let debug = ["worker".to_owned(), "api".to_owned()];
-        let mut commands = service_commands(service_configs, Uuid::nil(), &debug, LineMode::Simple)
-            .expect("build the commands");
+        let mut commands = service_commands(
+            service_configs,
+            Uuid::nil(),
+            &debug,
+            LineMode::Simple,
+            OutputFormat::Text,
+        )
+        .expect("build the commands");
         commands.sort_by(|a, b| a.name.cmp(&b.name));
         commands
     }
