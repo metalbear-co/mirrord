@@ -136,7 +136,7 @@ kube.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true
 # The `mirrord ui` server tests drive the router with `ServiceExt::oneshot`.
-tower = { workspace = true, features = ["util"] }
+tower.workspace = true
 tower-test.workspace = true
 # The tests of `preview sync` and `preview wake` script the operator's end of their websockets.
 tokio-tungstenite.workspace = true
