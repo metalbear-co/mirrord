@@ -1196,7 +1196,7 @@ async fn wait_until_started(
         let first_push_handled = match &mut activity {
             None => true,
             Some(activity) => {
-                let activity = *activity.borrow_and_update();
+                let activity = activity.borrow_and_update().clone();
                 deadline.on_activity(&activity);
                 match activity.first_push {
                     Some(first_push) if activity.handled >= Some(first_push) => {
@@ -1236,11 +1236,17 @@ async fn wait_until_started(
                 let logs = fetch_preview_logs_best_effort(client, session_namespace, session_name)
                     .await;
 
-                let paused = activity
+                let (paused, not_ready) = activity
                     .as_ref()
-                    .is_some_and(|activity| activity.borrow().paused);
+                    .map(|activity| {
+                        let activity = activity.borrow();
+                        (activity.paused, activity.not_ready.clone())
+                    })
+                    .unwrap_or_default();
                 let error = if paused {
                     CliError::PreviewSyncPaused { logs }
+                } else if let Some(reason) = not_ready {
+                    CliError::PreviewSyncNotReady { reason, logs }
                 } else {
                     CliError::PreviewTimeout { logs }
                 };
@@ -2537,17 +2543,21 @@ fn require_spec_resources_support(spec: &MirrordOperatorSpec) -> CliResult<()> {
 }
 
 /// Refuses a session with `sync` before the cluster changes when the operator `spec` lacks
-/// `PreviewCodeSync`, when the operator is a multicluster primary, or when a `local` isn't a
-/// directory. A multicluster preview runs a pod in each cluster, and only one pod at a time can
-/// write the code volume. [`sync::ServiceSync::of_service`] refuses the settings of the service
-/// that a sync preview can't run.
+/// `PreviewCodeSync`, when the operator is a multicluster primary that doesn't relay the sync to
+/// the cluster with the preview's pod (`PreviewCodeSyncMultiCluster`), or when a `local` isn't a
+/// directory. [`sync::ServiceSync::of_service`] refuses the settings of the service that a sync
+/// preview can't run.
 fn check_sync(sync: &sync::ServiceSync, spec: &MirrordOperatorSpec) -> CliResult<()> {
     spec.require_feature(NewOperatorFeature::PreviewCodeSync)?;
 
-    // Previews ignore `multi_cluster`, so every preview of a primary operator is multicluster.
-    if spec
-        .supported_features()
-        .contains(&NewOperatorFeature::MultiClusterPrimary)
+    // Previews ignore `multi_cluster`, so every preview of a primary operator is multicluster. A
+    // primary relays the sync to the cluster that runs the preview's pod only from the version
+    // that advertises it; an older one would take the sync and then refuse it as disabled.
+    let features = spec.supported_features();
+    if features.contains(&NewOperatorFeature::MultiClusterPrimary)
+        && features
+            .contains(&NewOperatorFeature::PreviewCodeSyncMultiCluster)
+            .not()
     {
         return Err(CliError::PreviewSyncMultiCluster);
     }
@@ -3628,14 +3638,21 @@ mod tests {
             "{error}"
         );
 
-        let primary = operator_with(&[
+        let old_primary = operator_with(&[
             NewOperatorFeature::PreviewCodeSync,
             NewOperatorFeature::MultiClusterPrimary,
         ]);
         assert!(matches!(
-            check_sync(&existing_dir, &primary),
+            check_sync(&existing_dir, &old_primary),
             Err(CliError::PreviewSyncMultiCluster)
         ));
+
+        let primary = operator_with(&[
+            NewOperatorFeature::PreviewCodeSync,
+            NewOperatorFeature::MultiClusterPrimary,
+            NewOperatorFeature::PreviewCodeSyncMultiCluster,
+        ]);
+        assert!(check_sync(&existing_dir, &primary).is_ok());
 
         assert!(matches!(
             check_sync(&sync(local.path().join("missing")), &supported),

@@ -33,9 +33,11 @@ use mirrord_sessions_manager_client::{
 use thiserror::Error;
 use tokio::{
     sync::oneshot::{self, error::TryRecvError},
-    task::JoinHandle,
+    task::{AbortHandle, JoinSet},
     time::{Instant, MissedTickBehavior},
 };
+
+use crate::output::Printer;
 
 /// The first pause between two attempts to open an owner connection, and the pause between two
 /// attempts to deliver an exit code.
@@ -71,7 +73,13 @@ impl TaskOwners {
     /// Starts opening the owner connection of the task on `replica`, pinned to that replica as
     /// the task's instance is. `name` is the instance's name, which prefixes what the connection
     /// prints.
-    pub(crate) fn open(&self, replica: &ReplicaId, name: Arc<str>) -> Owner {
+    pub(crate) fn open(
+        &self,
+        replica: &ReplicaId,
+        name: Arc<str>,
+        printer: Printer,
+        output: &mut JoinSet<()>,
+    ) -> Owner {
         let connect_info = SessionsManagerConnectInfo {
             scope: self.scope.clone(),
             user_session_id: self.user_session_id.clone(),
@@ -85,17 +93,17 @@ impl TaskOwners {
         };
         let (opened_tx, opened_rx) = oneshot::channel();
         let (exit_tx, exit_rx) = oneshot::channel();
-        let task = tokio::spawn(own(
-            connect_info,
-            self.transport.clone(),
-            name,
-            opened_tx,
-            exit_rx,
-        ));
+        let transport = self.transport.clone();
+        let (closed_tx, closed_rx) = oneshot::channel();
+        let task = output.spawn(async move {
+            own(connect_info, transport, name, printer, opened_tx, exit_rx).await;
+            drop(closed_tx);
+        });
 
         Owner {
             opened_rx: Some(opened_rx),
             exit_tx: Some(exit_tx),
+            closed_rx,
             task,
         }
     }
@@ -109,7 +117,9 @@ pub(crate) struct Owner {
     /// supervision --the exit code of the task's instance--> owner connection. [`None`] once
     /// sent. Dropped unsent, it ends the connection without a code.
     exit_tx: Option<oneshot::Sender<i32>>,
-    task: JoinHandle<()>,
+    /// Closes when the task stops reporting, including if it panics or is cancelled.
+    closed_rx: oneshot::Receiver<()>,
+    task: AbortHandle,
 }
 
 impl Owner {
@@ -150,14 +160,15 @@ impl Owner {
         self.exit_tx.is_some() && self.task.is_finished()
     }
 
-    /// Drops the connection without a code, for a task that is gone or was withdrawn.
-    pub(crate) fn abort(self) {
-        self.task.abort();
-    }
-
     /// Waits until the connection sent its code and closed, or gave up.
-    pub(crate) async fn closed(self) {
-        let _ = self.task.await;
+    pub(crate) async fn closed(mut self) {
+        let _ = (&mut self.closed_rx).await;
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 
@@ -234,15 +245,19 @@ async fn own(
     connect_info: SessionsManagerConnectInfo,
     transport: OperatorTransport,
     name: Arc<str>,
+    printer: Printer,
     opened_tx: oneshot::Sender<()>,
     mut exit_rx: oneshot::Receiver<i32>,
 ) {
     let client = match IntproxyClient::with_transport(connect_info, transport) {
         Ok(client) => client,
         Err(error) => {
-            eprintln!(
-                "{name}: failed to connect to the task, so nothing starts for it, and the task \
-                 ends as lost: {error}"
+            printer.warn(
+                &name,
+                &format!(
+                    "failed to connect to the task, so nothing starts for it, and the task \
+                     ends as lost: {error}"
+                ),
             );
             return;
         }
@@ -250,9 +265,12 @@ async fn own(
     let link = match open(&client, Instant::now() + LOST_SESSION_GRACE).await {
         Ok(link) => link,
         Err(error) => {
-            eprintln!(
-                "{name}: failed to connect to the task, so nothing starts for it, and the task \
-                 ends as lost: {error}"
+            printer.warn(
+                &name,
+                &format!(
+                    "failed to connect to the task, so nothing starts for it, and the task \
+                     ends as lost: {error}"
+                ),
             );
             return;
         }
@@ -267,29 +285,33 @@ async fn own(
             tokio::select! {
                 code = &mut exit_rx => {
                     if let Ok(code) = code {
-                        deliver(None, code, &client, &name).await;
+                        deliver(None, code, &client, &name, &printer).await;
                     }
                     return;
                 }
                 reopened = open(&client, dropped_at + LOST_SESSION_GRACE) => match reopened {
                     Ok(reopened) => {
-                        println!("{name}: reconnected to the task");
+                        printer.note(Some(&name), "reconnected to the task");
                         link = Some(reopened);
                         continue;
                     }
                     Err(error) if error.is_gone() => {
-                        eprintln!(
-                            "{name}: the task was lost, as the operator says it is gone, so its \
-                             local process, if it started, is stopped"
+                        printer.warn(
+                            &name,
+                            "the task was lost, as the operator says it is gone, so its local \
+                             process, if it started, is stopped",
                         );
                         return;
                     }
                     Err(error) => {
-                        eprintln!(
-                            "{name}: the task was lost, as the connection to it didn't come back \
-                             within {} seconds, so its local process, if it started, is \
-                             stopped: {error}",
-                            LOST_SESSION_GRACE.as_secs()
+                        printer.warn(
+                            &name,
+                            &format!(
+                                "the task was lost, as the connection to it didn't come back \
+                                 within {} seconds, so its local process, if it started, is \
+                                 stopped: {error}",
+                                LOST_SESSION_GRACE.as_secs()
+                            ),
                         );
                         return;
                     }
@@ -298,12 +320,12 @@ async fn own(
         };
         match keep_alive(current, &mut exit_rx).await {
             Event::Dropped(reason) => {
-                eprintln!("{name}: {reason}, reconnecting");
+                printer.warn(&name, &format!("{reason}, reconnecting"));
                 link = None;
                 dropped_at = Instant::now();
             }
             Event::Exit(code) => {
-                deliver(link.take(), code, &client, &name).await;
+                deliver(link.take(), code, &client, &name, &printer).await;
                 return;
             }
             Event::Withdrawn => return,
@@ -357,6 +379,7 @@ async fn deliver(
     code: i32,
     client: &IntproxyClient<OperatorTransport>,
     name: &str,
+    printer: &Printer,
 ) {
     let deadline = Instant::now() + LOST_SESSION_GRACE;
     loop {
@@ -365,7 +388,10 @@ async fn deliver(
             None => match open(client, deadline).await {
                 Ok(opened) => opened,
                 Err(error) => {
-                    eprintln!("{name}: failed to report the exit code to the task: {error}");
+                    printer.warn(
+                        name,
+                        &format!("failed to report the exit code to the task: {error}"),
+                    );
                     return;
                 }
             },
@@ -375,10 +401,16 @@ async fn deliver(
             Err(error) => error,
         };
         if Instant::now() + OPEN_RETRY_DELAY >= deadline {
-            eprintln!("{name}: failed to report the exit code to the task: {error}");
+            printer.warn(
+                name,
+                &format!("failed to report the exit code to the task: {error}"),
+            );
             return;
         }
-        eprintln!("{name}: failed to report the exit code to the task, retrying: {error}");
+        printer.warn(
+            name,
+            &format!("failed to report the exit code to the task, retrying: {error}"),
+        );
         tokio::time::sleep(OPEN_RETRY_DELAY).await;
     }
 }
