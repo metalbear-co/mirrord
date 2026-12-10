@@ -1,5 +1,5 @@
 use std::{
-    any::{type_name, TypeId},
+    any::{TypeId, type_name},
     fmt::Debug,
 };
 
@@ -7,12 +7,12 @@ use futures::FutureExt;
 use futures_util::future::BoxFuture;
 use k8s_openapi::{ClusterResourceScope, NamespaceResourceScope};
 use kube::{
-    api::{ApiResource, DeleteParams, DynamicObject, PostParams},
     Api, Config, Error, Resource,
+    api::{ApiResource, DeleteParams, DynamicObject, PostParams},
 };
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 
-use crate::utils::{origin_labels, KubeClient};
+use crate::utils::{KubeClient, origin_labels};
 
 /// RAII-style guard for deleting kube resources after tests.
 /// This guard deletes the kube resource when dropped.
