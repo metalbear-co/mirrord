@@ -191,6 +191,8 @@ Both flows make their keys from the name of the source branch. Commit this scrip
 #!/bin/sh
 # Prints the mirrord key for a branch name: lowercase letters, digits, and dashes from the first 31 characters, then a dash and 8 characters of the SHA-1 hash of the full name.
 NAME=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]/-/g' | cut -c1-31 | sed 's/^-*//; s/-*$//')
+# A key must not start with a dash. Use "branch" when the name has no letters or digits.
+[ -n "$NAME" ] || NAME=branch
 HASH=$(printf '%s' "$1" | sha1sum | cut -c1-8)
 printf '%s-%s\n' "$NAME" "$HASH"
 ```
@@ -336,7 +338,7 @@ If the operator runs with `namespaced: true`, add the Argo CD namespace to `allo
 
 While an Application is paused, Argo CD does not sync it. Changes in Git for that Application wait until the session ends.
 
-If an ApplicationSet generates the staging Application, the ApplicationSet controller puts `syncPolicy` back to the value in its template. Tell the controller to ignore that field:
+If an ApplicationSet generates the staging Application, the ApplicationSet controller puts `syncPolicy` back to the value in its template. It also removes annotations that are not in its template. The operator keeps the state of the pause in two annotations on the Application. Without them, the operator cannot resume automated sync. Tell the controller to ignore `syncPolicy` and to keep the two annotations:
 
 ```yaml
 apiVersion: argoproj.io/v1alpha1
@@ -345,6 +347,10 @@ metadata:
   name: staging
   namespace: argocd
 spec:
+  preservedFields:
+    annotations:
+      - operator.metalbear.co/suspended_by
+      - operator.metalbear.co/stashed_automated
   ignoreApplicationDifferences:
     - jsonPointers:
         - /spec/syncPolicy
@@ -567,7 +573,7 @@ spec:
         helm:
           parameters:
             - name: key
-              value: '{{ printf "%s-%s" (regexReplaceAll "[^a-z0-9]" (lower .branch) "-" | trunc 31 | trimAll "-") (sha1sum .branch | trunc 8) }}'
+              value: '{{ printf "%s-%s" (regexReplaceAll "[^a-z0-9]" (lower .branch) "-" | trunc 31 | trimAll "-" | default "branch") (sha1sum .branch | trunc 8) }}'
             - name: image
               value: 'ghcr.io/my-org/orders:preview-pr-{{.number}}-{{.head_short_sha}}'
       destination:
@@ -680,7 +686,7 @@ Push the preview image to the registry and repository that `deployment/orders` a
 
 | Symptom | Cause and fix |
 |---------|---------------|
-| The target scales back up during a `scale_down` session | Argo CD self-heal set `spec.replicas` back. Set `operator.applicationPauseAutoSync: true`. If an ApplicationSet generates the Application, add `ignoreApplicationDifferences` for `/spec/syncPolicy`. |
+| The target scales back up during a `scale_down` session | Argo CD self-heal set `spec.replicas` back. Set `operator.applicationPauseAutoSync: true`. If an ApplicationSet generates the Application, add `ignoreApplicationDifferences` for `/spec/syncPolicy`, and keep the operator annotations with `preservedFields`. |
 | The operator log says that it is not allowed to list Argo CD applications | The operator has no RBAC on `applications.argoproj.io`. Upgrade the chart with `operator.applicationPauseAutoSync: true`. With `namespaced: true`, add the Argo CD namespace to `allowedNamespaces`. |
 | The start Job log shows `ErrImagePull` for the preview pod | The image is not in the registry yet, or the cluster cannot pull it. Check the tag (8 characters of the head SHA). Push to the repository the target pulls from. The sync `retry` runs the Job again for at least 12 minutes. After that, run `argocd app sync`. |
 | A new commit does not start a new preview | The Application did not become OutOfSync. Check that the ConfigMap holds the image tag, and that the generator sees the new `head_sha`. Without webhooks, wait for `requeueAfterSeconds`. If the Application is OutOfSync, a sync of the earlier commit can still be in retry. Wait for it to end, or stop it with `argocd app terminate-op orders-pr-<number>`. |

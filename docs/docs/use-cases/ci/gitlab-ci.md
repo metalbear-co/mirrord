@@ -262,6 +262,8 @@ variables:
 .branch-key:
   script:
     - BRANCH_NAME=$(printf '%s' "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]/-/g' | cut -c1-31 | sed 's/^-*//; s/-*$//')
+    # A key must not start with a dash. Use "branch" when the name has no letters or digits.
+    - test -n "$BRANCH_NAME" || BRANCH_NAME=branch
     - export BRANCH_KEY="${BRANCH_NAME}-$(printf '%s' "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" | sha1sum | cut -c1-8)"
 
 mr-staging-tests:

@@ -194,6 +194,8 @@ The pipelines make their keys from the name of the source branch. Commit this sc
 #!/bin/sh
 # Prints the mirrord key for a branch name: lowercase letters, digits, and dashes from the first 31 characters, then a dash and 8 characters of the SHA-1 hash of the full name.
 NAME=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]/-/g' | cut -c1-31 | sed 's/^-*//; s/-*$//')
+# A key must not start with a dash. Use "branch" when the name has no letters or digits.
+[ -n "$NAME" ] || NAME=branch
 HASH=$(printf '%s' "$1" | sha1sum | cut -c1-8)
 printf '%s-%s\n' "$NAME" "$HASH"
 ```
@@ -320,7 +322,7 @@ Read these points before you change the `Jenkinsfile`:
 
 - **`when { changeRequest() }`** runs the stage only for pull request builds. The GitHub Branch Source sets `CHANGE_ID` to the pull request number and `CHANGE_BRANCH` to the source branch for these builds.
 - **The service runs in the background.** `mirrord ci start` starts the service in the background and returns. Run the tests in the same `sh` step, as the example does. The `post` block runs `mirrord ci stop`, which stops the service and the session. See [Spawning processes from build](https://www.jenkins.io/doc/book/managing/spawning-processes/).
-- **The Go build.** mirrord loads into the service with the dynamic linker. Without a C compiler, Go makes a static binary, and mirrord cannot load into it. Then the service starts, the wait loop passes, and the tests get responses from the deployed service. Thus the build passes but tests nothing. See [mirrord has no effect](../../troubleshooting/common-issues.md).
+- **The Go build.** mirrord loads into the service with the dynamic linker, so the service must be a dynamic binary. `CGO_ENABLED=1` makes Go link the service dynamically. Without a C compiler on the agent, this build fails. If you remove `CGO_ENABLED=1` and the agent has no C compiler, Go makes a static binary. mirrord cannot load into it, so the build passes but tests nothing. See [mirrord has no effect](../../troubleshooting/common-issues.md).
 - **The wait loop.** `mirrord ci start` returns before the service listens. Until the service listens, the deployed service answers the requests with the header. mirrord steals the port when the service starts to listen, so the loop waits until the service answers on the agent, at `localhost:8080`. The last `curl` fails the build if the service did not start. Use the port and the health path of your service.
 - **`TMPDIR="$WORKSPACE_TMP"`.** `mirrord ci start` keeps the process IDs of the session in a file in the temporary directory, and `mirrord ci stop` reads that file. Two builds on the same agent share `/tmp` by default, so one `mirrord ci stop` stops the sessions of both builds. `WORKSPACE_TMP` is a temporary directory for each workspace. The two builds also share the ports of the agent. If the port of the service is in use, mirrord binds the service of the second build to a random port, and does not fail. The wait loop of the second build then gets an answer from the service of the first build, so it does not show a problem. Use agents with one executor, or a container agent for each build.
 - **`post { always { ... } }`** runs `mirrord ci stop` when the tests pass, fail, or the build is aborted.
