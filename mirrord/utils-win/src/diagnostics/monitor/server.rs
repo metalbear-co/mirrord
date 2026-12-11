@@ -19,7 +19,7 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use mirrord_str_win::string_to_u16_buffer;
@@ -71,10 +71,13 @@ use super::{
     STEM_PREFIX, is_log_name, read_message, read_reason,
     vendor_scan::{self, ModuleReport, VendorLine, VendorScanner},
 };
-use crate::diagnostics::{
-    dump::{self, DumpError},
-    handle::OwnedHandle,
-    report::{self, CrashReport, Dump, Incident, LogWriter, Outcome, ProcessNode, SessionLog},
+use crate::{
+    diagnostics::{
+        dump::{self, DumpError},
+        handle::OwnedHandle,
+        report::{self, CrashReport, Dump, Incident, LogWriter, Outcome, ProcessNode, SessionLog},
+    },
+    layer_log,
 };
 
 /// The monitor's output policy: where artifacts go and what dumps to capture.
@@ -1489,6 +1492,7 @@ fn watch_root(root_pid: u32, session: Arc<Session>) {
     // report pending makes that final: a report that arrives later is refused rather than written
     // into a directory being removed.
     std::thread::sleep(Duration::from_millis(750));
+    let relay = wait_for_relay_drain(&session.config.dump_directory, RELAY_DRAIN_DEADLINE);
     let (crashed, incidents, logs, session_id) = {
         // Every wake, a poisoned one included, checks the count again before the session closes.
         let mut registry = session.lock();
@@ -1518,11 +1522,16 @@ fn watch_root(root_pid: u32, session: Arc<Session>) {
             logs: &logs,
             session_id: &session_id,
         });
-    } else if config.ephemeral {
+    } else if config.ephemeral && relay == RelayDrain::Done {
         // The registry holds every registered log open. Let go of them first, so nothing of the
         // monitor's own is in use inside the directory.
         session.lock().nodes.clear();
         let _ = std::fs::remove_dir_all(&config.dump_directory);
+    } else if config.ephemeral {
+        tracing::warn!(
+            directory = %config.dump_directory.display(),
+            "crash monitor: the CLI never finished showing the layer logs, so the session's folder stays"
+        );
     }
 
     tracing::info!(
@@ -1532,9 +1541,43 @@ fn watch_root(root_pid: u32, session: Arc<Session>) {
     std::process::exit(0);
 }
 
+/// How long the monitor waits for the CLI's relay to finish reading the session's layer logs.
+const RELAY_DRAIN_DEADLINE: Duration = Duration::from_secs(10);
+
+/// How often [`wait_for_relay_drain`] looks again.
+const RELAY_DRAIN_POLL: Duration = Duration::from_millis(50);
+
+/// Whether the CLI's relay finished with the session's layer logs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RelayDrain {
+    /// No relay marker is left in the folder: none ran, or it drained.
+    Done,
+    /// A marker is still there at the deadline: the CLI ended without draining.
+    TimedOut,
+}
+
+/// Waits until no relay is reading layer logs in `directory`, or `deadline` has passed.
+///
+/// The launching CLI shows the user the layer's lines from its log files, and drains them once
+/// the program exits (see `crate::layer_log::relay_marker_name`). A folder removed before
+/// that would lose the last lines, the final error among them. A CLI that ended abruptly leaves
+/// its marker, and its folder is then kept rather than removed. See #5503.
+fn wait_for_relay_drain(directory: &Path, deadline: Duration) -> RelayDrain {
+    let give_up = Instant::now() + deadline;
+    loop {
+        if !layer_log::relay_running(directory) {
+            return RelayDrain::Done;
+        }
+        if Instant::now() >= give_up {
+            return RelayDrain::TimedOut;
+        }
+        std::thread::sleep(RELAY_DRAIN_POLL);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::{net::TcpListener, time::Instant};
+    use std::net::TcpListener;
 
     use winapi::{
         shared::{
@@ -1977,6 +2020,27 @@ mod tests {
 
     /// A log is bundled into the session archive, so only a layer log that is a file in the
     /// session's log directory is opened.
+    /// The monitor leaves a session's folder alone while the CLI's relay still reads it, and
+    /// removes it once the relay drained: its marker is the signal, not a fixed wait.
+    #[test]
+    fn the_folder_waits_for_the_relay_to_drain() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let session = crate::layer_log::SessionId::generate();
+        let marker = directory.path().join(layer_log::relay_marker_name(session));
+        File::create(&marker).expect("the relay's marker");
+
+        let while_running = wait_for_relay_drain(directory.path(), Duration::ZERO);
+        std::fs::remove_file(&marker).expect("the relay drained");
+        let once_drained = wait_for_relay_drain(directory.path(), Duration::ZERO);
+
+        assert_eq!(
+            while_running,
+            RelayDrain::TimedOut,
+            "a relay still reading keeps the folder"
+        );
+        assert_eq!(once_drained, RelayDrain::Done);
+    }
+
     #[test]
     fn only_layer_logs_in_the_session_are_opened() {
         let session = SessionDir::new("log-names");

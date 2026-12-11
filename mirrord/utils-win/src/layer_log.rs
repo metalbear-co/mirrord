@@ -17,7 +17,7 @@
 
 use std::{
     cell::UnsafeCell,
-    fmt::{self, Write as _},
+    fmt,
     fs::{File, OpenOptions},
     io::{self, Write as _},
     path::{Path, PathBuf},
@@ -404,11 +404,15 @@ pub fn write_notice(message: fmt::Arguments<'_>) {
 pub fn write_header(relay: Relay) {
     let mut storage = [0u8; 128];
     let mut line = FixedBuf::new(&mut storage);
-    if line_start(&mut line, HEADER_LEVEL).is_ok()
-        && writeln!(line, "mirrord layer log, relay={}", relay.as_str()).is_ok()
-    {
+    if format_header(&mut line, relay).is_ok() {
         write(line.filled());
     }
+}
+
+/// Formats the header line [`write_header`] writes, which [`Relay::from_header`] reads back.
+pub fn format_header(out: &mut impl fmt::Write, relay: Relay) -> fmt::Result {
+    line_start(out, HEADER_LEVEL)?;
+    writeln!(out, "{HEADER_TEXT}{}", relay.as_str())
 }
 
 /// The columns every line of a layer log starts with: the OS thread id, the UTC time with
@@ -530,6 +534,73 @@ pub fn ring_contents() -> Vec<u8> {
     RING.contents()
 }
 
+/// What a layer log's header line says after its level column, before the [`Relay`] value.
+const HEADER_TEXT: &str = "mirrord layer log, relay=";
+
+impl Relay {
+    /// Reads the value [`write_header`] wrote, from the header line's message.
+    pub fn from_header(message: &str) -> Option<Self> {
+        match message.strip_prefix(HEADER_TEXT)? {
+            "notices" => Some(Self::Notices),
+            "everything" => Some(Self::Everything),
+            _ => None,
+        }
+    }
+}
+
+/// One layer log line, read back into its columns: `tid( 1234) <time> <level> <message>`.
+///
+/// Trace events, notices and the header all share these columns (see [`format_notice`]). A line
+/// that doesn't start with them continues the line before it: an event whose own text held a
+/// line break.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LogLine<'a> {
+    /// The line from its time on, as written: what the CLI shows the user.
+    pub text: &'a str,
+    /// The UTC time it was written, as `2026-12-10T12:00:00.123456Z`.
+    pub time: &'a str,
+    /// ` INFO`, `DEBUG` and the rest, or [`NOTICE_LEVEL`], or [`HEADER_LEVEL`], trimmed.
+    pub level: &'a str,
+    pub message: &'a str,
+}
+
+impl<'a> LogLine<'a> {
+    pub fn parse(line: &'a str) -> Option<Self> {
+        let rest = line.strip_prefix("tid(")?;
+        let (_, text) = rest.split_once(") ")?;
+        let (time, rest) = text.split_once(' ')?;
+        let rest = rest.trim_start();
+        let (level, message) = rest.split_once(' ').unwrap_or((rest, ""));
+        Some(Self {
+            text,
+            time,
+            level,
+            message,
+        })
+    }
+}
+
+/// The marker a relay keeps in a log folder while it may still read its session's logs, and
+/// removes once it has drained them. The crash monitor removes a session's folder only once no
+/// marker is left (see `diagnostics::monitor`).
+pub fn relay_marker_name(session: SessionId) -> String {
+    format!("{RELAY_MARKER_PREFIX}{session}{RELAY_MARKER_SUFFIX}")
+}
+
+const RELAY_MARKER_PREFIX: &str = "mirrord-relay_";
+const RELAY_MARKER_SUFFIX: &str = ".running";
+
+/// Whether a relay is still reading layer logs in `directory`, by its marker.
+pub fn relay_running(directory: &Path) -> bool {
+    std::fs::read_dir(directory).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry.file_name().to_str().is_some_and(|name| {
+                name.starts_with(RELAY_MARKER_PREFIX) && name.ends_with(RELAY_MARKER_SUFFIX)
+            })
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
@@ -613,6 +684,49 @@ mod tests {
             "first\n",
             "the first process's log is untouched"
         );
+    }
+
+    /// What the layer writes reads back into its columns, the way the CLI's relay reads it.
+    #[rstest]
+    // A notice: shown to the user whatever `MIRRORD_LOG` says.
+    #[case::notice(Line::Notice, NOTICE_LEVEL, "the port warning")]
+    // The header: which lines the relay may show.
+    #[case::header(Line::Header, HEADER_LEVEL, "mirrord layer log, relay=everything")]
+    fn a_written_line_reads_back_into_its_columns(
+        #[case] kind: Line,
+        #[case] level: &str,
+        #[case] message: &str,
+    ) {
+        let mut text = String::new();
+        match kind {
+            Line::Notice => format_notice(&mut text, format_args!("{message}")),
+            Line::Header => format_header(&mut text, Relay::Everything),
+        }
+        .expect("format a line");
+
+        let line = LogLine::parse(text.trim_end()).expect("a layer log line");
+
+        assert_eq!((line.level, line.message), (level, message), "{text}");
+        assert!(line.time.ends_with('Z'), "a UTC time: {}", line.time);
+    }
+
+    /// The header reads back into the relay value it was written with.
+    #[rstest]
+    #[case::notices(Relay::Notices)]
+    #[case::everything(Relay::Everything)]
+    fn a_header_reads_back_as_written(#[case] relay: Relay) {
+        let mut text = String::new();
+        format_header(&mut text, relay).expect("format the header");
+        let line = LogLine::parse(text.trim_end()).expect("a layer log line");
+
+        assert_eq!(Relay::from_header(line.message), Some(relay));
+    }
+
+    /// A line the layer writes: a notice, or the header.
+    #[derive(Clone, Copy, Debug)]
+    enum Line {
+        Notice,
+        Header,
     }
 
     /// The ring keeps the newest bytes once it has gone round, oldest first.
