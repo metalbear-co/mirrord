@@ -230,7 +230,7 @@ pub(super) enum Commands {
     ///
     /// Reads the `CompanyName` of each module file the monitor sends, so the session's crash
     /// bundles name the security products loaded in its processes. It does in its own process
-    /// what used to run inside the app, where some EDR possibly crashed it.
+    /// what used to run inside the app, where some EDR possibly crashed it. See #5500.
     #[cfg(windows)]
     #[command(hide = true, name = "vendor-scan")]
     VendorScan,

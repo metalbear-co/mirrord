@@ -15,7 +15,7 @@
 //!
 //! The layer never reads a module file's version resource itself. Some EDR possibly crashed an
 //! app while the layer called `GetFileVersionInfoSizeW`, `GetFileVersionInfoW` and
-//! `VerQueryValueW` in it, so the monitor's helper process does those reads.
+//! `VerQueryValueW` in it, so the monitor's helper process does those reads. See #5500.
 
 use std::{fmt::Write as _, net::SocketAddr, path::Path};
 
@@ -238,7 +238,7 @@ pub fn log_process_context() {
     };
     // Paths, not company names: the version-resource reads run in the monitor's helper, never in
     // the app. The NT path names the very file mapped here, whatever drive letters or WoW64
-    // redirection the helper would see.
+    // redirection the helper would see. See #5500.
     let modules = table
         .entries()
         .iter()

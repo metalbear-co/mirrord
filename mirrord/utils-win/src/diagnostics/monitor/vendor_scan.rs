@@ -10,6 +10,7 @@
 //! The version resource is read in the helper, never in the app: some EDR possibly crashed an app
 //! when the layer called `GetFileVersionInfoSizeW`, `GetFileVersionInfoW` and `VerQueryValueW`
 //! inside it, while the EDR's own DLLs were loading. A helper that crashes costs one log line.
+//! See #5500.
 //!
 //! This module owns the helper's wire format and the monitor's side of the scan. The helper's
 //! file reads live in the CLI, so the layer, which links this crate, never links them.

@@ -331,7 +331,7 @@ impl ModuleTable {
 /// It names the exact file the process mapped, with no drive letter and no WoW64 redirection in
 /// the way, so another process can open the same file through `\\?\GLOBALROOT`. That is how the
 /// vendor scan reads a module's version resource outside the app. The call asks the memory manager
-/// for the section's name, and opens no file.
+/// for the section's name, and opens no file. See #5500.
 ///
 /// # Returns
 ///

@@ -8,7 +8,7 @@
 //! These reads used to run inside the app, in the layer. Some EDR possibly crashed an app there,
 //! on these exact calls, so they run in this throwaway process instead: if it crashes, the scan
 //! costs one log line. This file is the only place mirrord calls the version APIs, and the layer
-//! never links it.
+//! never links it. See #5500.
 
 use std::io;
 
@@ -28,6 +28,7 @@ use crate::error::{CliError, CliResult};
 ///
 /// The NT path names the exact file the app mapped, with no drive letter and no WoW64 redirection
 /// in the way. Without the prefix, `GetFileVersionInfoSizeW` fails with "file not found".
+/// See #5500.
 const GLOBALROOT_PREFIX: &str = r"\\?\GLOBALROOT";
 
 /// Answers the monitor's paths until it closes the pipe.
