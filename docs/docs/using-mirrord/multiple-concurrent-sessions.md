@@ -268,7 +268,7 @@ A task-driven service:
 * can't be named by `mirrord up --debug`;
 * is refused by `mirrord preview up` and `mirrord preview sync`.
 
-Only filters in the service's own `target` make it task-driven. A filter set only through `config_patch` runs one session, which attaches to one matching task, as `mirrord exec` does. See [AWS Batch](beyond-kubernetes/aws-batch.md#selecting-jobs-by-their-tags) for how the filters match.
+Only filters in the service's own `target` make it task-driven. A filter set only through `config_patch` runs one session, which attaches as `mirrord exec` does ([Attaching to a job](beyond-kubernetes/aws-batch.md#attaching-to-a-job)). See [AWS Batch](beyond-kubernetes/aws-batch.md#selecting-jobs-by-their-tags) for how the filters match.
 
 ### Context
 
