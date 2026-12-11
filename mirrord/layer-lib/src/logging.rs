@@ -58,9 +58,16 @@ use tracing_subscriber::{
 #[cfg(windows)]
 use {
     crate::detour::LastErrorGuard,
+    mirrord_utils_win::{
+        internal_thread::InternalGuard,
+        layer_log::{self, LaunchIdentity, LogName, Relay},
+    },
     std::{
         any::TypeId,
         panic::{AssertUnwindSafe, PanicHookInfo, catch_unwind},
+        sync::{Arc, Condvar, Mutex},
+        thread,
+        time::Duration,
     },
     tracing::{Dispatch, Event, Metadata, Subscriber, span, subscriber::Interest},
     tracing_subscriber::{
@@ -73,7 +80,6 @@ use {
         layer::{Context, Filter},
         registry::LookupSpan,
     },
-    mirrord_utils_win::layer_log::{self, LaunchIdentity, LogName, Relay},
     winapi::um::processthreadsapi::GetCurrentThreadId,
 };
 #[cfg(not(windows))]
@@ -605,17 +611,113 @@ pub fn init_tracing() {
 /// whatever thread logs next, often inside a hook, where opening a file and installing a
 /// subscriber is not safe. It reports once through [`report_notice`] and drops the logs that
 /// follow.
+///
+/// On Windows it connects the logger [`init_tracing_sinks`] installed, which has kept every
+/// record since `DllMain`, and returns once the console has them all. The unix layer connects on
+/// the application's own thread, in `layer_start`, so it sends plain records and never waits for
+/// the console to accept their time and pid (see `mirrord_console::protocol::RecordContext`).
 pub fn init_console_logger() {
     let Ok(console_addr) = std::env::var(MIRRORD_CONSOLE_ADDR) else {
         return;
     };
 
-    if let Err(error) = mirrord_console::init_logger(&console_addr, report_notice) {
+    #[cfg(windows)]
+    let connected = mirrord_console::connect_early_logger(&console_addr);
+    #[cfg(not(windows))]
+    let connected = mirrord_console::init_logger(&console_addr, report_notice);
+
+    if let Err(error) = connected {
         report_notice(format_args!(
             "mirrord-layer failed to connect to mirrord-console at {console_addr} (error: \
              {error}), logging to its own sinks instead"
         ));
-        install_sinks();
+        // On Windows the early console logger keeps the `log` slot, and drops what reaches it.
+        let log_slot = if cfg!(windows) {
+            LogSlot::HeldByConsole
+        } else {
+            LogSlot::Free
+        };
+        install_sinks(log_slot);
+    }
+}
+
+/// Whether `MIRRORD_CONSOLE_ADDR` asks for the layer's logs to go to mirrord-console.
+pub fn console_requested() -> bool {
+    std::env::var(MIRRORD_CONSOLE_ADDR).is_ok()
+}
+
+/// Longest wait in [`start_console_logger`] for mirrord-console before the layer reports ready.
+///
+/// Until the console logger has sent the records it kept, the lines logged meanwhile wait in
+/// memory too, and a process that exits sooner loses them all. Waiting for that replay means
+/// every later line is sent on the thread that logs it, so a short-lived process keeps its lines.
+///
+/// A reachable console takes about a millisecond, or the logger's context offer (50 ms) for a
+/// console that predates it. The layer used to wait for the whole TCP connect at this point, so
+/// this bound only ever shortens the wait, for a console that is slow or unreachable.
+#[cfg(windows)]
+const CONSOLE_START_WAIT: Duration = Duration::from_millis(100);
+
+/// What [`start_console_logger`] left behind when it returned.
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleStart {
+    /// `MIRRORD_CONSOLE_ADDR` is not set: no thread was started, and nothing waited.
+    NotRequested,
+    /// The console has every kept record, or could not be reached and the layer's own sinks took
+    /// over.
+    Settled,
+    /// Still connecting after [`CONSOLE_START_WAIT`]; it goes on in the background.
+    StillConnecting,
+}
+
+/// Connects the mirrord-console logger on a thread of its own, and waits up to
+/// [`CONSOLE_START_WAIT`] for it, when `MIRRORD_CONSOLE_ADDR` is set.
+///
+/// Runs on the Windows layer's startup worker, before it reports the layer ready, and never
+/// inside `DllMain`. The thread is internal, so its socket bypasses the hooks. The wait uses a
+/// `Condvar`, which needs no thread handle (see the warning at the top of this module).
+///
+/// # Returns
+///
+/// How far the console logger got, see [`ConsoleStart`].
+#[cfg(windows)]
+pub fn start_console_logger() -> ConsoleStart {
+    if !console_requested() {
+        return ConsoleStart::NotRequested;
+    }
+
+    // Console thread --whether the console logger settled--> this thread.
+    let settled = Arc::new((Mutex::new(false), Condvar::new()));
+    let spawned = {
+        let settled = settled.clone();
+        thread::Builder::new().spawn(move || {
+            let _internal = InternalGuard::enter();
+            init_console_logger();
+
+            let (done, done_changed) = &*settled;
+            if let Ok(mut done) = done.lock() {
+                *done = true;
+                done_changed.notify_all();
+            }
+        })
+    };
+
+    // With no thread of its own, this thread connects it: readiness waits, nothing is lost.
+    if spawned.is_err() {
+        init_console_logger();
+        return ConsoleStart::Settled;
+    }
+
+    let (done, done_changed) = &*settled;
+    let waited = done.lock().ok().and_then(|done| {
+        done_changed
+            .wait_timeout_while(done, CONSOLE_START_WAIT, |done| !*done)
+            .ok()
+    });
+    match waited {
+        Some((_, timeout)) if !timeout.timed_out() => ConsoleStart::Settled,
+        _ => ConsoleStart::StillConnecting,
     }
 }
 
@@ -627,26 +729,50 @@ pub fn init_console_logger() {
 /// With `MIRRORD_CONSOLE_ADDR` set it installs no subscriber, and the console owns logging from
 /// [`init_console_logger`] on. A subscriber here would stop `tracing` from forwarding to the
 /// console's `log` logger, and installing it also claims the global `log` logger slot, so the
-/// console could not attach at all. Events from before the console attaches are dropped.
+/// console could not attach at all.
 ///
-/// On Windows the layer log is opened in console mode too: notices, panic messages and crash
-/// stubs go there whoever owns the trace events.
+/// On Windows it installs the console's logger here instead, unconnected, so that the events of
+/// `DllMain` (the layer's configuration, its hooks) wait in memory for [`init_console_logger`]
+/// rather than being dropped. The layer log is opened in console mode too: notices, panic
+/// messages and crash stubs go there whoever owns the trace events.
 pub fn init_tracing_sinks() {
     #[cfg(windows)]
     open_layer_log();
 
-    if std::env::var(MIRRORD_CONSOLE_ADDR).is_ok() {
+    if console_requested() {
+        // `dll_attach` and `initialize_layer_sync` both get here; the logger goes in once.
+        #[cfg(windows)]
+        {
+            static EARLY_CONSOLE: AtomicBool = AtomicBool::new(false);
+            if !EARLY_CONSOLE.swap(true, Ordering::AcqRel)
+                && let Err(error) = mirrord_console::init_early_logger(report_notice)
+            {
+                report_notice(format_args!(
+                    "mirrord-layer could not keep its early logs for mirrord-console (error: \
+                     {error})"
+                ));
+            }
+        }
         return;
     }
 
-    install_sinks();
+    install_sinks(LogSlot::Free);
+}
+
+/// Who holds the `log` crate's one global logger when [`install_sinks`] runs.
+#[derive(Clone, Copy)]
+enum LogSlot {
+    /// Nobody: the subscriber takes it, so the `log` records of dependencies reach the sinks.
+    Free,
+    /// An early console logger that could not connect.
+    HeldByConsole,
 }
 
 /// Opens the log file and installs the subscriber, once per process.
 ///
 /// A failure to install is reported rather than a panic: another subscriber may already hold the
 /// global default, and that is no reason to take down the application.
-fn install_sinks() {
+fn install_sinks(log_slot: LogSlot) {
     if SINKS_INSTALLED.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -672,10 +798,24 @@ fn install_sinks() {
                 .ok()
         });
 
-    if let Err(error) = build_subscriber(file_writer).try_init() {
+    let report_failure = |error: &dyn std::fmt::Display| {
         report_notice(format_args!(
             "mirrord-layer failed to install its log sinks (error: {error})"
-        ));
+        ))
+    };
+    let subscriber = build_subscriber(file_writer);
+    match log_slot {
+        LogSlot::Free => {
+            if let Err(error) = subscriber.try_init() {
+                report_failure(&error);
+            }
+        }
+        // `try_init` would also claim the `log` slot, and fail on the console's logger.
+        LogSlot::HeldByConsole => {
+            if let Err(error) = tracing::subscriber::set_global_default(subscriber) {
+                report_failure(&error);
+            }
+        }
     }
 }
 

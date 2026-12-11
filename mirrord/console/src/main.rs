@@ -1,7 +1,11 @@
+use std::path::Path;
+
 use bincode::BorrowDecode;
-use futures::TryStreamExt;
-use mirrord_console::protocol::{Hello, Record};
-use mirrord_intproxy_protocol::codec::AsyncDecoder;
+use futures::{SinkExt, TryStreamExt};
+use mirrord_console::protocol::{
+    CONTEXT_OFFER_TARGET, CONTEXT_VERSION, ContextAccepted, ContextRecord, Hello,
+};
+use mirrord_intproxy_protocol::codec::{AsyncDecoder, AsyncEncoder};
 use mirrord_protocol::DecodeCtx;
 use tokio::{
     io::BufReader,
@@ -21,6 +25,7 @@ impl ConnectionWrapper {
         }
     }
 
+    /// The next message, or `None` once the client is gone or sent something unreadable.
     async fn next_message<T>(&mut self) -> Option<T>
     where
         T: for<'de> BorrowDecode<'de, DecodeCtx>,
@@ -29,7 +34,21 @@ impl ConnectionWrapper {
         decoder
             .try_next()
             .await
-            .expect("failed to receive message from client")
+            .inspect_err(|error| tracing::error!(%error, "failed to receive message from client"))
+            .ok()
+            .flatten()
+    }
+
+    /// Answers the client's context offer, so it sends each record's
+    /// [`RecordContext`](mirrord_console::protocol::RecordContext).
+    async fn accept_context(&mut self) {
+        let mut encoder: AsyncEncoder<ContextAccepted, _> = AsyncEncoder::new(self.conn.get_mut());
+        let accepted = ContextAccepted {
+            version: CONTEXT_VERSION,
+        };
+        if let Err(error) = encoder.send(accepted).await {
+            tracing::warn!(%error, "failed to accept the client's record context");
+        }
     }
 }
 
@@ -47,15 +66,36 @@ async fn serve_connection(conn: TcpStream) {
         }
     };
 
-    while let Some(record) = wrapper.next_message::<Record>().await {
+    let process_name = client_info
+        .process_info
+        .args
+        .first()
+        .and_then(|program| Path::new(program).file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    while let Some(ContextRecord { record, context }) = wrapper.next_message().await {
+        if record.metadata.target == CONTEXT_OFFER_TARGET {
+            wrapper.accept_context().await;
+            continue;
+        }
+
+        // A record sent late, because it was logged before the console was reachable, shows
+        // when it was logged.
+        let origin = match context {
+            Some(context) => format!(
+                "{process_name} pid {} at {}",
+                context.pid,
+                humantime::format_rfc3339_micros(context.time)
+            ),
+            None => format!("{process_name} pid {}", client_info.process_info.id),
+        };
+
         let logger = log::logger();
 
         logger.log(
             &log::Record::builder()
-                .args(format_args!(
-                    "pid {:?}: {:?}",
-                    client_info.process_info.id, record.message
-                ))
+                .args(format_args!("{origin}: {:?}", record.message))
                 .file(record.file.as_deref())
                 .level(record.metadata.level.into())
                 .module_path(record.module_path.as_deref())

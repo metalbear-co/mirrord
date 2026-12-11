@@ -23,7 +23,7 @@ use minhook_detours_rs::guard::DetourGuard;
 use mirrord_config::util::read_resolved_config;
 use mirrord_layer_lib::{
     error::{LayerError, LayerResult},
-    logging::{init_console_logger, init_tracing_sinks},
+    logging::{ConsoleStart, init_tracing_sinks, start_console_logger},
     process::windows::{
         execution::debug::should_wait_for_debugger,
         injection::MIRRORD_INJECTION_METHOD_ENV,
@@ -201,7 +201,9 @@ fn initialize_layer_sync() -> Result<Option<ChildInitEvent>, Box<dyn Error>> {
 /// * `ready` - the readiness event [`initialize_layer_sync`] claimed, when a parent waits.
 fn initialize_layer_async(ready: Option<ChildInitEvent>) -> LayerResult<()> {
     // Opens a socket, so it cannot run while `DllMain` holds the loader lock.
-    init_console_logger();
+    if start_console_logger() == ConsoleStart::StillConnecting {
+        tracing::debug!("mirrord-console is still connecting; its records wait in memory");
+    }
 
     #[cfg(debug_assertions)]
     fault_injection::panic_before_registration();

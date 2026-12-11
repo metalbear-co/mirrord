@@ -17,4 +17,7 @@ pub enum ConsoleError {
     #[error("setting logger failed `{0}`")]
     #[diagnostic(help("Please report a bug."))]
     SetLogger(#[from] log::SetLoggerError),
+    #[error("no early console logger is waiting to connect")]
+    #[diagnostic(help("Please report a bug."))]
+    NotEarly,
 }
