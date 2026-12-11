@@ -2091,16 +2091,17 @@ unsafe extern "system" fn sendto_detour(
 /// A socket in `SOCKETS` is closed through the body whoever closes it. A bypass would leave its
 /// entry behind, so the next socket that reuses the value would inherit its state, and a listener
 /// would never send its `PortUnsubscribe`.
+///
+/// The entry goes before the real `closesocket`, as in the unix layer's `close_detour`. Once the
+/// kernel frees `s`, another thread can get the same value for a new socket and track it. Removing
+/// `s` after the close would drop that new socket's entry, and its connect would bypass mirrord.
+///
+/// NOTE: a `closesocket` that fails and leaves the socket open, such as a non-blocking socket with
+/// a linger timeout (`WSAEWOULDBLOCK`), leaves it untracked from here on. The unix layer does the
+/// same.
 #[mirrord_layer_macro::internal_bypass(CLOSE_SOCKET_ORIGINAL, managed = is_socket_managed(s))]
 #[mirrord_layer_macro::instrument(level = "trace", ret)]
 unsafe extern "system" fn closesocket_detour(s: SOCKET) -> INT {
-    let original = CLOSE_SOCKET_ORIGINAL.get().unwrap();
-    let res = unsafe { original(s) };
-
-    // `closesocket` reports why it failed through the thread's error, and the caller reads that
-    // after this returns. Unsubscribing below talks to the proxy, which sets the error itself.
-    let _last_error = LastErrorGuard::save();
-
     // The `SOCKETS` guard in the `if let` scrutinee stays alive until the end of the `if` block, so
     // the `CreateProcessInternalW` hook, which locks `SOCKETS` to give the sockets to the child,
     // waits until `PortUnsubscribe` is sent. When the child connects, the intproxy copies the port
@@ -2114,7 +2115,9 @@ unsafe extern "system" fn closesocket_detour(s: SOCKET) -> INT {
         socket.close();
     }
 
-    res
+    // Last, so the caller reads this call's error rather than one the unsubscribe left.
+    let original = CLOSE_SOCKET_ORIGINAL.get().unwrap();
+    unsafe { original(s) }
 }
 
 /// Initialize socket hooks by setting up detours for Windows socket functions
