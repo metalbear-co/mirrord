@@ -253,6 +253,10 @@ impl HttpFilter {
                     .extensions
                     .get_or_insert_with(|| NormalizedHeaders::from_headers(&parts.headers));
 
+                // Each header costs a worker round trip, and the worker compiles the filter again
+                // for each one, which takes longer than running it. Room to optimize, if this
+                // ever shows up: a sandbox request that runs one filter on many inputs and stops
+                // at the first `true`, or a small cache of compiled filters in each worker.
                 let any_header_matches = async {
                     for header in headers.0.iter() {
                         let verdict = match sandbox.input(header) {
