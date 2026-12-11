@@ -1,0 +1,534 @@
+//! `experimental.share_kube_credentials`: one run of the kubeconfig's credential helper per
+//! `mirrord exec` or `mirrord up` run, instead of one in each of its processes.
+//!
+//! What each process of a run does with the run's credential file:
+//!
+//! | Process | Its shim | The file |
+//! |---|---|---|
+//! | `mirrord up` | [`ShimMode::Own`] | creates it, saves its token, refreshes it, removes it |
+//! | a `mirrord exec` the user ran | [`ShimMode::Own`] | creates it, saves its token, hands it to its internal proxy |
+//! | that internal proxy | [`ShimMode::Own`] | refreshes it, removes it |
+//! | each `mirrord up` service's `mirrord exec`, and its internal proxy | [`ShimMode::Read`] | only reads it |
+//!
+//! The internal proxy takes the file over from `mirrord exec` because on Linux and macOS `exec`
+//! replaces itself with the user's program, so nothing of it is left to refresh or remove it.
+//! Who owns the file is recorded in it, so the `exec` CLI knows not to remove it.
+//!
+//! [`mirrord_kube::shared_credentials`] swaps the kubeconfig's helper for the shim. This module
+//! owns the rest: the file, the shim ([`shim`]), the refresh (`keep_fresh`) and the cleanup.
+//!
+//! Whatever goes wrong, the shim runs the real helper, as mirrord does without the flag: a broken
+//! file can cost time, never a wrong credential.
+
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::{Output, Stdio},
+};
+
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use clap::Args;
+use mirrord_command::resolve_command;
+use mirrord_config::LayerConfig;
+use mirrord_kube::{
+    error::KubeApiError,
+    shared_credentials::{CONFIG_HASH_OPTION, FILE_OPTION, MODE_OPTION, ShimMode, share_through},
+};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::{
+    data::{create_owner_only_parent, default_path, update_owner_only_at_path},
+    util::is_pid_alive,
+};
+
+/// The folder of this user's runs' credential folders, under `~/.mirrord`.
+const RUNS_FOLDER: &str = "kube-credentials";
+
+/// The credential file, in its run's folder.
+const FILE_NAME: &str = "credentials.json";
+
+/// A token with less left than this is never handed down, and the shim runs the real helper
+/// instead.
+///
+/// kube runs its helper again for every request once its token has under a minute left, so a
+/// token handed down close to that would make every child run the shim on every request.
+const HAND_DOWN_MIN: TimeDelta = TimeDelta::minutes(5);
+
+#[derive(Debug, Error)]
+pub(crate) enum KubeCredentialsError {
+    #[error("failed to create the kube credential folder {path}")]
+    CreateFolder {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
+    #[error("failed to write the kube credential file {path}")]
+    WriteFile {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
+    #[error("failed to share the kube credential file")]
+    Share(#[from] KubeApiError),
+}
+
+/// The arguments kube runs the shim with, in place of the kubeconfig's helper.
+#[derive(Args, Debug)]
+pub(crate) struct KubeCredentialArgs {
+    /// The run's credential file.
+    #[arg(long = FILE_OPTION)]
+    pub(crate) file: PathBuf,
+
+    /// The `mirrord_kube::shared_credentials::config_hash` of the config whose token kube wants.
+    #[arg(long = CONFIG_HASH_OPTION)]
+    pub(crate) config_hash: String,
+
+    /// What the shim does with the file.
+    #[arg(long = MODE_OPTION)]
+    pub(crate) mode: ShimMode,
+
+    /// The kubeconfig's real helper and its arguments.
+    #[arg(last = true, required = true)]
+    pub(crate) helper: Vec<OsString>,
+}
+
+/// The run's credential file.
+#[derive(Default, Serialize, Deserialize)]
+struct CredentialFile {
+    /// The process that refreshes and removes the file. `0` when unknown.
+    #[serde(default)]
+    owner_pid: u32,
+
+    /// The token of each config the owner ran the real helper for, by
+    /// `mirrord_kube::shared_credentials::config_hash`.
+    #[serde(default)]
+    credentials: BTreeMap<String, SharedCredential>,
+}
+
+impl CredentialFile {
+    fn read(path: &Path) -> Result<Self, NotHandedDown> {
+        let contents = fs::read(path).map_err(NotHandedDown::Unreadable)?;
+        serde_json::from_slice(&contents).map_err(NotHandedDown::Malformed)
+    }
+}
+
+/// What the helper returned that can be handed down: its token and when it expires. Never a
+/// refresh token, nor anything else the helper printed.
+///
+/// No `Debug`: it holds a token.
+#[derive(Clone, Serialize, Deserialize)]
+struct SharedCredential {
+    api_version: Option<String>,
+    token: String,
+    /// `None` for a helper that gives no expiry. kube keeps such a token for good, in every
+    /// process, so it's handed down as it is.
+    expires_at: Option<DateTime<Utc>>,
+}
+
+impl SharedCredential {
+    fn lasts_past(&self, deadline: DateTime<Utc>) -> bool {
+        self.expires_at
+            .is_none_or(|expires_at| expires_at > deadline)
+    }
+}
+
+/// Why the shim runs the real helper instead of handing down the file's token.
+#[derive(Debug, Error)]
+enum NotHandedDown {
+    #[error("the credential file can't be read")]
+    Unreadable(#[source] io::Error),
+
+    #[error("the credential file isn't valid")]
+    Malformed(#[source] serde_json::Error),
+
+    #[error("the credential file has no token for this kubeconfig")]
+    OtherConfig,
+
+    #[error("the token expires at {expires_at}, too soon to hand down")]
+    ExpiresTooSoon { expires_at: DateTime<Utc> },
+}
+
+/// Why the helper's answer isn't saved for the others.
+#[derive(Debug, Error)]
+enum NotSaved {
+    #[error("the helper's output isn't a JSON `ExecCredential`")]
+    Malformed(#[source] serde_json::Error),
+
+    #[error("the helper returned no token")]
+    NoToken,
+
+    #[error("the helper returned a client certificate, which isn't shared")]
+    ClientCertificate,
+
+    #[error("the helper's expiry `{expiration}` isn't a valid timestamp")]
+    BadExpiry {
+        expiration: String,
+        #[source]
+        source: chrono::ParseError,
+    },
+
+    #[error("the token expires at {expires_at}, too soon to hand down")]
+    ExpiresTooSoon { expires_at: DateTime<Utc> },
+}
+
+/// The parts of a helper's `ExecCredential` the shim reads.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HelperCredential {
+    api_version: Option<String>,
+    status: Option<HelperStatus>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HelperStatus {
+    token: Option<String>,
+    expiration_timestamp: Option<String>,
+    client_certificate_data: Option<String>,
+    client_key_data: Option<String>,
+}
+
+/// The `ExecCredential` the shim prints for kube, as the real helper would.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HandedDown<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_version: Option<&'a str>,
+    kind: &'static str,
+    status: HandedDownStatus<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HandedDownStatus<'a> {
+    token: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expiration_timestamp: Option<String>,
+}
+
+impl<'a> From<&'a SharedCredential> for HandedDown<'a> {
+    fn from(credential: &'a SharedCredential) -> Self {
+        Self {
+            api_version: credential.api_version.as_deref(),
+            kind: "ExecCredential",
+            status: HandedDownStatus {
+                token: &credential.token,
+                expiration_timestamp: credential
+                    .expires_at
+                    .map(|expires_at| expires_at.to_rfc3339_opts(SecondsFormat::Secs, true)),
+            },
+        }
+    }
+}
+
+/// The file's token for `config_hash`, if it lasts past [`HAND_DOWN_MIN`] from `now`.
+fn handed_down(
+    file: &Path,
+    config_hash: &str,
+    now: DateTime<Utc>,
+) -> Result<SharedCredential, NotHandedDown> {
+    let credential = CredentialFile::read(file)?
+        .credentials
+        .remove(config_hash)
+        .ok_or(NotHandedDown::OtherConfig)?;
+    match credential.expires_at {
+        Some(expires_at) if !credential.lasts_past(now + HAND_DOWN_MIN) => {
+            Err(NotHandedDown::ExpiresTooSoon { expires_at })
+        }
+        _ => Ok(credential),
+    }
+}
+
+/// What of the helper's `stdout` to save for the others, if it lasts past [`HAND_DOWN_MIN`] from
+/// `now`.
+fn to_save(stdout: &[u8], now: DateTime<Utc>) -> Result<SharedCredential, NotSaved> {
+    let HelperCredential {
+        api_version,
+        status,
+    } = serde_json::from_slice(stdout).map_err(NotSaved::Malformed)?;
+    let HelperStatus {
+        token,
+        expiration_timestamp,
+        client_certificate_data,
+        client_key_data,
+    } = status.ok_or(NotSaved::NoToken)?;
+    if client_certificate_data.is_some() || client_key_data.is_some() {
+        return Err(NotSaved::ClientCertificate);
+    }
+    let token = token.ok_or(NotSaved::NoToken)?;
+    let expires_at = expiration_timestamp
+        .map(|expiration| {
+            DateTime::parse_from_rfc3339(&expiration)
+                .map(|expires_at| expires_at.to_utc())
+                .map_err(|source| NotSaved::BadExpiry { expiration, source })
+        })
+        .transpose()?;
+
+    let credential = SharedCredential {
+        api_version,
+        token,
+        expires_at,
+    };
+    match credential.expires_at {
+        Some(expires_at) if !credential.lasts_past(now + HAND_DOWN_MIN) => {
+            Err(NotSaved::ExpiresTooSoon { expires_at })
+        }
+        _ => Ok(credential),
+    }
+}
+
+/// Saves `credential` as the token of `config_hash` in `file`. Only the file's owner, through its
+/// shim, calls it.
+///
+/// A file whose folder is gone belongs to a run that ended, so it isn't created again.
+async fn save(file: &Path, config_hash: String, credential: SharedCredential) -> io::Result<()> {
+    if !file.parent().is_some_and(Path::is_dir) {
+        return Ok(());
+    }
+    update_owner_only_at_path::<CredentialFile, io::Error>(file, move |document| {
+        document.credentials.insert(config_hash, credential);
+        Ok(())
+    })
+    .await
+    .map(drop)
+}
+
+/// The shim: what kube runs in place of the kubeconfig's credential helper. Returns its exit
+/// code.
+///
+/// Prints the file's token as an `ExecCredential`, or runs the real helper and prints its answer,
+/// saving it in the file when `args.mode` owns the file. Nothing else may reach stdout: kube
+/// reads it as the credential.
+pub(crate) async fn shim(args: &KubeCredentialArgs) -> i32 {
+    let mut stdout = io::stdout().lock();
+    match run_shim(args, Utc::now(), &mut stdout).await {
+        Ok(code) => code,
+        Err(error) => {
+            // kube shows the helper's stderr to the user, and reports the exit code.
+            eprintln!("mirrord's kube credential helper failed: {error}");
+            1
+        }
+    }
+}
+
+/// [`shim`], printing to `stdout`, at `now`.
+async fn run_shim(
+    args: &KubeCredentialArgs,
+    now: DateTime<Utc>,
+    stdout: &mut impl Write,
+) -> io::Result<i32> {
+    if args.mode != ShimMode::Refresh {
+        match handed_down(&args.file, &args.config_hash, now) {
+            Ok(credential) => {
+                serde_json::to_writer(&mut *stdout, &HandedDown::from(&credential))?;
+                stdout.flush()?;
+                return Ok(0);
+            }
+            Err(reason) => {
+                tracing::debug!(%reason, "running the real credential helper");
+            }
+        }
+    }
+
+    let output = run_helper(&args.helper)?;
+    stdout.write_all(&output.stdout)?;
+    stdout.flush()?;
+
+    if output.status.success() && args.mode != ShimMode::Read {
+        match to_save(&output.stdout, now) {
+            Ok(credential) => save(&args.file, args.config_hash.clone(), credential).await?,
+            Err(reason) => tracing::debug!(%reason, "the helper's token isn't shared"),
+        }
+    }
+    // A helper killed by a signal has no code; kube reports any failure the same way.
+    Ok(output.status.code().unwrap_or(1))
+}
+
+/// Runs the real helper as kube would have: in this process's environment, which is the one kube
+/// set up for the helper, with stdin and stderr passed through for a login prompt.
+fn run_helper(helper: &[OsString]) -> io::Result<Output> {
+    let Some((program, args)) = helper.split_first() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "no credential helper given after `--`",
+        ));
+    };
+    resolve_command(program)
+        .args(args)
+        .stdin(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .output()
+}
+
+/// This run's credential folder, while this process owns it. Removes the folder when dropped,
+/// unless another process took it over.
+pub(crate) struct CredentialFolder {
+    folder: PathBuf,
+    file: PathBuf,
+}
+
+impl CredentialFolder {
+    /// Creates a folder for this run, readable only by this user, after removing the leftovers of
+    /// runs that crashed.
+    ///
+    /// The folder is created new: a name already taken fails instead of sharing another run's.
+    async fn create() -> Result<Self, KubeCredentialsError> {
+        let runs = default_path(RUNS_FOLDER);
+        remove_leftovers(&runs, Utc::now());
+
+        let folder = runs.join(format!(
+            "{}-{}",
+            std::process::id(),
+            hex::encode(rand::random::<[u8; 8]>())
+        ));
+        let create_folder = |source| KubeCredentialsError::CreateFolder {
+            path: folder.clone(),
+            source,
+        };
+        create_owner_only_parent(&folder).map_err(create_folder)?;
+        fs::create_dir(&folder).map_err(create_folder)?;
+
+        Self::own(folder.join(FILE_NAME)).await
+    }
+
+    /// Records this process as the owner of `file`.
+    async fn own(file: PathBuf) -> Result<Self, KubeCredentialsError> {
+        let owner_pid = std::process::id();
+        update_owner_only_at_path::<CredentialFile, io::Error>(&file, move |document| {
+            document.owner_pid = owner_pid;
+            Ok(())
+        })
+        .await
+        .map_err(|source| KubeCredentialsError::WriteFile {
+            path: file.clone(),
+            source,
+        })?;
+        let folder = file
+            .parent()
+            .expect("the credential file is always in its run's folder")
+            .to_owned();
+        Ok(Self { folder, file })
+    }
+
+    pub(crate) fn file(&self) -> &Path {
+        &self.file
+    }
+}
+
+impl Drop for CredentialFolder {
+    fn drop(&mut self) {
+        let owner_pid = CredentialFile::read(&self.file).map(|document| document.owner_pid);
+        if owner_pid.is_ok_and(|owner_pid| owner_pid != std::process::id()) {
+            return;
+        }
+        if let Err(error) = fs::remove_dir_all(&self.folder) {
+            tracing::warn!(%error, folder = %self.folder.display(), "failed to remove the kube credential folder");
+        }
+    }
+}
+
+/// Removes the folders in `runs` of runs that crashed: their owner is gone, and none of their
+/// tokens is still valid at `now`.
+///
+/// A live run's folder, or one whose owner can't be told, is never touched.
+fn remove_leftovers(runs: &Path, now: DateTime<Utc>) {
+    let Ok(folders) = fs::read_dir(runs) else {
+        return;
+    };
+    for folder in folders.filter_map(Result::ok).map(|entry| entry.path()) {
+        if is_leftover(&folder, now)
+            && let Err(error) = fs::remove_dir_all(&folder)
+        {
+            tracing::debug!(%error, folder = %folder.display(), "failed to remove a leftover kube credential folder");
+        }
+    }
+}
+
+fn is_leftover(folder: &Path, now: DateTime<Utc>) -> bool {
+    // The folder is named `<pid of the process that created it>-<random>`.
+    let creator_pid = folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.split('-').next())
+        .and_then(|pid| pid.parse::<u32>().ok());
+    let document = CredentialFile::read(&folder.join(FILE_NAME)).ok();
+    let owner_pid = document
+        .as_ref()
+        .map(|document| document.owner_pid)
+        .filter(|pid| *pid != 0)
+        .or(creator_pid);
+
+    let Some(owner_pid) = owner_pid else {
+        return false;
+    };
+    if is_pid_alive(owner_pid) {
+        return false;
+    }
+    // Nothing refreshes a token without its owner, so one without an expiry counts as expired.
+    document.is_none_or(|document| {
+        document.credentials.values().all(|credential| {
+            credential
+                .expires_at
+                .is_none_or(|expires_at| expires_at <= now)
+        })
+    })
+}
+
+/// For `mirrord exec`: reads the file of the `mirrord up` run that started it, or else creates
+/// one when its config has the flag. The returned folder is held until the internal proxy takes
+/// it over.
+///
+/// Sharing is best effort: on failure the session runs the helper in each process, as without the
+/// flag.
+pub(crate) async fn share_for_exec(
+    up_file: Option<&Path>,
+    config: &LayerConfig,
+) -> Option<CredentialFolder> {
+    let shared = match up_file {
+        Some(file) => share_through(file.to_owned(), ShimMode::Read)
+            .map(|()| None)
+            .map_err(KubeCredentialsError::from),
+        None if config.experimental.share_kube_credentials => share_as_owner().await.map(Some),
+        None => Ok(None),
+    };
+    shared
+        .inspect_err(|error| tracing::warn!(%error, "not sharing the kube credential"))
+        .ok()
+        .flatten()
+}
+
+/// For the internal proxy: reads `file`, or takes it over from the `mirrord exec` that started
+/// it, keeping it fresh and removing it when the returned folder is dropped.
+pub(crate) async fn share_for_intproxy(file: PathBuf, mode: ShimMode) -> Option<CredentialFolder> {
+    let shared = match mode {
+        ShimMode::Own => {
+            async {
+                share_through(file.clone(), ShimMode::Own)?;
+                let folder = CredentialFolder::own(file).await?;
+                Ok(Some(folder))
+            }
+            .await
+        }
+        ShimMode::Read | ShimMode::Refresh => share_through(file, ShimMode::Read)
+            .map(|()| None)
+            .map_err(KubeCredentialsError::from),
+    };
+    shared
+        .inspect_err(|error: &KubeCredentialsError| {
+            tracing::warn!(%error, "not sharing the kube credential")
+        })
+        .ok()
+        .flatten()
+}
+
+async fn share_as_owner() -> Result<CredentialFolder, KubeCredentialsError> {
+    let folder = CredentialFolder::create().await?;
+    share_through(folder.file().to_owned(), ShimMode::Own)?;
+    Ok(folder)
+}
