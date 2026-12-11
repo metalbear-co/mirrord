@@ -88,7 +88,7 @@ pub fn should_wait_for_debugger() -> bool {
     if should_wait && setting != "1" {
         // This runs on the `DllMain` path, where `eprintln!` ends the process. See the
         // warning at the top of `crate::logging`.
-        crate::logging::report_to_stderr(format_args!(
+        crate::logging::report_notice(format_args!(
             "mirrord: Process '{}' matches debugger filter '{setting}', waiting for debugger",
             current_exe.to_lowercase()
         ));

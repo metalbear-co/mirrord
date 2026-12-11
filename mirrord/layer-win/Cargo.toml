@@ -43,6 +43,7 @@ windows-strings.workspace = true
 
 [dev-dependencies]
 mirrord-runfiles.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

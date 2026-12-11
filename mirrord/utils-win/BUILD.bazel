@@ -57,6 +57,13 @@ crate.unit_tests(
     target_compatible_with = WINDOWS_ONLY,
 )
 
+# The sources, for layer-win's test that scans the Windows layer's crates for writes to stdio.
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = ["//mirrord/layer-win:__pkg__"],
+)
+
 [
     crate.binary(
         name = example,

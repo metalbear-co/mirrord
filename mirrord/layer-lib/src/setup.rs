@@ -334,7 +334,8 @@ impl LayerSetup {
         &self.incoming_mode
     }
 
-    /// Prints to stderr, not `tracing`: the layer logs nothing unless `MIRRORD_LOG` is set.
+    /// A notice, not `tracing`: the user sees it whatever `MIRRORD_LOG` says. See
+    /// [`report_notice`](crate::logging::report_notice) for where it goes.
     pub fn warn_if_port_not_in_target(&self, local_port: Port, remote_port: Port) {
         let Some(example_port) = self.target_container_ports.first() else {
             return;
@@ -348,7 +349,7 @@ impl LayerSetup {
         let declared_ports = self.target_container_ports.iter().join(", ");
 
         // Reached from the `listen` hook, so this must not touch Rust's thread state on Windows.
-        crate::logging::report_to_stderr(format_args!(
+        crate::logging::report_notice(format_args!(
             "mirrord: your application listens on port {local_port}, so mirrord subscribed to \
             port {remote_port} of the target. The target container does not declare port \
             {remote_port}, it declares only these ports: {declared_ports}. Traffic may not reach \
