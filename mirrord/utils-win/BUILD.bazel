@@ -46,6 +46,7 @@ cc_library(
 )
 
 crate.unit_tests(
+    compile_data = glob(["src/diagnostics/testdata/**"]),
     target_compatible_with = WINDOWS_ONLY,
 )
 

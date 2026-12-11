@@ -1283,12 +1283,19 @@ mod tests {
         let _ = format_tree(&report(Outcome::Crashed, &nodes, 10, "a.exe", 10));
     }
 
+    /// A null-call crash record, registers included, as the crash handler writes it.
+    const NULL_CALL_RECORD: &str = include_str!("testdata/null-call.record.txt");
+
     /// The dialog is what people paste in public, so it shows the record's stack but not its
     /// registers, which can hold application data. The file keeps them.
     #[test]
     fn the_dialog_shows_the_record_without_its_registers() {
-        let record = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/diagnostics/testdata/null-call.record.txt");
+        // The dialog reads the record from its file, as the crash handler wrote it.
+        let record = std::env::temp_dir().join(format!(
+            "mirrord-dialog-record-{}.record.txt",
+            std::process::id()
+        ));
+        std::fs::write(&record, NULL_CALL_RECORD).expect("write the record");
         let nodes = [node(10, 0, "crasher.exe")];
         let mut with_record = report(Outcome::Crashed, &nodes, 50, "crasher.exe", 10);
         with_record.record = Some(record.as_path());
@@ -1302,6 +1309,7 @@ mod tests {
         assert!(!body.contains(REGISTERS_HEADER), "{body}");
         assert!(!body.contains("rdx="), "no register value: {body}");
         let file = std::fs::read_to_string(&record).expect("the record file");
+        let _ = std::fs::remove_file(&record);
         assert!(file.contains("rdx="), "the file keeps the registers");
     }
 
