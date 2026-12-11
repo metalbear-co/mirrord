@@ -1744,6 +1744,18 @@ async fn start_iptable_guard(args: Args) -> AgentResult<()> {
     result
 }
 
+/// Whether this process runs [`start_agent`]: a targetless agent, or the child that
+/// [`start_iptable_guard`] starts.
+pub fn serves_clients(args: &Args) -> bool {
+    args.mode.is_targetless() || std::env::var(CHILD_PROCESS_ENV).is_ok()
+}
+
+/// Whether this process runs clients' `header_jq` filters, so needs the jq sandbox: the one that
+/// runs [`start_agent`], or [`start_agent_workload_companion`].
+pub fn runs_jq_filters(args: &Args) -> bool {
+    serves_clients(args) || args.mode.is_workload_companion()
+}
+
 /// mirrord-agent entrypoint.
 ///
 /// Installs a default [`CryptoProvider`](rustls::crypto::CryptoProvider) and initializes tracing.
@@ -1771,7 +1783,7 @@ async fn start_iptable_guard(args: Args) -> AgentResult<()> {
 /// This weird flow is a safety measure - should the real agent OOM (which means instant process
 /// termination) or be killed with a signal, the parent will a chance to clean iptables. If we leave
 /// the iptables dirty, the whole target pod is broken, probably forever.
-pub async fn main() -> AgentResult<()> {
+pub async fn main(args: Args) -> AgentResult<()> {
     rustls::crypto::CryptoProvider::install_default(rustls::crypto::aws_lc_rs::default_provider())
         .expect("Failed to install crypto provider");
 
@@ -1802,11 +1814,9 @@ pub async fn main() -> AgentResult<()> {
         "main -> Initializing mirrord-agent, version {}.",
         env!("CARGO_PKG_VERSION")
     );
+    crate::http::filter::warn_if_jq_sandbox_failed();
 
-    let args = cli::parse_args();
-    let second_process = std::env::var(CHILD_PROCESS_ENV).is_ok();
-
-    if args.mode.is_targetless() || second_process {
+    if serves_clients(&args) {
         start_agent(args).await
     } else if args.mode.is_workload_companion() {
         start_agent_workload_companion(args).await

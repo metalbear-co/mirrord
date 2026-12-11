@@ -20,12 +20,34 @@ workspace = true
 jaq-core.workspace = true
 jaq-json.workspace = true
 jaq-std.workspace = true
+# The sandbox, on every platform: off Linux it evaluates in-process.
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
-[dev-dependencies]
-mirrord-test-macros.workspace = true
+[target.'cfg(target_os = "linux")'.dependencies]
+caps.workspace = true
+libc.workspace = true
+nix = { workspace = true, features = [
+    "env",
+    "fs",
+    "process",
+    "resource",
+    "signal",
+    "socket",
+    "time",
+    "uio",
+] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { workspace = true, features = ["resource", "signal"] }
+
+# A plain `main` rather than libtest, as `tests/sandbox/main.rs` explains.
+[[test]]
+name = "sandbox"
+path = "tests/sandbox/main.rs"
+harness = false
 
 [lib]
 doctest = false

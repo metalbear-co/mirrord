@@ -590,7 +590,7 @@
         },
         "jaq_time_limit": {
           "title": "agent.jaq_time_limit {#agent-jaq_time_limit}",
-          "description": "Time limit for running jaq queries, in milliseconds. Defaults to 500ms.",
+          "description": "How long, in seconds, the agent spends on a `header_jq` HTTP filter for one request, all\nits headers together, before it stops the filter and treats the request as not matching.\nDefaults to 1.\n\nRegardless of this limit, a filter is stopped once it has used 250 milliseconds of CPU\ntime on one header.",
           "type": [
             "integer",
             "null"
@@ -3820,7 +3820,7 @@
         },
         "header_filter_jq": {
           "title": "feature.network.incoming.http_filter.header_filter_jq {#feature-network-incoming-http-header-filter-jq}",
-          "description": "Supports jq expressions, matches when the expression returns\n`true`. The expression is evaluated on each present header in\nthe request, in `HeaderKey: HeaderValue` format.",
+          "description": "Supports jq expressions, matches when the expression returns\n`true`. The expression is evaluated on each present header in\nthe request, in `HeaderKey: HeaderValue` format.\n\nFrom mirrord 3.297.0, an expression can be at most 4 KiB. The agent refuses a longer one\nwhen the application listens on the port, and ends the session with an error.",
           "type": [
             "string",
             "null"
@@ -4209,7 +4209,7 @@
         },
         {
           "title": "feature.network.incoming.inner_filter.header_filter_jq",
-          "description": "##### {#feature-network-incoming-inner-header-filter-jq}\n\nSupports jq expressions, matches when the expression returns\n`true`. The expression is evaluated on each present header in\nthe request, in `HeaderKey: HeaderValue` format.",
+          "description": "##### {#feature-network-incoming-inner-header-filter-jq}\n\nSupports jq expressions, matches when the expression returns\n`true`. The expression is evaluated on each present header in\nthe request, in `HeaderKey: HeaderValue` format.\n\nFrom mirrord 3.297.0, an expression can be at most 4 KiB. The agent refuses a longer one\nwhen the application listens on the port, and ends the session with an error.",
           "type": "object",
           "properties": {
             "query": {

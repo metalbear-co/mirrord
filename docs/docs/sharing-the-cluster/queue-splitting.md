@@ -407,7 +407,8 @@ Filter definition contains the following fields:
   * For **Temporal**, it runs a jq program on a JSON document the operator builds for each task. See the [Temporal page](queue-splitting/temporal.md#setting-a-filter) for the document shape.
   * For **BullMQ**, it runs a jq program on the parsed JSON value of the job's `data` field.
   * For **NATS** and **NATS pub/sub**, the JSON object has `subject`, `headers`, and `payload` fields. `payload` is the message body parsed as JSON when the body is JSON, and a string otherwise.
-  * A message matches if the jq program outputs `true`.
+  * A message matches if the jq program outputs `true`. From mirrord operator `3.244.0`, a message doesn't match if the program raises an error before its first `true` or `false`. Add `?` to a step that can fail, for example `.items[] | .sku? == "A1"`.
+  * From mirrord operator `3.244.0`, a message whose JSON representation is larger than 1 MiB doesn't match. Kafka with the Java client is the exception: it runs the program on messages of any size (see [jq with the Java client](queue-splitting/kafka.md#jq-with-the-java-client)).
 * `payload_protobuf` - optional, `Kafka` only. Decodes record values that carry plain protobuf instead of JSON with a schema you provide, and exposes the decoded message to `jq_filter` as a `payload_decoded` field. See [Filtering on protobuf payloads](queue-splitting/kafka.md#filtering-on-protobuf-payloads).
 
 If a `filter` (or `message_filter`) and a `jq_filter` are specified for the same queue, both must match for a message to be matched.
@@ -512,6 +513,8 @@ The queue filters `mirrord up` generates give way to `keyJqFilter` too. A filter
 To stop sessions from setting their own filter on a queue, add `enforceFilter: true` next to `keyJqFilter`. A session that sets a filter on that queue then fails to start, with an error that names the queue and the `MirrordSplitConfig`. An empty `message_filter: {}` and the filters `mirrord up` generates are still accepted.
 
 `keyJqFilter` is a jq filter, so what applies to a session's `jq_filter` applies here too: a queue filter policy rule that covers the queue rejects it, and with the Kafka Java client it runs on jq 1.6, see [jq with the Java client](queue-splitting/kafka.md#jq-with-the-java-client).
+
+From mirrord operator `3.244.0`, a jq program can be at most 4 KiB. For a session, the operator wraps `keyJqFilter` in a program that compares its result with the session's `key`, and the 4 KiB limit applies to that whole program: `keyJqFilter`, the `key` written as a JSON string, and about 70 more bytes. A `keyJqFilter` that fits the limit on its own is accepted on the split config, but a session whose `key` makes the whole program too long fails at start. Leave room for your longest `key`.
 
 {% hint style="warning" %}
 Filters in the split config require mirrord `3.283.0` or later, and mirrord operator `3.230.0` or later. Against an older operator the CLI refuses to start a session whose entry has no filter and names the missing feature.

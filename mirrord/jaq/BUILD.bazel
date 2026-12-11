@@ -6,3 +6,11 @@ crate = crate_package(crate_data = crate_data())
 crate.library()
 
 crate.unit_tests()
+
+crate.integration_tests(
+    tests = {
+        # A plain `main`, like `harness = false` in `Cargo.toml`: the sandbox has to start before
+        # the process has a second thread, and libtest runs each test on a thread of its own.
+        "sandbox": {"use_libtest_harness": False},
+    },
+)
