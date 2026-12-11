@@ -1,4 +1,4 @@
-use std::{convert::Infallible, fmt, ops::Not, time::Duration};
+use std::{fmt, ops::Not, time::Duration};
 
 use bytes::Bytes;
 use futures::{
@@ -126,12 +126,12 @@ pub enum DumpSessionError {
 }
 
 /// Subscribes to mirror traffic on the given ports and prints it to stdout,
-/// until the agent connection is lost.
+/// until the agent connection is lost. It returns only with the error that ended the session.
 async fn dump_session(
     client: MirrordClient,
     ports: Vec<u16>,
     progress: &mut ProgressTracker,
-) -> Result<Infallible, DumpSessionError> {
+) -> Result<(), DumpSessionError> {
     let mut logs = client.subscribe_logs().await?;
 
     let mut incoming = SelectAll::new();

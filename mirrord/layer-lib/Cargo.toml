@@ -16,21 +16,14 @@ edition.workspace = true
 [lints]
 workspace = true
 
-[features]
-default = ["cli-execution", "layer-hook-execution"]
-# CLI-specific process execution (for mirrord CLI spawning processes)
-cli-execution = []
-# Layer hook-specific process execution (for intercepted process creation)
-layer-hook-execution = []
-
 [dependencies]
-mirrord-config = { path = "../config" }
-mirrord-protocol = { path = "../protocol" }
-mirrord-progress = { path = "../progress" }
-mirrord-intproxy-protocol = { path = "../intproxy/protocol", features = ["codec"] }
-mirrord-layer-macro = { path = "../layer/macro" }
-mirrord-console = { path = "../console" }
-mirrord-debug-hold = { path = "../debug-hold" }
+mirrord-debug-hold.workspace = true
+mirrord-config.workspace = true
+mirrord-protocol.workspace = true
+mirrord-progress.workspace = true
+mirrord-intproxy-protocol.workspace = true
+mirrord-layer-macro.workspace = true
+mirrord-console.workspace = true
 
 base64.workspace = true
 bincode.workspace = true
@@ -47,16 +40,16 @@ libc.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-nix = { workspace = true, features = ["fs", "net", "process", "signal"] }
+nix.workspace = true
 frida-gum.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-mirrord-sip = { path = "../sip" }
+mirrord-sip.workspace = true
 exec.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-str-win = { path = "../str-win" }
-utils-win = { path = "../utils-win" }
+mirrord-str-win.workspace = true
+mirrord-utils-win.workspace = true
 winapi.workspace = true
 stork.workspace = true
 strum.workspace = true
@@ -65,6 +58,6 @@ windows-strings.workspace = true
 phnt.workspace = true
 
 [dev-dependencies]
-mirrord-intproxy-protocol = { path = "../intproxy/protocol" }
+mirrord-intproxy-protocol.workspace = true
 rstest.workspace = true
 tempfile.workspace = true
