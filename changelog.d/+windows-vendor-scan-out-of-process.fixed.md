@@ -1,0 +1,1 @@
+On Windows, the layer no longer reads the version information of the DLLs loaded in your app, which some security software possibly crashed on. A helper process reads it instead, and the crash monitor logs which security products each process has loaded.
