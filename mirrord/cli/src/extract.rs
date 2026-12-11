@@ -129,6 +129,9 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::{fs, sync::Mutex};
 
+    #[cfg(windows)]
+    use winapi::shared::minwindef::MAX_PATH;
+
     use super::*;
 
     const LAYER_ID: &str = "0123456789abcdef";
@@ -219,5 +222,45 @@ mod tests {
         write_layer(&path, b"other contents").unwrap();
 
         assert_eq!(std::fs::read(&path).unwrap(), b"layer contents");
+    }
+
+    /// A user whose temporary directory is nearly `MAX_PATH` long, so that the layer's path in it
+    /// is past `MAX_PATH`, still gets the layer from the standalone CLI.
+    ///
+    /// Windows ignores a `TEMP` past `MAX_PATH` itself, so this is the longest one users have.
+    #[cfg(windows)]
+    #[test]
+    fn the_layer_is_written_past_max_path_in_a_long_temporary_directory() {
+        let root = tempfile::tempdir().expect("the test's directory is created");
+        let mut temp_dir = root.path().to_owned();
+        // Leaves room for `\mirrord` under `MAX_PATH`, but not for the layer's file name.
+        while temp_dir.as_os_str().len() < MAX_PATH - 40 {
+            temp_dir.push("long-folder");
+        }
+        let directory = default_layer_dir(&temp_dir, LAYER_ID, &RecordingProgress::default())
+            .expect("the layer's directory is under MAX_PATH");
+        let path = directory.join(format!("{LAYER_ID}-libmirrord_layer.dll"));
+        assert!(
+            path.as_os_str().len() > MAX_PATH,
+            "the layer's path must be past MAX_PATH for this test, but it's {}",
+            path.display()
+        );
+
+        write_layer(&path, b"layer contents").expect("the layer is written past MAX_PATH");
+
+        assert_eq!(
+            fs::read(&path).expect("the layer exists"),
+            b"layer contents",
+            "the layer holds the bytes that were written"
+        );
+        let entries: Vec<_> = fs::read_dir(&directory)
+            .expect("the layer's directory is listed")
+            .map(|entry| entry.expect("the entry is read").file_name())
+            .collect();
+        assert_eq!(
+            entries,
+            [path.file_name().expect("the layer's path ends in its name")],
+            "only the layer is left in its directory, with no temporary file"
+        );
     }
 }
