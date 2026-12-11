@@ -21,12 +21,13 @@
 //! file can cost time, never a wrong credential.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     ffi::OsString,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Output, Stdio},
+    time::Duration,
 };
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
@@ -35,7 +36,10 @@ use mirrord_command::resolve_command;
 use mirrord_config::LayerConfig;
 use mirrord_kube::{
     error::KubeApiError,
-    shared_credentials::{CONFIG_HASH_OPTION, FILE_OPTION, MODE_OPTION, ShimMode, share_through},
+    shared_credentials::{
+        CONFIG_HASH_OPTION, FILE_OPTION, MODE_OPTION, ShimMode, owned_configs, refresh,
+        share_through,
+    },
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -57,6 +61,17 @@ const FILE_NAME: &str = "credentials.json";
 /// kube runs its helper again for every request once its token has under a minute left, so a
 /// token handed down close to that would make every child run the shim on every request.
 const HAND_DOWN_MIN: TimeDelta = TimeDelta::minutes(5);
+
+/// The owner refreshes a token when it has this much left, well before [`HAND_DOWN_MIN`].
+const REFRESH_AHEAD: TimeDelta = TimeDelta::minutes(10);
+
+/// The owner refreshes one config's token at most once in this long, so a helper whose tokens
+/// never last past [`REFRESH_AHEAD`] isn't run in a loop.
+const MIN_REFRESH_GAP: TimeDelta = TimeDelta::minutes(1);
+
+/// How long [`keep_fresh`] sleeps at most, so it soon notices the configs this process routes
+/// after it starts, such as the first one. Each wake reads one small file.
+const REFRESH_POLL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Error)]
 pub(crate) enum KubeCredentialsError {
@@ -511,6 +526,7 @@ pub(crate) async fn share_for_intproxy(file: PathBuf, mode: ShimMode) -> Option<
             async {
                 share_through(file.clone(), ShimMode::Own)?;
                 let folder = CredentialFolder::own(file).await?;
+                tokio::spawn(keep_fresh(folder.file().to_owned()));
                 Ok(Some(folder))
             }
             .await
@@ -531,4 +547,61 @@ async fn share_as_owner() -> Result<CredentialFolder, KubeCredentialsError> {
     let folder = CredentialFolder::create().await?;
     share_through(folder.file().to_owned(), ShimMode::Own)?;
     Ok(folder)
+}
+
+/// Refreshes the token of each config this process owns, [`REFRESH_AHEAD`] before it expires.
+/// Runs until the process ends.
+async fn keep_fresh(file: PathBuf) {
+    let mut last_refresh: HashMap<String, DateTime<Utc>> = HashMap::new();
+    loop {
+        let now = Utc::now();
+        let credentials = CredentialFile::read(&file)
+            .map(|document| document.credentials)
+            .unwrap_or_default();
+
+        let mut next = now + REFRESH_POLL;
+        let mut refreshed = false;
+        for (hash, config) in owned_configs() {
+            let Some(expires_at) = credentials
+                .get(&hash)
+                .and_then(|credential| credential.expires_at)
+            else {
+                continue;
+            };
+            let due = refresh_due(expires_at, last_refresh.get(&hash).copied());
+            if due > now {
+                next = next.min(due);
+                continue;
+            }
+
+            // A failed refresh leaves the old token, and the shim runs the real helper once it
+            // gets too old to hand down.
+            match tokio::task::spawn_blocking(move || refresh(&config)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "failed to refresh the shared kube credential")
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "the shared kube credential's refresh panicked")
+                }
+            }
+            last_refresh.insert(hash, now);
+            refreshed = true;
+        }
+
+        if !refreshed {
+            let sleep = (next - now).to_std().unwrap_or_default();
+            tokio::time::sleep(sleep).await;
+        }
+    }
+}
+
+/// When to refresh a token that expires at `expires_at`, if the last refresh of its config was
+/// at `last_refresh`.
+fn refresh_due(expires_at: DateTime<Utc>, last_refresh: Option<DateTime<Utc>>) -> DateTime<Utc> {
+    let ahead = expires_at - REFRESH_AHEAD;
+    match last_refresh {
+        Some(last_refresh) => ahead.max(last_refresh + MIN_REFRESH_GAP),
+        None => ahead,
+    }
 }
