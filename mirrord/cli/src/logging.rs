@@ -8,6 +8,8 @@ use mirrord_config::LayerConfig;
 #[cfg(windows)]
 use mirrord_config::internal_proxy::KUBE_REQUESTS_LOG_DIRECTIVE;
 use mirrord_up::OutputFormat;
+#[cfg(windows)]
+use mirrord_utils_win::diagnostics::monitor::SERVER_LOG_DIRECTIVE;
 use tokio::io::AsyncWriteExt;
 use tokio_stream::Stream;
 #[cfg(windows)]
@@ -15,8 +17,6 @@ use tracing::Subscriber;
 use tracing_subscriber::{EnvFilter, prelude::*};
 #[cfg(windows)]
 use tracing_subscriber::{Layer, registry::LookupSpan};
-#[cfg(windows)]
-use utils_win::diagnostics::monitor::SERVER_LOG_DIRECTIVE;
 
 use crate::{
     config::Commands,
@@ -427,7 +427,7 @@ mod tests {
                     tracing::debug!(target: "kube_client::client::builder", "{}", Self::TEXT)
                 }
                 Line::MonitorVerdict => tracing::debug!(
-                    target: "utils_win::diagnostics::monitor::server",
+                    target: "mirrord_utils_win::diagnostics::monitor::server",
                     "{}",
                     Self::TEXT
                 ),
