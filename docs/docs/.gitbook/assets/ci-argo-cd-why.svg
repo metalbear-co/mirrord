@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" width="1200" height="500" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">Pull request pipelines and staging, without and with mirrord</title>
-  <desc id="d">Without mirrord, an Argo CD ApplicationSet deploys a test and preview environment for each pull request, a full copy of the services, the queue and the database. Pull requests 101 and 102 each get one. With mirrord, the pipelines of pull requests 101 and 102 run the changed service on CI runners and test against the shared staging cluster. Each pull request gets one thin preview pod in staging, and the rest of staging is shared by all pull requests.</desc>
+  <desc id="d">Without mirrord, an Argo CD ApplicationSet deploys a test and preview environment for each pull request, a full copy of the services, the queue and the database. Pull requests 101 and 102 each get one. With mirrord, the pipelines of pull requests 101 and 102 run the changed service on CI runners and test against the shared staging cluster. For each pull request, an Argo CD hook Job starts one thin preview pod in staging, and the rest of staging is shared by all pull requests.</desc>
 <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#232141"/>
@@ -115,7 +115,7 @@
   <rect x="1035" y="314" width="105" height="50" rx="8" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
   <text x="1087.5" y="335" font-size="14" font-weight="700" fill="#232141" text-anchor="middle">PR #102</text>
   <text x="1087.5" y="353" font-size="12.5" font-weight="400" fill="#333344" text-anchor="middle">preview pod</text>
-  <text x="1020" y="392" font-size="13" font-weight="400" fill="#333344" text-anchor="middle">shared by all pull requests</text>
+  <text x="1020" y="392" font-size="13" font-weight="400" fill="#333344" text-anchor="middle">Argo CD hook Jobs start the previews</text>
   <!-- CI runner: PR #101 -->
   <rect x="640" y="122" width="170" height="62" rx="8" fill="#232141"/>
   <text x="650" y="136" font-size="11" font-weight="700" fill="#ffffff" text-anchor="start">CI runner</text>

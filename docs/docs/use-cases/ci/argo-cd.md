@@ -36,7 +36,7 @@ Argo CD keeps staging equal to Git. mirrord adds sessions next to the staging wo
 
 Each flow needs a Kubernetes identity bound to the `mirrord-operator-ci` ClusterRole. The operator Helm chart creates this role for machine sessions such as `mirrord ci` and `mirrord preview`.
 
-Create the namespace, the ServiceAccount, the bindings, and a token Secret. Do not put these objects in the chart of a per-PR Application, because a `PostDelete` hook runs after Argo CD deletes the resources of its Application. This guide uses the namespace `mirrord-previews`. The target `deployment/orders` is in the namespace `staging`.
+Create the namespace, the ServiceAccount, the bindings, and a token Secret. Do not put these objects in the chart of a per-PR Application. A `PostDelete` hook runs after Argo CD deletes the resources of its Application. This guide uses the namespace `mirrord-previews`. The target `deployment/orders` is in the namespace `staging`.
 
 ```yaml
 apiVersion: v1
@@ -102,7 +102,7 @@ metadata:
 type: kubernetes.io/service-account-token
 ```
 
-The `mirrord-operator-ci` role does not give access to deployments or pods, and the CLI reads the target with its own identity. Without the `mirrord-ci-target` Role, `mirrord ci start` fails with `deployments.apps "orders" is forbidden` or `cannot list resource "pods"`, and `mirrord preview start` fails with `does not have the permissions required for targeting deployment/orders`. `mirrord preview stop` needs only `mirrord-operator-ci`. If your target is a different kind, such as a rollout or a statefulset, change the first rule to match it.
+The `mirrord-operator-ci` role does not give access to deployments or pods, and the CLI reads the target with its own identity. Without the `mirrord-ci-target` Role, `mirrord ci start` fails with `deployments.apps "orders" is forbidden` or `cannot list resource "pods"`. `mirrord preview start` fails with `does not have the permissions required for targeting deployment/orders`. `mirrord preview stop` needs only `mirrord-operator-ci`. If your target is a different kind, such as a rollout or a statefulset, change the first rule to match it.
 
 You can keep these objects in Git and let Argo CD sync them with your platform Application.
 
@@ -138,7 +138,7 @@ EOF
 
 ### What the CI identity can do
 
-The CI identity has `mirrord-operator-ci`, `get` on the target deployment, and `get` and `list` on pods in `staging`. It cannot edit or delete workloads. But `mirrord-operator-ci` has the same rules as `mirrord-operator-user`, and the ClusterRoleBinding gives them in all namespaces. Thus the identity can steal all traffic of a target without a filter, stop the sessions of other users, and start or stop previews. The header filter comes from the committed mirrord configuration, not from RBAC.
+The CI identity has `mirrord-operator-ci`, `get` on the Deployments in `staging`, and `get` and `list` on the pods in `staging`. It cannot edit or delete workloads. But `mirrord-operator-ci` has the same rules as `mirrord-operator-user`, and the ClusterRoleBinding gives them in all namespaces. Thus the identity can steal all traffic of a target without a filter, stop the sessions of other users, and start or stop previews. The header filter comes from the committed mirrord configuration, not from RBAC.
 
 A session can read the environment and files of the target, and a preview runs the pull request image with the environment of the target. Thus a CI job from a branch of the repository has the same access as a developer with staging access. This is the intended use.
 
@@ -152,13 +152,13 @@ base64 < mirrord-ci.kubeconfig | tr -d '\n' | gh secret set KUBECONFIG_DATA
 
 ### The CI API key
 
-With an operator on the Enterprise plan, `mirrord ci` needs a CI API key. The key needs an Enterprise plan. The 7-day trial includes the Enterprise features, so you can also make the key during the trial. On the Free and Team plans, operator 3.224.0 or later and CLI 3.272.0 or later do not need the key, and `mirrord ci` uses the identity of the kubeconfig. Sessions that use the key are machine sessions: they take no seats, and they count toward the concurrent machine sessions of your plan.
+With an operator on the Enterprise plan, `mirrord ci` needs a CI API key. The key needs an Enterprise plan. The 7-day trial includes the Enterprise features, so you can also make the key during the trial. On the Free and Team plans, operator 3.224.0 or later and CLI 3.272.0 or later do not need the key. Then `mirrord ci` uses the identity of the kubeconfig. Sessions that use the key are machine sessions: they take no seats, and they count toward the concurrent machine sessions of your plan.
 
 ```bash
 mirrord ci api-key
 ```
 
-Run the command in a terminal. If stderr is not a terminal, for example in a script or with a redirect, the command creates a key but prints nothing and exits with code 0. Then set `MIRRORD_PROGRESS_MODE=simple`, which prints the key to stdout:
+Run the command in a terminal. If stderr is not a terminal, for example in a script or with a redirect, the command creates a key but prints nothing. It exits with code 0. Then set `MIRRORD_PROGRESS_MODE=simple`, which prints the key to stdout:
 
 ```bash
 MIRRORD_PROGRESS_MODE=simple mirrord ci api-key
@@ -192,7 +192,7 @@ Both flows make their keys from the name of the source branch. Commit this scrip
 printf '%s' "$1" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]/-/g' | cut -c1-40 | sed 's/^-*//; s/-*$//'
 ```
 
-For example, the branch `feature/Login-Fix` gives the key `feature-login-fix`. A change that spans several repositories usually uses the same branch name in each of them. When all the repositories make their keys with this rule, their previews get the same key, and one header reaches the previews of all the services in the change. The ApplicationSet in flow 2 uses the same rule as a Go template.
+For example, the branch `feature/Login-Fix` gives the key `feature-login-fix`. A change that spans several repositories usually uses the same branch name in each of them. When all the repositories make their keys with this rule, their previews get the same key. Thus one header reaches the previews of all the services in the change. The ApplicationSet in flow 2 uses the same rule as a Go template.
 
 ## Flow 1: mirrord on a staging cluster that Argo CD manages
 
@@ -242,10 +242,18 @@ jobs:
     # Workflows of pull requests from forks get no secrets.
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    env:
-      MIRRORD_CI_API_KEY: ${{ secrets.MIRRORD_CI_API_KEY }}
     steps:
       - uses: actions/checkout@v4
+
+      # Set the key only if the secret exists. An empty MIRRORD_CI_API_KEY is an error,
+      # and the Free and Team plans need no key.
+      - name: Set the CI API key
+        env:
+          KEY: ${{ secrets.MIRRORD_CI_API_KEY }}
+        run: |
+          if [ -n "$KEY" ]; then
+            echo "MIRRORD_CI_API_KEY=$KEY" >> "$GITHUB_ENV"
+          fi
 
       - name: Make the session key
         env:
@@ -576,14 +584,14 @@ spec:
 Some notes on the template:
 
 - **The trigger.** The generator returns open pull requests with the `preview` label. Remove `labels` to give every pull request a preview.
-- **Trust.** The preview pod runs the image of the pull request with the pod spec of `deployment/orders`, so it gets the ServiceAccount and secrets of that pod. See [What the CI identity can do](#what-the-ci-identity-can-do).
+- **Trust.** The preview pod runs the image of the pull request with the pod spec of `deployment/orders`. Thus it gets the ServiceAccount and secrets of that pod. See [What the CI identity can do](#what-the-ci-identity-can-do).
 - **The chart revision.** `targetRevision: main` takes the chart and `mirrord.json` from the default branch. Only the image tag comes from the pull request. Without webhooks, the controller polls every `requeueAfterSeconds`. To react at once, configure the ApplicationSet webhook, and enable the GitHub **Pull requests** event. Argo CD then refreshes when a pull request is opened, closed, reopened, labeled, unlabeled, or synchronized.
 - **The key.** The template makes the key from `{{.branch}}` with the same rule as `scripts/branch-key.sh`, with the Sprig functions of Argo CD Go templates. It stays the same for all commits of a pull request. The generator also has `branch_slug`, but it keeps up to 50 characters and does not use the same rule as your other CI systems. The Application name, the image tag, and the comment use the pull request number, because they belong to one repository.
 - **The image tag.** `{{.head_short_sha}}` has 8 characters. The CI system must push the same tag.
 - **Retries.** Argo CD can create the Application before the CI system pushes the image. Then the preview pod gets `ErrImagePull`, and `mirrord preview start` fails in less than a minute. It does not wait for `--timeout`. When the start Job fails, `retry` runs the sync again with a longer delay each time, and each retry runs the `PostSync` hook Job again. A retry uses the revision and parameters of its first attempt, so a new commit waits until the retries of the earlier commit end. With `limit: 5` and this backoff, the retries end after about 12 minutes. If the image build takes longer, run `argocd app sync orders-pr-<number>` after the image is in the registry, or push a new commit.
 - **Cleanup.** When the pull request closes or loses the label, the generator does not return it. The ApplicationSet controller deletes the Application, and the `PostDelete` hook stops the preview.
 - **Concurrency.** Argo CD runs one sync operation at a time for each Application. The `BeforeHookCreation` policy deletes the start Job of the earlier commit before it creates the new one.
-- **Other providers.** The pull request generator also supports GitLab, Gitea, Bitbucket Server, Bitbucket Cloud, and Azure DevOps. Replace the `github` block with the block for your provider, and change the token Secret and `repoURL` to match. The parameters that this template uses (`number`, `branch`, and `head_short_sha`) are the same for all providers. See the [pull request generator](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Pull-Request/).
+- **Other providers.** The pull request generator also supports GitLab, Gitea, Bitbucket Server, Bitbucket Cloud, and Azure DevOps. Replace the `github` block with the block for your provider, and change the token Secret and `repoURL` to match. Check that your provider gives the parameters that this template uses: `number`, `branch`, and `head_short_sha`. Bitbucket does not support the `labels` filter, so remove it or use a different trigger. See the [pull request generator](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Pull-Request/).
 
 ### 4. Build the image and comment on the pull request
 
@@ -701,7 +709,7 @@ Argo CD deploys manifests and does not build images. The preview needs an image 
 
 ### Does this work with GitLab or Bitbucket instead of GitHub?
 
-Yes. The pull request generator supports GitLab, Gitea, Bitbucket Server, Bitbucket Cloud, and Azure DevOps. Replace the `github` block in the ApplicationSet, and post the comment from your CI system.
+Yes. The pull request generator supports GitLab, Gitea, Bitbucket Server, Bitbucket Cloud, and Azure DevOps. Replace the `github` block in the ApplicationSet, and post the comment from your CI system. Bitbucket does not support the `labels` filter.
 
 ## See also
 

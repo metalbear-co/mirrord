@@ -7,7 +7,7 @@ tags:
 
 # GitLab CI
 
-To test a merge request, many teams spin up a test environment for it: a copy of the services, queues, and databases that the change talks to. Reviewers often get a second copy as a preview environment. Each copy takes time to spin up and costs money to run. With mirrord, merge requests test against your shared staging cluster instead. Each preview is one thin pod that runs only the changed service, and the rest of staging is shared.
+To test a merge request, many teams spin up a test environment for it. The environment is a copy of the services, queues, and databases that the change talks to. Reviewers often get a second copy as a preview environment. Each copy takes time to spin up and costs money to run. With mirrord, merge requests test against your shared staging cluster instead. Each preview is one thin pod that runs only the changed service, and the rest of staging is shared.
 
 This guide shows how to connect GitLab CI/CD pipelines to a shared staging cluster with mirrord. You get two flows, each with configuration that you can copy into your repository:
 
@@ -106,6 +106,14 @@ The `mirrord-operator-ci` role does not give access to deployments or pods. With
 
 ### 2. Build a kubeconfig from the token
 
+Kubernetes writes the token into the Secret a short time after it creates the Secret. Before you continue, make sure that this command prints a value:
+
+```bash
+kubectl -n staging get secret gitlab-ci-token -o jsonpath='{.data.token}'
+```
+
+Then build the kubeconfig:
+
 ```bash
 SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
 CA=$(kubectl -n staging get secret gitlab-ci-token -o jsonpath='{.data.ca\.crt}')
@@ -161,7 +169,7 @@ The key is one line that starts with `mci-v1:`, so GitLab can mask it. Without t
 
 ### 5. What the CI identity can do
 
-The CI identity has `mirrord-operator-ci`, `get` on the target deployment, and `get` and `list` on pods in `staging`. It cannot edit or delete workloads. But `mirrord-operator-ci` has the same rules as `mirrord-operator-user`, and the ClusterRoleBinding gives them in all namespaces. Thus the identity can steal all traffic of a target without a filter, stop the sessions of other users, and start or stop previews. The header filter comes from the committed mirrord configuration, not from RBAC.
+The CI identity has `mirrord-operator-ci`, `get` on the Deployments in `staging`, and `get` and `list` on the pods in `staging`. It cannot edit or delete workloads. But `mirrord-operator-ci` has the same rules as `mirrord-operator-user`, and the ClusterRoleBinding gives them in all namespaces. Thus the identity can steal all traffic of a target without a filter, stop the sessions of other users, and start or stop previews. The header filter comes from the committed mirrord configuration, not from RBAC.
 
 A session can read the environment and files of the target, and a preview runs the merge request image with the environment of the target. Thus a pipeline from a branch of the project has the same access as a developer with staging access. This is the intended use.
 
@@ -358,7 +366,7 @@ The job uses a project access token to write the merge request comment. On GitLa
 1. In the project, go to **Settings > Access tokens** and select **Add new token**.
 2. Select the **Developer** role and the `api` scope.
 3. Set an expiry date. By default, GitLab sets 365 days.
-4. Store the token as a masked CI/CD variable with the key `GITLAB_NOTES_TOKEN`.
+4. Store the token as a CI/CD variable with the key `GITLAB_NOTES_TOKEN`. Set **Visibility** to **Masked**, and clear **Protect variable**, so that merge request pipelines get the variable.
 
 GitLab makes a bot user for the token. The comments show that bot user as the author.
 
