@@ -41,7 +41,7 @@ use jaq_core::{
 use jaq_core::data::JustLut;
 use jaq_json::Val;
 
-use crate::{Filter, library_defs, library_funs};
+use crate::{CompiledFilter, library_defs, library_funs};
 
 type Data = JustLut<Val>;
 
@@ -215,7 +215,7 @@ fn reachable<'s>(code: &'s str, prelude: &Prelude) -> Option<HashSet<&'s str>> {
     Some(names)
 }
 
-pub fn compile(code: &str) -> Result<Filter, String> {
+pub fn compile(code: &str) -> Result<CompiledFilter, String> {
     let prelude = prelude();
     if let Some(names) = reachable(code, prelude) {
         let defs = prelude
@@ -238,7 +238,7 @@ fn compile_with(
     code: &str,
     defs: impl IntoIterator<Item = Def>,
     keep_native: impl Fn(&str) -> bool,
-) -> Result<Filter, String> {
+) -> Result<CompiledFilter, String> {
     let arena = Arena::default();
     let modules = Loader::new(defs)
         .load(&arena, File { code, path: () })
@@ -270,7 +270,7 @@ fn compile_with(
 /// no kind that tells a harmless one from a native raising the same error forever, so none of them
 /// are skipped; a filter that expects some inputs to fail marks that step with `?`. A filter that
 /// produces no boolean at all does not match.
-pub fn matches(filter: &Filter, input: Val) -> bool {
+pub fn matches(filter: &CompiledFilter, input: Val) -> bool {
     let ctx = Ctx::<Data>::new(&filter.lut, Vars::new([]));
     filter
         .id
@@ -289,7 +289,7 @@ mod tests {
 
     use super::*;
 
-    type ValFilter = Filter;
+    type ValFilter = CompiledFilter;
 
     /// The reference: jaq compiled with the whole library, as its documentation does it.
     fn compile_reference(code: &str) -> Result<ValFilter, ()> {

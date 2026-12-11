@@ -121,14 +121,16 @@ pub(crate) fn library_funs() -> impl Iterator<Item = jaq_core::native::Fun<Data>
 
 type Data = jaq_core::data::JustLut<jaq_json::Val>;
 
-/// A compiled jq program, as [`compile_jq`] returns it.
-pub type Filter = jaq_core::Filter<Data>;
+/// A compiled jq program, as [`compile_jq`] returns it. Not to be confused with `sandbox::Filter`,
+/// the source of a program the sandbox has checked.
+pub type CompiledFilter = jaq_core::Filter<Data>;
 
-/// Compiles a user-supplied jq program with the standard library, minus [`DENIED_BUILTINS`].
+/// Compiles a jq program in this process, with the standard library minus [`DENIED_BUILTINS`].
 ///
-/// Every place that runs a user's jq program should be compiled here, so that no caller can grant the
-/// program access to its environment or the power to exit.
-pub fn compile_jq(code: &str) -> Result<Filter> {
+/// Nothing bounds the compile: a deeply nested program can overflow this thread's stack. Use it
+/// only to check a filter on the machine of the user who wrote it, as the CLI's config checks do.
+/// A service that runs other people's filters uses `sandbox::Sandbox`.
+pub fn compile_jq(code: &str) -> Result<CompiledFilter> {
     let file = jaq_core::load::File { code, path: () };
     let loader = jaq_core::load::Loader::new(library_defs());
     let arena = jaq_core::load::Arena::default();
