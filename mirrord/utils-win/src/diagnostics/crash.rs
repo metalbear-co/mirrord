@@ -49,8 +49,9 @@
 //! fallback, used only when there is no monitor or it does not acknowledge in time.
 
 use std::{
-    fmt::Write as _,
+    fmt::Write,
     net::SocketAddr,
+    ops::Range,
     os::windows::io::RawHandle,
     path::PathBuf,
     sync::{
@@ -72,14 +73,14 @@ use winapi::{
             AddVectoredExceptionHandler, LPTOP_LEVEL_EXCEPTION_FILTER,
             RemoveVectoredExceptionHandler, SetUnhandledExceptionFilter,
         },
-        fileapi::{CREATE_ALWAYS, CreateFileW, WriteFile},
+        fileapi::{CREATE_ALWAYS, CreateFileW, DeleteFileW, WriteFile},
         handleapi::{CloseHandle, INVALID_HANDLE_VALUE},
         minwinbase::{EXCEPTION_ACCESS_VIOLATION, EXCEPTION_STACK_OVERFLOW},
         processenv::GetStdHandle,
         processthreadsapi::{
             GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, SetThreadStackGuarantee,
         },
-        winbase::STD_ERROR_HANDLE,
+        winbase::{MOVEFILE_REPLACE_EXISTING, MoveFileExW, STD_ERROR_HANDLE},
         winnt::{
             EXCEPTION_POINTERS, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, GENERIC_WRITE, HANDLE,
         },
@@ -110,8 +111,11 @@ const STACK_FRAMES: usize = 64;
 struct CrashState {
     /// Null-terminated wide path for the crash record. Opened lazily on a crash.
     record_path: Vec<u16>,
-    /// Null-terminated wide path for the in-process dump. Opened lazily on a crash.
+    /// Null-terminated wide path for the in-process dump. Only a whole dump is moved here.
     dump_path: Vec<u16>,
+    /// Null-terminated wide path the in-process dump is written to first. Opened lazily on a
+    /// crash.
+    partial_dump_path: Vec<u16>,
     /// The out-of-process dump channel, when a monitor is configured.
     monitor: Option<MonitorChannel>,
     /// Whether to upgrade the dump to full memory.
@@ -242,6 +246,7 @@ pub fn register_monitor(options: InstallOptions) -> bool {
     let stem = super::monitor::incident_stem(&options.process_name, std::process::id());
     let record_path = options.directory.join(format!("{stem}.record.txt"));
     let dump_path = options.directory.join(format!("{stem}.dmp"));
+    let partial_dump_path = options.directory.join(format!("{stem}.dmp.partial"));
 
     let mut guarantee = HANDLER_STACK_GUARANTEE;
     unsafe { SetThreadStackGuarantee(&mut guarantee) };
@@ -274,6 +279,7 @@ pub fn register_monitor(options: InstallOptions) -> bool {
     let _ = STATE.set(CrashState {
         record_path: string_to_u16_buffer(record_path.to_string_lossy()),
         dump_path: string_to_u16_buffer(dump_path.to_string_lossy()),
+        partial_dump_path: string_to_u16_buffer(partial_dump_path.to_string_lossy()),
         monitor,
         full_memory: options.full_memory,
     });
@@ -497,8 +503,8 @@ unsafe fn write_crash_record(state: &CrashState, info: *mut EXCEPTION_POINTERS) 
     // stay out of it. The size column is what each frame used: for a stack overflow, that names
     // whoever used the stack up, not just whoever ran out of it.
     let mut frames = [Frame::default(); STACK_FRAMES];
-    let context = unsafe { (*info).ContextRecord } as *const CONTEXT;
-    let walked = match unsafe { context.as_ref() } {
+    let context = unsafe { ((*info).ContextRecord as *const CONTEXT).as_ref() };
+    let walked = match context {
         // The handler runs on the faulting thread, so its stack is the one to stay inside.
         Some(context) => unsafe { stack::walk(context, stack::current_stack(), &mut frames) },
         None => 0,
@@ -524,10 +530,90 @@ unsafe fn write_crash_record(state: &CrashState, info: *mut EXCEPTION_POINTERS) 
         }
     }
 
+    if let Some(context) = context {
+        unsafe { write_registers(&mut record, context, stack::current_stack(), MODULES.get()) };
+    }
+
     unsafe {
         let written = write_all(file, record.filled());
         CloseHandle(file);
         written
+    }
+}
+
+/// The line the record's register block starts with. The record ends with that block.
+pub(super) const REGISTERS_HEADER: &str = "registers:";
+
+/// Writes the fault's general registers, and the value on top of its stack, to the record.
+///
+/// After a call through a null pointer, `[rsp]` is the caller's return address, so the record
+/// names the caller even when the stack walk could not. Allocation-free.
+///
+/// # Safety
+///
+/// `stack` must be the committed stack of the thread `context` describes, from
+/// [`stack::current_stack`]: `[rsp]` is read only when it lies inside it.
+unsafe fn write_registers(
+    out: &mut impl Write,
+    context: &CONTEXT,
+    stack: Range<usize>,
+    modules: Option<&ModuleTable>,
+) {
+    let CONTEXT {
+        Rip: rip,
+        Rsp: rsp,
+        Rbp: rbp,
+        Rax: rax,
+        Rbx: rbx,
+        Rcx: rcx,
+        Rdx: rdx,
+        Rsi: rsi,
+        Rdi: rdi,
+        R8: r8,
+        R9: r9,
+        R10: r10,
+        R11: r11,
+        R12: r12,
+        R13: r13,
+        R14: r14,
+        R15: r15,
+        EFlags: eflags,
+        ..
+    } = *context;
+
+    let _ = writeln!(out, "{REGISTERS_HEADER}");
+    let _ = writeln!(out, "  rip={rip:#018x} rsp={rsp:#018x} rbp={rbp:#018x}");
+    let _ = writeln!(
+        out,
+        "  rax={rax:#018x} rbx={rbx:#018x} rcx={rcx:#018x} rdx={rdx:#018x}"
+    );
+    let _ = writeln!(
+        out,
+        "  rsi={rsi:#018x} rdi={rdi:#018x} r8={r8:#018x} r9={r9:#018x}"
+    );
+    let _ = writeln!(
+        out,
+        "  r10={r10:#018x} r11={r11:#018x} r12={r12:#018x} r13={r13:#018x}"
+    );
+    let _ = writeln!(
+        out,
+        "  r14={r14:#018x} r15={r15:#018x} eflags={eflags:#010x}"
+    );
+
+    let top = rsp as usize;
+    let readable = top >= stack.start && top.checked_add(8).is_some_and(|end| end <= stack.end);
+    if !readable {
+        let _ = writeln!(out, "  [rsp]=unreadable, outside the thread's stack");
+        return;
+    }
+    let value = unsafe { *(top as *const usize) };
+    match modules.and_then(|modules| modules.resolve_offset(value)) {
+        Some((module, offset)) => {
+            let _ = writeln!(out, "  [rsp]={value:#018x} {module}+{offset:#x}");
+        }
+        None => {
+            let _ = writeln!(out, "  [rsp]={value:#018x}");
+        }
     }
 }
 
@@ -578,8 +664,11 @@ unsafe fn signal_monitor(state: &CrashState, info: *mut EXCEPTION_POINTERS) -> b
 }
 
 /// Writes a minidump of the crashing process to the pre-named dump file.
+///
+/// The dump is written to a `.partial` file and moved into place only when it is whole, so a
+/// failed dump leaves no empty `.dmp` behind, and says why on stderr. Allocation-free.
 unsafe fn write_in_process_dump(state: &CrashState, info: *mut EXCEPTION_POINTERS) {
-    let file = unsafe { open_truncating(&state.dump_path) };
+    let file = unsafe { open_truncating(&state.partial_dump_path) };
     if file == INVALID_HANDLE_VALUE {
         return;
     }
@@ -589,15 +678,31 @@ unsafe fn write_in_process_dump(state: &CrashState, info: *mut EXCEPTION_POINTER
         ExceptionPointers: info as *mut _,
         ClientPointers: 0,
     };
-    super::dump::write_dump(
+    let written = super::dump::write_dump(
         unsafe { GetCurrentProcess() } as RawHandle,
         unsafe { GetCurrentProcessId() },
         file as RawHandle,
         Some(&mut exception),
         state.full_memory,
     );
-
     unsafe { CloseHandle(file) };
+
+    match written {
+        Ok(()) => unsafe {
+            MoveFileExW(
+                state.partial_dump_path.as_ptr(),
+                state.dump_path.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING,
+            );
+        },
+        Err(error) => {
+            unsafe { DeleteFileW(state.partial_dump_path.as_ptr()) };
+            let mut storage = [0u8; 128];
+            let mut line = FixedBuf::new(&mut storage);
+            let _ = writeln!(line, "mirrord: in-process dump failed: {error}");
+            unsafe { write_stderr(line.filled()) };
+        }
+    }
 }
 
 /// Logs a severe first-chance exception to stderr.
@@ -776,6 +881,65 @@ mod tests {
         assert_eq!(os_slot(), filter_to_usize(Some(late_filter)));
 
         unsafe { SetUnhandledExceptionFilter(original) };
+    }
+
+    /// Formats the register block of a fault whose context `edit` shapes, with `rsp` pointing at a
+    /// slot on this thread's stack that holds `top`.
+    fn registers_of(top: usize, edit: impl FnOnce(&mut CONTEXT, u64)) -> String {
+        let slot = std::hint::black_box([top, 0]);
+        let mut context: CONTEXT = unsafe { std::mem::zeroed() };
+        context.Rip = 0;
+        context.Rdx = 0x3333_3333_3333_3333;
+        context.EFlags = 0x10202;
+        edit(&mut context, slot.as_ptr() as u64);
+
+        let modules = ModuleTable::capture();
+        let mut storage = [0u8; 1024];
+        let mut out = FixedBuf::new(&mut storage);
+        unsafe { write_registers(&mut out, &context, stack::current_stack(), Some(&modules)) };
+        std::hint::black_box(&slot);
+        String::from_utf8_lossy(out.filled()).into_owned()
+    }
+
+    /// After a call through a null pointer the walk may find nothing, so the record keeps the
+    /// registers, and `[rsp]` names the caller the `call` left there.
+    #[test]
+    fn the_record_keeps_the_registers_and_names_the_value_on_top_of_the_stack() {
+        // Any address in this test's own code stands in for a return address.
+        let caller = early_filter as *const () as usize;
+        let registers = registers_of(caller, |context, slot| context.Rsp = slot);
+
+        let (module, offset) = ModuleTable::capture()
+            .resolve_offset(caller)
+            .map(|(module, offset)| (module.to_owned(), offset))
+            .expect("the test's own code is in a module");
+        assert!(registers.starts_with(REGISTERS_HEADER), "{registers}");
+        assert!(
+            registers.contains("rip=0x0000000000000000"),
+            "the faulting rip: {registers}"
+        );
+        assert!(
+            registers.contains("rdx=0x3333333333333333"),
+            "every general register: {registers}"
+        );
+        assert!(registers.contains("eflags=0x00010202"), "{registers}");
+        assert!(
+            registers.contains(&format!("[rsp]={caller:#018x} {module}+{offset:#x}")),
+            "[rsp] is read and resolved to its module: {registers}"
+        );
+    }
+
+    /// `[rsp]` is read only inside the thread's stack: the stack of a crash may be anywhere, and
+    /// a read that faults would end the handler before the record is written.
+    #[test]
+    fn the_record_does_not_read_a_stack_pointer_outside_the_stack() {
+        let registers = registers_of(0, |context, _| context.Rsp = 0x1000);
+
+        assert!(registers.contains("rsp=0x0000000000001000"), "{registers}");
+        assert!(
+            registers.contains("[rsp]=unreadable"),
+            "nothing read at 0x1000: {registers}"
+        );
     }
 
     /// A native fault that reaches the filter before `register_monitor` has run, and that a

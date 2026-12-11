@@ -105,6 +105,9 @@ pub fn current_stack() -> Range<usize> {
 /// leads somewhere a caller cannot be: below the previous frame, or outside `stack`. The stack a
 /// crash walks may be corrupt, and these bounds keep the walk from faulting on it.
 ///
+/// A fault at address 0, a call through a null pointer, is recorded as a frame at 0 followed by
+/// its caller.
+///
 /// # Safety
 ///
 /// `context` must describe a stack of this process that does not change during the walk: the
@@ -121,7 +124,11 @@ pub unsafe fn walk(context: &CONTEXT, stack: Range<usize>, frames: &mut [Frame])
     for slot in frames.iter_mut() {
         let sp = context.Rsp as usize;
         let in_stack = sp >= stack.start && sp.checked_add(8).is_some_and(|end| end <= stack.end);
-        if context.Rip == 0 || !in_stack {
+        // A first frame at 0 is a call through a null pointer: the `call` already pushed the
+        // return address, so the leaf rule below finds the caller at `[Rsp]`. Any later 0 is a
+        // return address of 0, which ends the stack. See #5492.
+        let first_frame = count == 0;
+        if (context.Rip == 0 && !first_frame) || !in_stack {
             break;
         }
         *slot = Frame {
@@ -550,5 +557,59 @@ mod tests {
     #[test]
     fn stops_at_a_frame_register_outside_the_stack() {
         assert_eq!(walk_from_frame_with_frame_register(Some(0x1000)), 1);
+    }
+
+    /// Walks a context shaped like a `call` through a null pointer: `Rip` is 0, and `Rsp` points
+    /// at a stack slot holding `return_address`, which is what the `call` pushed.
+    ///
+    /// # Returns
+    ///
+    /// The frames walked.
+    #[inline(never)]
+    fn walk_a_null_call(return_address: u64) -> Vec<Frame> {
+        let mut context: AlignedContext = unsafe { std::mem::zeroed() };
+        unsafe { RtlCaptureContext(&mut context.0) };
+        // The slot is on this thread's stack, so the walk's bounds accept it.
+        let slot = black_box([return_address, 0u64]);
+        context.0.Rip = 0;
+        context.0.Rsp = slot.as_ptr() as u64;
+
+        let mut frames = [Frame::default(); 64];
+        let count = unsafe { walk(&context.0, current_stack(), &mut frames) };
+        black_box(&slot);
+        frames.get(..count).unwrap_or_default().to_vec()
+    }
+
+    /// A crash at address 0 is a call through a null pointer. The record has to name who made
+    /// the call, which the `call` left at `[Rsp]`.
+    #[test]
+    fn a_null_first_frame_records_zero_then_the_caller() {
+        let mut context: AlignedContext = unsafe { std::mem::zeroed() };
+        unsafe { RtlCaptureContext(&mut context.0) };
+        let caller = context.0.Rip;
+
+        let frames = walk_a_null_call(caller);
+
+        let ips = frames.iter().map(|frame| frame.ip).collect::<Vec<_>>();
+        assert!(
+            frames.len() >= 2,
+            "the null frame and its caller, got {ips:#x?}"
+        );
+        assert_eq!(ips.first(), Some(&0), "the faulting frame is at 0");
+        assert_eq!(
+            ips.get(1),
+            Some(&(caller as usize)),
+            "the next frame is the return address the call pushed"
+        );
+    }
+
+    /// Only the first frame may be at 0. A return address of 0 is the end of the stack, so the
+    /// walk does not go on past it.
+    #[test]
+    fn a_zero_return_address_ends_the_stack() {
+        let frames = walk_a_null_call(0);
+
+        let ips = frames.iter().map(|frame| frame.ip).collect::<Vec<_>>();
+        assert_eq!(ips, [0], "only the null frame itself");
     }
 }
