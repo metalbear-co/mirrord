@@ -65,7 +65,7 @@ Preview environments **deploy an image into a shared cluster and route live traf
 | **Helm flag** | The operator must be deployed with preview environments enabled (see below). |
 | **License** | Preview environments require the **Enterprise** plan. A [free trial](https://app.metalbear.com/account/sign-up) is minted as Enterprise, so previews work for its duration; an agent working on a cluster with no license can offer that trial and start it once the user agrees — see the `mirrord-operator` skill's Agent-Started Trials section. |
 | **Cluster access** | A valid kubeconfig reachable from wherever you run preview (laptop or CI runner). |
-| **Creator's reads** | From Operator 3.245.0 whoever creates the preview needs `get` and `proxy` on the target in `targets` (the chart roles grant these), `get` on the target workload (`list` on pods for a label target, and for a Service target too, `get` on the namespace without a target, `get` on the workload a Rollout's `workloadRef` names), and `get` on every ConfigMap and Secret the target's pods read. See [Cluster access for CI](#cluster-access-for-ci-least-privilege) for a Role. |
+| **Creator's reads** | From Operator 3.245.0 whoever creates the preview needs `get` and `proxy` on the target in `targets` (the chart roles grant these), `get` on the target workload (`list` on pods instead for a label target, `get` on the Service and `list` on pods for a Service target, `get` on the namespace without a target, and also `get` on the workload a Rollout's `workloadRef` names), and `get` on every ConfigMap and Secret the target's pods read. See [Cluster access for CI](#cluster-access-for-ci-least-privilege) for a Role. |
 | **A built, pushed image** | Preview deploys an *image*, not local source. The preview pod is a copy of the **target's pod spec with the image swapped**, so it pulls with the **same credentials as the target** — there is no separate registry config for previews. Push the preview tag to the **same registry and repository the target already pulls from**, or it fails with `ErrImagePull`. |
 
 `operator.previewEnv` must be `true` in the operator's Helm values. Recent chart versions default it to `true`; older chart versions default to `false`, so set it explicitly when installing one of those:
@@ -404,7 +404,9 @@ Set it up in three steps:
      apiGroup: rbac.authorization.k8s.io
    ---
    # Reads of what a preview copies; keep the kinds you preview. A label target needs `list` on pods,
-   # a preview without a target `get` on this namespace (the `namespaces` rule).
+   # a Service target `get` on the Service and `list` on pods, a Rollout with `workloadRef` `get` on
+   # the workload it names (`podtemplates` for a PodTemplate), a preview without a target `get` on
+   # this namespace (the `namespaces` rule).
    apiVersion: rbac.authorization.k8s.io/v1
    kind: Role
    metadata: { name: preview-ci-target-reader, namespace: staging }
@@ -413,6 +415,7 @@ Set it up in three steps:
      - { apiGroups: ["batch"], resources: ["jobs", "cronjobs"], verbs: ["get"] }
      - { apiGroups: ["argoproj.io"], resources: ["rollouts"], verbs: ["get"] }
      - { apiGroups: [""], resources: ["pods", "services"], verbs: ["get", "list"] }
+     - { apiGroups: [""], resources: ["podtemplates"], verbs: ["get"] }
      - { apiGroups: [""], resources: ["configmaps", "secrets"], verbs: ["get"] }
      - { apiGroups: [""], resources: ["namespaces"], resourceNames: ["staging"], verbs: ["get"] }
    ---
