@@ -98,7 +98,9 @@ Responses from all clusters are merged into the single connection back to your l
 
 ## Access Control
 
-In multi-cluster mode, users only need access to the operator API on the **Primary cluster**. The Primary operator connects to downstream clusters using its own credentials, so users don't need any RBAC on downstream clusters. The per-target permission check does not apply in multi-cluster — if a user can reach the Primary operator, they can target workloads on any connected cluster.
+In multi-cluster mode, users only need access to the operator API on the **Primary cluster** to start sessions. The Primary operator connects to downstream clusters using its own credentials, so users don't need any RBAC on downstream clusters for sessions. The per-target permission check of sessions does not apply in multi-cluster — if a user can reach the Primary operator, they can target workloads on any connected cluster.
+
+Preview environments are the exception: from Operator `3.245.0`, each workload cluster that runs a preview checks its creator against its own RBAC, so the creator's user name or group needs the permissions in [Preview environments](../managing-mirrord/sso.md#preview-environments) on every workload cluster.
 
 To restrict what users can do per target, use [MirrordPolicy](../sharing-the-cluster/policies.md) resources on each cluster.
 
@@ -239,7 +241,7 @@ If the annotation looks stale, the Primary operator's log names any workload clu
 * Multi-cluster sessions only start when connecting to the Primary cluster. Connecting directly to a downstream cluster starts a regular single-cluster session there.
 * Every workload cluster must run the target. A multi-cluster session starts a child session on each workload cluster and fails if any of them cannot resolve the target, so clusters that run different services are not supported.
 * `multi_cluster: false` is not supported with `managementOnly: true`. See [Management-Only Mode](#management-only-mode).
-* The per-target RBAC check does not apply — see [Access Control](#access-control) and use [MirrordPolicy](../sharing-the-cluster/policies.md) to restrict operations per target.
+* The per-target RBAC check does not apply to sessions, only to preview environments — see [Access Control](#access-control) and use [MirrordPolicy](../sharing-the-cluster/policies.md) to restrict operations per target.
 * With `replicas` and code sync, a replica woken by traffic to its own cluster, while the Default cluster's pod is idle, keeps its old code until that pod wakes too. [`mirrord preview wake`](../use-cases/preview-environments.md#waking-idle-previews) wakes the preview on every cluster at once.
 * In replicas mode, a preview with code sync on a `hostNetwork` target runs its pods on the Default cluster only: such a pod can't serve the code to other clusters. To run it on every cluster, preview it without code sync, with `mirrord preview up`.
 * With `replicas` and code sync, a replica's synced directories match the Default cluster's pod, including files that the Default cluster's app wrote there. Files that the replica's own app wrote there are deleted, unless the sync [ignores](../use-cases/preview-environments-code-sync.md#what-gets-synced) them.
