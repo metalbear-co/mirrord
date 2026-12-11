@@ -24,7 +24,6 @@ mirrord-config = { path = "../config" }
 str-win = { path = "../str-win" }
 winapi = { workspace = true, features = [
     "psapi",
-    "winver",
     "errhandlingapi",
     "winnt",
     "minwinbase",
