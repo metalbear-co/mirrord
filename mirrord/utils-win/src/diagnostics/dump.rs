@@ -12,8 +12,10 @@ use std::os::windows::io::RawHandle;
 use windows_sys::Win32::System::Diagnostics::Debug::{
     MINIDUMP_EXCEPTION_INFORMATION, MINIDUMP_TYPE, MiniDumpWithFullMemory, MiniDumpWithHandleData,
     MiniDumpWithIndirectlyReferencedMemory, MiniDumpWithProcessThreadData, MiniDumpWithThreadInfo,
-    MiniDumpWithUnloadedModules, MiniDumpWriteDump,
+    MiniDumpWithUnloadedModules,
 };
+
+use super::dbghelp::MiniDumpWriteDump;
 
 /// The default minidump content. Rich enough to debug, bounded in size.
 const DEFAULT_DUMP_TYPE: MINIDUMP_TYPE = MiniDumpWithThreadInfo

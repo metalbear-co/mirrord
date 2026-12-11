@@ -14,7 +14,7 @@ use mirrord_str_win::{string_to_u16_buffer, u16_buffer_to_string};
 use phnt::ext::NtCurrentTeb;
 use winapi::{
     shared::{
-        minwindef::{DWORD, FALSE, MAX_PATH},
+        minwindef::{DWORD, FALSE, HMODULE, MAX_PATH},
         ntdef::HANDLE,
         winerror::ERROR_INSUFFICIENT_BUFFER,
     },
@@ -68,15 +68,20 @@ pub fn get_current_process_name() -> String {
 /// # Arguments
 ///
 /// * `name` - the system DLL file name, e.g. `dbghelp.dll`.
-pub fn load_system_library(name: &str) {
+///
+/// # Returns
+///
+/// The module, or `None` when it could not be loaded.
+pub fn load_system_library(name: &str) -> Option<HMODULE> {
     let wide = string_to_u16_buffer(name);
-    unsafe {
+    let module = unsafe {
         LoadLibraryExW(
             wide.as_ptr(),
             std::ptr::null_mut(),
             LOAD_LIBRARY_SEARCH_SYSTEM32,
         )
     };
+    (!module.is_null()).then_some(module)
 }
 
 /// Whether `GetTempPathW` would never return in this process.
