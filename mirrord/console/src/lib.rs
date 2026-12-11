@@ -4,6 +4,7 @@
 /// Silences `deny(unused_crate_dependencies)` for the dependencies that only the console binary
 /// uses.
 mod binary_deps {
+    use humantime as _;
     use mirrord_protocol as _;
     use tokio as _;
     use tracing as _;
