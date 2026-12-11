@@ -241,3 +241,99 @@ where
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+
+    use mirrord_config::{LayerConfig, config::ConfigContext};
+    use rstest::rstest;
+    use tracing_subscriber::{EnvFilter, Layer, Registry, prelude::*};
+
+    /// A kind of line a log file may keep or leave out.
+    #[derive(Clone, Copy, Debug)]
+    enum Line {
+        MirrordInfo,
+        OtherCrateInfo,
+        OtherCrateWarning,
+        /// The kube client's line for a request going out.
+        KubeRequest,
+    }
+
+    impl Line {
+        /// The text every sample line carries, to find it in the file.
+        const TEXT: &str = "the sample line";
+
+        /// Logs this kind of line, with the target the real lines have.
+        fn log(self) {
+            match self {
+                Line::MirrordInfo => tracing::info!(target: "mirrord::execution", "{}", Self::TEXT),
+                Line::OtherCrateInfo => tracing::info!(target: "hyper::client", "{}", Self::TEXT),
+                Line::OtherCrateWarning => {
+                    tracing::warn!(target: "hyper::client", "{}", Self::TEXT)
+                }
+                Line::KubeRequest => {
+                    tracing::debug!(target: "kube_client::client::builder", "{}", Self::TEXT)
+                }
+            }
+        }
+    }
+
+    /// Whether a log file keeps a line.
+    #[derive(Debug, PartialEq)]
+    enum Kept {
+        Yes,
+        No,
+    }
+
+    /// Whether the sink `sink` builds around a file writes `line` to it.
+    fn kept_by<L>(sink: impl FnOnce(File) -> L, line: Line) -> Kept
+    where
+        L: Layer<Registry> + Send + Sync + 'static,
+    {
+        let log = tempfile::NamedTempFile::new().expect("a temp file for the log");
+        let file = log.reopen().expect("the temp file opens again");
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(sink(file)), || {
+            line.log()
+        });
+
+        let text = std::fs::read_to_string(log.path()).expect("the log reads back");
+        if text.contains(Line::TEXT) {
+            Kept::Yes
+        } else {
+            Kept::No
+        }
+    }
+
+    /// The internal proxy's log keeps the kube client's request lines by default, next to
+    /// mirrord's `info` lines and every crate's warnings.
+    #[rstest]
+    // What the internal proxy log always kept.
+    #[case::mirrord_info(Line::MirrordInfo, Kept::Yes)]
+    // Credential time vs cluster time.
+    #[case::kube_requests(Line::KubeRequest, Kept::Yes)]
+    // What the internal proxy log always kept.
+    #[case::other_crates_warnings(Line::OtherCrateWarning, Kept::Yes)]
+    // Other crates' chatter stays out.
+    #[case::other_crates_info(Line::OtherCrateInfo, Kept::No)]
+    fn the_internal_proxy_log_keeps_kube_requests_by_default(
+        #[case] line: Line,
+        #[case] expected: Kept,
+    ) {
+        let config = LayerConfig::resolve(&mut ConfigContext::default().strict_env(true))
+            .expect("the default config resolves");
+        let filter = EnvFilter::builder().parse_lossy(&config.internal_proxy.log_level);
+
+        assert_eq!(
+            kept_by(
+                |file| tracing_subscriber::fmt::layer()
+                    .with_writer(file)
+                    .with_filter(filter),
+                line
+            ),
+            expected,
+            "a {line:?} line with the default log_level {:?}",
+            config.internal_proxy.log_level
+        );
+    }
+}
