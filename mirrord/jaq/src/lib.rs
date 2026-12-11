@@ -11,14 +11,12 @@ pub enum JqError {
     },
     #[error("jq filter does not compile. Code: {jq_code}. Compile error: {error}")]
     Compile { jq_code: String, error: String },
-    #[cfg(feature = "eval")]
     #[error("jq filter evaluation failed. Code: {jq_code}. Input: {input}. Error: {error}")]
     Evaluate {
         jq_code: String,
         input: serde_json::Value,
         error: String,
     },
-    #[cfg(feature = "eval")]
     #[error(
         "jq filter evaluation timed out. Code: {jq_code}. Input: {input}. Timeout: {timeout:?}"
     )]
@@ -130,7 +128,6 @@ pub fn compile_jq(code: &str) -> Result<jaq_core::Filter<jaq_core::Native<jaq_js
 /// How long an evaluation waits for a blocking thread before it gives up. The pool normally
 /// hands one over in microseconds, and a wait this long means the host is starved; failing then
 /// keeps the caller from stalling without a trace.
-#[cfg(feature = "eval")]
 const THREAD_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Runs `jq_code` against `payload` and reports whether the program produced `true`.
@@ -145,7 +142,6 @@ const THREAD_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10
 /// from its start; its thread keeps running, as `spawn_blocking` cannot be cancelled. A pool
 /// that hands out no thread within `THREAD_WAIT_LIMIT` fails the same way, so a starved host
 /// shows up as an error rather than as a caller that waits forever.
-#[cfg(feature = "eval")]
 pub async fn evaluate_jq(
     jq_code: &str,
     payload: &serde_json::Value,
@@ -247,7 +243,6 @@ impl AsRef<str> for VerifiedJqString {
 #[cfg(test)]
 mod tests {
     use jaq_core::compile::Undefined;
-    #[cfg(feature = "eval")]
     use mirrord_test_macros::background_shutdown_tokio_test;
 
     use super::*;
@@ -337,7 +332,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "eval")]
     #[background_shutdown_tokio_test]
     #[timeout(std::time::Duration::from_secs(1))]
     async fn test_jq_evaluation_true() {
@@ -357,7 +351,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "eval")]
     #[background_shutdown_tokio_test]
     #[timeout(std::time::Duration::from_secs(1))]
     async fn test_jq_evaluation_false() {
@@ -385,7 +378,6 @@ mod tests {
     /// The thread is held until this test lets go, and the evaluation is checked to be pending
     /// past twice its limit first, so the test cannot pass by the evaluation sneaking in before
     /// the thread was taken.
-    #[cfg(feature = "eval")]
     #[test]
     fn a_wait_for_a_blocking_thread_is_not_the_programs_time() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -423,7 +415,6 @@ mod tests {
         });
     }
 
-    #[cfg(feature = "eval")]
     #[background_shutdown_tokio_test]
     #[timeout(std::time::Duration::from_secs(10))]
     async fn test_jq_evaluation_timeout() {
