@@ -154,27 +154,23 @@ mod tests {
 
     use super::*;
 
-    fn testdata() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata")
+    /// The file `name` in `src/testdata`, from the test's runfiles (the BUILD file's `data`).
+    fn testdata(name: &str) -> PathBuf {
+        mirrord_runfiles::runfile(&format!("kube/src/testdata/{name}"))
     }
 
     /// A config whose exec helper appends a line to `runs` each time it runs. Nothing listens on
     /// its cluster URL: building a client sends no request.
     fn config_with_counting_helper(runs: &Path) -> Config {
         let (command, mut args) = if cfg!(windows) {
-            let script = testdata().join("count_helper_runs.cmd");
+            let script = testdata("count_helper_runs.cmd");
             (script.display().to_string(), Vec::new())
         } else {
-            let script = testdata().join("count_helper_runs.sh");
+            let script = testdata("count_helper_runs.sh");
             ("sh".to_owned(), vec![script.display().to_string()])
         };
         args.push(runs.display().to_string());
-        args.push(
-            testdata()
-                .join("exec_credential.json")
-                .display()
-                .to_string(),
-        );
+        args.push(testdata("exec_credential.json").display().to_string());
 
         let mut config = Config::new("http://127.0.0.1:1".parse().expect("a valid test URL"));
         config.auth_info.exec = Some(ExecConfig {

@@ -5403,6 +5403,7 @@ dependencies = [
  "mirrord-config",
  "mirrord-macros",
  "mirrord-progress",
+ "mirrord-runfiles",
  "rand 0.10.2",
  "regex",
  "rstest",
