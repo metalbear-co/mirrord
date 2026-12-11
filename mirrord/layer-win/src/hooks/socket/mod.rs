@@ -2692,7 +2692,10 @@ mod close_socket {
 
         let result = unsafe { closesocket_detour(REUSED) };
 
-        assert_eq!(result, ERROR_SUCCESS_I32, "the original's result comes back");
+        assert_eq!(
+            result, ERROR_SUCCESS_I32,
+            "the original's result comes back"
+        );
         assert!(
             matches!(tracked_state(REUSED), Some(SocketState::Initialized)),
             "the new socket's entry must survive the old socket's close, saw {:?}",
@@ -2708,7 +2711,10 @@ mod close_socket {
 
         let result = unsafe { closesocket_detour(NOT_REUSED) };
 
-        assert_eq!(result, ERROR_SUCCESS_I32, "the original's result comes back");
+        assert_eq!(
+            result, ERROR_SUCCESS_I32,
+            "the original's result comes back"
+        );
         assert!(
             tracked_state(NOT_REUSED).is_none(),
             "the closed socket must leave no entry, saw {:?}",
