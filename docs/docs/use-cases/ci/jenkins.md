@@ -200,7 +200,7 @@ HASH=$(printf '%s' "$1" | sha1sum | cut -c1-8)
 printf '%s-%s\n' "$NAME" "$HASH"
 ```
 
-For example, the branch `feature/Login-Fix` gives the key `feature-login-fix-91a7d8e4`. The hash keeps the keys of two long branch names apart when their first 31 characters are the same. A change that spans several repositories usually uses the same branch name in each of them. When all the repositories use this script, their previews get the same key. Thus one header reaches the previews of all the services in the change. Use the same rule in your other CI systems.
+For example, the branch `feature/Login-Fix` gives the key `feature-login-fix-91a7d8e4`. The hash keeps the keys of two long branch names apart when their first 31 characters are the same. Use ASCII branch names. With other characters, two CI systems can make different keys from the same name, for example because of the locale. A change that spans several repositories usually uses the same branch name in each of them. When all the repositories use this script, their previews get the same key. Thus one header reaches the previews of all the services in the change. Use the same rule in your other CI systems.
 
 ## Flow 1: test each pull request against staging
 
@@ -553,7 +553,7 @@ If you prefer a build at the moment the pull request closes, send the GitHub `pu
 | The wait loop passes, but the tests fail or get responses from a different version of the service | A different build on the same agent runs the same service. mirrord bound the service of this build to a random port, and the wait loop reached the service of the other build. Use agents with one executor, or start a container agent for each build. |
 | One build stops the session of a different build | Two builds on the same agent share the mirrord ci state file. Set `TMPDIR` to `$WORKSPACE_TMP` for `mirrord ci start` and for `mirrord ci stop`. |
 | `ErrImagePull` on the preview pod | The cluster cannot pull the image. Push to the registry and repository that the target already pulls from. |
-| The preview fails or times out | Read the pod output that `mirrord preview start` prints. If the log is gone, run `mirrord preview logs --key <key>`. |
+| The preview fails or times out | Read the pod output that `mirrord preview start` prints. If the log is gone, run `mirrord preview logs --key <key> -t deployment/orders -n staging`. |
 | The preview stays after the pull request closes | The cleanup job did not run, or another open pull request has a branch with the same key. Run `mirrord preview status -n staging` and check the namespace, the key, and the target. |
 | `mirrord: command not found` in a later stage | The `sh` step does not add `$WORKSPACE_TMP/bin` to `PATH`. Add `export PATH="$WORKSPACE_TMP/bin:$PATH"` at the start of the step, or put mirrord in the agent image. |
 

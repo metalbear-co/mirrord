@@ -149,9 +149,10 @@ In GitLab, a variable of type **File** writes its value to a temporary file. The
 2. Select **Add variable**.
 3. Set **Type** to **File**.
 4. Set **Key** to `KUBECONFIG`.
-5. Paste the content of `gitlab-ci.kubeconfig` into **Value**.
-6. Clear **Protect variable**, so that merge request pipelines get the variable.
-7. Select **Add variable**.
+5. Set **Visibility** to **Visible**. GitLab cannot mask a value with more than one line.
+6. Paste the content of `gitlab-ci.kubeconfig` into **Value**.
+7. Clear **Protect variable**, so that merge request pipelines get the variable.
+8. Select **Add variable**.
 
 {% hint style="warning" %}
 GitLab can mask only single-line values, so it cannot mask the kubeconfig. Do not print the file in a job. If you want a masked value, store the output of `base64 < gitlab-ci.kubeconfig | tr -d '\n'` as a masked variable. Then decode it in each job before the first mirrord command. The preview jobs replace `before_script`, so put the decode step in `.install-mirrord`.
@@ -259,6 +260,7 @@ variables:
 
 # The key of the source branch: lowercase letters, digits, and dashes from the first 31 characters, then a dash and 8 characters of the SHA-1 hash of the full name.
 # Use the same rule in all repositories, so that one branch name gives one key.
+# Use ASCII branch names. Other characters can give different keys in different CI systems.
 .branch-key:
   script:
     - BRANCH_NAME=$(printf '%s' "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]/-/g' | cut -c1-31 | sed 's/^-*//; s/-*$//')

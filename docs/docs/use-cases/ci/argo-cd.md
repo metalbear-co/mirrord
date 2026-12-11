@@ -197,7 +197,7 @@ HASH=$(printf '%s' "$1" | sha1sum | cut -c1-8)
 printf '%s-%s\n' "$NAME" "$HASH"
 ```
 
-For example, the branch `feature/Login-Fix` gives the key `feature-login-fix-91a7d8e4`. The hash keeps the keys of two long branch names apart when their first 31 characters are the same. A change that spans several repositories usually uses the same branch name in each of them. When all the repositories make their keys with this rule, their previews get the same key. Thus one header reaches the previews of all the services in the change. The ApplicationSet in flow 2 uses the same rule as a Go template.
+For example, the branch `feature/Login-Fix` gives the key `feature-login-fix-91a7d8e4`. The hash keeps the keys of two long branch names apart when their first 31 characters are the same. Use ASCII branch names. With other characters, two CI systems can make different keys from the same name, for example because of the locale. A change that spans several repositories usually uses the same branch name in each of them. When all the repositories make their keys with this rule, their previews get the same key. Thus one header reaches the previews of all the services in the change. The ApplicationSet in flow 2 uses the same rule as a Go template.
 
 ## Flow 1: mirrord on a staging cluster that Argo CD manages
 
@@ -600,7 +600,7 @@ Some notes on the template:
 - **Retries.** Argo CD can create the Application before the CI system pushes the image. Then the preview pod gets `ErrImagePull`, and `mirrord preview start` fails in less than a minute. It does not wait for `--timeout`. When the start Job fails, `retry` runs the sync again with a longer delay each time, and each retry runs the `PostSync` hook Job again. A retry uses the revision and parameters of its first attempt, so a new commit waits until the retries of the earlier commit end. With `limit: 5` and this backoff, the retries end after at least 12 minutes. If the image build takes longer, run `argocd app sync orders-pr-<number>` after the image is in the registry, or push a new commit.
 - **Cleanup.** When the pull request closes or loses the label, the generator does not return it. The ApplicationSet controller deletes the Application, and the `PostDelete` hook stops the preview.
 - **Concurrency.** Argo CD runs one sync operation at a time for each Application. The `BeforeHookCreation` policy deletes the start Job of the earlier commit before it creates the new one.
-- **Other providers.** The pull request generator also supports GitLab, Gitea, Bitbucket Server, Bitbucket Cloud, and Azure DevOps. Replace the `github` block with the block for your provider, and change the token Secret and `repoURL` to match. Check that your provider gives the parameters that this template uses: `number`, `branch`, and `head_short_sha`. Bitbucket does not support the `labels` filter, so remove it or use a different trigger. See the [pull request generator](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Pull-Request/).
+- **Other providers.** The pull request generator also supports GitLab, Gitea, Bitbucket Server, Bitbucket Cloud, and Azure DevOps. Replace the `github` block with the block for your provider, and change the token Secret and `repoURL` to match. Check that your provider gives the parameters that this template uses: `number`, `branch`, and `head_short_sha`. Bitbucket does not support the `labels` filter, so remove it or use a different trigger. For GitLab, set `pullRequestState: opened`. Otherwise the generator also returns merged and closed merge requests, and their previews do not stop. See the [pull request generator](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Pull-Request/).
 
 ### 4. Build the image and comment on the pull request
 
@@ -718,7 +718,7 @@ Argo CD deploys manifests and does not build images. The preview needs an image 
 
 ### Does this work with GitLab or Bitbucket instead of GitHub?
 
-Yes. The pull request generator supports GitLab, Gitea, Bitbucket Server, Bitbucket Cloud, and Azure DevOps. Replace the `github` block in the ApplicationSet, and post the comment from your CI system. Bitbucket does not support the `labels` filter.
+Yes. The pull request generator supports GitLab, Gitea, Bitbucket Server, Bitbucket Cloud, and Azure DevOps. Replace the `github` block in the ApplicationSet, and post the comment from your CI system. For GitLab, set `pullRequestState: opened`. Bitbucket does not support the `labels` filter.
 
 ## See also
 
