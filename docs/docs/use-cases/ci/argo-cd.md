@@ -24,7 +24,7 @@ Argo CD keeps staging equal to Git. mirrord adds sessions next to the staging wo
 
 ## Prerequisites
 
-- **mirrord CLI 3.272.0 or later and mirrord operator 3.224.0 or later.** These are the first versions that have all the features that this guide uses. The workflows and Jobs in this guide use CLI 3.288.0.
+- **mirrord CLI 3.272.0 or later and mirrord operator 3.224.0 or later.** These are the first versions that have all the features that this guide uses. The examples pin `3.288.0`. Change it to the [latest release](https://github.com/metalbear-co/mirrord/releases).
 - **`operator.previewEnv: true`** in the Helm values, for preview environments. This is the default.
 - **An Enterprise plan** for preview environments and for the CI API key.
 - **Argo CD 2.11 or later** for the `PostDelete` hook that stops the preview. In Argo CD 2.10, the `PostDelete` hook does not run for an Application that an ApplicationSet makes ([argo-cd#17181](https://github.com/argoproj/argo-cd/issues/17181)).
