@@ -1,0 +1,7 @@
+{
+  "telemetry": false,
+  "operator": true,
+  "startup_retry": { "max_retries": 0 },
+  "target": { "path": "targetless" },
+  "experimental": { "share_kube_credentials": true }
+}

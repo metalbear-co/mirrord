@@ -3363,6 +3363,14 @@
             "null"
           ]
         },
+        "share_kube_credentials": {
+          "title": "_experimental_ share_kube_credentials {#experimental-share_kube_credentials}",
+          "description": "Runs the kubeconfig's exec credential helper (such as `kubelogin`) once per `mirrord exec`\nor `mirrord up` run, instead of once in each of mirrord's processes, and hands its token\nto the others: the internal proxy and, under `mirrord up`, each service's session.\n\nThe token waits in a file only you can read, under `~/.mirrord/kube-credentials`. mirrord\nrefreshes it before it expires and removes it when the run ends. Your application never\nsees it. A helper that returns a client certificate still runs in each process.\n\nDefaults to `false`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "sip_log_destination": {
           "title": "_experimental_ sip_log_destination {#experimental-sip_log_destination}",
           "description": "Writes basic fork-safe SIP patching logs to a destination file.\nUseful for seeing the state of SIP when `stdout` may be affected by another process.",

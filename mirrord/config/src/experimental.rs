@@ -222,6 +222,20 @@ pub struct ExperimentalConfig {
         deprecated = "`guard_std_fds` is deprecated and enabled by default."
     )]
     pub guard_std_fds: bool,
+
+    /// ### _experimental_ share_kube_credentials {#experimental-share_kube_credentials}
+    ///
+    /// Runs the kubeconfig's exec credential helper (such as `kubelogin`) once per `mirrord exec`
+    /// or `mirrord up` run, instead of once in each of mirrord's processes, and hands its token
+    /// to the others: the internal proxy and, under `mirrord up`, each service's session.
+    ///
+    /// The token waits in a file only you can read, under `~/.mirrord/kube-credentials`. mirrord
+    /// refreshes it before it expires and removes it when the run ends. Your application never
+    /// sees it. A helper that returns a client certificate still runs in each process.
+    ///
+    /// Defaults to `false`.
+    #[config(default = false)]
+    pub share_kube_credentials: bool,
 }
 
 impl CollectAnalytics for &ExperimentalConfig {
@@ -250,6 +264,7 @@ impl CollectAnalytics for &ExperimentalConfig {
             analytics.add("go_asmcgocall", go_asmcgocall);
         }
         analytics.add("guard_std_fds", self.guard_std_fds);
+        analytics.add("share_kube_credentials", self.share_kube_credentials);
     }
 }
 

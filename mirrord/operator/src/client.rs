@@ -17,7 +17,7 @@ use k8s_openapi::{
 use kube::{
     Api, Client, Config, Resource, ResourceExt,
     api::{ApiResource, DynamicObject, GroupVersionKind, ListParams, PostParams},
-    client::{ClientBuilder, retry::RetryPolicy},
+    client::retry::RetryPolicy,
 };
 use login_routes::LoginRoutesLayer;
 use mirrord_analytics::{
@@ -51,6 +51,7 @@ use mirrord_kube::{
         },
         runtime::RuntimeDataProvider,
     },
+    client_cache::shared_client_builder,
     error::KubeApiError,
     resolved::{ResolvedResource, ResolvedTarget},
     retry::retry_policy_from_config,
@@ -62,7 +63,7 @@ use preview_wake::PreviewWakeConnection;
 use semver::Version;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
-use tower::{buffer::BufferLayer, retry::RetryLayer};
+use tower::retry::RetryLayer;
 use tracing::Level;
 use uuid::Uuid;
 
@@ -131,20 +132,21 @@ pub use queue_split_progress::temporal_mirror_warning;
 
 const BAGGAGE_HEADER: &str = "baggage";
 
-/// Builds a client from `config` with the layers mirrord's operator clients carry: a request
-/// buffer, retries per `retry`, and, when `through_login`, the [`LoginRoutesLayer`] that
-/// sends branch database requests to the operator's route for them. [`OperatorApi`]'s clients,
-/// its session clients and the CLI's kube and profile clients are built here, so a new one built
-/// the same way gets the reroute without remembering the layer. Callers build `retry` from
-/// `startup_retry` themselves, so each keeps the error it reports for an invalid retry config.
+/// Builds a client from `config` with the layers mirrord's operator clients carry: retries per
+/// `retry`, and, when `through_login`, the [`LoginRoutesLayer`] that sends branch database
+/// requests to the operator's route for them. [`OperatorApi`]'s clients, its session clients and
+/// the CLI's kube and profile clients are built here, so a new one built the same way gets the
+/// reroute without remembering the layer. Callers build `retry` from `startup_retry` themselves,
+/// so each keeps the error it reports for an invalid retry config.
+///
+/// The layers go over the process's shared client for `config` ([`shared_client_builder`]), so
+/// only the first client for a cluster and user runs the kubeconfig's credential helper.
 pub fn layered_client(
     config: Config,
     retry: RetryPolicy,
     through_login: bool,
 ) -> Result<Client, KubeApiError> {
-    Ok(ClientBuilder::try_from(config)
-        .map_err(KubeApiError::from)?
-        .with_layer(&BufferLayer::new(1024))
+    Ok(shared_client_builder(&config)?
         .with_layer(&RetryLayer::new(retry))
         .with_layer(&LoginRoutesLayer::new(through_login))
         .build())
@@ -666,9 +668,12 @@ impl OperatorApi<NoClientCert> {
         }
     }
 
-    /// Builds a new [`Client`] with the given client certificate attached as a header,
-    /// and mirrord's retry/buffering layers applied. `through_login` reroutes branch database
+    /// Builds a [`Client`] that attaches the given client certificate as a header to every
+    /// request, with mirrord's retry layer applied. `through_login` reroutes branch database
     /// requests to the operator's route for them (see [`login_routes`]).
+    ///
+    /// It wraps the process's shared client for `config` ([`layered_client`]), which the
+    /// operator check already built, so it doesn't run the credential helper again.
     fn build_authenticated_client<P: Progress>(
         progress: &P,
         layer_config: &LayerConfig,

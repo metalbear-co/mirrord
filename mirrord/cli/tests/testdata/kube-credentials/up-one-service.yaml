@@ -1,0 +1,13 @@
+common:
+  telemetry: false
+  operator: false
+services:
+  api:
+    target: none
+    config_patch:
+      startup_retry:
+        max_retries: 0
+      experimental:
+        share_kube_credentials: true
+    run:
+      command: [unused]

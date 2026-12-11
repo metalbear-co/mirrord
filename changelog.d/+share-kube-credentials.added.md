@@ -1,0 +1,1 @@
+Added the `experimental.share_kube_credentials` option. It runs the kubeconfig's credential helper, such as `kubelogin`, once per `mirrord exec` or `mirrord up` run, and hands the token to the run's other processes through a file only you can read.

@@ -24,12 +24,15 @@ mirrord-progress.workspace = true
 
 async-stream.workspace = true
 futures.workspace = true
+hex.workspace = true
+http.workspace = true
 k8s-openapi.workspace = true
 kube.workspace = true
 rand.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 shellexpand.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -39,7 +42,8 @@ tower.workspace = true
 itertools.workspace = true
 
 [dev-dependencies]
-http.workspace = true
+axum.workspace = true
+mirrord-runfiles.workspace = true
 rstest.workspace = true
 tempfile.workspace = true
 tower-test.workspace = true

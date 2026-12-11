@@ -27,6 +27,7 @@ use mirrord_config::{
 use mirrord_config::{MIRRORD_CRASH_EPHEMERAL_DIR, MIRRORD_LAYER_CRASH_MONITOR_ADDR};
 use mirrord_debug_hold::env::dotnet_ports;
 use mirrord_intproxy::agent_conn::AgentConnectInfo;
+use mirrord_kube::shared_credentials;
 #[cfg(windows)]
 use mirrord_layer_lib::process::windows::execution::MIRRORD_LAYER_FILE_ENV;
 use mirrord_operator::client::{OperatorSession, SessionShareReadError, SessionShareReader};
@@ -332,6 +333,30 @@ where
         while let Ok(line) = self.stderr_rx.try_recv() {
             self.progress
                 .warning(format!("internal proxy stderr: {line}").as_str());
+        }
+    }
+}
+
+impl<P> DropProgress<'_, P>
+where
+    P: Progress,
+{
+    /// Waits for `startup`, showing each stderr line as it arrives meanwhile.
+    ///
+    /// The internal proxy builds its kube client before it prints its port, so the kubeconfig's
+    /// credential helper can ask the user to log in on this stderr. Held back until the port
+    /// line, that prompt would only show once the login it asks for had already timed out. See
+    /// #5493.
+    async fn stream_until<T>(&mut self, startup: impl Future<Output = T>) -> T {
+        tokio::pin!(startup);
+        loop {
+            select! {
+                result = &mut startup => return result,
+                Some(line) = self.stderr_rx.recv() => {
+                    self.progress
+                        .warning(format!("internal proxy stderr: {line}").as_str());
+                }
+            }
         }
     }
 }
@@ -911,6 +936,16 @@ impl MirrordExecution {
                 .arg(mirrord_for_ci.session_dir());
         }
 
+        // The intproxy reads the file as this process does, or takes it over from the run's
+        // owner, see `crate::kube_credentials`.
+        if let Some((file, mode)) = shared_credentials::shared_file() {
+            proxy_command
+                .arg(format!("--{}", shared_credentials::FILE_OPTION))
+                .arg(file)
+                .arg(format!("--{}", shared_credentials::MODE_OPTION))
+                .arg(mode.as_arg());
+        }
+
         proxy_command
             // Start of debug args. Don't add real args after this point,
             // `_debug_args` Clap field will swallow them.
@@ -959,7 +994,7 @@ impl MirrordExecution {
         })?;
 
         let stderr = proxy_process.stderr.take().expect("stderr was piped");
-        let _stderr_guard = watch_stderr(stderr, progress).await;
+        let mut stderr_guard = watch_stderr(stderr, progress).await;
 
         let stdout = proxy_process.stdout.take().expect("stdout was piped");
 
@@ -975,9 +1010,8 @@ impl MirrordExecution {
             proxy_process.wait().await.unwrap();
         }
 
-        let intproxy_address: SocketAddr = BufReader::new(stdout)
-            .lines()
-            .next_line()
+        let intproxy_address: SocketAddr = stderr_guard
+            .stream_until(BufReader::new(stdout).lines().next_line())
             .await
             .map_err(|e| {
                 CliError::InternalProxySpawnError(format!("failed to read proxy stdout: {e}"))

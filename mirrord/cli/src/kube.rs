@@ -9,6 +9,7 @@ use kube::{Resource, api::ListParams};
 use mirrord_config::LayerConfig;
 use mirrord_kube::{
     api::kubernetes::{KubeEnvironment, resolve_kube_environment},
+    client_cache::shared_client_builder,
     error::KubeApiError,
     retry::retry_policy_from_config,
 };
@@ -49,6 +50,32 @@ pub(crate) async fn kube_client_and_access_from_layer_config(
             CliError::friendlier_error_or_else(error, CliError::CreateKubeApiFailed)
         })?;
     Ok((client, access))
+}
+
+/// Runs the kubeconfig's credential helper for `layer_config` now, in this process's console, by
+/// building the process's shared kube client for it.
+///
+/// `mirrord up` runs the helper again in each service's `mirrord exec` and internal proxy, where
+/// a login prompt is prefixed with the service's name or held back until the proxy is up. Running
+/// it here first shows any prompt before those start, and lets a helper with a cache of its own
+/// (such as `kubelogin` with device code) answer the later runs without asking again.
+///
+/// Best effort: a failure is only logged, and the step that needs the client reports it.
+pub(crate) async fn log_in_up_front(layer_config: &LayerConfig) {
+    let config = match OperatorApi::<NoClientCert>::base_client_config(layer_config).await {
+        Ok((config, _)) => config,
+        Err(error) => {
+            tracing::debug!(%error, "no kube config to log in with up front");
+            return;
+        }
+    };
+    // Only an exec helper can prompt or take long; any other credential costs nothing to defer.
+    if config.auth_info.exec.is_none() {
+        return;
+    }
+    if let Err(error) = shared_client_builder(&config) {
+        tracing::debug!(%error, "logging in up front failed");
+    }
 }
 
 /// Namespace to query when not spanning all namespaces, first match wins:

@@ -4383,7 +4383,7 @@ dependencies = [
 [[package]]
 name = "kube"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
+source = "git+https://github.com/metalbear-co/kube.git?rev=8c7fd0b19eb349df177c750611f356145d37a16a#8c7fd0b19eb349df177c750611f356145d37a16a"
 dependencies = [
  "k8s-openapi",
  "kube-client",
@@ -4395,7 +4395,7 @@ dependencies = [
 [[package]]
 name = "kube-client"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
+source = "git+https://github.com/metalbear-co/kube.git?rev=8c7fd0b19eb349df177c750611f356145d37a16a#8c7fd0b19eb349df177c750611f356145d37a16a"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -4432,7 +4432,7 @@ dependencies = [
 [[package]]
 name = "kube-core"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
+source = "git+https://github.com/metalbear-co/kube.git?rev=8c7fd0b19eb349df177c750611f356145d37a16a#8c7fd0b19eb349df177c750611f356145d37a16a"
 dependencies = [
  "derive_more",
  "form_urlencoded",
@@ -4450,7 +4450,7 @@ dependencies = [
 [[package]]
 name = "kube-derive"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
+source = "git+https://github.com/metalbear-co/kube.git?rev=8c7fd0b19eb349df177c750611f356145d37a16a#8c7fd0b19eb349df177c750611f356145d37a16a"
 dependencies = [
  "darling 0.23.0",
  "proc-macro2",
@@ -4463,7 +4463,7 @@ dependencies = [
 [[package]]
 name = "kube-runtime"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
+source = "git+https://github.com/metalbear-co/kube.git?rev=8c7fd0b19eb349df177c750611f356145d37a16a#8c7fd0b19eb349df177c750611f356145d37a16a"
 dependencies = [
  "ahash",
  "async-broadcast",
@@ -5393,7 +5393,9 @@ name = "mirrord-kube"
 version = "3.296.0"
 dependencies = [
  "async-stream",
+ "axum",
  "futures",
+ "hex",
  "http 1.5.0",
  "itertools 0.14.0",
  "k8s-openapi",
@@ -5402,11 +5404,13 @@ dependencies = [
  "mirrord-config",
  "mirrord-macros",
  "mirrord-progress",
+ "mirrord-runfiles",
  "rand 0.10.2",
  "regex",
  "rstest",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "shellexpand",
  "tempfile",
  "thiserror 2.0.20",

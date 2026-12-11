@@ -6,7 +6,6 @@ use std::{
 use k8s_openapi::NamespaceResourceScope;
 use kube::{
     Api, Client, Config, Discovery,
-    client::ClientBuilder,
     config::{KubeConfigOptions, Kubeconfig},
 };
 use mirrord_agent_env::mesh::MeshVendor;
@@ -18,7 +17,7 @@ use mirrord_config::{
 };
 use mirrord_progress::Progress;
 use serde::{Deserialize, Serialize};
-use tower::{buffer::BufferLayer, retry::RetryLayer};
+use tower::retry::RetryLayer;
 use tracing::{Level, debug, info};
 
 use super::container::ContainerConfig;
@@ -33,8 +32,10 @@ use crate::{
         },
         runtime::{RuntimeData, RuntimeDataProvider},
     },
+    client_cache::shared_client_builder,
     error::{KubeApiError, KubeConfigInferenceError, Result},
     retry::retry_policy_from_config,
+    shared_credentials::route_through_shim,
 };
 
 pub mod portforwarder;
@@ -64,8 +65,7 @@ impl KubernetesAPI {
         client_config.default_retry = false;
 
         let client = progress
-            .suspend(|| ClientBuilder::try_from(client_config.clone()))?
-            .with_layer(&BufferLayer::new(1024))
+            .suspend(|| shared_client_builder(&client_config))?
             .with_layer(&RetryLayer::new(retry_policy_from_config(
                 &config.startup_retry,
             )?))
@@ -442,6 +442,7 @@ where
     if let Some(accept_invalid_certificates) = accept_invalid_certificates {
         config.accept_invalid_certs = accept_invalid_certificates;
     }
+    route_through_shim(&mut config)?;
 
     Ok((config, context))
 }
