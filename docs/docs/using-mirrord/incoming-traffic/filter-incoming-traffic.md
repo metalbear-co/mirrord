@@ -203,6 +203,8 @@ However, in some cases the traffic is only decrypted by the target service itsel
 ### Filtering using JQ on headers
 For cases when simple regex-based header filters are not enough, mirrord also supports using JQ expressions on headers for filtering. This works by converting the headers into a `HeaderKey: HeaderValue` format (same as regex filters) and feeding it into a user-provided JQ program. The filter is considered to match if the JQ expression evaluates to `true`. It doesn't match if the expression raises an error before its first `true` or `false`, so add `?` to a step that can fail. Since JQ is a turing-complete language, this feature can be used to implement arbitrary filtering logic using headers.
 
+From mirrord `3.297.0`, a JQ filter can be at most 4 KiB. The mirrord-agent refuses a longer one when your application listens on the port, and ends the session with an error.
+
 #### Example: parsing a JWT and extracting fields
 Suppose our app receives JWTs in a standard HTTP authorization header, i.e. `Authorization: Bearer <jwt>`. We can use JQ's string processing functionality to isolate the payload, decode it from base64, extract out a specific field and finally compare it to a known value. As an example, consider JWTs with payloads that follow this schema:
 

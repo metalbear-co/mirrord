@@ -152,6 +152,9 @@ pub struct HttpFilterConfig {
     /// Supports jq expressions, matches when the expression returns
     /// `true`. The expression is evaluated on each present header in
     /// the request, in `HeaderKey: HeaderValue` format.
+    ///
+    /// From mirrord 3.297.0, an expression can be at most 4 KiB. The agent refuses a longer one
+    /// when the application listens on the port, and ends the session with an error.
     #[config(env = "MIRRORD_HTTP_HEADER_FILTER_JQ")]
     pub header_filter_jq: Option<String>,
 
@@ -535,6 +538,9 @@ pub enum InnerFilter {
     /// Supports jq expressions, matches when the expression returns
     /// `true`. The expression is evaluated on each present header in
     /// the request, in `HeaderKey: HeaderValue` format.
+    ///
+    /// From mirrord 3.297.0, an expression can be at most 4 KiB. The agent refuses a longer one
+    /// when the application listens on the port, and ends the session with an error.
     HeaderJq {
         query: String,
     },

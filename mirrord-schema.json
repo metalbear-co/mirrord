@@ -3820,7 +3820,7 @@
         },
         "header_filter_jq": {
           "title": "feature.network.incoming.http_filter.header_filter_jq {#feature-network-incoming-http-header-filter-jq}",
-          "description": "Supports jq expressions, matches when the expression returns\n`true`. The expression is evaluated on each present header in\nthe request, in `HeaderKey: HeaderValue` format.",
+          "description": "Supports jq expressions, matches when the expression returns\n`true`. The expression is evaluated on each present header in\nthe request, in `HeaderKey: HeaderValue` format.\n\nFrom mirrord 3.297.0, an expression can be at most 4 KiB. The agent refuses a longer one\nwhen the application listens on the port, and ends the session with an error.",
           "type": [
             "string",
             "null"
@@ -4209,7 +4209,7 @@
         },
         {
           "title": "feature.network.incoming.inner_filter.header_filter_jq",
-          "description": "##### {#feature-network-incoming-inner-header-filter-jq}\n\nSupports jq expressions, matches when the expression returns\n`true`. The expression is evaluated on each present header in\nthe request, in `HeaderKey: HeaderValue` format.",
+          "description": "##### {#feature-network-incoming-inner-header-filter-jq}\n\nSupports jq expressions, matches when the expression returns\n`true`. The expression is evaluated on each present header in\nthe request, in `HeaderKey: HeaderValue` format.\n\nFrom mirrord 3.297.0, an expression can be at most 4 KiB. The agent refuses a longer one\nwhen the application listens on the port, and ends the session with an error.",
           "type": "object",
           "properties": {
             "query": {
