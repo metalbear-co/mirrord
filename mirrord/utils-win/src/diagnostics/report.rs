@@ -635,9 +635,9 @@ fn report_text(report: &CrashReport) -> String {
     let _ = writeln!(
         out,
         "The crash report .zip (and the memory dumps inside it) can contain sensitive information: \
-         mirrord's logs, environment values, tokens, request and response bodies, file paths, and \
-         host names. Please share the full .zip only with a MetalBear employee. This short report, \
-         however, is fine to include in public.",
+         mirrord's logs, command lines, environment values, tokens, request and response bodies, \
+         file paths, and host names. Please share the full .zip only with a MetalBear employee. \
+         This short report, however, is fine to include in public.",
     );
     let _ = writeln!(out);
 
