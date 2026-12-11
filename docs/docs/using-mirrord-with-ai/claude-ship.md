@@ -18,7 +18,7 @@ For example, a pull request changes `orders` to read a new field from the respon
 
 ![How the mirrord check tests a pull request against staging](../.gitbook/assets/claude-ship-staging-flow.svg)
 
-A GitHub Actions workflow starts the services under test with `mirrord up`, sends a test request through staging, and checks that the services on the runner handled it. A ruleset makes the check required, and a `CLAUDE.md` section tells Code Review and PR Steward what the check does. The workflow needs only a kubeconfig, the mirrord CLI, and your build tools, so the same steps work in other CI systems.
+A GitHub Actions workflow starts the services under test with `mirrord up`, sends a test request through staging, and checks that the services on the runner handled it. A ruleset makes the check required, and a `CLAUDE.md` section tells Code Review and PR Steward what the check does. The workflow needs only a kubeconfig, a mirrord CI API key, the mirrord CLI, and your build tools, so the same steps work in other CI systems.
 
 {% hint style="info" %}
 This guide targets services in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
@@ -28,7 +28,7 @@ This guide targets services in Kubernetes. mirrord can also target Amazon ECS ta
 
 - A Claude Team or Enterprise organization with Claude Ship on the repository. See [Set up Claude Ship](https://code.claude.com/docs/en/claude-ship#set-up-claude-ship). Start PR Steward on **Manual** (`@claude steward`), and set a spend limit for it: each fix that PR Steward pushes starts the check again.
 - The mirrord Operator in the staging cluster, on the Enterprise plan or the 7-day trial. The check needs a CI API key, and both have CI API keys. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md).
-- A Kubernetes API server that GitHub-hosted runners can reach. The test reaches the services through a port forward, so the services need no public endpoint.
+- A Kubernetes API server that the CI runners can reach. If your API server is private, use self-hosted runners in the cluster network, or allow the addresses of the GitHub-hosted runners. The test reaches the services through a port forward, so the services need no public endpoint.
 
 The examples on this page test two services of a small shop: `orders`, which serves HTTP, and `shipping`, which consumes the Kafka topic `orders`. `stock`, Postgres, and Kafka run as deployed. The examples use the namespace `staging`. Change the names, the namespace, and the commands for your services. For a complete repository with the check in place, see [metalbear-co/claude-ship-demo](https://github.com/metalbear-co/claude-ship-demo). It uses the namespace `shop`.
 
@@ -36,7 +36,7 @@ The examples on this page test two services of a small shop: `orders`, which ser
 
 1. Make a service account for the workflow, bind it to the `mirrord-operator-ci` ClusterRole, and store a kubeconfig for it, base64-encoded, as the repository secret `KUBECONFIG_DATA`. See [Cluster Access for CI](../use-cases/preview-environments-in-ci.md#cluster-access-for-ci).
 
-2. Let the service account find the targets and forward a port to the service that the test calls. The subject is the service account from the previous step (`preview-ci` on the linked page):
+2. Let the service account find the targets and forward a port to the service that the test calls. Change the subject `mirrord-ci` to the name of the service account from the previous step:
 
    ```yaml
    apiVersion: rbac.authorization.k8s.io/v1
@@ -66,7 +66,7 @@ The examples on this page test two services of a small shop: `orders`, which ser
      name: mirrord-ci-targets
    subjects:
      - kind: ServiceAccount
-       name: preview-ci
+       name: mirrord-ci
        namespace: staging
    ```
 
@@ -83,8 +83,17 @@ The examples on this page test two services of a small shop: `orders`, which ser
 The check can only see what your services pass on and print. Make these changes once:
 
 - **Forward the `baggage` header.** Each service must copy the `baggage` header of an incoming request to its HTTP calls and to the queue messages that it sends. Otherwise the session key does not reach the next service: in the shop, the Kafka message of an order never reaches the `shipping` on the runner. See [Header propagation](../sharing-the-cluster/header-propagation.md). The [`mirrord-header-propagation`](https://github.com/metalbear-co/skills/tree/main/skills/mirrord-header-propagation) skill sets this up across your services.
-- **Print a line when the service is ready**, for example `orders listening on 8080`. The workflow waits for it before it runs the test.
+- **Print a line when the service is ready.** The workflow waits for it before it runs the test.
 - **Log one line for each request or message that the service handles, with the `baggage` value.** The deployed services also pass the test, so the workflow reads these lines to confirm that the services on the runner did the work.
+
+`mirrord up` writes the output of each service to its log with the service name in front, for example `orders: orders listening on 8080`. The workflow in [step 4](#4-add-the-test-and-the-check) looks for these lines from the shop:
+
+| Service | Ready line | Line for each request or message |
+|---|---|---|
+| `orders` | `orders listening on 8080` | `placed orders 12 (baggage=mirrord-session=<key>)` |
+| `shipping` | `shipping consumes orders as group shipping` | `shipped order 12 (baggage=mirrord-session=<key>)` |
+
+Print lines like these from your services, and change the patterns in the workflow to match them.
 - **Split the queues that a service consumes.** Turn on [queue splitting](../sharing-the-cluster/queue-splitting.md) in the Operator, and add a split config for the consumer. Then the consumer on the runner gets only the messages with the run's key. For Kafka, see [Kafka](../sharing-the-cluster/queue-splitting/kafka.md).
 
 ## 3. Add a mirrord up file
@@ -258,15 +267,17 @@ Claude Approvals cannot require the check: its policy rules cannot read CI resul
 
 ## 7. Open a pull request
 
-1. Open a pull request that changes one of the services under test. The check `E2E (mirrord up)` starts.
-2. If the check fails, read its log. The step "Place an order and wait until it ships" shows the failed request.
-3. Comment `@claude steward` on the pull request. PR Steward reads the failed check and pushes a fix, and the check runs again on the fix.
+1. Merge the setup to the default branch: the workflow, the `mirrord up` file, and the `CLAUDE.md` section. Code Review reads its instructions from the base branch, not from the pull request.
+2. Open a pull request that changes one of the services under test. The check `E2E (mirrord up)` starts.
+3. If the check fails, read its log. The step "Place an order and wait until it ships" shows the failed request.
+4. Comment `@claude steward` on the pull request. PR Steward reads the failed check and pushes a fix, and the check runs again on the fix.
 
 ## Behavior and limits
 
 - **Each run needs its own key.** Runs with different keys can target the same services at the same time. Runs with the same key get each other's requests.
 - **Nothing is deployed.** The targets keep serving all requests and messages without the run's key.
 - **The check tests a fixed list of services.** The services in `mirrord-up.yaml` run from the pull request. All other services run as deployed, so a pull request that changes two services that are deployed separately must work with each deployed version.
+- **Dependabot pull requests fail the check.** GitHub gives them no Actions secrets, so the workflow has no kubeconfig.
 - **Pull requests from forks skip the check.** GitHub counts a skipped required check as passed, so a pull request from a fork can merge with no staging test. To test the change of a fork, push its branch to the repository.
 - **Sessions with a CI API key take no seats.** They count towards the concurrent machine sessions of your [plan](https://metalbear.com/mirrord/pricing/).
 - **The first run on a cluster takes longer**, because mirrord starts its agent pods.
