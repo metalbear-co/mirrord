@@ -165,9 +165,12 @@ const STD_HANDLE_CALLS: &[&str] = &[
 /// crash handler's crate, which the CLI shares.
 #[test]
 fn no_std_handle_writes_in_the_windows_layer_crates() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("the crates' folder");
+    // Read when the test runs: Cargo and Bazel's nextest runner both set it to the package's folder,
+    // and under Bazel the sources are this test's runfiles.
+    let package = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .expect("CARGO_MANIFEST_DIR, set for every test run");
+    let crates = package.parent().expect("the crates' folder");
 
     let mut found = Vec::new();
     for source in ["layer-win/src", "layer-lib/src", "utils-win/src"] {
