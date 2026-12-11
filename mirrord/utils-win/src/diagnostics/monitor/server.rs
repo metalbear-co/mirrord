@@ -14,11 +14,11 @@ use std::{
     net::{TcpListener, TcpStream},
     os::windows::{
         fs::{MetadataExt, OpenOptionsExt},
-        io::{AsRawHandle, FromRawHandle, RawHandle},
+        io::{AsRawHandle, BorrowedHandle, FromRawHandle, RawHandle},
     },
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use mirrord_str_win::string_to_u16_buffer;
@@ -74,9 +74,11 @@ use crate::{
     diagnostics::{
         dump,
         handle::OwnedHandle,
-        report::{self, CrashReport, Incident, Outcome, ProcessNode, SessionLog},
+        report::{self, CrashReport, Incident, LateStart, Outcome, ProcessNode, SessionLog},
     },
+    event::{NamedEvent, Wake, wait_any},
     layer_log::LaunchId,
+    readiness,
 };
 
 /// The monitor's output policy: where artifacts go and what dumps to capture.
@@ -193,6 +195,9 @@ struct InitIncident {
     reason: String,
     /// Whether any report called it a failure. A slow start alone is a note.
     failed: bool,
+    /// What became of the process since its launcher handed it over, when it did (see
+    /// [`InitReport::Late`]).
+    late: Option<LateStart>,
 }
 
 impl InitIncident {
@@ -503,6 +508,12 @@ fn accept(stream: &mut TcpStream, session: &Arc<Session>) -> io::Result<()> {
             stream.flush()?;
             return Ok(());
         };
+        // Opened before the ack, while the launcher still holds its own handles: only then is the
+        // pid sure to name the process it created, and the events sure to be the ones it created.
+        let late_watch = match &report {
+            InitReport::Late(late) => LateWatch::open(registration.pid, late.waited_ms),
+            InitReport::Failed(_) | InitReport::SlowStart(_) => None,
+        };
         let claim = record_init_incident(
             session,
             &IncidentSubject {
@@ -519,8 +530,12 @@ fn accept(stream: &mut TcpStream, session: &Arc<Session>) -> io::Result<()> {
         // not depend on anything the process does next, or on it still being alive.
         let session = Arc::clone(session);
         std::thread::spawn(move || {
-            let _pending = pending;
             report_init_failure(&registration, &claim, &session);
+            // Not pending while it waits: a process can stay late for longer than the session.
+            drop(pending);
+            if let Some(watch) = late_watch {
+                watch.run(&session, &registration);
+            }
         });
         return acked;
     }
@@ -655,6 +670,12 @@ fn record_init_incident(
 ) -> InitClaim {
     let mut registry = session.lock();
     let failed = matches!(report, InitReport::Failed(_));
+    let late = match report {
+        InitReport::Late(late) => Some(LateStart::Waiting {
+            waited: Duration::from_millis(late.waited_ms.into()),
+        }),
+        InitReport::Failed(_) | InitReport::SlowStart(_) => None,
+    };
 
     // A later launch that got the same pid starts an incident of its own. The earlier one stays
     // in the session's incidents, and its files stay as they were.
@@ -673,6 +694,7 @@ fn record_init_incident(
                 launch,
                 reason: report.reason().to_owned(),
                 failed,
+                late,
             });
             (subject.stem.to_owned(), true, failed)
         }
@@ -686,6 +708,7 @@ fn record_init_incident(
             let newly_failed = failed && !incident.failed;
             incident.failed |= failed;
             incident.launch = incident.launch.or(launch);
+            incident.late = incident.late.or(late);
             (incident.stem.clone(), false, newly_failed)
         }
     };
@@ -730,15 +753,15 @@ fn write_init_incident(
             .init_incidents
             .get(&pid)
             .filter(|incident| incident.stem == claim.stem)
-            .map(|incident| (incident.reason.clone(), incident.failed))
+            .map(|incident| (incident.reason.clone(), incident.failed, incident.late))
     });
-    let Some((reason, failed)) = incident else {
+    let Some((reason, failed, late)) = incident else {
         return;
     };
     let outcome = if failed {
         Outcome::InitFailed { reason }
     } else {
-        Outcome::SlowStart { reason }
+        Outcome::SlowStart { reason, late }
     };
 
     write_and_show(
@@ -757,6 +780,177 @@ fn write_init_incident(
         claim.show_dialog,
         files,
     );
+}
+
+/// A late process its launcher handed over (see [`InitReport::Late`]): the process and its two
+/// readiness events, opened while the launcher still held its own.
+///
+/// Its thread waits for whichever happens first, then settles the incident the hand-over filed as
+/// a note. Ready keeps it a note, saying when the layer came up. A failure makes it a failure
+/// report. An exit keeps it a note, saying the process exited first.
+struct LateWatch {
+    pid: u32,
+    /// The process, for the wait and its exit code.
+    process: OwnedHandle,
+    /// The event its layer sets once ready.
+    ready: NamedEvent,
+    /// The event its layer sets when it gives up.
+    failed: NamedEvent,
+    /// How long the launcher waited, from when it began loading the layer.
+    waited: Duration,
+    /// When the monitor took the wait over.
+    taken_over: Instant,
+}
+
+/// What a late process did first, once the monitor took it over.
+#[derive(Debug)]
+enum Settled {
+    /// Its layer reported ready.
+    Ready,
+    /// Its layer reported that it could not initialize.
+    Failed,
+    /// It exited, with this exit code when it could be read.
+    Exited(Option<u32>),
+}
+
+impl LateWatch {
+    /// Opens the process and both of its readiness events, by its pid.
+    ///
+    /// # Returns
+    ///
+    /// `None` when any of them cannot be opened. The hand-over is still recorded, as a note that
+    /// stays as it was written.
+    fn open(pid: u32, waited_ms: u32) -> Option<Self> {
+        let taken_over = Instant::now();
+        let process = OwnedHandle::kernel(unsafe {
+            OpenProcess(
+                PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE,
+                FALSE,
+                pid,
+            )
+        });
+        let ready = NamedEvent::open(&readiness::ready_event_name(pid));
+        let failed = NamedEvent::open(&readiness::failed_event_name(pid));
+        match (process, ready, failed) {
+            (Some(process), Ok(Some(ready)), Ok(Some(failed))) => Some(Self {
+                pid,
+                process,
+                ready,
+                failed,
+                waited: Duration::from_millis(waited_ms.into()),
+                taken_over,
+            }),
+            (process, ready, failed) => {
+                tracing::warn!(
+                    pid,
+                    process = process.is_some(),
+                    ready = ?ready.map(|event| event.is_some()),
+                    failed = ?failed.map(|event| event.is_some()),
+                    "crash monitor: could not take over the wait for a late process"
+                );
+                None
+            }
+        }
+    }
+
+    /// Waits for the process to settle, then rewrites its incident's files with the outcome.
+    ///
+    /// # Arguments
+    ///
+    /// * `session` - the shared session state.
+    /// * `registration` - the hand-over, which names the process and its launch.
+    fn run(self, session: &Arc<Session>, registration: &Registration) {
+        // SAFETY: `self.process` is open for as long as `self` lives, past this borrow.
+        let process = unsafe { BorrowedHandle::borrow_raw(self.process.as_ptr() as RawHandle) };
+        // The order is the launcher's priority order: a layer that failed and then died failed.
+        let settled = match wait_any(&[&self.ready, &self.failed], process, None) {
+            Ok(Wake::Event(0)) => Settled::Ready,
+            Ok(Wake::Event(_)) => Settled::Failed,
+            Ok(Wake::ProcessExited) => Settled::Exited(exit_code_of(&self.process)),
+            Ok(Wake::TimedOut) => return,
+            Err(error) => {
+                tracing::warn!(pid = self.pid, %error, "crash monitor: waiting for a late process failed");
+                return;
+            }
+        };
+        let after = self.waited + self.taken_over.elapsed();
+        tracing::info!(
+            pid = self.pid,
+            ?settled,
+            ?after,
+            "crash monitor: a late process settled"
+        );
+
+        let Some(_pending) = PendingReport::start(session) else {
+            return;
+        };
+        let subject = IncidentSubject {
+            pid: self.pid,
+            name: &registration.name,
+            stem: &registration.stem,
+        };
+        let waited = self.waited;
+        let claim = match settled {
+            Settled::Failed => Some(record_init_incident(
+                session,
+                &subject,
+                registration.launch,
+                &InitReport::Failed(format!(
+                    "Its layer then reported that it could not initialize, {:.2} s after mirrord \
+                     began loading it.",
+                    after.as_secs_f64()
+                )),
+            )),
+            Settled::Ready => settle_late_start(
+                session,
+                self.pid,
+                registration.launch,
+                LateStart::Ready { waited, after },
+            ),
+            Settled::Exited(exit_code) => {
+                if let Some(exit_code) = exit_code {
+                    mark_dead(session, self.pid, exit_code);
+                }
+                settle_late_start(
+                    session,
+                    self.pid,
+                    registration.launch,
+                    LateStart::Exited {
+                        waited,
+                        after,
+                        exit_code,
+                    },
+                )
+            }
+        };
+        if let Some(claim) = claim {
+            write_init_incident(session, self.pid, &registration.name, &claim, None);
+        }
+    }
+}
+
+/// Records what became of a late process on its incident, which stays a note.
+///
+/// # Returns
+///
+/// What to rewrite the incident's files from, or `None` when the pid's incident is now another
+/// launch's.
+fn settle_late_start(
+    session: &Session,
+    pid: u32,
+    launch: Option<LaunchId>,
+    late: LateStart,
+) -> Option<InitClaim> {
+    let mut registry = session.lock();
+    let incident = registry
+        .init_incidents
+        .get_mut(&pid)
+        .filter(|incident| incident.is_same_launch(launch))?;
+    incident.late = Some(late);
+    Some(InitClaim {
+        stem: incident.stem.clone(),
+        show_dialog: false,
+    })
 }
 
 /// A registered pid the monitor watches. Holds the per-pid objects.
@@ -1425,9 +1619,10 @@ mod tests {
     };
 
     use super::{
-        super::{LOG_PREFIX, MAX_FILE_NAME_LEN},
+        super::{LOG_PREFIX, LateHandover, MAX_FILE_NAME_LEN},
         *,
     };
+    use crate::event::EventAccess;
 
     // As the `u32` exit codes the verdict takes; winapi types `NTSTATUS` as `i32`.
     const FAIL_FAST: u32 = STATUS_STACK_BUFFER_OVERRUN as u32;
@@ -1603,6 +1798,152 @@ mod tests {
                 && second_report.contains("a report without a launch"),
             "a report naming no launch joins the pid's latest incident: {second_report}"
         );
+    }
+
+    /// What a late process does once its launcher handed it to the monitor.
+    #[derive(Clone, Copy, Debug)]
+    enum Next {
+        /// Its layer reports ready.
+        ComesUp,
+        /// Its layer reports that it could not initialize.
+        Fails,
+        /// It exits before its layer reports either way.
+        Exits,
+    }
+
+    /// A launcher that stopped waiting for a layer hands the process to the monitor, which takes
+    /// the process and both readiness events before the ack, so they outlive the launcher. The
+    /// note it files then says what became of the process: still a note when it came up or exited,
+    /// a failure report when its layer failed.
+    #[rstest::rstest]
+    // The case behind the false "failed to initialize" reports: a layer that came up just late.
+    #[case::comes_up(Next::ComesUp, "then came up", Reported::No)]
+    #[case::fails(Next::Fails, "failed to initialize", Reported::Yes)]
+    #[case::exits(Next::Exits, "exited with", Reported::No)]
+    fn a_late_start_is_settled_by_what_its_process_does_next(
+        #[case] next: Next,
+        #[case] says: &str,
+        #[case] reported: Reported,
+    ) {
+        let session = SessionDir::new(&format!("late-{next:?}"));
+        let monitor = quiet_session(&session);
+        let mut child = mirrord_command::resolve_command("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("a late process");
+        let pid = child.id();
+        let stem = super::super::incident_stem("ping", pid);
+
+        // The launcher's events, held until the monitor has acknowledged the hand-over.
+        let launcher_events = [
+            readiness::ready_event_name(pid),
+            readiness::failed_event_name(pid),
+        ]
+        .map(|name| NamedEvent::create_fresh(name, EventAccess::Default).expect("an event"));
+        let ack = hand_over(
+            &monitor,
+            Registration {
+                pid,
+                parent_pid: 1,
+                name: "ping.exe".to_owned(),
+                role: "child".to_owned(),
+                stem: stem.clone(),
+                log_name: None,
+                init_report: Some(InitReport::Late(LateHandover {
+                    waited_ms: 30_000,
+                    detail: "its layer log is somewhere".to_owned(),
+                })),
+                launch: launch("0000000000000007"),
+            },
+        );
+        assert_eq!(ack, ACK_READY);
+        drop(launcher_events);
+
+        // What the late layer, or the process itself, does after the launcher has returned.
+        let report_path = session.0.join(format!("{stem}.report.txt"));
+        let event = |name: String| {
+            NamedEvent::open(&name)
+                .expect("open the event")
+                .expect("the monitor keeps the event alive after the launcher let go")
+        };
+        match next {
+            Next::ComesUp => event(readiness::ready_event_name(pid))
+                .set()
+                .expect("ready"),
+            Next::Fails => event(readiness::failed_event_name(pid))
+                .set()
+                .expect("failed"),
+            Next::Exits => {
+                child.kill().expect("end the process");
+            }
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let report = loop {
+            let report = std::fs::read_to_string(&report_path).unwrap_or_default();
+            if report.contains(says) || Instant::now() > deadline {
+                break report;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+
+        assert!(
+            report.contains(says),
+            "{next:?}: the report says what became of the process: {report}"
+        );
+        assert_eq!(
+            Reported::from(monitor.lock().reported),
+            reported,
+            "{next:?}: only a failure marks the session as crashed"
+        );
+        if !matches!(next, Next::Fails) {
+            assert!(
+                !report.contains("failed to initialize"),
+                "{next:?}: nothing failed: {report}"
+            );
+        }
+    }
+
+    /// Whether the session is marked as crashed.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Reported {
+        Yes,
+        No,
+    }
+
+    impl From<bool> for Reported {
+        fn from(reported: bool) -> Self {
+            if reported { Self::Yes } else { Self::No }
+        }
+    }
+
+    /// Sends `registration` through the monitor's accept, the way a launcher does.
+    ///
+    /// # Returns
+    ///
+    /// The monitor's acknowledgement.
+    fn hand_over(monitor: &Arc<Session>, registration: Registration) -> u8 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        let server = {
+            let monitor = Arc::clone(monitor);
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accept");
+                accept(&mut stream, &monitor).expect("registration");
+            })
+        };
+        let ack = super::super::exchange(
+            address,
+            &registration,
+            Duration::from_secs(1),
+            Duration::from_secs(5),
+        )
+        .expect("exchange");
+        server.join().expect("server");
+        ack
     }
 
     /// The parent and the layer can both see the same startup fail. The session gets one
