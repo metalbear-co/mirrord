@@ -1,0 +1,9 @@
+{
+  "Operator": {
+    "id": 1,
+    "connect_url": "/intproxy-only",
+    "client_cert": "CERTIFICATE",
+    "operator_version": "3.232.0",
+    "allow_reconnect": false
+  }
+}

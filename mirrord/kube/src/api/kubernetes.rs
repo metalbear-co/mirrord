@@ -35,6 +35,7 @@ use crate::{
     client_cache::shared_client_builder,
     error::{KubeApiError, KubeConfigInferenceError, Result},
     retry::retry_policy_from_config,
+    shared_credentials::route_through_shim,
 };
 
 pub mod portforwarder;
@@ -441,6 +442,7 @@ where
     if let Some(accept_invalid_certificates) = accept_invalid_certificates {
         config.accept_invalid_certs = accept_invalid_certificates;
     }
+    route_through_shim(&mut config)?;
 
     Ok((config, context))
 }

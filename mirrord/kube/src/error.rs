@@ -133,6 +133,23 @@ pub enum KubeApiError {
     /// (see [`crate::client_cache`]).
     #[error("failed to key the shared kube client by its kubeconfig user")]
     ClientKey(#[source] serde_json::Error),
+
+    /// The kubeconfig user couldn't be serialized into the hash that says which config a shared
+    /// credential belongs to (see [`crate::shared_credentials`]).
+    #[error("failed to hash the kubeconfig user for its shared credential")]
+    CredentialConfigHash(#[source] serde_json::Error),
+
+    /// This executable's path, which runs the credential shim, couldn't be found.
+    #[error("failed to find this executable's path for the kube credential shim")]
+    CredentialShimPath(#[source] std::io::Error),
+
+    /// This process was told twice which credential file to share.
+    #[error("this process already shares kube credentials through a file")]
+    CredentialsAlreadyShared,
+
+    /// A refresh was asked of a process that shares no credential file.
+    #[error("this process shares no kube credential file to refresh")]
+    CredentialsNotShared,
 }
 
 impl KubeApiError {

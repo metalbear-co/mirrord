@@ -361,6 +361,7 @@ mod internal_proxy;
 #[cfg(target_os = "linux")]
 mod is_static;
 mod kube;
+mod kube_credentials;
 #[cfg(windows)]
 mod layer_relay;
 mod list;
@@ -1026,6 +1027,11 @@ async fn exec(
 
     let (config_file_path, mut config) = util::resolve_config(&mut cfg_context).await?;
 
+    // Before the first kube client, so each runs the shim. Held until the internal proxy takes the
+    // file over, or this run fails before it starts.
+    let _kube_credentials =
+        kube_credentials::share_for_exec(args.kube_credentials.as_deref(), &config).await;
+
     crate::profile::apply_profile_if_configured(&mut config, progress).await?;
 
     // Before the local Redis branch starts, so a misconfigured session starts nothing.
@@ -1295,6 +1301,11 @@ fn main() -> miette::Result<()> {
         .build()
         .map_err(CliError::RuntimeError)?;
 
+    // Before any logging is set up: kube reads the shim's stdout as its credential.
+    if let Commands::KubeCredential(args) = &cli.commands {
+        std::process::exit(rt.block_on(kube_credentials::shim(args)));
+    }
+
     let (signal, watch) = drain::channel();
 
     // The IDE plugins parse the JSON error from stderr, so they must not get the environment.
@@ -1366,6 +1377,8 @@ fn main() -> miette::Result<()> {
             Commands::InternalProxy {
                 port,
                 mirrord_for_ci,
+                kube_credentials,
+                kube_credentials_mode,
                 ..
             } => {
                 let config = mirrord_config::util::read_resolved_config()?;
@@ -1377,6 +1390,14 @@ fn main() -> miette::Result<()> {
                 }
 
                 logging::init_intproxy_tracing_registry(&config).await?;
+                // Held for the whole session: an intproxy that owns the file removes it when it
+                // ends.
+                let _kube_credentials = match kube_credentials {
+                    Some(file) => {
+                        kube_credentials::share_for_intproxy(file, kube_credentials_mode).await
+                    }
+                    None => None,
+                };
                 internal_proxy::proxy(config, port, watch, &user_data, shutdown_handler).await?
             }
             #[cfg(windows)]
@@ -1397,6 +1418,8 @@ fn main() -> miette::Result<()> {
             }
             #[cfg(windows)]
             Commands::VendorScan => vendor_scan::run()?,
+            // Run before logging starts, above, since kube reads its stdout.
+            Commands::KubeCredential(_) => unreachable!("the shim exits before this match"),
             Commands::VerifyConfig(args) => verify_config(args).await?,
             Commands::Completions(args) => {
                 let mut cmd = Cli::command_for_completions();

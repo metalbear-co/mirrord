@@ -28,6 +28,7 @@ use mirrord_config::{
     },
     target::TargetType,
 };
+use mirrord_kube::shared_credentials::{FILE_OPTION, MODE_OPTION, SHIM_SUBCOMMAND, ShimMode};
 #[cfg(windows)]
 use mirrord_layer_lib::process::windows::injection::{
     InjectionMethod, MIRRORD_INJECTION_METHOD_ENV,
@@ -38,6 +39,7 @@ use url::Url;
 
 use crate::{
     config::{ci::CiArgs, global_config::GlobalConfigArgs},
+    kube_credentials::KubeCredentialArgs,
     preview::split_targetless_service,
     subscribe::EventStreamOptions,
 };
@@ -193,6 +195,16 @@ pub(super) enum Commands {
         #[arg(long, value_name = "SESSION_DIR")]
         mirrord_for_ci: Option<PathBuf>,
 
+        /// The kube credential file of the run that started this intproxy, with
+        /// `experimental.share_kube_credentials` (see [`crate::kube_credentials`]).
+        #[arg(long = FILE_OPTION, value_name = "FILE")]
+        kube_credentials: Option<PathBuf>,
+
+        /// Whether this intproxy only reads [`Commands::InternalProxy::kube_credentials`], or
+        /// takes it over from the `mirrord exec` that started it, to refresh and remove it.
+        #[arg(long = MODE_OPTION, default_value_t = ShimMode::Read, requires = "kube_credentials")]
+        kube_credentials_mode: ShimMode,
+
         /// Debug arguments.
         ///
         /// These are passed only for visibility in `ps` output,
@@ -202,6 +214,13 @@ pub(super) enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         _debug_args: Vec<OsString>,
     },
+
+    /// Spawned by kube in place of the kubeconfig's credential helper, when the run shares one
+    /// kube credential across its processes (`experimental.share_kube_credentials`).
+    ///
+    /// Prints the run's token as an `ExecCredential`, or runs the real helper given after `--`.
+    #[command(hide = true, name = SHIM_SUBCOMMAND)]
+    KubeCredential(Box<KubeCredentialArgs>),
 
     /// Spawned once per session by an `exec`/`container`/extension run on Windows.
     ///
@@ -705,6 +724,11 @@ pub(super) struct ExecArgs {
         value_parser = InjectionMethod::parse
     )]
     pub injection_method: InjectionMethod,
+
+    /// The kube credential file of the `mirrord up` run that started this session, with
+    /// `experimental.share_kube_credentials` (see [`crate::kube_credentials`]).
+    #[arg(long = FILE_OPTION, hide = true, value_name = "FILE")]
+    pub kube_credentials: Option<PathBuf>,
 
     #[clap(flatten)]
     pub params: Box<ExecParams>,
