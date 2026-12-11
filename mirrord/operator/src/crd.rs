@@ -643,6 +643,17 @@ pub struct Session {
     /// view of the session, such as [`MirrordOperatorStatus::sessions`] and the `sessions` list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share: Option<SessionShare>,
+    /// Why the operator couldn't start this session's agents or connect to them: the latest
+    /// error since the last time an agent loaded for the session. Each failure replaces the one
+    /// before, because the latest failure is the one that still keeps the session from starting.
+    /// Absent once an agent loads.
+    ///
+    /// Only a `get` of one session by its owner carries it, because the error can name cluster
+    /// objects and policies. The operator leaves it out of every other view of the session, such
+    /// as [`MirrordOperatorStatus::sessions`] and the `sessions` list. Operators that advertise
+    /// [`NewOperatorFeature::SessionStartupError`] fill it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_error: Option<SessionStartupError>,
     /// How the developer who opened the session proved who they are. Absent from operators that
     /// predate the field and from sessions another operator opened on the developer's behalf.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -694,6 +705,23 @@ pub struct SessionShare {
     /// The port of the target that the link opens. The local application listens on it, or on
     /// the local port that `feature.network.incoming.port_mapping` maps it to.
     pub entry_port: u16,
+}
+
+/// Why the operator couldn't start or connect to an agent for a session, as it serves it to the
+/// session's owner in [`Session::startup_error`].
+///
+/// The operator retries a failed agent without telling the client, and the client's handshake
+/// waits for an agent without a reason, so the session's owner reads it from the session
+/// instead, while it waits.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStartupError {
+    /// The agent target the error is about, as the operator names it, for example
+    /// `pod/<namespace>/<pod>/<container>`.
+    pub target: String,
+    /// Why one start of that agent, or one connection to it, failed, such as the API server's
+    /// reason for denying the agent pod.
+    pub message: String,
 }
 
 /// Resource used to access the operator's session management routes.
@@ -932,6 +960,11 @@ pub enum NewOperatorFeature {
     /// multi-cluster primary can wait for this cluster to report a child session ready instead of
     /// assuming it is ready the moment it was created.
     SessionReadyCondition,
+
+    /// This operator fills [`Session::startup_error`] on a `get` of one session by its owner, so
+    /// the CLI reads it while its handshake waits for an agent. An older operator never fills it,
+    /// so the CLI doesn't read it there.
+    SessionStartupError,
 
     /// This operator can perform queue splitting on NATS JetStream consumers
     NatsQueueSplitting,
@@ -1261,6 +1294,7 @@ impl NewOperatorFeature {
             | Self::ConnectParamsInHeader
             | Self::DiagnosticPing
             | Self::SessionReadyCondition
+            | Self::SessionStartupError
             | Self::SubscribeEventOptions
             | Self::KeylessCi
             | Self::LicenseGateReporting
@@ -1336,6 +1370,7 @@ impl Display for NewOperatorFeature {
                 "generic db branch profile defaults"
             }
             NewOperatorFeature::SessionReadyCondition => "session readiness reporting",
+            NewOperatorFeature::SessionStartupError => "session start-up error reporting",
             NewOperatorFeature::NatsQueueSplitting => "NATS queue splitting",
             NewOperatorFeature::NatsPubSubQueueSplitting => "NATS pub/sub queue splitting",
             NewOperatorFeature::ProfileRoutes => "mirrord profiles served by the operator API",
@@ -1529,6 +1564,7 @@ impl NewOperatorFeature {
             | NewOperatorFeature::DbBranchProfiles
             | NewOperatorFeature::DiagnosticPing
             | NewOperatorFeature::SessionReadyCondition
+            | NewOperatorFeature::SessionStartupError
             | NewOperatorFeature::DbBranchConfigMapSource
             | NewOperatorFeature::DbBranchUrlParam
             | NewOperatorFeature::LiquibaseMigrations

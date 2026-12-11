@@ -3,7 +3,7 @@ use std::ffi::OsStr;
 #[cfg(target_os = "macos")]
 use std::ffi::OsString;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     net::SocketAddr,
     ops::Not,
     time::Duration,
@@ -29,7 +29,12 @@ use mirrord_debug_hold::env::dotnet_ports;
 use mirrord_intproxy::agent_conn::AgentConnectInfo;
 #[cfg(windows)]
 use mirrord_layer_lib::process::windows::execution::MIRRORD_LAYER_FILE_ENV;
-use mirrord_operator::client::{OperatorSession, SessionShareReadError, SessionShareReader};
+use mirrord_operator::{
+    client::{
+        OperatorSession, SessionShareReadError, SessionShareReader, SessionStartupErrorReader,
+    },
+    crd::NewOperatorFeature,
+};
 use mirrord_progress::{
     IdeAction, IdeMessage, LineMode, NotificationLevel, Progress, ProgressTracker,
     messages::LOCAL_SHARE_NOTE,
@@ -52,6 +57,7 @@ use tokio::{
     process::{Child, ChildStderr},
     select,
     sync::mpsc::{self, UnboundedReceiver},
+    time::MissedTickBehavior,
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{Level, debug, trace};
@@ -64,6 +70,7 @@ use crate::{
     CliResult, MirrordCi,
     ci::MIRRORD_CI_API_KEY,
     connection::{AGENT_CONNECT_INFO_ENV_KEY, ConnectData, create_and_connect},
+    connector::AgentConnector,
     error::{CliError, LocalShareError},
     extract::extract_library,
     up::MirrordUp,
@@ -237,6 +244,111 @@ async fn read_share_link(
     Ok(LocalShareLink {
         url: share.url,
         entry_port: share.entry_port,
+    })
+}
+
+/// How often [`connect_client`] reads the session's start-up error while the handshake waits for
+/// an agent. The operator retries a failed agent every few seconds, so reading more often would
+/// mostly read the same error again. A healthy handshake ends well before the first read.
+const STARTUP_ERROR_READ_INTERVAL: Duration = Duration::from_secs(3);
+
+/// Runs the protocol handshake with the agent, and, through an operator that serves it, tells
+/// the user why the operator can't start or connect to the agent while the handshake waits.
+///
+/// The operator keeps retrying an agent that fails to start, such as an agent pod that an
+/// admission policy denies, or that it fails to connect to, and the handshake only waits for an
+/// agent, so without this the user sees nothing until the handshake times out, and then only the
+/// timeout. So the CLI reads the session's latest start-up error every
+/// [`STARTUP_ERROR_READ_INTERVAL`] while the handshake runs, and shows it once for each failing
+/// agent target.
+///
+/// The CLI keeps the error until a read finds none. The operator usually serves none because it
+/// cleared the error, such as after an agent loaded, and a read that finds none is the only
+/// signal the CLI gets for that. A failed read says nothing either way, so the CLI keeps the
+/// error it has. When the handshake fails, one more read decides whether the session still has
+/// an error, and only a failed read falls back to the kept one. When the CLI has an error, it fails
+/// with [`CliError::AgentStartupFailed`]. That error shows the operator's error first, because
+/// the handshake's error, usually its timeout, is mostly a symptom of it, and then the
+/// handshake's error, in case the handshake failed for a reason of its own.
+///
+/// The handshake isn't cut short on an error, because the operator keeps retrying, and a denial
+/// can clear, such as a resource quota that frees up.
+#[mirrord_macros::boxed_future]
+async fn connect_client(
+    config: &LayerConfig,
+    connector: AgentConnector,
+    progress: &ProgressTracker,
+) -> CliResult<MirrordClient> {
+    // A targetless session's view isn't served on the namespaced route that the reader uses
+    // (`SessionStartupErrorReader::new`). The CLI resolves the session's target from
+    // `config.target`, so `is_targetless` names exactly those sessions.
+    let reader = if let AgentConnector::Operator(operator) = &connector
+        && config.target.is_targetless().not()
+        && operator
+            .api
+            .operator()
+            .spec
+            .supported_features()
+            .contains(&NewOperatorFeature::SessionStartupError)
+        && let Some(reader) = SessionStartupErrorReader::new(&operator.api, &operator.session)
+    {
+        reader
+    } else {
+        return Ok(connector.into_client().await?);
+    };
+
+    let mut client = std::pin::pin!(connector.into_client());
+    let mut read_interval = tokio::time::interval_at(
+        tokio::time::Instant::now() + STARTUP_ERROR_READ_INTERVAL,
+        STARTUP_ERROR_READ_INTERVAL,
+    );
+    read_interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut shown_targets = BTreeSet::new();
+    let mut latest_error = None;
+
+    let result = loop {
+        // The read runs in the arm's future rather than in its body, because the handshake only
+        // makes progress while `client` is polled, and a body would stop polling it until the
+        // read finished.
+        let read = async {
+            read_interval.tick().await;
+            reader.read().await
+        };
+
+        select! {
+            result = &mut client => break result,
+            read = read => match read {
+                Ok(Some(error)) => {
+                    if shown_targets.insert(error.target.clone()) {
+                        progress.warning(&format!(
+                            "The operator couldn't start or connect to the agent for {}, and \
+                            keeps trying: {}",
+                            error.target, error.message
+                        ));
+                    }
+                    latest_error = Some(error);
+                }
+                Ok(None) => latest_error = None,
+                Err(..) => {}
+            }
+        }
+    };
+
+    let handshake_error = match result {
+        Ok(client) => return Ok(client),
+        Err(error) => error,
+    };
+
+    // The operator keeps serving the session for a while after its last connection closes, so a
+    // last read can still find an error that came after the latest periodic one, or find none
+    // after the operator cleared it.
+    let Some(startup_error) = reader.read().await.unwrap_or(latest_error) else {
+        return Err(handshake_error.into());
+    };
+
+    Err(CliError::AgentStartupFailed {
+        startup_error,
+        handshake_error: Box::new(handshake_error),
     })
 }
 
@@ -685,7 +797,7 @@ impl MirrordExecution {
         .await
         .inspect_err(|error| analytics.set_error(error.connect_analytics_error()))?;
 
-        let mut client = connector.into_client().await?;
+        let mut client = connect_client(config, connector, progress).await?;
 
         let mut env_vars = if config.feature.env.load_from_process.unwrap_or(false) {
             Default::default()
@@ -855,7 +967,7 @@ impl MirrordExecution {
             _ => None,
         };
 
-        let mut client = connector.into_client().await?;
+        let mut client = connect_client(config, connector, progress).await?;
 
         config
             .feature
