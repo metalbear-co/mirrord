@@ -33,7 +33,7 @@ In flow 1, `mirrord ci start` runs the service on the Jenkins agent and connects
   - [GitHub Branch Source](https://plugins.jenkins.io/github-branch-source/), for pull request discovery.
   - [Credentials Binding](https://plugins.jenkins.io/credentials-binding/), for `withCredentials`.
 - A Linux agent (x86_64 or aarch64) with `curl`, `jq`, `git`, and, for flow 2, `docker`. The agent also needs the toolchain of your service. The example service is in Go, so the agent needs Go and a C compiler such as `gcc`.
-- mirrord CLI `3.181.0` or later for `mirrord ci`, and `3.233.0` or later for `mirrord preview`. The cleanup job in flow 2 reads the table that `mirrord preview status` prints in CLI `3.250.0` or later. This guide uses `3.288.0`.
+- mirrord CLI `3.181.0` or later for `mirrord ci`, and `3.233.0` or later for `mirrord preview`. The cleanup job in flow 2 reads the table that `mirrord preview status` prints in CLI `3.250.0` or later. The pipelines in this guide install `3.288.0`.
 - mirrord operator `3.202.0` or later. Operator `3.167.0` adds the `mirrord-operator-ci` role, and operator `3.202.0` counts the sessions of a ServiceAccount as machine sessions.
 - For flow 2: `operator.previewEnv` set to `true` in the Helm values. This is the default from operator `3.214.0`. See [Preview Environments](../preview-environments.md).
 - A Multibranch Pipeline job that uses the GitHub Branch Source, with the **Discover pull requests from origin** behavior.

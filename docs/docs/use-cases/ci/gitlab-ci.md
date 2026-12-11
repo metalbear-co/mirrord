@@ -22,13 +22,13 @@ The setup in this guide needs the mirrord operator. Preview environments need th
 
 ## How it works
 
-In flow 1, `mirrord ci start` starts the service in the runner and connects it to a target in staging, then returns. The tests send requests to the staging service with a header that holds the session key. mirrord compares the header with the filter of each session. It sends the requests that match to the runner, and all other requests to the staging pods. In flow 2, `mirrord preview start` makes a preview pod in the cluster from the target's pod spec and the new image. The pod stays after the job ends, until the stop job or the TTL removes it.
+In flow 1, `mirrord ci start` starts the service in the runner and connects it to a target in staging. The tests send requests to the staging service with a header that holds the session key. mirrord compares the header with the filter of each session. It sends the requests that match to the runner, and all other requests to the staging pods. In flow 2, `mirrord preview start` makes a preview pod in the cluster from the target's pod spec and the new image. The pod stays after the job ends, until the stop job or the TTL removes it.
 
 ![GitLab CI flows with mirrord: tests on the runner and a preview pod for each merge request](../../.gitbook/assets/ci-gitlab-flow.svg)
 
 ## Prerequisites
 
-- mirrord CLI `3.181.0` or later for `mirrord ci`. mirrord CLI `3.233.0` or later for `mirrord preview`. The examples pin `3.288.0`.
+- mirrord CLI `3.181.0` or later for `mirrord ci`. mirrord CLI `3.233.0` or later for `mirrord preview`. The pipelines in this guide install `3.288.0`.
 - mirrord operator `3.202.0` or later. Operator `3.167.0` adds the `mirrord-operator-ci` role, and operator `3.202.0` counts the sessions of a ServiceAccount as machine sessions.
 - For flow 2: `operator.previewEnv: true` in the Helm values. This is the default from operator `3.214.0`. See [Preview Environments](../preview-environments.md#prerequisites).
 - A GitLab runner that can reach the Kubernetes API server of the staging cluster.
