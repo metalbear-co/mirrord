@@ -215,8 +215,8 @@ impl Sandbox {
                 lease.release();
                 result.map_err(Error::InvalidFilter)
             }
-            Ok(Err(_)) => Err(lease.died(false).await),
-            Err(_) => Err(lease.died(true).await),
+            Ok(Err(_)) => Err(lease.died(Stopped::ExchangeFailed).await),
+            Err(_) => Err(lease.died(Stopped::TimedOut).await),
         }
     }
 
@@ -336,8 +336,8 @@ impl Sandbox {
                 );
             }
             // The input killed the worker, so it would kill it for every filter.
-            Ok(_) => return all(results, lease.died(false).await),
-            Err(_) => return all(results, lease.died(true).await),
+            Ok(_) => return all(results, lease.died(Stopped::ExchangeFailed).await),
+            Err(_) => return all(results, lease.died(Stopped::TimedOut).await),
         }
 
         for _ in filters {
@@ -348,8 +348,8 @@ impl Sandbox {
                 Ok(Ok(verdict::INVALID_FILTER)) => Err(Error::InvalidFilter(
                     "the worker could not compile the filter".to_owned(),
                 )),
-                Ok(_) => return results.push(Err(lease.died(false).await)),
-                Err(_) => return results.push(Err(lease.died(true).await)),
+                Ok(_) => return results.push(Err(lease.died(Stopped::ExchangeFailed).await)),
+                Err(_) => return results.push(Err(lease.died(Stopped::TimedOut).await)),
             };
             results.push(result);
         }
@@ -415,7 +415,7 @@ impl Lease {
 
     /// Kills the worker, which a dead worker does not notice, and turns the way it ended into
     /// the error of the operation that was running on it.
-    async fn died(mut self, timed_out: bool) -> Error {
+    async fn died(mut self, stopped: Stopped) -> Error {
         let Some(worker) = self.worker.take() else {
             unreachable!("a lease holds its worker until it is released");
         };
@@ -423,7 +423,7 @@ impl Lease {
             return Error::Unavailable(error.into());
         }
         match worker.process.wait().await {
-            Ok(status) => error_for(status, timed_out),
+            Ok(status) => error_for(status, stopped),
             Err(error) => Error::Unavailable(error.into()),
         }
     }
@@ -451,14 +451,24 @@ impl Drop for Lease {
     }
 }
 
+/// Why the service stopped waiting on a worker, which [`Lease::died`] then kills.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stopped {
+    /// The worker took longer than the wall-clock limit.
+    TimedOut,
+    /// Writing to the worker or reading from it failed, or the worker answered something the
+    /// service does not expect.
+    ExchangeFailed,
+}
+
 /// What a worker's end says about the operation that was running on it.
-fn error_for(status: WaitStatus, timed_out: bool) -> Error {
+fn error_for(status: WaitStatus, stopped: Stopped) -> Error {
     match status {
         WaitStatus::Signaled(_, CPU_TIME_SIGNAL, _) => Error::LimitExceeded(Limit::CpuTime),
         WaitStatus::Signaled(_, MEMORY_SIGNAL, _) => Error::LimitExceeded(Limit::Memory),
         WaitStatus::Signaled(_, STACK_SIGNAL, _) => Error::LimitExceeded(Limit::Stack),
         // The worker was still running when it was killed for taking too long.
-        WaitStatus::Signaled(_, Signal::SIGKILL, _) if timed_out => {
+        WaitStatus::Signaled(_, Signal::SIGKILL, _) if stopped == Stopped::TimedOut => {
             Error::LimitExceeded(Limit::WallTime)
         }
         // Includes a `SIGKILL` nobody here sent, such as the kernel's out-of-memory killer.
