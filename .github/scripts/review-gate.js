@@ -105,12 +105,13 @@ function judge({ pr, complete, tampered, trusted, abandoned, changesRequested, e
 
   const lines = pr.additions + pr.deletions
   const paths = files.flatMap((f) => [f.filename, f.previous_filename]).filter(Boolean)
-  // Only the kinds of files that the policy lists, each by the end of its path, can be cleared, so
-  // that a kind of file nobody thought of needs a person. The protected paths are the exceptions
-  // among those: one with a slash is the start of a path from the repository root, and one without
-  // is the name of a file or directory anywhere in the tree. Their case does not count, as on the
-  // file systems of macOS and Windows, where some of the builds run.
-  const eligible = paths.every((path) => policy.eligible.some((end) => path.endsWith(end)))
+  // Only the kinds of files that the policy lists can be cleared, so that a kind of file nobody
+  // thought of needs a person. Each kind is the end of a path, and a path begins with a slash here,
+  // so that an entry with a leading slash is a whole file name. The protected paths are the
+  // exceptions among those kinds: one with a slash is the start of a path from the repository root,
+  // and one without is the name of a file or directory anywhere in the tree. Their case does not
+  // count, as on the file systems of macOS and Windows, where some of the builds run.
+  const eligible = paths.every((path) => policy.eligible.some((end) => `/${path}`.endsWith(end)))
   const within = (entry, path) => (entry.includes('/') ? path.startsWith(entry) : path.split('/').includes(entry))
   const touched = policy.protected.filter((entry) => paths.some((path) => within(entry.toLowerCase(), path.toLowerCase())))
 
