@@ -1,7 +1,13 @@
 //! Windows process execution with mirrord layer injection.
 
 use std::{
-    io::Write, net::SocketAddr, ops::Deref, os::windows::io::BorrowedHandle, path::Path, ptr,
+    io::Write,
+    net::SocketAddr,
+    ops::Deref,
+    os::windows::io::BorrowedHandle,
+    path::Path,
+    ptr,
+    time::{Duration, Instant},
 };
 
 use base64::prelude::*;
@@ -12,7 +18,13 @@ use mirrord_config::{
 };
 use mirrord_progress::messages::SESSION_READY_MESSAGE;
 use mirrord_str_win::string_to_u16_buffer;
-use mirrord_utils_win::{diagnostics::monitor::InitReport, process::process_image_path};
+use mirrord_utils_win::{
+    diagnostics::monitor::{InitReport, LateHandover},
+    layer_log::{
+        self, LaunchId, LaunchIdentity, MIRRORD_LAYER_LAUNCH_ID, MIRRORD_LAYER_SESSION_ID,
+    },
+    process::process_image_path,
+};
 use stork::{BorrowedTarget, LoadTiming, LoaderState};
 use winapi::{
     shared::{
@@ -156,6 +168,8 @@ struct StartupReporting {
     monitor: Option<SocketAddr>,
     /// The directory the child's layer writes its log to.
     log_dir: Option<String>,
+    /// The session and launch the child's layer names its log after.
+    identity: LaunchIdentity,
 }
 
 impl StartupReporting {
@@ -168,14 +182,25 @@ impl StartupReporting {
                 .get(MIRRORD_LAYER_LOG_PATH)
                 .filter(|directory| !directory.is_empty())
                 .map(str::to_owned),
+            identity: LaunchIdentity::from_values(
+                environment.get(MIRRORD_LAYER_SESSION_ID),
+                environment.get(MIRRORD_LAYER_LAUNCH_ID),
+            ),
         }
     }
 
     /// One sentence that tells the reader where the child's layer log is.
     fn log_hint(&self) -> String {
-        match &self.log_dir {
-            Some(directory) => format!("Its layer log is in {directory}."),
-            None => "It wrote no layer log: MIRRORD_LAYER_LOG_PATH was not set.".to_owned(),
+        let directory = self.log_dir.clone().unwrap_or_else(|| {
+            layer_log::unsessioned_directory()
+                .to_string_lossy()
+                .into_owned()
+        });
+        match self.identity.launch {
+            Some(launch) => {
+                format!("Its layer log is in {directory}, the file whose name ends in _l{launch}.")
+            }
+            None => format!("Its layer log is in {directory}."),
         }
     }
 }
@@ -232,6 +257,7 @@ const FORWARDED_ENV_VARS: &[&str] = &[
     MIRRORD_LAYER_ID_ENV,
     MIRRORD_LAYER_FILE_ENV,
     MIRRORD_LAYER_LOG_PATH,
+    MIRRORD_LAYER_SESSION_ID,
     MIRRORD_LAYER_FULL_MEMORY_DUMP,
     MIRRORD_LAYER_CRASH_MONITOR_ADDR,
     MIRRORD_LAYER_CRASH_REPORTING,
@@ -679,6 +705,9 @@ impl LayerManagedProcess {
         };
         Self::add_mirrord_env_vars(parent, &mut environment);
         environment.set(MIRRORD_INJECTION_METHOD_ENV, injection_method.to_string());
+        // A fresh one for every creation, whatever the parent's environment held: it names this
+        // one process's layer log, and identifies this launch in what is reported about it.
+        environment.set(MIRRORD_LAYER_LAUNCH_ID, LaunchId::generate().to_string());
         let mut env_storage = environment.to_block();
         let environment_ptr = env_storage.as_mut_ptr() as LPVOID;
         let reporting = StartupReporting::from_environment(&environment);
@@ -833,9 +862,12 @@ impl LayerManagedProcess {
             %method,
             caller_suspended = plan.caller_suspended,
             debugger_wait = plan.debugger_wait,
+            identity = ?plan.reporting.identity,
             "inject: begin"
         );
         let injector = injector_for(method, plan.debugger_wait);
+        // A late layer's report says how long it took, counted from here.
+        let loading_started = Instant::now();
         let injected = match unsafe { injector.inject(&target, plan.dll_path) } {
             Ok(injected) => injected,
             Err(error) if error.must_not_resume() => {
@@ -853,7 +885,14 @@ impl LayerManagedProcess {
             Err(error) if error.is_pending() => {
                 // The remote load is still running, so the layer may still come up: this is not a
                 // process without mirrord, and it must not be loaded a second time.
-                tracing::error!(child_pid, %method, %error, "inject: the layer's load did not finish in time");
+                tracing::warn!(child_pid, %method, %error, "inject: the layer's load did not finish in time");
+                if plan.on_layer_failure == LayerFailurePolicy::RunWithoutMirrord {
+                    // Late, not failed: whether it comes up, fails or exits is the monitor's to
+                    // see from here on.
+                    self.hand_over_late(plan, &parent_events, loading_started.elapsed());
+                    self.resume_after_wait(plan, LoadTiming::Immediate)?;
+                    return Ok(self);
+                }
                 let reason = format!(
                     "Loading the layer into this process did not finish in time ({error}). It may \
                      still come up, or the process may stall on its first remote call. {}",
@@ -992,13 +1031,13 @@ impl LayerManagedProcess {
                     %method,
                     "wait: the layer did not report ready within {LAYER_INIT_TIMEOUT_MS} ms"
                 );
-                let what = format!(
-                    "the layer loaded, but did not report ready within {LAYER_INIT_TIMEOUT_MS} ms. \
-                     {}",
-                    plan.reporting.log_hint()
-                );
                 match plan.on_layer_failure {
                     LayerFailurePolicy::Terminate => {
+                        let what = format!(
+                            "the layer loaded, but did not report ready within \
+                             {LAYER_INIT_TIMEOUT_MS} ms. {}",
+                            plan.reporting.log_hint()
+                        );
                         self.report(
                             plan,
                             InitReport::SlowStart(format!(
@@ -1009,13 +1048,10 @@ impl LayerManagedProcess {
                             "in process {child_pid} {what}"
                         )));
                     }
-                    LayerFailurePolicy::RunWithoutMirrord => self.report(
-                        plan,
-                        InitReport::SlowStart(format!(
-                            "In this process {what} The process keeps running, and its hooked \
-                             calls wait for the layer."
-                        )),
-                    ),
+                    // The process keeps running, and the monitor sees how its start ends.
+                    LayerFailurePolicy::RunWithoutMirrord => {
+                        self.hand_over_late(plan, &parent_events, loading_started.elapsed())
+                    }
                 }
             }
             Err(error) => {
@@ -1134,7 +1170,30 @@ impl LayerManagedProcess {
             monitor,
             self.process_info.dwProcessId,
             std::process::id(),
+            plan.reporting.identity.launch,
             report,
+        );
+    }
+
+    /// Hands a process whose layer has not reported ready yet to its session's crash monitor,
+    /// which then reports how its start ends: ready, failed, or exited first.
+    ///
+    /// Takes the events only to be sure they are still held: the monitor opens them, and the
+    /// process, by name and pid, before it acknowledges. Once this launcher lets go of them, a late
+    /// layer would find no event to signal, and the pid could name another process. See #5506.
+    ///
+    /// # Arguments
+    ///
+    /// * `plan` - says where the monitor is, and what the report tells the reader.
+    /// * `_events` - this child's readiness events, still held.
+    /// * `waited` - how long this launcher waited, from when it began loading the layer.
+    fn hand_over_late(&self, plan: &LaunchPlan<'_>, _events: &ParentInitEvents, waited: Duration) {
+        self.report(
+            plan,
+            InitReport::Late(LateHandover {
+                waited_ms: u32::try_from(waited.as_millis()).unwrap_or(u32::MAX),
+                detail: plan.reporting.log_hint(),
+            }),
         );
     }
 
@@ -1302,10 +1361,13 @@ mod tests {
             mpsc::{self, Receiver, Sender},
         },
         thread::JoinHandle,
-        time::{Duration, Instant},
     };
 
-    use mirrord_utils_win::diagnostics::monitor::{ACK_READY, Registration, read_registration};
+    use mirrord_utils_win::{
+        diagnostics::monitor::{ACK_READY, Registration, read_registration},
+        event::NamedEvent,
+        readiness,
+    };
     use rstest::rstest;
     use winapi::{
         shared::minwindef::FALSE,
@@ -2015,6 +2077,34 @@ mod tests {
         );
     }
 
+    /// Every launch gets a launch id of its own, never the parent's, so no two processes name their
+    /// layer log alike; the session id is the parent's, so the CLI finds all of the session's logs.
+    #[test]
+    fn each_launch_gets_its_own_launch_id_in_the_parents_session() {
+        const SESSION: &str = "00000000075bcd15";
+        const PARENTS_LAUNCH: &str = "0000000000003039";
+        let mut launch = Launch::new(InjectionMethod::LoadLibrary, Layer::Ready);
+        launch
+            .parent
+            .set(MIRRORD_LAYER_SESSION_ID, SESSION.to_owned());
+        launch
+            .parent
+            .set(MIRRORD_LAYER_LAUNCH_ID, PARENTS_LAUNCH.to_owned());
+        let launched = launch.run();
+
+        assert_eq!(launched.exit_code(), RAN);
+        assert_eq!(
+            launched.child_environment.get(MIRRORD_LAYER_SESSION_ID),
+            Some(SESSION),
+            "the child is in its parent's session"
+        );
+        let launch_id = launched.child_environment.get(MIRRORD_LAYER_LAUNCH_ID);
+        assert!(
+            launch_id.is_some_and(|id| id != PARENTS_LAUNCH && id.parse::<LaunchId>().is_ok()),
+            "a fresh launch id, not the parent's: {launch_id:?}"
+        );
+    }
+
     /// Resumes a child left suspended for its creator.
     ///
     /// # Returns
@@ -2544,13 +2634,22 @@ mod tests {
         assert_eq!(launched.exit_code(), 42, "the program never ran");
     }
 
+    /// What [`fake_monitor`] took.
+    struct Taken {
+        registration: Registration,
+        /// Whether both of the child's readiness events could still be opened when the
+        /// registration arrived, before the ack: what the real monitor needs to take a late child
+        /// over.
+        events_open: bool,
+    }
+
     /// A crash monitor that takes one registration and acknowledges it.
     ///
     /// # Returns
     ///
-    /// The monitor's address, and its thread, which hands over the registration it took, or
-    /// `None` when none arrived in time.
-    fn fake_monitor() -> (String, JoinHandle<Option<Registration>>) {
+    /// The monitor's address, and its thread, which hands over what it took, or `None` when
+    /// nothing arrived in time.
+    fn fake_monitor() -> (String, JoinHandle<Option<Taken>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         listener.set_nonblocking(true).expect("nonblocking");
         let address = listener.local_addr().expect("address").to_string();
@@ -2570,43 +2669,105 @@ mod tests {
             };
             stream.set_nonblocking(false).expect("blocking");
             let registration = read_registration(&mut stream).expect("registration");
+            let events_open = [
+                readiness::ready_event_name(registration.pid),
+                readiness::failed_event_name(registration.pid),
+            ]
+            .iter()
+            .all(|name| matches!(NamedEvent::open(name), Ok(Some(_))));
             stream.write_all(&[ACK_READY]).expect("ack");
-            Some(registration)
+            Some(Taken {
+                registration,
+                events_open,
+            })
         });
         (address, monitor)
     }
 
-    /// A layer that is only late is a slow start whatever the launcher does with the process, so
-    /// ending it under `exec` files no crash and shows no dialog. The launcher finds the monitor
-    /// in the environment it gave the child.
+    /// A layer that is only late under `exec`, which ends the program, is a slow start: no crash
+    /// and no dialog. The launcher finds the monitor in the environment it gave the child.
     #[test]
-    fn a_readiness_timeout_is_reported_as_a_slow_start_under_either_policy() {
-        for (policy, says) in [
-            (LayerFailurePolicy::Terminate, "mirrord ended it"),
-            (LayerFailurePolicy::RunWithoutMirrord, "keeps running"),
-        ] {
-            let (address, monitor) = fake_monitor();
-            let mut launch = Launch {
-                policy,
-                ..Launch::new(InjectionMethod::LoadLibrary, Layer::Silent)
-            };
-            launch
-                .environment
-                .set(MIRRORD_LAYER_CRASH_MONITOR_ADDR, address);
-            let launched = launch.run();
-            assert_eq!(launched.creations, 1);
+    fn a_readiness_timeout_that_ends_the_program_is_a_slow_start() {
+        let (address, monitor) = fake_monitor();
+        let mut launch = Launch {
+            policy: LayerFailurePolicy::Terminate,
+            ..Launch::new(InjectionMethod::LoadLibrary, Layer::Silent)
+        };
+        launch
+            .environment
+            .set(MIRRORD_LAYER_CRASH_MONITOR_ADDR, address);
+        let launched = launch.run();
+        assert_eq!(launched.creations, 1);
 
-            let registration = monitor
-                .join()
-                .expect("monitor")
-                .expect("the launcher reported to the monitor");
-            match registration.init_report {
-                Some(InitReport::SlowStart(reason)) => {
-                    assert!(reason.contains(says), "{policy:?}: {reason}")
-                }
-                report => panic!("{policy:?} filed {report:?}"),
+        let taken = monitor
+            .join()
+            .expect("monitor")
+            .expect("the launcher reported to the monitor");
+        match taken.registration.init_report {
+            Some(InitReport::SlowStart(reason)) => {
+                assert!(reason.contains("mirrord ended it"), "{reason}")
             }
+            report => panic!("filed {report:?}"),
         }
+    }
+
+    /// A late layer in a program that keeps running is not a failure: the launcher hands the
+    /// child to the monitor, with its readiness events still open, so the monitor can tell how
+    /// its start ends, and the program runs once.
+    ///
+    /// The cases are the two times a layer loads: before the program runs, or as it starts (IAT
+    /// loads as APC does). A load-library load that outlasts stork's own wait takes the same
+    /// hand-over. No test here holds a load that long: the payload is a system DLL whose load is
+    /// over at once.
+    #[rstest]
+    // The program runs only once the wait is over, so it can end at once.
+    #[case::before_the_program_runs(InjectionMethod::LoadLibrary, "exit 7")]
+    // The program runs during the wait, so it has to outlive it.
+    #[case::as_the_program_starts(InjectionMethod::Apc, OUTLIVES_THE_WAIT)]
+    fn a_late_layer_is_handed_to_the_monitor(
+        #[case] method: InjectionMethod,
+        #[case] command: &'static str,
+    ) {
+        let (address, monitor) = fake_monitor();
+        let mut launch = Launch {
+            command,
+            ..Launch::new(method, Layer::Silent)
+        };
+        launch
+            .environment
+            .set(MIRRORD_LAYER_CRASH_MONITOR_ADDR, address);
+        let launched = launch.run();
+
+        let taken = monitor
+            .join()
+            .expect("monitor")
+            .expect("the launcher reported to the monitor");
+        assert!(
+            launched.result.is_ok(),
+            "{method}: a late layer is not a failed launch: {:?}",
+            launched.result.as_ref().err()
+        );
+        match &taken.registration.init_report {
+            Some(InitReport::Late(late)) => assert!(
+                late.waited_ms >= LAYER_INIT_TIMEOUT_MS,
+                "{method}: the launcher waited its whole timeout first: {late:?}"
+            ),
+            report => panic!("{method}: handed over nothing, but filed {report:?}"),
+        }
+        assert!(
+            taken.events_open,
+            "{method}: the launcher still held the events when the monitor took the child over"
+        );
+        assert_eq!(
+            taken.registration.launch,
+            launched
+                .child_environment
+                .get(MIRRORD_LAYER_LAUNCH_ID)
+                .and_then(|launch| launch.parse().ok()),
+            "{method}: the hand-over names the child's launch"
+        );
+        assert_eq!(launched.creations, 1);
+        assert_eq!(launched.exit_code(), RAN, "{method}: the program ran once");
     }
 
     /// Each exit code the loader ends a process with, as `GetExitCodeProcess` reports it, reads
