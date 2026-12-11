@@ -26,8 +26,8 @@ use winapi::{
         },
         processthreadsapi::GetCurrentProcess,
         psapi::{
-            EnumProcessModulesEx, GetModuleFileNameExW, GetModuleInformation, LIST_MODULES_ALL,
-            MODULEINFO,
+            EnumProcessModulesEx, GetMappedFileNameW, GetModuleFileNameExW, GetModuleInformation,
+            LIST_MODULES_ALL, MODULEINFO,
         },
         winver::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
     },
@@ -405,6 +405,33 @@ fn query_version_string(block: &[u8], sub_block: &str) -> Option<String> {
     if value.is_empty() { None } else { Some(value) }
 }
 
+/// The NT path of the file mapped at `address` in this process, such as
+/// `\Device\HarddiskVolume3\Windows\System32\kernel32.dll`.
+///
+/// It names the exact file the process mapped, with no drive letter and no WoW64 redirection in
+/// the way, so another process can open the same file through `\\?\GLOBALROOT`. That is how the
+/// vendor scan reads a module's version resource outside the app. The call asks the memory manager
+/// for the section's name, and opens no file.
+///
+/// # Returns
+///
+/// The path, or `None` when nothing file-backed is mapped there.
+pub fn mapped_file_name(address: usize) -> Option<String> {
+    let mut buffer = [0u16; PATH_BUFFER_LEN];
+    let length = unsafe {
+        GetMappedFileNameW(
+            GetCurrentProcess(),
+            address as *mut _,
+            buffer.as_mut_ptr(),
+            buffer.len() as DWORD,
+        )
+    };
+    let written = buffer
+        .get(..length as usize)
+        .filter(|written| !written.is_empty())?;
+    Some(u16_buffer_to_string(written))
+}
+
 /// A security or endpoint-protection vendor we recognize.
 pub struct SecurityVendor {
     /// Display name. For example `CrowdStrike`.
@@ -558,7 +585,11 @@ pub fn flag_security_modules(table: &ModuleTable) -> Vec<FlaggedModule> {
 }
 
 /// Matches a module name and optional company against [`SECURITY_VENDORS`].
-fn match_vendor(name: &str, company: Option<&str>) -> Option<&'static str> {
+///
+/// # Returns
+///
+/// The vendor's display name, when either matches one of its needles.
+pub fn match_vendor(name: &str, company: Option<&str>) -> Option<&'static str> {
     let name = name.to_ascii_lowercase();
     let company = company.map(str::to_ascii_lowercase);
     SECURITY_VENDORS.iter().find_map(|vendor| {

@@ -20,8 +20,8 @@ use winapi::{
 
 use super::{
     ACK_READY, CLEAN_EVENT_PREFIX, CRASH_EVENT_PREFIX, CrashInfo, DONE_EVENT_PREFIX,
-    DUMP_ACK_TIMEOUT_MS, INFO_SECTION_PREFIX, KIND_CRASH, KIND_INIT_FAILURE, REASON_CAPACITY,
-    Registration, exchange,
+    DUMP_ACK_TIMEOUT_MS, INFO_SECTION_PREFIX, KIND_CRASH, KIND_INIT_FAILURE, Message,
+    REASON_CAPACITY, Registration, exchange,
 };
 use crate::diagnostics::handle::OwnedHandle;
 
@@ -145,7 +145,7 @@ const REGISTER_BUDGET: Duration = Duration::from_secs(7);
 pub fn register(address: SocketAddr, registration: &Registration) -> io::Result<MonitorChannel> {
     let ack = exchange(
         address,
-        registration,
+        &Message::Registration(registration.clone()),
         REGISTER_CONNECT_TIMEOUT,
         REGISTER_BUDGET,
     )?;
