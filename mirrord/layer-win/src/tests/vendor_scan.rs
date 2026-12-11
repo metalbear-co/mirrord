@@ -32,14 +32,22 @@ fn rust_files(directory: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn the_layer_crates_never_call_the_version_apis() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("the crates' parent directory");
+    // The sources come in as the test's runfiles, the `data` its BUILD file lists.
+    let layer_lib = mirrord_runfiles::runfile("layer-win/src/lib.rs");
+    let crates = layer_lib
+        .ancestors()
+        .nth(3)
+        .expect("the crates' directory, above `layer-win/src/lib.rs`");
     let calls = VERSION_CALLS.map(|[head, tail]| format!("{head}{tail}"));
 
     let mut found = Vec::new();
     for source in ["layer-win/src", "utils-win/src"] {
-        for file in rust_files(&crates.join(source)) {
+        let files = rust_files(&crates.join(source));
+        assert!(
+            !files.is_empty(),
+            "{source} has no sources in the runfiles, so nothing would be scanned"
+        );
+        for file in files {
             let text = std::fs::read_to_string(&file).expect("read a source file");
             for (number, line) in text.lines().enumerate() {
                 // Comments may name the APIs, to say why they are not called here.
