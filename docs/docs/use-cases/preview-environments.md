@@ -296,6 +296,14 @@ Share-ingress uses the Service port whose `targetPort` is a port the preview ste
 
 TLS and the public-facing ingress are owned by your platform team. You put an Ingress (or equivalent gateway) in front of the share-ingress Service that terminates TLS with a wildcard `*.<shareDomain>` certificate, preserves the `Host` header, and routes to the Service. Access control to the link is your responsibility as part of configuring that ingress.
 
+Share-ingress replaces the `Host` header with the in-cluster Service address, so an app that builds redirects, OAuth callbacks, or other absolute URLs should read the share host from `X-Forwarded-Host`. Share-ingress sets these forwarding headers, which requires mirrord operator and the share-ingress chart `3.245.0` or later:
+
+* `X-Forwarded-Host` is the share host the visitor opened, with its port if the visitor's URL had one. It replaces any incoming value.
+* `X-Forwarded-For` joins the incoming values into one header line and appends the address that share-ingress received the request from, which is your ingress.
+* `X-Forwarded-Proto` and `X-Forwarded-Port` keep the values from your ingress when it sends `X-Forwarded-Proto`. Share-ingress reads `X-Forwarded-Proto` as a list and uses its first entry. When your ingress sends no `X-Forwarded-Proto`, share-ingress sets it to `https` and sets `X-Forwarded-Port` to `443`, replacing any port your ingress sent.
+* A missing `X-Forwarded-Port` becomes the port of the share host if the visitor's URL had one, otherwise `80` when `X-Forwarded-Proto` is `http`, and `443` for any other value.
+* When the request carries an RFC 7239 `Forwarded` header, share-ingress sets `host=` to the share host and `proto=` to the same protocol as `X-Forwarded-Proto` in every element, so frameworks that read `Forwarded` before `X-Forwarded-*`, such as Spring, also see the share host. Share-ingress doesn't add a `Forwarded` header when the request has none.
+
 ### Setup
 
 1.  Configure the operator with the domain share hosts are minted under. This must match the `shareDomain` you give the share-ingress chart:
