@@ -27,11 +27,11 @@
     ".md",
     ".ts",
     ".tsx",
-    "mirrord-schema.json",
-    "mirrord-up-schema.json",
-    ".greptile/config.json",
-    ".greptile/files.json",
-    ".pr_agent.toml"
+    "/mirrord-schema.json",
+    "/mirrord-up-schema.json",
+    "/.greptile/config.json",
+    "/.greptile/files.json",
+    "/.pr_agent.toml"
   ],
   "protected": [
     ".github",
@@ -44,6 +44,7 @@
     "vite.config.ts",
     "CHANGELOG.md",
     "medschool/",
+    "skills/",
     "mirrord/cli/wix/",
     "mirrord/auth/",
     "mirrord/cluster-auth/",
