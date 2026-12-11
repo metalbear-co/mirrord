@@ -388,6 +388,7 @@ Add these jobs to the `.gitlab-ci.yml` from flow 1:
 
 build-preview-image:
   stage: build
+  needs: []
   extends: .preview-vars
   image: docker:27
   services:
@@ -502,7 +503,7 @@ These are the GitLab rules that this pipeline uses:
 
 - **Triggers.** `$CI_PIPELINE_SOURCE == "merge_request_event"` is true when a merge request is created or updated. `$CI_MERGE_REQUEST_IID` is the merge request number from its URL. The environment and the resource group use it, because they belong to one merge request.
 - **The key.** `.branch-key` makes the key from `$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME`. The key does not change when you push again, so each push replaces the same preview. The stop job is in the same pipeline, so it gets the same branch name, also after the branch is deleted. GitLab also has `$CI_COMMIT_REF_SLUG`, but it keeps up to 63 characters. Use the rule in `.branch-key` in all your CI systems, so that they make the same key from one branch name.
-- **Cleanup.** The `preview-start` job starts the `preview/mr-<IID>` environment and names `preview-stop` as its `on_stop` job. GitLab runs the stop job when the merge request is merged or closed. The stop job must have the same rules as the start job. Both preview jobs use `needs`, so a failed test job does not skip them. If GitLab skips them, it cannot run the stop job when the merge request closes. `when: manual` also lets a reviewer stop the preview from the environment page.
+- **Cleanup.** The `preview-start` job starts the `preview/mr-<IID>` environment and names `preview-stop` as its `on_stop` job. GitLab runs the stop job when the merge request is merged or closed. The stop job must have the same rules as the start job. The image build and both preview jobs use `needs`, so a failed test job does not skip them. If GitLab skips them, it cannot run the stop job when the merge request closes. `when: manual` also lets a reviewer stop the preview from the environment page.
 - **Second guard.** `auto_stop_in: 1 day` makes GitLab run the stop job after one day. The GitLab worker for this runs one time each hour. The preview TTL of 1440 minutes does the same in the cluster.
 - **Concurrency.** `interruptible: true` with `auto_cancel: on_new_commit: interruptible` cancels the build and test jobs of an older pipeline after a new push. `resource_group` lets only one start or stop job run for each merge request at a time. To run the newest pipeline first, set the `process_mode` of the group to `newest_first` with the [resource groups API](https://docs.gitlab.com/api/resource_groups/).
 - **Registry.** The cluster must be able to pull the image. The preview pod uses the pull credentials of `deployment/orders`. If the deployment does not pull from the GitLab container registry, push the image to the registry that it uses.
