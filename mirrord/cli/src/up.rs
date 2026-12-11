@@ -36,6 +36,7 @@ use crate::{
     data::{AuthStore, GlobalConfig, UserData},
     error::CliError,
     kube::log_in_up_front,
+    kube_credentials::{self, CredentialFolder},
     ui::ui_command,
 };
 
@@ -432,6 +433,9 @@ async fn run_up(
         }
         None => pin_kube_contexts(&mut services),
     }
+    // Before the first kube client, so each runs the shim. Held for the whole run, which removes
+    // the file when it ends.
+    let kube_credentials = kube_credentials::share_for_up(&services).await;
     // Before anything runs the credential helper in a child process. See #5493.
     for service in &services {
         log_in_up_front(&service.config).await;
@@ -454,6 +458,7 @@ async fn run_up(
         ready.clone(),
         watches,
         printer.clone(),
+        kube_credentials.as_ref().map(CredentialFolder::file),
     )
     .await;
 

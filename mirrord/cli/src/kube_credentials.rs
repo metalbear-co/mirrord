@@ -41,6 +41,7 @@ use mirrord_kube::{
         share_through,
     },
 };
+use mirrord_up::SubprocessCfg;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -516,6 +517,23 @@ pub(crate) async fn share_for_exec(
         .inspect_err(|error| tracing::warn!(%error, "not sharing the kube credential"))
         .ok()
         .flatten()
+}
+
+/// For `mirrord up`: creates the run's file when any service's config has the flag, and keeps
+/// it fresh while the returned folder is held.
+pub(crate) async fn share_for_up(services: &[SubprocessCfg]) -> Option<CredentialFolder> {
+    if !services
+        .iter()
+        .any(|service| service.config.experimental.share_kube_credentials)
+    {
+        return None;
+    }
+    let folder = share_as_owner()
+        .await
+        .inspect_err(|error| tracing::warn!(%error, "not sharing the kube credential"))
+        .ok()?;
+    tokio::spawn(keep_fresh(folder.file().to_owned()));
+    Some(folder)
 }
 
 /// For the internal proxy: reads `file`, or takes it over from the `mirrord exec` that started
