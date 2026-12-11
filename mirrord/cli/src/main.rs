@@ -1368,8 +1368,20 @@ fn main() -> miette::Result<()> {
                 internal_proxy::proxy(config, port, watch, &user_data, shutdown_handler).await?
             }
             #[cfg(windows)]
-            Commands::CrashMonitor { port, root_pid, .. } => {
-                crash_monitor::monitor(port, root_pid).await?
+            Commands::CrashMonitor {
+                port,
+                root_pid,
+                log_file,
+                intproxy_log,
+                intproxy_log_start,
+                ..
+            } => {
+                let mirrord_logs = crash_monitor::MirrordLogs {
+                    cli: log_file,
+                    intproxy: intproxy_log,
+                    intproxy_start: intproxy_log_start,
+                };
+                crash_monitor::monitor(port, root_pid, mirrord_logs).await?
             }
             Commands::VerifyConfig(args) => verify_config(args).await?,
             Commands::Completions(args) => {

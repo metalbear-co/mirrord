@@ -1,5 +1,3 @@
-#[cfg(windows)]
-use std::ffi::OsStr;
 #[cfg(target_os = "macos")]
 use std::ffi::OsString;
 use std::{
@@ -8,6 +6,8 @@ use std::{
     ops::Not,
     time::Duration,
 };
+#[cfg(windows)]
+use std::{ffi::OsStr, path::PathBuf, sync::OnceLock};
 
 use itertools::Itertools;
 use mirrord_analytics::{
@@ -294,6 +294,15 @@ proxy log at {log}.\n{LOCAL_SHARE_NOTE}",
     Ok(())
 }
 
+/// The internal proxy's log, for the crash monitor to bundle.
+#[cfg(windows)]
+struct IntproxyLog {
+    /// The file.
+    path: PathBuf,
+    /// Its length before the session: where the session's part of it starts.
+    start: u64,
+}
+
 /// The internal proxy that the application's layer connects to: one that
 /// [`MirrordExecution::spawn_agent_and_intproxy`] started, or one that is already running
 /// ([`MirrordExecution::setup_existing_intproxy`]).
@@ -439,6 +448,16 @@ impl MirrordExecution {
             remove_proxy_env();
         }
 
+        // A configured `log_destination` collects every run's lines, so the crash bundle takes
+        // the internal proxy log from where it ends now. See #5501.
+        #[cfg(windows)]
+        let intproxy_log = IntproxyLog {
+            start: std::fs::metadata(&config.internal_proxy.log_destination)
+                .map(|metadata| metadata.len())
+                .unwrap_or(0),
+            path: config.internal_proxy.log_destination.to_path_buf(),
+        };
+
         // Spawn agent and intproxy processes, unless MIRRORD_TEST_INTPROXY_ADDR is set and used
         // instead (test-only: skips agent connection and uses an existing intproxy).
         let SpawnedIntproxy {
@@ -484,7 +503,7 @@ impl MirrordExecution {
         let crash_monitor = {
             env_vars.insert(MIRRORD_LAYER_FILE_ENV.to_owned(), lib_path);
             if crash_reporting.configure_environment(&mut env_vars) {
-                Self::spawn_crash_monitor(&mut env_vars).await
+                Self::spawn_crash_monitor(&mut env_vars, &intproxy_log).await
             } else {
                 None
             }
@@ -597,9 +616,12 @@ impl MirrordExecution {
     /// This is best-effort. Any failure leaves the monitor endpoint unset, and the layers fall back
     /// to their in-process dump. The monitor process inherits this process's environment, so it
     /// reads the full-memory-dump flag from there. It and the layers get the log path from
-    /// [`session_log_directory`].
+    /// [`this_session_log_directory`], and the monitor appends its own lines to the CLI's log.
     #[cfg(windows)]
-    async fn spawn_crash_monitor(env_vars: &mut HashMap<String, String>) -> Option<Child> {
+    async fn spawn_crash_monitor(
+        env_vars: &mut HashMap<String, String>,
+        intproxy_log: &IntproxyLog,
+    ) -> Option<Child> {
         let mut command = resolve_tokio_command(std::env::current_exe().ok()?);
         // No `kill_on_drop`: the monitor must outlive this CLI while a crash dialog is on screen.
         // It self-exits when it sees the root (this process) die — see
@@ -613,15 +635,21 @@ impl MirrordExecution {
             .stdin(std::process::Stdio::null());
 
         let log_path_var = mirrord_layer_lib::logging::MIRRORD_LAYER_LOG_PATH;
-        if let Some((dir, ephemeral)) =
-            session_log_directory(std::env::var_os(log_path_var).as_deref())
-        {
-            command.env(log_path_var, &dir);
-            if ephemeral {
+        if let Some((dir, ephemeral)) = this_session_log_directory() {
+            command.env(log_path_var, dir);
+            if *ephemeral {
                 command.env(MIRRORD_CRASH_EPHEMERAL_DIR, "1");
             }
-            env_vars.insert(log_path_var.to_owned(), dir);
+            env_vars.insert(log_path_var.to_owned(), dir.clone());
         }
+        if let Some(cli_log) = crate::logging::cli_log_file() {
+            command.arg("--log-file").arg(cli_log);
+        }
+        command
+            .arg("--intproxy-log")
+            .arg(&intproxy_log.path)
+            .arg("--intproxy-log-start")
+            .arg(intproxy_log.start.to_string());
 
         let mut child = command
             .spawn()
@@ -1247,6 +1275,23 @@ fn session_log_directory(configured: Option<&OsStr>) -> Option<(String, bool)> {
         .join(format!("session-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).ok()?;
     Some((dir.to_string_lossy().into_owned(), true))
+}
+
+/// [`session_log_directory`] for this run: made by the first caller, and the same for every
+/// later one.
+///
+/// The CLI opens its own log there when tracing starts, long before it spawns the crash monitor,
+/// and both have to name one directory.
+#[cfg(windows)]
+pub(crate) fn this_session_log_directory() -> Option<&'static (String, bool)> {
+    static DIRECTORY: OnceLock<Option<(String, bool)>> = OnceLock::new();
+    DIRECTORY
+        .get_or_init(|| {
+            session_log_directory(
+                std::env::var_os(mirrord_layer_lib::logging::MIRRORD_LAYER_LOG_PATH).as_deref(),
+            )
+        })
+        .as_ref()
 }
 
 #[cfg(test)]
