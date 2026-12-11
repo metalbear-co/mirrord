@@ -1,54 +1,91 @@
-# Cross compilable mirrord workspace
-# On Windows: You can build specific packages like cargo build -p mirrord -p mirrord-layer-win
-# On Unix: Default cargo build will build the Unix-compatible crates
-# All platforms: mirrord/* in members ensures all crates are available for explicit builds
-# This will be resolved in the future, follow - https://github.com/rust-lang/rfcs/pull/3759
+# Every member builds on every platform, so that Cargo and rust-analyzer cover the whole workspace
+# on any machine. A crate that only works on other platforms, like the agent, builds as an empty
+# crate or program.
 [workspace]
 
+# rules_rs only finds the crates of a git dependency, like mirrord in another module's build, among
+# the members that this list names without a glob, so it names every member, also the ones that Cargo
+# finds as path dependencies.
 members = [
-    "mirrord/*",
+    "mirrord/agent",
     "mirrord/agent/env",
     "mirrord/agent/iptables",
-    "mirrord/layer-tests/tests/apps/fileops",
-    "mirrord/layer-tests/tests/apps/outgoing",
-    "mirrord/layer-tests/tests/apps/double_listen",
-    "mirrord/layer-tests/tests/apps/listen_ports",
-    "mirrord/layer-tests/tests/apps/dns_resolve",
-    "mirrord/layer-tests/tests/apps/recv_from",
-    "mirrord/layer-tests/tests/apps/issue1776",
-    "mirrord/layer-tests/tests/apps/issue1776portnot53",
-    "mirrord/layer-tests/tests/apps/issue1899",
-    "mirrord/layer-tests/tests/apps/issue2001",
-    "mirrord/layer-tests/tests/apps/issue2438",
-    "mirrord/layer-tests/tests/apps/issue3248",
-    "mirrord/layer-tests/tests/apps/rebind0",
-    "mirrord/layer-tests/tests/apps/dup_listen",
-    "mirrord/layer-tests/tests/apps/posix_spawn_shared_sockets",
+    "mirrord/analytics",
+    "mirrord/auth",
+    "mirrord/cli",
+    "mirrord/cluster-auth",
+    "mirrord/command",
+    "mirrord/config",
+    "mirrord/config/derive",
+    "mirrord/console",
+    "mirrord/debug-hold",
+    "mirrord/intproxy",
+    "mirrord/intproxy/protocol",
+    "mirrord/jaq",
+    "mirrord/kube",
+    "mirrord/layer",
+    "mirrord/layer-go",
+    "mirrord/layer-lib",
+    "mirrord/layer-tests",
+    "mirrord/layer-tests/apps/dns-resolve",
+    "mirrord/layer-tests/apps/double-listen",
+    "mirrord/layer-tests/apps/dup-listen",
+    "mirrord/layer-tests/apps/fileops/rust",
+    "mirrord/layer-tests/apps/issue1054",
+    "mirrord/layer-tests/apps/issue1123",
+    "mirrord/layer-tests/apps/issue1458",
+    "mirrord/layer-tests/apps/issue1458portnot53",
+    "mirrord/layer-tests/apps/issue1776",
+    "mirrord/layer-tests/apps/issue1776portnot53",
+    "mirrord/layer-tests/apps/issue1899",
+    "mirrord/layer-tests/apps/issue2001",
+    "mirrord/layer-tests/apps/issue2058",
+    "mirrord/layer-tests/apps/issue2204",
+    "mirrord/layer-tests/apps/issue2438",
+    "mirrord/layer-tests/apps/issue3248",
+    "mirrord/layer-tests/apps/listen-ports",
+    "mirrord/layer-tests/apps/outgoing",
+    "mirrord/layer-tests/apps/posix-spawn-shared-sockets",
+    "mirrord/layer-tests/apps/rebind0",
+    "mirrord/layer-tests/apps/recv-from",
+    "mirrord/layer-win",
+    "mirrord/layer/core",
+    "mirrord/layer/macro",
+    "mirrord/macros",
+    "mirrord/mcp",
+    "mirrord/nightly-polyfill",
+    "mirrord/operator",
+    "mirrord/operator-websocket",
+    "mirrord/progress",
+    "mirrord/protocol",
+    "mirrord/protocol-api",
+    "mirrord/protocol-io",
+    "mirrord/remote-layer-protocol",
+    "mirrord/runfiles",
+    "mirrord/session-monitor-client",
+    "mirrord/session-monitor-protocol",
+    "mirrord/sessions-manager/client",
+    "mirrord/sessions-manager/protocol",
+    "mirrord/sip",
+    "mirrord/str-win",
+    "mirrord/test-macros",
+    "mirrord/test-utils",
+    "mirrord/tls-util",
+    "mirrord/tui",
+    "mirrord/up",
+    "mirrord/utils-win",
+    "mirrord/vpn",
     "sample/rust",
     "medschool",
     "tests",
-    "test-utils",
-    "tests/rust-e2e-fileops",
-    "tests/rust-unix-socket-client",
-    "tests/rust-bypassed-unix-socket",
-    "tests/issue1317",
-    "tests/rust-websockets",
-    "tests/rust-sqs-printer",
-    "tests/kafka-consumer",
-    "tests/rust-access-denied-server",
-    "xtask",
-    "mirrord/sessions-manager/client",
-    "mirrord/sessions-manager/protocol",
+    "tests/apps/rust-bypassed-unix-socket",
+    "tests/apps/rust-e2e-fileops",
+    "tests/apps/rust-unix-socket-client",
+    "tests/apps/rust-websockets",
+    # A member, so that the runner takes its dependencies from this workspace.
+    "bazel/nextest-runner",
 ]
 
-default-members = [
-    "mirrord/*",
-    "mirrord/agent/env",
-    "mirrord/agent/iptables",
-    "xtask",
-    "mirrord/sessions-manager/client",
-    "mirrord/sessions-manager/protocol",
-]
 exclude = [
     "mirrord/sessions-manager",
 ]
@@ -60,14 +97,6 @@ ignored = [
     "frida-gum-sys",
     "serde_json_path_macros",
     "strum",
-]
-ignored-paths = [
-    "mirrord/layer-tests/tests/apps/issue1054/issue1054.rs",
-    "mirrord/layer-tests/tests/apps/issue1123/issue1123.rs",
-    "mirrord/layer-tests/tests/apps/issue1458/issue1458.rs",
-    "mirrord/layer-tests/tests/apps/issue1458portnot53/issue1458portnot53.rs",
-    "mirrord/layer-tests/tests/apps/issue2058/issue2058.rs",
-    "mirrord/layer-tests/tests/apps/issue2204/issue2204.rs",
 ]
 
 # latest commits on rustls suppress certificate verification
@@ -98,6 +127,12 @@ keywords = [
 ]
 categories = ["development-tools", "backend", "devtool"]
 
+# Every member takes its dependencies from this table, which turns on each feature that any member
+# needs, in `[dev-dependencies]` too. Bazel builds each dependency once for the whole workspace, with
+# the features that any `Cargo.toml` turns on (hermeticbuild/rules_rs#261), so a feature that only a
+# test needs also ships in the agent, the CLI and the layer. Keeping all the features here makes
+# Cargo build each package with the features that Bazel gives it, and shows in one place what the
+# binaries ship.
 [workspace.dependencies]
 actix-codec = "0.5"
 anyhow = "1.0"
@@ -107,11 +142,14 @@ atomic-write-file = "0.3.1"
 async-pidfd = "0.1.5"
 async-stream = "0.3"
 async-trait = "0.1"
-aws-config = { version = "1.5", default-features = false }
+aws-config = { version = "1.5", default-features = false, features = [
+    "behavior-version-latest",
+    "default-https-client",
+    "rt-tokio",
+] }
 aws-credential-types = "1.2"
-aws-sigv4 = { version = "1.2", default-features = false }
-aws-sdk-sqs = { version = "1.39", default-features = false }
-axum = "0.8"
+aws-sigv4 = { version = "1.2", default-features = false, features = ["sign-http", "http1"] }
+axum = { version = "0.8", features = ["macros", "ws"] }
 axum-extra = { version = "0.10", features = ["cookie"] }
 base64 = "0.22"
 bcder = "0.7"
@@ -121,23 +159,20 @@ bitflags = "2"
 bollard = "0.18"
 bytes = "1"
 caps = "0.5"
-chrono = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
 ci_info = "0.14"
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4.4.1"
-const-random = "0.1.15"
 containerd-client = "0.9"
 crossterm = { version = "0.29.0", features = ["event-stream"] }
 ctor = "0.2"
-derive_more = "2.0.1"
-dirs = "6"
+derive_more = { version = "2.0.1", features = ["debug", "eq", "from", "into", "deref", "display"] }
 dns-lookup = "3"
 dotenvy = "0.15"
 dotnot = { git = "https://github.com/metalbear-co/dotnot.git", rev = "2960471c7deaf7676bc744eebe9077b58f0603b5" }
 drain = "0.1"
 dunce = "1"
 enum_dispatch = "0.3"
-env_logger = "0.11"
 errno = "0.3"
 eventsource-stream = "0.2"
 exec = "0.3"
@@ -148,7 +183,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 # Frida core 17.23.2 by https://github.com/frida/frida-gum/commit/25bd66f4300a495f1007e17f2ddb0d98735ec0cc.
 # frida-gum-sys decides the Frida core version (its `FRIDA_VERSION` file), so it is pinned too.
 # Upgrade both when a frida-gum-sys release ships Frida core >= 17.23.2.
-frida-gum = { version = "=0.17.1", features = ["auto-download", "std"] }
+frida-gum = { version = "=0.17.1", features = ["auto-download", "std", "invocation-listener"] }
 frida-gum-sys = "=0.17.1"
 fs4 = { version = "0.13", features = ["tokio", "sync"], default-features = false }
 futures = "0.3"
@@ -169,7 +204,7 @@ hyper-rustls = { version = "0.27", default-features = false, features = [
     "tls12",
     "aws-lc-rs",
 ] }
-hyper-util = { version = "0.1" }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio", "server"] }
 ignore = "0.4"
 indicatif = "0.18"
 inquire = "0.9.4"
@@ -177,12 +212,12 @@ ipnet = { version = "2.8", features = ["serde"] }
 iptables = { git = "https://github.com/metalbear-co/rust-iptables.git", rev = "75d02fcecc60b3cbbf51a1cabd373870aed1f98d" }
 itertools = "0.14.0"
 jaq-core = "2.2.1"
-jaq-json = "1.1.3"
+jaq-json = { version = "1.1.3", features = ["serde_json"] }
 jaq-std = "2.1.2"
 jsonschema = { version = "0.58", default-features = false }
 json-patch = { version = "4.2", default-features = false }
 k8s-cri = "0.11"
-k8s-openapi = { version = "0.28", features = ["v1_32"] }
+k8s-openapi = { version = "0.28", features = ["v1_32", "schemars"] }
 
 # TODO(COR-2340): the head of metalbear-co/kube#11, not merged yet. Pin its merge commit once it lands.
 kube = { git = "https://github.com/metalbear-co/kube.git", rev = "8c7fd0b19eb349df177c750611f356145d37a16a", default-features = false, features = [
@@ -195,22 +230,60 @@ kube = { git = "https://github.com/metalbear-co/kube.git", rev = "8c7fd0b19eb349
     "oidc",
     "socks5",
     "http-proxy",
+    "jsonpatch",
 ] }
 libc = "0.2"
 log = { version = "0.4", features = ["std"] }
 mid = "3.0.0"
-miette = "7"
+miette = { version = "7", features = ["fancy"] }
 mime_guess = "2"
 minhook-detours-rs = { git = "https://github.com/metalbear-co/minhook-detours-rs.git", rev = "4bfbf5717c6829f91b527180a038ec591b8265ca" }
+mirrord-agent-env = { path = "mirrord/agent/env" }
+mirrord-agent-iptables = { path = "mirrord/agent/iptables" }
+mirrord-analytics = { path = "mirrord/analytics" }
+mirrord-auth = { path = "mirrord/auth" }
+mirrord-command = { path = "mirrord/command" }
+mirrord-config = { path = "mirrord/config" }
+mirrord-config-derive = { path = "mirrord/config/derive" }
+mirrord-console = { path = "mirrord/console" }
+mirrord-debug-hold = { path = "mirrord/debug-hold" }
+mirrord-intproxy = { path = "mirrord/intproxy" }
+mirrord-intproxy-protocol = { path = "mirrord/intproxy/protocol" }
+mirrord-jaq = { path = "mirrord/jaq" }
+mirrord-kube = { path = "mirrord/kube" }
+mirrord-layer-core = { path = "mirrord/layer/core" }
+mirrord-layer-go = { path = "mirrord/layer-go" }
+mirrord-layer-lib = { path = "mirrord/layer-lib" }
+mirrord-layer-macro = { path = "mirrord/layer/macro" }
+mirrord-layer-tests = { path = "mirrord/layer-tests" }
+mirrord-macros = { path = "mirrord/macros" }
+mirrord-mcp = { path = "mirrord/mcp" }
+mirrord-nightly-polyfill = { path = "mirrord/nightly-polyfill" }
+mirrord-operator = { path = "mirrord/operator" }
+mirrord-operator-websocket = { path = "mirrord/operator-websocket" }
+mirrord-progress = { path = "mirrord/progress" }
+mirrord-protocol = { path = "mirrord/protocol" }
+mirrord-protocol-api = { path = "mirrord/protocol-api" }
+mirrord-protocol-io = { path = "mirrord/protocol-io" }
+mirrord-runfiles = { path = "mirrord/runfiles" }
 mirrord-session-monitor-client = { path = "mirrord/session-monitor-client" }
 mirrord-session-monitor-protocol = { path = "mirrord/session-monitor-protocol" }
 mirrord-sessions-manager-client = { path = "mirrord/sessions-manager/client" }
 mirrord-cluster-auth = { path = "mirrord/cluster-auth" }
 mirrord-sessions-manager-protocol = { path = "mirrord/sessions-manager/protocol" }
 mirrord-remote-layer-protocol = { path = "mirrord/remote-layer-protocol" }
+mirrord-sip = { path = "mirrord/sip" }
+mirrord-str-win = { path = "mirrord/str-win" }
 mirrord-test-macros = { path = "mirrord/test-macros" }
+mirrord-test-utils = { path = "mirrord/test-utils" }
+mirrord-tls-util = { path = "mirrord/tls-util" }
+mirrord-tui = { path = "mirrord/tui" }
+mirrord-up = { path = "mirrord/up" }
+mirrord-utils-win = { path = "mirrord/utils-win" }
+mirrord-vpn = { path = "mirrord/vpn" }
 mockall = "0.13"
-nix = { version = "0.31", features = ["net"] }
+nextest-metadata = "0.15"
+nix = { version = "0.31", features = ["net", "signal", "fs", "mount", "sched", "user", "resource"] }
 nom = "7.1"
 notify = { version = "8", features = ["macos_fsevent"] }
 null-terminated = { git = "https://github.com/metalbear-co/null-terminated.rs", default-features = false }
@@ -222,6 +295,7 @@ opener = "0.8.3"
 pem = "3"
 phnt = "0.1.2"
 pin-project-lite = "0.2"
+plist = "1"
 pnet_packet = "0.35"
 portable-pty = "0.9"
 prettytable-rs = "0.10"
@@ -238,10 +312,6 @@ quote = "1"
 rand = "0.10"
 ratatui = "0.30.2"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
-rdkafka = { git = "https://github.com/metalbear-co/rust-rdkafka.git", rev = "4e84de5dcb5d3cbe2b7036b21f016581445e445c", features = [
-    "cmake-build",
-    "ssl-vendored",
-] }
 regex = { version = "1", features = ["unicode-case"] }
 reqwest = { version = "0.13", default-features = false, features = [
     "blocking",
@@ -257,17 +327,30 @@ rmcp = { version = "3.5", default-features = false, features = [
     "macros",
     "server",
     "transport-io",
+    "client",
 ] }
-rstest = { version = "0.23", default-features = false, features = ["crate-name"] }
-rust-embed = "8"
+# Without the `crate-name` feature, because it makes rstest's macros read `Cargo.toml`, and Bazel's
+# compile actions don't have the manifests.
+rstest = { version = "0.23", default-features = false }
+runfiles = "0.3"
+rust-embed = { version = "8", features = [
+    # Debug builds embed the CLI's UI too, because without it they read its files at run time from
+    # the folder that rustc got, which is in Bazel's sandbox and gone by then.
+    "debug-embed",
+    # Makes the CLI's bytes not depend on when the UI was built.
+    "deterministic-timestamps",
+    # Lets the CLI take the UI's folder from `MIRRORD_BUNDLED_UI`.
+    "interpolate-folder-path",
+] }
+rustc-demangle = "0.1"
 rustls = "0.23"
 rustls-pemfile = "2"
 rustls-platform-verifier = "0.7"
 rustls-webpki = "0.103"
-schemars = { version = "1.0" }
-semver = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+schemars = { version = "1.0", features = ["chrono04", "url2"] }
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["raw_value"] }
 serde_json_path = "0.7.2"
 serde_json_path_macros = "0.1.6"
 serde-saphyr = "0.0.29"
@@ -279,6 +362,7 @@ secrecy = "0.10"
 sha2 = "0.11"
 shellexpand = "3"
 shlex = "2"
+smallvec = "1"
 socket2 = { version = "0.5", features = ["all"] }
 stork = { git = "https://github.com/metalbear-co/stork.git", rev = "a88686e764145be5d1d8f81d4be5bfb4ed217d89" }
 strsim = "0.11"
@@ -287,23 +371,24 @@ strum_macros = "0.27.1"
 syn = { version = "2", features = ["full", "extra-traits"] }
 syscalls = { version = "0.6", features = ["full"] }
 tar = "0.4"
+target-spec = { version = "3", features = ["summaries"] }
 tempfile = "3"
 tera = "1"
 test-cdylib = "1"
 textwrap = { version = "0.16", default-features = false }
 thiserror = "2"
 throbber-widgets-tui = "0.11"
-tokio = { version = "1", features = ["fs", "net", "io-util"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 tokio-retry = "0.3"
 tokio-rustls = "0.26"
-tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-stream = { version = "0.1", features = ["sync", "io-util", "net"] }
 tokio-tungstenite = { version = "0.29" }
-tokio-util = { version = "0.7", features = ["net", "codec"] }
+tokio-util = { version = "0.7", features = ["net", "codec", "rt"] }
 toml = "1.1.2"
 tokio-seqpacket = { version = "0.8.2" }
 tonic = "0.14"
-tower = "0.5"
-tower-http = { version = "0.6.6", features = ["fs", "set-header", "trace"] }
+tower = { version = "0.5", features = ["buffer", "retry", "timeout", "util"] }
+tower-http = { version = "0.6.6", features = ["fs", "set-header", "trace", "cors"] }
 tower-test = "0.4"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
@@ -355,26 +440,44 @@ winapi = { version = "0.3.9", features = [
     "aclapi",
     "winerror",
     "impl-default",
+    "psapi",
+    "winver",
+    "accctrl",
+    "tlhelp32",
+    "wow64apiset",
+    "winuser",
+    "wingdi",
+    "shellapi",
+    "dwmapi",
+    "excpt",
+    "ioapiset",
+] }
+windows-sys = { version = "0.59", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Wdk_System_Threading",
+    "Win32_Graphics_Dwm",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Kernel",
+    "Win32_System_Memory",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Threading",
 ] }
 x509-certificate = "0.24"
 x509-parser = "0.18"
 xmas-elf = "0.10"
 yamlpatch = "0.9.0"
 yamlpath = "0.32.0"
-
-
-
+zip = { version = "9", default-features = false }
 
 [workspace.lints.rustdoc]
 private_intra_doc_links = "allow"
 
 [workspace.lints.clippy]
-"str_to_string" = "warn"
-
-[profile.release]
-strip = "debuginfo"
-# Enabling LTO causes this issue https://github.com/metalbear-co/mirrord/issues/906
-lto = false
+indexing_slicing = "warn"
+str_to_string = "warn"
 
 [patch.crates-io]
 tree-sitter = { git = "https://github.com/metalbear-co/tree-sitter.git", tag = "hotfix" }

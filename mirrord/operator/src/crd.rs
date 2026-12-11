@@ -21,9 +21,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use strum_macros::{EnumDiscriminants, EnumIter};
 
-#[cfg(feature = "client")]
 use crate::client::error::OperatorApiError;
-#[cfg(feature = "client")]
 use crate::types::{PaidFeatureGate, RequiredPlan};
 use crate::{
     crd::{copy_target::CopyTargetCrd, kafka::MirrordKafkaEphemeralTopicSpec},
@@ -334,7 +332,6 @@ impl MirrordOperatorSpec {
     /// only a Free plan license withholds it, so `require_feature` reports it as unlicensed when
     /// it isn't advertised. Operators from 3.227.0 send a license gate for it instead, which
     /// `require_feature` checks first.
-    #[cfg(feature = "client")]
     const LABEL_TARGETING_MIN_OPERATOR_VERSION: Version = Version::new(3, 192, 0);
 
     /// Checks license gates before advertised support, so a license denial takes precedence over
@@ -346,7 +343,6 @@ impl MirrordOperatorSpec {
     /// Free plan, and operators before 3.227.0 send no gate that says so. When such an operator
     /// neither gates nor advertises label targeting, the user gets the license error with its
     /// billing link rather than advice to upgrade an operator that already supports it.
-    #[cfg(feature = "client")]
     pub fn require_feature(&self, feature: NewOperatorFeature) -> Result<(), OperatorApiError> {
         let required_plan = if let Some(gated) = self
             .gated_features
@@ -2129,7 +2125,6 @@ mod tests {
     /// preview environments", sending users to upgrade an operator that only needed
     /// `operator.previewEnv=true`. The operator now lists what it switched off, and the client
     /// reports that as disabled; anything not advertised either way still means an upgrade.
-    #[cfg(feature = "client")]
     #[test]
     fn require_feature_tells_disabled_from_unsupported() {
         let spec = spec_without_disabled_features()
@@ -2153,7 +2148,6 @@ mod tests {
 
     /// Older operators never send `disabled_features`; the client must keep reading their spec
     /// and fall back to the unsupported-by-version error.
-    #[cfg(feature = "client")]
     #[test]
     fn missing_disabled_features_means_unsupported() {
         let spec = spec_without_disabled_features();
