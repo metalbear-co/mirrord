@@ -4,6 +4,9 @@
 //! monitor created, and keeps them in a [`MonitorChannel`] for the rest of the process's life. From
 //! then on the crash path never opens anything by name and never allocates: it writes the shared
 //! section and flips an event.
+//!
+//! [`TerminationMark`] is the one object a layer opens about another process: the one it is about
+//! to terminate.
 
 use std::{io, net::SocketAddr, time::Duration};
 
@@ -12,7 +15,7 @@ use winapi::{
     shared::{minwindef::FALSE, ntdef::HANDLE},
     um::{
         memoryapi::{FILE_MAP_ALL_ACCESS, MapViewOfFile, OpenFileMappingW},
-        synchapi::{OpenEventW, SetEvent, WaitForSingleObject},
+        synchapi::{OpenEventW, ResetEvent, SetEvent, WaitForSingleObject},
         winbase::WAIT_OBJECT_0,
         winnt::{EVENT_MODIFY_STATE, SYNCHRONIZE},
     },
@@ -20,7 +23,8 @@ use winapi::{
 
 use super::{
     ACK_READY, CLEAN_EVENT_PREFIX, CRASH_EVENT_PREFIX, CrashInfo, DONE_EVENT_PREFIX,
-    DUMP_ACK_TIMEOUT_MS, INFO_SECTION_PREFIX, KIND_CRASH, KIND_INIT_FAILURE, Message,
+    DUMP_ACK_TIMEOUT_MS, ENDED_EVENT_PREFIX, INFO_SECTION_PREFIX, KIND_CRASH, KIND_INIT_FAILURE,
+    Message,
     REASON_CAPACITY, Registration, exchange,
 };
 use crate::diagnostics::handle::OwnedHandle;
@@ -118,6 +122,38 @@ impl MonitorChannel {
     /// not a crash or a kill.
     pub fn signal_clean_shutdown(&self) {
         unsafe { SetEvent(self.clean_event.as_ptr() as HANDLE) };
+    }
+}
+
+/// Tells the monitor that a process of this session is ending a registered process on purpose.
+///
+/// `TerminateProcess` runs no `DLL_PROCESS_DETACH` in the process it ends, so that process's layer
+/// never signals a clean shutdown. Without this mark, the monitor would report a parent ending its
+/// own worker, as `multiprocessing.Pool.terminate()` does, as a kill from outside.
+///
+/// The layer's `TerminateProcess` detour sets it just before the real call, because the monitor
+/// reads it as soon as the process dies. If the call fails, the detour takes it back with
+/// [`TerminationMark::withdraw`], so a process that lives on is judged on its own when it dies.
+pub struct TerminationMark(OwnedHandle);
+
+impl TerminationMark {
+    /// Marks `pid` as ended by this session.
+    ///
+    /// # Returns
+    ///
+    /// The mark, or `None` when `pid` has no ended event: it isn't watched by a crash monitor, so
+    /// there is no report to spare it.
+    pub fn set(pid: u32) -> Option<Self> {
+        let name = string_to_u16_buffer(format!("{ENDED_EVENT_PREFIX}{pid}"));
+        let event =
+            OwnedHandle::kernel(unsafe { OpenEventW(EVENT_MODIFY_STATE, FALSE, name.as_ptr()) })?;
+        unsafe { SetEvent(event.as_ptr() as HANDLE) };
+        Some(Self(event))
+    }
+
+    /// Takes the mark back, for a termination that failed.
+    pub fn withdraw(self) {
+        unsafe { ResetEvent(self.0.as_ptr() as HANDLE) };
     }
 }
 

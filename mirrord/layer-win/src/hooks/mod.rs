@@ -46,6 +46,7 @@ pub fn initialize_hooks(guard: &mut DetourGuard<'static>) -> LayerResult<()> {
     let crash_reporting = mirrord_utils_win::diagnostics::crash_reporting_enabled();
     if crash_reporting {
         exception::initialize_hooks(guard)?;
+        process::initialize_termination_hook(guard)?;
     }
 
     // NOTE(gabriela): currently I believe the ideal way to handle this is

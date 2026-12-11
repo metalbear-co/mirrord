@@ -67,8 +67,8 @@ use windows_sys::{
 
 use super::{
     ACK_FAILED, ACK_READY, CLEAN_EVENT_PREFIX, CRASH_EVENT_PREFIX, CrashInfo, DONE_EVENT_PREFIX,
-    INFO_SECTION_PREFIX, InitReport, KIND_INIT_FAILURE, MAX_STEM_LEN, Message, Registration,
-    STEM_PREFIX, is_log_name, read_message, read_reason,
+    ENDED_EVENT_PREFIX, INFO_SECTION_PREFIX, InitReport, KIND_INIT_FAILURE, MAX_STEM_LEN, Message,
+    Registration, STEM_PREFIX, is_log_name, read_message, read_reason,
     vendor_scan::{self, ModuleReport, VendorLine, VendorScanner},
 };
 use crate::{
@@ -1057,6 +1057,9 @@ struct PidWatch {
     done_event: OwnedHandle,
     /// Manual-reset event the layer sets on a clean shutdown; read after death to classify it.
     clean_event: OwnedHandle,
+    /// Manual-reset event another process of the session sets just before it terminates this one
+    /// (see `TerminationMark`); read after death to classify it.
+    ended_event: OwnedHandle,
     /// The shared-section mapping handle, held so the mapped `view` stays valid.
     _mapping: OwnedHandle,
     /// A mapped view of the shared `CrashInfo` section the layer writes the crash facts into.
@@ -1069,6 +1072,7 @@ fn prepare(registration: &Registration) -> Option<PidWatch> {
     let crash_name = string_to_u16_buffer(format!("{CRASH_EVENT_PREFIX}{pid}"));
     let done_name = string_to_u16_buffer(format!("{DONE_EVENT_PREFIX}{pid}"));
     let clean_name = string_to_u16_buffer(format!("{CLEAN_EVENT_PREFIX}{pid}"));
+    let ended_name = string_to_u16_buffer(format!("{ENDED_EVENT_PREFIX}{pid}"));
     let info_name = string_to_u16_buffer(format!("{INFO_SECTION_PREFIX}{pid}"));
 
     unsafe {
@@ -1117,6 +1121,13 @@ fn prepare(registration: &Registration) -> Option<PidWatch> {
             FALSE,
             clean_name.as_ptr(),
         ))?;
+        // Manual-reset too: the process that sets it never waits on it, the monitor reads it later.
+        let ended_event = OwnedHandle::kernel(CreateEventW(
+            std::ptr::null_mut(),
+            TRUE,
+            FALSE,
+            ended_name.as_ptr(),
+        ))?;
         let mapping = OwnedHandle::kernel(CreateFileMappingW(
             INVALID_HANDLE_VALUE,
             std::ptr::null_mut(),
@@ -1145,6 +1156,7 @@ fn prepare(registration: &Registration) -> Option<PidWatch> {
             crash_event,
             done_event,
             clean_event,
+            ended_event,
             _mapping: mapping,
             view,
         })
@@ -1153,8 +1165,9 @@ fn prepare(registration: &Registration) -> Option<PidWatch> {
 
 /// How the monitor classifies a registered process's death when no crash signal fired.
 ///
-/// The precedence is fixed: a clean-shutdown signal wins over a debugger stop, which wins over an
-/// application-level exit code; only a death with none of those is a reportable kill.
+/// The precedence is fixed: a clean-shutdown signal wins over a debugger stop, which wins over a
+/// termination by the session, which wins over an application-level exit code; only a death with
+/// none of those is a reportable kill.
 #[derive(Debug, PartialEq, Eq)]
 enum DeathVerdict {
     /// No clean signal, no debugger, and the exit code could not be read.
@@ -1166,6 +1179,12 @@ enum DeathVerdict {
     CleanShutdown,
     /// The process was being debugged — an intentional developer stop, not a fault.
     DebuggerStop,
+    /// Another process of the session terminated it, at any exit code.
+    ///
+    /// That is the application's own doing: `multiprocessing.Pool.terminate()` ends every worker
+    /// with `0x10000`, Node's `child.kill()` with `1`. Even a crash-like code isn't a fault here,
+    /// since a process that really faults signals the crash event, which is handled first.
+    EndedBySession,
     /// The exit code is a runtime-defined exception or a Ctrl-C the runtime reports itself.
     ApplicationLevel,
     /// Ended from outside, but with a success code, so nothing went wrong.
@@ -1183,7 +1202,17 @@ enum DeathVerdict {
     },
 }
 
-/// Classifies a death from the three signals the watcher gathered.
+/// Who ended a registered process, as far as the monitor can tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndedBy {
+    /// Another process of the session, which set the process's ended event before terminating it.
+    Session,
+    /// Nothing set the ended event: the process exited by itself, or something outside the session
+    /// ended it.
+    Unknown,
+}
+
+/// Classifies a death from the signals the watcher gathered.
 ///
 /// Pure, so the precedence is unit-testable away from live Win32 state. `run` only gathers the
 /// inputs and dispatches the logging and reporting.
@@ -1192,17 +1221,26 @@ enum DeathVerdict {
 ///
 /// * `clean` - whether the layer set the clean-shutdown event before dying.
 /// * `debugged` - whether a debugger was attached when the process registered.
+/// * `ended_by` - whether a process of the session set the ended event.
 /// * `exit_code` - the process exit code, `None` when it could not be read.
 ///
 /// # Returns
 ///
 /// The [`DeathVerdict`] for the death.
-fn classify_death(clean: bool, debugged: bool, exit_code: Option<u32>) -> DeathVerdict {
+fn classify_death(
+    clean: bool,
+    debugged: bool,
+    ended_by: EndedBy,
+    exit_code: Option<u32>,
+) -> DeathVerdict {
     if clean {
         return DeathVerdict::CleanShutdown;
     }
     if debugged {
         return DeathVerdict::DebuggerStop;
+    }
+    if ended_by == EndedBy::Session {
+        return DeathVerdict::EndedBySession;
     }
     let Some(exit_code) = exit_code else {
         return DeathVerdict::ExitCodeUnavailable;
@@ -1385,7 +1423,12 @@ impl PidWatch {
                 if let Some(exit_code) = exit_code {
                     mark_dead(&session, self.pid, exit_code);
                 }
-                match classify_death(self.shut_down_cleanly(), self.debugged, exit_code) {
+                match classify_death(
+                    self.shut_down_cleanly(),
+                    self.debugged,
+                    self.ended_by(),
+                    exit_code,
+                ) {
                     DeathVerdict::CleanShutdown => {
                         // The layer ran its detach, so this is a normal close at any exit code.
                         tracing::debug!(
@@ -1404,6 +1447,15 @@ impl PidWatch {
                             name = %self.name,
                             exit,
                             "crash monitor: layer process terminated under a debugger (intentional stop)",
+                        );
+                    }
+                    DeathVerdict::EndedBySession => {
+                        tracing::debug!(
+                            pid = self.pid,
+                            parent_pid = self.parent_pid,
+                            name = %self.name,
+                            exit,
+                            "crash monitor: layer process was terminated by another process of the session, so no report is written",
                         );
                     }
                     DeathVerdict::ApplicationLevel => {
@@ -1552,6 +1604,17 @@ impl PidWatch {
     /// This is the verdict the death classification rests on, not the exit code.
     fn shut_down_cleanly(&self) -> bool {
         unsafe { WaitForSingleObject(self.clean_event.as_ptr() as HANDLE, 0) == WAIT_OBJECT_0 }
+    }
+
+    /// Reports whether a process of the session set the ended event before this one died.
+    fn ended_by(&self) -> EndedBy {
+        let set =
+            unsafe { WaitForSingleObject(self.ended_event.as_ptr() as HANDLE, 0) == WAIT_OBJECT_0 };
+        if set {
+            EndedBy::Session
+        } else {
+            EndedBy::Unknown
+        }
     }
 
     /// Writes an out-of-process minidump using the shared crash facts.
@@ -1826,20 +1889,23 @@ mod tests {
 
     use winapi::{
         shared::{
-            ntstatus::{STATUS_CONTROL_C_EXIT, STATUS_STACK_BUFFER_OVERRUN},
+            ntstatus::{
+                STATUS_ACCESS_VIOLATION, STATUS_CONTROL_C_EXIT, STATUS_STACK_BUFFER_OVERRUN,
+            },
             winerror::{E_ACCESSDENIED, ERROR_IO_PENDING},
         },
         um::{
             errhandlingapi::GetLastError,
             ioapiset::{CancelIoEx, DeviceIoControl, GetOverlappedResult},
             minwinbase::OVERLAPPED,
+            processthreadsapi::TerminateProcess,
             winbase::FILE_FLAG_OVERLAPPED,
             winioctl::FSCTL_REQUEST_BATCH_OPLOCK,
         },
     };
 
     use super::{
-        super::{LOG_PREFIX, LateHandover, MAX_FILE_NAME_LEN},
+        super::{LOG_PREFIX, LateHandover, MAX_FILE_NAME_LEN, TerminationMark},
         *,
     };
     use crate::event::EventAccess;
@@ -1847,12 +1913,16 @@ mod tests {
     // As the `u32` exit codes the verdict takes; winapi types `NTSTATUS` as `i32`.
     const FAIL_FAST: u32 = STATUS_STACK_BUFFER_OVERRUN as u32;
     const CTRL_C: u32 = STATUS_CONTROL_C_EXIT as u32;
+    const ACCESS_VIOLATION: u32 = STATUS_ACCESS_VIOLATION as u32;
+    /// The code `multiprocessing.Pool.terminate()` ends each worker with: CPython's `TERMINATE`
+    /// in [`Lib/multiprocessing/popen_spawn_win32.py`](https://github.com/python/cpython/blob/v3.13.0/Lib/multiprocessing/popen_spawn_win32.py).
+    const POOL_TERMINATE: u32 = 0x10000;
 
     #[test]
     fn clean_shutdown_wins_over_everything() {
         // A clean signal is a normal close regardless of debugger state or a fault-looking code.
         assert_eq!(
-            classify_death(true, true, Some(FAIL_FAST)),
+            classify_death(true, true, EndedBy::Session, Some(FAIL_FAST)),
             DeathVerdict::CleanShutdown,
         );
     }
@@ -1861,7 +1931,7 @@ mod tests {
     fn debugger_stop_beats_a_kill() {
         // No clean signal, but debugged: an intentional stop, not a reportable kill.
         assert_eq!(
-            classify_death(false, true, Some(0)),
+            classify_death(false, true, EndedBy::Unknown, Some(0)),
             DeathVerdict::DebuggerStop
         );
     }
@@ -1870,7 +1940,7 @@ mod tests {
     fn application_level_exit_is_not_reported() {
         // Ctrl-C is the runtime's business even with no clean signal and no debugger.
         assert_eq!(
-            classify_death(false, false, Some(CTRL_C)),
+            classify_death(false, false, EndedBy::Unknown, Some(CTRL_C)),
             DeathVerdict::ApplicationLevel,
         );
     }
@@ -1879,11 +1949,11 @@ mod tests {
     fn bare_death_with_a_failure_code_is_reportable() {
         // No clean signal, not debugged, a failure exit code: an external kill worth a report.
         assert_eq!(
-            classify_death(false, false, Some(1)),
+            classify_death(false, false, EndedBy::Unknown, Some(1)),
             DeathVerdict::Reportable { exit_code: 1 }
         );
         assert_eq!(
-            classify_death(false, false, Some(7)),
+            classify_death(false, false, EndedBy::Unknown, Some(7)),
             DeathVerdict::Reportable { exit_code: 7 }
         );
     }
@@ -1894,8 +1964,115 @@ mod tests {
         // Each is killed from outside, so none of them runs its detach, and each exits 0. A
         // crash bundle for every one of those buries the one process that really failed.
         assert_eq!(
-            classify_death(false, false, Some(0)),
+            classify_death(false, false, EndedBy::Unknown, Some(0)),
             DeathVerdict::TerminatedButSucceeded
+        );
+    }
+
+    #[test]
+    fn a_process_the_session_terminates_is_not_reported() {
+        // `Pool.terminate()` ends each worker with its own code: the application's doing.
+        assert_eq!(
+            classify_death(false, false, EndedBy::Session, Some(POOL_TERMINATE)),
+            DeathVerdict::EndedBySession
+        );
+    }
+
+    #[test]
+    fn a_crash_like_code_from_the_session_is_not_reported() {
+        // The code is whatever the terminating process chose; a real fault signals a crash instead.
+        assert_eq!(
+            classify_death(false, false, EndedBy::Session, Some(ACCESS_VIOLATION)),
+            DeathVerdict::EndedBySession
+        );
+    }
+
+    /// Watches a running process, terminates it with [`POOL_TERMINATE`] as a pool parent does,
+    /// and waits until the monitor has judged its death.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - names the test's scratch session directory.
+    /// * `ended_by` - [`EndedBy::Session`] sets the ended event first, as the layer's
+    ///   `TerminateProcess` detour does in the terminating process. [`EndedBy::Unknown`] doesn't,
+    ///   as with a kill from outside the session.
+    ///
+    /// # Returns
+    ///
+    /// What the monitor recorded and wrote about the death.
+    fn terminate_a_watched_process(name: &str, ended_by: EndedBy) -> Aftermath {
+        let session = SessionDir::new(name);
+        let monitor = quiet_session(&session);
+        let mut child = mirrord_command::resolve_command("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("a process to watch");
+        let pid = child.id();
+        let watch = prepare(&Registration {
+            pid,
+            parent_pid: std::process::id(),
+            name: "ping.exe".to_owned(),
+            role: "child".to_owned(),
+            stem: super::super::incident_stem("ping", pid),
+            log_name: None,
+            init_report: None,
+        })
+        .expect("prepare the watch");
+        let watcher = {
+            let monitor = Arc::clone(&monitor);
+            std::thread::spawn(move || watch.run(monitor))
+        };
+
+        let _mark = match ended_by {
+            EndedBy::Session => Some(TerminationMark::set(pid).expect("the ended event exists")),
+            EndedBy::Unknown => None,
+        };
+        let terminated =
+            unsafe { TerminateProcess(child.as_raw_handle() as HANDLE, POOL_TERMINATE) };
+        assert_ne!(terminated, FALSE, "the process was terminated");
+        child.wait().expect("reap the process");
+        watcher.join().expect("the watcher ends with the process");
+
+        let incidents = monitor.lock().incidents.len();
+        let reports = std::fs::read_dir(&session.0)
+            .expect("read the session directory")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".report.txt"))
+            .count();
+        Aftermath { incidents, reports }
+    }
+
+    /// What the monitor recorded and wrote about one death.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Aftermath {
+        /// Incidents in the session's registry.
+        incidents: usize,
+        /// Report files in the session directory.
+        reports: usize,
+    }
+
+    #[test]
+    fn a_worker_its_parent_terminates_files_no_report() {
+        assert_eq!(
+            terminate_a_watched_process("ended-by-session", EndedBy::Session),
+            Aftermath {
+                incidents: 0,
+                reports: 0
+            },
+            "a process the session ended is no incident and gets no report"
+        );
+    }
+
+    #[test]
+    fn a_process_terminated_from_outside_is_reported() {
+        assert_eq!(
+            terminate_a_watched_process("ended-from-outside", EndedBy::Unknown),
+            Aftermath {
+                incidents: 1,
+                reports: 1
+            },
+            "nothing in the session ended it, so it is a kill with a report"
         );
     }
 
@@ -2881,7 +3058,7 @@ mod tests {
     #[test]
     fn an_unreadable_exit_code_is_not_a_success() {
         assert_eq!(
-            classify_death(false, false, None),
+            classify_death(false, false, EndedBy::Unknown, None),
             DeathVerdict::ExitCodeUnavailable
         );
     }
