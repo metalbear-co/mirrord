@@ -20,7 +20,11 @@ workspace = true
 jaq-core.workspace = true
 jaq-json.workspace = true
 jaq-std.workspace = true
+# The sandbox, on every platform: off Linux it evaluates in-process.
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 caps.workspace = true
@@ -35,9 +39,6 @@ nix = { workspace = true, features = [
     "time",
     "uio",
 ] }
-serde.workspace = true
-serde_json.workspace = true
-tokio.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 nix = { workspace = true, features = ["resource", "signal"] }

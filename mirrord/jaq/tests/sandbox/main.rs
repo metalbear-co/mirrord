@@ -1,4 +1,4 @@
-//! End-to-end tests of [`mirrord_jaq::sandbox`], which exists on Linux only.
+//! End-to-end tests of [`mirrord_jaq::sandbox`], which only runs on Linux.
 //!
 //! This is a plain `main` (`harness = false`): a sandbox has to be created before the process has
 //! a second thread, and the standard test harness runs every test on a thread of its own. The

@@ -1,5 +1,8 @@
 #[cfg(target_os = "linux")]
 pub mod sandbox;
+#[cfg(not(target_os = "linux"))]
+#[path = "sandbox_in_process.rs"]
+pub mod sandbox;
 
 use thiserror::Error;
 
