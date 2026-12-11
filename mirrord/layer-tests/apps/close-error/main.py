@@ -17,4 +17,5 @@ for attempt in ("first", "second"):
         os.close(fd)
         print(f"{attempt} close succeeded")
     except OSError as error:
+        assert error.errno is not None
         print(f"{attempt} close failed: {errno.errorcode[error.errno]}")
