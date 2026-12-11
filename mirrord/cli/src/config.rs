@@ -218,6 +218,10 @@ pub(super) enum Commands {
         #[arg(long, default_value_t = 0)]
         root_pid: u32,
 
+        /// The session's CLI log, which the monitor appends its own lines to.
+        #[arg(long)]
+        log_file: Option<PathBuf>,
+
         /// Debug arguments.
         ///
         /// Passed only so the monitor's command line is self-describing in a process listing

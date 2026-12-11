@@ -1,5 +1,3 @@
-#[cfg(windows)]
-use std::ffi::OsStr;
 #[cfg(target_os = "macos")]
 use std::ffi::OsString;
 use std::{
@@ -8,6 +6,8 @@ use std::{
     ops::Not,
     time::Duration,
 };
+#[cfg(windows)]
+use std::{ffi::OsStr, sync::OnceLock};
 
 use itertools::Itertools;
 use mirrord_analytics::{
@@ -594,7 +594,7 @@ impl MirrordExecution {
     /// This is best-effort. Any failure leaves the monitor endpoint unset, and the layers fall back
     /// to their in-process dump. The monitor process inherits this process's environment, so it
     /// reads the full-memory-dump flag from there. It and the layers get the log path from
-    /// [`session_log_directory`].
+    /// [`this_session_log_directory`], and the monitor appends its own lines to the CLI's log.
     #[cfg(windows)]
     async fn spawn_crash_monitor(env_vars: &mut HashMap<String, String>) -> Option<Child> {
         let mut command = resolve_tokio_command(std::env::current_exe().ok()?);
@@ -610,14 +610,15 @@ impl MirrordExecution {
             .stdin(std::process::Stdio::null());
 
         let log_path_var = mirrord_layer_lib::logging::MIRRORD_LAYER_LOG_PATH;
-        if let Some((dir, ephemeral)) =
-            session_log_directory(std::env::var_os(log_path_var).as_deref())
-        {
-            command.env(log_path_var, &dir);
-            if ephemeral {
+        if let Some((dir, ephemeral)) = this_session_log_directory() {
+            command.env(log_path_var, dir);
+            if *ephemeral {
                 command.env(MIRRORD_CRASH_EPHEMERAL_DIR, "1");
             }
-            env_vars.insert(log_path_var.to_owned(), dir);
+            env_vars.insert(log_path_var.to_owned(), dir.clone());
+        }
+        if let Some(cli_log) = crate::logging::cli_log_file() {
+            command.arg("--log-file").arg(cli_log);
         }
 
         let mut child = command
@@ -1244,6 +1245,23 @@ fn session_log_directory(configured: Option<&OsStr>) -> Option<(String, bool)> {
         .join(format!("session-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).ok()?;
     Some((dir.to_string_lossy().into_owned(), true))
+}
+
+/// [`session_log_directory`] for this run: made by the first caller, and the same for every
+/// later one.
+///
+/// The CLI opens its own log there when tracing starts, long before it spawns the crash monitor,
+/// and both have to name one directory.
+#[cfg(windows)]
+pub(crate) fn this_session_log_directory() -> Option<&'static (String, bool)> {
+    static DIRECTORY: OnceLock<Option<(String, bool)>> = OnceLock::new();
+    DIRECTORY
+        .get_or_init(|| {
+            session_log_directory(
+                std::env::var_os(mirrord_layer_lib::logging::MIRRORD_LAYER_LOG_PATH).as_deref(),
+            )
+        })
+        .as_ref()
 }
 
 #[cfg(test)]
