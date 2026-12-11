@@ -62,6 +62,13 @@ fn write_layer(path: &Path, bytes: &[u8]) -> CliResult<()> {
 
     let error = |error| CliError::LayerExtractError(path.to_owned(), error);
     let directory = path.parent().unwrap_or(Path::new("."));
+    // This function only writes the bundled layer file, so `path` always has a file name.
+    #[cfg(windows)]
+    let (directory, target_path) = std::fs::canonicalize(directory)
+        .map(|directory| (directory.clone(), directory.join(path.file_name().unwrap())))
+        .map_err(error)?;
+    #[cfg(not(windows))]
+    let target_path = path;
     let file = tempfile::NamedTempFile::new_in(directory).map_err(error)?;
     std::fs::write(file.path(), bytes).map_err(error)?;
 
@@ -72,7 +79,7 @@ fn write_layer(path: &Path, bytes: &[u8]) -> CliResult<()> {
         .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))
         .map_err(error)?;
 
-    match file.persist_noclobber(path) {
+    match file.persist_noclobber(target_path) {
         Err(persist) if persist.error.kind() != std::io::ErrorKind::AlreadyExists => {
             return Err(error(persist.error));
         }
@@ -179,5 +186,21 @@ mod tests {
         write_layer(&path, b"other contents").unwrap();
 
         assert_eq!(std::fs::read(&path).unwrap(), b"layer contents");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn writes_layer_with_long_path() {
+        let root = tempfile::tempdir().unwrap();
+        let mut directory = root.path().to_owned();
+        for _ in 0..20 {
+            directory.push("0123456789abcdef");
+        }
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("layer");
+        assert!(path.as_os_str().len() > 260);
+
+        write_layer(&path, b"layer contents").unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"layer contents");
     }
 }
