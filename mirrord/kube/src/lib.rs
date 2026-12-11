@@ -11,3 +11,4 @@ pub mod error;
 pub mod extract;
 pub mod resolved;
 pub mod retry;
+pub mod shared_credentials;
