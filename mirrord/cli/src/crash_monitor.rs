@@ -41,7 +41,8 @@ pub(crate) struct MirrordLogs {
 }
 
 impl MirrordLogs {
-    /// The logs, opened for the crash bundle. One that does not open is left out, with a warning.
+    /// The logs, opened for the crash bundle. One that does not exist is left out quietly, and one
+    /// that exists but does not open is left out with a warning.
     fn open(self) -> Vec<SessionLog> {
         [(self.cli, 0), (self.intproxy, self.intproxy_start)]
             .into_iter()
@@ -55,15 +56,26 @@ impl MirrordLogs {
 /// It is opened now and held open, as the layers' logs are, so the bundle reads the file the CLI
 /// named, whatever is at that path by the time something crashes.
 fn open_mirrord_log(path: &Path, start: u64) -> Option<SessionLog> {
-    let file = File::open(path)
-        .inspect_err(|error| {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        // No file is no log to miss: a session with no internal proxy of its own (a test that
+        // sets `MIRRORD_TEST_INTPROXY_ADDR`) never writes one.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            tracing::debug!(
+                path = %path.display(),
+                "crash monitor: no such log of mirrord's own to bundle"
+            );
+            return None;
+        }
+        Err(error) => {
             tracing::warn!(
                 %error,
                 path = %path.display(),
                 "crash monitor: a log of mirrord's own will be missing from crash bundles"
-            )
-        })
-        .ok()?;
+            );
+            return None;
+        }
+    };
     Some(SessionLog {
         name: path.file_name()?.to_string_lossy().into_owned(),
         file: Arc::new(file),
@@ -128,4 +140,72 @@ fn init_tracing() {
         .with_writer(io::stderr)
         .with_env_filter(EnvFilter::from_default_env())
         .try_init();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use rstest::rstest;
+    use tracing_subscriber::{filter::LevelFilter, prelude::*};
+
+    use super::open_mirrord_log;
+
+    /// A log path the CLI may name, by what is there when the monitor starts.
+    #[derive(Debug)]
+    enum Named {
+        /// No file: no internal proxy started, so none wrote its log.
+        Missing,
+        /// Something that exists but doesn't open as a file.
+        Unopenable,
+    }
+
+    /// Whether opening a log warned.
+    #[derive(Debug, PartialEq)]
+    enum Warned {
+        Yes,
+        No,
+    }
+
+    /// The path for `named`, inside `directory`.
+    fn path_of(named: &Named, directory: &Path) -> PathBuf {
+        match named {
+            Named::Missing => directory.join("mirrord-intproxy-1-missing.log"),
+            Named::Unopenable => directory.to_path_buf(),
+        }
+    }
+
+    /// A log that isn't there is no log to miss, so it's left out quietly. One that is there but
+    /// doesn't open is a log the bundle will lack, so that still warns.
+    #[rstest]
+    // A session without its own internal proxy, like one with `MIRRORD_TEST_INTPROXY_ADDR`.
+    #[case::missing(Named::Missing, Warned::No)]
+    // A directory, which `File::open` refuses on Windows.
+    #[case::unopenable(Named::Unopenable, Warned::Yes)]
+    fn only_a_log_that_exists_but_does_not_open_warns(
+        #[case] named: Named,
+        #[case] expected: Warned,
+    ) {
+        let directory = tempfile::tempdir().expect("a temp directory");
+        let path = path_of(&named, directory.path());
+        let warnings = tempfile::NamedTempFile::new().expect("a temp file for the warnings");
+        let writer = warnings.reopen().expect("the temp file opens again");
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(writer)
+                .with_filter(LevelFilter::WARN),
+        );
+
+        let opened = tracing::subscriber::with_default(subscriber, || open_mirrord_log(&path, 0));
+
+        assert!(opened.is_none(), "{named:?} gives no log to bundle");
+        let text = std::fs::read_to_string(warnings.path()).expect("the warnings read back");
+        let warned = if text.is_empty() {
+            Warned::No
+        } else {
+            Warned::Yes
+        };
+        assert_eq!(warned, expected, "{named:?} logged: {text:?}");
+    }
 }
