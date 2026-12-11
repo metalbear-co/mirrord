@@ -31,7 +31,7 @@ In flow 1, `mirrord ci start` starts the service in the runner and connects it t
 ## Prerequisites
 
 - mirrord CLI `3.181.0` or later for `mirrord ci`. mirrord CLI `3.233.0` or later for `mirrord preview`. The examples pin `3.288.0`.
-- mirrord operator `3.202.0` or later. Operator `3.167.0` adds the `mirrord-operator-ci` role, and operator `3.202.0` counts the sessions of a CI identity as machine sessions.
+- mirrord operator `3.202.0` or later. Operator `3.167.0` adds the `mirrord-operator-ci` role, and operator `3.202.0` counts the sessions of a ServiceAccount as machine sessions.
 - For flow 2: `operator.previewEnv: true` in the Helm values. This is the default from operator `3.214.0`. See [Preview Environments](../preview-environments.md#prerequisites).
 - A GitLab runner that can reach the Kubernetes API server of the staging cluster.
 - For flow 2: a runner that can run Docker-in-Docker with TLS. On the Docker executor, set `privileged = true` and add `/certs/client` to `volumes`. For other executors, see [Use Docker-in-Docker](https://docs.gitlab.com/ci/docker/docker_in_docker/).
@@ -154,7 +154,7 @@ In GitLab, a variable of type **File** writes its value to a temporary file. The
 7. Select **Add variable**.
 
 {% hint style="warning" %}
-GitLab can mask only single-line values, so it cannot mask the kubeconfig. Do not print the file in a job. If you want a masked value, store the output of `base64 < gitlab-ci.kubeconfig | tr -d '\n'` as a masked variable. Then decode it in `before_script`.
+GitLab can mask only single-line values, so it cannot mask the kubeconfig. Do not print the file in a job. If you want a masked value, store the output of `base64 < gitlab-ci.kubeconfig | tr -d '\n'` as a masked variable. Then decode it in each job before the first mirrord command. The preview jobs replace `before_script`, so put the decode step in `.install-mirrord`.
 {% endhint %}
 
 ### 4. Store the CI API key
@@ -257,11 +257,12 @@ variables:
     - curl -fsSL "https://raw.githubusercontent.com/metalbear-co/mirrord/${MIRRORD_VERSION}/scripts/install.sh" | VERSION="$MIRRORD_VERSION" sh
     - mirrord --version
 
-# The key of the source branch: lowercase letters, digits, and dashes, at most 40 characters.
+# The key of the source branch: lowercase letters, digits, and dashes from the first 31 characters, then a dash and 8 characters of the SHA-1 hash of the full name.
 # Use the same rule in all repositories, so that one branch name gives one key.
 .branch-key:
   script:
-    - export BRANCH_KEY=$(printf '%s' "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]/-/g' | cut -c1-40 | sed 's/^-*//; s/-*$//')
+    - BRANCH_NAME=$(printf '%s' "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]/-/g' | cut -c1-31 | sed 's/^-*//; s/-*$//')
+    - export BRANCH_KEY="${BRANCH_NAME}-$(printf '%s' "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" | sha1sum | cut -c1-8)"
 
 mr-staging-tests:
   stage: test
@@ -440,13 +441,16 @@ preview-start:
       EOF
       )
       API="$CI_API_V4_URL/projects/$CI_MERGE_REQUEST_PROJECT_ID/merge_requests/$CI_MERGE_REQUEST_IID/notes"
+      # GitLab lets only the author of a note edit it. Each token has its own bot user,
+      # so look only at the notes of the bot user of this token.
+      BOT_ID=$(curl -fsS -H "PRIVATE-TOKEN: $GITLAB_NOTES_TOKEN" "$CI_API_V4_URL/user" | jq -r .id)
       # Read the notes page by page until the marker is found or a page is empty.
       NOTE_ID=""
       PAGE=1
       while [ -z "$NOTE_ID" ]; do
         NOTES=$(curl -fsS -H "PRIVATE-TOKEN: $GITLAB_NOTES_TOKEN" "$API?sort=asc&per_page=100&page=$PAGE")
         [ "$(printf '%s' "$NOTES" | jq length)" -gt 0 ] || break
-        NOTE_ID=$(printf '%s' "$NOTES" | jq -r --arg m "$MARKER" '[.[] | select(.body | startswith($m))][0].id // empty')
+        NOTE_ID=$(printf '%s' "$NOTES" | jq -r --arg m "$MARKER" --argjson bot "$BOT_ID" '[.[] | select(.author.id == $bot and (.body | startswith($m)))][0].id // empty')
         PAGE=$((PAGE + 1))
       done
       DATA=$(jq -n --arg body "$BODY" '{body: $body}')
@@ -484,7 +488,7 @@ preview-stop:
       OUT=$(mirrord preview stop -k "$BRANCH_KEY" -t deployment/orders -n "$TARGET_NAMESPACE" 2>&1) || STATUS=$?
       echo "$OUT"
       # Fail the job, except when the preview is already gone.
-      [ "$STATUS" -eq 0 ] || grep -q "No preview sessions found" <<<"$OUT"
+      [ "$STATUS" -eq 0 ] || printf '%s' "$OUT" | grep -q "No preview sessions found"
 ```
 
 These are the GitLab rules that this pipeline uses:
@@ -516,7 +520,7 @@ These are the GitLab rules that this pipeline uses:
 | `ErrImagePull` on the preview pod | The cluster cannot pull the preview image. Push it to the registry that the target already pulls from. |
 | The preview is still there after the merge request closed | The stop job did not run. Stop the environment from the environments page of the project, or run `mirrord preview stop -k <key> -t deployment/orders -n staging`. Make sure both jobs have the same rules. |
 | A new comment appears on each push | The job did not find the earlier comment. Make sure the comment starts with the marker and the token has the `api` scope. |
-| `401` or `403` from the notes API | The project access token expired, has the wrong scope, or has a role that is too low. Make a new token. |
+| `401` or `403` from the notes API | The project access token expired, has the wrong scope, or has a role that is too low. Make a new token. The job then writes a new comment, because only the bot user of the old token can edit the old comment. |
 | The service fails in the runner and the job log shows nothing | `mirrord ci start` writes the service output to files. Open the `mirrord-logs/` artifact of the job. |
 | `failed to initialize proxy connection` in `mirrord-logs/*/stderr`, and the health check fails | The mirrord proxy stopped before the service process connected to it. Set `internal_proxy.idle_timeout` to `30` or more in `.mirrord/ci.json`. |
 | mirrord commands print nothing in the job log | The job has no terminal. Set the variable `MIRRORD_PROGRESS_MODE` to `simple`. |
@@ -529,7 +533,7 @@ Yes, for flow 1. Without the operator, `mirrord ci start` needs no API key. The 
 
 ### Do GitLab CI jobs that use mirrord take user seats?
 
-No, when you use the CI API key. Sessions that start with `MIRRORD_CI_API_KEY` are machine sessions. They count toward the concurrent machine sessions of your plan, not toward seats. `mirrord preview start` does not use the CI API key. It uses the identity of the kubeconfig. The operator counts each preview toward the concurrent machine sessions of your plan, together with the CI sessions. A preview does not take a seat.
+No. Sessions of a ServiceAccount, such as the one in this guide, and sessions that start with `MIRRORD_CI_API_KEY` are machine sessions. They count toward the concurrent machine sessions of your plan, not toward seats. `mirrord preview start` does not use the CI API key. It uses the identity of the kubeconfig. The operator counts each preview toward the concurrent machine sessions of your plan, together with the CI sessions. A preview does not take a seat.
 
 ### How do I stop a mirrord preview environment when a GitLab merge request is merged?
 

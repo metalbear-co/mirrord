@@ -27,7 +27,7 @@ Argo CD keeps staging equal to Git. mirrord adds sessions next to the staging wo
 ## Prerequisites
 
 - **mirrord CLI 3.181.0 or later** for `mirrord ci`. **CLI 3.233.0 or later** for `mirrord preview`.
-- **mirrord operator 3.202.0 or later.** Operator 3.167.0 adds the `mirrord-operator-ci` role, and operator 3.202.0 counts the sessions of a CI identity as machine sessions.
+- **mirrord operator 3.202.0 or later.** Operator 3.167.0 adds the `mirrord-operator-ci` role, and operator 3.202.0 counts the sessions of a ServiceAccount as machine sessions.
 - **`operator.previewEnv: true`** in the Helm values, for preview environments. This is the default from operator 3.214.0.
 - **An Enterprise plan** for preview environments and for the CI API key.
 - **Argo CD 2.11 or later** for the `PostDelete` hook that stops the preview. In Argo CD 2.10, the `PostDelete` hook does not run for an Application that an ApplicationSet makes ([argo-cd#17181](https://github.com/argoproj/argo-cd/issues/17181)).
@@ -189,11 +189,13 @@ Both flows make their keys from the name of the source branch. Commit this scrip
 
 ```sh
 #!/bin/sh
-# Prints the mirrord key for a branch name: lowercase letters, digits, and dashes, at most 40 characters.
-printf '%s' "$1" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]/-/g' | cut -c1-40 | sed 's/^-*//; s/-*$//'
+# Prints the mirrord key for a branch name: lowercase letters, digits, and dashes from the first 31 characters, then a dash and 8 characters of the SHA-1 hash of the full name.
+NAME=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]/-/g' | cut -c1-31 | sed 's/^-*//; s/-*$//')
+HASH=$(printf '%s' "$1" | sha1sum | cut -c1-8)
+printf '%s-%s\n' "$NAME" "$HASH"
 ```
 
-For example, the branch `feature/Login-Fix` gives the key `feature-login-fix`. A change that spans several repositories usually uses the same branch name in each of them. When all the repositories make their keys with this rule, their previews get the same key. Thus one header reaches the previews of all the services in the change. The ApplicationSet in flow 2 uses the same rule as a Go template.
+For example, the branch `feature/Login-Fix` gives the key `feature-login-fix-91a7d8e4`. The hash keeps the keys of two long branch names apart when their first 31 characters are the same. A change that spans several repositories usually uses the same branch name in each of them. When all the repositories make their keys with this rule, their previews get the same key. Thus one header reaches the previews of all the services in the change. The ApplicationSet in flow 2 uses the same rule as a Go template.
 
 ## Flow 1: mirrord on a staging cluster that Argo CD manages
 
@@ -311,7 +313,7 @@ Argo CD compares the resources in Git with the live resources. It reverts only t
 | mirrord feature | What changes in the cluster | Effect on Argo CD |
 |-----------------|-----------------------------|-------------------|
 | Steal or mirror (flow 1) | The operator starts an agent pod with the label `app: mirrord` in the operator namespace, or an ephemeral container in the target pod. | None. The Deployment does not change. Argo CD does not compare pods with Git. |
-| Preview environments (flow 2) | The operator creates a Deployment and a headless Service. They have no labels, and their owner is the `PreviewSession` resource. | None. Argo CD does not track these objects. |
+| Preview environments (flow 2) | The operator creates a Deployment and a headless Service. Their only labels are operator labels, and their owner is the `PreviewSession` resource. | None. Argo CD does not track these objects. |
 | Queue splitting (env and volume changes) | A mutating webhook changes new pods. To restart the old pods, the operator adds the pod template annotation `kube.kubernetes.io/restartedAt` to the Deployment or StatefulSet, or sets `spec.restartAt` on an Argo Rollout. | None in most cases. Git does not set this annotation, so the Application stays Synced and self-heal does not remove it. See the `ignoreDifferences` example below if Argo CD shows a difference. |
 | `copy_target` with `scale_down` | The operator sets `spec.replicas` of the target to 0. | Conflict. With `selfHeal`, Argo CD sets the replicas back to the value in Git. |
 | Queue splitting with KEDA | With `operator.manageKedaScaledObjects`, the operator changes the triggers of the `ScaledObject`. | Conflict, if Argo CD deploys the `ScaledObject`. |
@@ -392,7 +394,7 @@ The work is split between the two systems:
 
 The operator copies the preview from the live target, so the Application of a pull request does not deploy the service itself. It deploys a ConfigMap and two hook Jobs:
 
-- A `PostSync` hook Job runs `mirrord preview start`. A `PostSync` hook runs after Argo CD applies the ConfigMap, so the Job can mount it. A `Sync` hook runs at the same time as the apply, so the ConfigMap can be missing when its pod starts.
+- A `PostSync` hook Job runs `mirrord preview start`. A `PostSync` hook runs only after the apply succeeds and all resources of the Application are healthy. Thus the ConfigMap with the image tag exists before the Job starts.
 - A `PostDelete` hook Job runs `mirrord preview stop`. It runs after Argo CD deletes the resources of the Application.
 
 The Jobs run as the `mirrord-ci` ServiceAccount, so they need no kubeconfig and no cluster-admin access. The ConfigMap holds the image tag. Each new commit changes the ConfigMap, which makes the Application OutOfSync, so automated sync runs the hook again. Argo CD does not compare hooks with Git, so a change to the hook alone does not start a sync. Argo CD runs the hooks on each sync. A change to `mirrord.json` on the default branch changes the ConfigMap. This makes each preview Application OutOfSync, so each one starts its preview again. A manual sync does the same.
@@ -565,7 +567,7 @@ spec:
         helm:
           parameters:
             - name: key
-              value: '{{ regexReplaceAll "[^a-z0-9]" (lower .branch) "-" | trunc 40 | trimAll "-" }}'
+              value: '{{ printf "%s-%s" (regexReplaceAll "[^a-z0-9]" (lower .branch) "-" | trunc 31 | trimAll "-") (sha1sum .branch | trunc 8) }}'
             - name: image
               value: 'ghcr.io/my-org/orders:preview-pr-{{.number}}-{{.head_short_sha}}'
       destination:
@@ -663,7 +665,7 @@ jobs:
           fi
 ```
 
-Push the preview image to the registry and repository that `deployment/orders` already pulls from. The preview pod uses the pull credentials of the target, and the operator sets `imagePullPolicy: Always` on the preview container. An image that is only on the node, and not in a registry, does not work. A new `ghcr.io` package that a workflow creates is private at first. Pull requests from forks get no image, so do not add the `preview` label to them.
+Push the preview image to the registry and repository that `deployment/orders` already pulls from. The preview pod uses the pull credentials of the target, and by default the operator sets `imagePullPolicy: Always` on the preview container. An image that is only on the node, and not in a registry, does not work. A new `ghcr.io` package that a workflow creates is private at first. Pull requests from forks get no image, so do not add the `preview` label to them.
 
 ## Behavior and limits
 
@@ -672,7 +674,7 @@ Push the preview image to the registry and repository that `deployment/orders` a
 - **Preview readiness.** Preview pods never become `Ready`. This is intentional: a readiness gate that never passes keeps the target's Service from sending unfiltered traffic to them. This is not true for a Service with `publishNotReadyAddresses: true`.
 - **TTL.** The `PostDelete` hook is the main cleanup. The `ttl_mins` value is a guard if the hook does not run. A preview on a pull request with no new commits stops when the TTL ends. Sync the Application again to start it again.
 - **Preview namespace.** All preview Applications deploy to `mirrord-previews`. The preview pods themselves run in the target's namespace, `staging`.
-- **Plan.** Preview environments and the CI API key need an Enterprise [plan](https://metalbear.com/mirrord/pricing/). Sessions with the CI API key take no seats and count toward concurrent machine sessions. Previews from the hook Jobs also take no seats. The operator counts each preview toward the concurrent machine sessions of the plan, together with the CI sessions. `mirrord operator status` shows them under `Preview Environment Sessions`.
+- **Plan.** Preview environments and the CI API key need an Enterprise [plan](https://metalbear.com/mirrord/pricing/). Sessions of the `mirrord-ci` ServiceAccount and sessions with the CI API key take no seats. They count toward concurrent machine sessions. Previews from the hook Jobs also take no seats. The operator counts each preview toward the concurrent machine sessions of the plan, together with the CI sessions. `mirrord operator status` shows them under `Preview Environment Sessions`.
 
 ## Troubleshooting
 
@@ -721,5 +723,5 @@ Yes. The pull request generator supports GitLab, Gitea, Bitbucket Server, Bitbuc
 - [Filter Incoming Traffic](../../using-mirrord/incoming-traffic/filter-incoming-traffic.md)
 - [Queue Splitting](../../sharing-the-cluster/queue-splitting.md)
 - [Copy Target](../../using-mirrord/copy-target.md)
-- [Argo CD resource hooks](https://argo-cd.readthedocs.io/en/stable/user-guide/resource_hooks/)
+- [Argo CD resource hooks](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-waves/)
 - [Argo CD pull request generator](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Pull-Request/)
