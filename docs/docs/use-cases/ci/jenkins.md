@@ -239,7 +239,7 @@ The tests send requests to the address of the deployed staging service, not to t
 curl -H "baggage: mirrord-session=$MIRRORD_KEY" "$ORDERS_URL/api/orders"
 ```
 
-Your test framework must add the same header to each request. The sample test script `./scripts/test-orders.sh` reads `ORDERS_URL` and `MIRRORD_KEY` from the environment.
+Your test framework must add the same header to each request. The `Jenkinsfile` runs `./scripts/test-orders.sh`, which this guide does not supply. Replace it with your test command. The command must read `ORDERS_URL` and `MIRRORD_KEY` from the environment and send the header.
 
 ### The Jenkinsfile
 

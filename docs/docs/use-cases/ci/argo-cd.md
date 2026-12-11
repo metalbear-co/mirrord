@@ -28,6 +28,7 @@ Argo CD keeps staging equal to Git. mirrord adds sessions next to the staging wo
 
 - **mirrord CLI 3.181.0 or later** for `mirrord ci`. **CLI 3.233.0 or later** for `mirrord preview`.
 - **mirrord operator 3.202.0 or later.** Operator 3.167.0 adds the `mirrord-operator-ci` role, and operator 3.202.0 counts the sessions of a ServiceAccount as machine sessions.
+- **Operator 3.215.0 or later** for `operator.applicationPauseAutoSync` with KEDA (`operator.manageKedaScaledObjects`), and for the pause annotations that an ApplicationSet must keep.
 - **`operator.previewEnv: true`** in the Helm values, for preview environments. This is the default from operator 3.214.0.
 - **An Enterprise plan** for preview environments and for the CI API key.
 - **Argo CD 2.11 or later** for the `PostDelete` hook that stops the preview. In Argo CD 2.10, the `PostDelete` hook does not run for an Application that an ApplicationSet makes ([argo-cd#17181](https://github.com/argoproj/argo-cd/issues/17181)).
