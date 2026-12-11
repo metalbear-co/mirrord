@@ -1,0 +1,1 @@
+`mirrord ci api-key` prints the key alone on its own line to stdout, also when no terminal is attached, so `mirrord ci api-key | gh secret set MIRRORD_CI_API_KEY` stores the key. Without a terminal, the command printed nothing and still succeeded.

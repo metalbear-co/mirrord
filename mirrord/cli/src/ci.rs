@@ -139,16 +139,16 @@ async fn generate_ci_api_key(config_file: Option<PathBuf>) -> CliResult<()> {
         .inspect_err(|error| {
             subtask.failure(Some(&format!("failed to create API key: {error}")));
         })?;
-    subtask.success(Some(&format!(
-        r#"mirrord CI API key:
-{api_key}
+    subtask.success(Some("created API key"));
+    progress.success(Some(
+        "Store the API key securely. To use it in your CI/CD system, set it as the value of the \
+         MIRRORD_CI_API_KEY environment variable.",
+    ));
 
-Please store this securely! To use it in your CI/CD system, set it as the value of the
-MIRRORD_CI_API_KEY environment variable.
-"#
-    )));
-
-    progress.success(None);
+    // The key goes to stdout on its own line, outside the progress display: the default spinner
+    // draws nothing when there's no terminal, and scripts and agents read the key from stdout, as
+    // in `mirrord ci api-key | gh secret set MIRRORD_CI_API_KEY`.
+    println!("{api_key}");
     Ok(())
 }
 
