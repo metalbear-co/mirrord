@@ -2017,6 +2017,7 @@ mod tests {
             stem: super::super::incident_stem("ping", pid),
             log_name: None,
             init_report: None,
+            launch: None,
         })
         .expect("prepare the watch");
         let watcher = {
