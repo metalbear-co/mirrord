@@ -86,6 +86,7 @@ fn main() {
         modules: None,
         mirrord_version: "3.216.0",
         stem: "mirrord-crash_preview_crasher_pid32908",
+        vendor_scan: &[],
     };
 
     // A single-incident session: just this focused crash, named from the same stem.
