@@ -22,6 +22,7 @@ mirrord-protocol.workspace = true
 
 bincode.workspace = true
 futures.workspace = true
+humantime.workspace = true
 log.workspace = true
 miette.workspace = true
 thiserror.workspace = true

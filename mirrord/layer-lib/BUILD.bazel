@@ -6,3 +6,12 @@ crate = crate_package(crate_data = crate_data())
 crate.library()
 
 crate.unit_tests()
+
+crate.integration_tests()
+
+# The sources, for layer-win's test that scans the Windows layer's crates for writes to stdio.
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = ["//mirrord/layer-win:__pkg__"],
+)

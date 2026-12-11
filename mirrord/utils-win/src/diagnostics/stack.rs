@@ -38,6 +38,11 @@ use windows_sys::Win32::{
     },
 };
 
+use winapi::um::{
+    fileapi::WriteFile, handleapi::INVALID_HANDLE_VALUE, processenv::GetStdHandle,
+    winbase::STD_ERROR_HANDLE,
+};
+
 use crate::modules::ModuleTable;
 
 /// Stack the overflow handler keeps in reserve. It only starts a thread and waits on it.
@@ -313,8 +318,36 @@ unsafe extern "system" fn report_thread(_: *mut c_void) -> u32 {
 
     let names = symbolize(&frames);
     let report = format_report(&frames, &names, overflow.context.Rax as usize);
-    unsafe { super::crash::write_stderr(report.as_bytes()) };
+    unsafe { write_to_stderr(report.as_bytes()) };
     0
+}
+
+/// Writes the report to the CLI's stderr with raw `WriteFile`, around Rust's `stderr()` lock, which
+/// the overflowing thread may hold.
+///
+/// The CLI's own stderr, which is the point of the report. The layer never writes to its process's
+/// standard handles (see `crate::layer_log`), so nothing on its side may call this.
+unsafe fn write_to_stderr(mut bytes: &[u8]) {
+    let stderr = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    if stderr.is_null() || stderr == INVALID_HANDLE_VALUE {
+        return;
+    }
+    while !bytes.is_empty() {
+        let mut written = 0;
+        let wrote = unsafe {
+            WriteFile(
+                stderr,
+                bytes.as_ptr().cast(),
+                bytes.len() as u32,
+                &mut written,
+                std::ptr::null_mut(),
+            )
+        };
+        if wrote == 0 || written == 0 {
+            return;
+        }
+        bytes = bytes.get(written as usize..).unwrap_or_default();
+    }
 }
 
 /// Names the function of each frame.
