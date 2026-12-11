@@ -26,7 +26,7 @@ use mirrord_config::{
     LayerConfig, ci::CiConfig, config::ConfigContext, container::ContainerRuntime,
 };
 use mirrord_operator::{client::OperatorApi, crd::session::SessionCiInfo};
-use mirrord_progress::{Progress, ProgressTracker};
+use mirrord_progress::{LineMode, Progress, ProgressTracker};
 #[cfg(not(target_os = "windows"))]
 use rand::distr::{Alphanumeric, SampleString};
 use serde::{Deserialize, Serialize};
@@ -139,16 +139,22 @@ async fn generate_ci_api_key(config_file: Option<PathBuf>) -> CliResult<()> {
         .inspect_err(|error| {
             subtask.failure(Some(&format!("failed to create API key: {error}")));
         })?;
-    subtask.success(Some(
-        "Please store this securely! To use it in your CI/CD system, set it as the value of the\n\
-         MIRRORD_CI_API_KEY environment variable.",
-    ));
-    progress.success(None);
+    let note = "Please store this securely! To use it in your CI/CD system, set it as the value \
+                of the\nMIRRORD_CI_API_KEY environment variable.";
 
-    // The key goes to stdout on its own line, outside the progress display: the default spinner
-    // draws nothing when there's no terminal, and scripts and agents read the key from stdout, as
-    // in `mirrord ci api-key | gh secret set MIRRORD_CI_API_KEY`.
-    println!("{api_key}");
+    // In `json` mode every stdout line is a progress message that a program parses, so the key
+    // stays inside the task's message. Otherwise the key goes to stdout on its own line, outside
+    // the progress display: the default spinner draws nothing when there's no terminal, and scripts
+    // and agents read the key from stdout, as in `mirrord ci api-key | gh secret set
+    // MIRRORD_CI_API_KEY`.
+    if LineMode::from_env() == Some(LineMode::Json) {
+        subtask.success(Some(&format!("mirrord CI API key:\n{api_key}\n\n{note}\n")));
+        progress.success(None);
+    } else {
+        subtask.success(Some(note));
+        progress.success(None);
+        println!("{api_key}");
+    }
     Ok(())
 }
 
