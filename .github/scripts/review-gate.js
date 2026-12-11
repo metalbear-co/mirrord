@@ -105,9 +105,10 @@ function judge({ pr, complete, tampered, trusted, abandoned, changesRequested, e
 
   const lines = pr.additions + pr.deletions
   const paths = files.flatMap((f) => [f.filename, f.previous_filename]).filter(Boolean)
-  // A protected path with a slash is the start of a path from the repository root; one without is
-  // the name of a file or directory anywhere in the tree.
-  const touched = policy.protected.filter((entry) => paths.some((path) => (entry.includes('/') ? path.startsWith(entry) : path.split('/').includes(entry))))
+  // A protected path that starts with `*` is the end of a path, and one with a slash is the start of
+  // a path from the repository root. Any other is the name of a file or directory anywhere in the tree.
+  const matches = (entry, path) => (entry.startsWith('*') ? path.endsWith(entry.slice(1)) : entry.includes('/') ? path.startsWith(entry) : path.split('/').includes(entry))
+  const touched = policy.protected.filter((entry) => paths.some((path) => matches(entry, path)))
 
   const head = pr.head.sha
   // Greptile keeps a single summary, so a second verdict is one that somebody had it write in a reply.
