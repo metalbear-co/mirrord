@@ -55,6 +55,13 @@ pub use server::{MonitorConfig, serve};
 
 use self::vendor_scan::ModuleReport;
 
+/// Filter directive for the monitor's verdicts on each registered process: how it exited, and
+/// whether it shut down cleanly. The server logs them at `debug`.
+///
+/// The CLI log keeps them by default, so a session's files say what the monitor made of each
+/// process even when nothing was reported.
+pub const SERVER_LOG_DIRECTIVE: &str = concat!(module_path!(), "::server=debug");
+
 /// Reports a layer-startup problem of another process, on that process's behalf.
 ///
 /// A layer that fails inside `DllMain` cannot register here itself. Registration opens a socket,

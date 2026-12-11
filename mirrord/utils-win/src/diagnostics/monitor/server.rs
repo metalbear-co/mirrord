@@ -74,7 +74,7 @@ use super::{
 use crate::diagnostics::{
     dump::{self, DumpError},
     handle::OwnedHandle,
-    report::{self, CrashReport, Dump, Incident, Outcome, ProcessNode, SessionLog},
+    report::{self, CrashReport, Dump, Incident, LogWriter, Outcome, ProcessNode, SessionLog},
 };
 
 /// The monitor's output policy: where artifacts go and what dumps to capture.
@@ -90,6 +90,9 @@ pub struct MonitorConfig {
     pub full_memory: bool,
     /// Whether `dump_directory` is a session temp dir to remove on a clean exit.
     pub ephemeral: bool,
+    /// The logs of mirrord's own processes, which the CLI named when it spawned the monitor:
+    /// every crash bundle carries them next to the layers' logs.
+    pub mirrord_logs: Vec<SessionLog>,
 }
 
 /// Shared session state the reporter reads to build the process tree.
@@ -318,6 +321,8 @@ impl LogDirectory {
         file.metadata().ok()?.is_file().then(|| SessionLog {
             name: log_name.to_owned(),
             file: Arc::new(file),
+            start: 0,
+            writer: LogWriter::Layer,
         })
     }
 }
@@ -1071,7 +1076,7 @@ fn write_and_show(
     };
 
     // Bundle the exact registered log files, so a prior session's reused pid can never leak in.
-    let logs = session_logs(&snapshot.nodes);
+    let logs = session_logs(config, &snapshot.nodes);
 
     let report = CrashReport {
         focus_pid: subject.pid,
@@ -1435,9 +1440,15 @@ impl fmt::Display for HandleAccess {
     }
 }
 
-/// The registered layer log files this session, for the session archive bundle.
-fn session_logs(nodes: &[ProcessNode]) -> Vec<SessionLog> {
-    nodes.iter().filter_map(|node| node.log.clone()).collect()
+/// The session's log files, for the session archive bundle: mirrord's own, then every registered
+/// layer log.
+fn session_logs(config: &MonitorConfig, nodes: &[ProcessNode]) -> Vec<SessionLog> {
+    config
+        .mirrord_logs
+        .iter()
+        .cloned()
+        .chain(nodes.iter().filter_map(|node| node.log.clone()))
+        .collect()
 }
 
 /// Exits the monitor when the root CLI process dies, cleaning up an ephemeral session dir.
@@ -1491,7 +1502,7 @@ fn watch_root(root_pid: u32, session: Arc<Session>) {
         (
             registry.reported,
             registry.incidents.clone(),
-            session_logs(&registry.nodes),
+            session_logs(&session.config, &registry.nodes),
             registry.session_id.clone(),
         )
     };
@@ -1620,6 +1631,7 @@ mod tests {
                 dump_directory: self.0.clone(),
                 full_memory: false,
                 ephemeral: true,
+                mirrord_logs: Vec::new(),
             }
         }
     }

@@ -4273,7 +4273,7 @@
         },
         "log_level": {
           "title": "internal_proxy.log_level {#internal_proxy-log_level}",
-          "description": "Set the log level for the internal proxy.\n\nThe value should follow the RUST_LOG convention (i.e `mirrord=trace`).\n\nDefaults to `mirrord=info,warn`.",
+          "description": "Set the log level for the internal proxy.\n\nThe value should follow the RUST_LOG convention (i.e `mirrord=trace`).\n\nDefaults to `mirrord=info,warn`, and on Windows to\n`mirrord=info,kube_client::client::builder=debug,warn`. The kube client's `debug` lines say\nwhen each request to the cluster goes out and when its response ends, with the request's\nmethod and URL.",
           "type": [
             "string",
             "null"
