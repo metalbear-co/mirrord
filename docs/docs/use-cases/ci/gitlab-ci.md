@@ -28,9 +28,8 @@ In flow 1, `mirrord ci start` starts the service in the runner and connects it t
 
 ## Prerequisites
 
-- mirrord CLI `3.181.0` or later for `mirrord ci`. mirrord CLI `3.233.0` or later for `mirrord preview`. The pipelines in this guide install `3.288.0`.
-- mirrord operator `3.202.0` or later. Operator `3.167.0` adds the `mirrord-operator-ci` role, and operator `3.202.0` counts the sessions of a ServiceAccount as machine sessions.
-- For flow 2: `operator.previewEnv: true` in the Helm values. This is the default from operator `3.214.0`. See [Preview Environments](../preview-environments.md#prerequisites).
+- mirrord CLI `3.279.0` or later and mirrord operator `3.224.0` or later. These are the first versions that have all the features that this guide uses. The pipelines in this guide install CLI `3.288.0`.
+- For flow 2: `operator.previewEnv: true` in the Helm values. This is the default. See [Preview Environments](../preview-environments.md#prerequisites).
 - A GitLab runner that can reach the Kubernetes API server of the staging cluster.
 - For flow 2: a runner that can run Docker-in-Docker with TLS. On the Docker executor, set `privileged = true` and add `/certs/client` to `volumes`. For other executors, see [Use Docker-in-Docker](https://docs.gitlab.com/ci/docker/docker_in_docker/).
 - A Linux runner image on `x86_64` or `aarch64` with glibc and `curl`. The mirrord install script needs `curl`. The mirrord binary needs glibc, so it does not run on Alpine (musl) images, also not with `gcompat`. Use a Debian or Ubuntu image, as the examples do.
@@ -158,7 +157,7 @@ GitLab can mask only single-line values, so it cannot mask the kubeconfig. Do no
 
 ### 4. Store the CI API key
 
-With an operator on the Enterprise plan, `mirrord ci` commands need a CI API key. Sessions with the key are machine sessions: they take no seats, and they count toward the concurrent machine sessions of your [plan](https://metalbear.com/mirrord/pricing/). To make the key, you need the Enterprise plan. The 7-day trial includes the Enterprise features, so you can also make the key during the trial. On the Free and Team plans, operator `3.224.0` or later and CLI `3.272.0` or later do not need the key. `mirrord ci` then uses the identity of the kubeconfig.
+With an operator on the Enterprise plan, `mirrord ci` commands need a CI API key. Sessions with the key are machine sessions: they take no seats, and they count toward the concurrent machine sessions of your [plan](https://metalbear.com/mirrord/pricing/). To make the key, you need the Enterprise plan. The 7-day trial includes the Enterprise features, so you can also make the key during the trial. On the Free and Team plans, `mirrord ci` does not need the key. It then uses the identity of the kubeconfig.
 
 1. In a terminal on a machine with access to the cluster, run `mirrord ci api-key`. If you run it from a script or another program that is not a terminal, run `MIRRORD_PROGRESS_MODE=simple mirrord ci api-key`. Without a terminal, the default progress mode prints nothing, and the key is lost.
 2. In **Settings > CI/CD > Variables**, add a variable with the key `MIRRORD_CI_API_KEY`.
@@ -348,7 +347,10 @@ Commit this file as `.mirrord/preview.json`:
   "feature": {
     "preview": {
       "ttl_mins": 1440,
-      "creation_timeout_secs": 600
+      "creation_timeout_secs": 600,
+      "idle": {
+        "sleep_after_secs": 600
+      }
     },
     "network": {
       "incoming": {
@@ -361,6 +363,8 @@ Commit this file as `.mirrord/preview.json`:
   }
 }
 ```
+
+`idle.sleep_after_secs` scales the preview pod to zero after 10 minutes without requests. The preview keeps its session and its filter. The next request with the header starts the pod again, and the operator holds the request until the pod is ready. Thus the first request after an idle period is slower. The TTL continues to count while the preview is idle. Do not set `idle.start_idle`. With it, `mirrord preview start` returns before the pod runs, so a bad image does not fail the job.
 
 The TTL is a guard against preview pods that nobody stops. The main cleanup is the stop job below.
 
@@ -512,7 +516,7 @@ These are the GitLab rules that this pipeline uses:
 - **Concurrent sessions.** Without the operator, one CI session at a time can steal from a target with a filter. With the operator, many pipelines can use the same target at the same time. The operator counts each session with the CI API key as a machine session.
 - **Readiness.** A preview pod never shows `Ready`. mirrord adds a readiness gate that never passes, so the Service does not send unfiltered traffic to the preview pod. This is not true for a Service with `publishNotReadyAddresses: true`. Use `mirrord preview status -n staging` to see the real state. Without `-n` or `-f`, the command looks only in the namespace of the kubeconfig context.
 - **Timeouts and cancels.** By default, GitLab does not run `after_script` when a job times out. When you cancel a job, `after_script` can run without the mirrord binary or the session files, depending on the executor. In these cases `mirrord ci stop` does not stop the session. The runner removes the job container, and the operator ends the session within about 30 seconds.
-- **Several services.** For more than one service in a merge request, use the same key for all of them. `mirrord preview up` and `mirrord preview down` start and stop all services of a `mirrord-up.yaml`. They need CLI `3.279.0` or later. Give them `-k "$BRANCH_KEY"`. Without `-k`, they make the key from the Git branch, and a GitLab job checks out a detached HEAD. See [Previewing Several Services](../preview-environments.md#previewing-several-services).
+- **Several services.** For more than one service in a merge request, use the same key for all of them. `mirrord preview up` and `mirrord preview down` start and stop all services of a `mirrord-up.yaml`. Give them `-k "$BRANCH_KEY"`. Without `-k`, they make the key from the Git branch, and a GitLab job checks out a detached HEAD. See [Previewing Several Services](../preview-environments.md#previewing-several-services).
 
 ## Troubleshooting
 

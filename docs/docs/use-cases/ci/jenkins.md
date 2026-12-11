@@ -33,9 +33,8 @@ In flow 1, `mirrord ci start` runs the service on the Jenkins agent and connects
   - [GitHub Branch Source](https://plugins.jenkins.io/github-branch-source/), for pull request discovery.
   - [Credentials Binding](https://plugins.jenkins.io/credentials-binding/), for `withCredentials`.
 - A Linux agent (x86_64 or aarch64) with `curl`, `jq`, `git`, and, for flow 2, `docker`. The agent also needs the toolchain of your service. The example service is in Go, so the agent needs Go and a C compiler such as `gcc`.
-- mirrord CLI `3.181.0` or later for `mirrord ci`, and `3.233.0` or later for `mirrord preview`. The cleanup job in flow 2 reads the table that `mirrord preview status` prints in CLI `3.250.0` or later. The pipelines in this guide install `3.288.0`.
-- mirrord operator `3.202.0` or later. Operator `3.167.0` adds the `mirrord-operator-ci` role, and operator `3.202.0` counts the sessions of a ServiceAccount as machine sessions.
-- For flow 2: `operator.previewEnv` set to `true` in the Helm values. This is the default from operator `3.214.0`. See [Preview Environments](../preview-environments.md).
+- mirrord CLI `3.272.0` or later and mirrord operator `3.224.0` or later. These are the first versions that have all the features that this guide uses. The pipelines in this guide install CLI `3.288.0`.
+- For flow 2: `operator.previewEnv` set to `true` in the Helm values. This is the default. See [Preview Environments](../preview-environments.md).
 - A Multibranch Pipeline job that uses the GitHub Branch Source, with the **Discover pull requests from origin** behavior.
 
 Configure a GitHub webhook to Jenkins, or Jenkins finds new pull requests only when it scans the repository. See the [Multibranch Pipeline documentation](https://www.jenkins.io/doc/book/pipeline/multibranch/).
@@ -164,7 +163,7 @@ mirrord ci api-key
 Run the command in a terminal. When its output is not a terminal, for example in a pipe or in a script, the command prints nothing. In that case, run `MIRRORD_PROGRESS_MODE=simple mirrord ci api-key`.
 Store the key as the Secret text credential `mirrord-ci-api-key`. The `Jenkinsfile` sets it as the environment variable `MIRRORD_CI_API_KEY`. Sessions that use the key are machine sessions and take no seats. They count toward the concurrent machine sessions of your [plan](https://metalbear.com/mirrord/pricing/).
 
-On the Free and Team plans, operator `3.224.0` or later and CLI `3.272.0` or later do not need the key. `mirrord ci` then uses the identity of the kubeconfig. If you do not use a key, do not create the `mirrord-ci-api-key` credential. Then remove the `string(credentialsId: 'mirrord-ci-api-key', ...)` line from both `withCredentials` blocks in flow 1. Jenkins fails a binding to a credential that does not exist.
+On the Free and Team plans, `mirrord ci` does not need the key. It then uses the identity of the kubeconfig. If you do not use a key, do not create the `mirrord-ci-api-key` credential. Then remove the `string(credentialsId: 'mirrord-ci-api-key', ...)` line from both `withCredentials` blocks in flow 1. Jenkins fails a binding to a credential that does not exist.
 
 ### 4. What the CI identity can do
 
@@ -344,7 +343,10 @@ Commit this file as `.mirrord/mirrord-preview.json`:
   "feature": {
     "preview": {
       "ttl_mins": 1440,
-      "creation_timeout_secs": 600
+      "creation_timeout_secs": 600,
+      "idle": {
+        "sleep_after_secs": 600
+      }
     },
     "network": {
       "incoming": {
@@ -357,6 +359,8 @@ Commit this file as `.mirrord/mirrord-preview.json`:
   }
 }
 ```
+
+`idle.sleep_after_secs` scales the preview pod to zero after 10 minutes without requests. The preview keeps its session and its filter. The next request with the header starts the pod again, and the operator holds the request until the pod is ready. Thus the first request after an idle period is slower. The TTL continues to count while the preview is idle. Do not set `idle.start_idle`. With it, `mirrord preview start` returns before the pod runs, so a bad image does not fail the job.
 
 mirrord replaces `{{ key }}` with the key that you give with `-k`. Do not write a fixed key in the filter, because all pull requests share this file. The filter matches the whole `mirrord-session` member of `baggage`, so the key `fix-login` does not match `fix-login-2`. If the `orders` service calls other services, propagate the `baggage` header. See [Header Propagation for Backend Testing](../preview-environments-in-ci.md#header-propagation-for-backend-testing).
 
@@ -433,7 +437,7 @@ Add this stage to the `stages` block of the same `Jenkinsfile`, after `Install m
 Read these points before you change the stage:
 
 - **The key.** The key of the source branch is the same for each push to a pull request. Thus each push replaces the same preview. The same branch in another repository gives the same key, so one header reaches the previews of both. The image tag and the comment use the pull request number, because they belong to one repository.
-- **Replacement.** From CLI `3.233.0`, a start replaces the preview that has the same key and target. Thus each push replaces the preview of the earlier push.
+- **Replacement.** A start replaces the preview that has the same key and target. Thus each push replaces the preview of the earlier push.
 - **`\\1` in `sed`.** In a Groovy `'''` string, `\\` becomes one backslash. The shell gets `\1`.
 - **The comment.** The stage uses the GitHub REST API because it works with each Multibranch Pipeline. The [Pipeline GitHub plugin](https://plugins.jenkins.io/pipeline-github/) has `pullRequest.comment()` and `pullRequest.editComment()`, but its documentation says that the jobs must come from a GitHub Organization folder. For GitHub Enterprise Server, change `API` to the API address of your server, and change the host in the `sed` expression that sets `REPO`.
 - **The image.** Push the preview image to the registry and repository that the target already pulls from. The preview pod uses the pull credentials of the target. See [Registry Authentication](../preview-environments-in-ci.md#registry-authentication).
@@ -544,7 +548,7 @@ If you prefer a build at the moment the pull request closes, send the GitHub `pu
 
 | Symptom | Cause and fix |
 |---------|---------------|
-| `` `MIRRORD_CI_API_KEY` is required for operator-backed `mirrord ci start` `` | The operator needs a key, and the stage has none. Add the `mirrord-ci-api-key` credential to `withCredentials`. On the Free and Team plans, upgrade the operator to `3.224.0` or later. |
+| `` `MIRRORD_CI_API_KEY` is required for operator-backed `mirrord ci start` `` | The operator needs a key, and the stage has none. Add the `mirrord-ci-api-key` credential to `withCredentials`. On the Free and Team plans, check that the operator version meets the [prerequisites](#prerequisites). |
 | `... is forbidden ...` | The ServiceAccount has no binding to `mirrord-operator-ci`, or the kubeconfig uses a different identity. Check the ClusterRoleBinding. |
 | `does not have the permissions required for targeting deployment/orders`, or `cannot list resource "pods"` | The ServiceAccount cannot get the target. Apply the `jenkins-ci-targets` Role and RoleBinding. |
 | The tests get responses from the staging service, not from the agent | The tests do not send the header, the value does not match `--key`, or the tests started before the service listened. Print `$MIRRORD_KEY`, check the header in the test requests, and check the wait loop. |

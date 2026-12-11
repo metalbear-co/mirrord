@@ -24,10 +24,8 @@ Argo CD keeps staging equal to Git. mirrord adds sessions next to the staging wo
 
 ## Prerequisites
 
-- **mirrord CLI 3.181.0 or later** for `mirrord ci`. **CLI 3.233.0 or later** for `mirrord preview`.
-- **mirrord operator 3.202.0 or later.** Operator 3.167.0 adds the `mirrord-operator-ci` role, and operator 3.202.0 counts the sessions of a ServiceAccount as machine sessions.
-- **Operator 3.215.0 or later** for `operator.applicationPauseAutoSync` with KEDA (`operator.manageKedaScaledObjects`), and for the pause annotations that an ApplicationSet must keep.
-- **`operator.previewEnv: true`** in the Helm values, for preview environments. This is the default from operator 3.214.0.
+- **mirrord CLI 3.272.0 or later and mirrord operator 3.224.0 or later.** These are the first versions that have all the features that this guide uses. The workflows and Jobs in this guide use CLI 3.288.0.
+- **`operator.previewEnv: true`** in the Helm values, for preview environments. This is the default.
 - **An Enterprise plan** for preview environments and for the CI API key.
 - **Argo CD 2.11 or later** for the `PostDelete` hook that stops the preview. In Argo CD 2.10, the `PostDelete` hook does not run for an Application that an ApplicationSet makes ([argo-cd#17181](https://github.com/argoproj/argo-cd/issues/17181)).
 - The setup in this guide needs the operator. Flow 1 can also run with mirrord OSS: the CLI then starts the agent Job itself and needs no API key. The CI identity then needs permissions to create Jobs and to port-forward to pods in the target namespace, which this guide does not give. Queue splitting, `copy_target`, and preview environments need the operator.
@@ -152,7 +150,7 @@ base64 < mirrord-ci.kubeconfig | tr -d '\n' | gh secret set KUBECONFIG_DATA
 
 ### The CI API key
 
-With an operator on the Enterprise plan, `mirrord ci` needs a CI API key. The key needs an Enterprise plan. The 7-day trial includes the Enterprise features, so you can also make the key during the trial. On the Free and Team plans, operator 3.224.0 or later and CLI 3.272.0 or later do not need the key. Then `mirrord ci` uses the identity of the kubeconfig. Sessions that use the key are machine sessions: they take no seats, and they count toward the concurrent machine sessions of your plan.
+With an operator on the Enterprise plan, `mirrord ci` needs a CI API key. The key needs an Enterprise plan. The 7-day trial includes the Enterprise features, so you can also make the key during the trial. On the Free and Team plans, `mirrord ci` does not need the key. It then uses the identity of the kubeconfig. Sessions that use the key are machine sessions: they take no seats, and they count toward the concurrent machine sessions of your plan.
 
 ```bash
 mirrord ci api-key
@@ -427,7 +425,10 @@ version: 0.1.0
   "feature": {
     "preview": {
       "ttl_mins": 1440,
-      "creation_timeout_secs": 600
+      "creation_timeout_secs": 600,
+      "idle": {
+        "sleep_after_secs": 600
+      }
     },
     "network": {
       "incoming": {
@@ -440,6 +441,8 @@ version: 0.1.0
   }
 }
 ```
+
+`idle.sleep_after_secs` scales the preview pod to zero after 10 minutes without requests. The preview keeps its session and its filter. The next request with the header starts the pod again, and the operator holds the request until the pod is ready. Thus the first request after an idle period is slower. The TTL continues to count while the preview is idle. Do not set `idle.start_idle`. With it, `mirrord preview start` returns before the pod runs, so a bad image does not fail the job.
 
 mirrord replaces `{{ key }}` with the key from `-k`. Do not write a fixed key in the filter, because all pull requests share this file. The filter matches the whole `mirrord-session` member of `baggage`, so the key `fix-login` does not match `fix-login-2`.
 
@@ -524,7 +527,7 @@ spec:
               [ "$STATUS" -eq 0 ] || echo "$OUT" | grep -q "No preview sessions found"
 ```
 
-From CLI 3.233.0, a start replaces the preview of an earlier commit with the same key and target. `MIRRORD_PROGRESS_MODE=simple` writes each step and the session name to the Job log. Without it, the CLI in a pod prints nothing when it succeeds.
+A start replaces the preview of an earlier commit with the same key and target. `MIRRORD_PROGRESS_MODE=simple` writes each step and the session name to the Job log. Without it, the CLI in a pod prints nothing when it succeeds.
 
 If the preview is already gone, `mirrord preview stop` fails with `No preview sessions found`, and the stop Job ignores only this error. If a `PostDelete` hook fails, the Application stays with a `DeletionError` condition. The resource names use the release name, which is the name of the Application, for example `orders-pr-42`. Thus the resources of two repositories do not have the same name, also when their keys are the same.
 
@@ -690,7 +693,7 @@ Push the preview image to the registry and repository that `deployment/orders` a
 | The start Job log shows `ErrImagePull` for the preview pod | The image is not in the registry yet, or the cluster cannot pull it. Check the tag (8 characters of the head SHA). Push to the repository the target pulls from. The sync `retry` runs the Job again for at least 12 minutes. After that, run `argocd app sync`. |
 | A new commit does not start a new preview | The Application did not become OutOfSync. Check that the ConfigMap holds the image tag, and that the generator sees the new `head_sha`. Without webhooks, wait for `requeueAfterSeconds`. If the Application is OutOfSync, a sync of the earlier commit can still be in retry. Wait for it to end, or stop it with `argocd app terminate-op orders-pr-<number>`. |
 | The Application of a closed pull request stays with `DeletionError` | The `PostDelete` hook failed. Read the Job logs with `kubectl -n mirrord-previews logs job/orders-pr-<number>-stop`. Check the `mirrord-ci` ServiceAccount and its binding. |
-| The preview fails and the cause is in the application | Run `mirrord preview logs --key <key> -n staging` (CLI 3.255.0 or later), or read the start Job logs. `mirrord preview status --failed -n staging` lists failed sessions. |
+| The preview fails and the cause is in the application | Run `mirrord preview logs --key <key> -n staging`, or read the start Job logs. `mirrord preview status --failed -n staging` lists failed sessions. |
 | Requests with the header reach the normal `orders` pods | The header value must match the key exactly. Check `mirrord preview status -n staging`. Make sure the services between the caller and `orders` [propagate the header](../../sharing-the-cluster/header-propagation.md). |
 
 ## Frequently asked questions
