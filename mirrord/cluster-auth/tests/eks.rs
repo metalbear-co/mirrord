@@ -2,8 +2,6 @@
 //!
 //! Kept in its own test binary: it sets process environment variables.
 
-#![cfg(feature = "eks")]
-
 mod common;
 
 #[cfg(unix)]

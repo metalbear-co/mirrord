@@ -56,6 +56,12 @@ pub enum SessionsManagerClientError {
     ProtocolError(#[from] SessionsManagerProtocolError),
     #[error("authorization header is invalid")]
     InvalidAuthorization,
+    #[error("the sessions-manager subscription options are not a valid header value")]
+    InvalidSubscriptionOptions,
+    /// The operator answered 400, with its message as the body. A registration's options are
+    /// what it validates, so the message names the filter or option it refused.
+    #[error("the operator refused the sessions-manager subscription: {0}")]
+    SubscriptionRefused(String),
     #[error("assignment contains an invalid operator data-plane endpoint")]
     InvalidOperatorDataPlaneEndpoint,
     #[error("sessions-manager shared secret is not a valid header value")]
@@ -121,6 +127,10 @@ pub enum SessionsManagerClientError {
     WebSocketUpgradeTimeout,
     #[error("sessions-manager control-plane subscription was superseded")]
     Superseded,
+    /// The sessions-manager said that the agent replica this connection is pinned to is gone,
+    /// and no reconnect can reach it again.
+    #[error("the serverless task this session is attached to is gone")]
+    PinnedReplicaGone,
     #[error("sessions-manager control-plane subscription is closed")]
     SubscriptionClosed,
     #[error("Missing required env var: {0}")]
@@ -131,6 +141,10 @@ pub enum SessionsManagerClientError {
     TaskPanicked,
     #[error("control-plane task was cancelled")]
     TaskCancelled,
+    /// The client for a request to the operator couldn't be built, for example because the
+    /// operator login it reads expired.
+    #[error(transparent)]
+    OperatorClient(Box<dyn std::error::Error + Send + Sync>),
 }
 
 impl SessionsManagerClientError {

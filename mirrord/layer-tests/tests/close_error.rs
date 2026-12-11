@@ -3,18 +3,16 @@
 
 //! Checks that an error the agent reports for a close reaches the application.
 
-use std::{io, path::PathBuf};
+use std::io;
 
 use mirrord_protocol::{
     ClientMessage, DaemonMessage, FileRequest, FileResponse, ResponseError, file::CloseFileRequest,
 };
 use rstest::rstest;
 
-mod common;
+use mirrord_layer_tests::*;
 
-pub use common::*;
-
-/// The application (`apps/close_error.py`) opens a remote file and closes it twice. The agent
+/// The application (`apps/close-error/main.py`) opens a remote file and closes it twice. The agent
 /// fails the first close with `ENOSPC`, as a filesystem that writes data out on close does.
 ///
 /// The first `close` returns that error, and the layer forgets the fd anyway, like the kernel
@@ -22,10 +20,9 @@ pub use common::*;
 #[rstest]
 #[tokio::test]
 async fn close_reports_remote_error() {
-    let app_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/apps/close_error.py");
     let application = Application::DynamicApp(
-        Application::get_python3_executable().await,
-        vec!["-u".to_owned(), app_path.to_string_lossy().into_owned()],
+        python(),
+        vec!["-u".to_owned(), app_script("close-error/main.py")],
     );
 
     let (mut test_process, mut intproxy) = application

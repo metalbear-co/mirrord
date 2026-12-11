@@ -113,6 +113,47 @@ This feature requires at least mirrord version 3.258.0.
 
 Traffic is mirrored to your local process, and the deployed service runs uninterrupted. Only requests matching the service's `http_filter` are mirrored to your machine. When no filter is provided, mirrord generates one from the session key: `baggage: .*mirrord-session={key}.*`.
 
+#### Custom modes
+
+{% hint style="info" %}
+This feature requires at least mirrord version 3.284.0.
+{% endhint %}
+
+Define your own modes under `modes`, then select one by name with `default_mode` or `--mode`, the same way you select a built-in mode. A custom mode sets how the service handles incoming traffic, its queues, and its DB branches.
+
+```yaml
+modes:
+  shared-db:
+    incoming: split
+    db_branching: off
+  qa:
+    incoming: mirror
+    queues: split
+    db_branching: schema
+
+services:
+  checkout:
+    default_mode: shared-db
+    run:
+      command: ["node", "app.js"]
+```
+
+* `incoming`: `split`, `replace`, or `mirror`, handled as in the built-in mode of the same name. Defaults to `split`.
+* `queues`: with `split`, messages matching the session go only to your local service. With `mirror`, they go to both your local service and the deployed one. When not set, queues are mirrored with `incoming: mirror` and split otherwise. Ignored with `incoming: replace`.
+* `db_branching`: `empty`, `schema`, or `all` branches every database defined on the workload with that copy mode. `inherit` uses each database's own `copy.mode`, and `off` runs the service against the source databases. When not set, the service gets the branches described in [DB Branching](#db-branching). Applies only to a service whose target is a single workload. On any other target it is ignored with a warning.
+
+When a mode sets `queues` or `db_branching`, `mirrord up` fails before starting any service if the operator can't serve it, for example when no operator is installed or the workload defines no `dbBranches`.
+
+To change the DB branching of a built-in mode for every service, add an entry with its name that sets only `db_branching`:
+
+```yaml
+modes:
+  split:
+    db_branching: off
+```
+
+An entry named `split`, `replace`, or `mirror` that sets anything else fails the run.
+
 ### Queue Splitting
 
 `mirrord up` supports queue splitting automatically for every service in `split` and `mirror` mode. You don't need to add any special configuration.
@@ -144,6 +185,18 @@ A service in `mirror` mode asks for `mirror` on every one of its Kafka queues. W
 {% hint style="info" %}
 Only messages containing the session key (`checkout-debug` in this case) are routed to your local session. All other messages continue to the deployed target.
 {% endhint %}
+
+### DB Branching
+
+{% hint style="info" %}
+This feature requires at least mirrord version 3.277.0.
+{% endhint %}
+
+Services in `split` and `mirror` mode get a branch of every database defined under `dbBranches` on their workload's `MirrordSplitConfig`. Services of one run that use the same database share one branch. To define the branches, see [Branches Defined on the Workload](../sharing-the-cluster/db-branching.md#branches-defined-on-the-workload).
+
+When the operator can't branch, or the workload defines no branches, the service runs against the source databases. Services in `replace` mode get no branches. To change this, set [`db_branching`](#custom-modes) on a mode.
+
+From mirrord CLI `3.295.0`, a service can run its own [migrations](../sharing-the-cluster/db-branching/migrations.md) on a branch instead of the entry's: set `services.<name>.migrations`, keyed by entry id. A service with `migrations` on a workload that defines no branches stops the run instead of running against the source databases. [Branches Defined on the Workload](../sharing-the-cluster/db-branching.md#branches-defined-on-the-workload) covers the field.
 
 ### Serverless targets
 
@@ -180,6 +233,43 @@ Serverless targets work with these limitations:
 
 All the [limitations of workloads outside Kubernetes](beyond-kubernetes/README.md#limitations) also apply.
 
+#### Tasks selected by tags
+
+{% hint style="info" %}
+This feature requires the versions that [Required versions](beyond-kubernetes/README.md#required-versions) lists for AWS Batch.
+{% endhint %}
+
+AWS Batch runs each job as an ECS **task**, so this page and mirrord's messages call a matching job a task. A service whose serverless target sets `tag_filter` or `jq_filter` is **task-driven**: instead of one local process, `mirrord up` starts one for every task whose AWS Batch job tags match, including the tasks that start later.
+
+```yaml
+common:
+  operator: true
+services:
+  reports:
+    target:
+      path: serverless/report-generator
+      namespace: staging
+      tag_filter:
+        company_id: "^1234$"
+    run:
+      command: ["python"]
+```
+
+Each local process starts with its task's environment, and is stopped when its task ends. The task's arguments are appended to `run.command`. They are everything after the task's program, a script path included, so for a task that runs `python generate.py`, `run.command` is `["python"]`. [A local process for every matching job](beyond-kubernetes/aws-batch.md#a-local-process-for-every-matching-job) explains where the arguments come from. A local process that exits doesn't stop the run, and a run with only task-driven services lasts until you stop it.
+
+With `replace_task: true` on the service, a matching task doesn't run its own code: the local process runs in its place, and the task ends with the local process's exit code. [Replacing jobs](beyond-kubernetes/aws-batch.md#replacing-jobs) says what the job definition needs, and lists the exit codes.
+
+A task-driven service:
+
+* needs the Operator, through `operator: true` in the up file or the [global configuration](../installing-mirrord/global-configuration.md), or through an [Operator login](../managing-mirrord/sso.md);
+* needs `run.type: exec`;
+* names a serverless service without a replica in its target, such as `serverless/report-generator`;
+* runs `run.pre_command` once, before its first local process starts;
+* can't be named by `mirrord up --debug`;
+* is refused by `mirrord preview up` and `mirrord preview sync`.
+
+Only filters in the service's own `target` make it task-driven. A filter set only through `config_patch` runs one session, which attaches to one matching task, as `mirrord exec` does. See [AWS Batch](beyond-kubernetes/aws-batch.md#selecting-jobs-by-their-tags) for how the filters match.
+
 ### Context
 
 `mirrord up` allows you to specify which Kubernetes context to run services in. You can do this either with the `--context` flag, or by setting it in `context` in the config file.
@@ -204,6 +294,8 @@ services:
 
 To override the context for every service in a run, use `mirrord up --context minikube`.
 
+While you are logged in to an Operator with `mirrord login --url`, contexts have no effect: see [Running mirrord up](sso-login.md#running-mirrord-up).
+
 #### Context precedence
 
 | common context | service context | `--context` | context used              |
@@ -222,8 +314,13 @@ Common configuration options, applied to all defined services. Currently the fol
 - [`operator`](https://metalbear.com/mirrord/docs/config/options#root-operator)
 - [`telemetry`](https://metalbear.com/mirrord/docs/config/options#root-telemetry)
 - [`context`](https://metalbear.com/mirrord/docs/config/options#root-kube_context)
+- [`preview`](#preview), for `mirrord preview up`
 
 All fields map directly to their `mirrord.json` counterparts.
+
+#### `modes`
+
+Custom modes keyed by name. See [Custom modes](#custom-modes).
 
 #### `services`
 
@@ -233,11 +330,11 @@ A map from service ids to a `ServiceConfig`. Each entry in this map defines and 
 
 Specifies the target of the session. Has 2 fields: `path` and `namespace`, which map directly to their `mirrord.json` counterparts.
 
-When `path` is omitted, `mirrord up` infers it from the service id (the key in the `services` map) by searching the cluster for a deployment, statefulset, rollout, or pod with that name. If a match is found, it's used automatically, otherwise `mirrord up` prompts you to pick a namespace and workload, and offers to save the choice back to `mirrord-up.yaml` so future runs skip the prompt.
+When `path` is omitted, `mirrord up` infers it from the service id (the key in the `services` map) by searching the cluster for a deployment, statefulset, rollout, or pod with that name. If a match is found, it's used automatically, otherwise `mirrord up` prompts you to pick a namespace and workload, and offers to save the choice back to `mirrord-up.yaml` so future runs skip the prompt. Without a terminal to prompt in, such as when an IDE runs it, `mirrord up` fails instead and names the service.
 
 To run a service without a target (outgoing traffic only), set `target: none`.
 
-For a [serverless target](#serverless-targets), `namespace` is the environment of the service in sessions-manager, `default` when not set. Serverless targets aren't inferred, so set `path` explicitly.
+For a [serverless target](#serverless-targets), `namespace` is the environment of the service in sessions-manager, `default` when not set. Serverless targets aren't inferred, so set `path` explicitly. A serverless target can also set `tag_filter` and `jq_filter`, which make the service [task-driven](#tasks-selected-by-tags).
 
 Examples:
 
@@ -273,7 +370,7 @@ Specifies the environment variable configuration for the given service. Maps dir
 
 ##### `services.*.default_mode`
 
-Either `split` (the default), `replace` or `mirror`. See [Service modes](#service-modes) for what each one does and when to use it.
+Either `split` (the default), `replace`, `mirror`, or the name of a [custom mode](#custom-modes). See [Service modes](#service-modes) for what each one does and when to use it.
 
 The `--mode` flag overrides this for every service being launched.
 
@@ -286,6 +383,58 @@ Only applies in `split` and `mirror` modes. A service in `replace` mode receives
 ##### `services.*.ignore_ports`
 
 List of ports that should be ignored in incoming traffic. Maps directly to [`feature.network.incoming.ignore_ports`](https://metalbear.com/mirrord/docs/config/options#feature-network-incoming)
+
+##### `preview`
+
+Settings of the service's Preview Environment, for `mirrord preview up`. The block exists under
+`common`, for every service, and under a service, which takes precedence setting by setting.
+`mirrord up` ignores it.
+
+- `autoscale`: scale the preview's pods the way the target scales, by copying the target's
+  `HorizontalPodAutoscaler`. Maps to
+  [`feature.preview.autoscale`](https://metalbear.com/mirrord/docs/config/options#feature-preview-autoscale):
+  `false` (the default) runs 1 pod, `true` copies the target's autoscaler from 1 pod up to its
+  maximum, and `{ min: 4, max: 12 }` or `{ max: 12 }` copies it within these bounds.
+
+```yaml
+common:
+  preview:
+    autoscale: true                  # every service copies its target's autoscaler
+
+services:
+  apisvc:
+    run:
+      command: ["node", "app.js"]
+    preview:
+      autoscale: { min: 4, max: 12 } # apisvc overrides common
+  worker:
+    run:
+      command: ["python", "worker.py"]
+    preview:
+      autoscale: false               # worker runs 1 pod
+```
+
+A service with `sync` runs 1 pod whatever `common` says, and `mirrord preview sync` says so;
+its own `preview.autoscale` is an error. Requires operator 3.240.0 or later and CLI 3.292.0 or
+later.
+
+Under `common`, a service whose target has no autoscaler runs 1 pod, and `mirrord preview up`
+says so. Under a service, such a target fails that service's preview. When a target autoscales
+and its preview doesn't, `mirrord preview up` prints a hint naming the service and the setting.
+See [Autoscaling Like the Target](../use-cases/preview-environments.md#autoscaling-like-the-target).
+
+##### `services.*.migrations`
+
+Replaces the [migrations](../sharing-the-cluster/db-branching/migrations.md) of the `dbBranches` entries on the workload's `MirrordSplitConfig`, keyed by entry id. Each value takes any `migrations` flavor, and a relative `path` resolves against the directory that contains `mirrord-up.yaml`. Entries without a key keep their own `migrations`. When the workload has exactly one SQL entry, the value can be the migrations object itself, without the entry id. Requires mirrord CLI `3.295.0` or later.
+
+```yaml
+migrations:
+  orders-pg:
+    flavor: flyway
+    path: ./migrations
+```
+
+A key that names no entry, a `path` that can't be uploaded, or `migrations` on a workload with no `dbBranches` stops the run before any service starts. See [Branches Defined on the Workload](../sharing-the-cluster/db-branching.md#branches-defined-on-the-workload) for the rest of the rules.
 
 ##### `services.*.config_patch`
 
@@ -366,6 +515,10 @@ sync:
     directory: /app
 ```
 
+##### `services.*.replace_task`
+
+Runs a local process in place of each task that a [task-driven](#tasks-selected-by-tags) service's filters match: the task doesn't run its own code. The task ends with the local process's exit code, or with `214` when the session is lost first, which includes stopping `mirrord up` ([Exit codes](beyond-kubernetes/aws-batch.md#exit-codes)). Only tasks that start while `mirrord up` runs, and that turn on [admission](beyond-kubernetes/aws-batch.md#allow-developers-to-replace-jobs), are replaced. Needs `target.tag_filter` or `target.jq_filter`. Defaults to `false`.
+
 ##### `services.*.skip`
 
 Don't launch this service unless it's named on the `mirrord up` command line. `mirrord preview sync` also leaves it out. If the service has `sync`, an image passed with `--image` or `MIRRORD_<SERVICE>_IMAGE` previews it anyway. `mirrord preview up` ignores `skip`, because it previews exactly the services that have an image. Defaults to `false`.
@@ -443,7 +596,7 @@ Allows specifying a different config file, e.g. `mirrord up -f mirrord-up-custom
 
 ### `-m`, `--mode`
 
-Runs every service in the given mode, ignoring the `default_mode` set in the config file. Either `split`, `replace` or `mirror` — see [Service modes](#service-modes). When omitted, each service uses its own `default_mode`.
+Runs every service in the given mode, ignoring the `default_mode` set in the config file. Either `split`, `replace`, `mirror`, or the name of a [custom mode](#custom-modes). When omitted, each service uses its own `default_mode`.
 
 ### `--key`
 

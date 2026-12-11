@@ -39,6 +39,8 @@ Setup and configuration differ per queue service. Pick the one you use to see th
 * [Temporal](queue-splitting/temporal.md)
 * [BullMQ](queue-splitting/bullmq.md)
 
+For a walkthrough with a sample app, see the [queue and workflow tutorials](../tutorials/queues/README.md).
+
 ## How It Works
 
 When a queue splitting session starts, the mirrord operator patches the target workload (e.g. deployment or rollout) to consume messages from a different, temporary queue.
@@ -56,7 +58,7 @@ Each message routed to a mirrord session also produces a [`Message Processing` f
 
 Each queue service has its own way of creating temporary queues and routing messages. The per-service pages above walk through the exact behavior, including the diagrams for the first and second concurrent sessions.
 
-Temporary queues are managed by the mirrord operator and garbage collected in the background. After all queue splitting sessions end, the operator promptly deletes the allocated resources.
+Temporary queues are managed by the mirrord operator and garbage collected in the background. After all queue splitting sessions end, the operator promptly deletes the allocated resources. On Azure Service Bus, a session's own queue or subscription gets an idle expiry instead, and Azure removes it shortly after nothing uses it any more (see [Temporary subscription and queue cleanup](queue-splitting/azure-service-bus.md#temporary-subscription-and-queue-cleanup)).
 
 Please note that:
 1. Temporary queues created for the deployed targets will not be deleted as long as there are any targets' pods that use them.
@@ -179,6 +181,7 @@ Things to know:
 * Your local application must read the mounted path through mirrord's remote file system. If your mirrord config marks that path as local (`feature.fs` local patterns), the local app reads its own file and never sees the session queue names.
 * The session file content is served for reads that open the file by its full path. Reads that go through a directory file descriptor with a relative path (`openat` after opening the directory) bypass the override, and the local application then sees the copy's fallback names instead of its session names. Most applications open config files by full path and are unaffected.
 * Editing the original ConfigMap or Secret while a split is running does not update the copy. Content changes are picked up when the next split starts.
+* With operator `3.242.0` or later, a deploy that points the volume at another ConfigMap or Secret, such as a new name kustomize or Helm generates from the content, ends the sessions and previews on that target with an error that names the volume and both objects. Start the sessions and restart the previews: the new split copies the object the deploy mounts. In a multi-cluster setup this holds for the default cluster only; on another cluster the sessions keep running, and that cluster's new pods read the original queue names until its split ends, after the last session there and its reattach window, or until the operator restarts.
 * The copy holds every key of the Secret as it was when the split started, and every target pod moves onto the copy when the split starts. If the Secret also carries values that rotate, such as credentials, the pods keep reading the values from the start of the split, and an application that hot-reloads the Secret misses every rotation until the split ends.
 * The Secret with the session's version of the file holds its full text and is deleted with the session. Limit who can read it the way you limit access to your original Secret.
 
@@ -292,7 +295,7 @@ Set `operator.manageKedaScaledObjects` in the operator's Helm values to have the
 
 Only the queue a trigger reads is changed. Its credentials and every other setting stay as they are, and triggers about anything else, such as CPU, are left alone.
 
-Triggers are redirected wherever a split moves the target onto a temporary queue: Amazon SQS, Apache Kafka, Google Cloud Pub/Sub, Azure Service Bus queues, BullMQ, NATS JetStream, and RabbitMQ. Everywhere else, including Azure Service Bus subscriptions, the target keeps reading its own queue, and its triggers need no change.
+Triggers are redirected wherever a split moves the target onto a temporary queue: Amazon SQS, Apache Kafka (except triggers on the consumer groups of entries that share a topic, which you redirect with `scaleTriggerOverrides`), Google Cloud Pub/Sub, Azure Service Bus queues, BullMQ, NATS JetStream, and RabbitMQ. Everywhere else, including Azure Service Bus subscriptions, the target keeps reading its own queue, and its triggers need no change.
 
 A Temporal target polls a task queue the operator serves, which KEDA cannot measure, so KEDA is paused at one replica for the duration of the split instead.
 
@@ -399,7 +402,7 @@ Filter definition contains the following fields:
   * For **GCP Pub/Sub**, it runs a jq program on the JSON representation of the [`PubsubMessage`](https://cloud.google.com/pubsub/docs/reference/rest/v1/PubsubMessage) object.
     For subscriptions configured with `gcs_event: "true"`, jq filters can also inspect `gcsMetadata`, the custom metadata of the Cloud Storage object a notification is about.
     See [Filtering Cloud Storage notifications](queue-splitting/gcp-pubsub.md#filtering-cloud-storage-notifications).
-  * For **Azure Service Bus**, the JSON object has `body`, `application_properties`, `message_id`, `content_type`, and `subject` fields.
+  * For **Azure Service Bus**, the JSON object has `body`, `application_properties`, `message_id`, `session_id` (mirrord operator `3.241.0` or later), `content_type`, and `subject` fields.
   * For **Redis Pub/Sub**, it runs a jq program on the parsed JSON message payload.
   * For **Temporal**, it runs a jq program on a JSON document the operator builds for each task. See the [Temporal page](queue-splitting/temporal.md#setting-a-filter) for the document shape.
   * For **BullMQ**, it runs a jq program on the parsed JSON value of the job's `data` field.

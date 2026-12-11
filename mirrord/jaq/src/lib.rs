@@ -11,14 +11,12 @@ pub enum JqError {
     },
     #[error("jq filter does not compile. Code: {jq_code}. Compile error: {error}")]
     Compile { jq_code: String, error: String },
-    #[cfg(feature = "eval")]
     #[error("jq filter evaluation failed. Code: {jq_code}. Input: {input}. Error: {error}")]
     Evaluate {
         jq_code: String,
         input: serde_json::Value,
         error: String,
     },
-    #[cfg(feature = "eval")]
     #[error(
         "jq filter evaluation timed out. Code: {jq_code}. Input: {input}. Timeout: {timeout:?}"
     )]
@@ -87,9 +85,25 @@ fn compiler_error_to_string(error: CompileError) -> String {
     compile_error
 }
 
+/// Builtins of `jaq_std` that reach outside the program.
+///
+/// * `env` reads the environment of the process that runs it,
+/// * `halt` and `halt_error` exit that process.
+///
+/// Filters are written by user, and a user-defined program should not be able to call these
+/// in a shared environment. Such program should fail to compile.
+const DENIED_BUILTINS: &[&str] = &["env", "halt", "halt_error"];
+
+/// Compiles a user-supplied jq program with the standard library, minus [`DENIED_BUILTINS`].
+///
+/// Every place that runs a user's jq program should be compiled here, so that no caller can grant the
+/// program access to its environment or the power to exit.
 pub fn compile_jq(code: &str) -> Result<jaq_core::Filter<jaq_core::Native<jaq_json::Val>>> {
     let file = jaq_core::load::File { code, path: () };
-    let loader = jaq_core::load::Loader::new(jaq_std::defs().chain(jaq_json::defs()));
+    let defs = jaq_std::defs()
+        .chain(jaq_json::defs())
+        .filter(|def| !DENIED_BUILTINS.contains(&def.name));
+    let loader = jaq_core::load::Loader::new(defs);
     let arena = jaq_core::load::Arena::default();
     let modules = loader.load(&arena, file).map_err(|errors| {
         // Since we only load 1 file, there should only be 1 error, take first.
@@ -99,7 +113,10 @@ pub fn compile_jq(code: &str) -> Result<jaq_core::Filter<jaq_core::Native<jaq_js
         }
     })?;
 
-    let filter = jaq_core::Compiler::default().with_funs(jaq_std::funs().chain(jaq_json::funs()));
+    let funs = jaq_std::funs()
+        .chain(jaq_json::funs())
+        .filter(|(name, ..)| !DENIED_BUILTINS.contains(name));
+    let filter = jaq_core::Compiler::default().with_funs(funs);
 
     // Convert the compile errors into a human-readable string using our helper.
     filter.compile(modules).map_err(|errors| JqError::Compile {
@@ -111,7 +128,6 @@ pub fn compile_jq(code: &str) -> Result<jaq_core::Filter<jaq_core::Native<jaq_js
 /// How long an evaluation waits for a blocking thread before it gives up. The pool normally
 /// hands one over in microseconds, and a wait this long means the host is starved; failing then
 /// keeps the caller from stalling without a trace.
-#[cfg(feature = "eval")]
 const THREAD_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Runs `jq_code` against `payload` and reports whether the program produced `true`.
@@ -126,7 +142,6 @@ const THREAD_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10
 /// from its start; its thread keeps running, as `spawn_blocking` cannot be cancelled. A pool
 /// that hands out no thread within `THREAD_WAIT_LIMIT` fails the same way, so a starved host
 /// shows up as an error rather than as a caller that waits forever.
-#[cfg(feature = "eval")]
 pub async fn evaluate_jq(
     jq_code: &str,
     payload: &serde_json::Value,
@@ -228,7 +243,6 @@ impl AsRef<str> for VerifiedJqString {
 #[cfg(test)]
 mod tests {
     use jaq_core::compile::Undefined;
-    #[cfg(feature = "eval")]
     use mirrord_test_macros::background_shutdown_tokio_test;
 
     use super::*;
@@ -246,6 +260,25 @@ mod tests {
         VerifiedJqString::try_from("snow").unwrap_err();
         VerifiedJqString::try_from("").unwrap_err();
         VerifiedJqString::try_from("idk | whatever").unwrap_err();
+    }
+
+    #[test]
+    fn jq_verification_rejects_denied_builtins() {
+        for (program, builtin) in [
+            ("env | has(\"PATH\")", "env"),
+            (".a or (env.HOME == \"/root\")", "env"),
+            ("halt", "halt"),
+            ("halt_error", "halt_error"),
+            ("halt_error(1)", "halt_error"),
+        ] {
+            match VerifiedJqString::try_from(program) {
+                Err(JqError::Compile { error, .. }) => assert!(
+                    error.contains(&format!("Undefined filter: {builtin}")),
+                    "{program:?} failed with an unexpected error: {error}"
+                ),
+                other => panic!("{program:?} should fail to compile, got {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -299,7 +332,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "eval")]
     #[background_shutdown_tokio_test]
     #[timeout(std::time::Duration::from_secs(1))]
     async fn test_jq_evaluation_true() {
@@ -319,7 +351,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "eval")]
     #[background_shutdown_tokio_test]
     #[timeout(std::time::Duration::from_secs(1))]
     async fn test_jq_evaluation_false() {
@@ -347,7 +378,6 @@ mod tests {
     /// The thread is held until this test lets go, and the evaluation is checked to be pending
     /// past twice its limit first, so the test cannot pass by the evaluation sneaking in before
     /// the thread was taken.
-    #[cfg(feature = "eval")]
     #[test]
     fn a_wait_for_a_blocking_thread_is_not_the_programs_time() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -385,7 +415,6 @@ mod tests {
         });
     }
 
-    #[cfg(feature = "eval")]
     #[background_shutdown_tokio_test]
     #[timeout(std::time::Duration::from_secs(10))]
     async fn test_jq_evaluation_timeout() {

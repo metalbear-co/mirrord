@@ -8,6 +8,287 @@ This project uses [*towncrier*](https://towncrier.readthedocs.io/) and the chang
 
 <!-- towncrier release notes start -->
 
+## [3.296.0](https://github.com/metalbear-co/mirrord/tree/3.296.0) - 2026-12-09
+
+
+### Security
+
+- Stopped `MIRRORD_CI_API_KEY` from leaking into logs.
+
+
+### Added
+
+- Experimental: `mirrord up --output json --no-ui` prints every line as one
+  JSON event for IDEs: each service's output, progress, debug holds and end,
+  and the run's error last. Without the flag, the output doesn't change.
+
+
+### Changed
+
+- The `agent.json_log` option now defaults to `true`.
+
+## [3.295.0](https://github.com/metalbear-co/mirrord/tree/3.295.0) - 2026-12-08
+
+
+### Added
+
+- A `mirrord up` service with a serverless target can set `target.tag_filter`
+  or `target.jq_filter` to run one local process for every task whose AWS Batch
+  job tags match. Each process starts with its task's environment, and with the
+  task's arguments appended to `run.command`, and it stops when its task ends.
+  A process that exits doesn't stop the other services. These services need the
+  operator, through `operator: true` in the up file or the global config, or
+  through an operator login. They run with `type: exec`, and can't be named by
+  `--debug`. Requires an operator that supports selecting serverless tasks by
+  AWS Batch job tags.
+- A session keeps waiting for a database branch while the operator builds or
+  pulls the copy-on-write snapshot it starts from, instead of giving up after
+  `creation_timeout_secs`. When it does give up on a branch, it shows what the
+  operator says the branch still waits for.
+- A task-driven `mirrord up` service can set `replace_task: true` to replace
+  the AWS Batch jobs it matches with local processes: a matching job that turns
+  on `MIRRORD_REMOTE_ADMISSION` doesn't run its own code, and ends with the
+  exit code of the local process started for it, `128` plus the signal's number
+  when a signal killed it, or `214` when the session was lost first, which
+  includes stopping `mirrord up`. `replace_task` needs `target.tag_filter` or
+  `target.jq_filter`. Requires an operator that supports replacing serverless
+  tasks.
+- Added DB branch `migrations` per service in `mirrord-up.yaml` and in
+  `feature.db_branches: { "entries": ..., "migrations": ... }`, where `copy` is
+  now optional.
+- Added `mirrord whoami -o json` and an expired-login error code.
+- Experimental: `mirrord up --debug <service>` also holds each .NET program the
+  service starts, such as the app under `dotnet run`, before any of its .NET
+  code runs, until an IDE attaches its debugger and releases it. This needs
+  .NET 5 or later. Every session, debugged or not, now also leaves the target's
+  .NET diagnostic-port variables out of the local program's environment:
+  `DOTNET_DiagnosticPorts`, `COMPlus_DiagnosticPorts` and both spellings of
+  `DefaultDiagnosticPortSuspend`. They name sockets inside the pod, and one
+  that says `suspend` could keep a local .NET program paused. A value you set
+  locally, in an env file or in `env.override` still applies.
+- Show a held Temporal task queue in `mirrord queues status` and the TUI, and
+  warn about it at session start (requires operator 3.243.0).
+- `mirrord up` run with `MIRRORD_PROGRESS_MODE=json` now reports every
+  service's startup progress as JSON lines too, so an IDE reads each service's
+  steps the way it reads them from `mirrord exec`.
+- mirrord preview commands work through an SSO login
+
+
+### Changed
+
+- A session without migrations that reuses a DB branch with migrations warns
+  when the branch's last migrations failed or are still running, instead of
+  saying they were applied.
+- On macOS, mirrord no longer patches `/usr/sbin/networksetup`,
+  `/usr/bin/pbcopy`, `/usr/bin/pbpaste`, `/usr/bin/codesign`,
+  `/usr/sbin/kextstat`, `/usr/bin/kmutil` and `/usr/bin/profiles` by default.
+  They are added to the default `skip_sip` list.
+- With a multi-cluster mirrord Operator, the primary cluster's operator retries
+  the connects it makes for your session to each cluster's operator as your
+  `startup_retry` config says, within limits of its own. This needs an operator
+  release that reads the setting.
+
+
+### Fixed
+
+- Fixed `mirrord up --debug` on Windows ending a native program about a second
+  after Visual Studio's debugger attached to it, with `expected one suspension
+  before resume, got 2`.
+- New DB branch migrations no longer keep the previous set's fields.
+- On macOS, `mirrord exec` waits at most 15 seconds for an answer to the
+  Rosetta fallback report prompt, then continues without sending the report.
+  Sessions that use the mirrord operator don't show the prompt. `mirrord
+  diagnose sip-report` still sends the report at any time.
+- Sessions sharing a ready DB branch each wait for their own migrations.
+- Suggest checking Kubernetes RBAC permissions when mirrord cannot find the
+  operator.
+- The description of the preview session's `status.shareHost` field now says
+  that the operator gives a preview a share host whatever its HTTP filter, as
+  it has since operator `3.198.0`, instead of saying that a preview with a
+  custom HTTP filter gets none.
+- `mirrord preview up` and `mirrord preview sync` refuse services that ask for
+  one shared DB branch with different copy modes, before replacing any preview.
+- `mirrord up` applies the global `operator` setting to its services before it
+  checks them, as their sessions do. A service that sets no `operator` of its
+  own no longer counts the operator as optional when the global config requires
+  it, and no longer uses it when the global config turns it off.
+- `mirrord up` keeps each service on the kube context that is current when it
+  starts, so switching the current context while it runs no longer moves
+  reconnects, or sessions started later, to another cluster.
+
+## [3.294.0](https://github.com/metalbear-co/mirrord/tree/3.294.0) - 2026-12-03
+
+
+### Added
+
+- Added `target.tag_filter` and `target.jq_filter`, which select the task a
+  serverless session attaches to by the tags of its AWS Batch job: a map of tag
+  names to regexes, a jq program run on the tags, or both. mirrord waits for a
+  matching task when none runs yet, and keeps the whole session on the task it
+  attached to, so the session ends when that task ends. The filters need
+  `operator: true` and an operator with serverless task selection.
+- mirrord ui works while logged in to an operator through SSO
+- mirrord up runs its services through an SSO login.
+
+
+### Changed
+
+- The configuration reference lists `session_id` among the fields a `jq_filter`
+  sees on an Azure Service Bus message, which the operator provides from
+  3.241.0.
+
+
+### Fixed
+
+- Pin Frida crates version to 0.17.1.
+- `mirrord operator session stop` now uses the CI API key from
+  `MIRRORD_CI_API_KEY` when it is set, instead of signing in with ordinary user
+  credentials.
+- `mirrord port-forward` now uses the CI API key from `MIRRORD_CI_API_KEY` when
+  it is set, instead of signing in with ordinary user credentials.
+- mirrord's k8s client now honors `NO_PROXY`, `HTTP_PROXY` and `ALL_PROXY`.
+  `use_proxy: false` now also clears `ALL_PROXY`.
+
+## [3.293.0](https://github.com/metalbear-co/mirrord/tree/3.293.0) - 2026-12-02
+
+
+### Added
+
+- Added `mirrord replay`, which lists the HTTP requests that a local session
+  received and sends them to your application again.
+- Added a Replay tab to the session view of `mirrord ui`, which lists the HTTP
+  requests of a local session and sends them to your application again.
+- Added a `mirrord-replay` skill to `mirrord mcp`, which tells AI agents how to
+  replay a request that a session received.
+- `mirrord subscribe` takes `-n/--namespace` to stream the events of one
+  namespace, and `-A/--all-namespaces` to stream the events of every namespace.
+  The Events tab of `mirrord ui` gains a namespace picker, which starts at
+  every namespace, and two columns that show each event's namespace and target.
+
+
+### Changed
+
+- On Linux, `experimental.hook_libc_syscall` is now enabled by default for all
+  users.
+- On Linux, `experimental.old_glibc_support` is now enabled by default for all
+  users.
+- `mirrord mcp` now tells the agent to write a new config as a
+  `mirrord-up.yaml`, even for one service, and a `mirrord.json` only for the VS
+  Code or IntelliJ extension, `mirrord exec`, or an existing `mirrord.json`.
+- `mirrord subscribe` now streams the events of one namespace by default, with
+  or without `--key`: the one given with `-n/--namespace`, else
+  `target.namespace` from the mirrord config, else the kubeconfig's default
+  namespace. Pass `-A/--all-namespaces` to stream the events of every
+  namespace, as before.
+
+
+### Fixed
+
+- A serverless target path can pin an ECS task by its task ARN, the default
+  replica id, as in
+  `serverless/orders/container/arn:aws:ecs:us-east-1:123456789012:task/my-cluster/0123abcd`.
+  The ARN contains `/`, so mirrord rejected such a path, or before 3.291.2 kept
+  only the part of the ARN before its first `/`.
+- Fixed concurrent `mirrord ci start` and `mirrord ci container` sessions
+  waiting on each other, and on a `mirrord ci stop` that was stopping another
+  session, and failing when that wait took longer than 5 seconds. Each session
+  now keeps its state in its own directory, `mirrord-ci/<id>/` in the temporary
+  directory, and `mirrord ci stop` skips a session that another mirrord process
+  is using and warns about it instead of failing. When `mirrord ci stop` can't
+  stop something, its error now lists each process, process group and container
+  that it left running. `mirrord ci stop` doesn't stop sessions that an older
+  mirrord version started.
+- Fixed preview environments ignoring generic database branches: the preview
+  pod now connects to the branch instead of the source database, as a local
+  session does. On an operator that can't carry generic branches in previews, a
+  generic branch you configure is refused before anything changes, and the
+  generic branches that `mirrord preview up` and `mirrord preview sync` add by
+  default are skipped with a warning. The `DB BRANCHES` count on a preview card
+  in `mirrord tui` now includes S3, turbopuffer and generic branches, which it
+  used to leave out.
+- The configuration reference's JSON example for a serverless target uses the
+  `serverless` key. It used `service`, which targets a Kubernetes Service.
+
+## [3.292.0](https://github.com/metalbear-co/mirrord/tree/3.292.0) - 2026-11-26
+
+
+### Added
+
+- Added `mirrord login --url`, `mirrord logout` and `mirrord whoami` for
+  operator SSO logins.
+- Added `mirrord preview wake`, which wakes every preview environment under a
+  key and waits until each one's pods are ready. It finds the key and kube
+  contexts the way `mirrord preview down` does, keeps the previews from idling
+  while it runs, and also wakes a multi-cluster preview's replicas. `--timeout`
+  sets how long to wait, by default the longest wake timeout of the previews,
+  and `--no-wait` returns once the operator has started waking every preview,
+  failing at `--timeout` if it never starts. A preview paused by a `mirrord
+  exec` session is skipped with a warning. Requires an operator that supports
+  waking previews.
+- Preview environments scale like their target with `feature.preview.autoscale`
+  and `preview.autoscale` in `mirrord-up.yaml`.
+- Run mirrord sessions and operator commands through an SSO login.
+- mirrord ls lists namespaces and targets through an SSO login.
+
+
+### Fixed
+
+- Fixed the agent failing with `EACCES` to open files behind symlinks
+  restricted by `fs.protected_symlinks`, such as a projected service account
+  token. [#5357](https://github.com/metalbear-co/mirrord/issues/5357)
+- Fixed database branch updates being rejected with "only `migrations` can
+  change after a branch is created" on Kubernetes 1.31 to 1.33 when a branch
+  option was unset.
+- `mirrord preview start`, `mirrord preview up` and `mirrord preview sync` no
+  longer crash when given a very large `--timeout` or
+  `feature.preview.creation_timeout_secs`; such a timeout now just waits for a
+  very long time.
+- `mirrord up` without a terminal, as IDEs run it, no longer hangs when a
+  service's target can't be inferred. It fails at once and names the service,
+  instead of waiting on a prompt nobody can answer.
+
+## [3.291.2](https://github.com/metalbear-co/mirrord/tree/3.291.2) - 2026-11-25
+
+
+### Fixed
+
+- Fixed target paths with extra segments after the container name, such as
+  `pod/foo/container/bar/baz`, being accepted with the extra segments dropped
+  instead of rejected as invalid.
+  [#5277](https://github.com/metalbear-co/mirrord/issues/5277)
+- Fixed an agent that removed the iptables rules of another agent for the same
+  target container. Now an agent fails to start while another agent runs for
+  the same target container.
+
+## [3.291.1](https://github.com/metalbear-co/mirrord/tree/3.291.1) - 2026-11-24
+
+
+### Security
+
+- User-supplied jq filters can no longer call `env`, `halt`, or `halt_error`. A
+  filter that calls one of these now fails with an `Undefined filter` error.
+
+
+### Fixed
+
+- Outgoing unix socket connections now reach sockets whose path in the target
+  is too long for a socket address. In ephemeral mode, their paths now resolve
+  in the target container's filesystem rather than the agent's. The
+  `trustRoots` directories of a TLS steal config now load certificates that are
+  absolute symlinks in the target, as most of `/etc/ssl/certs` is. The agent's
+  DNS resolution now reads the target's `/etc/resolv.conf` and `/etc/hosts`
+  when they're absolute symlinks, instead of the agent's files. Remote file
+  operations relative to an open directory, with a path that leaves it such as
+  `../file`, now resolve from where the directory is after it's renamed, rather
+  than from its old path.
+- The agent now resolves the paths of remote file operations and outgoing unix
+  socket connections strictly inside the target container's filesystem. Remote
+  file operations no longer follow the magic links of `/proc` in any mode,
+  including targetless, so reading a path such as `/proc/self/exe` or
+  `/dev/stdin` remotely fails. A remote read now returns at most 1 MiB at a
+  time, and a `feature.fs.readonly_file_buffer` larger than 1 MiB buffers only
+  1 MiB.
+
 ## [3.291.0](https://github.com/metalbear-co/mirrord/tree/3.291.0) - 2026-11-23
 
 

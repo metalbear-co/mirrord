@@ -25,7 +25,7 @@ These conflicts and more are resolved by the mirrord Operator, available in the 
 
 ## What capabilities does mirrord have to allow concurrent usage of the same cluster?
 
-![Using clusters concurrently with mirrord](../.gitbook/assets/shared-cluster.png)
+![Using clusters concurrently with mirrord](../.gitbook/assets/shared-cluster.svg)
 
 ### 1. Concurrently debug the same HTTP server with HTTP filters
 
@@ -35,7 +35,7 @@ mirrord's HTTP filters let users only steal a subset of the incoming traffic to 
 
 ### 2. Concurrently debug the same queue-based service with queue splitting
 
-mirrord's queue splitting feature lets users only steal a subset of the messages from a queue. By configuring mirrord to only steal messages with specific properties, users can debug the same queue-based service concurrently without affecting each other. [Learn more about queue splitting](queue-splitting.md).
+mirrord's queue splitting feature lets users only steal a subset of the messages from a queue. By configuring mirrord to only steal messages with specific properties, users can debug the same queue-based service concurrently without taking each other's messages. [Learn more about queue splitting](queue-splitting.md).
 
 ### 3. Prevent unwanted behavior with mirrord Policies
 

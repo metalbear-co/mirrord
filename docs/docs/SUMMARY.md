@@ -6,6 +6,7 @@
 
 * [What is mirrord?](getting-started/what-is-mirrord.md)
 * [Quick Start](getting-started/quick-start.md)
+  * [Use mirrord in your IDE](getting-started/use-mirrord-in-your-ide.md)
   * [Install mirrord](getting-started/install-mirrord.md)
   * [Onboarding Wizard](getting-started/onboarding-wizard.md)
   * [Starting your first session](getting-started/first-session.md)
@@ -28,9 +29,16 @@
   * [mirrord MCP Server](using-mirrord-with-ai/mcp-server.md)
   * [Agent Skills for mirrord](using-mirrord-with-ai/ai-skills-plugin.md)
   * [Test Claude Code Changes Against Staging](using-mirrord-with-ai/claude-code.md)
+  * [Test Claude Ship Pull Requests Against Staging](using-mirrord-with-ai/claude-ship.md)
   * [Configure AI Agents to Use mirrord](using-mirrord-with-ai/the-meta-prompt.md)
   * [Agent-Started Trials](using-mirrord-with-ai/agent-started-trials.md)
   * [Using mirrord with Cloud Agents](using-mirrord-with-ai/cloud-agents.md)
+  * [Test Devin Changes Against Staging](using-mirrord-with-ai/devin.md)
+  * [Test Factory Droid Changes Against Staging](using-mirrord-with-ai/factory.md)
+  * [Run AI Sandbox Code Against Staging](using-mirrord-with-ai/sandboxes.md)
+    * [Test E2B Sandbox Code Against Staging](using-mirrord-with-ai/e2b.md)
+    * [Test Modal Sandbox Code Against Staging](using-mirrord-with-ai/modal.md)
+    * [Test Daytona Sandbox Code Against Staging](using-mirrord-with-ai/daytona.md)
 
 ## Using mirrord
 
@@ -61,11 +69,14 @@
     * [Connecting ECS to the Operator](using-mirrord/beyond-kubernetes/ecs-operator-hosted.md)
     * [Connecting ECS to MetalBear Cloud](using-mirrord/beyond-kubernetes/ecs-metalbear-cloud.md)
     * [ECS Sample App](using-mirrord/beyond-kubernetes/ecs-sample-app.md)
+  * [AWS Batch](using-mirrord/beyond-kubernetes/aws-batch.md)
   * [Cloudflare Containers](using-mirrord/beyond-kubernetes/cloudflare-containers.md)
 * [Multiple concurrent sessions (mirrord up)](using-mirrord/multiple-concurrent-sessions.md)
 * [Targeting Pods by Label](using-mirrord/targeting-pods-by-label.md)
 * [Local UI](using-mirrord/local-ui.md)
 * [Subscribing to Events](using-mirrord/subscribe.md)
+* [Replaying Requests](using-mirrord/replay.md)
+* [Logging in with SSO](using-mirrord/sso-login.md)
 
 ## Sharing the Cluster
 
@@ -108,6 +119,17 @@
     * [Schema Migrations](sharing-the-cluster/db-branching/migrations.md)
     * [Branch Management](sharing-the-cluster/db-branching/management.md)
 
+## Tutorials
+
+* [Queue and Workflow Tutorials](tutorials/queues/README.md "Queues and Workflows")
+  * [How to Test Temporal Workers in Kubernetes with Queue Splitting](tutorials/queues/how-to-test-temporal-workers.md "Temporal")
+  * [How to Test RabbitMQ Consumers in Kubernetes with Queue Splitting](tutorials/queues/how-to-test-rabbitmq-consumers.md "RabbitMQ")
+  * [How to Test GCP Pub/Sub Consumers in Kubernetes with Queue Splitting](tutorials/queues/how-to-test-gcp-pubsub-consumers.md "Google Cloud Pub/Sub")
+  * [How to Test Redis Pub/Sub Consumers in Kubernetes with Queue Splitting](tutorials/queues/how-to-test-redis-pubsub-consumers.md "Redis Pub/Sub")
+  * [How to Test NATS Consumers in Kubernetes with Queue Splitting](tutorials/queues/how-to-test-nats-consumers.md "NATS")
+  * [How to Test Azure Service Bus Consumers in Kubernetes with Queue Splitting](tutorials/queues/how-to-test-azure-service-bus-consumers.md "Azure Service Bus")
+  * [How to Test BullMQ Workers in Kubernetes with Queue Splitting](tutorials/queues/how-to-test-bullmq-workers.md "BullMQ")
+
 ## Managing mirrord
 
 * [Single Sign-On](managing-mirrord/sso.md)
@@ -122,6 +144,7 @@
 * [Scalability](managing-mirrord/scalability.md)
 * [Node Upgrades and Scale-Down](managing-mirrord/node-upgrades.md)
 * [Licensing](managing-mirrord/licensing.md)
+* [Air-gapped Clusters](managing-mirrord/air-gapped.md)
 * [License Server](managing-mirrord/license-server.md)
 * [Versioning](managing-mirrord/versioning.md)
 * [Jira Integration](managing-mirrord/jira-integration.md)

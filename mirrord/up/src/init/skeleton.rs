@@ -221,6 +221,7 @@ impl PickedService {
                 let target = SpecifiedTarget {
                     path: Some(target),
                     namespace,
+                    ..Default::default()
                 };
                 (target.into(), http_filter, self.ignore_ports.clone())
             }
@@ -248,7 +249,10 @@ impl PickedService {
             },
             context: None,
             config_patch: None,
+            migrations: None,
+            replace_task: false,
             sync: None,
+            preview: None,
         })
     }
 }

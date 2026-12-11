@@ -2,6 +2,7 @@ use std::{
     fmt::{self, Debug},
     io,
     sync::Arc,
+    time::Duration,
 };
 
 use actix_codec::Framed;
@@ -10,7 +11,7 @@ use mirrord_protocol::{ClientMessage, DaemonMessage, MeasuredDaemonCodec};
 use mirrord_protocol_io::{Agent, Connection};
 use mirrord_tls_util::{GetSanError, HasSubjectAlternateNames};
 use thiserror::Error;
-use tokio::net::TcpStream;
+use tokio::{net::TcpStream, time::Instant};
 use tokio_rustls::{
     TlsConnector,
     client::TlsStream,
@@ -86,6 +87,10 @@ pub(crate) enum TlsSetupError {
 pub struct ClientConnection {
     framed: ConnectionFramed,
     client_id: ClientId,
+    /// The longest time the client may send nothing, set by [`Self::with_idle_timeout`].
+    idle_timeout: Option<Duration>,
+    /// When the client last sent a message, or when the connection was made.
+    last_received: Instant,
 }
 
 impl ClientConnection {
@@ -121,7 +126,12 @@ impl ClientConnection {
             None => ConnectionFramed::Tcp(Framed::new(stream, MeasuredDaemonCodec::default())),
         };
 
-        Ok(Self { framed, client_id })
+        Ok(Self {
+            framed,
+            client_id,
+            idle_timeout: None,
+            last_received: Instant::now(),
+        })
     }
 
     /// Wraps a protocol connection that is already backconnected to the client.
@@ -130,7 +140,16 @@ impl ClientConnection {
         Self {
             framed: ConnectionFramed::ProtocolConnection(connection),
             client_id,
+            idle_timeout: None,
+            last_received: Instant::now(),
         }
+    }
+
+    /// Makes [`Self::receive`] fail with [`io::ErrorKind::TimedOut`] once the client has sent
+    /// nothing for `timeout`. Only messages from the client count, not the ones sent to it.
+    pub(crate) fn with_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.idle_timeout = Some(timeout);
+        self
     }
 
     /// Sends a [`DaemonMessage`] to the client.
@@ -168,13 +187,33 @@ impl ClientConnection {
     /// own receive channel, and they are counted only once this returns them.
     #[tracing::instrument(level = "trace", err)]
     pub async fn receive(&mut self) -> io::Result<Option<Buffered<ClientMessage>>> {
-        let message = match &mut self.framed {
-            ConnectionFramed::Tcp(framed) => framed.try_next().await?.map(Buffered::from_measured),
-            ConnectionFramed::Tls(framed) => framed.try_next().await?.map(Buffered::from_measured),
-            ConnectionFramed::ProtocolConnection(connection) => {
-                connection.recv().await.map(Buffered::new)
-            }
+        let framed = &mut self.framed;
+        let message = async {
+            io::Result::Ok(match framed {
+                ConnectionFramed::Tcp(framed) => {
+                    framed.try_next().await?.map(Buffered::from_measured)
+                }
+                ConnectionFramed::Tls(framed) => {
+                    framed.try_next().await?.map(Buffered::from_measured)
+                }
+                ConnectionFramed::ProtocolConnection(connection) => {
+                    connection.recv().await.map(Buffered::new)
+                }
+            })
         };
+
+        let message = match self.idle_timeout {
+            Some(timeout) => tokio::time::timeout_at(self.last_received + timeout, message)
+                .await
+                .map_err(|_| {
+                    io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("the client sent nothing for {timeout:?}"),
+                    )
+                })??,
+            None => message.await?,
+        };
+        self.last_received = Instant::now();
 
         Ok(message)
     }
@@ -382,5 +421,26 @@ mod test {
 
         drop(received);
         assert_eq!(client_file_bytes.get(), client_baseline);
+    }
+
+    /// A connection with an idle timeout fails once the client has sent nothing for that long.
+    /// Every message from the client starts the count again.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_sends_nothing_for_the_idle_timeout_is_dropped() {
+        let (connection, client, _output) = Connection::<Agent>::dummy();
+        let mut connection = ClientConnection::from_protocol_connection(connection, 0)
+            .with_idle_timeout(Duration::from_secs(30));
+
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        client.send(ClientMessage::Ping).await.unwrap();
+        assert_eq!(
+            *connection.receive().await.unwrap().unwrap(),
+            ClientMessage::Ping
+        );
+
+        let start = Instant::now();
+        let error = connection.receive().await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(start.elapsed(), Duration::from_secs(30));
     }
 }
