@@ -662,7 +662,8 @@ impl OutgoingSelector {
         // https://github.com/metalbear-co/mirrord/issues/2389 fixed and I don't have time to
         // fully understand or refactor, and the logic is sound (if it's loopback, just connect to
         // it)
-        if address.ip().is_loopback() {
+        // `to_canonical`: `::ffff:127.0.0.1` is loopback as well.
+        if address.ip().to_canonical().is_loopback() {
             return Ok(address);
         }
 
@@ -741,7 +742,11 @@ impl ProtocolAndAddressFilterExt for ProtocolAndAddressFilter {
             return Ok(false);
         }
 
-        let family = if address.is_ipv4() { AF_INET } else { AF_INET6 };
+        // A dual-stack socket (an IPv6 socket that also reaches IPv4 peers, like the JVM's) connects
+        // to `a.b.c.d` through its IPv4-mapped address `::ffff:a.b.c.d`. Filters match the IPv4
+        // address it stands for, so `127.0.0.1` or `localhost` keeps that connection local too.
+        let ip = address.ip().to_canonical();
+        let family = if ip.is_ipv4() { AF_INET } else { AF_INET6 };
 
         let addr_protocol = if matches!(protocol, NetProtocol::Stream) {
             SOCK_STREAM
@@ -791,12 +796,16 @@ impl ProtocolAndAddressFilterExt for ProtocolAndAddressFilter {
                     }
                 };
 
-                Ok(resolved_ips.into_iter().any(|ip| ip == address.ip()))
+                Ok(resolved_ips
+                    .into_iter()
+                    .any(|resolved| resolved.to_canonical() == ip))
             }
             AddressFilter::Socket(addr) => {
-                Ok(addr.ip().is_unspecified() || addr.ip() == address.ip())
+                Ok(addr.ip().is_unspecified() || addr.ip().to_canonical() == ip)
             }
-            AddressFilter::Subnet(net, _) => Ok(net.contains(&address.ip())),
+            // The address as given too, so that an IPv6 subnet like `[::ffff:0:0]/96` still
+            // matches the mapped addresses it covers.
+            AddressFilter::Subnet(net, _) => Ok(net.contains(&ip) || net.contains(&address.ip())),
             AddressFilter::Port(..) => Ok(true),
         }
     }
@@ -805,6 +814,7 @@ impl ProtocolAndAddressFilterExt for ProtocolAndAddressFilter {
 #[cfg(test)]
 mod outgoing_selector_tests {
     use mirrord_config::util::VecOrSingle;
+    use rstest::rstest;
 
     use super::*;
 
@@ -815,6 +825,86 @@ mod outgoing_selector_tests {
             filter: Some(OutgoingFilterConfig::Remote(filters)),
             ..Default::default()
         }
+    }
+
+    /// A filter list of one entry, as `feature.network.outgoing.filter` takes it.
+    #[derive(Debug, Clone, Copy)]
+    enum Filter {
+        Local(&'static str),
+        Remote(&'static str),
+    }
+
+    impl Filter {
+        fn config(self) -> OutgoingConfig {
+            let filter = match self {
+                Self::Local(entry) => {
+                    OutgoingFilterConfig::Local(VecOrSingle::Single(entry.to_owned()))
+                }
+                Self::Remote(entry) => {
+                    OutgoingFilterConfig::Remote(VecOrSingle::Single(entry.to_owned()))
+                }
+            };
+            OutgoingConfig {
+                tcp: true,
+                udp: true,
+                filter: Some(filter),
+                ..Default::default()
+            }
+        }
+    }
+
+    /// Where [`OutgoingSelector::get_connection_through`] sends a connection.
+    #[derive(Debug, PartialEq)]
+    enum Route {
+        Local,
+        Remote,
+    }
+
+    /// A dual-stack socket connects to an IPv4 peer through its IPv4-mapped address, and the
+    /// filter treats that address as the IPv4 address it stands for.
+    #[rstest]
+    // The address of the filter.
+    #[case::local_ip(Filter::Local("127.0.0.1"), "[::ffff:127.0.0.1]:5432", Route::Local)]
+    // The address and port of the filter.
+    #[case::local_ip_and_port(
+        Filter::Local("127.0.0.1:5432"),
+        "[::ffff:127.0.0.1]:5432",
+        Route::Local
+    )]
+    // An address in the filter's subnet.
+    #[case::local_subnet(Filter::Local("127.0.0.0/8"), "[::ffff:127.0.0.1]:5432", Route::Local)]
+    // The address of a remote filter goes remote, like its IPv4 form.
+    #[case::remote_ip(Filter::Remote("127.0.0.1"), "[::ffff:127.0.0.1]:5432", Route::Remote)]
+    // Another IPv4 address doesn't match.
+    #[case::local_other_ip(Filter::Local("127.0.0.1"), "[::ffff:10.0.0.1]:5432", Route::Remote)]
+    // An IPv6 subnet that covers the mapped addresses still matches them.
+    #[case::local_mapped_subnet(
+        Filter::Local("[::ffff:0:0]/96"),
+        "[::ffff:127.0.0.1]:5432",
+        Route::Local
+    )]
+    fn an_ipv4_mapped_address_matches_like_its_ipv4_address(
+        #[case] filter: Filter,
+        #[case] address: SocketAddr,
+        #[case] expected: Route,
+    ) {
+        let selector = OutgoingSelector::new(&filter.config()).expect("the filter is valid");
+
+        let through = selector
+            .get_connection_through(address, NetProtocol::Stream)
+            .expect("an IP filter needs no DNS, so matching can't fail");
+
+        let route = match through {
+            ConnectionThrough::Local(connect_to) => {
+                assert_eq!(
+                    connect_to, address,
+                    "a dual-stack socket must connect to the mapped address it asked for"
+                );
+                Route::Local
+            }
+            ConnectionThrough::Remote(_) => Route::Remote,
+        };
+        assert_eq!(route, expected, "{address} through {filter:?}");
     }
 
     /// The setup error names the filter that does not parse.
