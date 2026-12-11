@@ -30,6 +30,17 @@ MIRRORD_LOG=mirrord=trace MIRRORD_PROGRESS_MODE=off MIRRORD_LAYER_LOG_PATH=/tmp/
 `MIRRORD_LAYER_LOG_PATH` requires mirrord `3.188.0` or later. On Windows, `mirrord exec` from `3.245.0` on also writes a crash record and memory dump to this directory. When it is not set, a Windows `mirrord exec` run logs to a per-session folder under `%TEMP%\mirrord`, removed after a clean exit and kept after a crash. Sessions started from an IDE do not create that folder: set `MIRRORD_LAYER_LOG_PATH` in the run configuration to get layer log files.
 {% endhint %}
 
+### Layer logs on Windows
+
+From mirrord `3.297.0` on, the Windows layer never writes to your application's stdout or stderr, so an application that reads a child's output sees only what the child wrote. Each process logs to its own file, named `mirrord-layer_<timestamp>_<process>_pid<pid>_s<session>_l<launch>`, and the CLI shows the layer's lines for you on its own stderr:
+
+- **Always:** notices meant for you, such as a port your application listens on that the target doesn't declare, or a crash.
+- **With `MIRRORD_LOG` set:** every line the layer logs.
+
+Each line starts with the process it came from, as `<process>[<pid>]`, followed by the line as the layer logged it, time included. `mirrord exec` and IDE runs show them on mirrord's stderr; `mirrord up` shows them with each service's output.
+
+The files go to `MIRRORD_LAYER_LOG_PATH` when it's set, otherwise to the session folder described above, and to `%TEMP%\mirrord\unsessioned` for a process outside any session. `MIRRORD_LOG` adds to the files' default level of `mirrord=info`, unless it sets a level for `mirrord` itself or for every target.
+
 ## Internal proxy
 
 The internal proxy runs on your machine and relays traffic between the layer and the agent. It always writes to a file. By default the file lives in your temporary directory and is named `mirrord-intproxy-<timestamp>-<random>.log`.

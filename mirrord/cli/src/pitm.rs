@@ -45,9 +45,12 @@ use mirrord_layer_lib::process::windows::{
     injection::{InjectionMethod, MIRRORD_INJECTION_METHOD_ENV},
 };
 use mirrord_progress::NullProgress;
+use mirrord_utils_win::layer_log::prune_unsessioned;
 use serde::Deserialize;
 
-use crate::{CliResult, config::PitmArgs, error::CliError, extract::extract_library};
+use crate::{
+    CliResult, config::PitmArgs, error::CliError, extract::extract_library, layer_relay::LayerRelay,
+};
 
 /// Name of the env var the plugin uses to ferry the child environment
 /// into `pitm` without polluting `pitm`'s own process environment.
@@ -124,11 +127,15 @@ pub(crate) fn run_as_java_launcher() -> Option<miette::Result<()>> {
     Some(pitm_command(args).map_err(Into::into))
 }
 
-/// `pitm` runs silently on the happy path: the plugin expects the child
+/// `pitm` runs quietly on the happy path: the plugin expects the child
 /// process's stdout/stderr to pass through verbatim, and any extra
 /// chatter from `mirrord` itself would leak into the IDE's run console.
 /// Errors still surface through the usual [`CliError`] path, so a real
 /// failure is never hidden.
+///
+/// The one addition is the layer's own lines, which never reach the
+/// child's stdio on Windows: its notices always, and the rest only with
+/// `MIRRORD_LOG` set, on `pitm`'s stderr, as `mirrord exec` shows them.
 pub(crate) fn pitm_command(args: PitmArgs) -> CliResult<()> {
     let (exe, extra_args) = args.command.split_first().ok_or(CliError::PitmMissingExe)?;
 
@@ -142,6 +149,8 @@ pub(crate) fn pitm_command(args: PitmArgs) -> CliResult<()> {
     // A build-specific file name prevents a newer CLI from reusing a stale layer left by an
     // older `pitm` invocation.
     let lib_path = extract_library(None, &NullProgress, true)?;
+    // No session cleans the unsessioned folder, where processes outside any session log.
+    prune_unsessioned();
     let child = child_environment(
         WindowsEnv::inherited(),
         child_env,
@@ -151,7 +160,10 @@ pub(crate) fn pitm_command(args: PitmArgs) -> CliResult<()> {
 
     let command_line = build_command_line(exe, extra_args);
 
-    let managed = LayerManagedProcess::execute(
+    // Like `exec`: the layer writes only to its log, and the IDE shows this process's stderr.
+    let relay = LayerRelay::start_for(&child.environment);
+
+    let exited = LayerManagedProcess::execute(
         Some(exe.to_owned()),
         command_line,
         None,
@@ -165,11 +177,13 @@ pub(crate) fn pitm_command(args: PitmArgs) -> CliResult<()> {
         false,
         None::<NullProgress>,
     )
-    .map_err(|e| CliError::PitmExecuteFailed(exe.to_owned(), e.to_string()))?;
+    .and_then(|managed| managed.wait_until_exit())
+    .map_err(|e| CliError::PitmExecuteFailed(exe.to_owned(), e.to_string()));
 
-    let exit_code = managed
-        .wait_until_exit()
-        .map_err(|e| CliError::PitmExecuteFailed(exe.to_owned(), e.to_string()))?;
+    if let Some(relay) = relay {
+        relay.drain();
+    }
+    let exit_code = exited?;
 
     std::process::exit(exit_code as i32);
 }
