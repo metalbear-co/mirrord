@@ -4,7 +4,6 @@
 //! session's owner in the `share` field of the session's `sessions` view (`Session::share` in the
 //! `crd` module), where the CLI reads the URL before it starts the application, to print it.
 
-#[cfg(feature = "client")]
 use std::ops::Not;
 
 use serde::{Deserialize, Serialize};
@@ -36,7 +35,6 @@ pub struct LocalShareRequest {
     pub http_filter_ports: Option<Vec<u16>>,
 }
 
-#[cfg(feature = "client")]
 impl LocalShareRequest {
     /// The request of a session started with `share`, or `None` for any other session.
     pub fn from_config(config: &mirrord_config::LayerConfig) -> Option<Self> {
