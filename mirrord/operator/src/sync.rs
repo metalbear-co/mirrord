@@ -24,11 +24,18 @@ mod tests;
 /// The version of the protocol, which the sidecar sends after [`SYNC_HELLO`].
 pub const SYNC_PROTOCOL_VERSION: u8 = 1;
 
-/// The first two bytes that a sync sidecar sends on a gateway connection.
+/// The first two bytes that a sync sidecar sends on a gateway connection to its operator's sync hub.
 ///
-/// The DB sidecar sends the length of a branch name there, and no branch name is this long, so the
-/// gateway tells the two kinds of sidecar apart by these bytes.
+/// The DB sidecar sends the length of a branch name there, which the gateway bounds far below
+/// both this and [`FOLLOW_HELLO`], so these two values tell the gateway which kind of sidecar
+/// opened the connection, and a sync sidecar's which of the two jobs.
 pub const SYNC_HELLO: u16 = 0xFFFF;
+
+/// The first two bytes that a sync sidecar sends on a gateway connection that follows the pod of
+/// the Default cluster, when the preview runs in more than one cluster. The gateway splices the
+/// connection to that pod's sidecar, which pushes its code to this one over it (see
+/// [`SyncFrame::CommitAs`]). The version byte of [`SYNC_HELLO`] follows it too.
+pub const FOLLOW_HELLO: u16 = 0xFFFE;
 
 /// The largest encoded frame that either side accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -137,6 +144,12 @@ pub enum SyncFrame {
     /// Sidecar to CLI: every path that the push `push_id` must carry is in a
     /// [`SyncFrame::Want`] before this, so the CLI sends the push.
     WantDone { push_id: u64 },
+
+    /// Sidecar to sidecar: [`SyncFrame::Commit`], which records `generation` as the volume's
+    /// generation instead of the next one. The sidecar of the preview pod on the Default cluster
+    /// of a multi-cluster setup sends it when it pushes its code to the pod of another cluster, so
+    /// that both pods report the same generation for the same code.
+    CommitAs { push_id: u64, generation: u64 },
 }
 
 /// One path of a [`SyncFrame::Manifest`]: the path relative to the entry, as the bytes of

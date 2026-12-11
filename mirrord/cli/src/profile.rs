@@ -3,7 +3,8 @@
 
 use std::{fmt::Display, str::FromStr};
 
-use kube::{Api, client::ClientBuilder};
+use http::StatusCode;
+use kube::Api;
 use miette::Diagnostic;
 use mirrord_config::{
     LayerConfig,
@@ -12,7 +13,7 @@ use mirrord_config::{
 };
 use mirrord_kube::{error::KubeApiError, retry::retry_policy_from_config};
 use mirrord_operator::{
-    client::{NoClientCert, OperatorAccess, OperatorApi},
+    client::{NoClientCert, OperatorAccess, OperatorApi, layered_client},
     crd::{
         MirrordOperatorCrd, NewOperatorFeature, OPERATOR_STATUS_NAME,
         profile::{
@@ -24,7 +25,6 @@ use mirrord_operator::{
 };
 use mirrord_progress::Progress;
 use thiserror::Error;
-use tower::{buffer::BufferLayer, retry::RetryLayer};
 use tracing::Level;
 
 use crate::CliError;
@@ -239,16 +239,10 @@ async fn fetch_profile(
 ) -> Result<ProfileFetchResult, CliError> {
     let (config, access) = OperatorApi::<NoClientCert>::base_client_config(layer_config).await?;
 
-    let client = ClientBuilder::try_from(config)
+    let retry = retry_policy_from_config(&layer_config.startup_retry)
         .map_err(KubeApiError::from)
-        .map_err(fetch_error)?
-        .with_layer(&BufferLayer::new(1024))
-        .with_layer(&RetryLayer::new(
-            retry_policy_from_config(&layer_config.startup_retry)
-                .map_err(KubeApiError::from)
-                .map_err(fetch_error)?,
-        ))
-        .build();
+        .map_err(fetch_error)?;
+    let client = layered_client(config, retry, access.login().is_some()).map_err(fetch_error)?;
 
     let fetched = match access {
         OperatorAccess::Kubeconfig { .. } => match profile_identifier {
@@ -301,7 +295,7 @@ async fn fetch_profile(
         kube::Error::Api(status) if let Some(gate) = PaidFeatureGate::from_status(&status) => {
             CliError::PaidFeatureRequiresPlan { gate }
         }
-        kube::Error::Api(status) if status.code == 404 => {
+        kube::Error::Api(status) if status.code == StatusCode::NOT_FOUND => {
             CliError::ProfileError(ProfileError::ProfileNotFound)
         }
         error => fetch_error(KubeApiError::from(error)),

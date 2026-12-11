@@ -21,9 +21,11 @@ doctest = false
 test = false
 
 [dependencies]
-mirrord-layer-lib = { path = "../../layer-lib" }
+mirrord-layer-lib.workspace = true
 libc.workspace = true
 tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-frida-gum = { workspace = true, features = ["invocation-listener"] }
+frida-gum.workspace = true
+# Not used directly: it pins the Frida core version that frida-gum links, see the workspace `Cargo.toml`.
+frida-gum-sys.workspace = true

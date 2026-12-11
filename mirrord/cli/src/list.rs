@@ -1,6 +1,7 @@
 use std::{ops::Not, sync::LazyLock, time::Instant};
 
 use futures::TryStreamExt;
+use http::StatusCode;
 use k8s_openapi::api::core::v1::Namespace;
 use kube::{
     Api,
@@ -291,27 +292,26 @@ async fn targets_through_operator(
     let listed = Api::<TargetCrd>::namespaced(client.clone(), namespace)
         .list(&ListParams::default())
         .await;
-    let targets = tolerate_forbidden_namespace(listed, rich_output, namespace)
-        .map_err(list_failed)?
-        .into_iter()
-        .filter_map(|crd| crd.spec.target.as_known().ok().cloned())
-        .filter(|target| {
-            let wanted_type = match target_types {
-                Some(types) => types.contains(&TargetType::from(target)),
-                None => true,
-            };
-            // The rich listing is the IDE's picker, which offers these three kinds only.
-            let rich_kind = matches!(
-                target,
-                Target::Deployment(_) | Target::Rollout(_) | Target::Pod(_)
-            );
-            wanted_type && (rich_output.not() || rich_kind)
-        })
-        .map(|target| FoundTarget {
-            path: target.to_string(),
-            available: true,
-        })
-        .collect();
+    let targets = known_targets(
+        tolerate_forbidden_namespace(listed, rich_output, namespace).map_err(list_failed)?,
+    )
+    .filter(|target| {
+        let wanted_type = match target_types {
+            Some(types) => types.contains(&TargetType::from(target)),
+            None => true,
+        };
+        // The rich listing is the IDE's picker, which offers these three kinds only.
+        let rich_kind = matches!(
+            target,
+            Target::Deployment(_) | Target::Rollout(_) | Target::Pod(_)
+        );
+        wanted_type && (rich_output.not() || rich_kind)
+    })
+    .map(|target| FoundTarget {
+        path: target.to_string(),
+        available: true,
+    })
+    .collect();
 
     let namespaces = match namespace_source {
         None => Vec::new(),
@@ -328,6 +328,13 @@ async fn targets_through_operator(
     Ok((targets, namespaces))
 }
 
+/// The targets of `crds`, the operator's listing, that this CLI knows how to target. A target kind
+/// added by a newer operator is left out rather than failing the listing.
+pub(crate) fn known_targets(crds: Vec<TargetCrd>) -> impl Iterator<Item = Target> {
+    crds.into_iter()
+        .filter_map(|crd| crd.spec.target.as_known().ok().cloned())
+}
+
 /// In the rich listing, a `403` on the current namespace yields no targets instead of failing the
 /// command: the IDE's picker still needs the namespaces the user may switch to, and a user bound in
 /// some namespaces only often may not list the one the listing starts in. The plain listing keeps
@@ -339,7 +346,7 @@ fn tolerate_forbidden_namespace(
 ) -> kube::Result<Vec<TargetCrd>> {
     match listed {
         Ok(list) => Ok(list.items),
-        Err(kube::Error::Api(status)) if rich_output && status.code == 403 => {
+        Err(kube::Error::Api(status)) if rich_output && status.code == StatusCode::FORBIDDEN => {
             tracing::warn!(
                 namespace,
                 message = %status.message,
@@ -354,7 +361,10 @@ fn tolerate_forbidden_namespace(
 /// The namespaces the operator says this user may list targets in. On failure, the current
 /// namespace alone: a `403` means the user's role lacks `list` on `namespaces` in the operator's
 /// API group, which the chart's user roles grant from the version that serves the route.
-async fn namespaces_through_operator_route(client: &kube::Client, namespace: &str) -> Vec<String> {
+pub(crate) async fn namespaces_through_operator_route(
+    client: &kube::Client,
+    namespace: &str,
+) -> Vec<String> {
     let request = http::Request::get(namespaces_api_path()).body(Vec::new());
     let listed = match request {
         Ok(request) => client
@@ -578,12 +588,12 @@ mod tests {
         );
     }
 
-    fn forbidden(code: u16) -> kube::Result<ObjectList<TargetCrd>> {
+    fn forbidden(code: StatusCode) -> kube::Result<ObjectList<TargetCrd>> {
         Err(kube::Error::Api(Box::new(kube::core::Status {
             status: Some(kube::core::response::StatusSummary::Failure),
             message: "targets.operator.metalbear.co is forbidden".to_owned(),
             reason: "Forbidden".to_owned(),
-            code,
+            code: code.as_u16(),
             ..Default::default()
         })))
     }
@@ -593,10 +603,21 @@ mod tests {
     /// namespaces still reach the picker; the plain listing, and any other error, still fail.
     #[test]
     fn a_forbidden_current_namespace_empties_the_rich_listing_only() {
-        let rich = tolerate_forbidden_namespace(forbidden(403), true, "default").unwrap();
+        let rich = tolerate_forbidden_namespace(forbidden(StatusCode::FORBIDDEN), true, "default")
+            .unwrap();
         assert!(rich.is_empty());
 
-        assert!(tolerate_forbidden_namespace(forbidden(403), false, "default").is_err());
-        assert!(tolerate_forbidden_namespace(forbidden(500), true, "default").is_err());
+        assert!(
+            tolerate_forbidden_namespace(forbidden(StatusCode::FORBIDDEN), false, "default")
+                .is_err()
+        );
+        assert!(
+            tolerate_forbidden_namespace(
+                forbidden(StatusCode::INTERNAL_SERVER_ERROR),
+                true,
+                "default"
+            )
+            .is_err()
+        );
     }
 }

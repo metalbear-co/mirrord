@@ -9,7 +9,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     ops::Not,
     path::{Path, PathBuf},
     sync::Arc,
@@ -52,8 +52,8 @@ use mirrord_config::{
 use mirrord_kube::api::runtime::RuntimeDataProvider;
 use mirrord_operator::{
     client::{
-        MaybeClientCert, NoClientCert, OperatorApi, check_targetless_db_branches,
-        connect_params::BranchDbNames, error::OperatorApiError,
+        MaybeClientCert, NoClientCert, OperatorApi, active_operator_login,
+        check_targetless_db_branches, connect_params::BranchDbNames, error::OperatorApiError,
         split_config_branches::entries_from_response, temporal_mirror_warning,
     },
     crd::{
@@ -450,6 +450,8 @@ impl PreparedPreview {
                 )));
             }
 
+            refuse_under_login(&operator_api, &layer_config, sources)?;
+
             if !sources.is_empty() {
                 require_spec_resources_support(&operator_api.operator().spec)?;
             }
@@ -765,6 +767,8 @@ impl PreparedPreview {
             share_host: None,
             auto_queue_splitting,
             sync: sync_config,
+            // The operator's preview session route writes the creator; a body never names one.
+            owner: None,
         };
 
         // The sync websocket claims a developer seat, as a target connection does, so the
@@ -1192,7 +1196,7 @@ async fn wait_until_started(
         let first_push_handled = match &mut activity {
             None => true,
             Some(activity) => {
-                let activity = *activity.borrow_and_update();
+                let activity = activity.borrow_and_update().clone();
                 deadline.on_activity(&activity);
                 match activity.first_push {
                     Some(first_push) if activity.handled >= Some(first_push) => {
@@ -1232,11 +1236,17 @@ async fn wait_until_started(
                 let logs = fetch_preview_logs_best_effort(client, session_namespace, session_name)
                     .await;
 
-                let paused = activity
+                let (paused, not_ready) = activity
                     .as_ref()
-                    .is_some_and(|activity| activity.borrow().paused);
+                    .map(|activity| {
+                        let activity = activity.borrow();
+                        (activity.paused, activity.not_ready.clone())
+                    })
+                    .unwrap_or_default();
                 let error = if paused {
                     CliError::PreviewSyncPaused { logs }
+                } else if let Some(reason) = not_ready {
+                    CliError::PreviewSyncNotReady { reason, logs }
                 } else {
                     CliError::PreviewTimeout { logs }
                 };
@@ -1507,7 +1517,7 @@ const MIN_REUSED_TTL: SignedDuration = SignedDuration::from_mins(5);
 /// `sessions` holds the sessions under the same key and target. A failed session or one that is
 /// being deleted isn't live. `share_host` doesn't count: a session that replaced another one asks for its host,
 /// and one that didn't has its host only in its status, so the field differs between two runs
-/// with the same settings.
+/// with the same settings. `owner` doesn't count either: the operator writes it, never the CLI.
 ///
 /// A session without an image of its own runs the image that the target named when the operator
 /// built its pod, so it must still be `target_image`, the image that the target names now. A
@@ -1541,6 +1551,7 @@ fn reusable_session<'a>(
 
     let same_spec = PreviewSessionSpec {
         share_host: session.spec.share_host.clone(),
+        owner: session.spec.owner.clone(),
         ..spec.clone()
     } == session.spec;
 
@@ -2196,8 +2207,9 @@ async fn preview_stop(
             .namespace
             .as_deref()
             .expect("preview session should have a namespace");
+        // The same client as the listing, so the deletion takes the same route to the operator.
         let namespaced_api =
-            Api::<PreviewSession>::namespaced(operator_api.client().clone(), namespace);
+            Api::<PreviewSession>::namespaced(api.clone().into_client(), namespace);
 
         async move {
             delete::delete_and_finalize(namespaced_api, name, &DeleteParams::default())
@@ -2268,6 +2280,14 @@ async fn preview_diff(
         Some(layer_config.key.as_str().to_owned()),
     );
 
+    // The comparison reads the live objects themselves, which an SSO login's URL does not serve,
+    // so it is refused before anything asks the operator for features the command never uses.
+    if let Some(login) = active_operator_login().await? {
+        return Err(CliError::PreviewNeedsKubeconfig {
+            feature: "`mirrord preview diff`",
+            url: login.url,
+        });
+    }
     let (operator_api, _) =
         create_preview_api(&layer_config, false, &[], &progress, &mut analytics).await?;
     // Nothing is sent to the operator, so an operator without `PreviewSpecResources` can still
@@ -2523,17 +2543,21 @@ fn require_spec_resources_support(spec: &MirrordOperatorSpec) -> CliResult<()> {
 }
 
 /// Refuses a session with `sync` before the cluster changes when the operator `spec` lacks
-/// `PreviewCodeSync`, when the operator is a multicluster primary, or when a `local` isn't a
-/// directory. A multicluster preview runs a pod in each cluster, and only one pod at a time can
-/// write the code volume. [`sync::ServiceSync::of_service`] refuses the settings of the service
-/// that a sync preview can't run.
+/// `PreviewCodeSync`, when the operator is a multicluster primary that doesn't relay the sync to
+/// the cluster with the preview's pod (`PreviewCodeSyncMultiCluster`), or when a `local` isn't a
+/// directory. [`sync::ServiceSync::of_service`] refuses the settings of the service that a sync
+/// preview can't run.
 fn check_sync(sync: &sync::ServiceSync, spec: &MirrordOperatorSpec) -> CliResult<()> {
     spec.require_feature(NewOperatorFeature::PreviewCodeSync)?;
 
-    // Previews ignore `multi_cluster`, so every preview of a primary operator is multicluster.
-    if spec
-        .supported_features()
-        .contains(&NewOperatorFeature::MultiClusterPrimary)
+    // Previews ignore `multi_cluster`, so every preview of a primary operator is multicluster. A
+    // primary relays the sync to the cluster that runs the preview's pod only from the version
+    // that advertises it; an older one would take the sync and then refuse it as disabled.
+    let features = spec.supported_features();
+    if features.contains(&NewOperatorFeature::MultiClusterPrimary)
+        && features
+            .contains(&NewOperatorFeature::PreviewCodeSyncMultiCluster)
+            .not()
     {
         return Err(CliError::PreviewSyncMultiCluster);
     }
@@ -2616,7 +2640,7 @@ fn resources_target(target: &SessionTarget) -> CliResult<&KubeResourceTarget> {
 }
 
 /// The target's namespace: the configured one, or the kubeconfig default.
-fn target_namespace<'a>(
+pub(crate) fn target_namespace<'a>(
     operator_api: &'a OperatorApi<NoClientCert>,
     config: &'a LayerConfig,
 ) -> &'a str {
@@ -2696,12 +2720,15 @@ fn label_session_target(label_target: &LabelTarget) -> SessionTarget {
 /// Resolves the mirrord config of a `mirrord preview` command from `env_overrides` (the CLI
 /// flags) over the process environment. With `strict_env`, only `env_overrides` are read.
 async fn load_preview_config(
-    env_overrides: HashMap<&OsStr, Cow<'_, OsStr>>,
+    mut env_overrides: HashMap<&OsStr, Cow<'_, OsStr>>,
     strict_env: bool,
     progress: &mut ProgressTracker,
 ) -> CliResult<LayerConfig> {
     let mut subtask = progress.subtask("loading configuration");
 
+    if strict_env {
+        keep_connection_envs(&mut env_overrides, |name| std::env::var_os(name));
+    }
     let mut cfg_context = ConfigContext::default()
         .override_envs(env_overrides)
         .strict_env(strict_env);
@@ -2721,6 +2748,26 @@ async fn load_preview_config(
     subtask.success(Some("configuration loaded"));
 
     Ok(config)
+}
+
+/// Variables a strict config load (`mirrord preview down`, `mirrord preview wake`) still takes
+/// from the environment. They decide only how the CLI reaches the operator, never what the
+/// command acts on, and under an operator login, which ignores the kubeconfig's TLS settings,
+/// they are the only way to accept the operator's certificate.
+const CONNECTION_ENVS: [&str; 1] = ["MIRRORD_ACCEPT_INVALID_CERTIFICATES"];
+
+/// Adds each of [`CONNECTION_ENVS`] that `lookup` finds to `overrides`, unless the command set it.
+fn keep_connection_envs(
+    overrides: &mut HashMap<&OsStr, Cow<'_, OsStr>>,
+    lookup: impl Fn(&str) -> Option<OsString>,
+) {
+    for name in CONNECTION_ENVS {
+        if let Some(value) = lookup(name) {
+            overrides
+                .entry(OsStr::new(name))
+                .or_insert(Cow::Owned(value));
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2974,9 +3021,11 @@ async fn create_preview_api(
         return Err(error.into());
     }
 
-    subtask.success(Some("connected to operator"));
+    let client = operator_api
+        .preview_session_client()
+        .inspect_err(|_| subtask.failure(None))?;
 
-    let client = operator_api.client().clone();
+    subtask.success(Some("connected to operator"));
 
     let api = if all_namespaces {
         Api::all(client)
@@ -2985,6 +3034,31 @@ async fn create_preview_api(
     };
 
     Ok((operator_api, api))
+}
+
+/// Refuses what a preview reads from the cluster itself while `operator_api` reaches the operator
+/// through an SSO login, whose URL serves only the operator's API: the live objects that
+/// manifest files are compared with, and the branch databases, whose resources the operator does
+/// not serve yet. Runs before an existing session is replaced, so the running preview stays.
+fn refuse_under_login(
+    operator_api: &OperatorApi<NoClientCert>,
+    layer_config: &LayerConfig,
+    sources: &ManifestSources,
+) -> CliResult<()> {
+    let Some(url) = operator_api.login_url() else {
+        return Ok(());
+    };
+    let feature = if sources.is_empty().not() {
+        "manifest files (`--resource`, `--chart`)"
+    } else if layer_config.feature.db_branches.is_empty().not() {
+        "database branches (`feature.db_branches`)"
+    } else {
+        return Ok(());
+    };
+    Err(CliError::PreviewNeedsKubeconfig {
+        feature,
+        url: url.to_owned(),
+    })
 }
 
 /// Resolves the namespace a preview session and its resources live in.
@@ -3060,7 +3134,10 @@ mod tests {
         feature::network::incoming::tls_delivery::LocalClientIdentity,
         target::deployment::DeploymentTarget,
     };
-    use mirrord_operator::crd::preview::{PreviewSyncConfig, PreviewSyncEntry};
+    use mirrord_operator::crd::{
+        SessionAuthMethod,
+        preview::{PreviewSessionOwner, PreviewSyncConfig, PreviewSyncEntry},
+    };
 
     use super::*;
 
@@ -3288,6 +3365,16 @@ mod tests {
         shared.spec.share_host = Some("pr-123-abc.preview.example.com".to_owned());
         assert!(reusable(&[shared], false));
 
+        // The operator's preview session route records who created the session; the CLI's spec
+        // never names an owner, so the record keeps no rerun from reusing the session.
+        let mut owned = ready.clone();
+        owned.spec.owner = Some(PreviewSessionOwner {
+            username: "dev@example.com".to_owned(),
+            groups: vec!["developers".to_owned()],
+            auth_method: Some(SessionAuthMethod::Sso),
+        });
+        assert!(reusable(&[owned], false));
+
         let mut changed = sync_spec();
         changed.ttl_secs = 7200;
         assert!(
@@ -3307,6 +3394,39 @@ mod tests {
                 .not()
             );
         }
+    }
+
+    /// `mirrord preview down` and `wake` read no mirrord config from the environment, but still
+    /// accept the operator's certificate when `MIRRORD_ACCEPT_INVALID_CERTIFICATES` says so: under
+    /// an operator login nothing else can. A value the command set itself wins, and no other
+    /// variable comes through.
+    #[test]
+    fn strict_loads_keep_only_the_connection_envs() {
+        let env = |name: &str| {
+            matches!(
+                name,
+                "MIRRORD_ACCEPT_INVALID_CERTIFICATES" | "MIRRORD_TARGET"
+            )
+            .then(|| OsString::from("true"))
+        };
+
+        let mut overrides = HashMap::new();
+        keep_connection_envs(&mut overrides, env);
+        assert_eq!(
+            overrides.get(OsStr::new("MIRRORD_ACCEPT_INVALID_CERTIFICATES")),
+            Some(&Cow::Owned(OsString::from("true")))
+        );
+        assert!(!overrides.contains_key(OsStr::new("MIRRORD_TARGET")));
+
+        let mut set_by_command = HashMap::from([(
+            OsStr::new("MIRRORD_ACCEPT_INVALID_CERTIFICATES"),
+            Cow::Borrowed(OsStr::new("false")),
+        )]);
+        keep_connection_envs(&mut set_by_command, env);
+        assert_eq!(
+            set_by_command.get(OsStr::new("MIRRORD_ACCEPT_INVALID_CERTIFICATES")),
+            Some(&Cow::Borrowed(OsStr::new("false")))
+        );
     }
 
     /// The creation timeout of a session with `sync` measures time without progress: it doesn't
@@ -3517,14 +3637,21 @@ mod tests {
             "{error}"
         );
 
-        let primary = operator_with(&[
+        let old_primary = operator_with(&[
             NewOperatorFeature::PreviewCodeSync,
             NewOperatorFeature::MultiClusterPrimary,
         ]);
         assert!(matches!(
-            check_sync(&existing_dir, &primary),
+            check_sync(&existing_dir, &old_primary),
             Err(CliError::PreviewSyncMultiCluster)
         ));
+
+        let primary = operator_with(&[
+            NewOperatorFeature::PreviewCodeSync,
+            NewOperatorFeature::MultiClusterPrimary,
+            NewOperatorFeature::PreviewCodeSyncMultiCluster,
+        ]);
+        assert!(check_sync(&existing_dir, &primary).is_ok());
 
         assert!(matches!(
             check_sync(&sync(local.path().join("missing")), &supported),

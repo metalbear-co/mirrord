@@ -3,7 +3,7 @@
 //! [`build`] creates the logo, the title and subtitle, the report box, and the buttons, then
 //! returns the owned [`DialogState`]. The parent module draws and drives them.
 
-use str_win::string_to_u16_buffer;
+use mirrord_str_win::string_to_u16_buffer;
 use winapi::{
     shared::{
         minwindef::{HINSTANCE, LPARAM, WPARAM},
@@ -32,11 +32,16 @@ use super::{
     },
 };
 
-/// Rich-edit control messages and flags (from `richedit.h`). Defined locally because winapi 0.3.9
-/// ships no richedit module, so there is nothing to import these from.
+// Rich-edit control messages and flags (from `richedit.h`). Defined locally because winapi 0.3.9
+// ships no richedit module, and windows-sys has none either, so there is nothing to import these
+// from.
+
+/// [`EM_SETEVENTMASK`](https://learn.microsoft.com/en-us/windows/win32/controls/em-seteventmask).
 const EM_SETEVENTMASK: u32 = 0x0445;
+/// [`EM_SETBKGNDCOLOR`](https://learn.microsoft.com/en-us/windows/win32/controls/em-setbkgndcolor).
 const EM_SETBKGNDCOLOR: u32 = 0x0443;
-/// `EN_LINK` notifications, requested via [`EM_SETEVENTMASK`].
+/// `EN_LINK` notifications, requested via [`EM_SETEVENTMASK`]: one of the
+/// [event mask flags](https://learn.microsoft.com/en-us/windows/win32/controls/rich-edit-control-event-mask-flags).
 const ENM_LINK: u32 = 0x0400_0000;
 
 /// Builds the controls and the owned GDI resources for the window.
