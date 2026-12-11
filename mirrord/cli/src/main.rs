@@ -353,6 +353,8 @@ mod internal_proxy;
 #[cfg(target_os = "linux")]
 mod is_static;
 mod kube;
+#[cfg(windows)]
+mod layer_relay;
 mod list;
 mod local_redis;
 mod logging;
@@ -816,8 +818,11 @@ where
         None => String::new(),
     };
 
+    // Before the launch: the program's layer may write its first notice while it loads.
+    let relay = layer_relay::LayerRelay::start_for(&env_vars);
+
     // spawn the process (including mirrord layer injection and wait for initialization)
-    let exit_code = LayerManagedProcess::execute(
+    let exited = LayerManagedProcess::execute(
         Some(binary_path_str),
         command_line,
         // current_directory (inherit from parent)
@@ -838,7 +843,14 @@ where
         error!("Failed to create process: {:?}", e);
         analytics.set_error(AnalyticsError::BinaryExecuteFailed);
         CliError::WindowsBinaryExecuteFailed(binary.clone(), Box::new(e))
-    })?;
+    });
+
+    // The layer's last lines come before anything this process prints last: `mirrord up
+    // --output json` reads a session's final stderr line as its error.
+    if let Some(relay) = relay {
+        relay.drain();
+    }
+    let exit_code = exited?;
 
     // Exit with the same code as the child process
     std::process::exit(exit_code as i32);
