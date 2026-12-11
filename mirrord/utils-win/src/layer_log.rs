@@ -40,6 +40,7 @@ use winapi::{
 use crate::{
     diagnostics::monitor::{LOG_PREFIX, stem_name},
     fixed_buf::FixedBuf,
+    process::{ProcessState, process_state_since},
 };
 
 /// The session a process belongs to, set by the CLI and inherited by every process of the
@@ -637,12 +638,78 @@ const RELAY_MARKER_SUFFIX: &str = ".running";
 /// Whether a relay is still reading layer logs in `directory`, by its marker.
 pub fn relay_running(directory: &Path) -> bool {
     std::fs::read_dir(directory).is_ok_and(|entries| {
-        entries.flatten().any(|entry| {
-            entry.file_name().to_str().is_some_and(|name| {
-                name.starts_with(RELAY_MARKER_PREFIX) && name.ends_with(RELAY_MARKER_SUFFIX)
-            })
-        })
+        entries
+            .flatten()
+            .any(|entry| is_relay_marker(&entry.file_name()))
     })
+}
+
+fn is_relay_marker(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|name| {
+        name.starts_with(RELAY_MARKER_PREFIX) && name.ends_with(RELAY_MARKER_SUFFIX)
+    })
+}
+
+/// Creates the marker of a relay of `session` in `directory`, with this process as its owner.
+///
+/// The marker holds its owner's pid and process creation time, so [`sweep_stale_relay_markers`]
+/// can tell a marker whose relay died with its CLI, as when an IDE stops a run by killing the
+/// process tree, from a live one.
+///
+/// # Returns
+///
+/// The marker's path, for the relay to remove once it has drained.
+pub fn create_relay_marker(directory: &Path, session: SessionId) -> io::Result<PathBuf> {
+    std::fs::create_dir_all(directory)?;
+    let path = directory.join(relay_marker_name(session));
+    // Without its own creation time, the owner counts as running for as long as its pid does.
+    let started = crate::process::current_process_started_at().unwrap_or(u64::MAX);
+    std::fs::write(&path, format!("{} {started}\n", std::process::id()))?;
+    Ok(path)
+}
+
+/// How old a marker that names no owner, as builds before owners were recorded wrote, must be to
+/// count as stale.
+const OWNERLESS_MARKER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Removes the relay markers in `directory` whose relay can no longer remove them itself: their
+/// owner has exited, or a marker that names no owner is over a day old. A live relay's marker is
+/// never touched.
+///
+/// A relay calls it before it creates its own marker, so a folder that a killed CLI left a marker
+/// in heals on the next run.
+///
+/// # Returns
+///
+/// How many markers were removed.
+pub fn sweep_stale_relay_markers(directory: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| is_relay_marker(&entry.file_name()))
+        .filter(|entry| relay_marker_is_stale(&entry.path()))
+        .filter(|entry| std::fs::remove_file(entry.path()).is_ok())
+        .count()
+}
+
+/// Whether the relay that created the marker at `path` is gone, see
+/// [`sweep_stale_relay_markers`].
+fn relay_marker_is_stale(path: &Path) -> bool {
+    let owner = std::fs::read_to_string(path).ok().and_then(|text| {
+        let (pid, started) = text.trim().split_once(' ')?;
+        Some((pid.parse::<u32>().ok()?, started.parse::<u64>().ok()?))
+    });
+
+    match owner {
+        Some((pid, started)) => process_state_since(pid, started) == ProcessState::Exited,
+        None => std::fs::metadata(path)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+            .is_some_and(|age| age > OWNERLESS_MARKER_AGE),
+    }
 }
 
 #[cfg(test)]
@@ -800,6 +867,53 @@ mod tests {
         assert!(!left(&old_log), "a log past retention is removed");
         assert!(left(&new_log), "a recent log stays");
         assert!(left(&other), "a file that isn't a layer log stays");
+    }
+
+    /// The pid of a process that ran and has exited: a copy of this test binary that only lists
+    /// its tests.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a full path to an .exe, which needs no shim lookup"
+    )]
+    fn an_exited_pid() -> u32 {
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("start a short process");
+        child.wait().expect("it exits");
+        child.id()
+    }
+
+    /// A relay marker whose CLI was killed, as an IDE's Stop kills a run's process tree, is swept
+    /// by the next relay in the folder, and so is an ownerless one from an older build once it's a
+    /// day old. A live relay's marker, and a recent ownerless one, stay.
+    #[test]
+    fn stale_relay_markers_are_swept_and_live_ones_stay() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let live =
+            create_relay_marker(directory.path(), SessionId(1)).expect("this relay's marker");
+        let dead_owner = directory.path().join(relay_marker_name(SessionId(2)));
+        std::fs::write(&dead_owner, format!("{} 0\n", an_exited_pid())).expect("write");
+        let old_ownerless = directory.path().join(relay_marker_name(SessionId(3)));
+        File::create(&old_ownerless)
+            .and_then(|file| {
+                file.set_modified(SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60))
+            })
+            .expect("an old, empty marker");
+        let new_ownerless = directory.path().join(relay_marker_name(SessionId(4)));
+        File::create(&new_ownerless).expect("a recent, empty marker");
+
+        let swept = sweep_stale_relay_markers(directory.path());
+
+        assert_eq!(swept, 2);
+        assert!(!dead_owner.exists(), "a marker whose owner exited is swept");
+        assert!(
+            !old_ownerless.exists(),
+            "an ownerless marker over a day old is swept"
+        );
+        assert!(live.exists(), "a live relay's marker stays");
+        assert!(new_ownerless.exists(), "a recent ownerless marker stays");
     }
 
     /// The ring keeps the newest bytes once it has gone round, oldest first.

@@ -34,7 +34,7 @@ use mirrord_layer_lib::{
 use mirrord_utils_win::{
     layer_log::{
         HEADER_LEVEL, LogLine, LogName, MIRRORD_LAYER_SESSION_ID, NOTICE_LEVEL, Relay, SessionId,
-        relay_marker_name, unsessioned_directory,
+        create_relay_marker, sweep_stale_relay_markers, unsessioned_directory,
     },
     process::{ProcessState, process_state_since},
 };
@@ -290,11 +290,11 @@ impl LayerRelay {
             .map(PathBuf::from)
             .unwrap_or_else(unsessioned_directory);
 
-        let marker = directory.join(relay_marker_name(session));
-        if let Err(error) =
-            std::fs::create_dir_all(&directory).and_then(|()| File::create(&marker).map(drop))
-        {
-            tracing::warn!(%error, ?marker, "the layer relay could not mark its folder");
+        // A CLI killed with its process tree, as by an IDE's Stop, leaves its marker behind.
+        sweep_stale_relay_markers(&directory);
+        let marker = create_relay_marker(&directory, session);
+        if let Err(error) = &marker {
+            tracing::warn!(%error, ?directory, "the layer relay could not mark its folder");
             eprintln!(
                 "mirrord: layer logs couldn't be written to {} ({error}), kept in memory only",
                 directory.display()
@@ -310,7 +310,9 @@ impl LayerRelay {
                     stop_rx,
                     &mut io::stderr(),
                 );
-                let _ = std::fs::remove_file(&marker);
+                if let Ok(marker) = marker {
+                    let _ = std::fs::remove_file(marker);
+                }
             })
             .inspect_err(|error| tracing::warn!(%error, "the layer relay could not start"))
             .ok()?;

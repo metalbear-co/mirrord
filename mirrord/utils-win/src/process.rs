@@ -180,6 +180,17 @@ pub fn process_state_since(pid: u32, running_at: u64) -> ProcessState {
     }
 }
 
+/// When this process started, as a `FILETIME`'s 100-nanosecond ticks, the form
+/// [`process_state_since`] takes.
+pub fn current_process_started_at() -> Option<u64> {
+    let mut created = FILETIME::default();
+    let mut unused = [FILETIME::default(); 3];
+    let [exited_at, kernel, user] = &mut unused;
+    let read =
+        unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, exited_at, kernel, user) };
+    (read != 0).then(|| filetime_ticks(&created))
+}
+
 /// A `FILETIME` as one count of 100-nanosecond ticks.
 fn filetime_ticks(time: &FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
