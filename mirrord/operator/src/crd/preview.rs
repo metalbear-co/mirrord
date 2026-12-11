@@ -15,7 +15,6 @@ use kube::{
     Api, Client, CustomResource,
     api::{Patch, PatchParams},
 };
-#[cfg(feature = "client")]
 use mirrord_config::feature::preview::PreviewLabelsConfig;
 use mirrord_config::{
     feature::{
@@ -40,8 +39,7 @@ pub use sync_config::{
 };
 use uuid::Uuid;
 
-use super::{db_branching::core::ConnectionSource, session::SessionTarget};
-#[cfg(feature = "client")]
+use super::{SessionAuthMethod, db_branching::core::ConnectionSource, session::SessionTarget};
 use crate::client::connect_params::BranchDbNames;
 use crate::sync::{AppReport, PrepareReport, SidecarState};
 
@@ -186,6 +184,67 @@ pub struct PreviewSessionSpec {
     /// only to operators advertising `PreviewCodeSync`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<PreviewSyncConfig>,
+
+    /// Who created the session, written by the operator's `previewsessions` route
+    /// (`operator.metalbear.co/v1alpha1`) from the request's identity, never from the body.
+    ///
+    /// When the creator logged in through SSO, the operator checks the ConfigMaps and Secrets
+    /// the preview's pods use against this user's RBAC. Only this user may post the session's
+    /// secret mounts. Not set on sessions created straight through the Kubernetes API, as
+    /// older CLIs do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<PreviewSessionOwner>,
+}
+
+/// The `group/version` the operator serves `previewsessions` under: a pass-through to the
+/// [`PreviewSession`] resource that checks the caller's RBAC on it and writes
+/// [`PreviewSessionSpec::owner`]. A CLI logged in through SSO reaches only this API group, and
+/// every CLI uses it when the operator advertises `PreviewSessionRoutes`.
+pub const PREVIEW_SESSIONS_ROUTE_GROUP_VERSION: &str = "operator.metalbear.co/v1alpha1";
+
+/// Rewrites a request path of the [`PreviewSession`] resource to the same request on the
+/// operator's preview session route, or returns `None` for any other path.
+///
+/// `/apis/<preview group>/<version>[/namespaces/<ns>]/previewsessions[/<name>]` becomes
+/// `/apis/operator.metalbear.co/v1alpha1[/namespaces/<ns>]/previewsessions[/<name>]`. The query
+/// string is not part of `path` and is kept by the caller.
+pub fn preview_sessions_route_path(path: &str) -> Option<String> {
+    let resource_prefix = format!(
+        "/apis/{}/{}/",
+        <PreviewSession as kube::Resource>::group(&()),
+        <PreviewSession as kube::Resource>::version(&())
+    );
+    let rest = path.strip_prefix(&resource_prefix)?;
+    let plural = <PreviewSession as kube::Resource>::plural(&());
+    let names_the_resource = rest
+        .split('/')
+        .enumerate()
+        .any(|(index, part)| part == plural && (index == 0 || index == 2));
+    names_the_resource.then(|| format!("/apis/{PREVIEW_SESSIONS_ROUTE_GROUP_VERSION}/{rest}"))
+}
+
+/// The user a [`PreviewSession`] was created by, as the operator's preview session route saw it.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewSessionOwner {
+    /// The Kubernetes username RBAC knows the creator by.
+    pub username: String,
+
+    /// The creator's Kubernetes groups, which RBAC bindings can name too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+
+    /// How the creator proved who they are. `None` when the operator could not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_method: Option<SessionAuthMethod>,
+}
+
+impl PreviewSessionOwner {
+    /// Whether the creator logged in through SSO, the only kind of owner whose mounted
+    /// ConfigMaps and Secrets the operator checks.
+    pub fn logged_in_through_sso(&self) -> bool {
+        self.auth_method == Some(SessionAuthMethod::Sso)
+    }
 }
 
 /// The user's versions of the target and the ConfigMaps and Secrets its pod uses.
@@ -553,10 +612,13 @@ pub struct PreviewSessionStatus {
 
     /// Public host at which this preview is reachable through `mirrord-share-ingress`.
     ///
-    /// Minted by the operator as `<slug>.<shareDomain>` when the session uses the default
-    /// key-derived baggage filter and the operator is configured with a share domain.
-    /// `None` for sessions with a custom HTTP filter, when share-ingress is not configured,
-    /// or when running against an older operator that does not set this field.
+    /// Minted by the operator as `<slug>.<shareDomain>` when the operator is configured with a
+    /// share domain, whatever the session's HTTP filter. A session with a custom filter also
+    /// routes requests that carry the `baggage: mirrord-session=<key>` header share-ingress
+    /// injects, so its own filter keeps working while the share link reaches the preview.
+    /// `None` when share-ingress is not configured, or when running against an older operator
+    /// that does not set this field. Operators before 3.198.0 mint no share host for sessions
+    /// with a custom HTTP filter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_host: Option<String>,
 
@@ -617,6 +679,14 @@ pub struct PreviewSyncStatus {
     /// includes a session without `spec.idle`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_disabled: Option<String>,
+
+    /// Why the preview's pods in the other workload clusters can't get the synced code from this
+    /// pod, such as a target with `hostNetwork`, so the preview runs its pods on the Default
+    /// cluster only. Written by the operator of the Default cluster's pod of a multi-cluster
+    /// preview, and synced to the Primary with the rest of the status. `None` when nothing keeps
+    /// them from it, which includes a status that an operator older than this field wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicas_disabled: Option<String>,
 
     /// The image that the preview pod runs the app in: the session's own image, or, for a
     /// session without one, the target's image when the operator built the pod. `mirrord preview
@@ -976,24 +1046,6 @@ impl PreviewIncomingConfig {
             ..Default::default()
         }
     }
-
-    /// Whether this config uses the default key-derived baggage-header filter.
-    ///
-    /// `mirrord-share-ingress` only serves such sessions: it injects
-    /// `baggage: mirrord-session=<key>`, which routes through the operator's steal only when the
-    /// session filters on exactly that header. Sessions with a custom filter (a path filter, a
-    /// different header, a jq filter, or composed filters) are not served, so no share host is
-    /// minted for them.
-    pub fn is_default_key_filter(&self, key: &str) -> bool {
-        if !self.steal {
-            return false;
-        }
-
-        self.http_filter
-            .as_deref()
-            .and_then(|filter| serde_json::from_str::<HttpFilterConfig>(filter).ok())
-            .is_some_and(|filter| filter == Self::default_http_filter(key))
-    }
 }
 
 #[cfg(test)]
@@ -1005,6 +1057,62 @@ mod tests {
 
     use super::*;
     use crate::crd::session::KubeResourceTarget;
+
+    /// A session stored before `owner` existed, as older CLIs and operators write it, still
+    /// parses, with no owner, and a session the route stamped keeps its owner on the way back.
+    #[test]
+    fn sessions_without_an_owner_still_parse() {
+        let stored = serde_json::json!({
+            "image": "app:v2",
+            "key": "pr-7",
+            "target": {
+                "apiVersion": "apps/v1",
+                "kind": "Deployment",
+                "name": "app",
+                "container": "app",
+            },
+            "ttlSecs": 3600,
+            "replicas": 1,
+        });
+        let spec: PreviewSessionSpec = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(spec.owner, None);
+        assert_eq!(
+            serde_json::to_value(&spec).unwrap().get("owner"),
+            None,
+            "a session without an owner is written back without the field"
+        );
+
+        let mut stamped = stored;
+        stamped
+            .as_object_mut()
+            .expect("the stored spec is an object")
+            .insert(
+                "owner".to_owned(),
+                serde_json::json!({
+                    "username": "dev@example.com",
+                    "groups": ["developers"],
+                    "authMethod": "sso",
+                    "addedLater": true,
+                }),
+            );
+        let spec: PreviewSessionSpec = serde_json::from_value(stamped).unwrap();
+        let owner = spec.owner.expect("the stamped owner parses");
+        assert!(owner.logged_in_through_sso());
+        assert_eq!(owner.groups, vec!["developers".to_owned()]);
+    }
+
+    /// An auth method a newer operator writes reads as unknown, never as SSO, so the access check
+    /// never runs on a guess.
+    #[test]
+    fn an_unknown_auth_method_is_not_sso() {
+        let owner: PreviewSessionOwner = serde_json::from_value(serde_json::json!({
+            "username": "dev@example.com",
+            "authMethod": "workload-identity",
+        }))
+        .unwrap();
+        assert_eq!(owner.auth_method, Some(SessionAuthMethod::Unknown));
+        assert!(owner.logged_in_through_sso().not());
+    }
 
     /// The operator writes the status with a merge patch, which keeps a field that the patch
     /// leaves out, so a sync status without the supervisor's report writes `prepare` and `app` as
@@ -1113,53 +1221,6 @@ mod tests {
 
         assert_eq!(filter.path_filter.as_deref(), Some("^/preview$"));
         assert_eq!(filter.header_filter, None);
-    }
-
-    #[test]
-    fn default_key_filter_is_recognized() {
-        let incoming = PreviewIncomingConfig::from_config(
-            &IncomingConfig {
-                mode: IncomingMode::Steal,
-                ..Default::default()
-            },
-            "pr-123",
-        )
-        .expect("steal mode should produce a preview incoming config");
-
-        assert!(incoming.is_default_key_filter("pr-123"));
-        assert!(!incoming.is_default_key_filter("other-key"));
-    }
-
-    #[test]
-    fn custom_filter_is_not_a_default_key_filter() {
-        let incoming = PreviewIncomingConfig::from_config(
-            &IncomingConfig {
-                mode: IncomingMode::Steal,
-                http_filter: HttpFilterConfig {
-                    path_filter: Some("^/preview$".to_owned()),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            "pr-123",
-        )
-        .expect("steal mode should produce a preview incoming config");
-
-        assert!(!incoming.is_default_key_filter("pr-123"));
-    }
-
-    #[test]
-    fn mirror_session_is_not_a_default_key_filter() {
-        let incoming = PreviewIncomingConfig::from_config(
-            &IncomingConfig {
-                mode: IncomingMode::Mirror,
-                ..Default::default()
-            },
-            "pr-123",
-        )
-        .expect("mirror mode should produce a preview incoming config");
-
-        assert!(!incoming.is_default_key_filter("pr-123"));
     }
 
     #[test]
@@ -1742,7 +1803,6 @@ impl PreviewDbBranchingConfig {
     ///
     /// [`BranchDbNames`] is unpacked field by field on purpose: a dialect added there then fails
     /// to compile here until it is carried into the preview, instead of silently going missing.
-    #[cfg(feature = "client")]
     pub fn from_db_names(branch_db_names: BranchDbNames) -> Option<Self> {
         if branch_db_names.is_empty() {
             return None;
@@ -1854,7 +1914,6 @@ pub struct PreviewLabelFilter {
 
 impl PreviewLabelFilter {
     /// Converts from the user's preview label config. Returns `None` when no filters are set.
-    #[cfg(feature = "client")]
     pub fn from_config(value: &PreviewLabelsConfig) -> Option<Self> {
         let include = value.include.clone().map(Vec::from);
         let exclude = value.exclude.clone().map(Vec::from).unwrap_or_default();

@@ -27,11 +27,14 @@ use mirrord_agent_iptables::{
     error::{IPTablesError, IPTablesResult},
 };
 use mirrord_cluster_auth::{AuthMethod, ClusterClientFactory, ClusterCredentials, eks_region};
+use mirrord_nightly_polyfill::error::Report;
 use mirrord_protocol::{ClientMessage, DaemonMessage, GetEnvVarsRequest};
 use mirrord_protocol_io::{Agent, Connection};
+use mirrord_remote_layer_protocol::{APP_ARGV_ENV, APP_ARGV_ERROR_ENV, OWNER_IDLE_TIMEOUT};
 use mirrord_sessions_manager_client::{
-    AgentClient, DirectTransport, EndpointSource, OperatorTransport, ReplicaId, ServiceScope,
-    SessionsManagerClientError, SessionsManagerEndpoint,
+    AgentClient, AssignedConnection, AwsBatchJob, DirectTransport, EndpointSource, GateState,
+    OperatorTransport, ReplicaId, ServiceScope, SessionsManagerClientError,
+    SessionsManagerEndpoint,
 };
 use socket2::SockRef;
 use tokio::{
@@ -73,7 +76,10 @@ use crate::{
         ClientId, io::throttle::Throttle, protocol_version::ClientProtocolVersion,
         target_root::TargetRoot,
     },
-    workload_companion::{WorkloadCompanionIngress, resolve_replica_id},
+    workload_companion::{
+        Admission, AdmissionHandle, WorkloadCompanionIngress, application_argv, aws_batch_job,
+        resolve_replica_id,
+    },
 };
 
 pub(crate) mod iptables_lock;
@@ -195,6 +201,9 @@ struct State {
     /// Lives here rather than in a client handler, because the keys the operator registers apply
     /// to every request the agent redirects, whichever client is stealing it.
     share_links: ShareLinkKeys,
+    /// Set in a workload companion whose task waits for admission, so that its client
+    /// connections can own and end a replaced task.
+    admission: Option<AdmissionHandle>,
 }
 
 impl State {
@@ -286,6 +295,23 @@ impl State {
             }
         };
 
+        if args.mode.is_workload_companion() {
+            match application_argv().await {
+                Ok(argv) => {
+                    env.insert(APP_ARGV_ENV.to_owned(), argv);
+                }
+                Err(error) => {
+                    let error = Report::new(&error).to_string();
+                    tracing::warn!(
+                        %error,
+                        "The workload companion serves no command line of the application, so \
+                         `mirrord up` can't append the task's arguments",
+                    );
+                    env.insert(APP_ARGV_ERROR_ENV.to_owned(), error);
+                }
+            }
+        }
+
         Ok(State {
             next_client_id: Default::default(),
             container,
@@ -295,6 +321,7 @@ impl State {
             network_runtime: Arc::new(network_runtime),
             target_root,
             share_links: Default::default(),
+            admission: None,
         })
     }
 
@@ -340,15 +367,26 @@ impl State {
         client_id
     }
 
+    /// Serves a data-plane connection from the sessions-manager. `task_owner` is whether its
+    /// assignment marked it as an owner connection of the companion's replaced task.
     pub async fn serve_client_connection_protocol(
         self,
         connection: Connection<Agent>,
+        task_owner: bool,
         tasks: BackgroundTasks,
         cancellation_token: CancellationToken,
     ) -> u32 {
         let client_id = self.next_client_id.fetch_add(1, Ordering::Relaxed);
+        let admission_connection = self
+            .admission
+            .as_ref()
+            .map(|admission| admission.client_connected(client_id, task_owner));
 
-        let connection = ClientConnection::from_protocol_connection(connection, client_id);
+        let mut connection = ClientConnection::from_protocol_connection(connection, client_id);
+        // Only a tracked owner connection holds a task, so only it must not stay open silent.
+        if task_owner && admission_connection.is_some() {
+            connection = connection.with_idle_timeout(OWNER_IDLE_TIMEOUT);
+        }
         let result = ClientConnectionHandler::new(client_id, connection, tasks, self)
             .and_then(|client| client.start(cancellation_token))
             .await;
@@ -790,13 +828,15 @@ impl ClientConnectionHandler {
             ClientMessage::ShareLink(update) => {
                 self.share_links.update(update);
             }
-            // The agent replaces no task, so it has nothing to end with the code.
-            ClientMessage::ReplacedTaskExit(code) => {
-                debug!(
+            ClientMessage::ReplacedTaskExit(code) => match &self.state.admission {
+                Some(admission) => admission.replaced_task_exit(self.id, code),
+                // Only a workload companion whose task waits for admission can have its task
+                // replaced, so there is nothing to end with the code.
+                None => debug!(
                     client_id = self.id,
                     code, "ignoring the exit code of a replaced task"
-                );
-            }
+                ),
+            },
         }
 
         Ok(true)
@@ -1289,9 +1329,14 @@ fn select_sessions_manager(
 /// The operator is reached through the EKS API server, authenticated as the companion's AWS
 /// identity. The caller must poll the token-refresh future alongside the companion loop so a
 /// permanent authentication failure stops the companion with an error.
+///
+/// `aws_batch` and `gate` go to either sessions-manager, but only the operator selects tasks by the
+/// one and admits them through the other.
 async fn start_control_plane(
     scope: ServiceScope,
     replica_id: ReplicaId,
+    aws_batch: Option<AwsBatchJob>,
+    gate: Option<GateState>,
     cancellation_token: CancellationToken,
 ) -> AgentResult<(
     AgentClient,
@@ -1333,6 +1378,8 @@ async fn start_control_plane(
                 AgentClient::start(
                     scope,
                     replica_id,
+                    aws_batch,
+                    gate,
                     DirectTransport::from_env(endpoint)?,
                     cancellation_token,
                 )?,
@@ -1364,7 +1411,14 @@ async fn start_control_plane(
     let token_refresh = Box::pin(async move { factory.run_token_refresh(connection).await });
 
     Ok((
-        AgentClient::start(scope, replica_id, transport, cancellation_token)?,
+        AgentClient::start(
+            scope,
+            replica_id,
+            aws_batch,
+            gate,
+            transport,
+            cancellation_token,
+        )?,
         Some(token_refresh),
     ))
 }
@@ -1378,7 +1432,7 @@ async fn start_control_plane(
 /// `sessions-manager <-> workload companion <-> remote layer`
 #[tracing::instrument(level = Level::TRACE, ret, err)]
 async fn start_agent_workload_companion(args: Args) -> AgentResult<()> {
-    let state = State::new(&args).await?;
+    let mut state = State::new(&args).await?;
     let cancellation_token = CancellationToken::new();
 
     if let Some(metrics_address) = args.metrics {
@@ -1427,6 +1481,10 @@ async fn start_agent_workload_companion(args: Args) -> AgentResult<()> {
     let replica_id = resolve_replica_id()
         .await
         .ok_or::<AgentError>(SessionsManagerClientError::MissingAgentReplicaID.into())?;
+    let aws_batch = aws_batch_job(&replica_id);
+    // Connected right before registering, since the deadline for a verdict runs from here.
+    let admission = Admission::connect().await;
+    state.admission = admission.as_ref().map(Admission::handle);
     let (mut control_plane, mut token_refresh) = select! {
         _ = cancellation_token.cancelled() => return Ok(()),
         result = start_control_plane(
@@ -1435,11 +1493,18 @@ async fn start_agent_workload_companion(args: Args) -> AgentResult<()> {
                 service,
             },
             replica_id.into(),
+            aws_batch,
+            admission.as_ref().map(|_| GateState::Pending),
             cancellation_token.clone(),
         ) => result?,
     };
 
     let mut join_set: JoinSet<()> = JoinSet::new();
+    if let Some(admission) = admission
+        && let Some(gate) = control_plane.take_gate()
+    {
+        join_set.spawn(admission.run(gate));
+    }
 
     let result: AgentResult<()> = loop {
         select! {
@@ -1480,7 +1545,7 @@ async fn start_agent_workload_companion(args: Args) -> AgentResult<()> {
             // Serve each control-plane connection until sessions-manager disconnects.
             maybe_upstream = control_plane.recv() => {
                 match maybe_upstream {
-                    Some(connection) => {
+                    Some(AssignedConnection { connection, task_owner }) => {
                         let state = state.clone();
                         let bg_tasks = bg_tasks.clone();
                         let cancellation_token = cancellation_token.clone();
@@ -1488,6 +1553,7 @@ async fn start_agent_workload_companion(args: Args) -> AgentResult<()> {
                             let _ = state
                                 .serve_client_connection_protocol(
                                     connection,
+                                    task_owner,
                                     bg_tasks,
                                     cancellation_token,
                                 )

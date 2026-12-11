@@ -2,16 +2,13 @@
 #![deny(unused_crate_dependencies)]
 
 //! <!--${internal}-->
-//! To generate the `mirrord-schema.json` file see
-//! `tests::check_schema_file_exists_and_is_valid_or_create_it`.
-//!
-//! Remember to re-generate the `mirrord-schema.json` if you make **ANY** changes to this lib,
-//! including if you only made documentation changes.
+//! Remember to regenerate `mirrord-schema.json` with `bazel run //mirrord/config:write_schema` if
+//! you make **ANY** changes to this lib, including if you only made documentation changes, or
+//! `//mirrord/config:write_schema_test` fails.
 pub mod agent;
 pub mod ci;
 pub mod config;
 pub mod container;
-pub mod debug_hold;
 pub mod env_key;
 pub mod experimental;
 pub mod external_proxy;
@@ -55,6 +52,7 @@ use k8s_openapi::api::core::v1::PodSpec;
 use mirrord_analytics::CollectAnalytics;
 use mirrord_config_derive::MirrordConfig;
 use mirrord_protocol::tcp::JsonPathQuery;
+use mirrord_remote_layer_protocol::{APP_ARGV_ENV, APP_ARGV_ERROR_ENV};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use target::Target;
@@ -125,15 +123,24 @@ pub const MIRRORD_LAYER_READY: &str = "MIRRORD_LAYER_READY";
 /// own code runs, until an IDE releases it. `mirrord up --debug` sets it on each named service's
 /// `mirrord exec`, and only `exec` reads it.
 ///
-/// Experimental, like `--debug`. [`debug_hold`] has how the hold travels on.
+/// Experimental, like `--debug`. `mirrord_debug_hold::env` has how the hold travels on.
 pub const MIRRORD_DEBUG_HOLD: &str = "MIRRORD_DEBUG_HOLD";
 
 /// Environment variable asking the layer to hold the program for a debugger: the pid of the one
 /// process whose layer holds. Linux and macOS `mirrord exec` sets it to its own pid, which
 /// `execve` hands to the program, and the layer removes it.
 ///
-/// Experimental, like `--debug`. [`debug_hold`] has how the hold travels.
+/// Experimental, like `--debug`. `mirrord_debug_hold::env` has how the hold travels.
 pub const MIRRORD_LAYER_DEBUG_HOLD: &str = "MIRRORD_LAYER_DEBUG_HOLD";
+
+/// Environment variable handing `mirrord exec` the address of the .NET diagnostic port that
+/// `mirrord up --debug` serves for the service: a named pipe's name on Windows, a Unix socket's
+/// path elsewhere. `exec` merges it into the program's `DOTNET_DiagnosticPorts`, so each .NET
+/// runtime in the program's tree pauses at its startup until an IDE releases it. Only `exec`
+/// reads it, and the program never gets it.
+///
+/// Experimental, like `--debug`. `mirrord_debug_hold::env` has how the hold travels.
+pub const MIRRORD_DEBUG_DOTNET_PORT: &str = "MIRRORD_DEBUG_DOTNET_PORT";
 
 /// Environment variable controlling Windows layer crash reporting.
 ///
@@ -160,6 +167,20 @@ pub const MIRRORD_LAYER_CRASH_MONITOR_ADDR: &str = "MIRRORD_LAYER_CRASH_MONITOR_
 /// presence tells the Windows crash monitor to remove that directory on a clean session exit, while
 /// a crash keeps the bundle.
 pub const MIRRORD_CRASH_EPHEMERAL_DIR: &str = "MIRRORD_CRASH_EPHEMERAL_DIR";
+
+/// Default value of [`LayerConfig::skip_sip`].
+///
+/// Keep the list in the field's documentation in sync with this one.
+const DEFAULT_SKIP_SIP: &[&str] = &[
+    "git",
+    "/usr/sbin/networksetup",
+    "/usr/bin/pbcopy",
+    "/usr/bin/pbpaste",
+    "/usr/bin/codesign",
+    "/usr/sbin/kextstat",
+    "/usr/bin/kmutil",
+    "/usr/bin/profiles",
+];
 
 /// # Getting Started
 ///
@@ -566,7 +587,7 @@ pub struct LayerConfig {
 
     /// ## use_proxy {#root-use_proxy}
     ///
-    /// When disabled, mirrord will remove `HTTP[S]_PROXY` env variables before
+    /// When disabled, mirrord will remove `HTTP[S]_PROXY` and `ALL_PROXY` env variables before
     /// doing any network requests. This is useful when the system sets a proxy
     /// but you don't want mirrord to use it.
     /// This also applies to the mirrord process (as it just removes the env).
@@ -585,11 +606,13 @@ pub struct LayerConfig {
     /// When patching is skipped, mirrord will no longer be able to load into
     /// the process and its child processes.
     ///
-    /// Defaults to `{ "skip_sip": "git" }`
+    /// Defaults to `{ "skip_sip": ["git", "/usr/sbin/networksetup", "/usr/bin/pbcopy",
+    /// "/usr/bin/pbpaste", "/usr/bin/codesign", "/usr/sbin/kextstat", "/usr/bin/kmutil",
+    /// "/usr/bin/profiles"] }`
     ///
     /// When specified, the given value will replace the default list rather than
     /// being added to.
-    #[config(env = "MIRRORD_SKIP_SIP", default = VecOrSingle::Single("git".to_owned()), plan = Oss)]
+    #[config(env = "MIRRORD_SKIP_SIP", default = DEFAULT_SKIP_SIP.iter().map(ToString::to_string).collect::<Vec<_>>(), plan = Oss)]
     pub skip_sip: VecOrSingle<String>,
 
     /// ## startup_retry {#root-startup_retry}
@@ -894,7 +917,15 @@ impl LayerConfig {
     }
 
     /// Applies enabled fixes to environment variables fetched from the target.
+    ///
+    /// Always removes [`APP_ARGV_ENV`] and [`APP_ARGV_ERROR_ENV`], the task's command line, or why
+    /// there is none, that a serverless workload companion serves along with the environment.
+    /// They aren't part of the task's environment, and `mirrord exec` asks for them on its own
+    /// when `mirrord up` wants the task's arguments.
     pub fn sanitize_remote_env(&self, env: &mut HashMap<String, String>) {
+        env.remove(APP_ARGV_ENV);
+        env.remove(APP_ARGV_ERROR_ENV);
+
         if self.feature.magic.java_agents
             && let Some(options) = env.get_mut(JAVA_OPTIONS_ENV)
             && let Some(sanitized) = without_java_agents(options)
@@ -2146,12 +2177,28 @@ impl LayerFileConfig {
     }
 }
 
+/// Returns the JSON schema of `T` as the text of a schema file, such as `mirrord-schema.json` for
+/// [`LayerFileConfig`] or `mirrord-up-schema.json` for `mirrord-up`'s `UpConfig`.
+///
+/// The keys of every object are sorted, so that the text doesn't depend on whether the build
+/// turns on `serde_json`'s `preserve_order` feature, which keeps the keys in the order that they
+/// were inserted, that is, in the order of the fields. Bazel turns it on, because `rules_rs`
+/// unifies a crate's features across the whole workspace, and the build script of `tree-sitter`
+/// needs it.
+///
+/// The text comes from serializing a [`Schema`](schemars::Schema) rather than a
+/// [`serde_json::Value`], because a `Schema` writes some keywords, such as `$schema`, `title`
+/// and `description`, before the others.
+pub fn schema_file_text<T: JsonSchema>() -> String {
+    let mut schema = schemars::schema_for!(T).to_value();
+    schema.sort_all_objects();
+    let schema = schemars::Schema::try_from(schema).expect("sorting keeps the schema an object");
+    serde_json::to_string_pretty(&schema).expect("a schema always serializes")
+}
+
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs::{File, OpenOptions},
-        io::{Read, Write},
-    };
+    use std::io::Write;
 
     use k8s_openapi::api::core::v1::{Container, VolumeMount};
     use rstest::*;
@@ -2591,76 +2638,6 @@ mod tests {
         assert!(error.contains("unknown field"));
     }
 
-    /// <!--${internal}-->
-    /// Helper for printing the config schema.
-    ///
-    /// Run it with:
-    ///
-    /// ```sh
-    /// cargo test -p mirrord-config print_schema -- --ignored --nocapture
-    /// ```
-    #[test]
-    #[ignore]
-    fn print_schema() {
-        let schema = schemars::schema_for!(LayerFileConfig);
-        println!("{}", serde_json::to_string_pretty(&schema).unwrap());
-    }
-
-    const SCHEMA_FILE_PATH: &str = "../../mirrord-schema.json";
-
-    /// <!--${internal}-->
-    /// Writes the config schema to a file (uploaded to the schema store).
-    fn write_schema_to_file(schema: &Schema) -> File {
-        println!("Writing schema to file.");
-
-        let content = serde_json::to_string_pretty(schema).expect("Failed generating schema!");
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .read(true)
-            .open(SCHEMA_FILE_PATH)
-            .expect("Failed to create schema file!");
-
-        let _ = file
-            .write(content.as_bytes())
-            .expect("Failed writing schema to file!");
-
-        file
-    }
-
-    /// <!--${internal}-->
-    /// Checks if a schema file already exists, otherwise generates the schema and creates the file.
-    ///
-    /// It also checks and updates when the schema file is outdated.
-    ///
-    /// Use this function to generate a mirrord config schema file.
-    ///
-    /// ```sh
-    /// cargo test -p mirrord-config check_schema_file_exists_and_is_valid_or_create_it -- --ignored --nocapture
-    /// ```
-    #[test]
-    #[ignore]
-    fn check_schema_file_exists_and_is_valid_or_create_it() {
-        let fresh_schema = schemars::schema_for!(LayerFileConfig);
-        let fresh_content =
-            serde_json::to_string_pretty(&fresh_schema).expect("Failed generating schema!");
-
-        println!("Checking for an existing schema file!");
-        let mut existing_content = String::with_capacity(fresh_content.len());
-        if File::open(SCHEMA_FILE_PATH)
-            .and_then(|mut file| file.read_to_string(&mut existing_content))
-            .is_ok()
-        {
-            if existing_content != fresh_content {
-                println!("Schema is outdated, preparing updated version!");
-                write_schema_to_file(&fresh_schema);
-            }
-        } else {
-            write_schema_to_file(&fresh_schema);
-        }
-    }
-
     /// Every kind of HTTP filter counts towards the one allowed at a time, or the layer would hit
     /// an unexpected combination when converting the filter.
     #[rstest]
@@ -2809,25 +2786,6 @@ mod tests {
             .unwrap()
             .verify_task_selector()
             .unwrap();
-    }
-
-    #[test]
-    fn schema_file_exists() {
-        let _ = File::open(SCHEMA_FILE_PATH).expect("Schema file doesn't exist!");
-    }
-
-    #[test]
-    fn schema_file_is_up_to_date() {
-        let compare_schema = schemars::schema_for!(LayerFileConfig);
-        let compare_content =
-            serde_json::to_string_pretty(&compare_schema).expect("Failed generating schema!");
-
-        let mut existing_content = String::new();
-        let _ = File::open(SCHEMA_FILE_PATH)
-            .unwrap()
-            .read_to_string(&mut existing_content);
-
-        assert_eq!(existing_content.replace("\r\n", "\n"), compare_content);
     }
 
     /// Users copy parts of the config examples in the docs into their own config, so each example

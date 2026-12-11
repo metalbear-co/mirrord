@@ -123,13 +123,13 @@ mirrord stores the credentials on their machine, in `~/.mirrord/auth.json`, and 
 
 ## Troubleshooting
 
-The workload's messages appear in the application container's logs, and the developer's in mirrord's output. To see which sessions-manager a workload registers with, and why, set `MIRRORD_AGENT_RUST_LOG=info` on it. The bootstrap then logs its choice when it starts, for example `Registering with the MetalBear Cloud sessions-manager, since neither MIRRORD_OPERATOR_API_URL nor MIRRORD_SESSIONS_MANAGER_URL is set`.
+The workload's messages appear in the application container's logs ([Collecting Logs](../../troubleshooting/collecting-logs.md#workloads-outside-kubernetes)), and the developer's in mirrord's output. To see which sessions-manager a workload registers with, and why, set `MIRRORD_AGENT_RUST_LOG=info` on it. The workload-companion then logs its choice when it starts, for example `Registering with the MetalBear Cloud sessions-manager, since neither MIRRORD_OPERATOR_API_URL nor MIRRORD_SESSIONS_MANAGER_URL is set`.
 
 | Symptom | Likely cause |
 | --- | --- |
 | `MIRRORD_SESSIONS_MANAGER_API_KEY must hold a MetalBear API key, which begins with metalbear_key_` | The variable holds something else, such as the secret's ARN instead of its value, or has extra whitespace or quotes. |
 | `the MetalBear API key was rejected` | The key is mistyped or revoked. |
-| ``Feature `target.path` requires a mirrord Enterprise plan.`` | mirrord connected through the Operator instead of MetalBear Cloud. Set `common.operator: false` in `mirrord-up.yaml` ([Developer setup](#developer-setup)). |
+| ``Feature `serverless sessions-manager` (`target.path`) isn't included in the operator's mirrord license. It needs a mirrord Enterprise plan.``, or ``Feature `target.path` requires a mirrord Enterprise plan.`` from older CLIs | mirrord connected through the Operator instead of MetalBear Cloud. Set `common.operator: false` in `mirrord-up.yaml` ([Developer setup](#developer-setup)). |
 | `HTTP control plane returned 401 Unauthorized` in the workload's logs | `MIRRORD_SESSIONS_MANAGER_API_KEY` isn't set, or the key isn't a serverless agent API key, for example an Operator license key. |
 | A connection timeout to sessions-manager or `app.metalbear.com` | Outbound HTTPS is blocked ([Network access](#network-access)). |
 | `the proxy in front of sessions-manager refused this session with 403 Forbidden` in mirrord's output | A proxy or firewall on the path refused the request ([Network access](#network-access)), or `sessions_manager.url` or `MIRRORD_SESSIONS_MANAGER_URL` points at something other than sessions-manager. Unset both to use MetalBear Cloud. |

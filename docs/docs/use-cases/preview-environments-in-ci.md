@@ -228,11 +228,10 @@ mirrord preview start \
   -f mirrord-preview.json \
   -i "ghcr.io/org/my-app:preview-pr-123-abc1234" \
   -k "pr-123" \
-  --force \
   --timeout 600
 ```
 
-The `--force` flag makes repeat runs with the same key replace the existing preview pod — which is exactly what you want when a PR gets a new push (see below).
+From CLI 3.233.0, a repeat run with the same key and target replaces the existing preview pod. Thus a new push to a PR replaces its preview (see below).
 
 ## CI Workflow Best Practices
 
@@ -243,11 +242,11 @@ The `--force` flag makes repeat runs with the same key replace the existing prev
     cancel-in-progress: true
   ```
 
-- **New pushes:** Pass `--force` to `mirrord preview start` so a push to an open PR replaces the existing preview pod with the new image. Without it, the CLI refuses to start a session when one already exists for the same key and target.
+- **New pushes:** A push to an open PR runs `mirrord preview start` again with the same key, and the CLI replaces the existing preview pod with the new image. This needs CLI 3.233.0 or later. On CLI 3.194.0 to 3.232.x, pass `--force` to get the same behavior. In later versions, `--force` is deprecated and has no effect.
 
 - **Image tags:** Include both PR number and commit SHA for traceability, e.g. `preview-pr-123-abc1234`.
 
-- **TTL:** Set `ttl_mins` comfortably longer than your typical review session. The TTL is a leak guard, not the primary cleanup — the PR-close job is. Each push replaces the preview (see `--force` above), which also resets the TTL, but a preview on an untouched PR expires quietly once the TTL elapses; re-run the workflow to bring it back. If you want the preview to live exactly as long as the PR, set `"ttl_mins": "infinite"` and rely on the PR-close job for cleanup — just be aware there's no leak guard if that job ever fails to run.
+- **TTL:** Set `ttl_mins` comfortably longer than your typical review session. The TTL is a leak guard, not the primary cleanup — the PR-close job is. Each push replaces the preview (see **New pushes** above), which also resets the TTL, but a preview on an untouched PR expires quietly once the TTL elapses; re-run the workflow to bring it back. If you want the preview to live exactly as long as the PR, set `"ttl_mins": "infinite"` and rely on the PR-close job for cleanup — just be aware there's no leak guard if that job ever fails to run.
 
 - **Idle previews:** Tests work against an [idle](preview-environments.md#auto-scaling-idle-mode) preview, but its first requests wait until its pods start. To skip that wait, run `mirrord preview wake` before the tests. It starts the pods and returns when they're ready. See [Waking Idle Previews](preview-environments.md#waking-idle-previews).
   ```bash
@@ -275,7 +274,7 @@ The `--force` flag makes repeat runs with the same key replace the existing prev
 | Symptom | Cause and fix |
 |---------|---------------|
 | `ErrImagePull`, `failed to authorize` / `401 Unauthorized` | The cluster can't pull the preview image. Push preview tags to the same registry and repository the target already pulls from — see [Registry Authentication](#registry-authentication). One common trap: a brand-new `ghcr.io` package created by a workflow's `GITHUB_TOKEN` starts out private. |
-| `preview start` refuses because a session already exists for the key and target | A previous run's session is still alive. Pass `--force` to replace it. |
+| `preview start` refuses because a session already exists for the key and target | A previous run's session is still alive, and the CLI is older than 3.233.0. Upgrade the CLI, which replaces the session by default. On CLI 3.194.0 to 3.232.x, you can also pass `--force`. |
 | The preview fails or times out and the reason is in the application, not mirrord | `preview start` prints the last output from the preview pods alongside the error, which usually names the cause — a missing config file, a failed connection, a stack trace. If the job's log has scrolled away, `mirrord preview logs --key <key>` prints the same output for as long as the failed session is retained. |
 | Preview pod never shows `Ready` | Intentional — mirrord inserts a readiness gate that never passes, so the target's Service doesn't route unfiltered traffic to the preview pod. See [Readiness](preview-environments.md#readiness). Use `mirrord preview status` to check the session's actual state. |
 | Preview worked, then disappeared before the PR closed | Two causes look the same from the outside. Either the session's TTL elapsed, or the session failed and the Operator deleted it after `operator.preview.cleanupAfterMins`. While the failed session is still retained, `mirrord preview status --failed` lists it with its failure message. A common one is `no live mirrord-agent`: the target lost all its pods, for example when a spot node was reclaimed, and no replacement was ready within `noPodTargetsSessionTimeoutMillis`; see [What happens to an active session](../managing-mirrord/node-upgrades.md#what-happens-to-an-active-session). If no failed session shows up, the TTL is the cause: re-run the workflow to recreate the preview, and consider a longer `ttl_mins`. |
