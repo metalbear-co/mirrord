@@ -14,8 +14,6 @@ Argo CD is a continuous delivery tool. It does not build code or run tests, but 
 1. **Test each pull request against a staging cluster that Argo CD manages.** Your CI system runs `mirrord ci start`. This guide tells you what mirrord changes in the cluster, and which Argo CD settings prevent conflicts between Argo CD and the operator.
 2. **A preview environment for each pull request.** An ApplicationSet with the pull request generator makes one Argo CD Application for each pull request. Hook Jobs in that Application run `mirrord preview start` and `mirrord preview stop`.
 
-Each flow takes about 30 minutes to set up if the mirrord operator is already in the cluster.
-
 ![Without mirrord, each pull request spins up its own copy of the stack. With mirrord, pull requests test against the shared staging cluster, and each gets one thin preview pod.](../../.gitbook/assets/ci-argo-cd-why.svg)
 
 ## How it works

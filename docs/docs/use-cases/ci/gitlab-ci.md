@@ -14,12 +14,10 @@ This guide shows how to connect GitLab CI/CD pipelines to a shared staging clust
 1. **Merge request tests against staging.** The pipeline starts the changed service in the CI job with `mirrord ci start`. The tests then send requests to the real staging service. mirrord sends only the requests of this pipeline to the CI job.
 2. **A preview environment for each merge request.** The pipeline builds an image and starts a preview pod with `mirrord preview start`. Then it writes the key and header in a merge request comment. When you merge or close the merge request, GitLab stops the preview.
 
-Each flow takes about 30 minutes to set up if the mirrord operator is already in the cluster.
-
 ![Without mirrord, each merge request spins up its own copy of the stack. With mirrord, merge requests test against the shared staging cluster, and each gets one thin preview pod.](../../.gitbook/assets/ci-gitlab-why.svg)
 
 {% hint style="info" %}
-The setup in this guide needs the mirrord operator. Flow 1 can also run with open-source mirrord, but then the CLI creates the agent Job itself. The CI identity then needs permissions to create Jobs and to port-forward to pods in the target namespace, which this guide does not give. Preview environments need the **Enterprise** plan.
+The setup in this guide needs the mirrord operator. Preview environments need the **Enterprise** plan.
 {% endhint %}
 
 ## How it works

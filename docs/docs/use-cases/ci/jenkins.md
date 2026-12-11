@@ -14,12 +14,10 @@ This guide shows how to use mirrord in a Jenkins Multibranch Pipeline. You get t
 1. Each pull request runs its tests against the real staging cluster, without a deploy.
 2. Each pull request gets a preview environment that reviewers open with one header.
 
-The setup takes about 30 minutes if you already have a staging cluster with the mirrord operator.
-
 ![Without mirrord, each pull request spins up its own copy of the stack. With mirrord, pull requests test against the shared staging cluster, and each gets one thin preview pod.](../../.gitbook/assets/ci-jenkins-why.svg)
 
 {% hint style="info" %}
-The setup in this guide needs the mirrord operator. Flow 1 can also run with open-source mirrord, but then the CLI creates the agent Job itself. The CI identity then needs permissions to create Jobs and to port-forward to pods in the target namespace, which this guide does not give. Two or more concurrent sessions on the same service with HTTP filters need the operator. Flow 2 (preview environments) needs the operator and an **Enterprise** plan.
+The setup in this guide needs the mirrord operator. Flow 2 (preview environments) also needs the **Enterprise** plan.
 {% endhint %}
 
 ## How it works
