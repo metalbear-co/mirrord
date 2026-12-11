@@ -1341,9 +1341,7 @@ fn main() -> miette::Result<()> {
                     exec(&args, watch, &mut user_data, &mut progress, None).await?
                 }
             }
-            Commands::Dump(args) => windows_unsupported!(args, "dump", {
-                dump_command(&args, watch, &user_data).await?
-            }),
+            Commands::Dump(args) => dump_command(&args, watch, &user_data).await?,
             Commands::Extract { path } => {
                 extract_library(
                     Some(path),
