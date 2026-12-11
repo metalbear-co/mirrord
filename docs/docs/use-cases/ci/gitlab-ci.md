@@ -41,7 +41,7 @@ The CI job needs a kubeconfig. Do not give it cluster-admin credentials. The ope
 
 ### 1. Create a ServiceAccount and a token
 
-Apply these objects to the staging cluster. The ServiceAccount is the identity of the pipeline. The ClusterRoleBinding gives it the `mirrord-operator-ci` role. The Role lets the CLI read the target and find its pods. The Secret makes Kubernetes issue a long-lived token for the ServiceAccount.
+Apply these objects to the staging cluster. The ServiceAccount is the identity of the pipeline, and the Secret holds a long-lived token for it.
 
 ```yaml
 apiVersion: v1
@@ -100,11 +100,11 @@ metadata:
 type: kubernetes.io/service-account-token
 ```
 
-The `mirrord-operator-ci` role does not give access to deployments or pods. Without the `gitlab-ci-target` Role, `mirrord ci start` fails with `deployments.apps "orders" is forbidden` or `cannot list resource "pods"`. If your target is a different kind, such as a rollout or a statefulset, change the first rule to match it.
+The `mirrord-operator-ci` role does not give access to deployments or pods, so the CLI needs the `gitlab-ci-target` Role to read the target and find its pods. If your target is a different kind, such as a rollout, change the first rule to match it.
 
 ### 2. Build a kubeconfig from the token
 
-Kubernetes writes the token into the Secret a short time after it creates the Secret. Before you continue, make sure that this command prints a value:
+Kubernetes writes the token into the Secret a short time after it creates the Secret. Make sure that this command prints a value:
 
 ```bash
 kubectl -n staging get secret gitlab-ci-token -o jsonpath='{.data.token}'
@@ -140,55 +140,51 @@ EOF
 
 ### 3. Store the kubeconfig as a File variable
 
-In GitLab, a variable of type **File** writes its value to a temporary file. The environment variable then holds the path of that file. `kubectl` and mirrord read the `KUBECONFIG` path, so no decode step is necessary.
+A GitLab variable of type **File** writes its value to a temporary file and holds the path of that file. mirrord reads that path from `KUBECONFIG`.
 
 1. In the project, go to **Settings > CI/CD** and expand **Variables**.
 2. Select **Add variable**.
 3. Set **Type** to **File**.
 4. Set **Key** to `KUBECONFIG`.
-5. Set **Visibility** to **Visible**. GitLab cannot mask a value with more than one line.
+5. Set **Visibility** to **Visible**.
 6. Paste the content of `gitlab-ci.kubeconfig` into **Value**.
 7. Clear **Protect variable**, so that merge request pipelines get the variable.
 8. Select **Add variable**.
 
 {% hint style="warning" %}
-GitLab can mask only single-line values, so it cannot mask the kubeconfig. Do not print the file in a job. If you want a masked value, store the output of `base64 < gitlab-ci.kubeconfig | tr -d '\n'` as a masked variable. Then decode it in each job before the first mirrord command. The preview jobs replace `before_script`, so put the decode step in `.install-mirrord`.
+GitLab can mask only single-line values, so it cannot mask the kubeconfig. Do not print the file in a job. For a masked value, store the output of `base64 < gitlab-ci.kubeconfig | tr -d '\n'` as a masked variable. Then decode it in `.install-mirrord`, because the preview jobs replace `before_script`.
 {% endhint %}
 
 ### 4. Store the CI API key
 
-With an operator on the Enterprise plan, `mirrord ci` commands need a CI API key. Sessions with the key are machine sessions: they take no seats, and they count toward the concurrent machine sessions of your [plan](https://metalbear.com/mirrord/pricing/). To make the key, you need the Enterprise plan. The 7-day trial includes the Enterprise features, so you can also make the key during the trial. On the Free and Team plans, `mirrord ci` does not need the key. It then uses the identity of the kubeconfig.
+On the Enterprise plan, `mirrord ci` commands need a CI API key. On the Free and Team plans, skip this step. See [Using mirrord for CI on the Enterprise tier](../mirrord-for-ci.md#using-mirrord-for-ci-on-the-enterprise-tier).
 
-1. In a terminal on a machine with access to the cluster, run `mirrord ci api-key`. If you run it from a script or another program that is not a terminal, run `MIRRORD_PROGRESS_MODE=simple mirrord ci api-key`. Without a terminal, the default progress mode prints nothing, and the key is lost.
+1. In a terminal on a machine with access to the cluster, run `mirrord ci api-key`. Outside a terminal, run `MIRRORD_PROGRESS_MODE=simple mirrord ci api-key`, or the command prints nothing and the key is lost.
 2. In **Settings > CI/CD > Variables**, add a variable with the key `MIRRORD_CI_API_KEY`.
 3. Set **Type** to **Variable** and **Visibility** to **Masked**.
 4. Clear **Expand variable reference** and **Protect variable**.
 
-The key is one line that starts with `mci-v1:`, so GitLab can mask it. Without the operator, or without a key on the Free and Team plans, skip this step.
-
 ### 5. What the CI identity can do
 
-The CI identity has `mirrord-operator-ci`, `get` on the Deployments in `staging`, and `get` and `list` on the pods in `staging`. It cannot edit or delete workloads. But `mirrord-operator-ci` has the same rules as `mirrord-operator-user`, and the ClusterRoleBinding gives them in all namespaces. Thus the identity can steal all traffic of a target without a filter, stop the sessions of other users, and start or stop previews. The header filter comes from the committed mirrord configuration, not from RBAC.
+The CI identity cannot edit or delete workloads. In all namespaces, it has the same operator rules as a developer: it can steal without a filter, stop other sessions, and start or stop previews. A pipeline from a branch of the project thus has the same access as a developer with staging access, which is the intended use.
 
-A session can read the environment and files of the target, and a preview runs the merge request image with the environment of the target. Thus a pipeline from a branch of the project has the same access as a developer with staging access. This is the intended use.
-
-Do not give the credentials to code from outside the project. A pipeline for a merge request from a fork runs in the fork project, with the variables of the fork. A project member can run that pipeline in the parent project, where it gets your variables. Do not do this for merge requests from forks. See [Run pipelines in the parent project](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#run-pipelines-in-the-parent-project).
+{% hint style="warning" %}
+Do not give the credentials to code from outside the project. A project member can run a pipeline for a merge request from a fork in the parent project, where it gets your variables. Do not do this for merge requests from forks. See [Run pipelines in the parent project](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#run-pipelines-in-the-parent-project).
+{% endhint %}
 
 ## Install the mirrord CLI in a job
 
-Use the install script of a release tag, and set `VERSION` to the same release. Then each pipeline uses the same script and the same CLI:
+Use the install script of a release tag, and set `VERSION` to the same release, so that each pipeline gets the same CLI:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/metalbear-co/mirrord/3.288.0/scripts/install.sh | VERSION=3.288.0 sh
 ```
 
-To check the download against the checksum of the release, also set `MIRRORD_VERIFY=1`. This needs `unzip` in the image.
-
-The script is POSIX `sh`. It puts the binary in `~/.local/bin` if that directory is on the `PATH`, and in `/usr/local/bin` if not. If it cannot write to `/usr/local/bin`, it tries again with `sudo`. Most runner images run as root, so no `sudo` is necessary. To use a different directory, set `MIRRORD_INSTALL_DIR`.
+To check the download against the release checksum, also set `MIRRORD_VERIFY=1`. This needs `unzip` in the image. To install to a different directory, set `MIRRORD_INSTALL_DIR`.
 
 ## Flow 1: Test each merge request against staging
 
-In this flow, the service from the merge request runs in the CI job. mirrord connects it to the `orders` deployment in the `staging` namespace. The tests send requests to the normal staging URL with a `baggage` header. mirrord steals only the requests with this pipeline's key. All other requests go to the staging pods as usual.
+In this flow, the service from the merge request runs in the CI job, connected to `deployment/orders` in the `staging` namespace. mirrord steals only the requests that carry the key of this pipeline.
 
 ### The mirrord configuration
 
@@ -219,13 +215,13 @@ Commit this file as `.mirrord/ci.json`:
 }
 ```
 
-mirrord replaces `{{ key }}` with the session key from `-k`. Do not write a fixed key in the filter. Each pipeline must steal only its own requests. The filter matches the whole `mirrord-session` member of `baggage`, so the key `fix-login-100` does not match `fix-login-1000`. `ci.output_dir` puts the stdout and stderr of the service in the project directory, so the job can keep them as an artifact.
+mirrord replaces `{{ key }}` with the session key from `-k`. Do not write a fixed key in the filter, because each pipeline must steal only its own requests. `ci.output_dir` puts the output of the service in the project directory, so the job can keep it as an artifact.
 
-`internal_proxy.idle_timeout` keeps the mirrord proxy alive for 30 seconds when no process is connected. The default is 5 seconds. `npm start` runs `npm`, which runs the start script with `sh -c`, which starts `node`. Each new process connects to the proxy again. On a busy runner, the time between two of these connections can be more than 5 seconds. Then the service fails with `failed to initialize proxy connection`.
+`internal_proxy.idle_timeout` keeps the mirrord proxy alive for 30 seconds without a connected process. The default is 5 seconds. `npm start` starts several processes in a sequence, and on a busy runner the gap can be longer. Then the service fails with `failed to initialize proxy connection`.
 
 ### The pipeline
 
-Add these parts to `.gitlab-ci.yml`. If your file already has `workflow` or `stages`, merge these values into it. Do not add a second copy. The `workflow` rules are from the GitLab docs. They stop duplicate branch and merge request pipelines for the same push.
+Add these parts to `.gitlab-ci.yml`. If your file already has `workflow` or `stages`, merge these values into it. The `workflow` rules stop duplicate branch and merge request pipelines for the same push.
 
 ```yaml
 workflow:
@@ -296,6 +292,8 @@ mr-staging-tests:
     # The tests read STAGING_URL and MIRRORD_KEY.
     - npm test
   after_script:
+    # On a timeout or a cancel, this can fail to stop the session, so "|| true" keeps it from failing.
+    # The runner then removes the container, and the operator ends the session within about 30 seconds.
     - mirrord ci stop || true
   artifacts:
     when: always
@@ -303,11 +301,9 @@ mr-staging-tests:
       - mirrord-logs/
 ```
 
-`after_script` runs in a new shell. When the script succeeds or fails, that shell runs in the same container. Thus `mirrord ci stop` finds the session that `mirrord ci start` saved and stops it. When GitLab cancels the job, it runs `after_script`, but the mirrord binary or the session files can be missing, depending on the executor. Then `mirrord ci stop` does not stop the session. By default, GitLab does not run `after_script` when the job times out. In these cases, the runner removes the job container. The operator then sees that the connection closed and ends the session within about 30 seconds. The `|| true` keeps `after_script` from failing in these cases.
-
 ### Where the tests send requests
 
-The tests send requests to the staging URL, not to `localhost`. Each request carries the header `baggage: mirrord-session=<key>`. The staging ingress sends the request to an `orders` pod. mirrord sees the header and sends the request to the service in the CI job. This test does it with `fetch`:
+The tests send requests to the staging URL, not to `localhost`, with the header `baggage: mirrord-session=<key>`. mirrord sees the header and sends the request to the service in the CI job. This test does it with `fetch`:
 
 ```javascript
 const res = await fetch(`${process.env.STAGING_URL}/orders`, {
@@ -320,19 +316,17 @@ const res = await fetch(`${process.env.STAGING_URL}/orders`, {
 });
 ```
 
-You can do the same check with `curl`:
+The same check with `curl`:
 
 ```bash
 curl -H "baggage: mirrord-session=$MIRRORD_KEY" "$STAGING_URL/orders"
 ```
 
-If the tests call a different service first, and that service calls `orders`, each service must forward the `baggage` header. See [Header Propagation](../../sharing-the-cluster/header-propagation.md).
+If the tests call a different service first, and that service calls `orders`, each service must forward the `baggage` header. See [Header Propagation for Backend Testing](../preview-environments-in-ci.md#header-propagation-for-backend-testing).
 
 ## Flow 2: A preview environment for each merge request
 
-In this flow, each merge request gets a preview pod in the cluster. The pod runs the image from the merge request and keeps the configuration of `deployment/orders`. The key comes from the name of the source branch, so it stays the same for all pushes to the merge request. Reviewers send the header `baggage: mirrord-session=<key>` to reach the preview pod.
-
-A change that spans several repositories usually uses the same branch name in each of them. When each repository makes its key from the branch name with the same rule, all its previews get the same key. Then one header reaches the previews of all the services in the change.
+In this flow, each merge request gets a preview pod that runs the merge request image with the configuration of `deployment/orders`. Reviewers send the header `baggage: mirrord-session=<key>` to reach it.
 
 ### The mirrord configuration
 
@@ -364,20 +358,16 @@ Commit this file as `.mirrord/preview.json`:
 }
 ```
 
-`idle.sleep_after_secs` scales the preview pod to zero after 10 minutes without requests. The preview keeps its session and its filter. The next request with the header starts the pod again, and the operator holds the request until the pod is ready. Thus the first request after an idle period is slower. The TTL continues to count while the preview is idle. Do not set `idle.start_idle`. With it, `mirrord preview start` returns before the pod runs, so a bad image does not fail the job.
-
-The TTL is a guard against preview pods that nobody stops. The main cleanup is the stop job below.
+`idle.sleep_after_secs` scales the preview pod to zero after 10 minutes without requests, and the next request with the header starts it again. Do not set `idle.start_idle`, because then `mirrord preview start` returns before the pod runs, and a bad image does not fail the job. See [Auto Scaling Idle Mode](../preview-environments.md#auto-scaling-idle-mode). The TTL is a guard against preview pods that nobody stops.
 
 ### The merge request comment token
 
-The job uses a project access token to write the merge request comment. On GitLab.com, project access tokens need the Premium or Ultimate tier. On the Free tier, use the personal access token of a bot user that is a Developer in the project.
+The job writes the merge request comment with a project access token. On GitLab.com, project access tokens need the Premium or Ultimate tier. On the Free tier, use the personal access token of a bot user that is a Developer in the project.
 
 1. In the project, go to **Settings > Access tokens** and select **Add new token**.
 2. Select the **Developer** role and the `api` scope.
 3. Set an expiry date. By default, GitLab sets 365 days.
-4. Store the token as a CI/CD variable with the key `GITLAB_NOTES_TOKEN`. Set **Visibility** to **Masked**, and clear **Protect variable**, so that merge request pipelines get the variable.
-
-GitLab makes a bot user for the token. The comments show that bot user as the author.
+4. Store the token as a CI/CD variable with the key `GITLAB_NOTES_TOKEN`. Set **Visibility** to **Masked**, and clear **Protect variable**.
 
 ### The pipeline
 
@@ -503,63 +493,54 @@ preview-stop:
 
 These are the GitLab rules that this pipeline uses:
 
-- **Triggers.** `$CI_PIPELINE_SOURCE == "merge_request_event"` is true when a merge request is created or updated. `$CI_MERGE_REQUEST_IID` is the merge request number from its URL. The environment and the resource group use it, because they belong to one merge request.
-- **The key.** `.branch-key` makes the key from `$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME`. The key does not change when you push again, so each push replaces the same preview. The stop job is in the same pipeline, so it gets the same branch name, also after the branch is deleted. GitLab also has `$CI_COMMIT_REF_SLUG`, but it keeps up to 63 characters. Use the rule in `.branch-key` in all your CI systems, so that they make the same key from one branch name.
-- **Cleanup.** The `preview-start` job starts the `preview/mr-<IID>` environment and names `preview-stop` as its `on_stop` job. GitLab runs the stop job when the merge request is merged or closed. The stop job must have the same rules as the start job. The image build and both preview jobs use `needs`, so a failed test job does not skip them. If GitLab skips them, it cannot run the stop job when the merge request closes. `when: manual` also lets a reviewer stop the preview from the environment page.
-- **Second guard.** `auto_stop_in: 1 day` makes GitLab run the stop job after one day. The GitLab worker for this runs one time each hour. The preview TTL of 1440 minutes does the same in the cluster.
-- **Concurrency.** `interruptible: true` with `auto_cancel: on_new_commit: interruptible` cancels the build and test jobs of an older pipeline after a new push. `resource_group` lets only one start or stop job run for each merge request at a time. To run the newest pipeline first, set the `process_mode` of the group to `newest_first` with the [resource groups API](https://docs.gitlab.com/api/resource_groups/).
-- **Registry.** The cluster must be able to pull the image. The preview pod uses the pull credentials of `deployment/orders`. If the deployment does not pull from the GitLab container registry, push the image to the registry that it uses.
+- **The key.** `.branch-key` makes the key from the source branch name, so all pushes and the stop job get the same key, also after the branch is deleted. Use the same rule in all your repositories and CI systems, so that one header reaches the previews of all services in a change.
+- **Cleanup.** `preview-start` names `preview-stop` as the `on_stop` job of its environment, so GitLab runs the stop job when the merge request is merged or closed. The stop job must have the same rules as the start job. The image build and both preview jobs use `needs`, so a failed test job does not skip them and GitLab can still run the stop job.
+- **Second guard.** `auto_stop_in: 1 day` and the preview TTL of 1440 minutes remove previews that the stop job missed.
+- **Concurrency.** `interruptible: true` cancels the build and test jobs of an older pipeline after a new push. `resource_group` lets only one start or stop job run for each merge request at a time.
+- **Registry.** The preview pod uses the pull credentials of `deployment/orders`. If the deployment does not pull from the GitLab container registry, push the image to the registry that it uses.
 
 ## Behavior and limits
 
-- **Header filter.** Only requests with the header go to the CI session or the preview pod. A request without the header goes to the staging pods. Calls between services keep the header only if each service forwards it.
-- **Concurrent sessions.** Without the operator, one CI session at a time can steal from a target with a filter. With the operator, many pipelines can use the same target at the same time. The operator counts each session with the CI API key as a machine session.
-- **Readiness.** A preview pod never shows `Ready`. mirrord adds a readiness gate that never passes, so the Service does not send unfiltered traffic to the preview pod. This is not true for a Service with `publishNotReadyAddresses: true`. Use `mirrord preview status -n staging` to see the real state. Without `-n` or `-f`, the command looks only in the namespace of the kubeconfig context.
-- **Timeouts and cancels.** By default, GitLab does not run `after_script` when a job times out. When you cancel a job, `after_script` can run without the mirrord binary or the session files, depending on the executor. In these cases `mirrord ci stop` does not stop the session. The runner removes the job container, and the operator ends the session within about 30 seconds.
-- **Several services.** For more than one service in a merge request, use the same key for all of them. `mirrord preview up` and `mirrord preview down` start and stop all services of a `mirrord-up.yaml`. Give them `-k "$BRANCH_KEY"`. Without `-k`, they make the key from the Git branch, and a GitLab job checks out a detached HEAD. See [Previewing Several Services](../preview-environments.md#previewing-several-services).
+- **Concurrent sessions.** Without the operator, only one CI session at a time can steal from a target with a filter. With the operator, many pipelines can use the same target at the same time.
+- **Readiness.** A preview pod never shows `Ready`, so the Service does not send unfiltered traffic to it. Use `mirrord preview status -n staging` to see the real state.
+- **Several services.** For more than one service in a merge request, use `mirrord preview up` and `mirrord preview down` with `-k "$BRANCH_KEY"`. Without `-k`, they make the key from the Git branch, and a GitLab job checks out a detached HEAD. See [Previewing Several Services](../preview-environments.md#previewing-several-services).
 
 ## Troubleshooting
 
 | Symptom | Cause and fix |
 |---------|---------------|
 | `` `MIRRORD_CI_API_KEY` is required for operator-backed `mirrord ci start` `` (CLI error) | The operator needs a key, and the job did not get the variable. Make sure that the variable is not protected, and that the pipeline does not run in a fork. See [Cluster access](#cluster-access). |
-| mirrord cannot connect to the cluster, or `KUBECONFIG` is empty | The `KUBECONFIG` File variable is not set, or has a different environment scope. Or the variable is protected, so merge request pipelines from unprotected branches do not get it. See [Cluster access](#cluster-access). |
+| mirrord cannot connect to the cluster, or `KUBECONFIG` is empty | The `KUBECONFIG` File variable is not set, has a different environment scope, or is protected. See [Cluster access](#cluster-access). |
 | `forbidden` errors for operator resources or the target | The ServiceAccount is not bound to `mirrord-operator-ci`, or it does not have the `gitlab-ci-target` Role. Check the ClusterRoleBinding and the RoleBinding in the target namespace. |
 | The tests get answers from staging, not from the service in the runner | The header value is not the session key. Make sure the tests send `mirrord-session=$MIRRORD_KEY` and the filter uses `{{ key }}`. If the request passes through other services first, make sure they forward `baggage`. |
-| The CI API key fails after a license change | Some operator versions check the key against the operator license. Run `mirrord ci api-key` again and update the variable. |
-| `ErrImagePull` on the preview pod | The cluster cannot pull the preview image. Push it to the registry that the target already pulls from. |
-| The preview is still there after the merge request closed | The stop job did not run. Stop the environment from the environments page of the project, or run `mirrord preview stop -k <key> -t deployment/orders -n staging`. Make sure both jobs have the same rules. |
-| A new comment appears on each push | The job did not find the earlier comment. Make sure the comment starts with the marker and the token has the `api` scope. |
-| `401` or `403` from the notes API | The project access token expired, has the wrong scope, or has a role that is too low. Make a new token. The job then writes a new comment, because only the bot user of the old token can edit the old comment. |
-| The service fails in the runner and the job log shows nothing | `mirrord ci start` writes the service output to files. Open the `mirrord-logs/` artifact of the job. |
-| `failed to initialize proxy connection` in `mirrord-logs/*/stderr`, and the health check fails | The mirrord proxy stopped before the service process connected to it. Set `internal_proxy.idle_timeout` to `30` or more in `.mirrord/ci.json`. |
-| mirrord commands print nothing in the job log | The job has no terminal. Set the variable `MIRRORD_PROGRESS_MODE` to `simple`. |
+
+For other errors, open the `mirrord-logs/` artifact of the job, and see [Common Issues](../../troubleshooting/common-issues.md).
 
 ## Frequently asked questions
 
 ### Can I run mirrord in GitLab CI without the mirrord operator?
 
-Yes, for flow 1. Without the operator, `mirrord ci start` needs no API key. The CLI creates the agent Job itself. Thus the CI identity needs permissions to create Jobs and to port-forward to pods. The ServiceAccount in this guide does not have them. Only one CI session at a time can steal from a target with a filter, so parallel merge request pipelines can block each other. Preview environments need the operator and the Enterprise plan.
+Yes, for flow 1. Without the operator, the CLI creates the agent Job itself, so the CI identity needs permissions to create Jobs and to port-forward to pods. The ServiceAccount in this guide does not have them. Preview environments need the operator and the Enterprise plan.
 
 ### Do GitLab CI jobs that use mirrord take user seats?
 
-No. Sessions of a ServiceAccount, such as the one in this guide, and sessions that start with `MIRRORD_CI_API_KEY` are machine sessions. They count toward the concurrent machine sessions of your plan, not toward seats. `mirrord preview start` does not use the CI API key. It uses the identity of the kubeconfig. The operator counts each preview toward the concurrent machine sessions of your plan, together with the CI sessions. A preview does not take a seat.
+No. CI sessions and previews are machine sessions. See [Using mirrord for CI on the Enterprise tier](../mirrord-for-ci.md#using-mirrord-for-ci-on-the-enterprise-tier).
 
 ### How do I stop a mirrord preview environment when a GitLab merge request is merged?
 
-Give the start job an environment with `on_stop`, and give the stop job `environment:action: stop` with the same rules. GitLab then runs the stop job when the merge request is merged or closed. Add `auto_stop_in` and a preview TTL as a second guard.
+Give the start job an environment with `on_stop`, and give the stop job `environment:action: stop` with the same rules. Add `auto_stop_in` and a preview TTL as a second guard.
 
 ### Why does my GitLab merge request pipeline not see my CI/CD variables?
 
-The variables are protected, or the pipeline runs in a fork. GitLab gives protected variables only to pipelines of protected branches, so clear **Protect variable** on the mirrord variables. A pipeline for a merge request from a fork gets no variables of your project. See [Cluster access](#cluster-access).
+The variables are protected, or the pipeline runs in a fork. Clear **Protect variable** on the mirrord variables. See [Cluster access](#cluster-access).
 
 ### Do I need to deploy the merge request to staging to test it with mirrord?
 
-No. In flow 1 the service runs in the GitLab runner and mirrord connects it to the staging cluster. Nothing from the merge request is deployed. In flow 2 only the changed service runs as a preview pod. The other services stay as they are.
+No. In flow 1, the service runs in the GitLab runner. In flow 2, only the changed service runs as a preview pod.
 
 ### Can I use a self-managed GitLab runner in the cluster?
 
-Yes. The runner needs network access to the Kubernetes API server and the kubeconfig from this guide. The runner image must be Linux on `x86_64` or `aarch64`.
+Yes. The runner needs network access to the Kubernetes API server and the kubeconfig from this guide.
 
 ## See also
 
