@@ -5,4 +5,7 @@ crate = crate_package(crate_data = crate_data())
 
 crate.library()
 
-crate.unit_tests()
+crate.unit_tests(
+    # The fake credential helper and its answer, which `client_cache`'s tests run.
+    data = glob(["src/testdata/**"]),
+)

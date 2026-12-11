@@ -336,6 +336,30 @@ where
     }
 }
 
+impl<P> DropProgress<'_, P>
+where
+    P: Progress,
+{
+    /// Waits for `startup`, showing each stderr line as it arrives meanwhile.
+    ///
+    /// The internal proxy builds its kube client before it prints its port, so the kubeconfig's
+    /// credential helper can ask the user to log in on this stderr. Held back until the port
+    /// line, that prompt would only show once the login it asks for had already timed out. See
+    /// #5493.
+    async fn stream_until<T>(&mut self, startup: impl Future<Output = T>) -> T {
+        tokio::pin!(startup);
+        loop {
+            select! {
+                result = &mut startup => return result,
+                Some(line) = self.stderr_rx.recv() => {
+                    self.progress
+                        .warning(format!("internal proxy stderr: {line}").as_str());
+                }
+            }
+        }
+    }
+}
+
 /// Creates a task that reads stderr and returns a vector of warnings at the end.
 /// Caller should cancel the token and wait on join handle.
 async fn watch_stderr<P>(stderr: ChildStderr, progress: &P) -> DropProgress<'_, P>
@@ -959,7 +983,7 @@ impl MirrordExecution {
         })?;
 
         let stderr = proxy_process.stderr.take().expect("stderr was piped");
-        let _stderr_guard = watch_stderr(stderr, progress).await;
+        let mut stderr_guard = watch_stderr(stderr, progress).await;
 
         let stdout = proxy_process.stdout.take().expect("stdout was piped");
 
@@ -975,9 +999,8 @@ impl MirrordExecution {
             proxy_process.wait().await.unwrap();
         }
 
-        let intproxy_address: SocketAddr = BufReader::new(stdout)
-            .lines()
-            .next_line()
+        let intproxy_address: SocketAddr = stderr_guard
+            .stream_until(BufReader::new(stdout).lines().next_line())
             .await
             .map_err(|e| {
                 CliError::InternalProxySpawnError(format!("failed to read proxy stdout: {e}"))
