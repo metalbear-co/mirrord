@@ -139,16 +139,10 @@ async fn generate_ci_api_key(config_file: Option<PathBuf>) -> CliResult<()> {
         .inspect_err(|error| {
             subtask.failure(Some(&format!("failed to create API key: {error}")));
         })?;
-    subtask.success(Some(&format!(
-        r#"mirrord CI API key:
-{api_key}
-
-Please store this securely! To use it in your CI/CD system, set it as the value of the
-MIRRORD_CI_API_KEY environment variable.
-"#
-    )));
+    subtask.success(Some("Store it securely as MIRRORD_CI_API_KEY env var."));
 
     progress.success(None);
+    println!("{api_key}");
     Ok(())
 }
 
