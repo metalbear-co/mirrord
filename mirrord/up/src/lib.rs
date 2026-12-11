@@ -1948,6 +1948,82 @@ services:
         commands
     }
 
+    /// Who gets the run's kube credential file among the services of
+    /// `testdata/shared-kube-credentials.yaml`.
+    #[derive(Debug, PartialEq)]
+    enum Credentials {
+        /// Its `mirrord exec` gets the file on its command line.
+        Shared,
+        /// Its session runs the credential helper itself.
+        Own,
+    }
+
+    /// The credential file's path reaches a service's `mirrord exec` on its command line, and
+    /// never in its environment, which its program inherits. Only a `mirrord exec` with the flag
+    /// gets it.
+    #[rstest::rstest]
+    #[case::flag_on("api", Credentials::Shared)]
+    #[case::flag_off("web", Credentials::Own)]
+    // `mirrord container` runs its internal proxy in a container, where the shim isn't.
+    #[case::container("db", Credentials::Own)]
+    #[tokio::test]
+    async fn the_credential_file_goes_on_the_command_line_never_in_the_environment(
+        #[case] service: &str,
+        #[case] expected: Credentials,
+    ) {
+        let file = Path::new("kube-credentials-test-run").join("credentials.json");
+        let key = EnvKey::Provided("key".to_owned());
+        let config = template(include_str!("testdata/shared-kube-credentials.yaml"), &key)
+            .expect("parse the config");
+        let service_configs = config
+            .service_configs(
+                &key,
+                &mut HashMap::new(),
+                UpKubeContext::default(),
+                &mut ConfigContext::default().strict_env(true),
+            )
+            .expect("assemble the services");
+        let commands = service_commands(
+            service_configs,
+            Uuid::nil(),
+            &[],
+            LineMode::Simple,
+            OutputFormat::Text,
+            Some(&file),
+        )
+        .expect("build the commands");
+        let session = &commands
+            .iter()
+            .find(|commands| *commands.name == *service)
+            .expect("the service has commands")
+            .session;
+
+        let args = session.as_std().get_args().collect::<Vec<_>>();
+        let shared = args
+            .windows(2)
+            .any(|pair| pair[0] == "--kube-credentials" && pair[1] == file.as_os_str());
+        let got = if shared {
+            Credentials::Shared
+        } else {
+            Credentials::Own
+        };
+        assert_eq!(got, expected, "{service}'s arguments: {args:?}");
+
+        let in_environment = session
+            .as_std()
+            .get_envs()
+            .filter_map(|(name, value)| Some((name, value?)))
+            .find(|(_, value)| {
+                value
+                    .to_string_lossy()
+                    .contains("kube-credentials-test-run")
+            });
+        assert_eq!(
+            in_environment, None,
+            "the service's program inherits this environment, so the file must never be in it"
+        );
+    }
+
     /// What `command` does with `name`: `None` when it leaves it as inherited, `Some(None)` when
     /// it removes it, and `Some(Some(value))` when it sets it.
     fn env_of(command: &tokio::process::Command, name: &str) -> Option<Option<String>> {

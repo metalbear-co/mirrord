@@ -1,0 +1,8 @@
+{
+  "apiVersion": "client.authentication.k8s.io/v1",
+  "kind": "ExecCredential",
+  "status": {
+    "token": "shared-token",
+    "expirationTimestamp": "2099-01-01T00:00:00Z"
+  }
+}

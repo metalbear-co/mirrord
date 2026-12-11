@@ -213,3 +213,94 @@ fn shim_config(config: &Config, program: &Path, file: &Path, mode: ShimMode) -> 
     exec.args = Some(args);
     Ok(routed)
 }
+
+#[cfg(test)]
+mod tests {
+    use kube::config::ExecConfig;
+
+    use super::*;
+
+    fn config_with_helper(command: &str, args: &[&str]) -> Config {
+        let mut config = Config::new("http://127.0.0.1:1".parse().expect("a valid test URL"));
+        config.auth_info.exec = Some(ExecConfig {
+            api_version: Some("client.authentication.k8s.io/v1".to_owned()),
+            command: Some(command.to_owned()),
+            args: Some(args.iter().map(|arg| (*arg).to_owned()).collect()),
+            ..Default::default()
+        });
+        config
+    }
+
+    /// The shim gets the file, the config's hash and its mode, and runs the real helper with its
+    /// own arguments, in order, after `--`.
+    #[test]
+    fn the_shim_carries_the_real_helper_after_its_own_options() {
+        let config = config_with_helper("kubelogin", &["get-token", "--login", "azurecli"]);
+        let hash = config_hash(&config).expect("the config hashes");
+        let routed = shim_config(
+            &config,
+            Path::new("mirrord"),
+            Path::new("credentials.json"),
+            ShimMode::Read,
+        )
+        .expect("the config routes");
+
+        let exec = routed.auth_info.exec.expect("the shim is an exec helper");
+        assert_eq!(exec.command.as_deref(), Some("mirrord"));
+        assert_eq!(
+            exec.args.expect("the shim has arguments"),
+            [
+                SHIM_SUBCOMMAND,
+                "--kube-credentials",
+                "credentials.json",
+                "--config-hash",
+                &hash,
+                "--kube-credentials-mode",
+                "read",
+                "--",
+                "kubelogin",
+                "get-token",
+                "--login",
+                "azurecli",
+            ],
+            "the shim must be able to run the real helper exactly as kube would have"
+        );
+        assert_eq!(
+            exec.api_version.as_deref(),
+            Some("client.authentication.k8s.io/v1"),
+            "kube still asks for the helper's API version"
+        );
+    }
+
+    /// One difference between two configs that must not share a token.
+    enum Change {
+        /// Another cluster, as another context can pick.
+        Cluster,
+        /// Another argument to the same helper, such as another `--server-id`.
+        HelperArgument,
+        /// Another helper.
+        HelperCommand,
+    }
+
+    #[rstest::rstest]
+    #[case::cluster(Change::Cluster)]
+    #[case::helper_argument(Change::HelperArgument)]
+    #[case::helper_command(Change::HelperCommand)]
+    fn a_config_for_another_cluster_or_login_hashes_differently(#[case] change: Change) {
+        let base = config_with_helper("kubelogin", &["get-token"]);
+        let mut changed = base.clone();
+        match change {
+            Change::Cluster => {
+                changed.cluster_url = "http://127.0.0.2:1".parse().expect("a valid test URL")
+            }
+            Change::HelperArgument => changed = config_with_helper("kubelogin", &["other"]),
+            Change::HelperCommand => changed = config_with_helper("other", &["get-token"]),
+        }
+
+        assert_ne!(
+            config_hash(&base).expect("the base config hashes"),
+            config_hash(&changed).expect("the changed config hashes"),
+            "a token for one cluster or login must never be handed to another"
+        );
+    }
+}

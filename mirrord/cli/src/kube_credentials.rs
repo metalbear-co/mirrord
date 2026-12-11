@@ -623,3 +623,446 @@ fn refresh_due(expires_at: DateTime<Utc>, last_refresh: Option<DateTime<Utc>>) -
         None => ahead,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use rstest::rstest;
+    use serde_json::Value;
+
+    use super::*;
+
+    /// When the testdata's tokens expire.
+    fn expires_at() -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339("2099-01-01T00:00:00Z")
+            .expect("a valid timestamp")
+            .to_utc()
+    }
+
+    /// The file `name` in `src/testdata/kube_credentials`, from the test's runfiles (the BUILD
+    /// file's `data`).
+    fn testdata(name: &str) -> PathBuf {
+        mirrord_runfiles::runfile(&format!("cli/src/testdata/kube_credentials/{name}"))
+    }
+
+    /// A fake kubeconfig helper that appends a line to `runs` each time it runs, and prints the
+    /// testdata file `credential`.
+    fn counting_helper(runs: &Path, credential: &str) -> Vec<OsString> {
+        let mut helper: Vec<OsString> = if cfg!(windows) {
+            vec![testdata("count_helper_runs.cmd").into()]
+        } else {
+            vec!["sh".into(), testdata("count_helper_runs.sh").into()]
+        };
+        helper.push(runs.into());
+        helper.push(testdata(credential).into());
+        helper
+    }
+
+    /// How many times the fake helper ran.
+    fn helper_runs(runs: &Path) -> usize {
+        match fs::read_to_string(runs) {
+            Ok(lines) => lines.lines().count(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+            Err(error) => panic!("failed to read the runs file {}: {error}", runs.display()),
+        }
+    }
+
+    /// The hash of the config the testdata's credential file has a token for.
+    const TEST_CONFIG: &str = "test-config";
+
+    fn shim_args(file: &Path, mode: ShimMode, helper: Vec<OsString>) -> KubeCredentialArgs {
+        KubeCredentialArgs {
+            file: file.to_owned(),
+            config_hash: TEST_CONFIG.to_owned(),
+            mode,
+            helper,
+        }
+    }
+
+    /// A token with long enough left is printed as the `ExecCredential` kube expects from a
+    /// helper, and the real helper never runs.
+    #[tokio::test]
+    async fn the_shim_hands_down_a_fresh_token_as_an_exec_credential() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let runs = directory.path().join("runs");
+        let args = shim_args(
+            &testdata("credentials.json"),
+            ShimMode::Read,
+            counting_helper(&runs, "helper_credential.json"),
+        );
+
+        let mut stdout = Vec::new();
+        let code = run_shim(&args, expires_at() - TimeDelta::hours(1), &mut stdout)
+            .await
+            .expect("the shim runs");
+
+        assert_eq!(code, 0, "handing down a token is a success");
+        assert_eq!(
+            helper_runs(&runs),
+            0,
+            "a fresh token must be handed down without running the helper"
+        );
+        let printed: Value = serde_json::from_slice(&stdout).expect("the shim prints JSON");
+        let expected: Value =
+            serde_json::from_str(include_str!("testdata/kube_credentials/handed_down.json"))
+                .expect("valid testdata");
+        assert_eq!(printed, expected, "kube reads this as the helper's answer");
+    }
+
+    /// Why the shim can't hand down the file's token.
+    enum Unusable {
+        /// No file at the path it was given.
+        Missing,
+        /// The file isn't a credential file.
+        Malformed,
+        /// The file has a token, for another kubeconfig, cluster or login.
+        OtherConfig,
+        /// The token expires in under [`HAND_DOWN_MIN`].
+        ExpiresTooSoon,
+        /// The token expired.
+        Expired,
+    }
+
+    /// Whatever is wrong with the file, the shim runs the real helper and prints its answer, as
+    /// mirrord does without the flag.
+    #[rstest]
+    #[case::missing_file(Unusable::Missing)]
+    #[case::malformed_file(Unusable::Malformed)]
+    #[case::another_configs_token(Unusable::OtherConfig)]
+    #[case::token_expires_too_soon(Unusable::ExpiresTooSoon)]
+    #[case::token_expired(Unusable::Expired)]
+    #[tokio::test]
+    async fn the_shim_runs_the_real_helper_when_it_cant_hand_down(#[case] unusable: Unusable) {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let runs = directory.path().join("runs");
+        let fresh = expires_at() - TimeDelta::hours(1);
+        let (file, config_hash, now) = match unusable {
+            Unusable::Missing => (directory.path().join("missing.json"), TEST_CONFIG, fresh),
+            Unusable::Malformed => (testdata("malformed.json"), TEST_CONFIG, fresh),
+            Unusable::OtherConfig => (testdata("credentials.json"), "other-config", fresh),
+            Unusable::ExpiresTooSoon => (
+                testdata("credentials.json"),
+                TEST_CONFIG,
+                expires_at() - TimeDelta::minutes(4),
+            ),
+            Unusable::Expired => (
+                testdata("credentials.json"),
+                TEST_CONFIG,
+                expires_at() + TimeDelta::minutes(1),
+            ),
+        };
+        let mut args = shim_args(
+            &file,
+            ShimMode::Read,
+            counting_helper(&runs, "helper_credential.json"),
+        );
+        args.config_hash = config_hash.to_owned();
+
+        let mut stdout = Vec::new();
+        let code = run_shim(&args, now, &mut stdout)
+            .await
+            .expect("the shim runs");
+
+        assert_eq!(code, 0, "the helper's exit code is the shim's");
+        assert_eq!(helper_runs(&runs), 1, "the real helper must run once");
+        assert_eq!(
+            stdout,
+            fs::read(testdata("helper_credential.json")).expect("the testdata reads"),
+            "kube must get the real helper's answer, unchanged"
+        );
+    }
+
+    /// What the real helper answers the file's owner.
+    enum Answer {
+        /// A token that expires in an hour.
+        Fresh,
+        /// A token that expires in under [`HAND_DOWN_MIN`].
+        ExpiresTooSoon,
+        /// A token with no expiry, which kube keeps for good in every process.
+        WithoutExpiry,
+        /// A client certificate instead of a token.
+        ClientCertificate,
+    }
+
+    /// Whether the owner's shim saved the helper's answer for the others.
+    #[derive(Debug, PartialEq)]
+    enum Saved {
+        Yes,
+        No,
+    }
+
+    /// The owner saves only a token it may hand down, and kube always gets the helper's answer.
+    #[rstest]
+    #[case::fresh_token(Answer::Fresh, Saved::Yes)]
+    // Handed down, it would make every child run the shim on every request.
+    #[case::token_that_expires_too_soon(Answer::ExpiresTooSoon, Saved::No)]
+    #[case::token_without_expiry(Answer::WithoutExpiry, Saved::Yes)]
+    #[case::client_certificate(Answer::ClientCertificate, Saved::No)]
+    #[tokio::test]
+    async fn the_owner_saves_only_a_token_it_can_hand_down(
+        #[case] answer: Answer,
+        #[case] expected: Saved,
+    ) {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let runs = directory.path().join("runs");
+        let run_folder = directory.path().join("run");
+        fs::create_dir(&run_folder).expect("the run's folder");
+        let file = run_folder.join(FILE_NAME);
+        let (credential, now) = match answer {
+            Answer::Fresh => ("helper_credential.json", expires_at() - TimeDelta::hours(1)),
+            Answer::ExpiresTooSoon => (
+                "helper_credential.json",
+                expires_at() - TimeDelta::minutes(4),
+            ),
+            Answer::WithoutExpiry => ("helper_without_expiry.json", Utc::now()),
+            Answer::ClientCertificate => (
+                "helper_certificate.json",
+                expires_at() - TimeDelta::hours(1),
+            ),
+        };
+        let args = shim_args(&file, ShimMode::Own, counting_helper(&runs, credential));
+
+        let mut stdout = Vec::new();
+        run_shim(&args, now, &mut stdout)
+            .await
+            .expect("the shim runs");
+
+        assert_eq!(
+            stdout,
+            fs::read(testdata(credential)).expect("the testdata reads"),
+            "kube must get the real helper's answer, unchanged"
+        );
+        let saved = match CredentialFile::read(&file) {
+            Ok(document) if document.credentials.contains_key(TEST_CONFIG) => Saved::Yes,
+            _ => Saved::No,
+        };
+        assert_eq!(saved, expected);
+    }
+
+    /// The saved token never holds anything of the helper's answer but the token, its expiry and
+    /// its API version.
+    #[tokio::test]
+    async fn the_owner_saves_the_token_and_its_expiry_only() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let file = directory.path().join(FILE_NAME);
+        let args = shim_args(
+            &file,
+            ShimMode::Own,
+            counting_helper(&directory.path().join("runs"), "helper_credential.json"),
+        );
+
+        run_shim(&args, expires_at() - TimeDelta::hours(1), &mut Vec::new())
+            .await
+            .expect("the shim runs");
+
+        let saved: Value = serde_json::from_slice(&fs::read(&file).expect("the file was written"))
+            .expect("the file is JSON");
+        let expected: Value = serde_json::from_str(include_str!(
+            "testdata/kube_credentials/saved_credential.json"
+        ))
+        .expect("valid testdata");
+        assert_eq!(
+            saved.pointer(&format!("/credentials/{TEST_CONFIG}")),
+            Some(&expected),
+            "nothing else of the helper's answer, such as a refresh token, may be saved"
+        );
+    }
+
+    /// Like `~/.mirrord/auth.json`, the credential file and its lock are `0600`, in a `0700`
+    /// folder.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_credential_file_is_readable_by_its_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let run_folder = directory.path().join("run");
+        fs::create_dir(&run_folder).expect("the run's folder");
+        fs::set_permissions(&run_folder, fs::Permissions::from_mode(0o755))
+            .expect("open the folder up");
+        let file = run_folder.join(FILE_NAME);
+        let args = shim_args(
+            &file,
+            ShimMode::Own,
+            counting_helper(&directory.path().join("runs"), "helper_credential.json"),
+        );
+
+        run_shim(&args, expires_at() - TimeDelta::hours(1), &mut Vec::new())
+            .await
+            .expect("the shim runs");
+
+        let mode = |path: &Path| {
+            fs::metadata(path)
+                .expect("the path exists")
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode(&run_folder), 0o700);
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(mode(&file.with_extension("lock")), 0o600);
+    }
+
+    /// A child reading the file while its owner refreshes it gets the old token or the new one,
+    /// never a mix of the two, nor a file it can't parse.
+    #[test]
+    fn a_read_during_a_refresh_sees_the_old_or_the_new_token() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let file = directory.path().join(FILE_NAME);
+        // Long enough that a write takes more than one block.
+        let old = "old-".repeat(4096);
+        let new = "new-".repeat(4096);
+        let credential = |token: &str| SharedCredential {
+            api_version: None,
+            token: token.to_owned(),
+            expires_at: None,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime for the writer");
+        runtime
+            .block_on(save(&file, TEST_CONFIG.to_owned(), credential(&old)))
+            .expect("the first save");
+
+        let writer = {
+            let file = file.clone();
+            let (old, new) = (credential(&old), credential(&new));
+            thread::spawn(move || {
+                runtime.block_on(async {
+                    for round in 0..60 {
+                        let next = if round % 2 == 0 { &new } else { &old };
+                        save(&file, TEST_CONFIG.to_owned(), next.clone())
+                            .await
+                            .expect("a refresh");
+                    }
+                })
+            })
+        };
+
+        let mut reads = 0;
+        while !writer.is_finished() {
+            let read = handed_down(&file, TEST_CONFIG, Utc::now());
+            match read {
+                Ok(credential) => assert!(
+                    credential.token == old || credential.token == new,
+                    "a read must see one whole token, not a mix"
+                ),
+                Err(reason) => panic!("a read during a refresh failed: {reason:?}"),
+            }
+            reads += 1;
+        }
+        writer.join().expect("the writer finished");
+        assert!(reads > 0, "the test must have read during the refreshes");
+    }
+
+    /// Whether the process that owned a run's folder still runs.
+    enum Owner {
+        Alive,
+        Gone,
+    }
+
+    /// Whether the run's token is still valid.
+    enum Token {
+        Valid,
+        Expired,
+    }
+
+    /// What startup did with the folder.
+    #[derive(Debug, PartialEq)]
+    enum Folder {
+        Removed,
+        Kept,
+    }
+
+    /// The pid of a process that ran and exited.
+    fn gone_pid() -> u32 {
+        let mut child = if cfg!(windows) {
+            resolve_command("cmd").args(["/c", "exit"]).spawn()
+        } else {
+            resolve_command("true").spawn()
+        }
+        .expect("a short process starts");
+        let pid = child.id();
+        child.wait().expect("the short process exits");
+        pid
+    }
+
+    /// Startup removes a crashed run's folder only once its owner is gone and its token expired,
+    /// so a live run's children never lose their file.
+    #[rstest]
+    #[case::crashed_and_expired(Owner::Gone, Token::Expired, Folder::Removed)]
+    #[case::crashed_but_still_valid(Owner::Gone, Token::Valid, Folder::Kept)]
+    #[case::running(Owner::Alive, Token::Expired, Folder::Kept)]
+    fn only_a_crashed_runs_expired_folder_is_removed(
+        #[case] owner: Owner,
+        #[case] token: Token,
+        #[case] expected: Folder,
+    ) {
+        let runs = tempfile::tempdir().expect("a temp dir");
+        let now = Utc::now();
+        let owner_pid = match owner {
+            Owner::Alive => std::process::id(),
+            Owner::Gone => gone_pid(),
+        };
+        let expires_at = match token {
+            Token::Valid => now + TimeDelta::hours(1),
+            Token::Expired => now - TimeDelta::minutes(1),
+        };
+        let folder = runs.path().join(format!("{owner_pid}-leftover"));
+        fs::create_dir(&folder).expect("the run's folder");
+        let document = CredentialFile {
+            owner_pid,
+            credentials: BTreeMap::from([(
+                TEST_CONFIG.to_owned(),
+                SharedCredential {
+                    api_version: None,
+                    token: "leftover-token".to_owned(),
+                    expires_at: Some(expires_at),
+                },
+            )]),
+        };
+        fs::write(
+            folder.join(FILE_NAME),
+            serde_json::to_vec(&document).expect("the document serializes"),
+        )
+        .expect("the file is written");
+
+        remove_leftovers(runs.path(), now);
+
+        let got = if folder.exists() {
+            Folder::Kept
+        } else {
+            Folder::Removed
+        };
+        assert_eq!(got, expected);
+    }
+
+    /// The owner refreshes a token [`REFRESH_AHEAD`] before it expires, but never twice within
+    /// [`MIN_REFRESH_GAP`], even for a token that never lasts that long.
+    #[rstest]
+    // Never refreshed: 10 minutes ahead.
+    #[case::first_refresh(TimeDelta::hours(1), None, TimeDelta::minutes(50))]
+    // Refreshed long ago: still 10 minutes ahead.
+    #[case::long_after_the_last(
+        TimeDelta::hours(1),
+        Some(TimeDelta::zero()),
+        TimeDelta::minutes(50)
+    )]
+    // The new token lasts 8 minutes: due at once, but held off for a minute.
+    #[case::a_short_token_right_after_a_refresh(
+        TimeDelta::minutes(8),
+        Some(TimeDelta::zero()),
+        TimeDelta::minutes(1)
+    )]
+    fn a_refresh_is_due_ahead_of_expiry_but_not_in_a_loop(
+        #[case] lasts: TimeDelta,
+        #[case] last_refresh: Option<TimeDelta>,
+        #[case] due_in: TimeDelta,
+    ) {
+        let now = Utc::now();
+        let due = refresh_due(now + lasts, last_refresh.map(|since| now - since));
+        assert_eq!(due, now + due_in);
+    }
+}
