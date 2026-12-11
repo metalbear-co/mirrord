@@ -31,7 +31,7 @@ In flow 1, `mirrord ci start` starts the service in the runner and connects it t
 - mirrord CLI `3.279.0` or later and mirrord operator `3.224.0` or later. These are the first versions that have all the features that this guide uses. The pipelines in this guide install CLI `3.288.0`.
 - For flow 2: `operator.previewEnv: true` in the Helm values. This is the default. See [Preview Environments](../preview-environments.md#prerequisites).
 - A GitLab runner that can reach the Kubernetes API server of the staging cluster.
-- For flow 2: a runner that can run Docker-in-Docker with TLS. On the Docker executor, set `privileged = true` and add `/certs/client` to `volumes`. For other executors, see [Use Docker-in-Docker](https://docs.gitlab.com/ci/docker/docker_in_docker/).
+- For flow 2: a runner that can run [Docker-in-Docker with TLS](https://docs.gitlab.com/ci/docker/docker_in_docker/).
 - A Linux runner image on `x86_64` or `aarch64` with glibc and `curl`. The mirrord install script needs `curl`. The mirrord binary needs glibc, so it does not run on Alpine (musl) images, also not with `gcompat`. Use a Debian or Ubuntu image, as the examples do.
 - The Maintainer role in the GitLab project, to add CI/CD variables and access tokens.
 
