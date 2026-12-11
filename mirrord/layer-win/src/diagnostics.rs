@@ -9,9 +9,13 @@
 //!
 //! It comes in two parts. [`log_loader_snapshot`] runs inside `DllMain` and only names the process
 //! and its role. [`log_process_context`] runs on the startup worker once the layer has reported
-//! ready: it captures the module table, once, for both the log and the crash handler, and opens
-//! every loaded module's file for its vendor. None of that is needed to start the target, so none
-//! of it holds the target up.
+//! ready: it captures the module table, once, for both the log and the crash handler, and sends
+//! the crash monitor each module's mapped path, for the vendor scan. None of that is needed to
+//! start the target, so none of it holds the target up.
+//!
+//! The layer never reads a module file's version resource itself. Some EDR possibly crashed an
+//! app while the layer called `GetFileVersionInfoSizeW`, `GetFileVersionInfoW` and
+//! `VerQueryValueW` in it, so the monitor's helper process does those reads. See #5500.
 
 use std::{fmt::Write as _, net::SocketAddr, path::Path};
 
@@ -24,9 +28,12 @@ use mirrord_utils_win::{
     diagnostics::{
         crash::{self, InstallOptions},
         crash_dir, crash_reporting_enabled, full_memory_dump,
-        monitor::{InitReport, Registration, report_init_failure_for},
+        monitor::{
+            InitReport, Registration, report_init_failure_for, send_modules,
+            vendor_scan::{ModulePath, ModuleReport},
+        },
     },
-    modules::flag_security_modules,
+    modules::mapped_file_name,
     process::{ProcessIdentity, get_current_process_name},
 };
 
@@ -190,10 +197,9 @@ pub fn log_loader_snapshot() {
 
 /// Logs the part of the start-up snapshot that waits until the layer reported ready.
 ///
-/// It records the parent, the integrity level and session, the module inventory (captured once,
-/// shared with the crash handler, and logged as one event), and any security product among the
-/// loaded modules (a version-resource read per module file). Flagged security modules are logged
-/// at WARN.
+/// It records the parent, the integrity level and session, and the module inventory (captured
+/// once, shared with the crash handler, and logged as one event). Then it sends the module list to
+/// the crash monitor, whose helper names any security product among them.
 pub fn log_process_context() {
     let identity = ProcessIdentity::capture();
 
@@ -223,20 +229,35 @@ pub fn log_process_context() {
         });
     tracing::info!(modules = table.len(), "module inventory:{inventory}");
 
-    let flagged = flag_security_modules(table);
-    if flagged.is_empty() {
-        tracing::info!(modules = table.len(), "module summary: no flagged vendors");
-    } else {
-        let vendors = flagged
-            .iter()
-            .map(|module| format!("{} ({})", module.name, module.vendor))
-            .collect::<Vec<_>>()
-            .join(", ");
-        tracing::warn!(
+    let Some(monitor) = monitor_address().filter(|_| crash_reporting_enabled()) else {
+        tracing::info!(
             modules = table.len(),
-            "module summary: flagged security modules present: {vendors}",
+            "module summary: no vendor scan, there is no crash monitor"
         );
-    }
+        return;
+    };
+    // Paths, not company names: the version-resource reads run in the monitor's helper, never in
+    // the app. The NT path names the very file mapped here, whatever drive letters or WoW64
+    // redirection the helper would see. See #5500.
+    let modules = table
+        .entries()
+        .iter()
+        .map(|entry| ModulePath {
+            name: entry.name.clone(),
+            mapped: mapped_file_name(entry.base),
+        })
+        .collect();
+    send_modules(
+        monitor,
+        ModuleReport {
+            pid: std::process::id(),
+            modules,
+        },
+    );
+    tracing::info!(
+        modules = table.len(),
+        "module summary: sent to the crash monitor for the vendor scan"
+    );
 }
 
 /// Logs the first bytes of the functions we hook, before we hook them.

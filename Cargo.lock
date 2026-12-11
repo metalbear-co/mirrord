@@ -5573,6 +5573,7 @@ dependencies = [
  "mirrord-layer-macro",
  "mirrord-progress",
  "mirrord-protocol",
+ "mirrord-runfiles",
  "mirrord-str-win",
  "mirrord-utils-win",
  "once_cell",

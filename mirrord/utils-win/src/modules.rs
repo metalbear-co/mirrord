@@ -1,22 +1,21 @@
 //! Loaded-module helpers.
 //!
 //! This module owns two things. First are the small relocated helpers that resolve a module by
-//! name or address. Second is a cached [`ModuleTable`] plus the security-vendor flagging used by
+//! name or address. Second is a cached [`ModuleTable`] plus the security-vendor matching used by
 //! the crash diagnostics.
+//!
+//! It never reads a module file's version resource: the layer links this crate, and that read
+//! runs in the crash monitor's helper process instead (`diagnostics::monitor::vendor_scan`).
 //!
 //! The [`ModuleTable`] is the loader-free piece. It captures a sorted snapshot at a safe time. The
 //! crash handler can then map a faulting address to a module without any loader call.
 
-use std::{
-    ffi::c_void,
-    fmt::Write as _,
-    path::{Path, PathBuf},
-};
+use std::{ffi::c_void, fmt::Write as _, path::PathBuf};
 
 use mirrord_str_win::{string_to_u16_buffer, u16_buffer_to_string};
 use winapi::{
     shared::{
-        minwindef::{DWORD, FALSE, HMODULE, LPVOID},
+        minwindef::{DWORD, FALSE, HMODULE},
         ntdef::HANDLE,
     },
     um::{
@@ -26,10 +25,9 @@ use winapi::{
         },
         processthreadsapi::GetCurrentProcess,
         psapi::{
-            EnumProcessModulesEx, GetModuleFileNameExW, GetModuleInformation, LIST_MODULES_ALL,
-            MODULEINFO,
+            EnumProcessModulesEx, GetMappedFileNameW, GetModuleFileNameExW, GetModuleInformation,
+            LIST_MODULES_ALL, MODULEINFO,
         },
-        winver::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
     },
 };
 
@@ -327,82 +325,31 @@ impl ModuleTable {
     }
 }
 
-/// Reads the `CompanyName` from a module's version resource.
+/// The NT path of the file mapped at `address` in this process, such as
+/// `\Device\HarddiskVolume3\Windows\System32\kernel32.dll`.
 ///
-/// The lookup walks the version block. It picks the first language translation. Then it reads that
-/// translation's `CompanyName` string.
-///
-/// # Arguments
-///
-/// * `path` - the module's full path on disk.
+/// It names the exact file the process mapped, with no drive letter and no WoW64 redirection in
+/// the way, so another process can open the same file through `\\?\GLOBALROOT`. That is how the
+/// vendor scan reads a module's version resource outside the app. The call asks the memory manager
+/// for the section's name, and opens no file. See #5500.
 ///
 /// # Returns
 ///
-/// The company name, or `None` when the file has no version resource or no company string.
-pub fn module_company(path: &Path) -> Option<String> {
-    let wide = string_to_u16_buffer(path.to_string_lossy());
-
-    let mut handle: DWORD = 0;
-    let size = unsafe { GetFileVersionInfoSizeW(wide.as_ptr(), &mut handle) };
-    if size == 0 {
-        return None;
-    }
-
-    let mut block = vec![0u8; size as usize];
-    let ok = unsafe { GetFileVersionInfoW(wide.as_ptr(), 0, size, block.as_mut_ptr() as *mut _) };
-    if ok == FALSE {
-        return None;
-    }
-
-    let (language, codepage) = query_translation(&block)?;
-    let sub_block = format!("\\StringFileInfo\\{language:04x}{codepage:04x}\\CompanyName");
-    query_version_string(&block, &sub_block)
-}
-
-/// Reads the first language and codepage pair from a version block.
-fn query_translation(block: &[u8]) -> Option<(u16, u16)> {
-    let key = string_to_u16_buffer("\\VarFileInfo\\Translation");
-    let mut buffer: LPVOID = std::ptr::null_mut();
-    let mut len: u32 = 0;
-    let ok = unsafe {
-        VerQueryValueW(
-            block.as_ptr() as *const _,
-            key.as_ptr(),
-            &mut buffer,
-            &mut len,
+/// The path, or `None` when nothing file-backed is mapped there.
+pub fn mapped_file_name(address: usize) -> Option<String> {
+    let mut buffer = [0u16; PATH_BUFFER_LEN];
+    let length = unsafe {
+        GetMappedFileNameW(
+            GetCurrentProcess(),
+            address as *mut _,
+            buffer.as_mut_ptr(),
+            buffer.len() as DWORD,
         )
     };
-    if ok == FALSE || buffer.is_null() || len < 4 {
-        return None;
-    }
-
-    // The value is an array of [language, codepage] u16 pairs. Take the first.
-    let language = unsafe { *(buffer as *const u16) };
-    let codepage = unsafe { *(buffer as *const u16).add(1) };
-    Some((language, codepage))
-}
-
-/// Reads a string value out of a version block.
-fn query_version_string(block: &[u8], sub_block: &str) -> Option<String> {
-    let key = string_to_u16_buffer(sub_block);
-    let mut buffer: LPVOID = std::ptr::null_mut();
-    let mut len: u32 = 0;
-    let ok = unsafe {
-        VerQueryValueW(
-            block.as_ptr() as *const _,
-            key.as_ptr(),
-            &mut buffer,
-            &mut len,
-        )
-    };
-    if ok == FALSE || buffer.is_null() || len == 0 {
-        return None;
-    }
-
-    // `len` counts characters including the terminating null.
-    let chars = unsafe { std::slice::from_raw_parts(buffer as *const u16, len as usize) };
-    let value = u16_buffer_to_string(chars);
-    if value.is_empty() { None } else { Some(value) }
+    let written = buffer
+        .get(..length as usize)
+        .filter(|written| !written.is_empty())?;
+    Some(u16_buffer_to_string(written))
 }
 
 /// A security or endpoint-protection vendor we recognize.
@@ -510,55 +457,12 @@ pub static SECURITY_VENDORS: &[SecurityVendor] = &[
     },
 ];
 
-/// A loaded module attributed to a known security vendor.
-#[derive(Debug, Clone)]
-pub struct FlaggedModule {
-    /// Module file name. For example `csagent.sys`.
-    pub name: String,
-    /// The recognized vendor display name.
-    pub vendor: &'static str,
-}
-
-/// Scans the loaded modules for known security and endpoint-protection products.
-///
-/// This captures a fresh module table. Use [`flag_security_modules`] when a table already exists.
-///
-/// # Returns
-///
-/// One [`FlaggedModule`] per recognized module, in load-address order.
-pub fn flagged_security_modules() -> Vec<FlaggedModule> {
-    flag_security_modules(&ModuleTable::capture())
-}
-
-/// Scans a captured [`ModuleTable`] for known security products.
-///
-/// Each module's file name and `CompanyName` are matched against [`SECURITY_VENDORS`]. A hit on
-/// either is enough. Reading the company name touches the file, and `GetFileVersionInfoW` maps it
-/// through the loader. So this is safe neither in a crash handler nor under the loader lock.
-///
-/// # Arguments
-///
-/// * `table` - the module snapshot to scan.
-///
-/// # Returns
-///
-/// One [`FlaggedModule`] per recognized module, in the table's order.
-pub fn flag_security_modules(table: &ModuleTable) -> Vec<FlaggedModule> {
-    table
-        .entries()
-        .iter()
-        .filter_map(|entry| {
-            let company = module_company(&entry.path);
-            match_vendor(&entry.name, company.as_deref()).map(|vendor| FlaggedModule {
-                name: entry.name.clone(),
-                vendor,
-            })
-        })
-        .collect()
-}
-
 /// Matches a module name and optional company against [`SECURITY_VENDORS`].
-fn match_vendor(name: &str, company: Option<&str>) -> Option<&'static str> {
+///
+/// # Returns
+///
+/// The vendor's display name, when either matches one of its needles.
+pub fn match_vendor(name: &str, company: Option<&str>) -> Option<&'static str> {
     let name = name.to_ascii_lowercase();
     let company = company.map(str::to_ascii_lowercase);
     SECURITY_VENDORS.iter().find_map(|vendor| {

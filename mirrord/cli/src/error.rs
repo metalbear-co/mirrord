@@ -486,6 +486,12 @@ pub(crate) enum CliError {
     #[diagnostic(help("{GENERAL_BUG}"))]
     CrashMonitorError(String),
 
+    /// The internal `mirrord vendor-scan` helper lost its pipe to the crash monitor.
+    #[cfg(windows)]
+    #[error("the vendor scan helper failed to talk to the crash monitor: {0}")]
+    #[diagnostic(help("{GENERAL_BUG}"))]
+    VendorScanHelper(#[source] std::io::Error),
+
     /// Errors produced by `mirrord vpn` command.
     #[error(transparent)]
     #[diagnostic(help("{GENERAL_HELP}"))]
