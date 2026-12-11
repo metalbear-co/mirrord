@@ -24,4 +24,6 @@ pub mod modules;
 #[cfg(windows)]
 pub mod process;
 #[cfg(windows)]
+pub mod readiness;
+#[cfg(windows)]
 pub mod security;

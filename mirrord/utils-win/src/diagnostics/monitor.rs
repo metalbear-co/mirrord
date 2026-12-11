@@ -54,6 +54,7 @@ pub use channel::{MonitorChannel, register};
 pub use server::{MonitorConfig, serve};
 
 use self::vendor_scan::ModuleReport;
+use crate::layer_log::LaunchId;
 
 /// Filter directive for the monitor's verdicts on each registered process: how it exited, and
 /// whether it shut down cleanly. The server logs them at `debug`.
@@ -89,8 +90,15 @@ pub const SERVER_LOG_DIRECTIVE: &str = concat!(module_path!(), "::server=debug")
 ///   environment it gave the process, not from its own: `mirrord exec` keeps it only there.
 /// * `pid` - the process whose layer failed.
 /// * `parent_pid` - the caller, recorded as that process's parent in the report tree.
+/// * `launch` - the launch that created that process, when known. See [`Registration::launch`].
 /// * `report` - what happened, and the text the report shows.
-pub fn report_init_failure_for(monitor: SocketAddr, pid: u32, parent_pid: u32, report: InitReport) {
+pub fn report_init_failure_for(
+    monitor: SocketAddr,
+    pid: u32,
+    parent_pid: u32,
+    launch: Option<LaunchId>,
+    report: InitReport,
+) {
     // This is mirrord's own traffic, and it runs wherever the caller waited for the child - which
     // for the process hook is a detour on one of the target's threads, with every hook live. The
     // socket below would then be intercepted and routed to the cluster, where nothing is listening
@@ -105,14 +113,19 @@ pub fn report_init_failure_for(monitor: SocketAddr, pid: u32, parent_pid: u32, r
         name
     };
 
+    let role = match report {
+        InitReport::Failed(_) => "child (layer failed to start)",
+        InitReport::SlowStart(_) | InitReport::Late(_) => "child (layer slow to start)",
+    };
     let registration = Registration {
         pid,
         parent_pid,
         name: name.clone(),
-        role: "child (layer failed to start)".to_owned(),
+        role: role.to_owned(),
         stem: incident_stem(&name, pid),
         log_name: None,
         init_report: Some(report),
+        launch,
     };
 
     match exchange(
@@ -388,9 +401,18 @@ pub struct Registration {
     pub log_name: Option<String>,
     /// A startup problem reported on this process's behalf.
     ///
-    /// Set only by [`report_init_failure_for`]. The monitor reports it at once and watches
-    /// nothing: the layer in that process never got as far as talking to the monitor.
+    /// Set only by [`report_init_failure_for`]. The monitor reports it at once: the layer in that
+    /// process never got as far as talking to the monitor. It watches nothing for it, except a
+    /// process handed over as [`InitReport::Late`].
     pub init_report: Option<InitReport>,
+    /// The launch that created the process, when it has one (see [`LaunchIdentity`]).
+    ///
+    /// A pid names one process at a time, and a session can see it reused. The launch id names
+    /// one creation for good, so the monitor files every startup report of one process under one
+    /// incident, and those of a later process with the same pid under another.
+    ///
+    /// [`LaunchIdentity`]: crate::layer_log::LaunchIdentity
+    pub launch: Option<LaunchId>,
 }
 
 /// A startup problem a launcher saw in a process it created. See [`report_init_failure_for`].
@@ -401,6 +423,23 @@ pub enum InitReport {
     /// The layer did not report ready in time, but nothing says it failed. A note in the
     /// session's files: no dialog, and the session is not marked as crashed for it.
     SlowStart(String),
+    /// The layer did not report ready in time, and the launcher hands the wait over to the
+    /// monitor, so the report says what became of the process rather than what had not happened
+    /// yet.
+    ///
+    /// The monitor opens the process and its two readiness events (see [`crate::readiness`])
+    /// before it acknowledges. The launcher still holds its own handles until then, so the pid
+    /// still names the process it created, and the events are still the ones it created for it.
+    Late(LateHandover),
+}
+
+/// What a launcher hands over with a late process. See [`InitReport::Late`].
+#[derive(bincode::Encode, bincode::Decode, Debug, Clone, PartialEq, Eq)]
+pub struct LateHandover {
+    /// How long the launcher waited, counted from when it began loading the layer.
+    pub waited_ms: u32,
+    /// What only the launcher knows: where the process's layer log is.
+    pub detail: String,
 }
 
 impl InitReport {
@@ -408,6 +447,7 @@ impl InitReport {
     pub fn reason(&self) -> &str {
         match self {
             Self::Failed(reason) | Self::SlowStart(reason) => reason,
+            Self::Late(late) => &late.detail,
         }
     }
 }
@@ -482,6 +522,7 @@ mod tests {
             stem: "stem".to_owned(),
             log_name: None,
             init_report: init_failure.map(|reason| InitReport::Failed(reason.to_owned())),
+            launch: None,
         }
     }
 

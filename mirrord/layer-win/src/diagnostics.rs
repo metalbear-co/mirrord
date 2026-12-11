@@ -33,6 +33,7 @@ use mirrord_utils_win::{
             vendor_scan::{ModulePath, ModuleReport},
         },
     },
+    layer_log::LaunchIdentity,
     modules::mapped_file_name,
     process::{ProcessIdentity, get_current_process_name},
 };
@@ -102,6 +103,8 @@ pub(crate) fn monitor_registration(
             .filter(|path| directory.is_absolute() && path.parent() == Some(directory))
             .and_then(|path| path.file_name()?.to_str().map(str::to_owned)),
         init_report: None,
+        // So a startup failure this process signals joins what its launcher reported about it.
+        launch: LaunchIdentity::from_env().launch,
     };
 
     Some((address, registration))
@@ -141,6 +144,7 @@ pub fn signal_init_failure(reason: &str) {
         address,
         std::process::id(),
         parent_pid(&session_role()),
+        LaunchIdentity::from_env().launch,
         InitReport::Failed(format!(
             "The layer's startup failed, and the process ended: {reason}"
         )),

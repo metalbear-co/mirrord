@@ -37,6 +37,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use winapi::shared::{
@@ -218,7 +219,50 @@ pub enum Outcome {
     SlowStart {
         /// What the launcher saw.
         reason: String,
+        /// What became of the process afterwards, when its launcher handed it to the monitor.
+        late: Option<LateStart>,
     },
+}
+
+/// What became of a process whose launcher stopped waiting for its layer and handed it to the
+/// monitor, as far as the monitor has seen.
+///
+/// A failure is not one of these: a layer that reports it failed makes the incident a failure
+/// ([`Outcome::InitFailed`]) instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LateStart {
+    /// Not ready yet when the note was written.
+    Waiting {
+        /// How long the launcher waited, from when it began loading the layer.
+        waited: Duration,
+    },
+    /// The layer reported ready.
+    Ready {
+        /// How long the launcher waited.
+        waited: Duration,
+        /// When the layer reported ready, from when the launcher began loading it.
+        after: Duration,
+    },
+    /// The process exited before its layer reported either way.
+    Exited {
+        /// How long the launcher waited.
+        waited: Duration,
+        /// When the process exited, from when the launcher began loading the layer.
+        after: Duration,
+        /// Its exit code, when it could be read.
+        exit_code: Option<u32>,
+    },
+}
+
+impl LateStart {
+    /// How long the launcher waited before it handed the process over.
+    pub fn waited(&self) -> Duration {
+        match *self {
+            Self::Waiting { waited } | Self::Ready { waited, .. } | Self::Exited { waited, .. } => {
+                waited
+            }
+        }
+    }
 }
 
 /// Whether an exit code is an application-level termination mirrord stays silent on.
@@ -653,8 +697,95 @@ pub fn attribution(report: &CrashReport) -> String {
     }
 }
 
-/// Composes the short, user-facing report text.
+/// Composes the short, user-facing report text: a note for a slow start, a crash report for
+/// everything else.
 fn report_text(report: &CrashReport) -> String {
+    match &report.outcome {
+        Outcome::SlowStart { reason, late } => note_text(report, reason, late.as_ref()),
+        _ => crash_text(report),
+    }
+}
+
+/// How a slow start is named in the note's first line: "slow to start (30 s)" for a process
+/// whose layer came up 30 s after mirrord began loading it.
+///
+/// The note's wording lives here, in [`slow_start_detail`] and in [`note_text`], so it can change
+/// in one place.
+fn slow_start_name(late: Option<&LateStart>) -> String {
+    match late {
+        Some(LateStart::Ready { after, .. }) => {
+            format!("slow to start ({} s)", after.as_secs())
+        }
+        Some(LateStart::Waiting { waited }) => {
+            format!("slow to start (not ready after {} s)", waited.as_secs())
+        }
+        Some(LateStart::Exited { after, .. }) => {
+            format!("slow to start (exited after {} s)", after.as_secs())
+        }
+        None => "slow to start".to_owned(),
+    }
+}
+
+/// The sentence a note gives after its first line, saying what became of a late process. See
+/// [`slow_start_name`].
+fn slow_start_detail(late: &LateStart) -> String {
+    let waited = late.waited().as_secs();
+    match *late {
+        LateStart::Ready { after, .. } => format!(
+            "Its layer did not report ready within {waited} s, then came up {:.2} s after mirrord \
+             began loading it, and the process ran under mirrord from then on.",
+            after.as_secs_f64()
+        ),
+        LateStart::Waiting { .. } => format!(
+            "Its layer had not reported ready {waited} s after mirrord began loading it. mirrord \
+             keeps watching it, and rewrites this note once it comes up, fails or exits."
+        ),
+        LateStart::Exited {
+            after, exit_code, ..
+        } => {
+            let exit = exit_code.map_or_else(
+                || "an exit code that could not be read".to_owned(),
+                |code| format!("{code:#010x}"),
+            );
+            format!(
+                "Its layer did not report ready within {waited} s, and the process exited with \
+                 {exit} {:.2} s after mirrord began loading it, before its layer reported ready or \
+                 failed.",
+                after.as_secs_f64()
+            )
+        }
+    }
+}
+
+/// The text of a slow-start note: what was slow and what became of it, the process tree, and
+/// nothing a crash report adds to ask the reader for help. Nothing failed.
+fn note_text(report: &CrashReport, reason: &str, late: Option<&LateStart>) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "mirrord note: {} (pid {}) was {}.",
+        report.focus_name,
+        report.focus_pid,
+        slow_start_name(late),
+    );
+    let _ = writeln!(out);
+    if let Some(late) = late {
+        let _ = writeln!(out, "{}", slow_start_detail(late));
+    }
+    let _ = writeln!(
+        out,
+        "This is a note, not a crash: nothing failed, and there is nothing to send us."
+    );
+    let _ = writeln!(out, "What mirrord saw: {reason}");
+    let _ = writeln!(out, "mirrord version: {}", report.mirrord_version);
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Process tree:");
+    let _ = write!(out, "{}", format_tree(report));
+    out
+}
+
+/// Composes a crash report's text.
+fn crash_text(report: &CrashReport) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "mirrord has hit an unexpected problem!");
     let _ = writeln!(out);
@@ -712,14 +843,8 @@ fn report_text(report: &CrashReport) -> String {
             );
             let _ = writeln!(out, "Reason: {reason}");
         }
-        Outcome::SlowStart { reason } => {
-            let _ = writeln!(
-                out,
-                "mirrord's layer in {} (pid {}) was slow to start. This is a note, not a crash.",
-                report.focus_name, report.focus_pid,
-            );
-            let _ = writeln!(out, "What was seen: {reason}");
-        }
+        // Written by `note_text` instead.
+        Outcome::SlowStart { .. } => {}
         Outcome::Terminated { exit_code } if is_crash_code(*exit_code) => {
             // The exit code is an NTSTATUS fault, so this was a crash the in-process handler did
             // not capture (no dump), not an external kill.

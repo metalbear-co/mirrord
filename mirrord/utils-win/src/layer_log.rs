@@ -88,7 +88,7 @@ impl FromStr for SessionId {
 
 /// One process creation by a mirrord launcher (`mirrord exec`, `pitm`, or the layer's
 /// `CreateProcess` hook). Unlike a pid, it is known before the process exists, and never reused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, bincode::Encode, bincode::Decode)]
 pub struct LaunchId(u64);
 
 impl LaunchId {
