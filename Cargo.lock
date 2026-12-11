@@ -9010,7 +9010,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 [[package]]
 name = "stork"
 version = "0.1.0"
-source = "git+https://github.com/metalbear-co/stork.git?rev=a88686e764145be5d1d8f81d4be5bfb4ed217d89#a88686e764145be5d1d8f81d4be5bfb4ed217d89"
+source = "git+https://github.com/metalbear-co/stork.git?rev=00b09b121e3006897e932f980ea708da48d8c713#00b09b121e3006897e932f980ea708da48d8c713"
 dependencies = [
  "dataview",
  "pelite",
