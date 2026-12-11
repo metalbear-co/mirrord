@@ -2091,16 +2091,17 @@ unsafe extern "system" fn sendto_detour(
 /// A socket in `SOCKETS` is closed through the body whoever closes it. A bypass would leave its
 /// entry behind, so the next socket that reuses the value would inherit its state, and a listener
 /// would never send its `PortUnsubscribe`.
+///
+/// The entry goes before the real `closesocket`, as in the unix layer's `close_detour`. Once the
+/// kernel frees `s`, another thread can get the same value for a new socket and track it. Removing
+/// `s` after the close would drop that new socket's entry, and its connect would bypass mirrord.
+///
+/// NOTE: a `closesocket` that fails and leaves the socket open, such as a non-blocking socket with
+/// a linger timeout (`WSAEWOULDBLOCK`), leaves it untracked from here on. The unix layer does the
+/// same.
 #[mirrord_layer_macro::internal_bypass(CLOSE_SOCKET_ORIGINAL, managed = is_socket_managed(s))]
 #[mirrord_layer_macro::instrument(level = "trace", ret)]
 unsafe extern "system" fn closesocket_detour(s: SOCKET) -> INT {
-    let original = CLOSE_SOCKET_ORIGINAL.get().unwrap();
-    let res = unsafe { original(s) };
-
-    // `closesocket` reports why it failed through the thread's error, and the caller reads that
-    // after this returns. Unsubscribing below talks to the proxy, which sets the error itself.
-    let _last_error = LastErrorGuard::save();
-
     // The `SOCKETS` guard in the `if let` scrutinee stays alive until the end of the `if` block, so
     // the `CreateProcessInternalW` hook, which locks `SOCKETS` to give the sockets to the child,
     // waits until `PortUnsubscribe` is sent. When the child connects, the intproxy copies the port
@@ -2114,7 +2115,9 @@ unsafe extern "system" fn closesocket_detour(s: SOCKET) -> INT {
         socket.close();
     }
 
-    res
+    // Last, so the caller reads this call's error rather than one the unsubscribe left.
+    let original = CLOSE_SOCKET_ORIGINAL.get().unwrap();
+    unsafe { original(s) }
 }
 
 /// Initialize socket hooks by setting up detours for Windows socket functions
@@ -2603,6 +2606,119 @@ mod free_addrinfo {
         assert!(
             !reached_ws2_32(head),
             "ws2_32 must never free a chain this layer allocated"
+        );
+    }
+}
+
+#[cfg(test)]
+mod close_socket {
+    use std::net::{Ipv4Addr, SocketAddr};
+
+    use mirrord_layer_lib::socket::SocketKind;
+    use winapi::shared::ws2def::{AF_INET, SOCK_STREAM};
+
+    use super::*;
+
+    /// A closed socket whose value the kernel hands to a new socket during the close.
+    ///
+    /// Socket values are kernel handles, which stay far below this, so no real socket of the test
+    /// process collides with it.
+    const REUSED: SOCKET = 0x7FFF_0004;
+
+    /// A closed socket whose value nobody reuses.
+    const NOT_REUSED: SOCKET = 0x7FFF_0008;
+
+    /// Stands in for `ws2_32`'s `closesocket`. For [`REUSED`] it does what another thread's
+    /// `socket` hook does once the kernel frees the value: it tracks a new socket under it.
+    unsafe extern "system" fn closesocket_original(s: SOCKET) -> INT {
+        if s == REUSED {
+            SOCKETS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(s, Arc::new(tcp_socket(SocketState::Initialized)));
+        }
+        ERROR_SUCCESS_I32
+    }
+
+    static CLOSESOCKET_ORIGINAL_IMPL: CloseSocketType = closesocket_original;
+
+    fn tcp_socket(state: SocketState) -> UserSocket {
+        let any_protocol = 0;
+        UserSocket::new(
+            AF_INET,
+            SOCK_STREAM,
+            any_protocol,
+            state,
+            SocketKind::Tcp(SOCK_STREAM),
+        )
+    }
+
+    /// Points the detour at [`closesocket_original`]. The tests share the `OnceLock`, so whichever
+    /// runs first sets it.
+    fn install_fake_closesocket() {
+        let _ = CLOSE_SOCKET_ORIGINAL.set(&CLOSESOCKET_ORIGINAL_IMPL);
+    }
+
+    /// Tracks a bound socket under `s`, the state the app's socket has when it closes it.
+    fn track_bound_socket(s: SOCKET) {
+        let address = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0);
+        let bound = SocketState::Bound {
+            bound: Bound {
+                requested_address: address,
+                address,
+            },
+            is_only_bound: false,
+        };
+        SOCKETS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(s, Arc::new(tcp_socket(bound)));
+    }
+
+    fn tracked_state(s: SOCKET) -> Option<SocketState> {
+        SOCKETS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&s)
+            .map(|socket| socket.state.clone())
+    }
+
+    /// A new socket that gets a closed socket's value while it closes stays tracked, so its
+    /// connect still goes through mirrord.
+    #[test]
+    fn a_new_socket_that_reuses_the_value_during_the_close_stays_tracked() {
+        install_fake_closesocket();
+        track_bound_socket(REUSED);
+
+        let result = unsafe { closesocket_detour(REUSED) };
+
+        assert_eq!(
+            result, ERROR_SUCCESS_I32,
+            "the original's result comes back"
+        );
+        assert!(
+            matches!(tracked_state(REUSED), Some(SocketState::Initialized)),
+            "the new socket's entry must survive the old socket's close, saw {:?}",
+            tracked_state(REUSED)
+        );
+    }
+
+    /// A closed socket is forgotten, so a later socket with its value never inherits its state.
+    #[test]
+    fn a_closed_socket_is_forgotten() {
+        install_fake_closesocket();
+        track_bound_socket(NOT_REUSED);
+
+        let result = unsafe { closesocket_detour(NOT_REUSED) };
+
+        assert_eq!(
+            result, ERROR_SUCCESS_I32,
+            "the original's result comes back"
+        );
+        assert!(
+            tracked_state(NOT_REUSED).is_none(),
+            "the closed socket must leave no entry, saw {:?}",
+            tracked_state(NOT_REUSED)
         );
     }
 }
