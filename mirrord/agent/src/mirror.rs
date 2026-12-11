@@ -142,18 +142,13 @@ impl TcpMirrorApi {
                                 return Ok(M::Http(http));
                             };
 
-                            // If we're running an async filter
-                            // (currently just jq), we want to run it
-                            // on a separate task. Two reasons for
-                            // this:
-                            // 1. Don't block things here, obviously.
-                            // 2. jq filters hold a `Lease`
-                            //    while pending and dropping it causes
-                            //    worker churn. Since we run this stuff
-                            //    in a select!, the `matches` future gets
-                            //    dropped all the time (and the lease
-                            //    along with it). Running it on a
-                            //    separate tokio task fixes the issue.
+                            // We allow filters to block the task they're running on
+                            // if they need to do more work, so we want to run them
+                            // on `ongoing` to not lose work when another branch
+                            // wins the select!. In the case of jq filters this would
+                            // be extra bad because it would cause jq worker process
+                            // churn when this branch's future is dropped, which happens
+                            // all the time.
 
                             if filter.is_async() {
                                 let filter = filter.clone();

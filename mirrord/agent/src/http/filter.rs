@@ -313,7 +313,8 @@ impl HttpFilter {
         }
     }
 
-    /// Whether a [`Self::matches`] can `await`.
+    /// Whether a [`Self::matches`] can `await` and block its tokio
+    /// task for a significant amount of time.
     pub fn is_async(&self) -> bool {
         match self {
             HttpFilter::Composite { filters, .. } => filters.iter().any(HttpFilter::is_async),
