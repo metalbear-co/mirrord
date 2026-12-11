@@ -952,19 +952,21 @@ fn quiet_filter(
     (filter, rejected)
 }
 
-/// Whether a directive that parsed sets the level of mirrord's own targets: a bare level such as
-/// `debug`, which applies to every target, or a target that is `mirrord`, a prefix of it, or
-/// starts with it (targets match by prefix, so `mirrord` covers `mirrord_layer_win`).
+/// Whether a directive that parsed sets the level of all of mirrord's own targets: a bare level
+/// such as `debug`, which applies to every target, or `mirrord` itself, or a prefix of it (targets
+/// match by prefix, so `mirrord` covers `mirrord_layer_win`).
 ///
-/// A directive for spans only, such as `[connect_detour]=trace`, names no target, and sets no
-/// level outside its spans.
+/// A longer target, such as `mirrord_utils_win::diagnostics::monitor::server`, is more specific
+/// than the default, so it applies there and the default still covers the rest. A directive for
+/// spans only, such as `[connect_detour]=trace`, names no target, and sets no level outside its
+/// spans.
 fn sets_level_of_mirrord_targets(directive: &str) -> bool {
     if !directive.contains(['[', '=']) && directive.parse::<LevelFilter>().is_ok() {
         return true;
     }
 
     let target = directive.split(['[', '=']).next().unwrap_or_default();
-    !target.is_empty() && (target.starts_with("mirrord") || "mirrord".starts_with(target))
+    !target.is_empty() && "mirrord".starts_with(target)
 }
 
 /// Opens a log file named after this process in `log_dir`, truncating any it replaces.
@@ -1262,15 +1264,19 @@ mod tests {
     #[rstest]
     // Unset: the default alone.
     #[case::unset(None, &["mirrord=info"])]
-    // Another library's targets: added, and mirrord keeps its lines.
+    // Another library's targets, and one module of mirrord's: added, and mirrord keeps its lines.
     #[case::other_targets(
-        Some("kube_client::client::builder=debug,utils_win::diagnostics::monitor::server=debug"),
-        &["mirrord=info", "kube_client::client::builder=debug", "utils_win::diagnostics::monitor::server=debug"]
+        Some("kube_client::client::builder=debug,mirrord_utils_win::diagnostics::monitor::server=debug"),
+        &["mirrord=info", "kube_client::client::builder=debug", "mirrord_utils_win::diagnostics::monitor::server=debug"]
     )]
     // mirrord's own target: replaces the default.
     #[case::mirrord_target(Some("mirrord=trace"), &["mirrord=trace"])]
-    // A crate of mirrord's, matched by prefix: replaces the default too.
-    #[case::a_mirrord_crate(Some("mirrord_layer_win=debug"), &["mirrord_layer_win=debug"])]
+    // One of mirrord's crates: it applies there, being more specific, and the default stays for the
+    // rest.
+    #[case::a_mirrord_crate(
+        Some("mirrord_layer_win=debug"),
+        &["mirrord=info", "mirrord_layer_win=debug"]
+    )]
     // A level for every target: replaces the default.
     #[case::every_target(Some("warn"), &["warn"])]
     // Spans only: no target's level changes outside them, so the default stays.
