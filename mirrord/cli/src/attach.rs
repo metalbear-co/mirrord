@@ -1,11 +1,18 @@
-use std::os::windows::io::BorrowedHandle;
+use std::{
+    os::windows::io::BorrowedHandle,
+    path::{Path, PathBuf},
+};
 
-use mirrord_layer_lib::process::windows::{
-    injection::InjectionMethod,
-    sync::{InitWaitOutcome, ParentInitEvents},
+use mirrord_layer_lib::{
+    logging::MIRRORD_LAYER_LOG_PATH,
+    process::windows::{
+        injection::InjectionMethod,
+        sync::{InitWaitOutcome, ParentInitEvents},
+    },
 };
 use mirrord_progress::Progress;
 use stork::{LoaderState, OwnedTarget};
+use utils_win::layer_log::{LogName, unsessioned_directory};
 
 use crate::{CliResult, config::AttachArgs, error::CliError, extract::extract_library};
 
@@ -107,6 +114,16 @@ where
         .map_err(|e| CliError::AttachInjectionFailed(args.pid, e.to_string()))?
     {
         InitWaitOutcome::Signaled => {
+            // The layer's lines go only to its log on Windows, so the user needs to know where.
+            match attached_layer_log(args.pid) {
+                Some(log) => sub_progress.info(&format!("layer log: {}", log.display())),
+                None => sub_progress.info(&format!(
+                    "the layer's log is the newest mirrord-layer_*_pid{}_* file in its \
+                     MIRRORD_LAYER_LOG_PATH, or in {}",
+                    args.pid,
+                    unsessioned_directory().display()
+                )),
+            }
             sub_progress.success(Some(&format!(
                 "layer successfully initialized in process {}",
                 args.pid
@@ -123,4 +140,34 @@ where
         )),
         InitWaitOutcome::TimedOut => Err(CliError::AttachLayerTimeout(args.pid)),
     }
+}
+
+/// The log file the layer in process `pid` created, once it reported ready.
+///
+/// The layer names its file after its pid, and an attached process has no launch id, so it is the
+/// newest file of that pid with none, in the folders its layer may write to: the
+/// `MIRRORD_LAYER_LOG_PATH` the IDE gave both processes, else the one for processes outside a
+/// session.
+fn attached_layer_log(pid: u32) -> Option<PathBuf> {
+    let configured = std::env::var_os(MIRRORD_LAYER_LOG_PATH)
+        .filter(|directory| !directory.is_empty())
+        .map(PathBuf::from);
+    configured
+        .into_iter()
+        .chain([unsessioned_directory()])
+        .filter_map(|directory| newest_log_of(&directory, pid))
+        .max_by(|(older, _), (newer, _)| older.timestamp.cmp(&newer.timestamp))
+        .map(|(_, path)| path)
+}
+
+/// The newest log in `directory` named after process `pid` and no launch.
+fn newest_log_of(directory: &Path, pid: u32) -> Option<(LogName, PathBuf)> {
+    std::fs::read_dir(directory)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = LogName::parse(entry.file_name().to_str()?)?;
+            (name.pid == pid && name.identity.launch.is_none()).then(|| (name, entry.path()))
+        })
+        .max_by(|(older, _), (newer, _)| older.timestamp.cmp(&newer.timestamp))
 }
