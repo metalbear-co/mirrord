@@ -18,9 +18,19 @@ pub const MIRRORD_INTPROXY_CONTAINER_MODE_ENV: &str = "MIRRORD_INTPROXY_CONTAINE
 /// Filter directive for the kube client's request lines: `requesting` when a request goes out and
 /// `stream closed` when its response ends, each inside a span with the method and URL.
 ///
-/// The log files keep them by default, because they are what tells time spent getting
+/// On Windows the log files keep them by default, because they are what tells time spent getting
 /// credentials apart from time spent waiting on the cluster.
 pub const KUBE_REQUESTS_LOG_DIRECTIVE: &str = "kube_client::client::builder=debug";
+
+/// [`InternalProxyConfig::log_level`] when the user sets none: on Windows it also keeps the kube
+/// client's request lines ([`KUBE_REQUESTS_LOG_DIRECTIVE`]).
+fn default_log_level() -> String {
+    if cfg!(windows) {
+        format!("mirrord=info,{KUBE_REQUESTS_LOG_DIRECTIVE},warn")
+    } else {
+        "mirrord=info,warn".to_owned()
+    }
+}
 
 /// Configuration for the internal proxy mirrord spawns for each local mirrord session
 /// that local layers use to connect to the remote agent
@@ -117,10 +127,11 @@ pub struct InternalProxyConfig {
     ///
     /// The value should follow the RUST_LOG convention (i.e `mirrord=trace`).
     ///
-    /// Defaults to `mirrord=info,kube_client::client::builder=debug,warn`. The kube client's
-    /// `debug` lines say when each request to the cluster goes out and when its response ends,
-    /// with the request's method and URL.
-    #[config(default = format!("mirrord=info,{KUBE_REQUESTS_LOG_DIRECTIVE},warn"))]
+    /// Defaults to `mirrord=info,warn`, and on Windows to
+    /// `mirrord=info,kube_client::client::builder=debug,warn`. The kube client's `debug` lines say
+    /// when each request to the cluster goes out and when its response ends, with the request's
+    /// method and URL.
+    #[config(default = default_log_level())]
     pub log_level: String,
 
     /// ### internal_proxy.log_destination {#internal_proxy-log_destination}
