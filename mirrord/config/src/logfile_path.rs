@@ -59,7 +59,8 @@ impl LogSource for Extproxy {
 /// 3. Otherwise, assume it points to a file.
 ///
 /// During generation ([`MirrordConfig::generate_config`]), the provided value is always resolved to
-/// the final file.
+/// the final file, as an absolute path. On Windows that gives a path like `/tmp/mirrord.log` its
+/// drive, so what mirrord prints is where the file really is (`C:\tmp\mirrord.log`).
 ///
 /// Defaults to a path in the temporary directory.
 ///
@@ -163,6 +164,12 @@ impl<S: LogSource> MirrordConfig for LogDestinationConfig<S> {
             self.path.push(S::generate_file_name());
         }
 
+        self.path =
+            std::path::absolute(&self.path).map_err(|error| ConfigError::FileAccessFailed {
+                path: self.path.clone(),
+                error,
+            })?;
+
         Ok(self)
     }
 }
@@ -203,6 +210,61 @@ impl<S> Deref for LogDestinationConfig<S> {
 impl<S> AsRef<Path> for LogDestinationConfig<S> {
     fn as_ref(&self) -> &Path {
         &self.path
+    }
+}
+
+#[cfg(test)]
+mod absolute_paths {
+    use std::path::PathBuf;
+
+    use crate::{
+        config::{ConfigContext, MirrordConfig},
+        logfile_path::{Intproxy, LogDestinationConfig},
+    };
+
+    /// The file a configured destination resolves to.
+    fn resolved(configured: &str) -> PathBuf {
+        LogDestinationConfig::<Intproxy> {
+            path: configured.into(),
+            _phantom: Default::default(),
+        }
+        .generate_config(&mut ConfigContext::default())
+        .expect("a destination that does not exist yet resolves to a file")
+        .path
+    }
+
+    /// A relative destination means a different file in every working directory, so it resolves
+    /// once, against the working directory of the process that reads the config.
+    #[test]
+    fn a_relative_destination_resolves_against_the_working_directory() {
+        assert_eq!(
+            resolved("logs/intproxy.log"),
+            std::env::current_dir()
+                .expect("a working directory")
+                .join("logs/intproxy.log"),
+        );
+    }
+
+    /// On Windows a destination like `/tmp/mirrord.log` is on the working directory's drive, and
+    /// the resolved path says so, instead of naming a Unix path nobody finds.
+    #[cfg(windows)]
+    #[test]
+    fn a_rooted_destination_without_a_drive_gets_the_current_drive() {
+        let working_directory = std::env::current_dir().expect("a working directory");
+        let Some(std::path::Component::Prefix(drive)) = working_directory.components().next()
+        else {
+            panic!("a Windows working directory starts with its drive: {working_directory:?}");
+        };
+        let expected: PathBuf = [
+            drive.as_os_str(),
+            std::path::MAIN_SEPARATOR_STR.as_ref(),
+            "tmp".as_ref(),
+            "mirrord.log".as_ref(),
+        ]
+        .iter()
+        .collect();
+
+        assert_eq!(resolved("/tmp/mirrord.log"), expected);
     }
 }
 
