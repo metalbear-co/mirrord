@@ -128,6 +128,11 @@ pub enum KubeApiError {
     /// Apiserver returned non-u16 version numbers
     #[error("apiserver returned invalid {field} version number: {data}")]
     InvalidVersionNumber { field: &'static str, data: String },
+
+    /// The kubeconfig user couldn't be serialized into the key of the process's shared client
+    /// (see [`crate::client_cache`]).
+    #[error("failed to key the shared kube client by its kubeconfig user")]
+    ClientKey(#[source] serde_json::Error),
 }
 
 impl KubeApiError {
