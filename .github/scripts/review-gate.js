@@ -105,10 +105,14 @@ function judge({ pr, complete, tampered, trusted, abandoned, changesRequested, e
 
   const lines = pr.additions + pr.deletions
   const paths = files.flatMap((f) => [f.filename, f.previous_filename]).filter(Boolean)
-  // A protected path that starts with `*` is the end of a path, and one with a slash is the start of
-  // a path from the repository root. Any other is the name of a file or directory anywhere in the tree.
-  const matches = (entry, path) => (entry.startsWith('*') ? path.endsWith(entry.slice(1)) : entry.includes('/') ? path.startsWith(entry) : path.split('/').includes(entry))
-  const touched = policy.protected.filter((entry) => paths.some((path) => matches(entry, path)))
+  // Only the kinds of files that the policy lists, each by the end of its path, can be cleared, so
+  // that a kind of file nobody thought of needs a person. The protected paths are the exceptions
+  // among those: one with a slash is the start of a path from the repository root, and one without
+  // is the name of a file or directory anywhere in the tree. Their case does not count, as on the
+  // file systems of macOS and Windows, where some of the builds run.
+  const eligible = paths.every((path) => policy.eligible.some((end) => path.endsWith(end)))
+  const within = (entry, path) => (entry.includes('/') ? path.startsWith(entry) : path.split('/').includes(entry))
+  const touched = policy.protected.filter((entry) => paths.some((path) => within(entry.toLowerCase(), path.toLowerCase())))
 
   const head = pr.head.sha
   // Greptile keeps a single summary, so a second verdict is one that somebody had it write in a reply.
@@ -140,6 +144,7 @@ function judge({ pr, complete, tampered, trusted, abandoned, changesRequested, e
     [changesRequested || happened('review_dismissed'), 'someone requested changes or dismissed a review'],
     [tampered || happened('comment_deleted'), 'someone deleted a comment on it or edited one by the bots'],
     [!complete, 'GitHub did not list all of its commits, their authors, files and comments'],
+    [!eligible, 'it changes a file of a kind that the policy does not list as eligible'],
     [touched.length, `it touches protected paths: ${touched.join(', ')}`],
     // A renamed binary looks the same to the API whether or not its content changed.
     [files.some((f) => f.patch === undefined), 'GitHub shows no diff for one of its files: a binary, a rename or a very large change'],
