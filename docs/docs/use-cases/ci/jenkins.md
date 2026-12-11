@@ -159,7 +159,7 @@ With an Enterprise operator, `mirrord ci` commands need a CI API key. See [Using
 mirrord ci api-key
 ```
 
-If you do not use a key, do not create the `mirrord-ci-api-key` credential. Then remove the `string(credentialsId: 'mirrord-ci-api-key', ...)` line from both `withCredentials` blocks in flow 1. Jenkins fails a binding to a credential that does not exist.
+On the Free and Team plans, `mirrord ci` uses the identity of the kubeconfig and needs no key. If you do not use a key, do not create the `mirrord-ci-api-key` credential. Then remove the `string(credentialsId: 'mirrord-ci-api-key', ...)` line from both `withCredentials` blocks in flow 1. Jenkins fails a binding to a credential that does not exist.
 
 ### 4. What the CI identity can do
 
@@ -318,7 +318,7 @@ pipeline {
 Read these points before you change the `Jenkinsfile`:
 
 - **Run the tests in the same `sh` step.** `mirrord ci start` starts the service in the background and returns. The `post` block runs `mirrord ci stop`, which stops the service and the session. See [Spawning processes from build](https://www.jenkins.io/doc/book/managing/spawning-processes/).
-- **The Go build needs a C compiler.** mirrord loads into the service with the dynamic linker. Without a C compiler, Go makes a static binary, and the build passes but tests nothing. See [mirrord has no effect](../../troubleshooting/common-issues.md).
+- **The Go build needs a C compiler.** mirrord loads into the service with the dynamic linker. Without a C compiler, the build fails. Do not remove `CGO_ENABLED=1`. Without it, Go can make a static binary, and then the build passes but tests nothing. See [mirrord has no effect](../../troubleshooting/common-issues.md).
 - **Use the port and health path of your service** in the wait loop.
 - **`TMPDIR="$WORKSPACE_TMP"`.** `mirrord ci stop` reads the process IDs of the session from a file in the temporary directory. With a shared `/tmp`, one `mirrord ci stop` stops the sessions of all builds on the agent. Builds on one agent also share its ports, and mirrord moves the service of a second build to a random port without an error. Use agents with one executor, or a container agent for each build.
 
@@ -358,7 +358,7 @@ Commit this file as `.mirrord/mirrord-preview.json`:
 
 `idle.sleep_after_secs` scales the preview pod to zero after 10 minutes without requests, and the next request with the header starts it again. Do not set `idle.start_idle`: with it, `mirrord preview start` returns before the pod runs, so a bad image does not fail the job. See [Auto Scaling Idle Mode](../preview-environments.md#auto-scaling-idle-mode).
 
-Do not write a fixed key in the filter, because all pull requests share this file. If the `orders` service calls other services, propagate the `baggage` header. See [Header Propagation for Backend Testing](../preview-environments-in-ci.md#header-propagation-for-backend-testing).
+Do not write a fixed key in the filter, because all pull requests share this file. If the `orders` service calls other services, propagate the `baggage` header. See [Header Propagation](../../sharing-the-cluster/header-propagation.md).
 
 ### The Jenkinsfile stage
 
@@ -394,7 +394,7 @@ Add this stage to the `stages` block of the same `Jenkinsfile`, after `Install m
               --timeout 600
 
             # Post the comment, or update it if it exists.
-            # For GitHub Enterprise Server, change the host here and in API.
+            # For GitHub Enterprise Server, change the host in the sed expression, and set API to https://<host>/api/v3/repos/${REPO}.
             REPO=$(echo "$CHANGE_URL" | sed -E 's#^https://github.com/([^/]+/[^/]+)/pull/[0-9]+$#\\1#')
             API="https://api.github.com/repos/${REPO}"
             MARKER="<!-- mirrord-preview -->"

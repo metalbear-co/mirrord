@@ -32,7 +32,7 @@ Argo CD keeps staging equal to Git. mirrord adds sessions next to the staging wo
 
 ## Cluster access
 
-Each flow needs a Kubernetes identity bound to the `mirrord-operator-ci` ClusterRole, which the operator Helm chart creates. Create the namespace, the ServiceAccount, the bindings, and a token Secret. Do not put these objects in the chart of a per-PR Application, because a `PostDelete` hook runs after Argo CD deletes the resources of its Application. This guide uses the namespace `mirrord-previews`. The target `deployment/orders` is in the namespace `staging`.
+Each flow needs a Kubernetes identity bound to the `mirrord-operator-ci` ClusterRole, which the operator Helm chart creates. Create the namespace, the ServiceAccount, the bindings, and a token Secret. Do not put these objects in the chart of a per-PR Application. Argo CD deletes them before the `PostDelete` hook runs. This guide uses the namespace `mirrord-previews`. The target `deployment/orders` is in the namespace `staging`.
 
 ```yaml
 apiVersion: v1
@@ -134,7 +134,7 @@ EOF
 
 ### What the CI identity can do
 
-The CI identity cannot edit or delete workloads. In all namespaces, it can steal traffic of a target without a filter, stop the sessions of other users, and start or stop previews. A session reads the environment and files of the target, so a CI job from a branch of the repository has the same access as a developer with staging access.
+The CI identity cannot edit or delete workloads. In all namespaces, it can steal traffic of a target without a filter, stop the sessions of other users, and start or stop previews. A session reads the environment and files of the target. Thus a CI job from a repository branch has the same access as a developer with staging access.
 
 Do not give the credentials to code from outside the repository. GitHub does not pass secrets to workflows of pull requests from forks. Keep this default: use the `pull_request` trigger, not `pull_request_target`. See [Using secrets in GitHub Actions](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#using-secrets-in-a-workflow).
 
@@ -299,7 +299,7 @@ Use the port and the health path of your service. The tests send their requests 
 curl -fsS -H "$TEST_HEADER" "$BASE_URL/orders/42"
 ```
 
-The Ingress, any proxy in front of `orders`, and the services between them must forward the `baggage` header. See [Header Propagation for Backend Testing](../preview-environments-in-ci.md#header-propagation-for-backend-testing).
+The Ingress, any proxy in front of `orders`, and the services between them must forward the `baggage` header. See [Header Propagation](../../sharing-the-cluster/header-propagation.md).
 
 ### What mirrord changes in the cluster
 
@@ -425,7 +425,7 @@ version: 0.1.0
 }
 ```
 
-`idle.sleep_after_secs` scales an idle preview pod to zero, and the next request with the header starts it again. See [Auto Scaling Idle Mode](../preview-environments.md#auto-scaling-idle-mode). Do not set `idle.start_idle`: with it, `mirrord preview start` returns before the pod runs, so a bad image does not fail the Job. Do not write a fixed key in the filter, because all pull requests share this file.
+`idle.sleep_after_secs` scales an idle preview pod to zero, and the next request with the header starts it again. See [Auto Scaling Idle Mode](../preview-environments.md#auto-scaling-idle-mode). Do not set `idle.start_idle`. With it, `mirrord preview start` returns before the pod runs, so a bad image does not fail the Job. Do not write a fixed key in the filter, because all pull requests share this file.
 
 `deploy/mirrord-preview/templates/preview.yaml`:
 
@@ -664,6 +664,7 @@ Push the preview image to the registry and repository that `deployment/orders` a
 | The target scales back up during a `scale_down` session | Argo CD self-heal set `spec.replicas` back. Set `operator.applicationPauseAutoSync: true`. If an ApplicationSet generates the Application, add `ignoreApplicationDifferences` for `/spec/syncPolicy`, and keep the operator annotations with `preservedFields`. |
 | The start Job log shows `ErrImagePull` for the preview pod | The image is not in the registry yet, or the cluster cannot pull it. Check the tag (8 characters of the head SHA). Push to the repository the target pulls from. After the retries end, run `argocd app sync`. |
 | The Application of a closed pull request stays with `DeletionError` | The `PostDelete` hook failed. Read the Job logs with `kubectl -n mirrord-previews logs job/orders-pr-<number>-stop`. Check the `mirrord-ci` ServiceAccount and its binding. |
+| A new commit does not start a new preview | A sync of the earlier commit is still in retry. Wait for it to end, or run `argocd app terminate-op orders-pr-<number>`. |
 | Requests with the header reach the normal `orders` pods | The header value must match the key exactly. Check `mirrord preview status -n staging`. Make sure the services between the caller and `orders` [propagate the header](../preview-environments-in-ci.md#header-propagation-for-backend-testing). |
 
 For other errors, see [Common Issues](../../troubleshooting/common-issues.md).

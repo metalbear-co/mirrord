@@ -166,7 +166,7 @@ On the Enterprise plan, `mirrord ci` commands need a CI API key. On the Free and
 
 ### 5. What the CI identity can do
 
-The CI identity cannot edit or delete workloads. In all namespaces, it has the same operator rules as a developer: it can steal without a filter, stop other sessions, and start or stop previews. A pipeline from a branch of the project thus has the same access as a developer with staging access, which is the intended use.
+The CI identity cannot edit or delete workloads. In all namespaces, it has the same operator rules as a developer. It can steal without a filter, stop other sessions, and start or stop previews. Thus a pipeline from a branch of the project has the same access as a developer with staging access.
 
 {% hint style="warning" %}
 Do not give the credentials to code from outside the project. A project member can run a pipeline for a merge request from a fork in the parent project, where it gets your variables. Do not do this for merge requests from forks. See [Run pipelines in the parent project](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#run-pipelines-in-the-parent-project).
@@ -292,7 +292,7 @@ mr-staging-tests:
     # The tests read STAGING_URL and MIRRORD_KEY.
     - npm test
   after_script:
-    # On a timeout or a cancel, this can fail to stop the session, so "|| true" keeps it from failing.
+    # GitLab does not run after_script after a timeout, and after a cancel this can fail. "|| true" keeps it from failing the job.
     # The runner then removes the container, and the operator ends the session within about 30 seconds.
     - mirrord ci stop || true
   artifacts:
@@ -322,7 +322,7 @@ The same check with `curl`:
 curl -H "baggage: mirrord-session=$MIRRORD_KEY" "$STAGING_URL/orders"
 ```
 
-If the tests call a different service first, and that service calls `orders`, each service must forward the `baggage` header. See [Header Propagation for Backend Testing](../preview-environments-in-ci.md#header-propagation-for-backend-testing).
+If the tests call a different service first, and that service calls `orders`, each service must forward the `baggage` header. See [Header Propagation](../../sharing-the-cluster/header-propagation.md).
 
 ## Flow 2: A preview environment for each merge request
 
@@ -493,16 +493,16 @@ preview-stop:
 
 These are the GitLab rules that this pipeline uses:
 
-- **The key.** `.branch-key` makes the key from the source branch name, so all pushes and the stop job get the same key, also after the branch is deleted. Use the same rule in all your repositories and CI systems, so that one header reaches the previews of all services in a change.
-- **Cleanup.** `preview-start` names `preview-stop` as the `on_stop` job of its environment, so GitLab runs the stop job when the merge request is merged or closed. The stop job must have the same rules as the start job. The image build and both preview jobs use `needs`, so a failed test job does not skip them and GitLab can still run the stop job.
-- **Second guard.** `auto_stop_in: 1 day` and the preview TTL of 1440 minutes remove previews that the stop job missed.
+- **The key.** `.branch-key` makes the key from the source branch name, so all pushes and the stop job get the same key. The key stays the same after you delete the branch. Use the same rule in all your repositories and CI systems. Then one header reaches the previews of all services in a change.
+- **Cleanup.** `preview-start` names `preview-stop` as the `on_stop` job of its environment. GitLab runs the stop job when the merge request is merged or closed. The stop job must have the same rules as the start job. The image build and both preview jobs use `needs`, so a failed test job does not skip them.
+- **Second guard.** `auto_stop_in: 1 day` runs the stop job after one day. If no stop job runs, the preview TTL of 1440 minutes removes the preview.
 - **Concurrency.** `interruptible: true` cancels the build and test jobs of an older pipeline after a new push. `resource_group` lets only one start or stop job run for each merge request at a time.
 - **Registry.** The preview pod uses the pull credentials of `deployment/orders`. If the deployment does not pull from the GitLab container registry, push the image to the registry that it uses.
 
 ## Behavior and limits
 
 - **Concurrent sessions.** Without the operator, only one CI session at a time can steal from a target with a filter. With the operator, many pipelines can use the same target at the same time.
-- **Readiness.** A preview pod never shows `Ready`, so the Service does not send unfiltered traffic to it. Use `mirrord preview status -n staging` to see the real state.
+- **Readiness.** A preview pod never shows `Ready`, so the Service does not send unfiltered traffic to it. This does not apply to a Service with `publishNotReadyAddresses: true`. Use `mirrord preview status -n staging` to see the real state.
 - **Several services.** For more than one service in a merge request, use `mirrord preview up` and `mirrord preview down` with `-k "$BRANCH_KEY"`. Without `-k`, they make the key from the Git branch, and a GitLab job checks out a detached HEAD. See [Previewing Several Services](../preview-environments.md#previewing-several-services).
 
 ## Troubleshooting
@@ -524,7 +524,7 @@ Yes, for flow 1. Without the operator, the CLI creates the agent Job itself, so 
 
 ### Do GitLab CI jobs that use mirrord take user seats?
 
-No. CI sessions and previews are machine sessions. See [Using mirrord for CI on the Enterprise tier](../mirrord-for-ci.md#using-mirrord-for-ci-on-the-enterprise-tier).
+No. The operator counts CI sessions and previews as machine sessions. `mirrord preview start` uses the kubeconfig identity, not the key. See [Using mirrord for CI on the Enterprise tier](../mirrord-for-ci.md#using-mirrord-for-ci-on-the-enterprise-tier).
 
 ### How do I stop a mirrord preview environment when a GitLab merge request is merged?
 
