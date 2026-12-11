@@ -14,6 +14,8 @@ This guide adds a pull request check that runs the pull request's code in stagin
 
 For example, a pull request changes `orders` to read a new field from the response of `stock`, a service that another team owns in another repository. The diff looks correct, but review cannot see what the `stock` in staging returns. The check sends a real order through that `stock` and fails with the real error. PR Steward reads the error and fixes `orders`.
 
+![Without mirrord, a change breaks staging after the merge, and each fix is merged and deployed to be tested. With mirrord, the check finds the failure before the merge, and PR Steward fixes it.](../.gitbook/assets/claude-ship-why.svg)
+
 ## How it works
 
 ![How the mirrord check tests a pull request against staging](../.gitbook/assets/claude-ship-staging-flow.svg)
