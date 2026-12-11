@@ -126,7 +126,7 @@ pub unsafe fn walk(context: &CONTEXT, stack: Range<usize>, frames: &mut [Frame])
         let in_stack = sp >= stack.start && sp.checked_add(8).is_some_and(|end| end <= stack.end);
         // A first frame at 0 is a call through a null pointer: the `call` already pushed the
         // return address, so the leaf rule below finds the caller at `[Rsp]`. Any later 0 is a
-        // return address of 0, which ends the stack.
+        // return address of 0, which ends the stack. See #5492.
         let first_frame = count == 0;
         if (context.Rip == 0 && !first_frame) || !in_stack {
             break;

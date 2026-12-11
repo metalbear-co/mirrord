@@ -1288,7 +1288,7 @@ fn write_minidump(
     drop(file);
 
     // NOTE: no retry without the exception information. That dump would lack the fault's
-    // context and stack, which are what make a crash dump worth having.
+    // context and stack, which are what make a crash dump worth having. See #5492.
     if let Err(source) = written {
         let _ = std::fs::remove_file(&partial);
         return Err(DumpFailure::Write {

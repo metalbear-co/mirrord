@@ -404,7 +404,7 @@ fn dialog_subtitle(report: &CrashReport) -> String {
 /// (code, address, faulting module, stack) as an appendix at the bottom for whoever digs in.
 ///
 /// The record's register block stays in the file and the bundle only. People paste the dialog in
-/// public, and a register can hold application data, or a pointer to it.
+/// public, and a register can hold application data, or a pointer to it. See #5492.
 fn dialog_body(report: &CrashReport, report_text: &str) -> String {
     let mut body = String::from(report_text);
     if let Some(record) = report.record
