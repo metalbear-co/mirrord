@@ -70,10 +70,13 @@ use super::{
     INFO_SECTION_PREFIX, InitReport, KIND_INIT_FAILURE, MAX_STEM_LEN, Registration, STEM_PREFIX,
     is_log_name, read_reason, read_registration,
 };
-use crate::diagnostics::{
-    dump,
-    handle::OwnedHandle,
-    report::{self, CrashReport, Incident, Outcome, ProcessNode, SessionLog},
+use crate::{
+    diagnostics::{
+        dump,
+        handle::OwnedHandle,
+        report::{self, CrashReport, Incident, Outcome, ProcessNode, SessionLog},
+    },
+    layer_log::LaunchId,
 };
 
 /// The monitor's output policy: where artifacts go and what dumps to capture.
@@ -109,11 +112,11 @@ struct Registry {
     incidents: Vec<Incident>,
     /// The session stamp the session archive file name is built from.
     session_id: String,
-    /// The startup incident of each pid that has one.
+    /// The startup incident of each pid that has one, the latest launch's when the pid was reused.
     ///
     /// A failed startup can be reported twice: by the parent, which waited for readiness in vain,
     /// and by the layer itself once it gives up. The first report owns the incident; a later one
-    /// adds its reason to it rather than filing a second report.
+    /// about the same launch adds its reason to it rather than filing a second report.
     init_incidents: HashMap<u32, InitIncident>,
     /// Reports accepted but not yet written, or whose dialog is still open. See [`PendingReport`].
     pending_reports: usize,
@@ -184,10 +187,24 @@ impl Session {
 struct InitIncident {
     /// The stem of the incident's files, from whichever report came first.
     stem: String,
+    /// The launch the incident is about, when a report named one.
+    launch: Option<LaunchId>,
     /// Every reason reported so far, first one first.
     reason: String,
     /// Whether any report called it a failure. A slow start alone is a note.
     failed: bool,
+}
+
+impl InitIncident {
+    /// Whether a report about `launch` is about this incident's process, and not about a later
+    /// one that got the same pid. A report that names no launch is taken to be about the pid's
+    /// latest incident.
+    fn is_same_launch(&self, launch: Option<LaunchId>) -> bool {
+        match (self.launch, launch) {
+            (Some(ours), Some(theirs)) => ours == theirs,
+            _ => true,
+        }
+    }
 }
 
 /// Counts one report in [`Registry::pending_reports`] for as long as it lives.
@@ -493,6 +510,7 @@ fn accept(stream: &mut TcpStream, session: &Arc<Session>) -> io::Result<()> {
                 name: &registration.name,
                 stem: &registration.stem,
             },
+            registration.launch,
             &report,
         );
         let acked = stream.write_all(&[ACK_READY]).and_then(|()| stream.flush());
@@ -611,12 +629,20 @@ struct InitClaim {
     show_dialog: bool,
 }
 
-/// Records a startup report in the registry, once per pid.
+/// Records a startup report in the registry, once per launch.
 ///
-/// The first report for a pid files the incident. A later one, from the other side of the same
+/// The first report for a launch files the incident. A later one, from the other side of the same
 /// startup, adds its reason to that incident and files nothing new, so the session holds one
 /// startup incident per process, however many sides saw it. A failure marks the session as
 /// crashed and may claim the dialog; a slow start alone does neither.
+///
+/// # Arguments
+///
+/// * `session` - the shared session state.
+/// * `subject` - the process the report is about.
+/// * `launch` - the launch that created it, when the reporter knew it. A report naming another
+///   launch than the pid's incident is about a later process that got the same pid.
+/// * `report` - what the reporter saw.
 ///
 /// # Returns
 ///
@@ -624,15 +650,27 @@ struct InitClaim {
 fn record_init_incident(
     session: &Session,
     subject: &IncidentSubject<'_>,
+    launch: Option<LaunchId>,
     report: &InitReport,
 ) -> InitClaim {
     let mut registry = session.lock();
     let failed = matches!(report, InitReport::Failed(_));
 
+    // A later launch that got the same pid starts an incident of its own. The earlier one stays
+    // in the session's incidents, and its files stay as they were.
+    if registry
+        .init_incidents
+        .get(&subject.pid)
+        .is_some_and(|incident| !incident.is_same_launch(launch))
+    {
+        registry.init_incidents.remove(&subject.pid);
+    }
+
     let (stem, new_incident, newly_failed) = match registry.init_incidents.entry(subject.pid) {
         Entry::Vacant(entry) => {
             entry.insert(InitIncident {
                 stem: subject.stem.to_owned(),
+                launch,
                 reason: report.reason().to_owned(),
                 failed,
             });
@@ -647,6 +685,7 @@ fn record_init_incident(
             );
             let newly_failed = failed && !incident.failed;
             incident.failed |= failed;
+            incident.launch = incident.launch.or(launch);
             (incident.stem.clone(), false, newly_failed)
         }
     };
@@ -684,11 +723,13 @@ fn write_init_incident(
 ) {
     let files = session.report_files();
 
-    // Read under the files lock, so the last writer of a pid's files has every reason.
+    // Read under the files lock, so the last writer of a pid's files has every reason. An
+    // incident a later launch of the pid replaced keeps the files it has.
     let (snapshot, incident) = Snapshot::take(session, |registry| {
         registry
             .init_incidents
             .get(&pid)
+            .filter(|incident| incident.stem == claim.stem)
             .map(|incident| (incident.reason.clone(), incident.failed))
     });
     let Some((reason, failed)) = incident else {
@@ -729,6 +770,9 @@ struct PidWatch {
     /// The shared incident stem, used to name the report/record/modules/dump files and to find the
     /// in-proc record.
     stem: String,
+    /// The launch that created the process, so a startup failure it signals joins whatever its
+    /// launcher reported about the same launch.
+    launch: Option<LaunchId>,
     /// Whether a debugger was attached when this process registered. An intentional debugger stop
     /// (`TerminateProcess`) is then not reported as a crash or kill.
     debugged: bool,
@@ -816,6 +860,7 @@ fn prepare(registration: &Registration) -> Option<PidWatch> {
             parent_pid: registration.parent_pid,
             name: registration.name.clone(),
             stem: registration.stem.clone(),
+            launch: registration.launch,
             debugged: debugger != FALSE,
             process,
             crash_event,
@@ -1167,7 +1212,12 @@ impl PidWatch {
                 if info.kind == KIND_INIT_FAILURE {
                     let reason = read_reason(&info);
                     let claim = (!reported).then(|| {
-                        record_init_incident(&session, &subject, &InitReport::Failed(reason))
+                        record_init_incident(
+                            &session,
+                            &subject,
+                            self.launch,
+                            &InitReport::Failed(reason),
+                        )
                     });
                     unsafe { SetEvent(self.done_event.as_ptr() as HANDLE) };
                     if let Some(claim) = claim {
@@ -1473,14 +1523,86 @@ mod tests {
     }
 
     /// Records and writes a startup report the way the monitor does.
-    fn report_startup(session: &Session, pid: u32, stem: &str, report: InitReport) {
+    fn report_startup(
+        session: &Session,
+        pid: u32,
+        launch: Option<LaunchId>,
+        stem: &str,
+        report: InitReport,
+    ) {
         let subject = IncidentSubject {
             pid,
             name: "child.exe",
             stem,
         };
-        let claim = record_init_incident(session, &subject, &report);
+        let claim = record_init_incident(session, &subject, launch, &report);
         write_init_incident(session, pid, "child.exe", &claim, None);
+    }
+
+    /// A launch id, from its 16 hexadecimal digits.
+    fn launch(id: &str) -> Option<LaunchId> {
+        Some(id.parse().expect("a launch id"))
+    }
+
+    /// A pid names one process at a time, so a session can see it again for a later launch. That
+    /// launch's startup report files an incident of its own, and leaves the earlier one's report
+    /// as it was. A report that names no launch, or the same one, joins the pid's latest incident.
+    #[test]
+    fn a_later_launch_with_the_same_pid_gets_its_own_incident() {
+        let session = SessionDir::new("reused-pid");
+        let monitor = quiet_session(&session);
+        let first = launch("0000000000000001");
+        let second = launch("0000000000000002");
+
+        report_startup(
+            &monitor,
+            42,
+            first,
+            "mirrord-crash_first",
+            InitReport::Failed("the first launch failed".to_owned()),
+        );
+        report_startup(
+            &monitor,
+            42,
+            second,
+            "mirrord-crash_second",
+            InitReport::Failed("the second launch failed".to_owned()),
+        );
+        report_startup(
+            &monitor,
+            42,
+            None,
+            "mirrord-crash_unnamed",
+            InitReport::Failed("a report without a launch".to_owned()),
+        );
+
+        let stems = monitor
+            .lock()
+            .incidents
+            .iter()
+            .map(|incident| incident.stem.clone())
+            .collect::<Vec<_>>();
+        let read = |stem: &str| {
+            std::fs::read_to_string(session.0.join(format!("{stem}.report.txt")))
+                .unwrap_or_else(|error| panic!("{stem}'s report: {error}"))
+        };
+        let (first_report, second_report) =
+            (read("mirrord-crash_first"), read("mirrord-crash_second"));
+
+        assert_eq!(
+            stems,
+            ["mirrord-crash_first", "mirrord-crash_second"],
+            "one incident per launch, the same pid notwithstanding"
+        );
+        assert!(
+            !first_report.contains("the second launch failed"),
+            "another launch's reason stays out of the first report: {first_report}"
+        );
+        assert!(
+            second_report.contains("the second launch failed")
+                && second_report.contains("a report without a launch"),
+            "a report naming no launch joins the pid's latest incident: {second_report}"
+        );
     }
 
     /// The parent and the layer can both see the same startup fail. The session gets one
@@ -1494,18 +1616,21 @@ mod tests {
         report_startup(
             &monitor,
             42,
+            None,
             "mirrord-crash_first",
             InitReport::Failed("the layer did not report ready".to_owned()),
         );
         report_startup(
             &monitor,
             42,
+            None,
             "mirrord-crash_second",
             InitReport::Failed("the proxy connection failed".to_owned()),
         );
         report_startup(
             &monitor,
             43,
+            None,
             "mirrord-crash_other",
             InitReport::Failed("the layer failed in DllMain".to_owned()),
         );
@@ -1550,6 +1675,7 @@ mod tests {
         let claim = record_init_incident(
             &monitor,
             &subject,
+            None,
             &InitReport::SlowStart("it did not report ready in time".to_owned()),
         );
         assert!(!claim.show_dialog, "a note never shows a dialog");
@@ -1570,6 +1696,7 @@ mod tests {
         let claim = record_init_incident(
             &monitor,
             &subject,
+            None,
             &InitReport::Failed("the proxy connection failed".to_owned()),
         );
         assert!(claim.show_dialog, "the failure claims the dialog");
@@ -1607,6 +1734,7 @@ mod tests {
                 stem: stem.clone(),
                 log_name: None,
                 init_report: Some(InitReport::Failed("the layer failed".to_owned())),
+                launch: None,
             },
             Duration::from_secs(1),
             Duration::from_secs(5),
@@ -1662,6 +1790,7 @@ mod tests {
                 stem: stem.clone(),
                 log_name: None,
                 init_report: None,
+                launch: None,
             })
             .expect("prepare the watch");
             let watcher = {
@@ -1996,6 +2125,7 @@ mod tests {
                 stem: stem.clone(),
                 log_name: Some(log_name.to_owned()),
                 init_report: None,
+                launch: None,
             },
             Duration::from_secs(1),
             Duration::from_secs(5),

@@ -1158,6 +1158,7 @@ impl LayerManagedProcess {
             monitor,
             self.process_info.dwProcessId,
             std::process::id(),
+            plan.reporting.identity.launch,
             report,
         );
     }

@@ -46,6 +46,8 @@ mod server;
 pub use channel::{MonitorChannel, register};
 pub use server::{MonitorConfig, serve};
 
+use crate::layer_log::LaunchId;
+
 /// Reports a layer-startup problem of another process, on that process's behalf.
 ///
 /// A layer that fails inside `DllMain` cannot register here itself. Registration opens a socket,
@@ -73,8 +75,15 @@ pub use server::{MonitorConfig, serve};
 ///   environment it gave the process, not from its own: `mirrord exec` keeps it only there.
 /// * `pid` - the process whose layer failed.
 /// * `parent_pid` - the caller, recorded as that process's parent in the report tree.
+/// * `launch` - the launch that created that process, when known. See [`Registration::launch`].
 /// * `report` - what happened, and the text the report shows.
-pub fn report_init_failure_for(monitor: SocketAddr, pid: u32, parent_pid: u32, report: InitReport) {
+pub fn report_init_failure_for(
+    monitor: SocketAddr,
+    pid: u32,
+    parent_pid: u32,
+    launch: Option<LaunchId>,
+    report: InitReport,
+) {
     // This is mirrord's own traffic, and it runs wherever the caller waited for the child - which
     // for the process hook is a detour on one of the target's threads, with every hook live. The
     // socket below would then be intercepted and routed to the cluster, where nothing is listening
@@ -97,6 +106,7 @@ pub fn report_init_failure_for(monitor: SocketAddr, pid: u32, parent_pid: u32, r
         stem: incident_stem(&name, pid),
         log_name: None,
         init_report: Some(report),
+        launch,
     };
 
     match exchange(
@@ -334,6 +344,14 @@ pub struct Registration {
     /// Set only by [`report_init_failure_for`]. The monitor reports it at once and watches
     /// nothing: the layer in that process never got as far as talking to the monitor.
     pub init_report: Option<InitReport>,
+    /// The launch that created the process, when it has one (see [`LaunchIdentity`]).
+    ///
+    /// A pid names one process at a time, and a session can see it reused. The launch id names
+    /// one creation for good, so the monitor files every startup report of one process under one
+    /// incident, and those of a later process with the same pid under another.
+    ///
+    /// [`LaunchIdentity`]: crate::layer_log::LaunchIdentity
+    pub launch: Option<LaunchId>,
 }
 
 /// A startup problem a launcher saw in a process it created. See [`report_init_failure_for`].
@@ -414,6 +432,7 @@ mod tests {
             stem: "stem".to_owned(),
             log_name: None,
             init_report: init_failure.map(|reason| InitReport::Failed(reason.to_owned())),
+            launch: None,
         }
     }
 
