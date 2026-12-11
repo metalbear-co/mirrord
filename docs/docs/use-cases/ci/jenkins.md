@@ -7,7 +7,7 @@ tags:
 
 # Jenkins
 
-To test a pull request, many teams spin up a test environment for it: a copy of the services, queues, and databases that the change talks to. Reviewers often get a second copy as a preview environment. Each copy takes time to spin up and costs money to run. With mirrord, pull requests test against your shared staging cluster instead. Each preview is one thin pod that runs only the changed service, and the rest of staging is shared.
+To test a pull request, many teams spin up a test environment for it: a copy of the services, queues, and databases that the change talks to. Reviewers often get a second copy as a preview environment. Each copy takes time to spin up and costs money to run. With mirrord, pull requests test against your shared staging cluster instead. Each preview is one thin pod that runs only the changed service, and all pull requests share the rest of staging.
 
 This guide shows how to use mirrord in a Jenkins Multibranch Pipeline. You get two flows, each with a declarative `Jenkinsfile` that you can copy:
 
@@ -34,9 +34,10 @@ In flow 1, `mirrord ci start` runs the service on the Jenkins agent and connects
   - [Pipeline](https://plugins.jenkins.io/workflow-aggregator/) and [Pipeline: Multibranch](https://plugins.jenkins.io/workflow-multibranch/).
   - [GitHub Branch Source](https://plugins.jenkins.io/github-branch-source/), for pull request discovery.
   - [Credentials Binding](https://plugins.jenkins.io/credentials-binding/), for `withCredentials`.
-- A Linux agent (x86_64 or aarch64) with `curl`, `jq`, `git`, and, for flow 2, `docker`. The agent also needs the toolchain of your service. The example service is in Go.
+- A Linux agent (x86_64 or aarch64) with `curl`, `jq`, `git`, and, for flow 2, `docker`. The agent also needs the toolchain of your service. The example service is in Go, so the agent needs Go and a C compiler such as `gcc`.
 - mirrord CLI `3.181.0` or later for `mirrord ci`, and `3.233.0` or later for `mirrord preview`. The cleanup job in flow 2 reads the table that `mirrord preview status` prints in CLI `3.250.0` or later. This guide uses `3.288.0`.
-- For flow 2: mirrord operator `3.142.0` or later, with `operator.previewEnv` set to `true` in the Helm values (the default). See [Preview Environments](../preview-environments.md).
+- mirrord operator `3.202.0` or later. Operator `3.167.0` adds the `mirrord-operator-ci` role, and operator `3.202.0` counts the sessions of a CI identity as machine sessions.
+- For flow 2: `operator.previewEnv` set to `true` in the Helm values. This is the default from operator `3.214.0`. See [Preview Environments](../preview-environments.md).
 - A Multibranch Pipeline job that uses the GitHub Branch Source, with the **Discover pull requests from origin** behavior.
 
 Configure a GitHub webhook to Jenkins, or Jenkins finds new pull requests only when it scans the repository. See the [Multibranch Pipeline documentation](https://www.jenkins.io/doc/book/pipeline/multibranch/).
@@ -279,7 +280,10 @@ pipeline {
             mkdir -p "$TMPDIR"
             export MIRRORD_KEY="$(./scripts/branch-key.sh "$CHANGE_BRANCH")-${BUILD_NUMBER}"
 
-            mirrord ci start -f .mirrord/mirrord-ci.json --key "$MIRRORD_KEY" go run ./cmd/orders
+            # mirrord cannot load into a static binary. CGO_ENABLED=1 makes a dynamic binary,
+            # and -s=false keeps the symbols that mirrord needs.
+            CGO_ENABLED=1 go build -ldflags="-s=false" -o orders ./cmd/orders
+            mirrord ci start -f .mirrord/mirrord-ci.json --key "$MIRRORD_KEY" ./orders
 
             # mirrord ci start returns before the service listens. Wait until the service answers on the agent.
             for i in $(seq 1 30); do
@@ -314,6 +318,7 @@ Read these points before you change the `Jenkinsfile`:
 
 - **`when { changeRequest() }`** runs the stage only for pull request builds. The GitHub Branch Source sets `CHANGE_ID` to the pull request number and `CHANGE_BRANCH` to the source branch for these builds.
 - **The service runs in the background.** `mirrord ci start` starts the service in the background and returns. Run the tests in the same `sh` step, as the example does. The `post` block runs `mirrord ci stop`, which stops the service and the session. See [Spawning processes from build](https://www.jenkins.io/doc/book/managing/spawning-processes/).
+- **The Go build.** mirrord loads into the service with the dynamic linker. Without a C compiler, Go makes a static binary, and mirrord cannot load into it. Then the service starts, the wait loop passes, and the tests get responses from the deployed service. Thus the build passes but tests nothing. See [mirrord has no effect](../../troubleshooting/common-issues.md).
 - **The wait loop.** `mirrord ci start` returns before the service listens. Until the service listens, the deployed service answers the requests with the header. mirrord steals the port when the service starts to listen, so the loop waits until the service answers on the agent, at `localhost:8080`. The last `curl` fails the build if the service did not start. Use the port and the health path of your service.
 - **`TMPDIR="$WORKSPACE_TMP"`.** `mirrord ci start` keeps the process IDs of the session in a file in the temporary directory, and `mirrord ci stop` reads that file. Two builds on the same agent share `/tmp` by default, so one `mirrord ci stop` stops the sessions of both builds. `WORKSPACE_TMP` is a temporary directory for each workspace. The two builds also share the ports of the agent. If the port of the service is in use, mirrord binds the service of the second build to a random port, and does not fail. The wait loop of the second build then gets an answer from the service of the first build, so it does not show a problem. Use agents with one executor, or a container agent for each build.
 - **`post { always { ... } }`** runs `mirrord ci stop` when the tests pass, fail, or the build is aborted.

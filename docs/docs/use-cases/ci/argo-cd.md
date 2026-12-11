@@ -7,7 +7,7 @@ tags:
 
 # Argo CD
 
-With Argo CD, a common pattern is an ApplicationSet that deploys a copy of the app, and often of its dependencies, for each pull request. Each copy takes time to spin up and costs money to run. With mirrord, pull requests test against the staging cluster that Argo CD already manages. Each preview is one thin pod that runs only the changed service, and the rest of staging is shared.
+With Argo CD, a common pattern is an ApplicationSet that deploys a copy of the app, and often of its dependencies, for each pull request. Each copy takes time to spin up and costs money to run. With mirrord, pull requests test against the staging cluster that Argo CD already manages. Each preview is one thin pod that runs only the changed service, and all pull requests share the rest of staging.
 
 Argo CD is a continuous delivery tool. It does not build code or run tests, but it often manages the staging cluster that your tests and previews use. This guide shows two flows:
 
@@ -27,7 +27,8 @@ Argo CD keeps staging equal to Git. mirrord adds sessions next to the staging wo
 ## Prerequisites
 
 - **mirrord CLI 3.181.0 or later** for `mirrord ci`. **CLI 3.233.0 or later** for `mirrord preview`.
-- **mirrord operator 3.142.0 or later** with `operator.previewEnv: true` in the Helm values (the default), for preview environments.
+- **mirrord operator 3.202.0 or later.** Operator 3.167.0 adds the `mirrord-operator-ci` role, and operator 3.202.0 counts the sessions of a CI identity as machine sessions.
+- **`operator.previewEnv: true`** in the Helm values, for preview environments. This is the default from operator 3.214.0.
 - **An Enterprise plan** for preview environments and for the CI API key.
 - **Argo CD 2.11 or later** for the `PostDelete` hook that stops the preview. In Argo CD 2.10, the `PostDelete` hook does not run for an Application that an ApplicationSet makes ([argo-cd#17181](https://github.com/argoproj/argo-cd/issues/17181)).
 - The setup in this guide needs the operator. Flow 1 can also run with mirrord OSS: the CLI then starts the agent Job itself and needs no API key. The CI identity then needs permissions to create Jobs and to port-forward to pods in the target namespace, which this guide does not give. Queue splitting, `copy_target`, and preview environments need the operator.
@@ -142,7 +143,7 @@ The CI identity has `mirrord-operator-ci`, `get` on the Deployments in `staging`
 
 A session can read the environment and files of the target, and a preview runs the pull request image with the environment of the target. Thus a CI job from a branch of the repository has the same access as a developer with staging access. This is the intended use.
 
-Do not give the credentials to code from outside the repository. GitHub does not pass secrets to workflows of pull requests from forks. Keep this default: use the `pull_request` trigger, not `pull_request_target`. The CI job of flow 1 also skips pull requests from forks. See [Using secrets in GitHub Actions](https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions#using-secrets-in-a-workflow).
+Do not give the credentials to code from outside the repository. GitHub does not pass secrets to workflows of pull requests from forks. Keep this default: use the `pull_request` trigger, not `pull_request_target`. The CI job of flow 1 also skips pull requests from forks. See [Using secrets in GitHub Actions](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#using-secrets-in-a-workflow).
 
 Store the kubeconfig as a secret in your CI system, not in Argo CD. In GitHub Actions, open **Settings > Secrets and variables > Actions > New repository secret**. Or use the GitHub CLI:
 
@@ -164,7 +165,7 @@ Run the command in a terminal. If stderr is not a terminal, for example in a scr
 MIRRORD_PROGRESS_MODE=simple mirrord ci api-key
 ```
 
-Save the output as the secret `MIRRORD_CI_API_KEY` in your CI system:
+The output has more lines than the key. Copy only the line after `mirrord CI API key:`, and save it as the secret `MIRRORD_CI_API_KEY` in your CI system:
 
 ```bash
 gh secret set MIRRORD_CI_API_KEY
@@ -310,7 +311,7 @@ Argo CD compares the resources in Git with the live resources. It reverts only t
 | mirrord feature | What changes in the cluster | Effect on Argo CD |
 |-----------------|-----------------------------|-------------------|
 | Steal or mirror (flow 1) | The operator starts an agent pod with the label `app: mirrord` in the operator namespace, or an ephemeral container in the target pod. | None. The Deployment does not change. Argo CD does not compare pods with Git. |
-| Preview environments (flow 2) | The operator creates a Deployment and a headless Service. Their only labels are operator labels, and their owner is the `PreviewSession` resource. | None. Argo CD does not track these objects. |
+| Preview environments (flow 2) | The operator creates a Deployment and a headless Service. They have no labels, and their owner is the `PreviewSession` resource. | None. Argo CD does not track these objects. |
 | Queue splitting (env and volume changes) | A mutating webhook changes new pods. To restart the old pods, the operator adds the pod template annotation `kube.kubernetes.io/restartedAt` to the Deployment or StatefulSet, or sets `spec.restartAt` on an Argo Rollout. | None in most cases. Git does not set this annotation, so the Application stays Synced and self-heal does not remove it. See the `ignoreDifferences` example below if Argo CD shows a difference. |
 | `copy_target` with `scale_down` | The operator sets `spec.replicas` of the target to 0. | Conflict. With `selfHeal`, Argo CD sets the replicas back to the value in Git. |
 | Queue splitting with KEDA | With `operator.manageKedaScaledObjects`, the operator changes the triggers of the `ScaledObject`. | Conflict, if Argo CD deploys the `ScaledObject`. |
@@ -394,7 +395,7 @@ The operator copies the preview from the live target, so the Application of a pu
 - A `PostSync` hook Job runs `mirrord preview start`. A `PostSync` hook runs after Argo CD applies the ConfigMap, so the Job can mount it. A `Sync` hook runs at the same time as the apply, so the ConfigMap can be missing when its pod starts.
 - A `PostDelete` hook Job runs `mirrord preview stop`. It runs after Argo CD deletes the resources of the Application.
 
-The Jobs run as the `mirrord-ci` ServiceAccount, so they need no kubeconfig and no cluster-admin access. The ConfigMap holds the image tag. Each new commit changes the ConfigMap, which makes the Application OutOfSync, so automated sync runs the hook again. Argo CD does not compare hooks with Git, so a change to the hook alone does not start a sync. Argo CD runs the hooks on each sync. A change on the default branch that changes the output of the chart makes each preview Application OutOfSync, so each one starts its preview again. A manual sync does the same.
+The Jobs run as the `mirrord-ci` ServiceAccount, so they need no kubeconfig and no cluster-admin access. The ConfigMap holds the image tag. Each new commit changes the ConfigMap, which makes the Application OutOfSync, so automated sync runs the hook again. Argo CD does not compare hooks with Git, so a change to the hook alone does not start a sync. Argo CD runs the hooks on each sync. A change to `mirrord.json` on the default branch changes the ConfigMap. This makes each preview Application OutOfSync, so each one starts its preview again. A manual sync does the same.
 
 ### 1. Add the preview chart to the repository
 
@@ -588,7 +589,7 @@ Some notes on the template:
 - **The chart revision.** `targetRevision: main` takes the chart and `mirrord.json` from the default branch. Only the image tag comes from the pull request. Without webhooks, the controller polls every `requeueAfterSeconds`. To react at once, configure the ApplicationSet webhook, and enable the GitHub **Pull requests** event. Argo CD then refreshes when a pull request is opened, closed, reopened, labeled, unlabeled, or synchronized.
 - **The key.** The template makes the key from `{{.branch}}` with the same rule as `scripts/branch-key.sh`, with the Sprig functions of Argo CD Go templates. It stays the same for all commits of a pull request. The generator also has `branch_slug`, but it keeps up to 50 characters and does not use the same rule as your other CI systems. The Application name, the image tag, and the comment use the pull request number, because they belong to one repository.
 - **The image tag.** `{{.head_short_sha}}` has 8 characters. The CI system must push the same tag.
-- **Retries.** Argo CD can create the Application before the CI system pushes the image. Then the preview pod gets `ErrImagePull`, and `mirrord preview start` fails in less than a minute. It does not wait for `--timeout`. When the start Job fails, `retry` runs the sync again with a longer delay each time, and each retry runs the `PostSync` hook Job again. A retry uses the revision and parameters of its first attempt, so a new commit waits until the retries of the earlier commit end. With `limit: 5` and this backoff, the retries end after about 12 minutes. If the image build takes longer, run `argocd app sync orders-pr-<number>` after the image is in the registry, or push a new commit.
+- **Retries.** Argo CD can create the Application before the CI system pushes the image. Then the preview pod gets `ErrImagePull`, and `mirrord preview start` fails in less than a minute. It does not wait for `--timeout`. When the start Job fails, `retry` runs the sync again with a longer delay each time, and each retry runs the `PostSync` hook Job again. A retry uses the revision and parameters of its first attempt, so a new commit waits until the retries of the earlier commit end. With `limit: 5` and this backoff, the retries end after at least 12 minutes. If the image build takes longer, run `argocd app sync orders-pr-<number>` after the image is in the registry, or push a new commit.
 - **Cleanup.** When the pull request closes or loses the label, the generator does not return it. The ApplicationSet controller deletes the Application, and the `PostDelete` hook stops the preview.
 - **Concurrency.** Argo CD runs one sync operation at a time for each Application. The `BeforeHookCreation` policy deletes the start Job of the earlier commit before it creates the new one.
 - **Other providers.** The pull request generator also supports GitLab, Gitea, Bitbucket Server, Bitbucket Cloud, and Azure DevOps. Replace the `github` block with the block for your provider, and change the token Secret and `repoURL` to match. Check that your provider gives the parameters that this template uses: `number`, `branch`, and `head_short_sha`. Bitbucket does not support the `labels` filter, so remove it or use a different trigger. See the [pull request generator](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Pull-Request/).
@@ -679,10 +680,10 @@ Push the preview image to the registry and repository that `deployment/orders` a
 |---------|---------------|
 | The target scales back up during a `scale_down` session | Argo CD self-heal set `spec.replicas` back. Set `operator.applicationPauseAutoSync: true`. If an ApplicationSet generates the Application, add `ignoreApplicationDifferences` for `/spec/syncPolicy`. |
 | The operator log says that it is not allowed to list Argo CD applications | The operator has no RBAC on `applications.argoproj.io`. Upgrade the chart with `operator.applicationPauseAutoSync: true`. With `namespaced: true`, add the Argo CD namespace to `allowedNamespaces`. |
-| The start Job log shows `ErrImagePull` for the preview pod | The image is not in the registry yet, or the cluster cannot pull it. Check the tag (8 characters of the head SHA). Push to the repository the target pulls from. The sync `retry` runs the Job again for about 12 minutes. After that, run `argocd app sync`. |
+| The start Job log shows `ErrImagePull` for the preview pod | The image is not in the registry yet, or the cluster cannot pull it. Check the tag (8 characters of the head SHA). Push to the repository the target pulls from. The sync `retry` runs the Job again for at least 12 minutes. After that, run `argocd app sync`. |
 | A new commit does not start a new preview | The Application did not become OutOfSync. Check that the ConfigMap holds the image tag, and that the generator sees the new `head_sha`. Without webhooks, wait for `requeueAfterSeconds`. If the Application is OutOfSync, a sync of the earlier commit can still be in retry. Wait for it to end, or stop it with `argocd app terminate-op orders-pr-<number>`. |
 | The Application of a closed pull request stays with `DeletionError` | The `PostDelete` hook failed. Read the Job logs with `kubectl -n mirrord-previews logs job/orders-pr-<number>-stop`. Check the `mirrord-ci` ServiceAccount and its binding. |
-| The preview fails and the cause is in the application | Run `mirrord preview logs --key <key> -n staging`, or read the start Job logs. `mirrord preview status --failed -n staging` lists failed sessions. |
+| The preview fails and the cause is in the application | Run `mirrord preview logs --key <key> -n staging` (CLI 3.255.0 or later), or read the start Job logs. `mirrord preview status --failed -n staging` lists failed sessions. |
 | Requests with the header reach the normal `orders` pods | The header value must match the key exactly. Check `mirrord preview status -n staging`. Make sure the services between the caller and `orders` [propagate the header](../../sharing-the-cluster/header-propagation.md). |
 
 ## Frequently asked questions
@@ -720,5 +721,5 @@ Yes. The pull request generator supports GitLab, Gitea, Bitbucket Server, Bitbuc
 - [Filter Incoming Traffic](../../using-mirrord/incoming-traffic/filter-incoming-traffic.md)
 - [Queue Splitting](../../sharing-the-cluster/queue-splitting.md)
 - [Copy Target](../../using-mirrord/copy-target.md)
-- [Argo CD resource hooks](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-waves/)
+- [Argo CD resource hooks](https://argo-cd.readthedocs.io/en/stable/user-guide/resource_hooks/)
 - [Argo CD pull request generator](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Pull-Request/)
