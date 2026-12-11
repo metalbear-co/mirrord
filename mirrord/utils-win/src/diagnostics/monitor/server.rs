@@ -1385,7 +1385,7 @@ enum RelayDrain {
 /// The launching CLI shows the user the layer's lines from its log files, and drains them once
 /// the program exits (see `utils_win::layer_log::relay_marker_name`). A folder removed before
 /// that would lose the last lines, the final error among them. A CLI that ended abruptly leaves
-/// its marker, and its folder is then kept rather than removed.
+/// its marker, and its folder is then kept rather than removed. See #5503.
 fn wait_for_relay_drain(directory: &Path, deadline: Duration) -> RelayDrain {
     let give_up = Instant::now() + deadline;
     loop {

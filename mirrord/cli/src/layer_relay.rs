@@ -15,7 +15,7 @@
 //! left, so no line is deleted before it was shown.
 //!
 //! It is a `std` thread, not a task: on Windows `mirrord exec` blocks its runtime's only thread
-//! while it waits for the program to exit.
+//! while it waits for the program to exit. See #5503.
 
 use std::{
     collections::HashMap,
