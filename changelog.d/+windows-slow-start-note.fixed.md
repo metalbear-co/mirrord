@@ -1,0 +1,1 @@
+On Windows, a child process whose mirrord layer is ready only after the 30-second startup wait no longer gets a "layer failed to initialize" crash report. mirrord keeps watching it, and writes a "slow to start" note that says when it came up, or a failure report only if its layer really failed.
