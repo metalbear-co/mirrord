@@ -582,7 +582,8 @@ mod tests {
     /// How a test helper behaves.
     #[derive(Clone, Copy)]
     enum FakeHelper {
-        /// Answers every path, with a company for `tmmon64.dll`'s path only.
+        /// Answers every path, with a company for `hmpalert.dll`'s path only. No vendor needle
+        /// matches that file name, so a match on it can only come from the company.
         Answers,
         /// Exits with [`FAKE_CRASH`] as soon as it reads a path.
         Crashes,
@@ -601,8 +602,8 @@ mod tests {
                 FakeHelper::Answers => {
                     let _ = serve_helper(request_rx, answer_tx, |path| {
                         reads.fetch_add(1, Ordering::SeqCst);
-                        if path.ends_with("tmmon64.dll") {
-                            CompanyRead::Found("Trend Micro Inc.".to_owned())
+                        if path.ends_with("hmpalert.dll") {
+                            CompanyRead::Found("Sophos Limited".to_owned())
                         } else {
                             CompanyRead::Missing
                         }
@@ -647,9 +648,9 @@ mod tests {
         let (scanner, lines) =
             VendorScanner::new(fake_helper(FakeHelper::Answers, Arc::clone(&reads)));
 
-        scanner.submit("a.exe", report(1, &["ntdll.dll", "tmmon64.dll"]));
+        scanner.submit("a.exe", report(1, &["ntdll.dll", "hmpalert.dll"]));
         let first = lines.recv_timeout(LINE_TIMEOUT).expect("the first line");
-        scanner.submit("b.exe", report(2, &["ntdll.dll", "tmmon64.dll"]));
+        scanner.submit("b.exe", report(2, &["ntdll.dll", "hmpalert.dll"]));
         let second = lines.recv_timeout(LINE_TIMEOUT).expect("the second line");
 
         assert_eq!(reads.load(Ordering::SeqCst), 2, "one read per path");
@@ -663,7 +664,7 @@ mod tests {
                     name: name.to_owned(),
                     pid,
                     modules: 2,
-                    flagged: vec![("tmmon64.dll".to_owned(), "Trend Micro")],
+                    flagged: vec![("hmpalert.dll".to_owned(), "Sophos")],
                 },
                 "the vendor comes from the company the helper read"
             );
