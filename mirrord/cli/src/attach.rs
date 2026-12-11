@@ -11,9 +11,8 @@ use mirrord_layer_lib::{
     },
 };
 use mirrord_progress::Progress;
-use mirrord_utils_win::layer_log::prune_unsessioned;
+use mirrord_utils_win::layer_log::{LogName, prune_unsessioned, unsessioned_directory};
 use stork::{LoaderState, OwnedTarget};
-use mirrord_utils_win::layer_log::{LogName, unsessioned_directory};
 
 use crate::{CliResult, config::AttachArgs, error::CliError, extract::extract_library};
 
@@ -118,14 +117,16 @@ where
     {
         InitWaitOutcome::Signaled => {
             // The layer's lines go only to its log on Windows, so the user needs to know where.
+            // On stderr rather than as progress: an IDE runs `attach` without a terminal, where
+            // progress prints nothing.
             match attached_layer_log(args.pid) {
-                Some(log) => sub_progress.info(&format!("layer log: {}", log.display())),
-                None => sub_progress.info(&format!(
-                    "the layer's log is the newest mirrord-layer_*_pid{}_* file in its \
+                Some(log) => eprintln!("layer log: {}", log.display()),
+                None => eprintln!(
+                    "layer log: the newest mirrord-layer_*_pid{}_* file in its \
                      MIRRORD_LAYER_LOG_PATH, or in {}",
                     args.pid,
                     unsessioned_directory().display()
-                )),
+                ),
             }
             sub_progress.success(Some(&format!(
                 "layer successfully initialized in process {}",

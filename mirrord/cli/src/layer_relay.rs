@@ -18,9 +18,10 @@
 //! while it waits for the program to exit. See #5503.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     io::{self, Read, Write},
+    os::windows::fs::MetadataExt,
     path::PathBuf,
     sync::mpsc::{self, RecvTimeoutError},
     thread::JoinHandle,
@@ -30,9 +31,12 @@ use std::{
 use mirrord_layer_lib::{
     logging::MIRRORD_LAYER_LOG_PATH, process::windows::environment::WindowsEnv,
 };
-use mirrord_utils_win::layer_log::{
-    HEADER_LEVEL, LogLine, LogName, MIRRORD_LAYER_SESSION_ID, NOTICE_LEVEL, Relay, SessionId,
-    relay_marker_name, unsessioned_directory,
+use mirrord_utils_win::{
+    layer_log::{
+        HEADER_LEVEL, LogLine, LogName, MIRRORD_LAYER_SESSION_ID, NOTICE_LEVEL, Relay, SessionId,
+        create_relay_marker, sweep_stale_relay_markers, unsessioned_directory,
+    },
+    process::{ProcessState, process_state_since},
 };
 
 /// How often the relay looks for new lines while the program runs.
@@ -43,6 +47,9 @@ const DRAIN_DEADLINE: Duration = Duration::from_secs(5);
 
 /// The most one pass reads from one file, so one chatty process does not hold up the others.
 const MAX_BYTES_PER_PASS: u64 = 256 * 1024;
+
+/// How often the relay asks whether the process of a log with nothing new has exited.
+const EXIT_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// One log being followed: its own handle, so its own position, and the end of a line not
 /// written yet.
@@ -56,6 +63,11 @@ struct Tail {
     last: Shown,
     process: String,
     pid: u32,
+    /// When the file was created, as `FILETIME` ticks: a time its process was running, which tells
+    /// it from a later process under the same pid.
+    created: Option<u64>,
+    /// When the relay last asked whether the process has exited.
+    checked: Option<Instant>,
 }
 
 /// Whether a line was passed on to the user.
@@ -70,7 +82,10 @@ enum Shown {
 struct RelayedLogs {
     directory: PathBuf,
     session: SessionId,
+    /// The logs of processes that may still write, each with an open handle.
     tails: HashMap<PathBuf, Tail>,
+    /// The logs read to their end after their process exited, so they're never opened again.
+    finished: HashSet<PathBuf>,
 }
 
 impl RelayedLogs {
@@ -79,12 +94,15 @@ impl RelayedLogs {
             directory,
             session,
             tails: HashMap::new(),
+            finished: HashSet::new(),
         }
     }
 
     /// Picks up the session's new log files, and writes the lines each grew by to `out`.
     ///
-    /// A file of another session, in a folder sessions share, is never opened.
+    /// A file of another session, in a folder sessions share, is never opened. A file whose process
+    /// has exited is read to its end, its last unfinished line shown, and its handle closed, so a
+    /// long session that starts thousands of short processes holds only its running ones open.
     ///
     /// # Returns
     ///
@@ -96,10 +114,30 @@ impl RelayedLogs {
         // A stable order: by name, which starts with the time the file was created.
         paths.sort();
         let mut read = 0;
+        let mut finished = Vec::new();
         for path in paths {
-            if let Some(tail) = self.tails.get_mut(&path) {
-                read += tail.read_lines(out);
+            let Some(tail) = self.tails.get_mut(&path) else {
+                continue;
+            };
+            let grew = tail.read_lines(out);
+            read += grew;
+            if grew == 0 && tail.process_state() == ProcessState::Exited {
+                // Nothing can write to it any more: what the process wrote since the read above is
+                // all that's left.
+                loop {
+                    let rest = tail.read_lines(out);
+                    read += rest;
+                    if rest == 0 {
+                        break;
+                    }
+                }
+                tail.flush_pending(out);
+                finished.push(path);
             }
+        }
+        for path in finished {
+            self.tails.remove(&path);
+            self.finished.insert(path);
         }
         read
     }
@@ -108,10 +146,7 @@ impl RelayedLogs {
     /// finish them.
     fn flush_pending(&mut self, out: &mut impl Write) {
         for tail in self.tails.values_mut() {
-            if !tail.pending.is_empty() {
-                let line = std::mem::take(&mut tail.pending);
-                tail.show_line(&line, out);
-            }
+            tail.flush_pending(out);
         }
     }
 
@@ -120,7 +155,7 @@ impl RelayedLogs {
             return;
         };
         for path in entries.flatten().map(|entry| entry.path()) {
-            if self.tails.contains_key(&path) {
+            if self.tails.contains_key(&path) || self.finished.contains(&path) {
                 continue;
             }
             let Some(name) = path
@@ -135,6 +170,10 @@ impl RelayedLogs {
             let Ok(file) = File::open(&path) else {
                 continue;
             };
+            let created = file
+                .metadata()
+                .ok()
+                .map(|metadata| metadata.creation_time());
             self.tails.insert(
                 path,
                 Tail {
@@ -144,6 +183,8 @@ impl RelayedLogs {
                     last: Shown::No,
                     process: name.process,
                     pid: name.pid,
+                    created,
+                    checked: None,
                 },
             );
         }
@@ -151,6 +192,30 @@ impl RelayedLogs {
 }
 
 impl Tail {
+    /// Whether the log's process has exited, asked at most once per [`EXIT_CHECK_INTERVAL`], and
+    /// counted as running in between.
+    ///
+    /// Without the file's creation time, a later process under the same pid counts as this one.
+    fn process_state(&mut self) -> ProcessState {
+        let now = Instant::now();
+        if self
+            .checked
+            .is_some_and(|checked| now.duration_since(checked) < EXIT_CHECK_INTERVAL)
+        {
+            return ProcessState::Running;
+        }
+        self.checked = Some(now);
+        process_state_since(self.pid, self.created.unwrap_or(u64::MAX))
+    }
+
+    /// Shows the line held back, complete or not, when nothing will finish it.
+    fn flush_pending(&mut self, out: &mut impl Write) {
+        if !self.pending.is_empty() {
+            let line = std::mem::take(&mut self.pending);
+            self.show_line(&line, out);
+        }
+    }
+
     /// Reads what the file grew by, at most [`MAX_BYTES_PER_PASS`], and shows its complete lines.
     fn read_lines(&mut self, out: &mut impl Write) -> u64 {
         let mut chunk = Vec::new();
@@ -225,11 +290,11 @@ impl LayerRelay {
             .map(PathBuf::from)
             .unwrap_or_else(unsessioned_directory);
 
-        let marker = directory.join(relay_marker_name(session));
-        if let Err(error) =
-            std::fs::create_dir_all(&directory).and_then(|()| File::create(&marker).map(drop))
-        {
-            tracing::warn!(%error, ?marker, "the layer relay could not mark its folder");
+        // A CLI killed with its process tree, as by an IDE's Stop, leaves its marker behind.
+        sweep_stale_relay_markers(&directory);
+        let marker = create_relay_marker(&directory, session);
+        if let Err(error) = &marker {
+            tracing::warn!(%error, ?directory, "the layer relay could not mark its folder");
             eprintln!(
                 "mirrord: layer logs couldn't be written to {} ({error}), kept in memory only",
                 directory.display()
@@ -245,7 +310,9 @@ impl LayerRelay {
                     stop_rx,
                     &mut io::stderr(),
                 );
-                let _ = std::fs::remove_file(&marker);
+                if let Ok(marker) = marker {
+                    let _ = std::fs::remove_file(marker);
+                }
             })
             .inspect_err(|error| tracing::warn!(%error, "the layer relay could not start"))
             .ok()?;
@@ -283,8 +350,8 @@ fn relay_until_drained(mut logs: RelayedLogs, stop_rx: mpsc::Receiver<()>, out: 
 mod tests {
     use std::fs::OpenOptions;
 
-    use rstest::rstest;
     use mirrord_utils_win::layer_log::{LaunchIdentity, format_header, format_notice};
+    use rstest::rstest;
 
     use super::*;
 
@@ -422,6 +489,62 @@ mod tests {
             second.ends_with("NOTICE second\n") && !second.contains("first"),
             "only the new line: {second}"
         );
+    }
+
+    /// The pid of a process that ran and has exited: a copy of this test binary that only lists
+    /// its tests.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a full path to an .exe, which needs no shim lookup"
+    )]
+    fn an_exited_pid() -> u32 {
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("start a short process");
+        child.wait().expect("it exits");
+        child.id()
+    }
+
+    /// A finished process's log is read to its end, then let go: no handle stays open for it,
+    /// and it isn't picked up again. A long session that starts thousands of short processes
+    /// otherwise holds every one of their logs open.
+    #[test]
+    fn a_finished_processs_log_is_let_go_once_read_to_its_end() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let pid = an_exited_pid();
+        log(&directory, SESSION, pid)
+            .write_all(notice("last words").as_bytes())
+            .expect("write");
+        let mut logs = logs_of(&directory);
+
+        // The first pass reads the line; the next finds nothing new and asks about the process.
+        let shown = relayed(&mut logs) + &relayed(&mut logs);
+        let held = logs.tails.len();
+        let again = relayed(&mut logs);
+
+        assert!(
+            shown.ends_with("NOTICE last words\n"),
+            "its lines are all shown: {shown}"
+        );
+        assert_eq!(held, 0, "no handle is held for a finished process's log");
+        assert_eq!(again, "", "a finished log isn't read again");
+    }
+
+    /// A running process's log stays followed, even with nothing new in it.
+    #[test]
+    fn a_running_processs_log_stays_followed() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        log(&directory, SESSION, std::process::id())
+            .write_all(notice("still here").as_bytes())
+            .expect("write");
+        let mut logs = logs_of(&directory);
+
+        relayed(&mut logs);
+        relayed(&mut logs);
+
+        assert_eq!(logs.tails.len(), 1, "this test's own process still runs");
     }
 
     /// Two sessions sharing one log folder each show only their own processes' lines.
