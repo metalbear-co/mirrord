@@ -510,6 +510,7 @@ fn accept(stream: &mut TcpStream, session: &Arc<Session>) -> io::Result<()> {
         };
         // Opened before the ack, while the launcher still holds its own handles: only then is the
         // pid sure to name the process it created, and the events sure to be the ones it created.
+        // See #5506.
         let late_watch = match &report {
             InitReport::Late(late) => LateWatch::open(registration.pid, late.waited_ms),
             InitReport::Failed(_) | InitReport::SlowStart(_) => None,

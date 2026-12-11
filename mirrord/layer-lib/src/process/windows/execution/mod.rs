@@ -1180,7 +1180,7 @@ impl LayerManagedProcess {
     ///
     /// Takes the events only to be sure they are still held: the monitor opens them, and the
     /// process, by name and pid, before it acknowledges. Once this launcher lets go of them, a late
-    /// layer would find no event to signal, and the pid could name another process.
+    /// layer would find no event to signal, and the pid could name another process. See #5506.
     ///
     /// # Arguments
     ///
