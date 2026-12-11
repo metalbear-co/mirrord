@@ -26,6 +26,7 @@ use std::{
         OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::{Duration, SystemTime},
 };
 
 use winapi::{
@@ -224,6 +225,49 @@ fn name_part(text: &str) -> Option<Option<u64>> {
 /// session, or by an IDE that set none.
 pub fn unsessioned_directory() -> PathBuf {
     std::env::temp_dir().join("mirrord").join("unsessioned")
+}
+
+/// How long a layer log stays in [`unsessioned_directory`] after it was last written.
+pub const UNSESSIONED_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Removes the layer logs in `directory` last written more than `retention` ago.
+///
+/// No session's cleanup covers [`unsessioned_directory`]: its processes run outside any session,
+/// such as an IDE's, which sets no log folder. So every launching CLI prunes it as it starts, and
+/// it holds about the last week of logs. Only files named like a layer log are touched.
+///
+/// # Returns
+///
+/// How many logs were removed.
+pub fn prune_old_logs(directory: &Path, retention: Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return 0;
+    };
+    let now = SystemTime::now();
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| LogName::parse(name).is_some())
+        })
+        .filter(|entry| {
+            entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age > retention)
+        })
+        .filter(|entry| std::fs::remove_file(entry.path()).is_ok())
+        .count()
+}
+
+/// Prunes [`unsessioned_directory`] to [`UNSESSIONED_RETENTION`], see [`prune_old_logs`]. For each
+/// CLI command that launches or loads a layer.
+pub fn prune_unsessioned() -> usize {
+    prune_old_logs(&unsessioned_directory(), UNSESSIONED_RETENTION)
 }
 
 /// The length of the `%Y%m%d_%H%M%S` timestamp in a [`LogName`].
@@ -613,6 +657,35 @@ mod tests {
             "first\n",
             "the first process's log is untouched"
         );
+    }
+
+    /// The unsessioned folder keeps a week of logs: an older layer log goes, a recent one and any
+    /// file that isn't a layer log stay.
+    #[test]
+    fn logs_past_retention_are_pruned_and_the_rest_stay() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let make = |name: &str, age: Duration| {
+            let file = File::create(directory.path().join(name)).expect("create");
+            file.set_modified(SystemTime::now() - age)
+                .expect("set its age");
+            name.to_owned()
+        };
+        let week = Duration::from_secs(7 * 24 * 60 * 60);
+        let day = Duration::from_secs(24 * 60 * 60);
+        let old_log = make(
+            "mirrord-layer_20261201_120000_app_pid1_snone_lnone",
+            week + day,
+        );
+        let new_log = make("mirrord-layer_20261210_120000_app_pid2_snone_lnone", day);
+        let other = make("notes.txt", week + day);
+
+        let removed = prune_old_logs(directory.path(), week);
+
+        let left = |name: &str| directory.path().join(name).exists();
+        assert_eq!(removed, 1);
+        assert!(!left(&old_log), "a log past retention is removed");
+        assert!(left(&new_log), "a recent log stays");
+        assert!(left(&other), "a file that isn't a layer log stays");
     }
 
     /// The ring keeps the newest bytes once it has gone round, oldest first.
