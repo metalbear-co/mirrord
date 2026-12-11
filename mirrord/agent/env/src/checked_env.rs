@@ -10,7 +10,6 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose};
-#[cfg(feature = "k8s-openapi")]
 use k8s_openapi::api::core::v1::EnvVar;
 use thiserror::Error;
 
@@ -75,7 +74,6 @@ impl<V: EnvValue> CheckedEnv<V> {
     }
 
     /// Produces an [`EnvVar`] spec, using the given value.
-    #[cfg(feature = "k8s-openapi")]
     pub fn try_as_k8s_spec(self, value: &V) -> Result<EnvVar, V::IntoReprError> {
         let repr = value.as_repr()?;
 
@@ -104,7 +102,6 @@ impl<V: EnvValue> CheckedEnv<V> {
 impl<V: EnvValue<IntoReprError = Infallible>> CheckedEnv<V> {
     /// Convenience method for producing an [`EnvVar`] spec
     /// when producing value representation cannot fail.
-    #[cfg(feature = "k8s-openapi")]
     pub fn as_k8s_spec(self, value: &V) -> EnvVar {
         let Ok(env) = self.try_as_k8s_spec(value);
         env

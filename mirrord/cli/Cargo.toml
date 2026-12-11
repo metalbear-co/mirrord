@@ -1,5 +1,5 @@
 [package]
-name = "mirrord"
+name = "mirrord-cli"
 version.workspace = true
 authors.workspace = true
 description.workspace = true
@@ -16,30 +16,30 @@ edition.workspace = true
 [lints]
 workspace = true
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
 [dependencies]
-mirrord-macros = { path = "../macros" }
-mirrord-console = { path = "../console", features = ["async-logger"] }
-mirrord-operator = { path = "../operator", features = ["client"] }
-mirrord-intproxy-protocol = { path = "../intproxy/protocol" }
-mirrord-progress = { path = "../progress", features = ["implementations"] }
-mirrord-kube = { path = "../kube", features = ["portforward"] }
-mirrord-config = { path = "../config" }
-mirrord-debug-hold = { path = "../debug-hold" }
-mirrord-up = { path = "../up" }
-mirrord-tui = { path = "../tui" }
-mirrord-mcp = { path = "../mcp" }
-mirrord-protocol = { path = "../protocol" }
-mirrord-command = { path = "../command", features = ["tokio"] }
-mirrord-analytics = { path = "../analytics" }
-mirrord-intproxy = { path = "../intproxy" }
-mirrord-vpn = { path = "../vpn" }
-mirrord-tls-util = { path = "../tls-util" }
-mirrord-protocol-io = { path = "../protocol-io" }
-mirrord-auth = { path = "../auth" }
-mirrord-protocol-api = { path = "../protocol-api" }
-mirrord-operator-websocket = { path = "../operator-websocket" }
+mirrord-debug-hold.workspace = true
+mirrord-macros.workspace = true
+mirrord-console.workspace = true
+mirrord-operator.workspace = true
+mirrord-intproxy-protocol.workspace = true
+mirrord-progress.workspace = true
+mirrord-kube.workspace = true
+mirrord-config.workspace = true
+mirrord-up.workspace = true
+mirrord-tui.workspace = true
+mirrord-mcp.workspace = true
+mirrord-protocol.workspace = true
+mirrord-command.workspace = true
+mirrord-analytics.workspace = true
+mirrord-intproxy.workspace = true
+mirrord-vpn.workspace = true
+mirrord-tls-util.workspace = true
+mirrord-protocol-io.workspace = true
+mirrord-auth.workspace = true
+mirrord-protocol-api.workspace = true
+mirrord-operator-websocket.workspace = true
+mirrord-runfiles.workspace = true
+mirrord-remote-layer-protocol.workspace = true
 
 actix-codec.workspace = true
 atomic-write-file.workspace = true
@@ -57,20 +57,19 @@ which.workspace = true
 schemars.workspace = true
 secrecy.workspace = true
 semver.workspace = true
-chrono = { workspace = true, features = ["serde"] }
-reqwest = { workspace = true, features = ["stream"] }
-const-random.workspace = true
-tokio = { workspace = true, features = ["rt", "net", "macros", "process", "signal", "sync"] }
+chrono.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
 tokio-retry.workspace = true
 kube.workspace = true
 k8s-openapi.workspace = true
 http.workspace = true
-miette = { workspace = true, features = ["fancy"] }
+miette.workspace = true
 thiserror.workspace = true
 humantime.workspace = true
 inquire.workspace = true
 shlex.workspace = true
-tokio-util = { workspace = true, features = ["rt"] }
+tokio-util.workspace = true
 socket2.workspace = true
 drain.workspace = true
 prettytable-rs.workspace = true
@@ -79,11 +78,12 @@ strum_macros.workspace = true
 clap_complete.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
-tokio-stream = { workspace = true, features = ["io-util", "net"] }
+tokio-stream.workspace = true
 regex.workspace = true
 mid.workspace = true
 uuid.workspace = true
 fs4.workspace = true
+tempfile.workspace = true
 hex.workspace = true
 ci_info.workspace = true
 opener.workspace = true
@@ -94,8 +94,8 @@ url.workspace = true
 whoami.workspace = true
 base64.workspace = true
 rand.workspace = true
-axum = { workspace = true, features = ["ws"] }
-axum-extra = { workspace = true }
+axum.workspace = true
+axum-extra.workspace = true
 rust-embed.workspace = true
 notify.workspace = true
 dunce.workspace = true
@@ -103,39 +103,42 @@ mime_guess.workspace = true
 mirrord-session-monitor-protocol.workspace = true
 mirrord-session-monitor-client.workspace = true
 mirrord-sessions-manager-client.workspace = true
-mirrord-remote-layer-protocol.workspace = true
-tower-http = { workspace = true, features = ["cors"] }
+tower-http.workspace = true
 hyper.workspace = true
 bytes.workspace = true
 sha2.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
-# `winver` for the vendor-scan helper's version-resource reads, which the layer never makes.
-winapi = { workspace = true, features = ["winver"] }
-mirrord-layer-lib = { path = "../layer-lib", features = ["cli-execution"] }
-utils-win = { path = "../utils-win" }
-stork = { workspace = true }
+mirrord-layer-lib.workspace = true
+mirrord-utils-win.workspace = true
+stork.workspace = true
+# The vendor-scan helper's version-resource reads (`winver`), which the layer never makes.
+winapi.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
-nix = { workspace = true, features = ["process", "resource", "signal", "user"] }
+nix.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-mirrord-sip = { path = "../sip" }
+mirrord-sip.workspace = true
 crossterm.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 xmas-elf.workspace = true
 
+[[bin]]
+name = "mirrord"
+path = "src/main.rs"
 
 [dev-dependencies]
+mirrord-test-utils.workspace = true
 rstest.workspace = true
-hyper-util = { workspace = true, "features" = ["server"] }
+hyper-util.workspace = true
 http-body-util.workspace = true
 kube.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true
 # The `mirrord ui` server tests drive the router with `ServiceExt::oneshot`.
-tower = { workspace = true, features = ["util"] }
+tower.workspace = true
 tower-test.workspace = true
 # The tests of `preview sync` and `preview wake` script the operator's end of their websockets.
 tokio-tungstenite.workspace = true
@@ -145,9 +148,9 @@ tokio-tungstenite.workspace = true
 flate2.workspace = true
 tar.workspace = true
 
-# The `up` test without a terminal takes its process creation flag from here.
 [target.'cfg(windows)'.dev-dependencies]
 winapi.workspace = true
 
 [features]
-windows_build = []
+# Embeds the layer's files and the UI in the CLI, rather than reading them from its runfiles.
+standalone = []

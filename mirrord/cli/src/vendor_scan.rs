@@ -3,7 +3,7 @@
 //! The crash monitor starts one per session and sends it the NT paths of the modules loaded in
 //! the session's processes. For each, it answers with the `CompanyName` of the file's version
 //! resource, which names most security products. The monitor matches and records the vendors
-//! (`utils_win::diagnostics::monitor::vendor_scan`).
+//! (`mirrord_utils_win::diagnostics::monitor::vendor_scan`).
 //!
 //! These reads used to run inside the app, in the layer. Some EDR possibly crashed an app there,
 //! on these exact calls, so they run in this throwaway process instead: if it crashes, the scan
@@ -12,7 +12,7 @@
 
 use std::io;
 
-use utils_win::diagnostics::monitor::vendor_scan::{CompanyRead, serve_helper};
+use mirrord_utils_win::diagnostics::monitor::vendor_scan::{CompanyRead, serve_helper};
 use winapi::{
     shared::minwindef::{DWORD, FALSE, LPVOID},
     um::{
@@ -118,7 +118,7 @@ fn wide(text: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use utils_win::modules::{get_module_base, mapped_file_name};
+    use mirrord_utils_win::modules::{get_module_base, mapped_file_name};
 
     use super::*;
 

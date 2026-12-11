@@ -515,15 +515,16 @@ fn real_runtime() -> Option<RealApp> {
     for directory in [&project, &feed] {
         std::fs::create_dir_all(directory).expect("the scratch directory is writable");
     }
-    let fixture =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime/dotnet/testdata/hello");
     for file in [
         "Hello.csproj",
         "Program.cs",
         "Directory.Build.props",
         "Directory.Build.targets",
     ] {
-        std::fs::copy(fixture.join(file), project.join(file)).expect("the fixture's files exist");
+        let source = mirrord_runfiles::runfile(&format!(
+            "debug-hold/src/runtime/dotnet/testdata/hello/{file}"
+        ));
+        std::fs::copy(source, project.join(file)).expect("the fixture's files exist");
     }
 
     // Offline, and without build servers, so nothing downloads and no compiler outlives the test.
