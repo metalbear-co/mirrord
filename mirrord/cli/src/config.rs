@@ -222,6 +222,15 @@ pub(super) enum Commands {
         #[arg(long)]
         log_file: Option<PathBuf>,
 
+        /// The session's internal proxy log, for the crash bundle.
+        #[arg(long)]
+        intproxy_log: Option<PathBuf>,
+
+        /// Where the session's part of `intproxy_log` starts: its length before the session, when
+        /// every run appends to the same file.
+        #[arg(long, default_value_t = 0)]
+        intproxy_log_start: u64,
+
         /// Debug arguments.
         ///
         /// Passed only so the monitor's command line is self-describing in a process listing

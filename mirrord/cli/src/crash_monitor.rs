@@ -12,8 +12,11 @@
 //! of being spread across the CLI.
 
 use std::{
+    fs::File,
     io::{self, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener},
+    path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use mirrord_config::MIRRORD_CRASH_EPHEMERAL_DIR;
@@ -21,9 +24,53 @@ use tracing_subscriber::EnvFilter;
 use utils_win::diagnostics::{
     crash_dir, full_memory_dump,
     monitor::{MonitorConfig, serve},
+    report::{LogWriter, SessionLog},
 };
 
 use crate::error::{CliError, CliResult};
+
+/// The logs of mirrord's own processes in this session, as the CLI named them when it spawned the
+/// monitor.
+pub(crate) struct MirrordLogs {
+    /// The CLI's log, which the monitor writes to as well.
+    pub(crate) cli: Option<PathBuf>,
+    /// The internal proxy's log.
+    pub(crate) intproxy: Option<PathBuf>,
+    /// Where the session's part of [`MirrordLogs::intproxy`] starts.
+    pub(crate) intproxy_start: u64,
+}
+
+impl MirrordLogs {
+    /// The logs, opened for the crash bundle. One that does not open is left out, with a warning.
+    fn open(self) -> Vec<SessionLog> {
+        [(self.cli, 0), (self.intproxy, self.intproxy_start)]
+            .into_iter()
+            .filter_map(|(path, start)| open_mirrord_log(&path?, start))
+            .collect()
+    }
+}
+
+/// Opens one of mirrord's own logs for the crash bundle.
+///
+/// It is opened now and held open, as the layers' logs are, so the bundle reads the file the CLI
+/// named, whatever is at that path by the time something crashes.
+fn open_mirrord_log(path: &Path, start: u64) -> Option<SessionLog> {
+    let file = File::open(path)
+        .inspect_err(|error| {
+            tracing::warn!(
+                %error,
+                path = %path.display(),
+                "crash monitor: a log of mirrord's own will be missing from crash bundles"
+            )
+        })
+        .ok()?;
+    Some(SessionLog {
+        name: path.file_name()?.to_string_lossy().into_owned(),
+        file: Arc::new(file),
+        start,
+        writer: LogWriter::Mirrord,
+    })
+}
 
 /// Runs the crash-dump monitor until the session ends.
 ///
@@ -34,8 +81,9 @@ use crate::error::{CliError, CliResult};
 ///
 /// * `port` - the registration port. `0` binds an ephemeral port.
 /// * `root_pid` - the root CLI process id, recorded for the process-tree report.
+/// * `mirrord_logs` - the logs of mirrord's own processes, which every crash bundle carries.
 #[mirrord_macros::boxed_future]
-pub(crate) async fn monitor(port: u16, root_pid: u32) -> CliResult<()> {
+pub(crate) async fn monitor(port: u16, root_pid: u32, mirrord_logs: MirrordLogs) -> CliResult<()> {
     init_tracing();
 
     let listener = TcpListener::bind(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port))
@@ -59,6 +107,7 @@ pub(crate) async fn monitor(port: u16, root_pid: u32) -> CliResult<()> {
         // The CLI sets this when it made an ephemeral session dir; the monitor removes it on a
         // clean exit.
         ephemeral: std::env::var_os(MIRRORD_CRASH_EPHEMERAL_DIR).is_some(),
+        mirrord_logs: mirrord_logs.open(),
     };
 
     tracing::info!(%address, root_pid, "crash monitor started");
