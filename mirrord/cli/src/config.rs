@@ -110,7 +110,6 @@ pub(super) enum Commands {
     Exec(Box<ExecArgs>),
 
     /// Print incoming tcp traffic of specific ports from remote target.
-    #[cfg_attr(target_os = "windows", command(hide = true))]
     Dump(Box<DumpArgs>),
 
     /// Generate shell completions for the provided shell.
@@ -2837,6 +2836,11 @@ mod tests {
                 "complete -c mirrord -n \"__fish_mirrord_needs_command\" -f -a \"{subcommand}\" -d"
             )
         };
+
+        assert!(
+            completions.contains(&top_level_completion("dump")),
+            "`dump` must be discoverable in shell completions"
+        );
 
         for subcommand in hidden_subcommands {
             assert!(

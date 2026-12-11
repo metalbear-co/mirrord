@@ -26,6 +26,7 @@ use crate::{
     connection::{ConnectData, create_and_connect},
     data::UserData,
     error::{CliResult, LocalShareError},
+    util::printable,
 };
 
 /// Implements the `mirrord dump` command.
@@ -250,14 +251,17 @@ fn print_event(id: u64, event: TrafficEvent) {
             if bytes.is_empty().not() {
                 // Try to print as string, fallback to hex if not valid UTF-8
                 match std::str::from_utf8(&bytes) {
-                    Ok(s) => println!("Data:\n{s}"),
+                    Ok(text) => println!("Data:\n{}", printable(text)),
                     Err(..) => println!("Data (hex):\n{}", hex::encode(&bytes)),
                 }
             }
         }
         TrafficEvent::ConnClosed => println!("## Connection ID {id} closed"),
         TrafficEvent::RequestFrame(frame) => println!("{}", RequestFrame { id, frame }),
-        TrafficEvent::RequestFailed(error) => println!("## Request ID {id} failed: {error}"),
+        TrafficEvent::RequestFailed(error) => {
+            let message = error.to_string();
+            println!("## Request ID {id} failed: {}", printable(&message));
+        }
         TrafficEvent::RequestFinished => println!("## Request ID {id} finished"),
     }
 }
@@ -299,7 +303,7 @@ impl<B> fmt::Display for RequestHead<'_, B> {
         )?;
         for (header_name, header_value) in self.0.headers() {
             let value = String::from_utf8_lossy(header_value.as_bytes());
-            writeln!(f, "{header_name}: {value}")?;
+            writeln!(f, "{header_name}: {}", printable(&value))?;
         }
         Ok(())
     }
@@ -319,18 +323,15 @@ impl fmt::Display for RequestFrame {
             InternalHttpBodyFrame::Data(data) => {
                 writeln!(f, "data ({} bytes)", data.len())?;
                 match std::str::from_utf8(data) {
-                    Ok(s) => writeln!(f, "{s}")?,
+                    Ok(text) => writeln!(f, "{}", printable(text))?,
                     Err(..) => writeln!(f, "{}\n(hex)", hex::encode(data.as_ref()))?,
                 }
             }
             InternalHttpBodyFrame::Trailers(trailers) => {
                 writeln!(f, "trailers")?;
                 for (header_name, header_value) in trailers {
-                    writeln!(
-                        f,
-                        "{header_name}: {}",
-                        String::from_utf8_lossy(header_value.as_bytes())
-                    )?;
+                    let value = String::from_utf8_lossy(header_value.as_bytes());
+                    writeln!(f, "{header_name}: {}", printable(&value))?;
                 }
             }
         }

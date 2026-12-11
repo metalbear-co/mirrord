@@ -21,6 +21,7 @@ use crate::{
     config::{ReplayArgs, ReplayFormat, ReplaySubcommand},
     error::CliError,
     session::load_sessions,
+    util::{is_direction_change, printable},
 };
 
 /// The entrypoint for the `replay` command.
@@ -199,15 +200,6 @@ fn escaped_json(json: &str) -> String {
     escaped
 }
 
-/// Returns whether `c` is one of the marks, embeddings, overrides and isolates of the Unicode
-/// bidirectional algorithm.
-fn is_direction_change(c: char) -> bool {
-    matches!(
-        c,
-        '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-    )
-}
-
 fn print_list(requests: &[CapturedRequestSummary]) {
     if requests.is_empty() {
         println!(
@@ -312,33 +304,6 @@ fn print_headers_and_body(headers: &[(String, String)], body: &CapturedBody) {
         (_, false) => println!("\n{text}"),
         (_, true) => println!("\n{text}\n(only the start of the body is shown)"),
     }
-}
-
-/// Returns `text` with its control characters escaped, except tabs and line breaks, and with the
-/// characters that change the direction of text escaped.
-///
-/// The text comes from HTTP traffic, which anyone who can reach the target can send. A terminal
-/// would run the escape sequences in it, and would show the text after a change of direction in
-/// another order than it has.
-fn printable(text: &str) -> String {
-    let mut printable = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        let keep = match c {
-            '\n' | '\t' => true,
-            // On its own, a carriage return moves the cursor back over what is already printed.
-            '\r' => chars.peek() == Some(&'\n'),
-            c => !c.is_control() && !is_direction_change(c),
-        };
-
-        if keep {
-            printable.push(c);
-        } else {
-            printable.extend(c.escape_default());
-        }
-    }
-
-    printable
 }
 
 fn status_and_duration(status: u16, duration_ms: u64) -> String {

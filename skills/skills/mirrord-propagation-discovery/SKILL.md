@@ -63,7 +63,11 @@ brew install metalbear-co/mirrord/mirrord      # macOS / Linux
 choco install --pre mirrord                     # Windows
 ```
 
-Anything else (no package manager, locked-down machines): point to the [CLI install docs](https://metalbear.com/mirrord/docs/getting-started/quick-start/install-mirrord) and let the user install a release binary. Version notes: port auto-detection in `mirrord dump` needs **3.191.0+**, jq header filters (`header_filter_jq` / `{ "query" }`) need **3.194.0+** on the CLI and the agent image, and the Operator (if installed) must be current enough for either. A local `jq` is optional but useful for testing jq programs before they go into the config.
+Anything else (no package manager, locked-down machines): point to the [CLI install docs](https://metalbear.com/mirrord/docs/getting-started/quick-start/install-mirrord).
+
+On Windows, check that `mirrord --help` lists `dump` before continuing. If it does not, upgrade to a release that lists it or run discovery on Linux or macOS.
+
+Port auto-detection needs mirrord **3.191.0+** on platforms that already support `dump`. jq header filters (`header_filter_jq` / `{ "query" }`) need **3.194.0+** on the CLI and the agent image. If installed, the Operator must also support the feature. A local `jq` is optional for testing filters.
 
 Confirm with the user which namespace, which cluster, and which request flow they want to isolate (for example "a `POST /v1/orders` from the gateway through orders, inventory and billing"). If they want "all my traffic", you are looking for an identity-bound identifier; if they want "the requests I send from my terminal", an injectable one.
 
