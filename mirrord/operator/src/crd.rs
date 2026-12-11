@@ -1167,6 +1167,11 @@ pub enum NewOperatorFeature {
     /// the preview's pod runs on the Default cluster only.
     PreviewCodeSyncReplicas,
 
+    /// Serves the `queuereplays` resource of `mirrord replay messages` and `send-message`: the
+    /// operator keeps the last SQS and Kafka messages that it routed to each session and
+    /// publishes one to the session's output queue again.
+    QueueReplay,
+
     /// This variant is what a client sees when the operator includes a feature the client is not
     /// yet aware of, because it was introduced in a version newer than the client's.
     #[schemars(skip)]
@@ -1202,7 +1207,8 @@ impl NewOperatorFeature {
             | Self::NatsPubSubQueueSplitting
             | Self::AzureServiceBusQueueSplitting
             | Self::QueueSplittingWithComposedFilters
-            | Self::SplitConfigQueueFilters => Some("feature.split_queues"),
+            | Self::SplitConfigQueueFilters
+            | Self::QueueReplay => Some("feature.split_queues"),
             Self::KafkaBranching => Some("feature.kafka_branch"),
             Self::MySqlBranching
             | Self::PgBranching
@@ -1361,6 +1367,7 @@ impl Display for NewOperatorFeature {
             NewOperatorFeature::PreviewGenericDbBranches => {
                 "generic DB branches in preview environments"
             }
+            NewOperatorFeature::QueueReplay => "queue message replay",
             NewOperatorFeature::MultiClusterQueueSplitRole => {
                 "one consumer cluster for multi-cluster queue splitting"
             }
@@ -1479,6 +1486,7 @@ impl NewOperatorFeature {
             NewOperatorFeature::BullMqQueueSplitting => &["operator.bullmqSplitting"],
             NewOperatorFeature::NatsQueueSplitting => &["operator.natsSplitting"],
             NewOperatorFeature::NatsPubSubQueueSplitting => &["operator.natsPubsubSplitting"],
+            NewOperatorFeature::QueueReplay => &["operator.queueReplay"],
             NewOperatorFeature::AzureServiceBusQueueSplitting => {
                 &["operator.azureServiceBusSplitting"]
             }
