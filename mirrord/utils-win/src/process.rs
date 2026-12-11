@@ -9,17 +9,17 @@ use std::{
 use mirrord_str_win::{string_to_u16_buffer, u16_buffer_to_string};
 use winapi::{
     shared::{
-        minwindef::{DWORD, FALSE},
+        minwindef::{DWORD, FALSE, FILETIME},
         ntdef::HANDLE,
-        winerror::ERROR_INSUFFICIENT_BUFFER,
+        winerror::{ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER},
     },
     um::{
         errhandlingapi::GetLastError,
         handleapi::CloseHandle,
         libloaderapi::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
         processthreadsapi::{
-            GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, OpenProcess,
-            OpenProcessToken, ProcessIdToSessionId,
+            GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes,
+            OpenProcess, OpenProcessToken, ProcessIdToSessionId,
         },
         securitybaseapi::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation},
         synchapi::WaitForSingleObject,
@@ -129,6 +129,60 @@ pub fn process_status(pid: u32) -> ProcessStatus {
     }
 
     status
+}
+
+/// Whether a process is still running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessState {
+    Running,
+    Exited,
+}
+
+/// Whether the process `pid`, which was already running at `running_at`, has exited since.
+///
+/// Windows reuses a pid once its process is gone, so a process under the same pid that started
+/// after `running_at` is another one, and the first has exited. The handle it opens is closed
+/// before it returns, so a caller that asks about many processes holds none of them open.
+///
+/// # Arguments
+///
+/// * `pid` - the process to ask about.
+/// * `running_at` - a time the process was known to run, as a `FILETIME`'s 100-nanosecond ticks,
+///   e.g. the creation time of a file it created (`MetadataExt::creation_time`).
+///
+/// # Returns
+///
+/// [`ProcessState::Running`] also when the process can't be opened for lack of access: it exists,
+/// and there's no telling more.
+pub fn process_state_since(pid: u32, running_at: u64) -> ProcessState {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+        if handle.is_null() {
+            return match GetLastError() {
+                ERROR_ACCESS_DENIED => ProcessState::Running,
+                _ => ProcessState::Exited,
+            };
+        }
+
+        let mut created = FILETIME::default();
+        let mut unused = [FILETIME::default(); 3];
+        let [exited_at, kernel, user] = &mut unused;
+        let started_later = GetProcessTimes(handle, &mut created, exited_at, kernel, user) != 0
+            && filetime_ticks(&created) > running_at;
+        let state = if started_later || WaitForSingleObject(handle, 0) == WAIT_OBJECT_0 {
+            ProcessState::Exited
+        } else {
+            ProcessState::Running
+        };
+
+        CloseHandle(handle);
+        state
+    }
+}
+
+/// A `FILETIME` as one count of 100-nanosecond ticks.
+fn filetime_ticks(time: &FILETIME) -> u64 {
+    (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
 
 /// The image file name of the process `handle` refers to, without its directory, e.g.
