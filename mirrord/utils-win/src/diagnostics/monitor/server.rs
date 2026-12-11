@@ -2158,7 +2158,7 @@ mod tests {
         };
         let ack = super::super::exchange(
             address,
-            &registration,
+            &Message::Registration(registration),
             Duration::from_secs(1),
             Duration::from_secs(5),
         )
