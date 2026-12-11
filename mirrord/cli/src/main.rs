@@ -385,6 +385,8 @@ mod tui;
 mod ui;
 mod up;
 mod util;
+#[cfg(windows)]
+mod vendor_scan;
 mod verify_config;
 mod vpn;
 mod wsl;
@@ -1363,6 +1365,8 @@ fn main() -> miette::Result<()> {
             Commands::CrashMonitor { port, root_pid, .. } => {
                 crash_monitor::monitor(port, root_pid).await?
             }
+            #[cfg(windows)]
+            Commands::VendorScan => vendor_scan::run()?,
             Commands::VerifyConfig(args) => verify_config(args).await?,
             Commands::Completions(args) => {
                 let mut cmd = Cli::command_for_completions();

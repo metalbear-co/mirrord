@@ -110,6 +110,8 @@ bytes.workspace = true
 sha2.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# `winver` for the vendor-scan helper's version-resource reads, which the layer never makes.
+winapi = { workspace = true, features = ["winver"] }
 mirrord-layer-lib = { path = "../layer-lib", features = ["cli-execution"] }
 utils-win = { path = "../utils-win" }
 stork = { workspace = true }
