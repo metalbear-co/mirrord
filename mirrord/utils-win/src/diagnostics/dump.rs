@@ -15,9 +15,10 @@ use windows_sys::Win32::{
         MINIDUMP_EXCEPTION_INFORMATION, MINIDUMP_TYPE, MiniDumpWithFullMemory,
         MiniDumpWithHandleData, MiniDumpWithIndirectlyReferencedMemory,
         MiniDumpWithProcessThreadData, MiniDumpWithThreadInfo, MiniDumpWithUnloadedModules,
-        MiniDumpWriteDump,
     },
 };
+
+use super::dbghelp::MiniDumpWriteDump;
 
 /// The default minidump content. Rich enough to debug, bounded in size.
 const DEFAULT_DUMP_TYPE: MINIDUMP_TYPE = MiniDumpWithThreadInfo

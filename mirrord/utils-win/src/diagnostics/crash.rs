@@ -33,13 +33,14 @@
 //! opens nothing, which is what makes it safe under the loader lock.
 //!
 //! [`register_monitor`] does the part a short-lived process needs covered: artifact paths, the
-//! monitor registration and the vectored handler. It opens a socket, so it runs on the layer's
-//! startup worker, before the layer reports ready. Until it has run, the filter only chains.
+//! monitor registration, `dbghelp` for the in-process dump, and the vectored handler. It opens a
+//! socket and loads a module, so it runs on the layer's startup worker, before the layer reports
+//! ready. Until it has run, the filter only chains.
 //!
-//! [`capture_modules`] does the rest once the layer has reported ready: `dbghelp` and the module
-//! table that resolves faulting addresses. Neither is needed to start the target, so neither holds
-//! it up. A crash before it has run gets a record without module names, and the monitor's own
-//! module inventory, taken from outside, still names them.
+//! [`capture_modules`] does the rest once the layer has reported ready: the module table that
+//! resolves faulting addresses. It isn't needed to start the target, so it doesn't hold it up. A
+//! crash before it has run gets a record without module names, and the monitor's own module
+//! inventory, taken from outside, still names them.
 //!
 //! ## Out-of-process dumping
 //!
@@ -224,9 +225,9 @@ pub struct InstallOptions {
 /// Prepares what the crash filter needs to produce a record, and registers with the monitor.
 ///
 /// This is idempotent. A second call is a no-op. It names the record and dump files, reserves
-/// handler stack, registers with the monitor, and registers the vectored handler. It opens a
-/// socket, so it must not run under the loader lock. The filter itself comes from
-/// [`install_filter`], and the module table from [`capture_modules`].
+/// handler stack, registers with the monitor, loads `dbghelp`, and registers the vectored handler.
+/// It opens a socket and loads a module, so it must not run under the loader lock. The filter
+/// itself comes from [`install_filter`], and the module table from [`capture_modules`].
 ///
 /// # Arguments
 ///
@@ -272,6 +273,9 @@ pub fn register_monitor(options: InstallOptions) -> bool {
         tracing::debug!("crash handler: registered with the out-of-process monitor");
     }
 
+    // Before arming, so the in-process dump never loads `dbghelp` from the handler.
+    super::dbghelp::load();
+
     let veh = unsafe { AddVectoredExceptionHandler(1, Some(vectored_handler)) };
     VEH_HANDLE.store(veh as usize, Ordering::SeqCst);
 
@@ -286,19 +290,15 @@ pub fn register_monitor(options: InstallOptions) -> bool {
     true
 }
 
-/// Loads what the crash handler needs only once a crash happens, and captures the module table.
+/// Captures the module table the crash handler resolves faulting addresses with.
 ///
-/// For after the layer reported ready: nothing here is needed to start the target. Pre-loads
-/// `dbghelp` (from System32 only) so the in-process dump never loads it from the handler.
+/// For after the layer reported ready: it isn't needed to start the target.
 ///
 /// # Returns
 ///
 /// The process's module table, captured once and shared with the handler, for the caller to log.
 pub fn capture_modules() -> &'static ModuleTable {
-    MODULES.get_or_init(|| {
-        crate::process::load_system_library("dbghelp.dll");
-        ModuleTable::capture()
-    })
+    MODULES.get_or_init(ModuleTable::capture)
 }
 
 /// Removes the crash handler. Called on `DLL_PROCESS_DETACH`.

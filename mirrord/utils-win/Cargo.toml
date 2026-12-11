@@ -29,6 +29,7 @@ windows-sys.workspace = true
 bincode.workspace = true
 chrono.workspace = true
 ci_info.workspace = true
+phnt.workspace = true
 rand.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

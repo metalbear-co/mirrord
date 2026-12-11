@@ -6085,6 +6085,7 @@ dependencies = [
  "mirrord-command",
  "mirrord-config",
  "mirrord-str-win",
+ "phnt",
  "rand 0.10.2",
  "rstest",
  "rustc-demangle",
