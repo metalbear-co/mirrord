@@ -8,6 +8,8 @@ AI coding agents work from what's in their context window. Your Kubernetes clust
 
 ## Installation
 
+The Claude Code, Codex and Cursor plugins also register the [mirrord MCP server](https://metalbear.com/mirrord/docs/using-mirrord-with-ai/mcp-server), `mirrord mcp`, so your agent can validate the `mirrord.json` and `mirrord-up.yaml` files it writes against the mirrord version you run. It needs mirrord CLI 3.273.0 or later on your `PATH`. `install.sh`, `npx skills add` and the rules files in `ports/` install the skills only, so register the server yourself there.
+
 ### Claude Code
 
 ```bash

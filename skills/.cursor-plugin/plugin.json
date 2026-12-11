@@ -13,5 +13,6 @@
   "keywords": ["mirrord", "kubernetes", "k8s", "metalbear", "dev-tools", "ai-agents"],
   "logo": "assets/mirrord-icon.png",
   "category": "development",
-  "skills": "./skills/"
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
 }

@@ -15,5 +15,6 @@
   "repository": "https://github.com/metalbear-co/skills",
   "license": "MIT",
   "keywords": ["mirrord", "kubernetes", "k8s", "metalbear", "dev-tools"],
-  "icon": "./.claude-plugin/icon.png"
+  "icon": "./.claude-plugin/icon.png",
+  "mcpServers": "./.mcp.json"
 }

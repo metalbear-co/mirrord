@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "Official mirrord skills for Codex, covering real-environment Kubernetes workflows for AI agents and developers.",
   "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
   "author": {
     "name": "MetalBear",
     "email": "support@metalbear.com",
