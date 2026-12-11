@@ -400,6 +400,13 @@ fn send(socket: BorrowedFd<'_>, status: i32, attached: &[BorrowedFd]) -> io::Res
 
 /// Receives one control message and the descriptors attached to it. Fails with
 /// [`io::ErrorKind::UnexpectedEof`] when the peer has closed its end.
+///
+/// A process at its `RLIMIT_NOFILE` gets only the descriptors that fit, and the message is marked
+/// truncated, which nix's `cmsgs` refuses with `ENOBUFS`. The descriptors that did arrive are then
+/// leaked, and for a spawn, the worker is never reaped. That costs a descriptor and a zombie per
+/// failed spawn, in a process that is already out of descriptors.
+/// Sending each descriptor in a message of its own, which then arrives whole or not at all, and
+/// the worker's pid in the body, to reap it, would avoid both.
 fn receive(socket: BorrowedFd<'_>) -> io::Result<(i32, Vec<OwnedFd>)> {
     let mut message = [0; 4];
     let mut control_buffer = nix::cmsg_space!([RawFd; 2]);
