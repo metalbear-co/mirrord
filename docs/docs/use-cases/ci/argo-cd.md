@@ -7,12 +7,22 @@ tags:
 
 # Argo CD
 
+With Argo CD, many teams give each pull request its own environment: an ApplicationSet deploys a copy of the services, queues, and databases for each pull request. Each copy takes time to spin up and costs money to run. With mirrord, pull requests test against the staging cluster that Argo CD already manages. Each preview is one thin pod that runs only the changed service, and the rest of staging is shared.
+
 Argo CD is a continuous delivery tool. It does not build code or run tests, but it often manages the staging cluster that your tests and previews use. This guide shows two flows:
 
 1. **Test each pull request against a staging cluster that Argo CD manages.** Your CI system runs `mirrord ci start`. This guide tells you what mirrord changes in the cluster, and which Argo CD settings keep Argo CD from a fight with the operator.
 2. **A preview environment for each pull request.** An ApplicationSet with the pull request generator makes one Argo CD Application for each pull request. Hook Jobs in that Application run `mirrord preview start` and `mirrord preview stop`.
 
 Each flow takes about 30 minutes to set up if the mirrord operator is already in the cluster.
+
+![Without mirrord, each pull request spins up its own copy of the stack. With mirrord, pull requests test against the shared staging cluster, and each gets one thin preview pod.](../../.gitbook/assets/ci-argo-cd-why.svg)
+
+## How it works
+
+Argo CD keeps staging equal to Git. mirrord adds sessions next to the staging workloads and does not change the fields that Git sets, with two exceptions: `scale_down` and KEDA trigger changes. For these, the operator pauses automated sync and resumes it after the session. For previews, the pull request generator makes one Application for each pull request. Its `PostSync` hook asks the operator for a preview, and its `PostDelete` hook removes the preview.
+
+![Argo CD preview flow: the ApplicationSet and hook Jobs start and stop a preview pod for each pull request](../../.gitbook/assets/ci-argo-cd-preview-flow.svg)
 
 ## Prerequisites
 
@@ -644,12 +654,6 @@ jobs:
 ```
 
 Push the preview image to the registry and repository that `deployment/orders` already pulls from. The preview pod uses the pull credentials of the target, and the operator sets `imagePullPolicy: Always` on the preview container. An image that is only on the node, and not in a registry, does not work. A new `ghcr.io` package that a workflow creates is private at first. Pull requests from forks get no image, so do not add the `preview` label to them.
-
-## How it works
-
-Argo CD keeps staging equal to Git. mirrord adds sessions next to the staging workloads and does not change the fields that Git sets, with two exceptions: `scale_down` and KEDA trigger changes. For these, the operator pauses automated sync and resumes it after the session. For previews, the pull request generator makes one Application for each pull request. Its `PostSync` hook asks the operator for a preview, and its `PostDelete` hook removes the preview.
-
-![Argo CD preview flow: the ApplicationSet and hook Jobs start and stop a preview pod for each pull request](../../.gitbook/assets/ci-argo-cd-preview-flow.svg)
 
 ## Behavior and limits
 

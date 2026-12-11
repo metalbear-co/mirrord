@@ -7,6 +7,8 @@ tags:
 
 # Jenkins
 
+To test a pull request, many teams spin up a test environment for it: a copy of the services, queues, and databases that the change talks to. Reviewers often get a second copy as a preview environment. Each copy takes time to spin up and costs money to run. With mirrord, pull requests test against your shared staging cluster instead. Each preview is one thin pod that runs only the changed service, and the rest of staging is shared.
+
 This guide shows how to use mirrord in a Jenkins Multibranch Pipeline. You get two flows, each with a declarative `Jenkinsfile` that you can copy:
 
 1. Each pull request runs its tests against the real staging cluster, without a deploy.
@@ -14,9 +16,17 @@ This guide shows how to use mirrord in a Jenkins Multibranch Pipeline. You get t
 
 The setup takes about 30 minutes if you already have a staging cluster with the mirrord operator.
 
+![Without mirrord, each pull request spins up its own copy of the stack. With mirrord, pull requests test against the shared staging cluster, and each gets one thin preview pod.](../../.gitbook/assets/ci-jenkins-why.svg)
+
 {% hint style="info" %}
 The setup in this guide needs the mirrord operator. Flow 1 can also run with open-source mirrord, but then the CLI creates the agent Job itself. The CI identity then needs permissions to create Jobs and to port-forward to pods in the target namespace, which this guide does not give. Two or more concurrent sessions on the same service with HTTP filters need the operator. Flow 2 (preview environments) needs the operator and an **Enterprise** plan.
 {% endhint %}
+
+## How it works
+
+In flow 1, `mirrord ci start` runs the service on the Jenkins agent and connects it to the `orders` target in staging. The tests send requests to the staging service with the `baggage` header, and mirrord sends only those requests to the agent. The service on the agent reads files, environment, and outgoing connections from the cluster, so it talks to the real staging dependencies. In flow 2, `mirrord preview start` asks the operator for a preview pod, which is a copy of the target pod spec with the new image. The pod stays after the build ends, and the operator sends it the requests whose `baggage` header has the key. The cleanup job and the TTL remove it.
+
+![Jenkins flows with mirrord: tests on the Jenkins agent and a preview pod for each pull request](../../.gitbook/assets/ci-jenkins-flow.svg)
 
 ## Prerequisites
 
@@ -511,12 +521,6 @@ The job stops each preview of `deployment/orders` in `staging` whose key is not 
 `-t deployment/orders` stops only the preview of this target. A preview with the same key from another repository has a different target, so it stays. `mirrord preview stop` needs the namespace: without `-n` or a config file, it uses the default namespace of the kubeconfig. If the preview is already gone, `mirrord preview stop` fails with `No preview sessions found`. The job ignores only this error.
 
 If you prefer a build at the moment the pull request closes, send the GitHub `pull_request` webhook to a separate job. Run `mirrord preview stop -k "<key>" -t deployment/orders -n staging` in it, and ignore only the `No preview sessions found` error.
-## How it works
-
-In flow 1, `mirrord ci start` runs the service on the Jenkins agent and connects it to the `orders` target in staging. The tests send requests to the staging service with the `baggage` header, and mirrord sends only those requests to the agent. The service on the agent reads files, environment, and outgoing connections from the cluster, so it talks to the real staging dependencies. In flow 2, `mirrord preview start` asks the operator for a preview pod, which is a copy of the target pod spec with the new image. The pod stays after the build ends, and the operator sends it the requests whose `baggage` header has the key. The cleanup job and the TTL remove it.
-
-![Jenkins flows with mirrord: tests on the Jenkins agent and a preview pod for each pull request](../../.gitbook/assets/ci-jenkins-flow.svg)
-
 ## Behavior and limits
 
 - **Concurrency.** Each pull request is its own job in a Multibranch Pipeline. Thus `disableConcurrentBuilds(abortPrevious: true)` aborts only the older build of the same pull request.

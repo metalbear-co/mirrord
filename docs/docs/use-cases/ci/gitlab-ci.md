@@ -7,6 +7,8 @@ tags:
 
 # GitLab CI
 
+To test a merge request, many teams spin up a test environment for it: a copy of the services, queues, and databases that the change talks to. Reviewers often get a second copy as a preview environment. Each copy takes time to spin up and costs money to run. With mirrord, merge requests test against your shared staging cluster instead. Each preview is one thin pod that runs only the changed service, and the rest of staging is shared.
+
 This guide shows how to connect GitLab CI/CD pipelines to a shared staging cluster with mirrord. You get two flows, each with configuration that you can copy into your repository:
 
 1. **Merge request tests against staging.** The pipeline starts the changed service in the CI job with `mirrord ci start`. The tests then send requests to the real staging service. mirrord sends only the requests of this pipeline to the CI job.
@@ -14,9 +16,17 @@ This guide shows how to connect GitLab CI/CD pipelines to a shared staging clust
 
 Each flow takes about 30 minutes to set up if the mirrord operator is already in the cluster.
 
+![Without mirrord, each merge request spins up its own copy of the stack. With mirrord, merge requests test against the shared staging cluster, and each gets one thin preview pod.](../../.gitbook/assets/ci-gitlab-why.svg)
+
 {% hint style="info" %}
 The setup in this guide needs the mirrord operator. Flow 1 can also run with open-source mirrord, but then the CLI creates the agent Job itself. The CI identity then needs permissions to create Jobs and to port-forward to pods in the target namespace, which this guide does not give. Preview environments need the **Enterprise** plan.
 {% endhint %}
+
+## How it works
+
+In flow 1, `mirrord ci start` starts the service in the runner and connects it to a target in staging, then returns. The tests send requests to the staging service with a header that holds the session key. mirrord compares the header with the filter of each session. It sends the requests that match to the runner, and all other requests to the staging pods. In flow 2, `mirrord preview start` makes a preview pod in the cluster from the target's pod spec and the new image. The pod stays after the job ends, until the stop job or the TTL removes it.
+
+![GitLab CI flows with mirrord: tests on the runner and a preview pod for each merge request](../../.gitbook/assets/ci-gitlab-flow.svg)
 
 ## Prerequisites
 
@@ -475,12 +485,6 @@ These are the GitLab rules that this pipeline uses:
 - **Second guard.** `auto_stop_in: 1 day` makes GitLab run the stop job after one day. The GitLab worker for this runs one time each hour. The preview TTL of 1440 minutes does the same in the cluster.
 - **Concurrency.** `interruptible: true` with `auto_cancel: on_new_commit: interruptible` cancels the build and test jobs of an older pipeline after a new push. `resource_group` lets only one start or stop job run for each merge request at a time. To run the newest pipeline first, set the `process_mode` of the group to `newest_first` with the [resource groups API](https://docs.gitlab.com/api/resource_groups/).
 - **Registry.** The cluster must be able to pull the image. The preview pod uses the pull credentials of `deployment/orders`. If the deployment does not pull from the GitLab container registry, push the image to the registry that it uses.
-
-## How it works
-
-In flow 1, `mirrord ci start` starts the service in the runner and connects it to a target in staging, then returns. The tests send requests to the staging service with a header that holds the session key. mirrord compares the header with the filter of each session. It sends the requests that match to the runner, and all other requests to the staging pods. In flow 2, `mirrord preview start` makes a preview pod in the cluster from the target's pod spec and the new image. The pod stays after the job ends, until the stop job or the TTL removes it.
-
-![GitLab CI flows with mirrord: tests on the runner and a preview pod for each merge request](../../.gitbook/assets/ci-gitlab-flow.svg)
 
 ## Behavior and limits
 
