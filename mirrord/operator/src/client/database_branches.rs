@@ -672,7 +672,6 @@ impl AsRef<str> for BranchDatabaseId {
 /// them into `values_out` keyed by variable name. Each extracted value is removed
 /// from the source kind so that `replace_values_with_secret_refs` can fill in the
 /// Secret reference afterwards.
-#[cfg(feature = "client")]
 /// Collects literal `value` fields from `ParamSource::Env` entries in the config
 pub fn extract_literal_values(
     source: &mut ConfigConnectionSource,
@@ -701,7 +700,6 @@ pub fn extract_literal_values(
 
 /// [`extract_literal_values`] for a branch that declares its source as params only, with no
 /// [`ConfigConnectionSource`] wrapping them (S3).
-#[cfg(feature = "client")]
 pub fn extract_literal_param_values(
     config: &mut ConnectionParamsConfig,
     values_out: &mut std::collections::HashMap<String, String>,
@@ -747,7 +745,6 @@ pub fn extract_literal_param_values(
 /// Replaces `Env` source kinds whose variable name matches a key in `extracted_keys`
 /// with `Secret { name, key }` source kinds. Called after the operator has created
 /// the Secret and returned its name.
-#[cfg(feature = "client")]
 pub fn replace_values_with_secret_refs(
     source: &mut CrdConnectionSource,
     secret_name: &str,
@@ -804,7 +801,6 @@ pub fn replace_values_with_secret_refs(
 /// [`replace_values_with_secret_refs`] over every connection a branch spec carries: its own and
 /// those of a PostgreSQL branch's additional databases. The CLI extracted literal values from
 /// all of them into the same Secret.
-#[cfg(feature = "client")]
 pub fn replace_spec_values_with_secret_refs(
     spec: &mut BranchDatabaseSpec,
     secret_name: &str,
@@ -2114,8 +2110,19 @@ pub(crate) fn read_migration_archive(
 fn build_migration_archive(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     let mut files = Vec::new();
 
-    for entry in WalkDir::new(path) {
-        let entry = entry.map_err(std::io::Error::from)?;
+    for entry in WalkDir::new(path).follow_links(true) {
+        let entry = match entry {
+            Ok(entry) => entry,
+            // Editors leave broken links as lock files, like Emacs's `.#V1__init.sql`, and a
+            // link can point back at a directory above it. Neither holds a migration.
+            Err(error)
+                if error.depth() > 0 && error.path().is_some_and(|link| link.is_symlink()) =>
+            {
+                tracing::warn!(%error, "Skipping a migration link that can't be followed");
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
 
         if !entry.file_type().is_file() {
             continue;

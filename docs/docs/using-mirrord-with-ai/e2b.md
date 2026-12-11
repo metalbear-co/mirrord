@@ -12,6 +12,8 @@ E2B gives AI agents an isolated sandbox to run the code they write. The sandbox 
 
 mirrord runs the code in the sandbox as if it were a pod of a service in your shared staging cluster. That service is called the target. Its outgoing traffic reaches the real services through the cluster, and requests to the target that carry the agent's own session key are routed to the sandbox. The agent can then test its change end to end, while other developers and agents keep using staging as usual.
 
+![Without mirrord, agents in sandboxes take turns deploying to staging or collide. With mirrord, they all test against staging at the same time.](../.gitbook/assets/ai-sandbox-why.svg)
+
 This guide keeps it simple: you work from your own machine and create one E2B sandbox. A Python script creates the sandbox, starts a service under mirrord, sends one request through staging, checks the answer, and stops mirrord. In production, whatever starts your agents creates the sandboxes and runs the same steps for each one.
 
 ## How it works
@@ -328,5 +330,6 @@ For more questions, see [FAQ](./sandboxes.md#faq).
 
 - [Run AI Sandbox Code Against Staging](./sandboxes.md)
 - [Test Modal Sandbox Code Against Staging](./modal.md)
+- [Test Daytona Sandbox Code Against Staging](./daytona.md)
 - [Using mirrord with Cloud Agents](./cloud-agents.md)
 - [CI/CD Integration](../use-cases/mirrord-for-ci.md)

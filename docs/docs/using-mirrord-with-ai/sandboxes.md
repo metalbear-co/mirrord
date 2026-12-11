@@ -8,14 +8,17 @@ tags: ["enterprise"]
 
 # Run AI Sandbox Code Against Staging
 
-Sandbox platforms such as E2B and Modal give AI agents an isolated sandbox to run the code they write. The sandbox holds whatever you put in it: the repo, its dependencies, its unit tests. Putting the whole architecture in there too isn't practical, so the sandbox doesn't have the APIs, queues, and databases the code talks to. The agent can check that the code builds and that unit tests pass, but not that the change works against the rest of the system.
+Sandbox platforms such as E2B, Modal, and Daytona give AI agents an isolated sandbox to run the code they write. The sandbox holds whatever you put in it: the repo, its dependencies, its unit tests. Putting the whole architecture in there too isn't practical, so the sandbox doesn't have the APIs, queues, and databases the code talks to. The agent can check that the code builds and that unit tests pass, but not that the change works against the rest of the system.
 
 mirrord runs the code in the sandbox as if it were a pod of a service in your shared staging cluster. That service is called the target. Its outgoing traffic reaches the real services through the cluster, and requests to the target that carry the agent's own session key are routed to the sandbox. The agent can then test its change end to end, while other developers and agents keep using staging as usual.
+
+![Without mirrord, agents in sandboxes take turns deploying to staging or collide. With mirrord, they all test against staging at the same time.](../.gitbook/assets/ai-sandbox-why.svg)
 
 Each platform guide walks you through the whole setup, from cluster access to a Python script that creates a sandbox and checks that requests with the agent's session key reach it:
 
 - [Test E2B Sandbox Code Against Staging](./e2b.md)
 - [Test Modal Sandbox Code Against Staging](./modal.md)
+- [Test Daytona Sandbox Code Against Staging](./daytona.md)
 
 This page explains how it works, and holds the limits, troubleshooting, and FAQ that apply on all platforms.
 
@@ -80,6 +83,7 @@ The sandbox needs to reach the Kubernetes API server. The check script in the pl
 
 - [Test E2B Sandbox Code Against Staging](./e2b.md)
 - [Test Modal Sandbox Code Against Staging](./modal.md)
+- [Test Daytona Sandbox Code Against Staging](./daytona.md)
 - [Using mirrord with Cloud Agents](./cloud-agents.md)
 - [CI/CD Integration](../use-cases/mirrord-for-ci.md)
 - [Filtering Incoming Traffic](../using-mirrord/incoming-traffic/filter-incoming-traffic.md)

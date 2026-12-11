@@ -15,7 +15,6 @@ use kube::{
     Api, Client, CustomResource,
     api::{Patch, PatchParams},
 };
-#[cfg(feature = "client")]
 use mirrord_config::feature::preview::PreviewLabelsConfig;
 use mirrord_config::{
     feature::{
@@ -41,7 +40,6 @@ pub use sync_config::{
 use uuid::Uuid;
 
 use super::{SessionAuthMethod, db_branching::core::ConnectionSource, session::SessionTarget};
-#[cfg(feature = "client")]
 use crate::client::connect_params::BranchDbNames;
 use crate::sync::{AppReport, PrepareReport, SidecarState};
 
@@ -1805,7 +1803,6 @@ impl PreviewDbBranchingConfig {
     ///
     /// [`BranchDbNames`] is unpacked field by field on purpose: a dialect added there then fails
     /// to compile here until it is carried into the preview, instead of silently going missing.
-    #[cfg(feature = "client")]
     pub fn from_db_names(branch_db_names: BranchDbNames) -> Option<Self> {
         if branch_db_names.is_empty() {
             return None;
@@ -1917,7 +1914,6 @@ pub struct PreviewLabelFilter {
 
 impl PreviewLabelFilter {
     /// Converts from the user's preview label config. Returns `None` when no filters are set.
-    #[cfg(feature = "client")]
     pub fn from_config(value: &PreviewLabelsConfig) -> Option<Self> {
         let include = value.include.clone().map(Vec::from);
         let exclude = value.exclude.clone().map(Vec::from).unwrap_or_default();

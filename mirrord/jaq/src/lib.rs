@@ -1,4 +1,4 @@
-#[cfg(all(feature = "sandbox", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub mod sandbox;
 
 use thiserror::Error;
