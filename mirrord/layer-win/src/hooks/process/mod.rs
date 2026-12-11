@@ -158,7 +158,7 @@ unsafe extern "system" fn create_process_internal_w_hook(
     // crash bundle says so to whoever shares it.
     //
     // Building these strings costs little next to creating a process, and only when a sink
-    // listens at `info`.
+    // listens at `info`. See #5501.
     tracing::info!(
         parent_pid = std::process::id(),
         env_count = ?env_vars.as_ref().map(|environment| environment.len()),

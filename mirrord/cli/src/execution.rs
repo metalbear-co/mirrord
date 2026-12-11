@@ -449,7 +449,7 @@ impl MirrordExecution {
         }
 
         // A configured `log_destination` collects every run's lines, so the crash bundle takes
-        // the internal proxy log from where it ends now.
+        // the internal proxy log from where it ends now. See #5501.
         #[cfg(windows)]
         let intproxy_log = IntproxyLog {
             start: std::fs::metadata(&config.internal_proxy.log_destination)
