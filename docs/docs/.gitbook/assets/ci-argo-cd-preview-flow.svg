@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">Preview environments with Argo CD</title>
-  <desc id="d">A developer opens or pushes to a pull request on GitHub. The pull_request event starts the CI system, which builds and pushes the image preview-pr-N-sha and comments on the pull request. In the staging cluster, the Argo CD ApplicationSet lists the open pull requests and makes the Application orders-pr-N. Argo CD applies the Application and runs its PostSync hook Job, which runs mirrord preview start with the key BRANCH, which comes from the name of the source branch. The mirrord operator creates a preview pod with the new image. Requests with the baggage header mirrord-session=BRANCH go to the preview pod. Requests without the key go to the deployed orders. When the pull request is merged or closed, the ApplicationSet deletes the Application, and the PostDelete hook Job runs mirrord preview stop. The operator then deletes the preview pod.</desc>
+  <desc id="d">A developer opens or pushes to a pull request on GitHub. The pull_request event starts the CI system, which builds and pushes the image preview-pr-N-sha and comments on the pull request. In the staging cluster, the Argo CD ApplicationSet lists the open pull requests and makes the Application orders-pr-N. Argo CD applies the Application and runs its PostSync hook Job, which runs mirrord preview start with a key that comes from the name of the source branch. The mirrord operator creates a preview pod with the new image. Reviewers send requests with the baggage header and the key to the staging URL, and mirrord sends them to the preview pod. Requests without the key go to the deployed orders. When the pull request is merged or closed, the ApplicationSet deletes the Application, and the PostDelete hook Job runs mirrord preview stop. The operator then deletes the preview pod.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#232141"/>
@@ -49,7 +49,7 @@
   <!-- Requests from outside the cluster -->
   <rect x="20" y="450" width="300" height="60" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
   <text x="170.0" y="478" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Reviewer</text>
-  <text x="170.0" y="498" font-size="12" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">baggage: mirrord-session=BRANCH</text>
+  <text x="170.0" y="498" font-size="12" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">baggage: mirrord-session=KEY</text>
   <rect x="20" y="528" width="300" height="60" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
   <text x="170.0" y="556" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Other requests</text>
   <text x="170.0" y="576" font-size="12.5" fill="#333344" text-anchor="middle">without the key</text>
@@ -73,7 +73,7 @@
   <!-- Deployed orders and the preview pod -->
   <rect x="880" y="440" width="250" height="80" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
   <text x="1005.0" y="478" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Preview pod</text>
-  <text x="1005.0" y="498" font-size="12" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">BRANCH, new image</text>
+  <text x="1005.0" y="498" font-size="12" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">branch key, new image</text>
   <rect x="560" y="528" width="270" height="60" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
   <text x="695.0" y="564" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Deployed orders</text>
 
@@ -90,8 +90,11 @@
   <text x="995" y="283" font-size="12.5" fill="#333344" text-anchor="end" font-family="Menlo, Consolas, monospace">preview start, stop</text>
   <line x1="1005" y1="374" x2="1005" y2="436" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
   <text x="995" y="410" font-size="12.5" fill="#333344" text-anchor="end">creates and deletes</text>
-  <line x1="320" y1="480" x2="876" y2="480" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <text x="412" y="470" font-size="12.5" fill="#4a44b8" text-anchor="middle">requests with the key</text>
+  <!-- Reviewer requests go to the staging URL. The operator sends the ones with the key to the preview pod. -->
+  <polyline points="320,480 610,480 610,524" fill="none" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="412" y="470" font-size="12.5" fill="#333344" text-anchor="middle">reviewer requests</text>
+  <polyline points="830,558 1005,558 1005,524" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <text x="918" y="550" font-size="12.5" fill="#4a44b8" text-anchor="middle">with the key</text>
   <line x1="320" y1="558" x2="556" y2="558" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
   <text x="412" y="548" font-size="12.5" fill="#333344" text-anchor="middle">all other requests</text>
 

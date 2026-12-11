@@ -34,9 +34,9 @@ In flow 1, `mirrord ci start` runs the service on the Jenkins agent and connects
   - [Pipeline](https://plugins.jenkins.io/workflow-aggregator/) and [Pipeline: Multibranch](https://plugins.jenkins.io/workflow-multibranch/).
   - [GitHub Branch Source](https://plugins.jenkins.io/github-branch-source/), for pull request discovery.
   - [Credentials Binding](https://plugins.jenkins.io/credentials-binding/), for `withCredentials`.
-- A Linux agent (x86_64 or aarch64) with `curl`, `jq`, `git`, and, for flow 2, `docker`.
-- mirrord CLI `3.181.0` or later for `mirrord ci`, and `3.189.0` or later for `mirrord preview`. The cleanup job in flow 2 uses `--glob`, which needs CLI `3.248.0` or later. This guide uses `3.288.0`.
-- For flow 2: mirrord operator `3.142.0` or later, with `operator.previewEnv` set to `true` in the Helm values. See [Preview Environments](../preview-environments.md).
+- A Linux agent (x86_64 or aarch64) with `curl`, `jq`, `git`, and, for flow 2, `docker`. The agent also needs the toolchain of your service. The example service is in Go.
+- mirrord CLI `3.181.0` or later for `mirrord ci`, and `3.233.0` or later for `mirrord preview`. The cleanup job in flow 2 reads the table that `mirrord preview status` prints in CLI `3.250.0` or later. This guide uses `3.288.0`.
+- For flow 2: mirrord operator `3.142.0` or later, with `operator.previewEnv` set to `true` in the Helm values (the default). See [Preview Environments](../preview-environments.md).
 - A Multibranch Pipeline job that uses the GitHub Branch Source, with the **Discover pull requests from origin** behavior.
 
 Configure a GitHub webhook to Jenkins, or Jenkins finds new pull requests only when it scans the repository. See the [Multibranch Pipeline documentation](https://www.jenkins.io/doc/book/pipeline/multibranch/).
@@ -139,7 +139,7 @@ current-context: jenkins-ci
 EOF
 ```
 
-This token can use the mirrord operator APIs and can read the Deployments and Pods in `staging`. It cannot read or change other cluster resources. The operator refuses a session on a target that the caller cannot `get`.
+This token can use the mirrord operator APIs and can read the Deployments and Pods in `staging`. It has no other access to Kubernetes resources. The operator refuses a session on a target that the caller cannot `get`.
 
 ### 3. Store the credentials in Jenkins
 
@@ -169,7 +169,7 @@ On the Free and Team plans, operator `3.224.0` or later and CLI `3.272.0` or lat
 
 ### 4. What the CI identity can do
 
-The CI identity cannot change staging. It has `mirrord-operator-ci`, `get` on the target deployment, and `get` and `list` on pods in `staging`. It can start CI and preview sessions, which steal only the requests with their header. It cannot edit or delete workloads.
+The CI identity has `mirrord-operator-ci`, `get` on the target deployment, and `get` and `list` on pods in `staging`. It cannot edit or delete workloads. But `mirrord-operator-ci` has the same rules as `mirrord-operator-user`, and the ClusterRoleBinding gives them in all namespaces. Thus the identity can steal all traffic of a target without a filter, stop the sessions of other users, and start or stop previews. The header filter comes from the committed mirrord configuration, not from RBAC.
 
 A session can read the environment and files of the target, and a preview runs the pull request image with the environment of the target. Thus a build from a branch of the repository has the same access as a developer with staging access. This is the intended use.
 
@@ -180,7 +180,7 @@ Do not give the credentials to code from outside the repository. Do not add the 
 The `Jenkinsfile` below installs a pinned version with the install script of the same release tag:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/metalbear-co/mirrord/3.288.0/scripts/install.sh | VERSION=3.288.0 bash
+curl -fsSL https://raw.githubusercontent.com/metalbear-co/mirrord/3.288.0/scripts/install.sh | VERSION=3.288.0 sh
 ```
 
 Without `VERSION`, the script installs the latest release. To check the download against the checksum of the release, also set `MIRRORD_VERIFY=1`. This needs `unzip` on the agent. The script moves the binary to `$HOME/.local/bin` if that directory is on `PATH`. Otherwise, it moves the binary to `/usr/local/bin` and uses `sudo` if the agent user cannot write there. For example, the official `jenkins/jenkins` image runs as the `jenkins` user, which has no `sudo` and cannot write to `/usr/local/bin`. Thus the `Jenkinsfile` adds `$HOME/.local/bin` to `PATH` in its `environment` block. You can also put mirrord in the agent image.
@@ -259,7 +259,7 @@ pipeline {
       steps {
         sh '''
           set -eu
-          curl -fsSL "https://raw.githubusercontent.com/metalbear-co/mirrord/${MIRRORD_VERSION}/scripts/install.sh" | VERSION="$MIRRORD_VERSION" bash
+          curl -fsSL "https://raw.githubusercontent.com/metalbear-co/mirrord/${MIRRORD_VERSION}/scripts/install.sh" | VERSION="$MIRRORD_VERSION" sh
           mirrord --version
         '''
       }
@@ -313,7 +313,7 @@ pipeline {
 Read these points before you change the `Jenkinsfile`:
 
 - **`when { changeRequest() }`** runs the stage only for pull request builds. The GitHub Branch Source sets `CHANGE_ID` to the pull request number and `CHANGE_BRANCH` to the source branch for these builds.
-- **The service runs in the background.** `mirrord ci start` starts the service in the background and returns. The service stays after the `sh` step ends, so the tests can also run in a later step. Jenkins stops the service when the build ends. The `post` block runs before that, so `mirrord ci stop` still finds the session. See [Spawning processes from build](https://www.jenkins.io/doc/book/managing/spawning-processes/).
+- **The service runs in the background.** `mirrord ci start` starts the service in the background and returns. Run the tests in the same `sh` step, as the example does. The `post` block runs `mirrord ci stop`, which stops the service and the session. See [Spawning processes from build](https://www.jenkins.io/doc/book/managing/spawning-processes/).
 - **The wait loop.** `mirrord ci start` returns before the service listens. Until the service listens, the deployed service answers the requests with the header. mirrord steals the port when the service starts to listen, so the loop waits until the service answers on the agent, at `localhost:8080`. The last `curl` fails the build if the service did not start. Use the port and the health path of your service.
 - **`TMPDIR="$WORKSPACE_TMP"`.** `mirrord ci start` keeps the process IDs of the session in a file in the temporary directory, and `mirrord ci stop` reads that file. Two builds on the same agent share `/tmp` by default, so one `mirrord ci stop` stops the sessions of both builds. `WORKSPACE_TMP` is a temporary directory for each workspace. The two builds also share the ports of the agent. If both run the service on the same port, the service of the second build fails with `Address already in use`. Use agents with one executor, or a container agent for each build.
 - **`post { always { ... } }`** runs `mirrord ci stop` when the tests pass, fail, or the build is aborted.
@@ -382,7 +382,6 @@ Add this stage to the `stages` block of the same `Jenkinsfile`, after `Install m
               -f .mirrord/mirrord-preview.json \
               -i "$IMAGE" \
               -k "$PREVIEW_KEY" \
-              --force \
               --timeout 600
 
             # Post the comment, or update it if it exists.
@@ -426,9 +425,9 @@ Add this stage to the `stages` block of the same `Jenkinsfile`, after `Install m
 Read these points before you change the stage:
 
 - **The key.** The key of the source branch is the same for each push to a pull request. Thus each push replaces the same preview. The same branch in another repository gives the same key, so one header reaches the previews of both. The image tag and the comment use the pull request number, because they belong to one repository.
-- **`--force`.** In CLI `3.288.0`, a start replaces the preview that has the same key and target by default, and `--force` has no effect. Keep `--force` if your agents use an older CLI.
+- **Replacement.** From CLI `3.233.0`, a start replaces the preview that has the same key and target. Thus each push replaces the preview of the earlier push.
 - **`\\1` in `sed`.** In a Groovy `'''` string, `\\` becomes one backslash. The shell gets `\1`.
-- **The comment.** The stage uses the GitHub REST API because it works with each Multibranch Pipeline. The [Pipeline GitHub plugin](https://plugins.jenkins.io/pipeline-github/) has `pullRequest.comment()` and `pullRequest.editComment()`, but its documentation says that the jobs must come from a GitHub Organization folder. For GitHub Enterprise Server, change `API` to the API address of your server.
+- **The comment.** The stage uses the GitHub REST API because it works with each Multibranch Pipeline. The [Pipeline GitHub plugin](https://plugins.jenkins.io/pipeline-github/) has `pullRequest.comment()` and `pullRequest.editComment()`, but its documentation says that the jobs must come from a GitHub Organization folder. For GitHub Enterprise Server, change `API` to the API address of your server, and change the host in the `sed` expression that sets `REPO`.
 - **The image.** Push the preview image to the registry and repository that the target already pulls from. The preview pod uses the pull credentials of the target. See [Registry Authentication](../preview-environments-in-ci.md#registry-authentication).
 
 ### Stop the preview when the pull request closes
@@ -468,7 +467,7 @@ pipeline {
         ]) {
           sh '''
             set -eu
-            curl -fsSL "https://raw.githubusercontent.com/metalbear-co/mirrord/${MIRRORD_VERSION}/scripts/install.sh" | VERSION="$MIRRORD_VERSION" bash
+            curl -fsSL "https://raw.githubusercontent.com/metalbear-co/mirrord/${MIRRORD_VERSION}/scripts/install.sh" | VERSION="$MIRRORD_VERSION" sh
 
             # The keys of the branches of all open pull requests, page by page.
             OPEN=""
@@ -512,7 +511,9 @@ pipeline {
 }
 ```
 
-`mirrord preview status` prints a table with one row for each preview. The key is in the first column and the target is in the third column. The `awk` command gets the keys of the previews whose target is `deployment/orders`. The job runs on the default branch, so `scripts/branch-key.sh` must be there.
+`mirrord preview status` prints a table with one row for each preview. The key is in the first column and the target is in the third column. The `awk` command gets the keys of the previews whose target is `deployment/orders`. The job runs on the default branch, so `scripts/branch-key.sh` must be there. `mirrord preview status` shows only the previews that are alive. A failed preview stays until its TTL ends.
+
+Jenkins registers the `cron` trigger of a `Jenkinsfile` only after the job runs. Run the cleanup job one time by hand after you create it.
 
 {% hint style="warning" %}
 The job stops each preview of `deployment/orders` in `staging` whose key is not the key of an open pull request. Do not start other previews of this target in this namespace, for example a preview with a developer's own key.
@@ -521,6 +522,7 @@ The job stops each preview of `deployment/orders` in `staging` whose key is not 
 `-t deployment/orders` stops only the preview of this target. A preview with the same key from another repository has a different target, so it stays. `mirrord preview stop` needs the namespace: without `-n` or a config file, it uses the default namespace of the kubeconfig. If the preview is already gone, `mirrord preview stop` fails with `No preview sessions found`. The job ignores only this error.
 
 If you prefer a build at the moment the pull request closes, send the GitHub `pull_request` webhook to a separate job. Run `mirrord preview stop -k "<key>" -t deployment/orders -n staging` in it, and ignore only the `No preview sessions found` error.
+
 ## Behavior and limits
 
 - **Concurrency.** Each pull request is its own job in a Multibranch Pipeline. Thus `disableConcurrentBuilds(abortPrevious: true)` aborts only the older build of the same pull request.
@@ -562,7 +564,7 @@ Jenkins does not build on a closed pull request. Run a scheduled job that lists 
 
 ### Does each Jenkins build take a mirrord seat?
 
-No, if the build uses the CI API key. Sessions that use `MIRRORD_CI_API_KEY` are machine sessions and take no seats. They count toward the concurrent machine sessions of your plan. `mirrord preview start` needs no key, and a preview also takes no seat. It counts as a preview environment session.
+No, if the build uses the CI API key. Sessions that use `MIRRORD_CI_API_KEY` are machine sessions and take no seats. They count toward the concurrent machine sessions of your plan. `mirrord preview start` needs no key, and a preview also takes no seat. The operator counts each preview toward the concurrent machine sessions of your plan, together with the CI sessions.
 
 ### Do I need the mirrord operator for Jenkins?
 

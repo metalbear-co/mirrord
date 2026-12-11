@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" width="1200" height="500" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">Pull request pipelines and staging, without and with mirrord</title>
-  <desc id="d">Without mirrord, each pull request spins up its own test and preview environment, a full copy of the services, the queue and the database. Pull requests 101 and 102 each get one. With mirrord, the pipelines of pull requests 101 and 102 run the changed service on CI runners and test against the shared staging cluster. Each pull request gets one thin preview pod in staging, and the rest of staging is shared by all pull requests.</desc>
+  <desc id="d">Without mirrord, an Argo CD ApplicationSet deploys a test and preview environment for each pull request, a full copy of the services, the queue and the database. Pull requests 101 and 102 each get one. With mirrord, the pipelines of pull requests 101 and 102 run the changed service on CI runners and test against the shared staging cluster. Each pull request gets one thin preview pod in staging, and the rest of staging is shared by all pull requests.</desc>
 <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#232141"/>
@@ -29,9 +29,9 @@
   <line x1="600" y1="24" x2="600" y2="476" stroke="#dddce8" stroke-width="1.5"/>
   <!-- Without mirrord -->
   <text x="300" y="44" font-size="20" font-weight="700" fill="#232141" text-anchor="middle">Without mirrord</text>
-  <!-- CI runner: PR #101 -->
+  <!-- ApplicationSet: PR #101 -->
   <rect x="40" y="122" width="170" height="62" rx="8" fill="#232141"/>
-  <text x="50" y="136" font-size="11" font-weight="700" fill="#ffffff" text-anchor="start">CI runner</text>
+  <text x="50" y="136" font-size="11" font-weight="700" fill="#ffffff" text-anchor="start">ApplicationSet</text>
   <rect x="46" y="142" width="158" height="36" rx="6" fill="#ffffff"/>
   <text x="125" y="165" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">PR #101</text>
   <!-- the environment of PR #101 -->
@@ -56,10 +56,10 @@
   <ellipse cx="370.0" cy="216" rx="28" ry="7" fill="#ffffff" stroke="#232141" stroke-width="2"/>
   <rect x="440.0" y="210" width="100.0" height="30" rx="8" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
   <line x1="210" y1="153" x2="296" y2="153" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="253" y="144" font-size="12.5" font-weight="400" fill="#333344" text-anchor="middle">spins up</text>
-  <!-- CI runner: PR #102 -->
+  <text x="253" y="144" font-size="12.5" font-weight="400" fill="#333344" text-anchor="middle">deploys</text>
+  <!-- ApplicationSet: PR #102 -->
   <rect x="40" y="312" width="170" height="62" rx="8" fill="#232141"/>
-  <text x="50" y="326" font-size="11" font-weight="700" fill="#ffffff" text-anchor="start">CI runner</text>
+  <text x="50" y="326" font-size="11" font-weight="700" fill="#ffffff" text-anchor="start">ApplicationSet</text>
   <rect x="46" y="332" width="158" height="36" rx="6" fill="#ffffff"/>
   <text x="125" y="355" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">PR #102</text>
   <!-- the environment of PR #102 -->
@@ -84,7 +84,7 @@
   <ellipse cx="370.0" cy="408" rx="28" ry="7" fill="#ffffff" stroke="#232141" stroke-width="2"/>
   <rect x="440.0" y="402" width="100.0" height="30" rx="8" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
   <line x1="210" y1="343" x2="296" y2="343" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="253" y="334" font-size="12.5" font-weight="400" fill="#333344" text-anchor="middle">spins up</text>
+  <text x="253" y="334" font-size="12.5" font-weight="400" fill="#333344" text-anchor="middle">deploys</text>
   <text x="300" y="486" font-size="15" font-weight="400" fill="#333344" text-anchor="middle">Each pull request spins up a copy of the stack</text>
   <!-- With mirrord -->
   <text x="900" y="44" font-size="20" font-weight="700" fill="#232141" text-anchor="middle">With mirrord</text>

@@ -30,11 +30,11 @@ In flow 1, `mirrord ci start` starts the service in the runner and connects it t
 
 ## Prerequisites
 
-- mirrord CLI `3.181.0` or later for `mirrord ci`. mirrord CLI `3.189.0` or later for `mirrord preview`. The examples pin `3.288.0`.
-- For flow 2: mirrord operator `3.142.0` or later, with `operator.previewEnv: true` in the Helm values. See [Preview Environments](../preview-environments.md#prerequisites).
+- mirrord CLI `3.181.0` or later for `mirrord ci`. mirrord CLI `3.233.0` or later for `mirrord preview`. The examples pin `3.288.0`.
+- For flow 2: mirrord operator `3.142.0` or later, with `operator.previewEnv: true` in the Helm values (the default). See [Preview Environments](../preview-environments.md#prerequisites).
 - A GitLab runner that can reach the Kubernetes API server of the staging cluster.
 - For flow 2: a runner that can run Docker-in-Docker with TLS. On the Docker executor, set `privileged = true` and add `/certs/client` to `volumes`. For other executors, see [Use Docker-in-Docker](https://docs.gitlab.com/ci/docker/docker_in_docker/).
-- A Linux runner image on `x86_64` or `aarch64` with glibc, `bash`, and `curl`. The mirrord install script needs `bash` and `curl`. The mirrord binary needs glibc, so it does not run on Alpine (musl) images, also not with `gcompat`. Use a Debian or Ubuntu image, as the examples do.
+- A Linux runner image on `x86_64` or `aarch64` with glibc and `curl`. The mirrord install script needs `curl`. The mirrord binary needs glibc, so it does not run on Alpine (musl) images, also not with `gcompat`. Use a Debian or Ubuntu image, as the examples do.
 - The Maintainer role in the GitLab project, to add CI/CD variables and access tokens.
 
 ## Cluster access
@@ -76,7 +76,7 @@ rules:
     verbs: ["get"]
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["list"]
+    verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -145,7 +145,7 @@ In GitLab, a variable of type **File** writes its value to a temporary file. The
 7. Select **Add variable**.
 
 {% hint style="warning" %}
-GitLab can mask only single-line values, so it cannot mask the kubeconfig. Do not print the file in a job. If you want a masked value, store `base64 -w0 gitlab-ci.kubeconfig` as a masked variable and decode it in `before_script`.
+GitLab can mask only single-line values, so it cannot mask the kubeconfig. Do not print the file in a job. If you want a masked value, store the output of `base64 < gitlab-ci.kubeconfig | tr -d '\n'` as a masked variable and decode it in `before_script`.
 {% endhint %}
 
 ### 4. Store the CI API key
@@ -161,7 +161,7 @@ The key is one line that starts with `mci-v1:`, so GitLab can mask it. Without t
 
 ### 5. What the CI identity can do
 
-The CI identity cannot change staging. It has `mirrord-operator-ci`, `get` on the target deployment, and `list` on pods in `staging`. It can start CI and preview sessions, which steal only the requests with their header. It cannot edit or delete workloads.
+The CI identity has `mirrord-operator-ci`, `get` on the target deployment, and `get` and `list` on pods in `staging`. It cannot edit or delete workloads. But `mirrord-operator-ci` has the same rules as `mirrord-operator-user`, and the ClusterRoleBinding gives them in all namespaces. Thus the identity can steal all traffic of a target without a filter, stop the sessions of other users, and start or stop previews. The header filter comes from the committed mirrord configuration, not from RBAC.
 
 A session can read the environment and files of the target, and a preview runs the merge request image with the environment of the target. Thus a pipeline from a branch of the project has the same access as a developer with staging access. This is the intended use.
 
@@ -172,12 +172,12 @@ Do not give the credentials to code from outside the project. A pipeline for a m
 Use the install script of a release tag, and set `VERSION` to the same release. Then each pipeline uses the same script and the same CLI:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/metalbear-co/mirrord/3.288.0/scripts/install.sh | VERSION=3.288.0 bash
+curl -fsSL https://raw.githubusercontent.com/metalbear-co/mirrord/3.288.0/scripts/install.sh | VERSION=3.288.0 sh
 ```
 
 To check the download against the checksum of the release, also set `MIRRORD_VERIFY=1`. This needs `unzip` in the image.
 
-The script puts the binary in `/usr/local/bin`. If that fails, it tries again with `sudo`. Most runner images run as root, so no `sudo` is necessary.
+The script is POSIX `sh`. It puts the binary in `~/.local/bin` if that directory is on the `PATH`, and in `/usr/local/bin` if not. If it cannot write to `/usr/local/bin`, it tries again with `sudo`. Most runner images run as root, so no `sudo` is necessary. To use a different directory, set `MIRRORD_INSTALL_DIR`.
 
 ## Flow 1: Test each merge request against staging
 
@@ -214,7 +214,7 @@ Commit this file as `.mirrord/ci.json`:
 
 mirrord replaces `{{ key }}` with the session key from `-k`. Do not write a fixed key in the filter. Each pipeline must steal only its own requests. The filter matches the whole `mirrord-session` member of `baggage`, so the key `fix-login-100` does not match `fix-login-1000`. `ci.output_dir` puts the stdout and stderr of the service in the project directory, so the job can keep them as an artifact.
 
-`internal_proxy.idle_timeout` keeps the mirrord proxy alive for 30 seconds when no process is connected. The default is 5 seconds. `npm start` runs `/usr/bin/env`, which then replaces itself with `node`. On a busy runner, `node` can take more than 5 seconds to connect, and the service then fails with `failed to initialize proxy connection`.
+`internal_proxy.idle_timeout` keeps the mirrord proxy alive for 30 seconds when no process is connected. The default is 5 seconds. `npm start` runs `npm`, which runs the start script with `sh -c`, which starts `node`. Each new process connects to the proxy again. On a busy runner, the time between two of these connections can be more than 5 seconds, and the service then fails with `failed to initialize proxy connection`.
 
 ### The pipeline
 
@@ -245,7 +245,7 @@ variables:
 
 .install-mirrord:
   before_script:
-    - curl -fsSL "https://raw.githubusercontent.com/metalbear-co/mirrord/${MIRRORD_VERSION}/scripts/install.sh" | VERSION="$MIRRORD_VERSION" bash
+    - curl -fsSL "https://raw.githubusercontent.com/metalbear-co/mirrord/${MIRRORD_VERSION}/scripts/install.sh" | VERSION="$MIRRORD_VERSION" sh
     - mirrord --version
 
 # The key of the source branch: lowercase letters, digits, and dashes, at most 40 characters.
@@ -291,7 +291,7 @@ mr-staging-tests:
       - mirrord-logs/
 ```
 
-`after_script` runs in a new shell. When the script succeeds or fails, that shell runs in the same container, so `mirrord ci stop` finds the session that `mirrord ci start` saved and stops it. When GitLab cancels the job, it runs `after_script` in a new container that does not have the mirrord binary or the session files, so `mirrord ci stop` does not run. When the job times out, GitLab does not run `after_script`. In both cases, the runner removes the job container. The operator then sees that the connection closed and ends the session within about 30 seconds. The `|| true` keeps `after_script` from failing in these cases.
+`after_script` runs in a new shell. When the script succeeds or fails, that shell runs in the same container, so `mirrord ci stop` finds the session that `mirrord ci start` saved and stops it. When GitLab cancels the job, it runs `after_script`, but the mirrord binary or the session files can be missing, depending on the executor. Then `mirrord ci stop` does not stop the session. By default, GitLab does not run `after_script` when the job times out. In these cases, the runner removes the job container. The operator then sees that the connection closed and ends the session within about 30 seconds. The `|| true` keeps `after_script` from failing in these cases.
 
 ### Where the tests send requests
 
@@ -353,7 +353,7 @@ The TTL is a guard against preview pods that nobody stops. The main cleanup is t
 
 ### The merge request comment token
 
-The job uses a project access token to write the merge request comment.
+The job uses a project access token to write the merge request comment. On GitLab.com, project access tokens need the Premium or Ultimate tier. On the Free tier, use the personal access token of a bot user that is a Developer in the project.
 
 1. In the project, go to **Settings > Access tokens** and select **Add new token**.
 2. Select the **Developer** role and the `api` scope.
@@ -404,12 +404,12 @@ preview-start:
   script:
     - !reference [.branch-key, script]
     - export PREVIEW_KEY="$BRANCH_KEY"
-    # --force replaces the preview of an earlier push. CLI 3.288.0 and later replace it by default.
+    # A new start replaces the preview of an earlier push with the same key and target.
     - set -o pipefail
     - >
       mirrord preview start -f .mirrord/preview.json
       -i "$PREVIEW_IMAGE" -k "$PREVIEW_KEY"
-      --force --timeout 600 2>&1 | tee preview.log
+      --timeout 600 2>&1 | tee preview.log
     # The CLI prints a `preview URL:` line only when share links are configured.
     # MIRRORD_PROGRESS_MODE: simple makes it a plain line in preview.log.
     - |
@@ -474,7 +474,7 @@ preview-stop:
       OUT=$(mirrord preview stop -k "$BRANCH_KEY" -t deployment/orders -n "$TARGET_NAMESPACE" 2>&1) || STATUS=$?
       echo "$OUT"
       # Fail the job, except when the preview is already gone.
-      [ "$STATUS" -eq 0 ] || echo "$OUT" | grep -q "No preview sessions found"
+      [ "$STATUS" -eq 0 ] || grep -q "No preview sessions found" <<<"$OUT"
 ```
 
 These are the GitLab rules that this pipeline uses:
@@ -491,8 +491,8 @@ These are the GitLab rules that this pipeline uses:
 - **Header filter.** Only requests with the header go to the CI session or the preview pod. A request without the header goes to the staging pods. Calls between services keep the header only if each service forwards it.
 - **Concurrent sessions.** Without the operator, one CI session at a time can steal from a target with a filter. With the operator, many pipelines can use the same target at the same time. The operator counts each session with the CI API key as a machine session.
 - **Readiness.** A preview pod never shows `Ready`. mirrord adds a readiness gate that never passes, so the Service does not send unfiltered traffic to the preview pod. This is not true for a Service with `publishNotReadyAddresses: true`. Use `mirrord preview status -n staging` to see the real state. Without `-n`, the command looks only in the namespace of the kubeconfig context.
-- **Timeouts and cancels.** GitLab does not run `after_script` when a job times out, and it runs `after_script` in a new container when you cancel a job. In both cases `mirrord ci stop` does not stop the session. The runner removes the job container, and the operator ends the session within about 30 seconds.
-- **Several services.** For more than one service in a merge request, use the same key for all of them. `mirrord preview up` and `mirrord preview down` start and stop all services of a `mirrord-up.yaml`. See [Previewing Several Services](../preview-environments.md#previewing-several-services).
+- **Timeouts and cancels.** By default, GitLab does not run `after_script` when a job times out. When you cancel a job, `after_script` can run without the mirrord binary or the session files, depending on the executor. In these cases `mirrord ci stop` does not stop the session. The runner removes the job container, and the operator ends the session within about 30 seconds.
+- **Several services.** For more than one service in a merge request, use the same key for all of them. `mirrord preview up` and `mirrord preview down` start and stop all services of a `mirrord-up.yaml`. They need CLI `3.279.0` or later. Give them `-k "$BRANCH_KEY"`. Without `-k`, they make the key from the Git branch, and a GitLab job checks out a detached HEAD. See [Previewing Several Services](../preview-environments.md#previewing-several-services).
 
 ## Troubleshooting
 
@@ -519,7 +519,7 @@ Yes, for flow 1. Without the operator, `mirrord ci start` needs no API key. The 
 
 ### Do GitLab CI jobs that use mirrord take user seats?
 
-No, when you use the CI API key. Sessions that start with `MIRRORD_CI_API_KEY` are machine sessions. They count toward the concurrent machine sessions of your plan, not toward seats. `mirrord preview start` does not use the CI API key. It uses the identity of the kubeconfig, and the operator counts the preview as a preview environment session, not as a seat.
+No, when you use the CI API key. Sessions that start with `MIRRORD_CI_API_KEY` are machine sessions. They count toward the concurrent machine sessions of your plan, not toward seats. `mirrord preview start` does not use the CI API key. It uses the identity of the kubeconfig. The operator counts each preview toward the concurrent machine sessions of your plan, together with the CI sessions. A preview does not take a seat.
 
 ### How do I stop a mirrord preview environment when a GitLab merge request is merged?
 
