@@ -97,6 +97,7 @@ pub fn lingering_sessions(targets: &[(String, Option<String>)]) -> Vec<String> {
     };
     let Ok(output) = resolve_command(&binary)
         .args(["operator", "status"])
+        .env(crate::STARTED_BY_TUI_ENV, "true")
         .stdin(Stdio::null())
         .output()
     else {
@@ -165,6 +166,7 @@ pub fn kill_sessions(sessions: &[String]) -> anyhow::Result<()> {
     for args in commands {
         let status = resolve_command(&binary)
             .args(&args)
+            .env(crate::STARTED_BY_TUI_ENV, "true")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -242,6 +244,7 @@ impl Launch {
             .arg("-f")
             .arg(&config_path)
             .env("MIRRORD_PROGRESS_MODE", "simple")
+            .env(crate::STARTED_BY_TUI_ENV, "true")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

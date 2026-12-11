@@ -5,7 +5,8 @@
 `mirrord-mcp` is the MCP server behind `mirrord mcp`, which exposes mirrord to AI agents over stdio.
 
 Tools are registered in the `tools` module and must be answered offline, from what is compiled into the binary. Usage
-is reported through `mirrord-analytics`, and every new tool needs a variant in the `McpTool` telemetry enum.
+is reported through `mirrord-analytics`. Each tool call is reported with the tool's name, so a new tool needs no
+telemetry code.
 
 The docs and skills it answers from are `docs/docs` and `skills/skills` at the repository root, which `:corpus` in
 `BUILD.bazel` packs into the binary, so a build serves those of the checkout it is built from. Change them there.

@@ -268,8 +268,9 @@ use std::{ffi::CString, os::unix::ffi::OsStrExt};
 #[cfg(target_os = "macos")]
 use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use clap_complete::generate;
+use command_telemetry::CommandReport;
 use config::*;
 use connection::create_and_connect;
 use container::{container_command, container_ext_command};
@@ -340,6 +341,7 @@ use winapi as _;
 mod attach;
 mod browser;
 mod ci;
+mod command_telemetry;
 mod config;
 mod connection;
 mod connector;
@@ -763,6 +765,8 @@ async fn run_process_with_mirrord<P: Progress>(
             if layer_ready.is_none() {
                 progress.success(Some(SESSION_READY_MESSAGE));
             }
+
+            command_telemetry::wait_for_sender_detach();
 
             // The execve hook is not yet active and does not hijack this call.
             let errno = nix::unistd::execve(&path, args.as_slice(), env.as_slice())
@@ -1258,6 +1262,14 @@ fn main() -> miette::Result<()> {
     #[cfg(target_os = "windows")]
     mirrord_utils_win::diagnostics::stack::report_stack_overflows();
 
+    #[cfg(unix)]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == command_telemetry::REPORT_COMMAND)
+    {
+        command_telemetry::sender::run();
+    }
+
     rustls::crypto::CryptoProvider::install_default(rustls::crypto::aws_lc_rs::default_provider())
         .expect("Failed to install crypto provider");
 
@@ -1274,7 +1286,16 @@ fn main() -> miette::Result<()> {
         return result;
     }
 
-    let cli = Cli::parse();
+    let (cli, command_report) = {
+        let mut cli_definition = Cli::command();
+        let mut matches = cli_definition.get_matches_mut();
+        // Before `from_arg_matches_mut`, which takes the values out of `matches`.
+        let command_report = CommandReport::from_matches(&cli_definition, &matches);
+        let cli = Cli::from_arg_matches_mut(&mut matches)
+            .unwrap_or_else(|error| error.format(&mut cli_definition).exit());
+
+        (cli, command_report)
+    };
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1294,6 +1315,10 @@ fn main() -> miette::Result<()> {
             .await
             .inspect_err(|fail| trace!(?fail, "Failed initializing `UserData`!"))
             .unwrap_or_default();
+        if let Some(command_report) = command_report {
+            command_report.queue(user_data.machine_id(), watch.clone());
+        }
+
         match cli.commands {
             Commands::Exec(args) => {
                 if ci_api_key_available()?.is_some() {
@@ -1396,6 +1421,7 @@ fn main() -> miette::Result<()> {
                 .await?;
 
                 if exit_code != 0 {
+                    command_telemetry::wait_for_queued_report();
                     std::process::exit(exit_code);
                 }
             }),
@@ -1480,6 +1506,8 @@ fn main() -> miette::Result<()> {
 
         Ok(())
     });
+
+    command_telemetry::wait_for_queued_report();
 
     rt.block_on(async move {
         tokio::time::timeout(Duration::from_secs(10), signal.drain())

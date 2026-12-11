@@ -61,11 +61,8 @@ mod wizard;
 
 const MAX_EVENTS_PER_SESSION: usize = 500;
 
-pub(crate) use daemon::{DaemonClient, ensure_daemon, ui_stop};
-use daemon::{
-    MIRRORD_SERVER_PORT_ENV_NAME, ServerDetails, TOKEN_HEADER_NAME, stop_daemon, ui_run_server,
-    ui_start,
-};
+pub(crate) use daemon::{DaemonClient, MIRRORD_SERVER_PORT_ENV_NAME, ensure_daemon, ui_stop};
+use daemon::{ServerDetails, TOKEN_HEADER_NAME, stop_daemon, ui_run_server, ui_start};
 
 #[derive(Debug, Error, Diagnostic)]
 pub enum UiCliError {
@@ -207,11 +204,15 @@ pub async fn ui_command(
     // Inherited by the daemon, which reads its baggage and certificate setting from the
     // environment.
     if let Some(config_file) = &config_file {
+        // The telemetry thread reads the environment, which changes below.
+        #[cfg(not(target_os = "windows"))]
+        crate::command_telemetry::wait_for_sender_detach();
+
         let mut context =
             ConfigContext::default().override_env(LayerConfig::FILE_PATH_ENV, config_file);
         let config = LayerConfig::resolve(&mut context)?;
         if let Some(baggage) = config.baggage {
-            // SAFETY: single-threaded at this point, before the daemon is spawned.
+            // SAFETY: the telemetry thread was waited for above.
             unsafe { env::set_var("MIRRORD_BAGGAGE", baggage) };
         }
         if config.accept_invalid_certificates == Some(true) {
