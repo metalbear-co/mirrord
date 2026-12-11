@@ -308,6 +308,11 @@ where
 /// # Safety
 ///
 /// As [`nix::unistd::fork`]: the calling process must have a single thread.
+///
+/// Also needs glibc 2.25 or later. Older glibc caches the process's PID in the thread, refreshes
+/// it only in its own `fork`, and `raise` reads it there, so `abort` in a worker forked this way,
+/// where Rust's allocation failure ends, would send `SIGABRT` to the service. The agent's binary
+/// needs glibc 2.30, so it doesn't load on an older one.
 unsafe fn clone_with_pidfd(flags: libc::c_int) -> io::Result<Option<OwnedFd>> {
     let flags = libc::c_ulong::try_from(flags | libc::CLONE_PIDFD).unwrap_or_default();
     let mut pidfd: libc::c_int = -1;
