@@ -66,7 +66,10 @@ use yamlpath::{Document, route};
 pub use workloads::{OperatorTargets, WorkloadSource};
 
 pub use crate::output::{OutputFormat, Printer, SESSION_OUTPUT_ENV, SESSION_OUTPUT_JSON};
-use crate::{kube_context::UpKubeContext, workloads::Lister};
+use crate::{
+    kube_context::UpKubeContext,
+    workloads::{KubeConnection, Lister},
+};
 
 mod config;
 mod init;
@@ -677,8 +680,10 @@ enum Resolution {
 /// When no workload matches, [`Resolution::Prompt`] has a wizard let the user
 /// pick a different namespace and workload, or exit. Otherwise that fails.
 ///
-/// With [`WorkloadSource::Kubeconfig`], the kube context the user specified via `--context`,
-/// `config.services.*.context` or `config.common.context` picks the cluster to look in. With
+/// With [`WorkloadSource::Kubeconfig`], each service is looked up the way its session connects
+/// (see [`KubeConnection::of_service`]): the kube context from `--context`,
+/// `config.services.*.context` or `config.common.context`, and the kubeconfig and certificate
+/// setting of `common` and the environment, all overridden by the service's `config_patch`. With
 /// [`WorkloadSource::Operator`], the operator lists the targets and contexts are not used.
 async fn resolve_unresolved_workloads(
     up_config: &UpConfig,
@@ -697,49 +702,44 @@ async fn resolve_unresolved_workloads(
         return Ok(HashMap::new());
     }
 
+    // Kubeconfig clients, keyed by the connection each was built from, shared by the services
+    // whose connections are equal.
     let mut clients = HashMap::new();
     // What `common` and the environment set, which a service's `config_patch` can override.
-    let common_accept_invalid_certificates = match source {
-        WorkloadSource::Operator(_) => {
-            up_config
-                .common_layer_config(&mut ConfigContext::default())?
-                .accept_invalid_certificates
-        }
-        WorkloadSource::Kubeconfig => None,
-    };
+    let base = up_config.common_layer_config(&mut ConfigContext::default())?;
 
     let mut map = HashMap::new();
     for unresolved_target in unresolved {
+        // The way the service's session reaches the cluster, so a setting in its `config_patch`
+        // holds for the lookup that has to succeed first.
+        let connection = KubeConnection::of_service(
+            &base,
+            up_context
+                .clone()
+                .get_context(unresolved_target.kube_context.clone()),
+            up_config
+                .services
+                .get(&unresolved_target.workload_name)
+                .and_then(|service| service.config_patch.as_ref()),
+        );
         let (lister, kube_context) = match source {
-            // Looked up the way the service's session reaches the operator, so a certificate
-            // setting in its `config_patch` holds for the lookup that has to succeed first.
-            WorkloadSource::Operator(targets) => {
-                let accept_invalid_certificates = up_config
-                    .services
-                    .get(&unresolved_target.workload_name)
-                    .map_or(common_accept_invalid_certificates, |service| {
-                        service.accept_invalid_certificates(common_accept_invalid_certificates)
-                    });
-                (
-                    Lister::Operator(
-                        targets.as_ref(),
-                        accept_invalid_certificates.unwrap_or(false),
-                    ),
-                    None,
-                )
-            }
+            WorkloadSource::Operator(targets) => (
+                Lister::Operator(
+                    targets.as_ref(),
+                    connection.accept_invalid_certificates.unwrap_or(false),
+                ),
+                None,
+            ),
             WorkloadSource::Kubeconfig => {
-                let kube_context = up_context
-                    .clone()
-                    .get_context(unresolved_target.kube_context.clone());
-                let client = match clients.entry(kube_context.clone()) {
+                let kube_context = connection.kube_context.clone();
+                let client = match clients.entry(connection) {
                     Entry::Occupied(client) => client.into_mut(),
                     Entry::Vacant(vacant_entry) => {
-                        // create the client we need and add it to the HashMap
+                        let connection = vacant_entry.key();
                         let kube_config = create_kube_config(
-                            up_config.common.accept_invalid_certificates,
-                            None::<&str>,
-                            kube_context.as_deref().map(Into::into),
+                            connection.accept_invalid_certificates,
+                            connection.kubeconfig.as_deref(),
+                            connection.kube_context.clone(),
                         )
                         .await?;
                         let client =
