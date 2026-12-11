@@ -30,7 +30,7 @@
 //! process's piped stderr only once `CreateProcess` returns (Python's `communicate()`, for one)
 //! leaves a write there blocked on a full pipe, and the child stalls until mirrord's injection
 //! timeout. So trace events, notices, panic messages and crash stubs all go to the layer log (see
-//! `utils_win::layer_log`), and the CLI shows the user what they asked for.
+//! `mirrord_utils_win::layer_log`), and the CLI shows the user what they asked for.
 //!
 //! The unix layer has no `DllMain` and no thread-attach callbacks, and nothing waits on its load,
 //! so these calls stay available there, and it keeps its stderr sink; code shared by both layers
@@ -73,7 +73,7 @@ use {
         layer::{Context, Filter},
         registry::LookupSpan,
     },
-    utils_win::layer_log::{self, LaunchIdentity, LogName, Relay},
+    mirrord_utils_win::layer_log::{self, LaunchIdentity, LogName, Relay},
     winapi::um::processthreadsapi::GetCurrentThreadId,
 };
 #[cfg(not(windows))]
@@ -90,9 +90,9 @@ pub const MIRRORD_LAYER_LOG_PATH: &str = "MIRRORD_LAYER_LOG_PATH";
 
 /// The prefix of every layer log file name.
 ///
-/// The Windows layer names its file with `utils_win::layer_log::LogName`, under the same prefix:
-/// the crash monitor opens a registered log only under a name of that shape, see
-/// `utils_win::diagnostics::monitor::is_log_name`. A test checks the two prefixes match.
+/// The Windows layer names its file with `mirrord_utils_win::layer_log::LogName`, under the same
+/// prefix: the crash monitor opens a registered log only under a name of that shape, see
+/// `mirrord_utils_win::diagnostics::monitor::is_log_name`. A test checks the two prefixes match.
 #[cfg(any(not(windows), test))]
 const LOG_FILE_PREFIX: &str = "mirrord-layer_";
 
@@ -175,7 +175,7 @@ mod windows_support {
         }
     }
 
-    /// Writes to this process's layer log, see `utils_win::layer_log`.
+    /// Writes to this process's layer log, see `mirrord_utils_win::layer_log`.
     ///
     /// The log is the layer's only output on Windows. Each event reaches it in one write, so lines
     /// from different threads never interleave. A write that fails is counted and kept in memory
@@ -680,7 +680,7 @@ fn install_sinks() {
 }
 
 /// Opens this process's layer log, once, and makes it the process's one output (see
-/// `utils_win::layer_log`).
+/// `mirrord_utils_win::layer_log`).
 ///
 /// The folder is `MIRRORD_LAYER_LOG_PATH`, else `%TEMP%\mirrord\unsessioned`, so a process started
 /// outside a session keeps its lines too. With neither writable the lines stay in memory, and a
@@ -952,19 +952,21 @@ fn quiet_filter(
     (filter, rejected)
 }
 
-/// Whether a directive that parsed sets the level of mirrord's own targets: a bare level such as
-/// `debug`, which applies to every target, or a target that is `mirrord`, a prefix of it, or
-/// starts with it (targets match by prefix, so `mirrord` covers `mirrord_layer_win`).
+/// Whether a directive that parsed sets the level of all of mirrord's own targets: a bare level
+/// such as `debug`, which applies to every target, or `mirrord` itself, or a prefix of it (targets
+/// match by prefix, so `mirrord` covers `mirrord_layer_win`).
 ///
-/// A directive for spans only, such as `[connect_detour]=trace`, names no target, and sets no
-/// level outside its spans.
+/// A longer target, such as `mirrord_utils_win::diagnostics::monitor::server`, is more specific
+/// than the default, so it applies there and the default still covers the rest. A directive for
+/// spans only, such as `[connect_detour]=trace`, names no target, and sets no level outside its
+/// spans.
 fn sets_level_of_mirrord_targets(directive: &str) -> bool {
     if !directive.contains(['[', '=']) && directive.parse::<LevelFilter>().is_ok() {
         return true;
     }
 
     let target = directive.split(['[', '=']).next().unwrap_or_default();
-    !target.is_empty() && (target.starts_with("mirrord") || "mirrord".starts_with(target))
+    !target.is_empty() && "mirrord".starts_with(target)
 }
 
 /// Opens a log file named after this process in `log_dir`, truncating any it replaces.
@@ -1071,7 +1073,10 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_crash_monitor_accepts_the_log_file_name() {
-        assert_eq!(LOG_FILE_PREFIX, utils_win::diagnostics::monitor::LOG_PREFIX);
+        assert_eq!(
+            LOG_FILE_PREFIX,
+            mirrord_utils_win::diagnostics::monitor::LOG_PREFIX
+        );
 
         let name = LogName::for_this_process(LaunchIdentity::from_values(
             Some("00000000075bcd15"),
@@ -1079,7 +1084,7 @@ mod tests {
         ))
         .to_string();
         assert!(
-            utils_win::diagnostics::monitor::is_log_name(&name),
+            mirrord_utils_win::diagnostics::monitor::is_log_name(&name),
             "{name} is refused by the crash monitor"
         );
     }
@@ -1259,15 +1264,19 @@ mod tests {
     #[rstest]
     // Unset: the default alone.
     #[case::unset(None, &["mirrord=info"])]
-    // Another library's targets: added, and mirrord keeps its lines.
+    // Another library's targets, and one module of mirrord's: added, and mirrord keeps its lines.
     #[case::other_targets(
-        Some("kube_client::client::builder=debug,utils_win::diagnostics::monitor::server=debug"),
-        &["mirrord=info", "kube_client::client::builder=debug", "utils_win::diagnostics::monitor::server=debug"]
+        Some("kube_client::client::builder=debug,mirrord_utils_win::diagnostics::monitor::server=debug"),
+        &["mirrord=info", "kube_client::client::builder=debug", "mirrord_utils_win::diagnostics::monitor::server=debug"]
     )]
     // mirrord's own target: replaces the default.
     #[case::mirrord_target(Some("mirrord=trace"), &["mirrord=trace"])]
-    // A crate of mirrord's, matched by prefix: replaces the default too.
-    #[case::a_mirrord_crate(Some("mirrord_layer_win=debug"), &["mirrord_layer_win=debug"])]
+    // One of mirrord's crates: it applies there, being more specific, and the default stays for the
+    // rest.
+    #[case::a_mirrord_crate(
+        Some("mirrord_layer_win=debug"),
+        &["mirrord=info", "mirrord_layer_win=debug"]
+    )]
     // A level for every target: replaces the default.
     #[case::every_target(Some("warn"), &["warn"])]
     // Spans only: no target's level changes outside them, so the default stays.

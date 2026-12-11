@@ -12,7 +12,7 @@ use mirrord_layer_lib::{
 };
 use mirrord_progress::Progress;
 use stork::{LoaderState, OwnedTarget};
-use utils_win::layer_log::{LogName, unsessioned_directory};
+use mirrord_utils_win::layer_log::{LogName, unsessioned_directory};
 
 use crate::{CliResult, config::AttachArgs, error::CliError, extract::extract_library};
 

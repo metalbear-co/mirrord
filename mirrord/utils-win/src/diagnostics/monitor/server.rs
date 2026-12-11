@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use str_win::string_to_u16_buffer;
+use mirrord_str_win::string_to_u16_buffer;
 use winapi::{
     shared::{
         minwindef::{BOOL, DWORD, FALSE, TRUE},
@@ -1383,7 +1383,7 @@ enum RelayDrain {
 /// Waits until no relay is reading layer logs in `directory`, or `deadline` has passed.
 ///
 /// The launching CLI shows the user the layer's lines from its log files, and drains them once
-/// the program exits (see `utils_win::layer_log::relay_marker_name`). A folder removed before
+/// the program exits (see `crate::layer_log::relay_marker_name`). A folder removed before
 /// that would lose the last lines, the final error among them. A CLI that ended abruptly leaves
 /// its marker, and its folder is then kept rather than removed. See #5503.
 fn wait_for_relay_drain(directory: &Path, deadline: Duration) -> RelayDrain {

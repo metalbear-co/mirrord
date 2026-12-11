@@ -1,6 +1,6 @@
 //! Shows the user the Windows layer's lines.
 //!
-//! The Windows layer never writes to its process's stdout or stderr (see `utils_win::layer_log`):
+//! The Windows layer never writes to its process's stdout or stderr (see `mirrord_utils_win::layer_log`):
 //! each hooked process writes its own log file. This module is the other half. A thread in the
 //! launching CLI (`mirrord exec`, `mirrord pitm`) follows the session's log files and passes their
 //! lines on to the CLI's stderr: notices always, and every other line only from a file whose layer
@@ -30,7 +30,7 @@ use std::{
 use mirrord_layer_lib::{
     logging::MIRRORD_LAYER_LOG_PATH, process::windows::environment::WindowsEnv,
 };
-use utils_win::layer_log::{
+use mirrord_utils_win::layer_log::{
     HEADER_LEVEL, LogLine, LogName, MIRRORD_LAYER_SESSION_ID, NOTICE_LEVEL, Relay, SessionId,
     relay_marker_name, unsessioned_directory,
 };
@@ -284,7 +284,7 @@ mod tests {
     use std::fs::OpenOptions;
 
     use rstest::rstest;
-    use utils_win::layer_log::{LaunchIdentity, format_header, format_notice};
+    use mirrord_utils_win::layer_log::{LaunchIdentity, format_header, format_notice};
 
     use super::*;
 
