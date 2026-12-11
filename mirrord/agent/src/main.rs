@@ -60,7 +60,7 @@ mod workload_companion;
 #[cfg(target_os = "linux")]
 fn main() -> ExitCode {
     let args = cli::parse_args();
-    if entrypoint::serves_clients(&args) || args.mode.is_workload_companion() {
+    if entrypoint::runs_jq_filters(&args) {
         http::filter::start_jq_sandbox();
     }
 

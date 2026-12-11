@@ -22,7 +22,8 @@ use tracing::Level;
 /// hostile filter can exhaust without taking the agent down. Holds why it could not be started
 /// instead, so that only those filters fail.
 ///
-/// Set by [`start_jq_sandbox`], and never in a process that serves no clients.
+/// Set by [`start_jq_sandbox`], only in a process for which
+/// [`runs_jq_filters`](crate::entrypoint::runs_jq_filters) holds.
 static JQ_SANDBOX: OnceLock<Result<Sandbox, Arc<io::Error>>> = OnceLock::new();
 
 /// 16MiB heap memory of one jq worker. Small enough that both workers at their limit leave the agent

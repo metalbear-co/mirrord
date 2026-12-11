@@ -1052,8 +1052,6 @@ async fn check_leftover_rules(
 /// starts background tasks and listens for client connections.
 #[tracing::instrument(level = Level::TRACE, ret, err)]
 async fn start_agent(args: Args) -> AgentResult<()> {
-    crate::http::filter::warn_if_jq_sandbox_failed();
-
     let listener = {
         // Prefer a dual-stack IPv6 socket so both IPv4 and IPv6 clients can connect.
         // If anything in that setup fails (e.g. IPv6 is disabled in the cluster),
@@ -1434,7 +1432,6 @@ async fn start_control_plane(
 /// `sessions-manager <-> workload companion <-> remote layer`
 #[tracing::instrument(level = Level::TRACE, ret, err)]
 async fn start_agent_workload_companion(args: Args) -> AgentResult<()> {
-    crate::http::filter::warn_if_jq_sandbox_failed();
     let mut state = State::new(&args).await?;
     let cancellation_token = CancellationToken::new();
 
@@ -1753,6 +1750,12 @@ pub fn serves_clients(args: &Args) -> bool {
     args.mode.is_targetless() || std::env::var(CHILD_PROCESS_ENV).is_ok()
 }
 
+/// Whether this process runs clients' `header_jq` filters, so needs the jq sandbox: the one that
+/// runs [`start_agent`], or [`start_agent_workload_companion`].
+pub fn runs_jq_filters(args: &Args) -> bool {
+    serves_clients(args) || args.mode.is_workload_companion()
+}
+
 /// mirrord-agent entrypoint.
 ///
 /// Installs a default [`CryptoProvider`](rustls::crypto::CryptoProvider) and initializes tracing.
@@ -1811,6 +1814,7 @@ pub async fn main(args: Args) -> AgentResult<()> {
         "main -> Initializing mirrord-agent, version {}.",
         env!("CARGO_PKG_VERSION")
     );
+    crate::http::filter::warn_if_jq_sandbox_failed();
 
     if serves_clients(&args) {
         start_agent(args).await
