@@ -351,7 +351,7 @@ mod tests {
             ..Default::default()
         })
         .expect("the default configuration has no patterns");
-        let file = str_win::path_to_unix_path(nt_path).expect("the test paths are rooted");
+        let file = mirrord_str_win::path_to_unix_path(nt_path).expect("the test paths are rooted");
         let with_drive = file.with_drive();
 
         filter.check(PatternPath {
