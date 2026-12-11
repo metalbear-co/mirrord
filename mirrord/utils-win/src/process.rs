@@ -2,14 +2,19 @@
 
 use std::{
     env,
-    os::windows::io::{AsRawHandle, BorrowedHandle},
+    ffi::OsString,
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, BorrowedHandle},
+    },
     path::Path,
 };
 
 use mirrord_str_win::{string_to_u16_buffer, u16_buffer_to_string};
+use phnt::ext::NtCurrentTeb;
 use winapi::{
     shared::{
-        minwindef::{DWORD, FALSE},
+        minwindef::{DWORD, FALSE, MAX_PATH},
         ntdef::HANDLE,
         winerror::ERROR_INSUFFICIENT_BUFFER,
     },
@@ -72,6 +77,67 @@ pub fn load_system_library(name: &str) {
             LOAD_LIBRARY_SEARCH_SYSTEM32,
         )
     };
+}
+
+/// Whether `GetTempPathW` would never return in this process.
+///
+/// Works around a Windows bug, seen in `KERNELBASE.dll` 10.0.26100. `GetTempPathW` reads the
+/// first of `TMP`, `TEMP` and `USERPROFILE` that is set.
+///
+/// When that value is over `MAX_PATH` characters and the process has long paths enabled, it
+/// retries with a buffer of exactly the value's length. That leaves no room for the terminating
+/// null, so it retries forever: a `TEMP` of 260 characters is used, one of 261 spins.
+///
+/// `GetTempPath2W` and `std::env::temp_dir` call it, and so does `dbghelp`'s `DllMain`, under the
+/// loader lock. A process without long paths falls back to the next variable instead.
+pub fn temp_path_query_spins() -> bool {
+    // `GetTempPathW` asks `RtlAreLongPathsEnabled`, which only reads this PEB bit. The function
+    // itself can't be linked: the SDK's `ntdll.lib` doesn't export it.
+    let long_path_aware = unsafe {
+        NtCurrentTeb()
+            .as_ref()
+            .and_then(|teb| teb.ProcessEnvironmentBlock.as_ref())
+            .is_some_and(|peb| {
+                peb.__bindgen_anon_1
+                    .__bindgen_anon_1
+                    .IsLongPathAwareProcess()
+                    != 0
+            })
+    };
+    let long_paths = if long_path_aware {
+        LongPaths::Enabled
+    } else {
+        LongPaths::Disabled
+    };
+    temp_path_query_spins_with(long_paths, env::var_os)
+}
+
+/// Whether the process has long paths enabled: `LongPathsEnabled` is set on the machine, and the
+/// executable's manifest says `longPathAware`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LongPaths {
+    Enabled,
+    Disabled,
+}
+
+/// The variables `GetTempPathW` reads, in its order.
+const TEMP_PATH_VARIABLES: [&str; 3] = ["TMP", "TEMP", "USERPROFILE"];
+
+/// [`temp_path_query_spins`], with the process's state passed in.
+///
+/// # Arguments
+///
+/// * `long_paths` - whether the process has long paths enabled.
+/// * `variable` - reads an environment variable.
+fn temp_path_query_spins_with(
+    long_paths: LongPaths,
+    variable: impl Fn(&'static str) -> Option<OsString>,
+) -> bool {
+    long_paths == LongPaths::Enabled
+        && TEMP_PATH_VARIABLES
+            .into_iter()
+            .find_map(variable)
+            .is_some_and(|value| value.encode_wide().count() > MAX_PATH)
 }
 
 /// A snapshot of a process's liveness and identity.
@@ -357,7 +423,97 @@ fn integrity_label(rid: DWORD) -> &'static str {
 mod tests {
     use std::{fs, os::windows::io::AsHandle, process::Stdio};
 
+    use rstest::rstest;
+
     use super::*;
+
+    /// What `GetTempPathW` does with the environment of a case.
+    #[derive(Debug, PartialEq, Eq)]
+    enum TempPathQuery {
+        Returns,
+        Spins,
+    }
+
+    /// A value `GetTempPathW` reads without trouble.
+    const SHORT: usize = 20;
+    /// A value well past `MAX_PATH`, like the `TEMP` of 270 characters the bug was seen with.
+    const LONG: usize = MAX_PATH + 10;
+
+    /// The first of `TMP`, `TEMP` and `USERPROFILE` that is set decides, and only a value over
+    /// `MAX_PATH` in a process with long paths spins. Lengths are in characters; `None` is unset.
+    #[rstest]
+    // The longest value `GetTempPathW` still fits in its first buffer.
+    #[case::tmp_at_max_path(Some(MAX_PATH), None, None, LongPaths::Enabled, TempPathQuery::Returns)]
+    // One character more: where the Windows bug starts.
+    #[case::tmp_past_max_path(
+        Some(MAX_PATH + 1),
+        None,
+        None,
+        LongPaths::Enabled,
+        TempPathQuery::Spins
+    )]
+    // With no `TMP`, `TEMP` is the one read.
+    #[case::temp_past_max_path_without_tmp(
+        None,
+        Some(LONG),
+        None,
+        LongPaths::Enabled,
+        TempPathQuery::Spins
+    )]
+    // With neither, `USERPROFILE` is, and spins the same way.
+    #[case::user_profile_past_max_path_alone(
+        None,
+        None,
+        Some(LONG),
+        LongPaths::Enabled,
+        TempPathQuery::Spins
+    )]
+    // A short `TMP` is used, so the long `TEMP` behind it is never read.
+    #[case::short_tmp_before_long_temp(
+        Some(SHORT),
+        Some(LONG),
+        None,
+        LongPaths::Enabled,
+        TempPathQuery::Returns
+    )]
+    // Without long paths, Windows skips a long value and falls back to the next one.
+    #[case::no_long_paths(
+        Some(LONG),
+        Some(LONG),
+        None,
+        LongPaths::Disabled,
+        TempPathQuery::Returns
+    )]
+    // Nothing to read: Windows falls back to its own directory.
+    #[case::nothing_set(None, None, None, LongPaths::Enabled, TempPathQuery::Returns)]
+    fn the_temp_path_query_spins_only_past_max_path_with_long_paths(
+        #[case] tmp: Option<usize>,
+        #[case] temp: Option<usize>,
+        #[case] user_profile: Option<usize>,
+        #[case] long_paths: LongPaths,
+        #[case] expected: TempPathQuery,
+    ) {
+        let variable = |name: &str| {
+            let length = match name {
+                "TMP" => tmp,
+                "TEMP" => temp,
+                "USERPROFILE" => user_profile,
+                _ => None,
+            }?;
+            Some(OsString::from("t".repeat(length)))
+        };
+
+        let query = if temp_path_query_spins_with(long_paths, variable) {
+            TempPathQuery::Spins
+        } else {
+            TempPathQuery::Returns
+        };
+
+        assert_eq!(
+            query, expected,
+            "the decision must match what GetTempPathW does with this environment"
+        );
+    }
 
     /// An image path longer than the first buffer, which long paths allow, is still read.
     #[test]
