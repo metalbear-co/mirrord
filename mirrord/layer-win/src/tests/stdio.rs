@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use mirrord_layer_lib::logging::{MIRRORD_LAYER_LOG_PATH, init_tracing_sinks, report_notice};
-use utils_win::layer_log::{
+use mirrord_utils_win::layer_log::{
     LaunchIdentity, LogName, MIRRORD_LAYER_LAUNCH_ID, MIRRORD_LAYER_SESSION_ID,
 };
 
