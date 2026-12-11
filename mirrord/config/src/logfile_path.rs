@@ -59,8 +59,8 @@ impl LogSource for Extproxy {
 /// 3. Otherwise, assume it points to a file.
 ///
 /// During generation ([`MirrordConfig::generate_config`]), the provided value is always resolved to
-/// the final file. On Windows it is also made absolute: that gives a path like `/tmp/mirrord.log`
-/// its drive, so what mirrord prints is where the file really is (`C:\tmp\mirrord.log`).
+/// the final file, as an absolute path. On Windows that gives a path like `/tmp/mirrord.log` its
+/// drive, so what mirrord prints is where the file really is (`C:\tmp\mirrord.log`).
 ///
 /// Defaults to a path in the temporary directory.
 ///
@@ -164,14 +164,11 @@ impl<S: LogSource> MirrordConfig for LogDestinationConfig<S> {
             self.path.push(S::generate_file_name());
         }
 
-        // Only on Windows, where a path without a drive lands on the working directory's.
-        if cfg!(windows) {
-            self.path =
-                std::path::absolute(&self.path).map_err(|error| ConfigError::FileAccessFailed {
-                    path: self.path.clone(),
-                    error,
-                })?;
-        }
+        self.path =
+            std::path::absolute(&self.path).map_err(|error| ConfigError::FileAccessFailed {
+                path: self.path.clone(),
+                error,
+            })?;
 
         Ok(self)
     }
@@ -236,19 +233,9 @@ mod absolute_paths {
         .path
     }
 
-    /// Outside Windows a destination stays as the user wrote it.
-    #[cfg(unix)]
-    #[test]
-    fn a_relative_destination_stays_relative_outside_windows() {
-        assert_eq!(
-            resolved("logs/intproxy.log"),
-            PathBuf::from("logs/intproxy.log")
-        );
-    }
-
-    /// On Windows a relative destination means a different file in every working directory, so it
-    /// resolves once, against the working directory of the process that reads the config.
-    #[cfg(windows)]
+    /// A relative destination means a different file in every working directory, so it resolves
+    /// once, against the working directory of the process that reads the config. On every
+    /// platform.
     #[test]
     fn a_relative_destination_resolves_against_the_working_directory() {
         assert_eq!(

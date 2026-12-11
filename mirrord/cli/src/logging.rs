@@ -496,18 +496,18 @@ mod tests {
         );
     }
 
-    /// On Windows the internal proxy's log keeps the kube client's request lines by default, next
-    /// to mirrord's `info` lines and every crate's warnings. Linux and macOS keep the old default.
+    /// The internal proxy's log keeps the kube client's request lines by default, on every
+    /// platform, next to mirrord's `info` lines and every crate's warnings.
     #[rstest]
     // What the internal proxy log always kept.
     #[case::mirrord_info(Line::MirrordInfo, Kept::Yes)]
-    // Credential time vs cluster time, on Windows only.
-    #[case::kube_requests(Line::KubeRequest, if cfg!(windows) { Kept::Yes } else { Kept::No })]
+    // Credential time vs cluster time.
+    #[case::kube_requests(Line::KubeRequest, Kept::Yes)]
     // What the internal proxy log always kept.
     #[case::other_crates_warnings(Line::OtherCrateWarning, Kept::Yes)]
     // Other crates' chatter stays out.
     #[case::other_crates_info(Line::OtherCrateInfo, Kept::No)]
-    fn the_internal_proxy_log_keeps_kube_requests_by_default_on_windows(
+    fn the_internal_proxy_log_keeps_kube_requests_by_default(
         #[case] line: Line,
         #[case] expected: Kept,
     ) {
