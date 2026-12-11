@@ -308,17 +308,26 @@ use mirrord_progress::{
 use mirrord_progress::{LineMode, messages::EXEC_RUNNING_TASK};
 use mirrord_protocol_api::client::ProtocolConnector;
 use mirrord_protocol_io::Connection;
+use mirrord_up::SESSION_OUTPUT_ENV;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use nix::errno::Errno;
 #[cfg(not(target_os = "windows"))]
 use no_layer::NoLayer;
 use operator::operator_command;
 use port_forward::{PortForwardError, PortForwarder, ReversePortForwarder};
+// Only the integration tests use this dev-dependency, but Cargo and Bazel pass it to the unit tests
+// too, where `unused_crate_dependencies` would reject it.
+#[cfg(test)]
+use mirrord_test_utils as _;
 use regex::Regex;
-// Suppressor for the `unused-extern-crate` lint: `rust_embed` is only referenced from the
-// `#[derive(Embed)]` in `ui_impl.rs` that's gated to release builds.
-#[cfg(debug_assertions)]
+// Only `standalone` builds embed files, so `unused_crate_dependencies` would reject these crates in
+// the others.
+#[cfg(not(feature = "standalone"))]
 use rust_embed as _;
+// `standalone` builds don't read runfiles. The dependency can't be optional behind the feature,
+// because rules_rs gives a crate all of its dependencies whatever its features.
+#[cfg(feature = "standalone")]
+use mirrord_runfiles as _;
 use semver::Version;
 use tracing::{error, info, trace, warn};
 use which::which;
@@ -677,9 +686,12 @@ fn compose_exec_environment(
         mirrord_progress::MIRRORD_PROGRESS_ENV,
         "off".to_owned(),
     );
+    // Only the CLI reports errors to `up`; the app must not pass this request on.
+    env.remove(SESSION_OUTPUT_ENV);
     for name in unset {
         env.remove(name);
     }
+    env.remove(ci::MIRRORD_CI_API_KEY);
     env
 }
 
@@ -1244,7 +1256,7 @@ fn main() -> miette::Result<()> {
     // Armed before anything else runs: in a debug build, parsing the arguments alone takes about
     // half a megabyte of stack.
     #[cfg(target_os = "windows")]
-    utils_win::diagnostics::stack::report_stack_overflows();
+    mirrord_utils_win::diagnostics::stack::report_stack_overflows();
 
     rustls::crypto::CryptoProvider::install_default(rustls::crypto::aws_lc_rs::default_provider())
         .expect("Failed to install crypto provider");
@@ -1554,7 +1566,6 @@ async fn prompt_outdated_version(progress: &ProgressTracker) {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(windows)]
     use std::collections::HashMap;
 
     use clap::Parser;
@@ -1562,14 +1573,16 @@ mod tests {
     use mirrord_layer_lib::process::windows::environment::WindowsEnv;
     #[cfg(windows)]
     use mirrord_progress::MIRRORD_PROGRESS_ENV;
+    #[cfg(windows)]
+    use mirrord_up::SESSION_OUTPUT_JSON;
     use rstest::rstest;
 
     #[cfg(windows)]
-    use crate::compose_exec_environment;
-    use crate::{Cli, Commands};
+    use crate::SESSION_OUTPUT_ENV;
+    use crate::{Cli, Commands, ci::MIRRORD_CI_API_KEY, compose_exec_environment, process_env};
 
-    /// On Windows an override or unset reaches an inherited variable spelled in another casing,
-    /// so the child gets one `PATH`, holding the override.
+    /// Windows matches names case-insensitively when overriding or removing them, including
+    /// the CLI's JSON error request, which the app must not inherit.
     #[cfg(windows)]
     #[test]
     fn exec_environment_matches_names_case_insensitively() {
@@ -1577,14 +1590,41 @@ mod tests {
             WindowsEnv::from_ordered_entries([
                 ("Path".to_owned(), "C:\\inherited".to_owned()),
                 ("Temp".to_owned(), "C:\\temp".to_owned()),
+                (
+                    SESSION_OUTPUT_ENV.to_owned(),
+                    SESSION_OUTPUT_JSON.to_owned(),
+                ),
             ]),
-            &HashMap::from([("PATH".to_owned(), "C:\\override".to_owned())]),
+            &HashMap::from([
+                ("PATH".to_owned(), "C:\\override".to_owned()),
+                (
+                    SESSION_OUTPUT_ENV.to_ascii_lowercase(),
+                    SESSION_OUTPUT_JSON.to_owned(),
+                ),
+            ]),
             &["TEMP".to_owned()],
         );
         assert_eq!(
             env.iter().collect::<Vec<_>>(),
-            [(MIRRORD_PROGRESS_ENV, "off"), ("PATH", "C:\\override")]
+            [(MIRRORD_PROGRESS_ENV, "off"), ("PATH", "C:\\override")],
+            "the app inherits neither unset variables nor the CLI's JSON error request",
         );
+    }
+
+    /// The user's process does not get the CI API key, also when an override sets it.
+    #[test]
+    fn exec_environment_drops_ci_api_key() {
+        let env = compose_exec_environment(
+            process_env::from_entries([
+                (MIRRORD_CI_API_KEY, "inherited".to_owned()),
+                ("KEPT", "value".to_owned()),
+            ]),
+            &HashMap::from([(MIRRORD_CI_API_KEY.to_owned(), "override".to_owned())]),
+            &[],
+        );
+
+        assert_eq!(process_env::get(&env, MIRRORD_CI_API_KEY), None);
+        assert_eq!(process_env::get(&env, "KEPT"), Some("value"));
     }
 
     /// Verifies that

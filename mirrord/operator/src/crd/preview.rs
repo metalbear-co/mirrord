@@ -15,7 +15,6 @@ use kube::{
     Api, Client, CustomResource,
     api::{Patch, PatchParams},
 };
-#[cfg(feature = "client")]
 use mirrord_config::feature::preview::PreviewLabelsConfig;
 use mirrord_config::{
     feature::{
@@ -41,7 +40,6 @@ pub use sync_config::{
 use uuid::Uuid;
 
 use super::{SessionAuthMethod, db_branching::core::ConnectionSource, session::SessionTarget};
-#[cfg(feature = "client")]
 use crate::client::connect_params::BranchDbNames;
 use crate::sync::{AppReport, PrepareReport, SidecarState};
 
@@ -681,6 +679,14 @@ pub struct PreviewSyncStatus {
     /// includes a session without `spec.idle`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_disabled: Option<String>,
+
+    /// Why the preview's pods in the other workload clusters can't get the synced code from this
+    /// pod, such as a target with `hostNetwork`, so the preview runs its pods on the Default
+    /// cluster only. Written by the operator of the Default cluster's pod of a multi-cluster
+    /// preview, and synced to the Primary with the rest of the status. `None` when nothing keeps
+    /// them from it, which includes a status that an operator older than this field wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicas_disabled: Option<String>,
 
     /// The image that the preview pod runs the app in: the session's own image, or, for a
     /// session without one, the target's image when the operator built the pod. `mirrord preview
@@ -1797,7 +1803,6 @@ impl PreviewDbBranchingConfig {
     ///
     /// [`BranchDbNames`] is unpacked field by field on purpose: a dialect added there then fails
     /// to compile here until it is carried into the preview, instead of silently going missing.
-    #[cfg(feature = "client")]
     pub fn from_db_names(branch_db_names: BranchDbNames) -> Option<Self> {
         if branch_db_names.is_empty() {
             return None;
@@ -1909,7 +1914,6 @@ pub struct PreviewLabelFilter {
 
 impl PreviewLabelFilter {
     /// Converts from the user's preview label config. Returns `None` when no filters are set.
-    #[cfg(feature = "client")]
     pub fn from_config(value: &PreviewLabelsConfig) -> Option<Self> {
         let include = value.include.clone().map(Vec::from);
         let exclude = value.exclude.clone().map(Vec::from).unwrap_or_default();

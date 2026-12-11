@@ -1,18 +1,13 @@
 use std::{borrow::Cow, fmt, sync::LazyLock};
 
 use chrono::NaiveDate;
-#[cfg(feature = "crd")]
 use chrono::{DateTime, Utc};
-#[cfg(feature = "client")]
 use http::StatusCode;
-#[cfg(feature = "crd")]
 use kube::core::response::StatusCause;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "crd")]
 use uuid::Uuid;
 
-#[cfg(feature = "crd")]
 use crate::crd::NewOperatorFeature;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -36,21 +31,18 @@ impl fmt::Display for RequiredPlan {
 
 /// Identifies known features denied by the license regardless of operator configuration, so clients
 /// can explain paid restrictions even when the features are disabled.
-#[cfg(feature = "crd")]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GatedFeature {
     pub feature: NewOperatorFeature,
     pub required_plan: RequiredPlan,
 }
 
-#[cfg(feature = "crd")]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PaidFeatureGate {
     pub feature_config_key: String,
     pub required_plan: RequiredPlan,
 }
 
-#[cfg(feature = "crd")]
 impl fmt::Display for PaidFeatureGate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -61,7 +53,6 @@ impl fmt::Display for PaidFeatureGate {
     }
 }
 
-#[cfg(feature = "crd")]
 impl PaidFeatureGate {
     /// Distinguishes license refusals from ordinary Kubernetes authorization errors.
     pub const STATUS_REASON: &'static str = "FeatureNotLicensed";
@@ -79,7 +70,6 @@ impl PaidFeatureGate {
     }
 }
 
-#[cfg(feature = "client")]
 impl PaidFeatureGate {
     /// Only the structured operator contract identifies a license refusal. Ordinary Kubernetes
     /// authorization errors and legacy reason-only responses keep their original diagnostics.
@@ -123,7 +113,6 @@ impl PaidFeatureGate {
 
 /// Reporting carries no resource authority or caller-supplied license/user attribution. The
 /// event identity survives transport retries so downstream stores can absorb replays.
-#[cfg(feature = "crd")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FeatureGateHitRequest {
     pub event_id: Uuid,

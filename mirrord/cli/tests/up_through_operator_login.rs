@@ -40,12 +40,6 @@ use tokio::{net::TcpListener, time::timeout};
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
 
-/// One service with no `target.path`, so `mirrord up` has to look its workload up.
-const MISSING_TARGET: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/testdata/up-missing-target.yaml"
-);
-
 const TOKEN: &str = "e2e-login-token";
 
 /// The path the operator serves its target listing on for namespace `default`, the namespace a
@@ -233,7 +227,9 @@ fn save_login(home: &Path, url: &str, expires_in: TimeDelta) {
 /// kubeconfig that does not exist, without a terminal, as an IDE runs it, with [`BAGGAGE`] in its
 /// environment. The local UI is left on, so a run under a login shows that it skips it.
 async fn up_without_a_kubeconfig(home: &Path) -> Output {
-    up_file_without_a_kubeconfig(home, Path::new(MISSING_TARGET), &[]).await
+    // One service with no `target.path`, so `mirrord up` has to look its workload up.
+    let missing_target = mirrord_runfiles::runfile("cli/tests/testdata/up-missing-target.yaml");
+    up_file_without_a_kubeconfig(home, &missing_target, &[]).await
 }
 
 /// [`up_without_a_kubeconfig`] on the up file at `up_file`, with `envs` added.
@@ -242,7 +238,7 @@ async fn up_file_without_a_kubeconfig(
     up_file: &Path,
     envs: &[(&str, &str)],
 ) -> Output {
-    let mut command = resolve_tokio_command(env!("CARGO_BIN_EXE_mirrord"));
+    let mut command = resolve_tokio_command(mirrord_runfiles::runfile_program("cli/mirrord"));
     command
         .current_dir(home)
         // The home directory the CLI reads `~/.mirrord/auth.json` from: `HOME` on Unix,
