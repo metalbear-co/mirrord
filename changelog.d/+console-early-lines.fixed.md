@@ -1,0 +1,1 @@
+On Windows, `mirrord-console` gets each process's layer logs from the start, the layer's configuration and hook setup included, and shows the time each line was logged. Older consoles and layers keep working with newer ones.
