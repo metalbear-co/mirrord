@@ -37,7 +37,7 @@ const JQ_WORKER_MEMORY: NonZeroU64 = NonZeroU64::new(16 << 20).unwrap();
 /// built. See [`Sandbox::new`].
 pub fn start_jq_sandbox() {
     let config = Config {
-        wall_time: *JQ_TIME_LIMIT,
+        wall_time: *HEADER_JQ_TIME_LIMIT,
         memory: JQ_WORKER_MEMORY,
         ..Config::default()
     };
@@ -45,7 +45,7 @@ pub fn start_jq_sandbox() {
 }
 
 /// `agent.jaq_time_limit`: how long a [`HttpFilter::HeaderJq`] filter may take on one request.
-static JQ_TIME_LIMIT: LazyLock<Duration> = LazyLock::new(|| {
+static HEADER_JQ_TIME_LIMIT: LazyLock<Duration> = LazyLock::new(|| {
     Duration::from_secs(JAQ_TIME_LIMIT.try_from_env().ok().flatten().unwrap_or(1))
 });
 
@@ -288,7 +288,7 @@ impl HttpFilter {
                     }
                     false
                 };
-                let time_limit = *JQ_TIME_LIMIT;
+                let time_limit = *HEADER_JQ_TIME_LIMIT;
                 // Dropping an evaluation that is still running kills its worker.
                 match tokio::time::timeout(time_limit, any_header_matches).await {
                     Ok(matched) => matched,
