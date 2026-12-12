@@ -37,7 +37,7 @@ In flow 1, `mirrord ci start` starts the service in the runner. It connects the 
 
 ## Cluster access
 
-The CI job needs a kubeconfig. Do not give it cluster-admin credentials. The operator Helm chart includes the `mirrord-operator-ci` ClusterRole for machine sessions such as `mirrord ci` and `mirrord preview`. See [Security](../../managing-mirrord/security.md).
+The CI job needs a kubeconfig. The operator Helm chart includes the `mirrord-operator-ci` ClusterRole for machine sessions such as `mirrord ci` and `mirrord preview`. See [Security](../../managing-mirrord/security.md).
 
 ### 1. Create a ServiceAccount and a token
 

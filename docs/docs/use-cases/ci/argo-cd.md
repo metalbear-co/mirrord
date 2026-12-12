@@ -382,7 +382,7 @@ The operator copies the preview from the live target, so the Application of a pu
 - A `PostSync` hook Job runs `mirrord preview start` after all resources of the Application are healthy.
 - A `PostDelete` hook Job runs `mirrord preview stop` after Argo CD deletes the resources of the Application. This needs Argo CD 2.11 or later.
 
-The Jobs run as the `mirrord-ci` ServiceAccount, so they need no kubeconfig and no cluster-admin access. Each new commit changes the ConfigMap, so the Application becomes OutOfSync and automated sync runs the hook again.
+The Jobs run as the `mirrord-ci` ServiceAccount, so they need no kubeconfig. Each new commit changes the ConfigMap, so the Application becomes OutOfSync and automated sync runs the hook again.
 
 ### 1. Add the preview chart to the repository
 

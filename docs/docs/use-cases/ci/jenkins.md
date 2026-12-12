@@ -41,7 +41,7 @@ Configure a GitHub webhook to Jenkins, or Jenkins finds new pull requests only w
 
 ## Cluster access
 
-The Jenkins job needs a kubeconfig, but it does not need cluster-admin credentials. The mirrord operator Helm chart includes the `mirrord-operator-ci` ClusterRole for machine sessions in CI, such as `mirrord ci` and `mirrord preview`. See [Security](../../managing-mirrord/security.md).
+The Jenkins job needs a kubeconfig. The mirrord operator Helm chart includes the `mirrord-operator-ci` ClusterRole for machine sessions in CI, such as `mirrord ci` and `mirrord preview`. See [Security](../../managing-mirrord/security.md).
 
 ### 1. Create a ServiceAccount, bind the role, and get a token
 
