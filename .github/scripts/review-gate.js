@@ -2,7 +2,8 @@
 //
 // `collect` reads the pull request through the GitHub API, `judge` turns what it read into
 // the list of reasons a human review is needed (empty means cleared), and the export posts
-// the check.
+// the check, withdraws approvals and names the commit to approve. `approve` is the
+// workflow's last step.
 'use strict'
 
 const GREPTILE = 'greptile-apps'
@@ -18,6 +19,9 @@ const BLOCKING = /alt="(P0|P1|security)"|\/badge\/(?!Low-)/
 const HARMLESS = /alt="P[23]"|\/badge\/Low-/
 // The accounts of AI tools and apps, which commits may credit as co-authors.
 const AI = /^(claude|cursoragent)$|\[bot\]$/
+// The gate approves as this app, which other workflows may use too, so its texts start with this.
+const APPROVER = 'cubby-mb[bot]'
+const PREFIX = 'Review gate:'
 
 module.exports = async ({ github, context, core }) => {
   const { owner, repo, number } = context.issue
@@ -25,6 +29,12 @@ module.exports = async ({ github, context, core }) => {
   if (pr.state !== 'open') return core.info('Not open; nothing to do.')
   if (pr.head.repo?.full_name !== pr.base.repo.full_name) return core.info('From a fork, which always needs a human review.')
 
+  // Outside the try: without this list the gate cannot withdraw an approval, so the run must fail.
+  const { node: { reviews } } = await github.graphql(
+    `query($id: ID!) { node(id: $id) { ... on PullRequest {
+      reviews(last: 100, author: "${APPROVER}", states: [APPROVED, DISMISSED]) { nodes { fullDatabaseId state body lastEditedAt commit { oid } } }
+    } } }`,
+    { id: pr.node_id })
   let reasons
   try {
     const policy = require('../review-gate.json')
@@ -33,15 +43,55 @@ module.exports = async ({ github, context, core }) => {
     reasons = [`the gate could not evaluate it: ${error.message}`]
   }
   const cleared = reasons.length === 0
-  // Neutral never blocks a merge. The title is the same for every verdict, so the check steers no
-  // reviewer; the verdict is on the details page and in the external id.
+
+  const enforce = process.env.REVIEW_GATE_MODE === 'enforce'
+  const approve = enforce && cleared
+  // Anyone with write access can edit a review's text, so an edited one counts as the gate's.
+  const own = reviews.nodes.filter(({ body, lastEditedAt }) => body.startsWith(PREFIX) || lastEditedAt)
+  const approvals = own.filter(({ state }) => state === 'APPROVED')
+  const holds = ({ commit }) => approve && commit?.oid === pr.head.sha
+  const approved = approvals.some(holds)
+  const withdrawn = approvals.filter((review) => !holds(review)).map(({ fullDatabaseId }) => fullDatabaseId)
+  // With the workflow token, so that withdrawing never depends on the app.
+  for (const review_id of withdrawn) {
+    await github.rest.pulls.dismissReview({
+      owner, repo, pull_number: number, review_id,
+      message: `${PREFIX} this approval no longer holds, see the Review gate check.`,
+    })
+  }
+  // GitHub checks reviews only when a pull request enters the merge queue, so one that the gate
+  // approved has to be taken out when its reviews would no longer let it in.
+  if (own.length && !approved) {
+    const { node: { isInMergeQueue, latestOpinionatedReviews } } = await github.graphql(
+      `query($id: ID!) { node(id: $id) { ... on PullRequest {
+        isInMergeQueue latestOpinionatedReviews(first: 100, writersOnly: true) { nodes { fullDatabaseId state } }
+      } } }`,
+      { id: pr.node_id })
+    // The list may not show yet what was withdrawn just now.
+    const states = latestOpinionatedReviews.nodes.filter(({ fullDatabaseId }) => !withdrawn.includes(fullDatabaseId)).map(({ state }) => state)
+    if (isInMergeQueue && (!states.includes('APPROVED') || states.includes('CHANGES_REQUESTED'))) {
+      await github.graphql('mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }', { id: pr.node_id })
+    }
+  }
+  if (approve && !approved) core.setOutput('approve', pr.head.sha)
+
+  // Neutral never blocks a merge. In shadow mode the title is the same for every verdict, so the
+  // check steers no reviewer; the verdict is on the details page and in the external id.
   await github.rest.checks.create({
     owner, repo, name: 'Review gate', head_sha: pr.head.sha, conclusion: 'neutral',
     external_id: `pr=${number};cleared=${cleared ? 1 : 0}`,
     output: {
-      title: 'shadow mode, see details',
+      title: !enforce ? 'shadow mode, see details' : cleared ? 'cleared on the AI reviews' : 'needs a human review',
       summary: cleared ? 'This pull request could be approved on the AI reviews alone.' : `This pull request needs a human review:\n- ${reasons.join('\n- ')}`,
     },
+  })
+}
+
+module.exports.approve = async ({ github, context }, commit) => {
+  const { owner, repo, number } = context.issue
+  await github.rest.pulls.createReview({
+    owner, repo, pull_number: number, commit_id: commit, event: 'APPROVE',
+    body: `${PREFIX} approved on the AI reviews alone. Greptile and Qodo reviewed this commit and the pull request meets every rule of the gate.`,
   })
 }
 
@@ -145,7 +195,8 @@ function judge({ pr, complete, tampered, trusted, abandoned, changesRequested, e
     [happened('base_ref_changed') || happened('automatic_base_change_succeeded'), 'its base branch was changed since it was opened'],
     [abandoned, 'an earlier pull request from the same branch was closed without merging'],
     [happened('labeled', (e) => e.label.name === policy.humanLabel), `someone asked for a human review with the \`${policy.humanLabel}\` label`],
-    [changesRequested || happened('review_dismissed'), 'someone requested changes or dismissed a review'],
+    // The gate's own dismissals do not count.
+    [changesRequested || happened('review_dismissed', (e) => e.actor?.type !== 'Bot' || !e.dismissed_review.dismissal_message?.startsWith(PREFIX)), 'someone requested changes or dismissed a review'],
     [tampered || happened('comment_deleted'), 'someone deleted a comment on it or edited one by the bots'],
     [!complete, 'GitHub did not list all of its commits, their authors, files and comments'],
     [!eligible, 'it changes a file that the policy lists as eligible neither by kind nor by path'],
