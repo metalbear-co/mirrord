@@ -217,7 +217,7 @@ Commit this file as `.mirrord/ci.json`:
 
 mirrord replaces `{{ key }}` with the session key from `-k`. Do not write a fixed key in the filter, because each pipeline must steal only its own requests. `ci.output_dir` puts the output of the service in the project directory, so the job can keep it as an artifact.
 
-`internal_proxy.idle_timeout` keeps the mirrord proxy alive for 30 seconds without a connected process. The default is 5 seconds. `npm start` starts several processes in a sequence, and on a busy runner the gap can be longer. Then the service fails with `failed to initialize proxy connection`.
+mirrord runs a local proxy between the service and the cluster. By default, the proxy stops if no process connects to it for 5 seconds. `npm start` runs npm first, and npm then starts the service. On a busy runner, this can take more than 5 seconds. Then the proxy stops before the service connects, and the service fails with `failed to initialize proxy connection`. `internal_proxy.idle_timeout: 30` makes the proxy wait 30 seconds.
 
 ### The pipeline
 
