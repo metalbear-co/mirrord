@@ -22,16 +22,16 @@
     "trawler",
     "vladrbg"
   ],
-  "eligible": [
+  "eligibleKinds": [
     ".rs",
     ".md",
     ".ts",
-    ".tsx",
-    "/mirrord-schema.json",
-    "/mirrord-up-schema.json",
-    "/.greptile/config.json",
-    "/.greptile/files.json",
-    "/.pr_agent.toml"
+    ".tsx"
+  ],
+  "eligibleFiles": [
+    "mirrord-schema.json",
+    "mirrord-up-schema.json",
+    ".vale/styles/config/vocabularies/Metalbear/accept.txt"
   ],
   "protected": [
     ".github",
@@ -43,8 +43,12 @@
     "build.rs",
     "vite.config.ts",
     "CHANGELOG.md",
+    ".greptile",
+    ".pr_agent.toml",
+    "REVIEW.md",
+    ".claude",
+    "skills",
     "medschool/",
-    "skills/",
     "mirrord/cli/wix/",
     "mirrord/auth/",
     "mirrord/cluster-auth/",

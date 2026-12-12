@@ -155,15 +155,18 @@ function judge({ pr, complete, tampered, trusted, abandoned, changesRequested, e
 
   const lines = pr.additions + pr.deletions
   const paths = files.flatMap((f) => [f.filename, f.previous_filename]).filter(Boolean)
-  // Only the kinds of files that the policy lists can be cleared, so that a kind of file nobody
-  // thought of needs a person. Each kind is the end of a path, and a path begins with a slash here,
-  // so that an entry with a leading slash is a whole file name. The protected paths are the
-  // exceptions among those kinds: one with a slash is the start of a path from the repository root,
-  // and one without is the name of a file or directory anywhere in the tree. Their case does not
-  // count, as on the file systems of macOS and Windows, where some of the builds run.
-  const eligible = paths.every((path) => policy.eligible.some((end) => `/${path}`.endsWith(end)))
+  // A file can be cleared when the policy lists its kind, which is the end of its path, or the file
+  // itself by its whole path, both in their exact case. Any other file needs a person, so that a kind
+  // of file nobody thought of does. A protected path needs one whatever else holds: an entry with a
+  // slash is the start of a path from the repository root, and one without is the name of a file or
+  // directory anywhere in the tree. Its case does not count, as on the file systems of macOS and
+  // Windows, where some of the builds run. Those also take other spellings for the same name, such as
+  // a letter outside ASCII or a short name with a `~`, so a path with anything but ASCII letters,
+  // digits and `._-+` needs a person.
+  const eligible = paths.every((path) => policy.eligibleKinds.some((end) => path.endsWith(end)) || policy.eligibleFiles.includes(path))
   const within = (entry, path) => (entry.includes('/') ? path.startsWith(entry) : path.split('/').includes(entry))
   const touched = policy.protected.filter((entry) => paths.some((path) => within(entry.toLowerCase(), path.toLowerCase())))
+  const odd = paths.some((path) => /[^\w./+-]/.test(path))
 
   const head = pr.head.sha
   // Greptile keeps a single summary, so a second verdict is one that somebody had it write in a reply.
@@ -196,10 +199,11 @@ function judge({ pr, complete, tampered, trusted, abandoned, changesRequested, e
     [changesRequested || happened('review_dismissed', (e) => e.actor?.type !== 'Bot' || !e.dismissed_review.dismissal_message?.startsWith(PREFIX)), 'someone requested changes or dismissed a review'],
     [tampered || happened('comment_deleted'), 'someone deleted a comment on it or edited one by the bots'],
     [!complete, 'GitHub did not list all of its commits, their authors, files and comments'],
-    [!eligible, 'it changes a file of a kind that the policy does not list as eligible'],
+    [!eligible, 'it changes a file that the policy lists as eligible neither by kind nor by path'],
     [touched.length, `it touches protected paths: ${touched.join(', ')}`],
+    [odd, 'one of its paths has a character other than an ASCII letter, a digit or one of `._-+`'],
     // A renamed binary looks the same to the API whether or not its content changed.
-    [files.some((f) => f.patch === undefined), 'GitHub shows no diff for one of its files: a binary, a rename or a very large change'],
+    [files.some((f) => !f.patch), 'GitHub shows no diff for one of its files, such as a binary, a rename, an empty file or a very large change'],
     [lines > policy.maxLines, `it changes ${lines} lines; the limit is ${policy.maxLines}`],
     [!score, 'Greptile has not scored the latest commit; comment `@greptileai` to ask'],
     [score < policy.minGreptileConfidence, `Greptile's confidence score is ${score}/5; the gate needs ${policy.minGreptileConfidence}/5`],
