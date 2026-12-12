@@ -22,7 +22,7 @@ The setup in this guide needs the mirrord operator. Flow 2 (preview environments
 
 ## How it works
 
-In flow 1, `mirrord ci start` runs the service on the Jenkins agent and connects it to the `orders` target in staging. The tests send requests to the staging service with the `baggage` header, and mirrord sends only those requests to the agent. The service on the agent reads files, environment, and outgoing connections from the cluster, so it talks to the real staging dependencies. In flow 2, `mirrord preview start` asks the operator for a preview pod. The preview pod is a copy of the target pod spec with the new image. The pod stays after the build ends, and the operator sends it the requests whose `baggage` header has the key. The cleanup job and the TTL remove it.
+In flow 1, `mirrord ci start` runs the service on the Jenkins agent. It connects the service to the same service in staging, `orders`, which mirrord calls the target. The tests send requests to the staging service with the `baggage` header, and mirrord sends only those requests to the agent. All other requests continue to the staging pods. The service on the agent reads files, environment, and outgoing connections from the cluster, so it talks to the real staging dependencies. In flow 2, `mirrord preview start` asks the operator for a preview pod. The preview pod is a copy of the target pod spec with the new image. The pod stays after the build ends, and the operator sends it the requests whose `baggage` header has the key. The cleanup job and the TTL remove it.
 
 ![Jenkins flows with mirrord: tests on the Jenkins agent and a preview pod for each pull request](../../.gitbook/assets/ci-jenkins-flow.svg)
 

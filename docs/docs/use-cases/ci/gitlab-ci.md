@@ -22,7 +22,7 @@ The setup in this guide needs the mirrord operator. Preview environments need th
 
 ## How it works
 
-In flow 1, `mirrord ci start` starts the service in the runner and connects it to a target in staging. The tests send requests to the staging service with a header that holds the session key. mirrord compares the header with the filter of each session. It sends the requests that match to the runner, and all other requests to the staging pods. In flow 2, `mirrord preview start` makes a preview pod in the cluster from the target's pod spec and the new image. The pod stays after the job ends, until the stop job or the TTL removes it.
+In flow 1, `mirrord ci start` starts the service in the runner. It connects the service to the same service in staging, which mirrord calls the target. The tests send requests to the staging service with a header that holds the session key. mirrord compares the header with the filter of each session. It sends the requests that match to the runner. All other requests continue to the staging pods. In flow 2, `mirrord preview start` makes a preview pod in the cluster from the pod spec of the target and the new image. The pod stays after the job ends, until the stop job or the TTL removes it.
 
 ![GitLab CI flows with mirrord: tests on the runner and a preview pod for each merge request](../../.gitbook/assets/ci-gitlab-flow.svg)
 
