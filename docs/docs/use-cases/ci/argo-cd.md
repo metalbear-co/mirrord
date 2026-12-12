@@ -25,10 +25,9 @@ Argo CD keeps staging equal to Git. mirrord adds sessions next to the staging wo
 ## Prerequisites
 
 - **mirrord CLI 3.272.0 or later and mirrord operator 3.224.0 or later.** These are the first versions that have all the features that this guide uses. This guide pins `3.288.0`. Change it to the [latest release](https://github.com/metalbear-co/mirrord/releases).
-- **`operator.previewEnv: true`** in the Helm values, for preview environments. This is the default.
 - **An Enterprise plan** for preview environments and for the CI API key.
+- **`operator.previewEnv: true`** in the Helm values, for preview environments. This is the default.
 - **Argo CD 2.11 or later** for the `PostDelete` hook that stops the preview. In Argo CD 2.10, the `PostDelete` hook does not run for an Application that an ApplicationSet makes ([argo-cd#17181](https://github.com/argoproj/argo-cd/issues/17181)).
-- The setup in this guide needs the operator. Flow 1 can also run with mirrord OSS: the CLI then starts the agent Job itself and needs no API key. The CI identity then needs permissions to create Jobs and to port-forward to pods in the target namespace, which this guide does not give. Queue splitting, `copy_target`, and preview environments need the operator.
 
 ## Cluster access
 

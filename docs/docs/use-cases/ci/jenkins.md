@@ -34,8 +34,8 @@ In flow 1, `mirrord ci start` runs the service on the Jenkins agent. It connects
   - [Credentials Binding](https://plugins.jenkins.io/credentials-binding/), for `withCredentials`.
 - A Linux agent (x86_64 or aarch64) with `curl`, `jq`, `git`, and, for flow 2, `docker`. The agent also needs the toolchain of your service. The example service is in Go, so the agent needs Go and a C compiler such as `gcc`.
 - mirrord CLI `3.272.0` or later and mirrord operator `3.224.0` or later. These are the first versions that have all the features that this guide uses. This guide pins `3.288.0`. Change it to the [latest release](https://github.com/metalbear-co/mirrord/releases).
-- For flow 2: `operator.previewEnv` set to `true` in the Helm values. This is the default. See [Preview Environments](../preview-environments.md).
 - A Multibranch Pipeline job that uses the GitHub Branch Source, with the **Discover pull requests from origin** behavior.
+- For flow 2: `operator.previewEnv` set to `true` in the Helm values. This is the default. See [Preview Environments](../preview-environments.md).
 
 Configure a GitHub webhook to Jenkins, or Jenkins finds new pull requests only when it scans the repository. See the [Multibranch Pipeline documentation](https://www.jenkins.io/doc/book/pipeline/multibranch/).
 
