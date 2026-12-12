@@ -7,11 +7,11 @@ tags:
 
 # GitLab CI
 
-To test a merge request, many teams spin up a test environment for it. The environment is a copy of the services, queues, and databases that the change talks to. Reviewers often get a second copy as a preview environment. Each copy takes time to spin up and costs money to run. With mirrord, merge requests test against your shared staging cluster instead. Each preview is one thin pod that runs only the changed service, and all merge requests share the rest of staging.
+Many teams test each merge request in its own environment: a copy of the services, queues, and databases that the change uses. Each copy takes time to spin up and costs money to run. With mirrord, all merge requests share your staging cluster. Only the changed service runs on its own: in the CI job for the tests, and in one preview pod for reviewers.
 
 This guide shows how to connect GitLab CI/CD pipelines to a shared staging cluster with mirrord. You get two flows, each with configuration that you can copy into your repository:
 
-1. **Merge request tests against staging.** The pipeline starts the changed service in the CI job with `mirrord ci start`. The tests then send requests to the real staging service. mirrord sends only the requests of this pipeline to the CI job.
+1. **Merge request tests against staging.** The pipeline starts the changed service in the CI job with `mirrord ci start`. The tests then send requests to the real staging service. mirrord sends only the requests that come from the tests to the CI job.
 2. **A preview environment for each merge request.** The pipeline builds an image and starts a preview pod with `mirrord preview start`. Then it writes the key and header in a merge request comment. When you merge or close the merge request, GitLab stops the preview.
 
 ![Without mirrord, each merge request spins up its own copy of the stack. With mirrord, merge requests test against the shared staging cluster, and each gets one thin preview pod.](../../.gitbook/assets/ci-gitlab-why.svg)

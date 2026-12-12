@@ -7,7 +7,7 @@ tags:
 
 # Argo CD
 
-With Argo CD, a common pattern is an ApplicationSet that deploys a copy of the app, and often of its dependencies, for each pull request. Each copy takes time to spin up and costs money to run. With mirrord, pull requests test against the staging cluster that Argo CD already manages. Each preview is one thin pod that runs only the changed service, and all pull requests share the rest of staging.
+With Argo CD, a common pattern is an ApplicationSet that deploys a copy of the app, and often of its dependencies, for each pull request. Each copy takes time to spin up and costs money to run. With mirrord, all pull requests share the staging cluster that Argo CD already manages. Only the changed service runs on its own: in the CI job for the tests, and in one preview pod for reviewers.
 
 Argo CD is a continuous delivery tool. It does not build code or run tests, but it often manages the staging cluster that your tests and previews use. This guide shows two flows:
 
