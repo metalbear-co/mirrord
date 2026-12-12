@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" width="1200" height="680" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
-  <title id="t">mirrord in Jenkins</title>
-  <desc id="d">A GitHub pull request sends a webhook to the Jenkins controller, which starts a build of the Multibranch Pipeline on a Jenkins agent. In flow 1, the pipeline runs mirrord ci start: the service under test runs on the Jenkins agent, and the mirrord operator starts a session on the orders pod in staging. The tests send requests with the baggage header and the session key. The mirrord agent at the orders pod sends those requests through the operator to the service on the Jenkins agent. Requests with the key and outgoing calls go through the operator, and all other requests to the deployed orders. In flow 2, the pipeline runs mirrord preview start with a key that comes from the name of the source branch, the operator creates a preview pod with the new image, and the pipeline comments on the pull request. Reviewers send requests with the baggage header and the key to the staging URL. The mirrord agent at the orders pod sends them to the preview pod. A cleanup job runs every 30 minutes and runs mirrord preview stop for the keys that no open pull request has, and the operator deletes their preview pods.</desc>
+  <title id="t">mirrord in GitLab CI: a preview pod for each merge request</title>
+  <desc id="d">A merge request opens or gets a push, and the GitLab pipeline runs on a GitLab runner. The build job builds and pushes the new image. The preview job runs mirrord preview start with a key that comes from the name of the source branch. The mirrord operator creates a preview pod from the pod spec of the orders target and the new image. The pipeline writes the key and the header in a merge request comment. Reviewers send requests with the baggage header and the key to the staging service. The mirrord agent in the orders pod checks the header and sends those requests to the preview pod. All other requests continue to the deployed orders. The preview pod stays after the job ends. When the merge request is merged or closed, the stop job runs mirrord preview stop and the operator deletes the preview pod. If no stop job runs, the TTL removes it.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#232141"/>
@@ -35,79 +35,69 @@
   </defs>
   <rect x="0" y="0" width="1200" height="680" fill="#ffffff"/>
 
-  <!-- Pull request and the Jenkins agent -->
+  <!-- Merge request and the GitLab runner -->
   <rect x="20" y="20" width="300" height="64" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="170.0" y="49" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Pull request</text>
-  <text x="170.0" y="70" font-size="12.5" fill="#333344" text-anchor="middle">GitHub</text>
-  <rect x="20" y="140" width="300" height="390" rx="10" fill="#232141"/><rect x="28" y="148" width="284" height="346" rx="4" fill="#F5F4FE"/>
-  <rect x="28" y="498" width="284" height="24" rx="4" fill="#232141"/><circle cx="44" cy="510" r="4" fill="#FFCB7D"/><circle cx="58" cy="510" r="4" fill="#756DF3"/><line x1="240" y1="504" x2="240" y2="516" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="248" y1="504" x2="248" y2="516" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="256" y1="504" x2="256" y2="516" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="264" y1="504" x2="264" y2="516" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="272" y1="504" x2="272" y2="516" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="280" y1="504" x2="280" y2="516" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="288" y1="504" x2="288" y2="516" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="296" y1="504" x2="296" y2="516" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/>
-  <text x="44" y="176" font-size="15" font-weight="700" fill="#4a44b8">Jenkins agent</text>
+  <text x="170.0" y="49" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Merge request</text>
+  <text x="170.0" y="69" font-size="12.5" fill="#333344" text-anchor="middle">GitLab</text>
+  <rect x="20" y="140" width="300" height="300" rx="10" fill="#232141"/><rect x="28" y="148" width="284" height="256" rx="4" fill="#F5F4FE"/>
+  <rect x="28" y="408" width="284" height="24" rx="4" fill="#232141"/><circle cx="44" cy="420" r="4" fill="#FFCB7D"/><circle cx="58" cy="420" r="4" fill="#756DF3"/><line x1="240" y1="414" x2="240" y2="426" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="248" y1="414" x2="248" y2="426" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="256" y1="414" x2="256" y2="426" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="264" y1="414" x2="264" y2="426" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="272" y1="414" x2="272" y2="426" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="280" y1="414" x2="280" y2="426" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="288" y1="414" x2="288" y2="426" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="296" y1="414" x2="296" y2="426" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/>
+  <text x="44" y="176" font-size="15" font-weight="700" fill="#4a44b8">GitLab runner</text>
   <rect x="40" y="196" width="260" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="170.0" y="222" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Multibranch Pipeline</text>
-  <text x="170.0" y="242" font-size="12.5" fill="#333344" text-anchor="middle">and the cleanup job</text>
-  <rect x="40" y="300" width="260" height="60" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="170.0" y="328" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Tests</text>
-  <text x="170.0" y="348" font-size="12.5" fill="#333344" text-anchor="middle">send the baggage header</text>
-  <rect x="40" y="380" width="260" height="100" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
-  <use href="#mirrord" x="54" y="410" width="22" height="40"/>
-  <text x="188.0" y="427" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Service under test</text>
-  <text x="188.0" y="448" font-size="12.5" fill="#ffffff" text-anchor="middle">runs with mirrord ci</text>
+  <text x="170.0" y="221" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Build job</text>
+  <text x="170.0" y="241" font-size="12.5" fill="#333344" text-anchor="middle">builds the new image</text>
+  <rect x="40" y="272" width="260" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="170.0" y="297" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Preview job</text>
+  <text x="170.0" y="317" font-size="12.5" fill="#333344" text-anchor="middle">starts the preview</text>
+  <rect x="40" y="348" width="260" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="170.0" y="373" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Stop job</text>
+  <text x="170.0" y="393" font-size="12.5" fill="#333344" text-anchor="middle">on merge or close</text>
 
   <!-- Reviewer -->
   <rect x="20" y="550" width="300" height="60" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="170.0" y="578" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Reviewer</text>
-  <text x="170.0" y="598" font-size="12" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">baggage: mirrord-session=KEY</text>
+  <text x="170.0" y="577" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Reviewer</text>
+  <text x="170.0" y="597" font-size="12" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">baggage: mirrord-session=KEY</text>
 
   <!-- Staging cluster -->
   <path d="M520.0 572.4 A65.6 65.6 0 0 1 520.0 488.8 A65.6 65.6 0 0 1 520.0 405.2 A65.6 65.6 0 0 1 520.0 321.6 A65.6 65.6 0 0 1 520.0 238.0 A82.0 82.0 0 0 1 622.4 110.0 A96.8 96.8 0 0 1 795.2 110.0 A82.4 82.4 0 0 1 942.4 110.0 A78.8 78.8 0 0 1 1083.2 110.0 A64.0 64.0 0 0 1 1160.0 212.4 A71.3 71.3 0 0 1 1160.0 302.4 A71.3 71.3 0 0 1 1160.0 392.4 A71.3 71.3 0 0 1 1160.0 482.4 A71.3 71.3 0 0 1 1160.0 572.4 A40.7 40.7 0 0 1 1102.4 630.0 A204.2 204.2 0 0 1 916.8 630.0 A225.3 225.3 0 0 1 712.0 630.0 A147.8 147.8 0 0 1 577.6 630.0 A40.7 40.7 0 0 1 520.0 572.4 Z" fill="#F5F4FE" stroke="#756DF3" stroke-width="2" stroke-linejoin="round"/>
   <text x="544" y="138" font-size="15" font-weight="700" fill="#4a44b8">Staging cluster</text>
-  <rect x="700" y="190" width="300" height="64" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
-  <use href="#mirrord" x="714" y="202" width="22" height="40"/>
-  <text x="868.0" y="228" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord operator</text>
-
-  <!-- orders pod: the agent checks the header -->
-  <rect x="560" y="290" width="280" height="210" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="700" y="316" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">orders pod (target)</text>
-  <rect x="580" y="334" width="240" height="56" rx="10" fill="#756DF3" stroke="#232141" stroke-width="2"/>
-  <use href="#mirrord" x="594" y="346" width="18" height="32"/>
-  <text x="716.0" y="360" font-size="14" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord agent</text>
-  <text x="716.0" y="380" font-size="12.5" fill="#ffffff" text-anchor="middle">checks the header</text>
-  <rect x="580" y="430" width="240" height="56" rx="10" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
-  <text x="700.0" y="464" font-size="14" font-weight="700" fill="#232141" text-anchor="middle">Deployed orders</text>
+  <rect x="580" y="260" width="260" height="134" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <use href="#mirrord" x="594" y="307" width="22" height="40"/>
+  <text x="728.0" y="332" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord operator</text>
 
   <!-- Preview pod: a temporary resource -->
-  <rect x="600" y="545" width="280" height="70" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
-  <text x="740.0" y="578" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Preview pod</text>
-  <text x="740.0" y="598" font-size="12" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">branch key, new image</text>
+  <rect x="920" y="262" width="210" height="96" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="1025.0" y="298" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Preview pod</text>
+  <text x="1025.0" y="318" font-size="12.5" fill="#333344" text-anchor="middle">target pod spec, new image</text>
+  <text x="1025.0" y="336" font-size="12.5" fill="#333344" text-anchor="middle">stays until stop or TTL</text>
+
+  <!-- orders pod: the agent checks the header -->
+  <rect x="560" y="410" width="280" height="196" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="700" y="436" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">orders pod (target)</text>
+  <rect x="580" y="454" width="240" height="56" rx="10" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <use href="#mirrord" x="594" y="466" width="18" height="32"/>
+  <text x="716.0" y="479" font-size="14" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord agent</text>
+  <text x="716.0" y="499" font-size="12.5" fill="#ffffff" text-anchor="middle">checks the header</text>
+  <rect x="580" y="546" width="240" height="46" rx="10" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
+  <text x="700.0" y="574" font-size="14" font-weight="700" fill="#232141" text-anchor="middle">Deployed orders</text>
 
   <!-- Arrows -->
   <line x1="100" y1="84" x2="100" y2="136" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="110" y="115" font-size="12.5" fill="#333344" text-anchor="start">starts a build</text>
+  <text x="110" y="115" font-size="12.5" fill="#333344" text-anchor="start">open or push</text>
   <line x1="250" y1="140" x2="250" y2="88" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="260" y="115" font-size="12.5" fill="#333344" text-anchor="start">comment</text>
-  <line x1="300" y1="224" x2="696" y2="224" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="412" y="190" font-size="12.5" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">mirrord ci start</text>
-  <text x="412" y="207" font-size="12.5" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">mirrord preview start</text>
-  <text x="412" y="244" font-size="12.5" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">mirrord preview stop</text>
-  <line x1="792" y1="330" x2="792" y2="258" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <line x1="808" y1="258" x2="808" y2="330" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <text x="814" y="280" font-size="12.5" fill="#4a44b8" text-anchor="start">outgoing calls</text>
-  <text x="784" y="280" font-size="12.5" fill="#4a44b8" text-anchor="end">requests with the key</text>
-  <line x1="300" y1="344" x2="576" y2="344" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="412" y="334" font-size="12.5" fill="#333344" text-anchor="middle">test requests</text>
-  <polyline points="908,258 908,514 548,514 548,457 308,457" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <text x="422" y="447" font-size="12.5" fill="#4a44b8" text-anchor="middle">requests with the key</text>
-  <polyline points="304,473 532,473 532,530 924,530 924,258" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <text x="422" y="491" font-size="12.5" fill="#4a44b8" text-anchor="middle">outgoing calls</text>
-  <line x1="700" y1="390" x2="700" y2="426" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="710" y="413" font-size="12.5" fill="#333344" text-anchor="start">other requests</text>
-  <polyline points="940,254 940,580 884,580" fill="none" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="950" y="400" font-size="12.5" fill="#333344" text-anchor="start">creates</text>
-  <text x="950" y="416" font-size="12.5" fill="#333344" text-anchor="start">and deletes</text>
-  <!-- Reviewer requests go to the staging URL. The agent sends the ones with the key to the preview pod. -->
-  <polyline points="320,580 338,580 338,380 576,380" fill="none" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="458" y="372" font-size="12.5" fill="#333344" text-anchor="middle">reviewer requests</text>
-  <polyline points="820,372 866,372 866,541" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <text x="260" y="115" font-size="12.5" fill="#333344" text-anchor="start">comment with the key</text>
+  <line x1="300" y1="300" x2="576" y2="300" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="440" y="290" font-size="12.5" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">mirrord preview start</text>
+  <line x1="300" y1="376" x2="576" y2="376" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="440" y="366" font-size="12.5" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">mirrord preview stop</text>
+  <line x1="840" y1="310" x2="916" y2="310" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="878" y="300" font-size="12.5" fill="#333344" text-anchor="middle">creates</text>
+  <text x="878" y="328" font-size="12.5" fill="#333344" text-anchor="middle">deletes</text>
+  <polyline points="320,580 420,580 420,482 576,482" fill="none" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="498" y="472" font-size="12.5" fill="#333344" text-anchor="middle">reviewer requests</text>
+  <polyline points="820,482 1020,482 1020,362" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <text x="920" y="472" font-size="12.5" fill="#4a44b8" text-anchor="middle">requests with the key</text>
+  <line x1="700" y1="510" x2="700" y2="542" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="710" y="531" font-size="12.5" fill="#333344" text-anchor="start">other requests</text>
 
   <!-- Kubernetes logos: what runs in the cluster -->
   <use href="#k8s" x="1132" y="115" width="36" height="36"/>

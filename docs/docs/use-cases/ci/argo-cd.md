@@ -18,9 +18,13 @@ Argo CD is a continuous delivery tool. It does not build code or run tests, but 
 
 ## How it works
 
-Argo CD keeps staging equal to Git. mirrord adds sessions next to the staging workloads and does not change the fields that Git sets, with two exceptions: `scale_down` and KEDA trigger changes. For these, if you set `operator.applicationPauseAutoSync` in the Helm values, the operator pauses automated sync and resumes it after the session. For previews, the pull request generator makes one Application for each pull request. Its `PostSync` hook asks the operator for a preview, and its `PostDelete` hook removes the preview.
+Argo CD keeps staging equal to Git. mirrord adds sessions next to the staging workloads and does not change the fields that Git sets, with two exceptions: `scale_down` and KEDA trigger changes. For these, if you set `operator.applicationPauseAutoSync` in the Helm values, the operator pauses automated sync and resumes it after the session.
 
-![Argo CD preview flow: the ApplicationSet and hook Jobs start and stop a preview pod for each pull request](../../.gitbook/assets/ci-argo-cd-preview-flow.svg)
+![Argo CD flow 1: the tests send requests with the header, and mirrord sends them to the service on the CI runner](../../.gitbook/assets/ci-argo-cd-flow-1.svg)
+
+For previews, the pull request generator makes one Application for each pull request. Its `PostSync` hook asks the operator for a preview, and its `PostDelete` hook removes the preview.
+
+![Argo CD flow 2: the ApplicationSet and hook Jobs start and stop a preview pod for each pull request](../../.gitbook/assets/ci-argo-cd-flow-2.svg)
 
 ## Prerequisites
 
