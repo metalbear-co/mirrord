@@ -206,9 +206,6 @@ Commit this file as `.mirrord/ci.json`:
       }
     }
   },
-  "internal_proxy": {
-    "idle_timeout": 30
-  },
   "ci": {
     "output_dir": "{{ get_env(name='CI_PROJECT_DIR', default='/tmp') }}/mirrord-logs"
   }
@@ -216,8 +213,6 @@ Commit this file as `.mirrord/ci.json`:
 ```
 
 mirrord replaces `{{ key }}` with the session key from `-k`. Do not write a fixed key in the filter, because each pipeline must steal only its own requests. `ci.output_dir` puts the output of the service in the project directory, so the job can keep it as an artifact.
-
-mirrord runs a local proxy between the service and the cluster. By default, the proxy stops if no process connects to it for 5 seconds. `npm start` runs npm first, and npm then starts the service. On a busy runner, this can take more than 5 seconds. Then the proxy stops before the service connects, and the service fails with `failed to initialize proxy connection`. `internal_proxy.idle_timeout: 30` makes the proxy wait 30 seconds.
 
 ### The pipeline
 
@@ -279,7 +274,7 @@ mr-staging-tests:
       --environment staging
       --pipeline "$CI_JOB_NAME"
       --triggered-by merge_request_event
-      npm start
+      node server.js
     # Wait until the local service listens on its port (8080 in this example).
     # The service must listen on the same port as the target container.
     - |
@@ -510,6 +505,7 @@ These are the GitLab rules that this pipeline uses:
 | Symptom | Cause and fix |
 |---------|---------------|
 | `` `MIRRORD_CI_API_KEY` is required for operator-backed `mirrord ci start` `` (CLI error) | The operator needs a key, and the job did not get the variable. Make sure that the variable is not protected, and that the pipeline does not run in a fork. See [Cluster access](#cluster-access). |
+| The service fails with `failed to initialize proxy connection` | The command starts a wrapper, such as `npm start`, and the wrapper takes more than 5 seconds to start the service. The mirrord proxy then stops. Start the service directly, or add `"internal_proxy": { "idle_timeout": 30 }` to `.mirrord/ci.json`. |
 | mirrord cannot connect to the cluster, or `KUBECONFIG` is empty | The `KUBECONFIG` File variable is not set, has a different environment scope, or is protected. See [Cluster access](#cluster-access). |
 | `forbidden` errors for operator resources or the target | The ServiceAccount is not bound to `mirrord-operator-ci`, or it does not have the `gitlab-ci-target` Role. Check the ClusterRoleBinding and the RoleBinding in the target namespace. |
 | The tests get answers from staging, not from the service in the runner | The header value is not the session key. Make sure the tests send `mirrord-session=$MIRRORD_KEY` and the filter uses `{{ key }}`. If the request passes through other services first, make sure they forward `baggage`. |
