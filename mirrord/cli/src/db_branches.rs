@@ -3,13 +3,16 @@ use std::{collections::HashSet, env::home_dir, fmt::Debug, ops::Not, path::PathB
 use k8s_openapi::NamespaceResourceScope;
 use kube::{Api, Resource, api::DeleteParams};
 use mirrord_config::{LayerConfig, config::ConfigContext};
-use mirrord_operator::crd::{
-    MirrordOperatorCrd, NewOperatorFeature, OPERATOR_STATUS_NAME,
-    db_branching::{
-        branch_database::{BranchDatabase, DialectConfig},
-        mongodb::MongodbBranchDatabase,
-        mysql::MysqlBranchDatabase,
-        pg::PgBranchDatabase,
+use mirrord_operator::{
+    client::error::{OperatorApiError, OperatorOperation},
+    crd::{
+        MirrordOperatorCrd, NewOperatorFeature, OPERATOR_STATUS_NAME,
+        db_branching::{
+            branch_database::{BranchDatabase, DialectConfig},
+            mongodb::MongodbBranchDatabase,
+            mysql::MysqlBranchDatabase,
+            pg::PgBranchDatabase,
+        },
     },
 };
 use mirrord_progress::{Progress, ProgressTracker};
@@ -20,7 +23,7 @@ use strum::IntoDiscriminant;
 use crate::{
     CliResult,
     config::{DbBranchesArgs, DbBranchesCommand, DbBranchesConnectionsFormat},
-    kube::{kube_client_from_layer_config, list_resource_if_defined},
+    kube::{kube_client_and_access_from_layer_config, list_resource_if_defined},
     util::is_pid_alive,
 };
 
@@ -315,17 +318,37 @@ fn get_api<T: Resource<DynamicType = (), Scope = NamespaceResourceScope>>(
     }
 }
 
-/// Check if the operator supports the unified BranchDatabase CRD by fetching its status
-/// and looking for the UnifiedBranchDbCrd feature flag.
-async fn operator_supports_unified_crd(client: &kube::Client) -> bool {
+/// Whether the commands read the unified `BranchDatabase` kind rather than the per-engine kinds
+/// of older operators, decided from the operator's status.
+///
+/// Under a login the branches are reachable only through the operator's `branchdatabases` route,
+/// which serves the unified kind, so an operator whose status cannot be read, or that does not
+/// advertise the route, is an error: its URL would answer the listing with a 404 that reads as
+/// "no branches". With a kubeconfig the unified kind is read when the operator advertises it, and
+/// an operator that cannot be read is taken for an older one.
+async fn reads_unified_kind(client: &kube::Client, through_login: bool) -> CliResult<bool> {
     let api: Api<MirrordOperatorCrd> = Api::all(client.clone());
-    match api.get(OPERATOR_STATUS_NAME).await {
-        Ok(crd) => crd
-            .spec
-            .supported_features()
-            .contains(&NewOperatorFeature::UnifiedBranchDbCrd),
-        Err(_) => false,
+    let operator = api.get(OPERATOR_STATUS_NAME).await;
+
+    if !through_login {
+        return Ok(operator.is_ok_and(|operator| {
+            operator
+                .spec
+                .supported_features()
+                .contains(&NewOperatorFeature::UnifiedBranchDbCrd)
+        }));
     }
+
+    let operator = operator.map_err(|error| OperatorApiError::KubeError {
+        error,
+        operation: OperatorOperation::FindingOperator,
+    })?;
+    // The route serves the unified kind and nothing else, so an operator that advertises it
+    // reads the unified kind; `UnifiedBranchDbCrd` needs no check of its own here.
+    operator
+        .spec
+        .require_feature(NewOperatorFeature::DbBranchRoutes)?;
+    Ok(true)
 }
 
 /// Collect branches from per-dialect CRDs (old operator without unified BranchDatabase).
@@ -366,9 +389,9 @@ async fn status_command(args: &DbBranchesArgs, names: &[String]) -> CliResult<()
 
     let layer_config = crate::util::resolve_layer_config(&mut cfg_context).await?;
 
-    let client = kube_client_from_layer_config(&layer_config).await?;
+    let (client, access) = kube_client_and_access_from_layer_config(&layer_config).await?;
 
-    let use_unified = operator_supports_unified_crd(&client).await;
+    let use_unified = reads_unified_kind(&client, access.login().is_some()).await?;
 
     let all_infos: Vec<BranchInfo> = if use_unified {
         let branch_api: Api<BranchDatabase> = get_api(args, &client, &layer_config);
@@ -474,14 +497,14 @@ async fn destroy_command(args: &DbBranchesArgs, all: bool, names: &[String]) -> 
 
     let layer_config = crate::util::resolve_layer_config(&mut cfg_context).await?;
 
-    let client = kube_client_from_layer_config(&layer_config).await?;
+    let (client, access) = kube_client_and_access_from_layer_config(&layer_config).await?;
     let default_ns = layer_config
         .target
         .namespace
         .as_deref()
         .unwrap_or_else(|| client.default_namespace());
 
-    let use_unified = operator_supports_unified_crd(&client).await;
+    let use_unified = reads_unified_kind(&client, access.login().is_some()).await?;
     let d_params = DeleteParams::default();
 
     if use_unified {

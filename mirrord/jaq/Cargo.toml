@@ -18,18 +18,14 @@ workspace = true
 
 [dependencies]
 jaq-core.workspace = true
-jaq-json = { workspace = true, features = ["serde_json"] }
+jaq-json.workspace = true
 jaq-std.workspace = true
-serde_json = {workspace = true, optional = true}
-thiserror = { workspace = true}
-tokio = { workspace = true, features = ["rt", "sync", "time"], optional = true }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 mirrord-test-macros.workspace = true
-
-[features]
-default = ["eval"]
-eval = ["dep:tokio", "dep:serde_json"]
 
 [lib]
 doctest = false
