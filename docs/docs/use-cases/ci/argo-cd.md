@@ -1,21 +1,19 @@
 ---
 title: Argo CD
-description: Use an Argo CD ApplicationSet to start a mirrord preview environment for each pull request. Each preview is one pod in your staging cluster, not a copy of the stack.
+description: Use an Argo CD ApplicationSet to start a mirrord preview environment for each pull request. Each preview is one pod in your staging cluster, not a copy of the entire stack.
 tags:
   - enterprise
 ---
 
 # Argo CD
 
-Many teams use an Argo CD ApplicationSet to deploy a copy of the app for each pull request, so that reviewers can try the change before the merge. Each copy needs its own databases, queues, and other services, and test data in them. Each copy takes time to spin up, costs money while it runs, and is different from staging.
+Many teams use an Argo CD ApplicationSet to deploy a copy of the app for each pull request, so that reviewers can try the change before the merge. Each copy needs its own databases, queues, and other services, and its databases need test data. Each copy takes time to spin up, costs money while it runs, and is different from staging.
 
 With mirrord, a pull request does not need a copy of the stack. mirrord deploys only the changed service, as one preview pod in the staging cluster that you already have. The preview pod uses the real databases, queues, and other services of staging. When a request carries the session key of the pull request, mirrord sends it to the preview pod. All other traffic goes to staging as usual, so other users and other pull requests do not see the change.
 
 This guide keeps the ApplicationSet. For each pull request, the ApplicationSet still makes an Argo CD Application. But the Application does not deploy a copy of the stack. Its hook Jobs run `mirrord preview start`, which deploys the preview pod, and `mirrord preview stop`, which removes the pod when the pull request closes.
 
 ![Without mirrord, each pull request spins up its own copy of the stack. With mirrord, the ApplicationSet starts one thin preview pod for each pull request in the shared staging cluster.](../../.gitbook/assets/ci-argo-cd-why.svg)
-
-To test each pull request in CI against staging instead, see [GitLab CI](gitlab-ci.md) or [Jenkins](jenkins.md). For what mirrord changes in a cluster that Argo CD manages, see [Does mirrord support clusters that Argo CD manages?](../../faq/limitations.md#does-mirrord-support-clusters-that-argo-cd-manages)
 
 ## How it works
 
