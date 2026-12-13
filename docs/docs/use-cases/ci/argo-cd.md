@@ -1,15 +1,17 @@
 ---
 title: Argo CD
-description: Give each pull request a mirrord preview environment with an Argo CD ApplicationSet, instead of a full copy of the stack for each pull request.
+description: Use an Argo CD ApplicationSet to start a mirrord preview environment for each pull request. Each preview is one pod in your staging cluster, not a copy of the stack.
 tags:
   - enterprise
 ---
 
 # Argo CD
 
-With Argo CD, a common pattern is an ApplicationSet that deploys a copy of the app, and often of its dependencies, for each pull request. Each copy takes time to spin up and costs money to run. With mirrord, all pull requests share the staging cluster that Argo CD already manages. Each pull request gets one preview pod for the changed service, and the rest of staging is shared.
+Many teams use an Argo CD ApplicationSet to deploy a copy of the app for each pull request, so that reviewers can try the change before the merge. Each copy needs its own databases, queues, and other services, and test data in them. Each copy takes time to spin up, costs money while it runs, and is different from staging.
 
-This guide keeps the ApplicationSet pattern. The pull request generator still makes one Argo CD Application for each pull request. But the Application does not deploy the service. Its hook Jobs run `mirrord preview start` and `mirrord preview stop`.
+With mirrord, a pull request does not need a copy of the stack. mirrord deploys only the changed service, as one preview pod in the staging cluster that you already have. The preview pod uses the real databases, queues, and other services of staging. When a request carries the session key of the pull request, mirrord sends it to the preview pod. All other traffic goes to staging as usual, so other users and other pull requests do not see the change.
+
+This guide keeps the ApplicationSet. For each pull request, the ApplicationSet still makes an Argo CD Application. But the Application does not deploy a copy of the stack. Its hook Jobs run `mirrord preview start`, which deploys the preview pod, and `mirrord preview stop`, which removes the pod when the pull request closes.
 
 ![Without mirrord, each pull request spins up its own copy of the stack. With mirrord, the ApplicationSet starts one thin preview pod for each pull request in the shared staging cluster.](../../.gitbook/assets/ci-argo-cd-why.svg)
 
