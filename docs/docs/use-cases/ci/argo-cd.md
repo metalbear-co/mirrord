@@ -540,7 +540,9 @@ spec:
           tokenRef:
             secretName: github-token
             key: token
-          # Only pull requests with this label get a preview. Remove labels to preview every pull request.
+          # Only pull requests with this label get a preview. Keep this filter if the repository
+          # takes pull requests from forks: a fork branch with the name of an internal branch gets
+          # the same key, and its hooks replace and then stop the internal preview.
           labels:
             - preview
         requeueAfterSeconds: 300
@@ -653,10 +655,11 @@ jobs:
           fi
 ```
 
-Push the preview image to the registry and repository that `deployment/orders` already pulls from. The preview pod uses the pull credentials of the target, and by default the operator sets `imagePullPolicy: Always`. A new `ghcr.io` package that a workflow creates is private at first. Pull requests from forks get no image, so do not add the `preview` label to them.
+Push the preview image to the registry and repository that `deployment/orders` already pulls from. The preview pod uses the pull credentials of the target, and by default the operator sets `imagePullPolicy: Always`. A new `ghcr.io` package that a workflow creates is private at first. Pull requests from forks get no image, so do not add the `preview` label to them. Only users with the Triage role or higher can add a label, so the label filter keeps fork pull requests out.
 
 ## Behavior and limits
 
+- **Fork pull requests.** The key comes only from the branch name. A fork branch with the same name as an internal branch gets the same key, so its `PostSync` hook replaces the internal preview and its `PostDelete` hook stops it. Keep the `preview` label filter on a repository that takes pull requests from forks.
 - **Preview readiness.** Preview pods never become `Ready`, so the target's Service does not send unfiltered traffic to them. A Service with `publishNotReadyAddresses: true` sends traffic to them.
 - **TTL.** The `ttl_mins` value stops a preview if the `PostDelete` hook does not run. It also stops the preview of a pull request with no new commits. Sync the Application again to start it again.
 
