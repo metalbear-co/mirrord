@@ -39,19 +39,19 @@
   <rect x="20" y="20" width="300" height="64" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
   <text x="170.0" y="49" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Pull request</text>
   <text x="170.0" y="69" font-size="12.5" fill="#333344" text-anchor="middle">GitHub</text>
-  <rect x="20" y="140" width="300" height="390" rx="10" fill="#232141"/><rect x="28" y="148" width="284" height="346" rx="4" fill="#F5F4FE"/>
-  <rect x="28" y="498" width="284" height="24" rx="4" fill="#232141"/><circle cx="44" cy="510" r="4" fill="#FFCB7D"/><circle cx="58" cy="510" r="4" fill="#756DF3"/><line x1="240" y1="504" x2="240" y2="516" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="248" y1="504" x2="248" y2="516" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="256" y1="504" x2="256" y2="516" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="264" y1="504" x2="264" y2="516" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="272" y1="504" x2="272" y2="516" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="280" y1="504" x2="280" y2="516" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="288" y1="504" x2="288" y2="516" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="296" y1="504" x2="296" y2="516" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/>
+  <rect x="20" y="140" width="300" height="410" rx="10" fill="#232141"/><rect x="28" y="148" width="284" height="366" rx="4" fill="#F5F4FE"/>
+  <rect x="28" y="518" width="284" height="24" rx="4" fill="#232141"/><circle cx="44" cy="530" r="4" fill="#FFCB7D"/><circle cx="58" cy="530" r="4" fill="#756DF3"/><line x1="240" y1="524" x2="240" y2="536" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="248" y1="524" x2="248" y2="536" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="256" y1="524" x2="256" y2="536" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="264" y1="524" x2="264" y2="536" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="272" y1="524" x2="272" y2="536" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="280" y1="524" x2="280" y2="536" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="288" y1="524" x2="288" y2="536" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/><line x1="296" y1="524" x2="296" y2="536" stroke="#ACACAC" stroke-width="2" stroke-linecap="round"/>
   <text x="44" y="176" font-size="15" font-weight="700" fill="#4a44b8">CI system</text>
-  <rect x="40" y="196" width="260" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="170.0" y="221" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">CI job</text>
-  <text x="170.0" y="241" font-size="12.5" fill="#333344" text-anchor="middle">your pipeline</text>
-  <rect x="40" y="300" width="260" height="60" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="170.0" y="327" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Tests</text>
-  <text x="170.0" y="347" font-size="12.5" fill="#333344" text-anchor="middle">send the baggage header</text>
-  <rect x="40" y="380" width="260" height="100" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
-  <use href="#mirrord" x="54" y="410" width="22" height="40"/>
-  <text x="188.0" y="427" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Service under test</text>
-  <text x="188.0" y="447" font-size="12.5" fill="#ffffff" text-anchor="middle">runs with mirrord ci</text>
+  <rect x="32" y="196" width="276" height="304" rx="10" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="170" y="222" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">CI job</text>
+  <text x="170" y="242" font-size="12" fill="#333344" text-anchor="middle">your pipeline</text>
+  <rect x="48" y="314" width="244" height="60" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
+  <text x="170.0" y="341" font-size="15" font-weight="700" fill="#232141" text-anchor="middle">Tests</text>
+  <text x="170.0" y="361" font-size="12.5" fill="#333344" text-anchor="middle">send the baggage header</text>
+  <rect x="48" y="392" width="244" height="92" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <use href="#mirrord" x="62" y="418" width="22" height="40"/>
+  <text x="188.0" y="435" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Service under test</text>
+  <text x="188.0" y="455" font-size="12.5" fill="#ffffff" text-anchor="middle">runs with mirrord ci</text>
 
   <!-- Staging cluster -->
   <path d="M520.0 572.4 A65.6 65.6 0 0 1 520.0 488.8 A65.6 65.6 0 0 1 520.0 405.2 A65.6 65.6 0 0 1 520.0 321.6 A65.6 65.6 0 0 1 520.0 238.0 A82.0 82.0 0 0 1 622.4 110.0 A96.8 96.8 0 0 1 795.2 110.0 A82.4 82.4 0 0 1 942.4 110.0 A78.8 78.8 0 0 1 1083.2 110.0 A64.0 64.0 0 0 1 1160.0 212.4 A71.3 71.3 0 0 1 1160.0 302.4 A71.3 71.3 0 0 1 1160.0 392.4 A71.3 71.3 0 0 1 1160.0 482.4 A71.3 71.3 0 0 1 1160.0 572.4 A40.7 40.7 0 0 1 1102.4 630.0 A204.2 204.2 0 0 1 916.8 630.0 A225.3 225.3 0 0 1 712.0 630.0 A147.8 147.8 0 0 1 577.6 630.0 A40.7 40.7 0 0 1 520.0 572.4 Z" fill="#F5F4FE" stroke="#756DF3" stroke-width="2" stroke-linejoin="round"/>
@@ -87,17 +87,17 @@
   <!-- Arrows -->
   <line x1="100" y1="84" x2="100" y2="136" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
   <text x="110" y="115" font-size="12.5" fill="#333344" text-anchor="start">open or push</text>
-  <line x1="300" y1="224" x2="636" y2="224" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <line x1="308" y1="224" x2="636" y2="224" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
   <text x="430" y="212" font-size="12.5" fill="#333344" text-anchor="middle" font-family="Menlo, Consolas, monospace">mirrord ci start</text>
-  <line x1="300" y1="344" x2="576" y2="344" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <line x1="292" y1="344" x2="576" y2="344" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
   <text x="430" y="334" font-size="12.5" fill="#333344" text-anchor="middle">test requests</text>
   <line x1="748" y1="330" x2="748" y2="258" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
   <line x1="764" y1="258" x2="764" y2="330" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
   <text x="740" y="280" font-size="12.5" fill="#4a44b8" text-anchor="end">requests with the key</text>
   <text x="770" y="280" font-size="12.5" fill="#4a44b8" text-anchor="start">outgoing calls</text>
-  <polyline points="1020,212 1112,212 1112,590 548,590 548,457 308,457" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <polyline points="1020,212 1112,212 1112,590 548,590 548,457 296,457" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
   <text x="422" y="447" font-size="12.5" fill="#4a44b8" text-anchor="middle">requests with the key</text>
-  <polyline points="304,473 532,473 532,606 1128,606 1128,236 1024,236" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <polyline points="292,473 532,473 532,606 1128,606 1128,236 1024,236" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
   <text x="422" y="491" font-size="12.5" fill="#4a44b8" text-anchor="middle">outgoing calls</text>
   <line x1="680" y1="390" x2="680" y2="426" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
   <text x="690" y="413" font-size="12.5" fill="#333344" text-anchor="start">other requests</text>
