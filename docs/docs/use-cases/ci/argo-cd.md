@@ -13,7 +13,7 @@ This guide keeps the ApplicationSet pattern. The pull request generator still ma
 
 ![Without mirrord, each pull request spins up its own copy of the stack. With mirrord, the ApplicationSet starts one thin preview pod for each pull request in the shared staging cluster.](../../.gitbook/assets/ci-argo-cd-why.svg)
 
-To test each pull request in CI against staging instead, see [GitLab CI](gitlab-ci.md) or [Jenkins](jenkins.md). For what mirrord changes in a cluster that Argo CD manages, see [Does mirrord work in a cluster that Argo CD manages?](../../faq/general.md#does-mirrord-work-in-a-cluster-that-argo-cd-manages)
+To test each pull request in CI against staging instead, see [GitLab CI](gitlab-ci.md) or [Jenkins](jenkins.md). For what mirrord changes in a cluster that Argo CD manages, see [Does mirrord support clusters that Argo CD manages?](../../faq/limitations.md#does-mirrord-support-clusters-that-argo-cd-manages)
 
 ## How it works
 
@@ -420,7 +420,7 @@ For other errors, see [Common Issues](../../troubleshooting/common-issues.md).
 
 ### Does Argo CD undo mirrord sessions in staging?
 
-Not for preview environments, steal, or mirror. See [Does mirrord work in a cluster that Argo CD manages?](../../faq/general.md#does-mirrord-work-in-a-cluster-that-argo-cd-manages)
+Not for preview environments, steal, or mirror. See [Does mirrord support clusters that Argo CD manages?](../../faq/limitations.md#does-mirrord-support-clusters-that-argo-cd-manages)
 
 ### Can Argo CD create a mirrord preview environment for each pull request?
 

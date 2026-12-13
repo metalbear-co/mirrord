@@ -53,43 +53,6 @@ No, mirrord doesn't install anything on the cluster, nor does it have any persis
 
 If you have any restrictions for pulling external images inside your cluster, you have to allow pulling of ghcr.io/metalbear-co/mirrord image.
 
-## Does mirrord work in a cluster that Argo CD manages?
-
-Yes. Argo CD reverts only the fields that Git sets. Steal, mirror, and [preview environments](../use-cases/preview-environments.md) do not change these fields, so they need no Argo CD changes. These features can conflict with Argo CD:
-
-- **[`copy_target`](../using-mirrord/copy-target.md) with `scale_down`** sets the replicas of the target to 0. With self-heal, Argo CD sets them back.
-- **[Queue splitting](../sharing-the-cluster/queue-splitting.md) with KEDA.** With `operator.manageKedaScaledObjects`, the operator changes the triggers of the `ScaledObject`. If Argo CD deploys the `ScaledObject`, the operator does not change it unless you set `operator.applicationPauseAutoSync`. Then KEDA can scale the workload down while the split runs.
-- **`copy_target` with label tracking.** The copied pod gets the labels of the target's pod template and has no owner. With label tracking, Argo CD can prune the copied pod, and the session fails with `copied pod is being deleted`. Use annotation tracking, the default in Argo CD 3.0 and later.
-
-For `scale_down` and KEDA, set `operator.applicationPauseAutoSync: true` in the operator Helm values. During the session, the operator turns off automated sync on the Applications that deploy the workload, and on their parent Applications. It turns automated sync back on when the session ends. Git changes to those Applications wait until then.
-
-{% hint style="warning" %}
-If the operator runs with `namespaced: true`, add the Argo CD namespace to `allowedNamespaces`. Otherwise the operator cannot find the Applications.
-{% endhint %}
-
-If an ApplicationSet generates the Application, its controller resets `syncPolicy` and removes the annotations that store the pause state. Tell the controller to ignore `syncPolicy` and to keep the annotations:
-
-```yaml
-apiVersion: argoproj.io/v1alpha1
-kind: ApplicationSet
-metadata:
-  name: staging
-  namespace: argocd
-spec:
-  preservedFields:
-    annotations:
-      - operator.metalbear.co/suspended_by
-      - operator.metalbear.co/stashed_automated
-  ignoreApplicationDifferences:
-    - jsonPointers:
-        - /spec/syncPolicy
-  # generators and template as before
-```
-
-Add `ignoreDifferences` only when Argo CD shows a field as OutOfSync. For example, queue splitting adds the `kube.kubernetes.io/restartedAt` annotation to the pod template to restart old pods.
-
-To give each pull request a preview environment with an ApplicationSet, see [Argo CD](../use-cases/ci/argo-cd.md).
-
 ## How does mirrord protect against disrupting my shared environment with my local code?
 
 - By letting you mirror traffic rather than intercept it, the stable version of the code can still run in the cluster and handle requests.
