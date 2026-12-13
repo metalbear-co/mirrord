@@ -164,7 +164,7 @@ version: 0.1.0
 }
 ```
 
-`idle.sleep_after_secs` scales an idle preview pod to zero, and the next request with the header starts it again. See [Auto Scaling Idle Mode](../preview-environments.md#auto-scaling-idle-mode). Do not set `idle.start_idle`. With it, `mirrord preview start` returns before the pod runs, so a bad image does not fail the Job. Do not write a fixed key in the filter, because all pull requests share this file.
+`idle.sleep_after_secs` scales an idle preview pod to zero, and the next request with the header starts it again. mirrord holds that request for `idle.wake_timeout_secs`, 90 seconds by default. If the image pull on a new node takes longer, raise this value. See [Auto Scaling Idle Mode](../preview-environments.md#auto-scaling-idle-mode). Do not set `idle.start_idle`. With it, `mirrord preview start` returns before the pod runs, so a bad image does not fail the Job. Do not write a fixed key in the filter, because all pull requests share this file.
 
 `deploy/mirrord-preview/templates/preview.yaml`:
 
@@ -382,9 +382,9 @@ jobs:
           \`curl -H "baggage: mirrord-session=${KEY}" https://orders.staging.example.com/\`
           EOF
           )
-          # --paginate reads all pages of comments. Keep the first ID that it finds.
+          # --paginate reads all pages of comments. Keep the first comment of this workflow that it finds.
           IDS=$(gh api --paginate "repos/${{ github.repository }}/issues/${PR}/comments" \
-            --jq '.[] | select(.body | startswith("## mirrord Preview Environment")) | .id')
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("## mirrord Preview Environment"))) | .id')
           ID=${IDS%%$'\n'*}
           if [ -n "$ID" ]; then
             gh api -X PATCH "repos/${{ github.repository }}/issues/comments/${ID}" -f body="$BODY"
@@ -393,11 +393,15 @@ jobs:
           fi
 ```
 
+The workflow posts the comment when the image is in the registry. Argo CD starts the preview of the new commit later, after it finds the new commit and the `PostSync` hook ends. Until then, the header reaches the preview of the previous commit, or the deployed service on the first commit. Check the Application in Argo CD before you test a new commit.
+
 Push the preview image to the registry and repository that `deployment/orders` already pulls from. The preview pod uses the pull credentials of the target, and by default the operator sets `imagePullPolicy: Always`. A new `ghcr.io` package that a workflow creates is private at first. Pull requests from forks get no image, so do not add the `preview` label to them. Only users with the Triage role or higher can add a label, so the label filter keeps fork pull requests out.
 
 ## Behavior and limits
 
+- **The label is not an approval of each commit.** After a user adds the `preview` label, each later push to the pull request runs in a preview with the ServiceAccount and secrets of the target. This is the intended use for branches of the repository, because their authors already have write access.
 - **Fork pull requests.** The key comes only from the branch name. A fork branch with the same name as an internal branch gets the same key, so its `PostSync` hook replaces the internal preview and its `PostDelete` hook stops it. Keep the `preview` label filter on a repository that takes pull requests from forks.
+- **Two pull requests from one branch.** Two pull requests from the same branch, for example to two base branches, get the same key. They share one preview, and when one of them closes, its `PostDelete` hook stops the preview of the other.
 - **Preview readiness.** Preview pods never become `Ready`, so the target's Service does not send unfiltered traffic to them. A Service with `publishNotReadyAddresses: true` sends traffic to them.
 - **TTL.** The `ttl_mins` value stops a preview if the `PostDelete` hook does not run. It also stops the preview of a pull request with no new commits. Sync the Application again to start it again.
 
@@ -406,7 +410,7 @@ Push the preview image to the registry and repository that `deployment/orders` a
 | Symptom | Cause and fix |
 |---------|---------------|
 | The start Job log shows `ErrImagePull` for the preview pod | The image is not in the registry yet, or the cluster cannot pull it. Check the tag (8 characters of the head SHA). Push to the repository the target pulls from. After the retries end, run `argocd app sync`. |
-| The Application of a closed pull request stays with `DeletionError` | The `PostDelete` hook failed. Read the Job logs with `kubectl -n mirrord-previews logs job/orders-pr-<number>-stop`. Check the `mirrord-ci` ServiceAccount and its binding. |
+| The Application of a closed pull request stays with `DeletionError` | The `PostDelete` hook failed. Read the Job logs with `kubectl -n mirrord-previews logs job/orders-pr-<number>-stop`. Check the `mirrord-ci` ServiceAccount and its binding. The hook also fails if `deployment/orders` no longer exists, because `-t` looks up the target. Then the TTL removes the preview, and you can remove the finalizer of the Application. |
 | A new commit does not start a new preview | A sync of the earlier commit is still in retry. Wait for it to end, or run `argocd app terminate-op orders-pr-<number>`. |
 | Requests with the header reach the normal `orders` pods | The header value must match the key exactly. Check `mirrord preview status -n staging`. Make sure the services between the caller and `orders` [propagate the header](../preview-environments-in-ci.md#header-propagation-for-backend-testing). |
 

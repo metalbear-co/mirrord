@@ -58,7 +58,7 @@ If you have any restrictions for pulling external images inside your cluster, yo
 Yes. Argo CD reverts only the fields that Git sets. Steal, mirror, and [preview environments](../use-cases/preview-environments.md) do not change these fields, so they need no Argo CD changes. These features can conflict with Argo CD:
 
 - **[`copy_target`](../using-mirrord/copy-target.md) with `scale_down`** sets the replicas of the target to 0. With self-heal, Argo CD sets them back.
-- **[Queue splitting](../sharing-the-cluster/queue-splitting.md) with KEDA.** With `operator.manageKedaScaledObjects`, the operator changes the triggers of the `ScaledObject`. This conflicts if Argo CD deploys the `ScaledObject`.
+- **[Queue splitting](../sharing-the-cluster/queue-splitting.md) with KEDA.** With `operator.manageKedaScaledObjects`, the operator changes the triggers of the `ScaledObject`. If Argo CD deploys the `ScaledObject`, the operator does not change it unless you set `operator.applicationPauseAutoSync`. Then KEDA can scale the workload down while the split runs.
 - **`copy_target` with label tracking.** The copied pod gets the labels of the target's pod template and has no owner. With label tracking, Argo CD can prune the copied pod, and the session fails with `copied pod is being deleted`. Use annotation tracking, the default in Argo CD 3.0 and later.
 
 For `scale_down` and KEDA, set `operator.applicationPauseAutoSync: true` in the operator Helm values. During the session, the operator turns off automated sync on the Applications that deploy the workload, and on their parent Applications. It turns automated sync back on when the session ends. Git changes to those Applications wait until then.
