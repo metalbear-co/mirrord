@@ -38,7 +38,7 @@ In flow 2, `mirrord preview start` asks the operator for a preview pod. The prev
   - [Credentials Binding](https://plugins.jenkins.io/credentials-binding/), for `withCredentials`.
 - A Linux agent (x86_64 or aarch64) with `curl`, `jq`, `git`, and, for flow 2, `docker`. The agent also needs the toolchain of your service. The example service is in Go, so the agent needs Go and a C compiler such as `gcc`.
 - mirrord CLI `3.272.0` or later and mirrord operator `3.224.0` or later. These are the first versions that have all the features that this guide uses. This guide pins `3.288.0`. Change it to the [latest release](https://github.com/metalbear-co/mirrord/releases).
-- A Multibranch Pipeline job that uses the GitHub Branch Source, with the **Discover pull requests from origin** behavior.
+- A Multibranch Pipeline job that uses the GitHub Branch Source, with the **Discover pull requests from origin** behavior. Remove the **Discover pull requests from forks** behavior, which a new GitHub source adds by default. See step 4 in [Cluster access](#cluster-access).
 - For flow 2: `operator.previewEnv` set to `true` in the Helm values. This is the default. See [Preview Environments](../preview-environments.md).
 
 Configure a GitHub webhook to Jenkins, or Jenkins finds new pull requests only when it scans the repository. See the [Multibranch Pipeline documentation](https://www.jenkins.io/doc/book/pipeline/multibranch/).
@@ -169,7 +169,7 @@ On the Free and Team plans, `mirrord ci` uses the identity of the kubeconfig and
 
 The CI identity cannot edit or delete workloads. But `mirrord-operator-ci` has the rules of `mirrord-operator-user` in all namespaces, so it can steal traffic without a filter, stop the sessions of other users, and start or stop previews. Thus a build from a branch of the repository has the same access as a developer with staging access, which is the intended use.
 
-Do not give the credentials to code from outside the repository. Do not add the **Discover pull requests from forks** behavior to the job. Its **Trust** setting selects only which `Jenkinsfile` a fork build uses, and the build still runs the code of the fork with the credentials.
+Do not give the credentials to code from outside the repository. A new GitHub source adds the **Discover pull requests from forks** behavior by default, so remove it from the job. Its **Trust** setting selects only which `Jenkinsfile` a fork build uses, and the build still runs the code of the fork with the credentials. As a second safeguard, the stages in this guide skip a pull request from a fork: they run only when `CHANGE_FORK` is not set.
 
 ## Install the mirrord CLI in the job
 
@@ -268,7 +268,8 @@ pipeline {
 
     stage('Test against staging') {
       // Runs only for pull request builds, which set CHANGE_ID and CHANGE_BRANCH.
-      when { changeRequest() }
+      // Skip pull requests from forks, so fork code never gets the credentials.
+      when { allOf { changeRequest(); expression { env.CHANGE_FORK == null } } }
       steps {
         withCredentials([
           file(credentialsId: 'mirrord-ci-kubeconfig', variable: 'KUBECONFIG'),
@@ -370,7 +371,8 @@ Add this stage to the `stages` block of the same `Jenkinsfile`, after `Install m
 
 ```groovy
     stage('Preview environment') {
-      when { changeRequest() }
+      // Skip pull requests from forks, so fork code never gets the credentials.
+      when { allOf { changeRequest(); expression { env.CHANGE_FORK == null } } }
       steps {
         withCredentials([
           file(credentialsId: 'mirrord-ci-kubeconfig', variable: 'KUBECONFIG'),
@@ -561,7 +563,7 @@ Jenkins does not build on a closed pull request. Run a scheduled job that lists 
 
 ### Does each Jenkins build take a mirrord seat?
 
-No. CI sessions and previews are machine sessions. They take no seats, and they count toward the concurrent machine sessions of your [plan](https://metalbear.com/mirrord/pricing/).
+No. CI sessions and previews are machine sessions. They take no seats. On the Enterprise plan, they count toward the concurrent machine sessions of your [plan](https://metalbear.com/mirrord/pricing/).
 
 ### Do I need the mirrord operator for Jenkins?
 
