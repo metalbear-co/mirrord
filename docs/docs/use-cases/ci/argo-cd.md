@@ -9,7 +9,7 @@ tags:
 
 Many teams use an Argo CD ApplicationSet to deploy a copy of the app for each pull request, so that reviewers can try the change before the merge. Each copy needs its own databases, queues, and other services, and its databases need test data. Each copy takes time to spin up, costs money while it runs, and is different from staging.
 
-With mirrord, a pull request does not need a copy of the stack. mirrord deploys only the changed service, as one preview pod in the staging cluster that you already have. The preview pod uses the real databases, queues, and other services of staging. When a request carries the session key of the pull request, mirrord sends it to the preview pod. All other traffic goes to staging as usual, so other users and other pull requests do not see the change.
+With mirrord, a pull request does not need a copy of the stack. mirrord deploys only the changed service, as one preview pod in the staging cluster that you already have. The preview pod uses the real databases, queues, and other services of staging. When a request carries the session key of the pull request, mirrord sends it to the preview pod. A pull request gets no URL of its own: reviewers use the staging URL and add the header, for example with the mirrord Browser Extension. All other traffic goes to staging as usual, so other users and other pull requests do not see the change.
 
 This guide keeps the ApplicationSet. For each pull request, the ApplicationSet still makes an Argo CD Application. But the Application does not deploy a copy of the stack. Its hook Jobs run `mirrord preview start`, which deploys the preview pod, and `mirrord preview stop`, which removes the pod when the pull request closes.
 
@@ -210,8 +210,6 @@ spec:
             - {{ .Values.image | quote }}
             - -k
             - {{ .Values.key | quote }}
-            - --timeout
-            - "600"
           volumeMounts:
             - name: config
               mountPath: /config
@@ -253,13 +251,48 @@ spec:
 
 ## 2. Store the GitHub token for the generator
 
-The pull request generator reads pull requests through the GitHub API. Create a token that can read the repository's pull requests, and store it in the Argo CD namespace:
+The pull request generator reads pull requests through the GitHub API. Create a fine-grained token for the `orders` repository with only these permissions:
+
+- **Pull requests:** Read-only
+- **Metadata:** Read-only
+
+Store the token in the Argo CD namespace. `read -s` keeps the token out of your shell history:
 
 ```bash
-kubectl -n argocd create secret generic github-token --from-literal=token=<token>
+read -rs TOKEN
+kubectl -n argocd create secret generic github-token --from-literal=token="$TOKEN"
+unset TOKEN
 ```
 
-## 3. Create the ApplicationSet
+You can also use a GitHub App. Set `appSecretName` in the generator in place of `tokenRef`.
+
+## 3. Create the AppProject and the ApplicationSet
+
+A pod in `mirrord-previews` can use the `mirrord-ci` ServiceAccount. Create an Argo CD project that can deploy only the preview chart to `mirrord-previews`, and only ConfigMaps and Jobs:
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: orders-previews
+  namespace: argocd
+spec:
+  sourceRepos:
+    - https://github.com/my-org/orders.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: mirrord-previews
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - group: ""
+      kind: ConfigMap
+    - group: batch
+      kind: Job
+```
+
+Do not let other Argo CD projects or users deploy to `mirrord-previews`.
+
+Then create the ApplicationSet:
 
 ```yaml
 apiVersion: argoproj.io/v1alpha1
@@ -290,7 +323,7 @@ spec:
       finalizers:
         - resources-finalizer.argocd.argoproj.io
     spec:
-      project: default
+      project: orders-previews
       source:
         repoURL: https://github.com/my-org/orders.git
         targetRevision: main
@@ -350,8 +383,8 @@ jobs:
       PR: ${{ github.event.pull_request.number }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       HEAD_REF: ${{ github.head_ref }}
-    # GITHUB_TOKEN cannot push packages for a pull request from a fork.
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # GITHUB_TOKEN cannot push packages for a pull request from a fork or from Dependabot.
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -382,6 +415,8 @@ jobs:
 
           Send the header with the [mirrord Browser Extension](https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/debug-from-browser), or with:
           \`curl -H "baggage: mirrord-session=${KEY}" https://orders.staging.example.com/\`
+
+          The preview stops 24 hours after the last commit. To start it again, sync \`orders-pr-${PR}\` in Argo CD.
           EOF
           )
           # --paginate reads all pages of comments. Keep the first comment of this workflow that it finds.
@@ -405,6 +440,7 @@ Push the preview image to the registry and repository that `deployment/orders` a
 - **Fork pull requests.** The key comes only from the branch name. A fork branch with the same name as an internal branch gets the same key, so its `PostSync` hook replaces the internal preview and its `PostDelete` hook stops it. Keep the `preview` label filter on a repository that takes pull requests from forks.
 - **Two pull requests from one branch.** Two pull requests from the same branch, for example to two base branches, get the same key. They share one preview, and when one of them closes, its `PostDelete` hook stops the preview of the other.
 - **Preview readiness.** Preview pods never become `Ready`, so the target's Service does not send unfiltered traffic to them. A Service with `publishNotReadyAddresses: true` sends traffic to them.
+- **Close during the start.** If the pull request closes while the start Job runs, the `PostDelete` hook can run before the preview exists. Then the TTL stops the preview.
 - **TTL.** The `ttl_mins` value stops a preview if the `PostDelete` hook does not run. It also stops the preview of a pull request with no new commits. Sync the Application again to start it again.
 
 ## Troubleshooting
@@ -412,7 +448,8 @@ Push the preview image to the registry and repository that `deployment/orders` a
 | Symptom | Cause and fix |
 |---------|---------------|
 | The start Job log shows `ErrImagePull` for the preview pod | The image is not in the registry yet, or the cluster cannot pull it. Check the tag (8 characters of the head SHA). Push to the repository the target pulls from. After the retries end, run `argocd app sync`. |
-| The Application of a closed pull request stays with `DeletionError` | The `PostDelete` hook failed. Read the Job logs with `kubectl -n mirrord-previews logs job/orders-pr-<number>-stop`. Check the `mirrord-ci` ServiceAccount and its binding. The hook also fails if `deployment/orders` no longer exists, because `-t` looks up the target. Then the TTL removes the preview, and you can remove the finalizer of the Application. |
+| The Application of a closed pull request stays with `DeletionError` | The `PostDelete` hook failed. Read the Job logs with `kubectl -n mirrord-previews logs job/orders-pr-<number>-stop`. Check the `mirrord-ci` ServiceAccount and its binding. The hook also fails if `deployment/orders` no longer exists, because `-t` looks up the target. Then the TTL removes the preview. To delete the Application, remove its finalizer: `kubectl -n argocd patch application orders-pr-<number> --type json -p '[{"op":"remove","path":"/metadata/finalizers"}]'`. |
+| The preview of a closed pull request stays for some minutes | The start Job failed and its sync is still in retry. Argo CD deletes the Application, and runs the `PostDelete` hook, only after the retries end. Run `argocd app terminate-op orders-pr-<number>` to stop the retries. |
 | A new commit does not start a new preview | A sync of the earlier commit is still in retry. Wait for it to end, or run `argocd app terminate-op orders-pr-<number>`. |
 | Requests with the header reach the normal `orders` pods | The header value must match the key exactly. Check `mirrord preview status -n staging`. Make sure the services between the caller and `orders` [propagate the header](../preview-environments-in-ci.md#header-propagation-for-backend-testing). |
 
