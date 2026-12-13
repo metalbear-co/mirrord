@@ -13,6 +13,8 @@ With mirrord, a pull request does not need a copy of the stack. mirrord deploys 
 
 This guide keeps the ApplicationSet. For each pull request, the ApplicationSet still makes an Argo CD Application. But the Application does not deploy a copy of the stack. Its hook Jobs run `mirrord preview start`, which deploys the preview pod, and `mirrord preview stop`, which removes the pod when the pull request closes.
 
+Use this guide when your CI system has no access to the cluster, and only Argo CD changes the cluster. If your CI system can reach the cluster, start the preview from CI instead. That setup is simpler. See [Preview Environments in CI](../preview-environments-in-ci.md).
+
 ![Without mirrord, each pull request spins up its own copy of the stack. With mirrord, the ApplicationSet starts one thin preview pod for each pull request in the shared staging cluster.](../../.gitbook/assets/ci-argo-cd-why.svg)
 
 ## How it works
