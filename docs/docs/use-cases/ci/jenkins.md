@@ -572,5 +572,6 @@ Not for one CI session at a time with open-source mirrord. Then the CLI creates 
 - [mirrord for CI](../mirrord-for-ci.md)
 - [Preview Environments](../preview-environments.md)
 - [Preview Environments in CI](../preview-environments-in-ci.md)
-- [Filtering Incoming Traffic](../../using-mirrord/incoming-traffic/filter-incoming-traffic.md)
 - [Security](../../managing-mirrord/security.md)
+- [Filtering Incoming Traffic](../../using-mirrord/incoming-traffic/filter-incoming-traffic.md)
+- [Header Propagation](../../sharing-the-cluster/header-propagation.md)
