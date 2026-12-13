@@ -1,0 +1,1 @@
+The configuration reference for PostgreSQL and CockroachDB database branches now says that a `copy.tables` key for a table outside the `public` schema needs the schema name, such as `schema_a.orders`.

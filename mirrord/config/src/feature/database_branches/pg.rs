@@ -308,6 +308,9 @@ impl PgBranchConfig {
 /// arguments. The defaults are `--no-owner` and `--no-acl`; include them explicitly when
 /// overriding if you want to preserve the default behavior. An empty list means no dump args.
 ///
+/// A `tables` key names the table as PostgreSQL would resolve it on the source database, so a
+/// table outside the `public` schema needs a schema-qualified key, such as `schema_a.orders`.
+///
 /// - Empty
 ///
 ///   Creates an empty database. If the source DB connection options are found from the chosen
