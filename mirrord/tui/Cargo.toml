@@ -17,13 +17,11 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-mirrord-analytics = { path = "../analytics" }
-mirrord-command = { path = "../command", features = ["tokio"] }
-mirrord-config = { path = "../config" }
-mirrord-kube = { path = "../kube" }
-mirrord-operator = { path = "../operator", default-features = false, features = [
-    "crd",
-] }
+mirrord-analytics.workspace = true
+mirrord-command.workspace = true
+mirrord-config.workspace = true
+mirrord-kube.workspace = true
+mirrord-operator.workspace = true
 
 anyhow.workspace = true
 crossterm.workspace = true
@@ -36,6 +34,7 @@ mirrord-session-monitor-client.workspace = true
 mirrord-session-monitor-protocol.workspace = true
 portable-pty.workspace = true
 ratatui.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde-saphyr.workspace = true
@@ -45,13 +44,7 @@ strum.workspace = true
 # crate too - which collides with the `strum` + `strum_macros` imports they already have.
 strum_macros.workspace = true
 throbber-widgets-tui.workspace = true
-tokio = { workspace = true, features = [
-    "rt-multi-thread",
-    "macros",
-    "sync",
-    "time",
-    "process",
-] }
+tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tui-term.workspace = true
@@ -62,3 +55,6 @@ vt100.workspace = true
 # read it from — for reading a process's parent.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[dev-dependencies]
+mirrord-test-utils.workspace = true

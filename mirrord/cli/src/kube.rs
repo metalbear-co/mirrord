@@ -1,9 +1,11 @@
 use std::{
     fmt::Debug,
+    ops::Not,
     sync::{Mutex, MutexGuard},
 };
 
-use kube::{Resource, api::ListParams, client::ClientBuilder};
+use http::StatusCode;
+use kube::{Resource, api::ListParams};
 use mirrord_config::LayerConfig;
 use mirrord_kube::{
     api::kubernetes::{KubeEnvironment, resolve_kube_environment},
@@ -11,12 +13,11 @@ use mirrord_kube::{
     retry::retry_policy_from_config,
 };
 use mirrord_operator::{
-    client::{NoClientCert, OperatorAccess, OperatorApi},
+    client::{NoClientCert, OperatorAccess, OperatorApi, layered_client},
     sso::OperatorLogin,
 };
 use mirrord_progress::Progress;
 use serde::de::DeserializeOwned;
-use tower::{buffer::BufferLayer, retry::RetryLayer};
 
 use crate::error::CliError;
 
@@ -41,20 +42,28 @@ pub(crate) async fn kube_client_and_access_from_layer_config(
 ) -> Result<(kube::Client, OperatorAccess), CliError> {
     let (config, access) = OperatorApi::<NoClientCert>::base_client_config(layer_config).await?;
 
-    let client = ClientBuilder::try_from(config)
+    let client = retry_policy_from_config(&layer_config.startup_retry)
         .map_err(KubeApiError::from)
-        .and_then(|builder| {
-            Ok(builder
-                .with_layer(&BufferLayer::new(1024))
-                .with_layer(&RetryLayer::new(retry_policy_from_config(
-                    &layer_config.startup_retry,
-                )?))
-                .build())
-        })
+        .and_then(|retry| layered_client(config, retry, access.login().is_some()))
         .map_err(|error| {
             CliError::friendlier_error_or_else(error, CliError::CreateKubeApiFailed)
         })?;
     Ok((client, access))
+}
+
+/// Namespace to query when not spanning all namespaces, first match wins:
+/// - `target.namespace` from the mirrord config (set by the `-n` flag)
+/// - kubeconfig default namespace
+///
+/// An empty `target.namespace`, such as an exported but empty `MIRRORD_TARGET_NAMESPACE`, names no
+/// namespace, so it falls back to the kubeconfig's like an unset one.
+pub(crate) fn resolve_namespace(layer_config: &LayerConfig, client: &kube::Client) -> String {
+    layer_config
+        .target
+        .namespace
+        .clone()
+        .filter(|namespace| namespace.is_empty().not())
+        .unwrap_or_else(|| client.default_namespace().to_owned())
 }
 
 /// Get a vector of `T`s if T is defined on the cluster. If the list request returns a 404, assume
@@ -70,7 +79,7 @@ where
 {
     match resource_api.list(&ListParams::default()).await {
         Ok(branches) => Ok(Some(branches.items)),
-        Err(kube::Error::Api(err)) if err.code == 404 => {
+        Err(kube::Error::Api(err)) if err.code == StatusCode::NOT_FOUND => {
             status_progress.info(&format!(
                 "Can't list {}, assuming they're not enabled on this cluster.",
                 R::plural(&())

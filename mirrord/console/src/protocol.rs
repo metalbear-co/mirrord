@@ -11,6 +11,8 @@ pub struct ProcessInfo {
     pub id: u64,
 }
 
+const MIRRORD_CI_API_KEY: &str = "MIRRORD_CI_API_KEY";
+
 #[derive(Debug, Encode, Decode)]
 pub struct Hello {
     pub process_info: ProcessInfo,
@@ -22,7 +24,10 @@ impl Hello {
         Self {
             process_info: ProcessInfo {
                 args: env::args().collect(),
-                env: env::vars().map(|(k, v)| format!("{k}={v}")).collect(),
+                env: env::vars()
+                    .filter(|(name, _)| name != MIRRORD_CI_API_KEY)
+                    .map(|(name, value)| format!("{name}={value}"))
+                    .collect(),
                 cwd: env::current_dir()
                     .map(|p| p.to_str().map(String::from))
                     .unwrap_or(None),

@@ -65,6 +65,8 @@ macro_rules! windows_unsupported {
 
 #[derive(Debug, Parser)]
 #[command(
+    // Otherwise clap names the command after the package, `mirrord-cli`, which `--version` shows.
+    name = "mirrord",
     author,
     version,
     about,
@@ -119,7 +121,7 @@ pub(super) enum Commands {
     ///
     /// Extracts mirrord-layer lib (which is compiled into the mirrord CLI binary)
     /// to a file, so that it can be used with
-    /// [`INJECTION_ENV_VAR`](crate::execution::INJECTION_ENV_VAR).
+    /// `INJECTION_ENV_VAR`.
     #[command(hide = true)]
     Extract { path: String },
 
@@ -184,12 +186,13 @@ pub(super) enum Commands {
         #[arg(long, default_value_t = 0)]
         port: u16,
 
-        /// Set this when starting the internal proxy from `mirrord ci start`.
+        /// Directory of the CI session that `mirrord ci start` starts this internal proxy for.
         ///
-        /// Enables mirrord-for-ci intproxy pid saving, and checking for the `MIRRORD_CI_API_KEY`
-        /// env var.
-        #[arg(long, default_value_t = false)]
-        mirrord_for_ci: bool,
+        /// With it, the intproxy records its pid in that session's state, so that
+        /// `mirrord ci stop` can find it, and handles the `SIGTERM` that `mirrord ci stop` sends it
+        /// by shutting down gracefully.
+        #[arg(long, value_name = "SESSION_DIR")]
+        mirrord_for_ci: Option<PathBuf>,
 
         /// Debug arguments.
         ///
@@ -292,7 +295,7 @@ pub(super) enum Commands {
     Logout(Box<LogoutArgs>),
 
     /// Show which operator mirrord uses, your other operator logins and your mirrord Cloud login.
-    Whoami,
+    Whoami(WhoamiArgs),
 
     /// Attach mirrord layer to an already-running process by PID.
     ///
@@ -367,6 +370,10 @@ pub(super) enum Commands {
     /// Manage per-session chaos rules for local chaos testing.
     Chaos(ChaosArgs),
 
+    /// List the HTTP requests that a local session received, and send them to your application
+    /// again.
+    Replay(Box<ReplayArgs>),
+
     /// Manage local mirrord sessions.
     #[command(visible_alias = "sessions")]
     Session(Box<SessionArgs>),
@@ -428,6 +435,7 @@ impl Commands {
             },
             Self::Session(args) => args.common.all_namespaces,
             Self::Kill(args) => args.common.all_namespaces,
+            Self::Subscribe(args) => args.all_namespaces,
             _ => false,
         }
     }
@@ -1595,6 +1603,14 @@ pub(super) struct LogoutArgs {
     pub url: Url,
 }
 
+/// Arguments for the `mirrord whoami` command.
+#[derive(Args, Debug)]
+pub(super) struct WhoamiArgs {
+    /// Print the logins as JSON instead of a table, for the IDE extensions and scripts.
+    #[arg(short = 'o', long = "output", value_name = "FORMAT", value_enum)]
+    pub output: Option<Format>,
+}
+
 /// Arguments for the `mirrord subscribe` command.
 #[derive(Args, Debug)]
 pub(super) struct SubscribeArgs {
@@ -1602,10 +1618,23 @@ pub(super) struct SubscribeArgs {
     ///
     /// Matches the `--key` value passed to `mirrord exec` for the session whose interception
     /// events you want to observe. Can also be set via the `key` field in the mirrord config file.
-    /// Omit it to stream every session's events, each naming its session (operator 3.210.0 or
-    /// newer).
+    /// Omit it to stream the events of every session in the namespace (see `--namespace`), each
+    /// naming its session (operator 3.210.0 or newer).
     #[arg(short = 'k', long)]
     pub key: Option<String>,
+
+    /// Namespace whose events to stream. Defaults to `target.namespace` from the mirrord config,
+    /// then the kubeconfig's default namespace. Use -A to stream every namespace.
+    #[arg(
+        short = 'n',
+        long = "namespace",
+        value_parser = clap::builder::NonEmptyStringValueParser::new()
+    )]
+    pub namespace: Option<String>,
+
+    /// Stream the events of every namespace.
+    #[arg(short = 'A', long = "all-namespaces", conflicts_with = "namespace")]
+    pub all_namespaces: bool,
 
     /// Pretty-print each event instead of emitting compact, one-line JSON.
     #[arg(long)]
@@ -1630,6 +1659,10 @@ impl SubscribeArgs {
 
         if let Some(key) = &self.key {
             envs.insert(env_key::MIRRORD_ENV_KEY.as_ref(), key.as_ref());
+        }
+
+        if let Some(namespace) = &self.namespace {
+            envs.insert("MIRRORD_TARGET_NAMESPACE".as_ref(), namespace.as_ref());
         }
 
         if let Some(ctx) = &self.context {
@@ -2215,7 +2248,10 @@ pub(super) struct UpArgs {
     pub context: Option<Arc<str>>,
 
     /// Experimental: hold this service's program at its entry point until an IDE releases it, so
-    /// a debugger attaches before its first line runs.
+    /// a debugger attaches before its first line runs. A .NET program, and every .NET program the
+    /// service starts, is held at its runtime's startup instead, on a diagnostic port `up` serves.
+    /// That pause needs .NET 5 or later: an older runtime doesn't read the port, and runs on
+    /// without being held.
     ///
     /// Repeat it to hold several services, e.g. `--debug api --debug web`. Each one must be
     /// among the services launched, and run with `type: exec`.
@@ -2224,11 +2260,42 @@ pub(super) struct UpArgs {
     #[arg(long, hide = true, value_name = "SERVICE")]
     pub debug: Vec<String>,
 
+    /// Experimental: how to report the run. `json` writes one JSON event per line on stdout, for
+    /// IDE extensions: the services' output, progress and ends, and as the last line, the run's
+    /// error. `mirrord/up/src/output.rs` lists the events.
+    ///
+    /// `json` never prompts, so a service whose target can't be found fails the run. It needs
+    /// `--no-ui`, since `mirrord ui` prints to stdout.
+    ///
+    /// Experimental, so it's hidden from help and may still change.
+    #[arg(long, hide = true, default_value_t, requires_if("json", "no_ui"))]
+    pub output: UpOutputFormat,
+
     /// Subcommand. When absent, `mirrord up` runs the sessions defined in
     /// the config file. `init` ignores the flags above, and `list` reads only `-f`, `-k`, `-m`
     /// and `--context`.
     #[command(subcommand)]
     pub command: Option<UpSubcommand>,
+}
+
+/// Output formats of a `mirrord up` run, its `--output`.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, ValueEnum, Display)]
+#[strum(serialize_all = "lowercase")]
+pub(super) enum UpOutputFormat {
+    /// Lines for people.
+    #[default]
+    Text,
+    /// One JSON event per line, for IDE extensions.
+    Json,
+}
+
+impl From<UpOutputFormat> for mirrord_up::OutputFormat {
+    fn from(format: UpOutputFormat) -> Self {
+        match format {
+            UpOutputFormat::Text => Self::Text,
+            UpOutputFormat::Json => Self::Json,
+        }
+    }
 }
 
 /// Output formats of `mirrord up list`.
@@ -2476,6 +2543,67 @@ pub(crate) enum ChaosFormat {
 
     /// Don't print anything to `stdout` (still prints errors to `stderr`).
     Silent,
+}
+
+/// Arguments for the `mirrord replay` command.
+#[derive(Args, Debug)]
+pub struct ReplayArgs {
+    /// Subcommand to use with `mirrord replay`.
+    #[command(subcommand)]
+    pub command: ReplaySubcommand,
+
+    /// Local session to use, as `mirrord session list` prints it. Can be omitted while exactly
+    /// one local session is running.
+    #[arg(short = 's', long, global = true)]
+    pub session_id: Option<String>,
+
+    /// Format to print output in.
+    #[arg(long, default_value_t, global = true)]
+    pub format: ReplayFormat,
+}
+
+/// `mirrord replay` subcommands.
+#[derive(Subcommand, Debug)]
+pub enum ReplaySubcommand {
+    /// List the HTTP requests that the session received.
+    #[command(visible_alias = "ls")]
+    List,
+
+    /// Show one request with its headers and body, the response to it and its latest replays.
+    #[command(visible_alias = "get")]
+    Show {
+        /// Id of the request, as `mirrord replay list` prints it.
+        id: u64,
+    },
+
+    /// Send one request to your application again and print the response.
+    ///
+    /// The request goes straight to your application, so the client that made the original
+    /// request is not involved.
+    Send {
+        /// Id of the request, as `mirrord replay list` prints it.
+        id: u64,
+
+        /// Header to set on the replayed request, replacing its original value. Can be repeated
+        /// for different headers.
+        #[arg(short = 'H', long = "header", value_name = "NAME: VALUE")]
+        headers: Vec<String>,
+
+        /// Header to leave out of the replayed request. Can be repeated for different headers.
+        #[arg(long = "remove-header", value_name = "NAME")]
+        remove_headers: Vec<String>,
+    },
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum, Default, Display)]
+#[strum(serialize_all = "lowercase")]
+pub(crate) enum ReplayFormat {
+    /// Print output for reading in a terminal. For output that a script can parse, use `json`.
+    #[default]
+    Pretty,
+
+    /// Print output in JSON.
+    Json,
 }
 
 /// Arguments for the `mirrord session` command.

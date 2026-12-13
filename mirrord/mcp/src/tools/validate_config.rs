@@ -347,6 +347,12 @@ fn up_issue(error: UpError) -> ConfigIssue {
         UpError::BuiltinModeName(BuiltinModeName(name)) => {
             format!("/modes/{}", escape_pointer_token(name))
         }
+        UpError::TaskDrivenContainer { service } => {
+            format!("/services/{}/run/type", escape_pointer_token(service))
+        }
+        UpError::ReplaceWithoutSelector { service } => {
+            format!("/services/{}/replace_task", escape_pointer_token(service))
+        }
         _ => String::new(),
     };
 

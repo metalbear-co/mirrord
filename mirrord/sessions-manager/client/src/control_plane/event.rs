@@ -1,4 +1,4 @@
-use mirrord_sessions_manager_protocol::ConnectionAssignment;
+use mirrord_sessions_manager_protocol::{Admission, ConnectionAssignment, TaskEnded, TaskMatch};
 
 /// An event received from the sessions-manager assignment SSE stream.
 ///
@@ -23,4 +23,18 @@ pub(crate) enum ControlPlaneEvent {
     /// attachment and can make two clients repeatedly replace each other, so the subscriber must
     /// treat this event as terminal.
     Superseded,
+
+    /// A task matched this watching registration. Only a watch receives it.
+    Matched(TaskMatch),
+
+    /// A task this watching registration matched is gone. Only a watch receives it.
+    Ended(TaskEnded),
+
+    /// The verdict on this gated agent's task. Only an agent registered with a pending gate
+    /// receives it.
+    Admission(Admission),
+
+    /// The agent replica this intproxy registration names is gone for good. Only an intproxy
+    /// registration pinned to a replica receives it, and it ends the stream.
+    Gone,
 }

@@ -47,7 +47,7 @@ Each entry describes an environment variable source. Supported types:
 ## Important constraints
 
 - **Namespace:** Must be in the same namespace as the target workload
-- **groupIdSources is REQUIRED:** The CRD schema currently marks it optional, but omitting it causes a 500 error from the operator. Always include it.
+- **groupIdSources is REQUIRED:** each topic needs `groupIdSources`, or `applicationIdSources` for a Kafka Streams consumer. The CRD rejects a topic with neither when it's applied (operator **3.168.0** and later).
 - **Env var readability:** The operator can only read env vars that are either:
   1. Defined directly in the pod template with `value` or `valueFrom` (configMapKeyRef)
   2. Loaded from ConfigMaps using `envFrom`

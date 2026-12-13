@@ -29,15 +29,18 @@ use axum::{
     },
     routing::{get, post},
 };
-use mirrord_session_monitor_protocol::{PortSubscription, ProcessInfo, SessionInfo};
+use mirrord_session_monitor_protocol::{
+    PortSubscription, ProcessInfo, REPLAY_REQUESTS_ROUTE, SessionInfo,
+};
 use tokio::sync::{RwLock, broadcast::error::RecvError};
 use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 use tokio_util::sync::CancellationToken;
 use tower_http::trace::TraceLayer;
 
 use super::{MonitorEvent, MonitorTx};
-use crate::session_monitor::chaos::{
-    ChaosWatcherTx, analytics::ChaosAnalyticsReporter, chaos_router,
+use crate::session_monitor::{
+    chaos::{ChaosWatcherTx, analytics::ChaosAnalyticsReporter, chaos_router},
+    replay::{ReplayStore, replay_router},
 };
 
 #[cfg(unix)]
@@ -62,6 +65,8 @@ pub(crate) struct AppState {
     /// (e.g. `OutgoingProxy`).
     pub(crate) chaos_tx: ChaosWatcherTx,
     pub(crate) reporter: Weak<RwLock<ChaosAnalyticsReporter>>,
+    /// The requests that the [`replay_router`] routes list and replay.
+    pub(crate) replay_store: ReplayStore,
 }
 
 async fn health() -> impl IntoResponse {
@@ -199,8 +204,15 @@ pub async fn start_api_server(
         fs::set_permissions(&sessions_dir, fs::Permissions::from_mode(0o700))?;
     }
 
+    // The API serves what the session monitor records, so it can't run with a disabled one.
+    let replay_store = monitor_tx
+        .replay_store()
+        .cloned()
+        .ok_or("the session monitor is disabled")?;
+
     let state = AppState {
         session_info: Arc::new(RwLock::new(session_info)),
+        replay_store,
         monitor_tx,
         shutdown: shutdown.clone(),
         chaos_tx,
@@ -209,16 +221,42 @@ pub async fn start_api_server(
 
     tokio::spawn(update_session_info_from_events(state.clone(), monitor_rx));
 
-    let app = Router::new()
+    serve_session(&sessions_dir, &session_id, router(state), shutdown).await
+}
+
+fn router(state: AppState) -> Router {
+    Router::new()
         .route("/health", get(health))
         .route("/info", get(info))
         .route("/events", get(events))
         .route("/kill", post(kill))
         .nest("/chaos/rules/", chaos_router())
+        .nest(REPLAY_REQUESTS_ROUTE, replay_router())
         .layer(TraceLayer::new_for_http())
-        .with_state(state);
+        .with_state(state)
+}
 
-    serve_session(&sessions_dir, &session_id, app, shutdown).await
+/// The routes of the API, without its transport, for a session that records into `monitor_tx`.
+#[cfg(test)]
+pub(crate) fn test_router(monitor_tx: MonitorTx) -> Router {
+    let session_info = serde_json::from_value(serde_json::json!({
+        "session_id": "test",
+        "target": "deployment/web",
+        "started_at": "2020-01-01T00:00:00Z",
+        "mirrord_version": "0.0.0-test",
+        "is_operator": false,
+        "config": {},
+    }))
+    .unwrap();
+
+    router(AppState {
+        session_info: Arc::new(RwLock::new(session_info)),
+        replay_store: monitor_tx.replay_store().cloned().unwrap(),
+        monitor_tx,
+        shutdown: CancellationToken::new(),
+        chaos_tx: ChaosWatcherTx::new(tokio::sync::watch::channel(Default::default()).0),
+        reporter: Weak::new(),
+    })
 }
 
 async fn serve_session(
