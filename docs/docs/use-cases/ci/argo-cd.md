@@ -34,7 +34,7 @@ The CI system needs no cluster credentials. Only the hook Jobs talk to the opera
 
 ## Cluster access
 
-The hook Jobs need a Kubernetes identity bound to the `mirrord-operator-ci` ClusterRole, which the operator Helm chart creates. Create the namespace, the ServiceAccount, and the bindings. Do not put these objects in the chart of a per-PR Application. Argo CD deletes them before the `PostDelete` hook runs. This guide uses the namespace `mirrord-previews`. The target `deployment/orders` is in the namespace `staging`.
+The hook Jobs need a Kubernetes identity with two ClusterRoles that the operator Helm chart creates. A RoleBinding gives `mirrord-operator-ci` only in the namespace of the target. A ClusterRoleBinding gives `mirrord-operator-user-basic`, which has the rules that the CLI needs at the cluster scope. Create the namespace, the ServiceAccount, and the bindings. Do not put these objects in the chart of a per-PR Application. Argo CD deletes them before the `PostDelete` hook runs. This guide uses the namespace `mirrord-previews`. The target `deployment/orders` is in the namespace `staging`.
 
 ```yaml
 apiVersion: v1
@@ -48,10 +48,12 @@ metadata:
   name: mirrord-ci
   namespace: mirrord-previews
 ---
+# Lets mirrord-ci start and stop previews only in the namespace of the target.
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
+kind: RoleBinding
 metadata:
   name: mirrord-ci
+  namespace: staging
 subjects:
   - kind: ServiceAccount
     name: mirrord-ci
@@ -59,6 +61,19 @@ subjects:
 roleRef:
   kind: ClusterRole
   name: mirrord-operator-ci
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mirrord-ci-basic
+subjects:
+  - kind: ServiceAccount
+    name: mirrord-ci
+    namespace: mirrord-previews
+roleRef:
+  kind: ClusterRole
+  name: mirrord-operator-user-basic
   apiGroup: rbac.authorization.k8s.io
 ---
 # Lets the CLI read the target in the staging namespace.
@@ -96,7 +111,7 @@ You can keep these objects in Git and let Argo CD sync them with your platform A
 
 ### What the mirrord-ci ServiceAccount can do
 
-The ServiceAccount cannot edit or delete workloads. In all namespaces, it can steal traffic of a target without a filter, stop the sessions of other users, and start or stop previews. A session reads the environment and files of the target.
+The ServiceAccount cannot edit or delete workloads. In the `staging` namespace, it can steal traffic of a target without a filter, stop the sessions of other users, and start or stop previews. It cannot do these things in other namespaces. A session reads the environment and files of the target.
 
 The ApplicationSet takes the preview chart from the default branch, so a pull request cannot change the Jobs that run as `mirrord-ci`. The pull request controls only the image. The preview pod runs that image with the ServiceAccount and secrets of the target, so give previews only to pull requests that you trust. See [Fork pull requests](#behavior-and-limits).
 
