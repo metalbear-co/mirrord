@@ -16,26 +16,22 @@ edition.workspace = true
 [lints]
 workspace = true
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
 [dependencies]
-mirrord-config = { path = "../config" }
-mirrord-debug-hold = { path = "../debug-hold" }
-mirrord-protocol = { path = "../protocol" }
-mirrord-layer-core = { path = "./core" }
-mirrord-layer-macro = { path = "./macro" }
-mirrord-intproxy-protocol = { path = "../intproxy/protocol", features = [
-  "codec",
-] }
-mirrord-layer-lib = { path = "../layer-lib" }
-mirrord-progress = { path = "../progress" }
+mirrord-debug-hold.workspace = true
+mirrord-config.workspace = true
+mirrord-protocol.workspace = true
+mirrord-layer-core.workspace = true
+mirrord-layer-macro.workspace = true
+mirrord-intproxy-protocol.workspace = true
+mirrord-layer-lib.workspace = true
+mirrord-progress.workspace = true
 
 base64.workspace = true
 bincode.workspace = true
 ctor.workspace = true
 dotenvy.workspace = true
 libc.workspace = true
-nix = { workspace = true, features = ["feature", "fs", "net", "process", "signal"] }
+nix.workspace = true
 null-terminated.workspace = true
 num-traits.workspace = true
 rand.workspace = true
@@ -46,10 +42,10 @@ tracing.workspace = true
 object.workspace = true
 
 [target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
-mirrord-layer-go = { path = "../layer-go" }
+mirrord-layer-go.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-mirrord-sip = { path = "../sip" }
+mirrord-sip.workspace = true
 
 exec.workspace = true
 objc2-core-foundation.workspace = true
@@ -57,23 +53,17 @@ resolv-conf.workspace = true
 
 
 [dev-dependencies]
-mirrord-intproxy = { path = "../intproxy" }
+mirrord-intproxy.workspace = true
 
 actix-codec.workspace = true
 futures.workspace = true
 rstest.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-mirrord-layer-tests = { path = "../layer-tests", default-features = false }
-mirrord-test-utils = { path = "../../test-utils" }
+mirrord-layer-tests.workspace = true
+mirrord-test-utils.workspace = true
 test-cdylib.workspace = true
-tokio = { workspace = true, features = [
-  "rt",
-  "net",
-  "macros",
-  "fs",
-  "rt-multi-thread",
-] }
+tokio.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

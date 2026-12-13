@@ -16,18 +16,12 @@ edition.workspace = true
 [lints]
 workspace = true
 
-[features]
-implementations = [
-    "dep:indicatif",
-    "dep:enum_dispatch",
-]
-
 [dependencies]
-indicatif = { workspace = true, optional = true }
+indicatif.workspace = true
 # Not behind `implementations`: the layer prints `finished_task_line` without the renderers.
 serde.workspace = true
 serde_json.workspace = true
-enum_dispatch = { workspace = true, optional = true }
+enum_dispatch.workspace = true
 
 [lib]
 doctest = false
