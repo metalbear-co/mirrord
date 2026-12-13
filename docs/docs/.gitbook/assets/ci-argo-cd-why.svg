@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" width="1200" height="500" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">Pull request pipelines and staging, without and with mirrord</title>
-  <desc id="d">Without mirrord, an Argo CD ApplicationSet deploys a test and preview environment for each pull request, a full copy of the services, the queue and the database. Pull requests 101 and 102 each get one. With mirrord, the pipelines of pull requests 101 and 102 run the changed service on CI runners and test against the shared staging cluster. For each pull request, an Argo CD hook Job starts one thin preview pod in staging, and the rest of staging is shared by all pull requests.</desc>
+  <desc id="d">Without mirrord, an Argo CD ApplicationSet deploys a test and preview environment for each pull request, a full copy of the services, the queue and the database. Pull requests 101 and 102 each get one. With mirrord, the ApplicationSet makes one Application for each pull request, and its hook Job starts one thin preview pod in the shared staging cluster. The rest of staging is shared by all pull requests.</desc>
 <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#232141"/>
@@ -118,19 +118,19 @@
   <text x="1020" y="392" font-size="13" font-weight="400" fill="#333344" text-anchor="middle">Argo CD hook Jobs start the previews</text>
   <!-- CI runner: PR #101 -->
   <rect x="640" y="122" width="170" height="62" rx="8" fill="#232141"/>
-  <text x="650" y="136" font-size="11" font-weight="700" fill="#ffffff" text-anchor="start">CI runner</text>
+  <text x="650" y="136" font-size="11" font-weight="700" fill="#ffffff" text-anchor="start">ApplicationSet</text>
   <rect x="646" y="142" width="158" height="36" rx="6" fill="#756DF3"/>
   <use href="#mirrord" x="656" y="146" width="16" height="28"/>
   <text x="733" y="165" font-size="15" font-weight="700" fill="#ffffff" text-anchor="middle">PR #101</text>
   <line x1="810" y1="153" x2="876" y2="153" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <text x="843" y="144" font-size="12.5" font-weight="400" fill="#4a44b8" text-anchor="middle">tests</text>
+  <text x="843" y="144" font-size="12.5" font-weight="400" fill="#4a44b8" text-anchor="middle">starts a preview</text>
   <!-- CI runner: PR #102 -->
   <rect x="640" y="312" width="170" height="62" rx="8" fill="#232141"/>
-  <text x="650" y="326" font-size="11" font-weight="700" fill="#ffffff" text-anchor="start">CI runner</text>
+  <text x="650" y="326" font-size="11" font-weight="700" fill="#ffffff" text-anchor="start">ApplicationSet</text>
   <rect x="646" y="332" width="158" height="36" rx="6" fill="#756DF3"/>
   <use href="#mirrord" x="656" y="336" width="16" height="28"/>
   <text x="733" y="355" font-size="15" font-weight="700" fill="#ffffff" text-anchor="middle">PR #102</text>
   <line x1="810" y1="343" x2="876" y2="343" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <text x="843" y="334" font-size="12.5" font-weight="400" fill="#4a44b8" text-anchor="middle">tests</text>
+  <text x="843" y="334" font-size="12.5" font-weight="400" fill="#4a44b8" text-anchor="middle">starts a preview</text>
   <text x="900" y="486" font-size="15" font-weight="400" fill="#333344" text-anchor="middle">Pull requests share staging, and each gets a thin preview</text>
 </svg>
