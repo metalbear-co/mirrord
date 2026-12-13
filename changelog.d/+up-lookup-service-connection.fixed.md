@@ -1,0 +1,1 @@
+`mirrord up` and `mirrord preview up` look up a service's workload the way its session connects: with the `kubeconfig`, `kube_context` and `accept_invalid_certificates` its `config_patch` sets, and with `MIRRORD_ACCEPT_INVALID_CERTIFICATES`.
