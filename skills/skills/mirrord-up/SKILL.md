@@ -72,9 +72,11 @@ mirrord up init -o path/to/mirrord-up.yaml
 **Step 3:** Validate a file you wrote or edited before you run it. If the mirrord MCP server is connected, call its `validate_config` tool with the complete file content, the absolute path of the directory the user runs `mirrord up` from as `directory`, and, when the file's templates use `{{ key }}`, the session key as `key`: the `--key` they pass, otherwise their username. Fix every issue it reports and validate again until `issues` is empty, except for two kinds of issue that aren't defects in the file. For these, leave the file as it is and tell the user what wasn't checked:
 
 - A `get_env` variable the server reports as unset. The server reads its own environment, not the shell that runs `mirrord up`. Don't ask for the value, and don't replace the reference with a literal.
-- A mode the service's target doesn't support, when the run passes `--mode`. The tool checks each service's `default_mode`, which `--mode` replaces for the run.
+- A mode the service's target doesn't support, when the run passes `--mode`. The tool checks each service's `default_mode`, not the mode `--mode` sets for the run.
 
-Without the server, run `mirrord up list` (mirrord 3.282.0 or later, with `-f` for another file) from the same directory. It loads the file and reports YAML and template errors without starting any service. Report only whether it succeeded and the error if it failed, not the services it prints, which can include rendered values. Then tell the user the file is only partly validated, and that the [mirrord MCP server](https://metalbear.com/mirrord/docs/using-mirrord-with-ai/mcp-server) checks it fully against the mirrord version they run.
+An empty `issues` list means the file is valid, not that `mirrord up` will start: the tool doesn't check that each `run.directory` exists, which workload an inferred target resolves to, or the mode `--mode` sets, so those problems still show up at launch.
+
+Without the server, run `mirrord up list` (mirrord 3.282.0 or later) from the same directory, with `-f` for another file and the same `--key` the run uses. It loads the file and reports YAML and template errors without starting any service. Report only whether it succeeded and the error if it failed, not the services it prints, which can include rendered values. Then tell the user the file is only partly validated, and that the [mirrord MCP server](https://metalbear.com/mirrord/docs/using-mirrord-with-ai/mcp-server) checks it against the schema of the mirrord version they run.
 
 **Step 4:** Run from the directory that contains the file (or pass `-f`):
 
