@@ -102,8 +102,8 @@ In multi-cluster mode, users only need access to the operator API on the **Prima
 
 [Preview environments](../managing-mirrord/sso.md#preview-environments) are the exception, on every workload cluster that holds a copy of the preview:
 
-- A user logged in through SSO needs `get` on the target there, and on the ConfigMaps and Secrets its pods use.
-- From operator `3.246.0`, on a Primary that is not the Default cluster, every user needs `get` on `pods/log` in the target's namespace there to read a preview's pod output.
+- A user logged in through SSO needs `get` on the target there, and on the ConfigMaps and Secrets its pods use. To read a preview's pod output, they need `get` on `pods/log` in the target's namespace there, on any Primary.
+- From operator `3.246.0`, on a Primary that is not the Default cluster, users with a kubeconfig and CI jobs need that `pods/log` grant too.
 
 To restrict what users can do per target, use [MirrordPolicy](../sharing-the-cluster/policies.md) resources on each cluster.
 
