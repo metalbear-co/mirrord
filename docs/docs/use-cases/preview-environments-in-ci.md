@@ -33,7 +33,7 @@ Your CI job needs a kubeconfig to run `mirrord preview` commands, but it doesn't
 
 Setting this up takes three steps: create an identity for CI, grant it the role, and package its credentials as a kubeconfig your CI can use.
 
-From operator 3.245.0, the operator also checks that whoever creates a preview may read what the preview copies: the target workload, and every ConfigMap and Secret its pods use. `mirrord-operator-ci` does not grant those reads, so step 1 adds a Role for them in the target's namespace.
+From operator 3.246.0, the operator also checks that whoever creates a preview may read what the preview copies: the target workload, and every ConfigMap and Secret its pods use. `mirrord-operator-ci` does not grant those reads, so step 1 adds a Role for them in the target's namespace.
 
 ### 1. Create a ServiceAccount, bind the role, mint a token
 
