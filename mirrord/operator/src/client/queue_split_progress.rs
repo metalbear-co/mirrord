@@ -41,9 +41,10 @@ pub(crate) struct QueueSplitProgress<'a, P: Progress> {
     warned_temporal: BTreeSet<String>,
     /// Held queues already warned about, so a hold that lasts across polls is named once.
     warned_held: BTreeSet<HeldQueueKey>,
-    /// Ids of the queues without a filter already warned about, so a queue that every cluster
-    /// of a multi-cluster session reports is named once.
-    warned_no_filter: BTreeSet<String>,
+    /// Queues without a filter already warned about, by queue id and broker type, so a queue
+    /// that every cluster of a multi-cluster session reports is named once. The list form of
+    /// `split_queues` can give one id to two brokers, and each is a queue of its own.
+    warned_no_filter: BTreeSet<(String, String)>,
     available: bool,
 }
 
@@ -290,8 +291,12 @@ impl<'a, P: Progress> QueueSplitProgress<'a, P> {
             .filter_map(|split| split.status.as_ref())
             .flat_map(|status| &status.no_filter_queues);
         for queue in queues {
-            if self.warned_no_filter.insert(queue.id.clone()) {
-                self.progress.warning(&no_filter_queue_warning(&queue.id));
+            if self
+                .warned_no_filter
+                .insert((queue.id.clone(), queue.queue_type.clone()))
+            {
+                self.progress
+                    .warning(&no_filter_queue_warning(&queue.id, &queue.queue_type));
             }
         }
     }
@@ -431,13 +436,11 @@ pub fn temporal_mirror_warning(id: &str) -> String {
 }
 
 /// Warning printed when a queue of the session has no filter: neither its `split_queues` entry
-/// nor the split config's queue entry selects any message for the session.
-fn no_filter_queue_warning(id: &str) -> String {
-    format!(
-        "queue `{id}` has no filter and will receive nothing: set `jq_filter: \"true\"` on its \
-         `split_queues` entry to receive every message, or a `keyJqFilter` on its \
-         `MirrordSplitConfig` queue entry"
-    )
+/// nor the split config's queue entry selects any message for the session. `queue_type` is the
+/// broker type as the operator labels it, the label `mirrord queues status` shows (such as
+/// `GooglePubSub`), which can differ from the config's `queue_type` (`GCPPubSub`).
+fn no_filter_queue_warning(id: &str, queue_type: &str) -> String {
+    format!("queue `{id}` ({queue_type}) has no filter and will receive nothing")
 }
 
 /// Ids of the Temporal task queues `config` asks to mirror. `mirrord up` in mirror mode sends one
