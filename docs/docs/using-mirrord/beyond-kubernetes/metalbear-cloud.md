@@ -75,7 +75,9 @@ Generate the API key for your organization at [app.metalbear.com](https://app.me
 
 Only workloads use the key; developers don't need it. Store it in a secret store, such as AWS Secrets Manager, rather than in plain configuration or source control. Your platform's connection guide shows how to inject it into the workload, for example [Connecting ECS to MetalBear Cloud](ecs-metalbear-cloud.md#store-the-api-key).
 
-To rotate the key, generate a new one, update it wherever it's stored, and restart the workloads, then revoke the old one. Once a key is revoked, new registrations with it are refused; sessions that are already open continue until they end.
+To rotate the key, pick an overlap in **Rotate…**, then update the new key wherever it's stored and restart the workloads before the overlap ends. The old key keeps working during the overlap. When the overlap ends, new registrations with the old key are refused, and the sessions still open with it end within a minute.
+
+If the key leaks, **Revoke** it instead. Within a minute, the workloads registered with it are disconnected and every session they serve ends, and new registrations with it are refused. Sessions opened with another of the organization's keys, such as the new key of a rotation, keep running. The workloads connect again once they are redeployed with a new key.
 
 ## Network access
 
