@@ -331,7 +331,7 @@ When developers target a [workload outside Kubernetes](../using-mirrord/beyond-k
 * Every registration is scoped to the organization its token names, so workloads and developers are only paired within your organization.
 * Each data-plane connection is bound to its session by a single-use credential delivered with the session assignment, so a caller can't attach to another caller's session.
 * Both sides only make outbound HTTPS connections; nothing in your infrastructure accepts inbound connections.
-* The key authenticates your organization, not a specific workload: anyone holding it can register a workload under any of your services and environments. Store it in a secret store, such as AWS Secrets Manager, and rotate it if it leaks.
+* The key authenticates your organization, not a specific workload: anyone holding it can register a workload under any of your services and environments. Store it in a secret store, such as AWS Secrets Manager, and revoke it if it leaks.
 
 For the full setup, see [MetalBear Cloud Sessions-Manager](../using-mirrord/beyond-kubernetes/metalbear-cloud.md).
 
