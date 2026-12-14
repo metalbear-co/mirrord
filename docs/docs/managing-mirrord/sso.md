@@ -199,6 +199,8 @@ The Operator builds a preview's pods with its own permissions, from the target's
 
 With multi-cluster previews, each workload cluster checks the target, ConfigMaps and Secrets against its own RBAC, and so does each cluster that only runs the preview's queue split, so bind the developer's group on every one of them. `mirrord preview logs` checks `pods/log` on every cluster that holds a copy of the preview, and refuses the request when one of them denies it. That check needs the Operator chart `3.241.0` or later on every member cluster.
 
+From Operator `3.246.0`, `mirrord preview logs` checks developers with a kubeconfig too when the preview's pods run in another namespace than the preview, as on a management-only Primary, which keeps previews in the Operator's namespace. Each cluster that holds a copy of the preview checks that the developer may `get` `pods/log` in the namespace the pods run in, under the user name the Primary knows them by, so grant that on every workload cluster. When one of them denies it, the command fails with `... may not get pods/log in namespace ...`. This check needs the same Operator chart `3.241.0` or later on every member cluster.
+
 ## Sessions and seats
 
 From Operator `3.236.0`, an SSO login is the same person as a kubeconfig login with the same Kubernetes username, everywhere mirrord names or counts users:

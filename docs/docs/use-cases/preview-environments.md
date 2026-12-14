@@ -121,6 +121,9 @@ output at the moment it gives up.
 `mirrord preview logs` requires mirrord `3.255.0` or later, and mirrord operator `3.205.0` or
 later with operator Helm chart `3.205.0` or later. The operator serves the output, so an earlier
 one cannot answer the command.
+From operator `3.246.0`, when the pods run in another namespace than the preview, as on a
+management-only Primary, it also needs `get` on `pods/log` on the workload clusters, see
+[Preview environments](../managing-mirrord/sso.md#preview-environments).
 
 3. **Stop:** Manually remove a Preview Environment and its associated preview pods when it is no longer needed.
 
