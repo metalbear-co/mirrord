@@ -195,11 +195,39 @@ From Operator `3.241.0` and mirrord `3.295.0`, every `mirrord preview` command r
   - watch
 ```
 
-The Operator builds a preview's pods with its own permissions, from the target's pod template. For a developer logged in through SSO, it first checks every ConfigMap and Secret the template names, in env variables, `envFrom`, volumes and image pull Secrets, against the developer's RBAC, and fails the preview with the first one they may not `get`. To let a group preview a workload that reads a Secret, grant the group `get` on that Secret in its namespace. The pods run as the target's ServiceAccount, as every preview does, so they reach what that account may reach. Through SSO, a developer also needs `get` on the target workload, and `get` on `pods/log` for `mirrord preview logs`, and cannot use database branches or `--resource` manifests in a preview. Developers with a kubeconfig, and the `mirrord-operator-ci` role, are not checked this way. The check runs when the Operator prepares the preview's pods, at the start and again after an Operator restart, not on a wake, so a binding revoked later keeps working for a running preview until then.
+The Operator builds a preview's pods with its own permissions, from the target's pod template. For a developer logged in through SSO, it first checks every ConfigMap and Secret the template names, in env variables, `envFrom`, volumes and image pull Secrets, against the developer's RBAC, and fails the preview with the first one they may not `get`. To let a group preview a workload that reads a Secret, grant the group `get` on that Secret in its namespace. The pods run as the target's ServiceAccount, as every preview does, so they reach what that account may reach. Through SSO, a developer also needs `get` on the target workload, and `get` on `pods/log` for `mirrord preview logs`, and cannot use database branches or `--resource` manifests in a preview. Developers with a kubeconfig, and the `mirrord-operator-ci` role, skip the ConfigMap and Secret checks; `mirrord preview logs` can check them too, see below. The check runs when the Operator prepares the preview's pods, at the start and again after an Operator restart, not on a wake, so a binding revoked later keeps working for a running preview until then.
 
 With multi-cluster previews, each workload cluster checks the target, ConfigMaps and Secrets against its own RBAC, and so does each cluster that only runs the preview's queue split, so bind the developer's group on every one of them. `mirrord preview logs` checks `pods/log` on every cluster that holds a copy of the preview, and refuses the request when one of them denies it. That check needs the Operator chart `3.241.0` or later on every member cluster.
 
-From Operator `3.246.0`, `mirrord preview logs` checks developers with a kubeconfig too when the preview's pods run in another namespace than the preview, as on a management-only Primary, which keeps previews in the Operator's namespace. Each cluster that holds a copy of the preview checks that the developer may `get` `pods/log` in the namespace the pods run in, under the user name the Primary knows them by, so grant that on every workload cluster. When one of them denies it, the command fails with `... may not get pods/log in namespace ...`. This check needs the same Operator chart `3.241.0` or later on every member cluster.
+From Operator `3.246.0`, the `pods/log` check also covers developers with a kubeconfig and CI jobs with the `mirrord-operator-ci` role, whenever the preview's pods run in another namespace than the preview. That is the case on a multi-cluster Primary that is not the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster), which is always so with `managementOnly: true`, the chart default: there mirrord keeps previews in the Operator's namespace and the pods run in the target's. Each cluster that holds a copy of the preview checks that the caller may `get` `pods/log` in the target's namespace, under the user name the Primary knows them by, so grant that on every workload cluster that runs the preview. For a CI ServiceAccount, a RoleBinding to its name and the namespace it lives in on the Primary works, even though no such ServiceAccount exists on the workload cluster:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: preview-logs
+  namespace: staging # the target's namespace
+rules:
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: preview-ci-logs
+  namespace: staging
+subjects:
+  - kind: ServiceAccount
+    name: preview-ci
+    namespace: staging # its namespace on the Primary
+roleRef:
+  kind: Role
+  name: preview-logs
+  apiGroup: rbac.authorization.k8s.io
+```
+
+Without the grant, `mirrord preview logs` fails with `... may not get pods/log in namespace ...`, and `mirrord preview start` prints no pod output when a preview fails. On a Primary that is its own Default cluster, previews stay in the target's namespace and kubeconfig callers are not checked.
 
 ## Sessions and seats
 
