@@ -59,7 +59,7 @@ Pass a `NAME` from the list to see the full detail of a single split:
 mirrord qs status e9f285ea68abf9f9.multi-broker-consumer.deployment
 ```
 
-It prints a summary (session, namespace, user, target, phase, duration), then a table each for the filters requested in the mirrord config, the queues the operator resolved, the temporary queues it created, and the target pods. A single session can split several queues, and those queues can be of different broker types - they all show up together here. While the operator has paused one of the split's Temporal task queues, a last table lists that hold.
+It prints a summary (session, namespace, user, target, phase, duration), then a table each for the filters requested in the mirrord config, the queues the operator resolved, the temporary queues it created, and the target pods. A single session can split several queues, and those queues can be of different broker types - they all show up together here. When a queue has no filter, so it receives nothing, a table after the filters lists it. While the operator has paused one of the split's Temporal task queues, a last table lists that hold.
 
 ## The `queuesplits` API
 
@@ -151,6 +151,7 @@ status:
   * `taskKind` - `workflow` or `activity`; each kind is held on its own.
   * `fullQueue` - the virtual task queue whose buffer is full. It matches the `name` of a `tmpQueues` entry of this split or of another session's split on the same target. That entry's `scope` says whether the deployed workload or a session has to take tasks.
   * `since` - when the hold started (present only when the operator reports it).
+* `noFilterQueues[]` - the queues that receive nothing: the session's `split_queues` entry sets no `filter`, `message_filter` or `jq_filter`, and the split config gives the queue no `keyJqFilter`. Requires operator `3.246.0` or later, and is present only when there is such a queue. Each entry has an `id` and a `type`.
 
 ### Phases
 

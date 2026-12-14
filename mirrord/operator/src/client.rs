@@ -77,7 +77,7 @@ use crate::{
             relay_source_compatibility_warnings, reused_branch_connection_sources,
             wait_for_pending_branches,
         },
-        queue_split_progress::{QueueSplitProgress, TemporalWarnings},
+        queue_split_progress::{QueueSplitProgress, SplitWarnings},
         split_config_branches::{
             MIRRORD_SESSION_KEY_LABEL, MigrationPaths, ResolvedSplitConfigBranches,
             UP_SERVICE_ANNOTATION, apply_resolved_entries, check_attach_copy_mode,
@@ -3663,8 +3663,8 @@ impl OperatorApi<PreparedClientCert> {
 
         // A fresh copy's split is also visible to the connect that follows, under the same
         // session id, and every caller connects through `connect_reporting_split`, which reports
-        // it. Warning here too would name each Temporal queue and hold twice.
-        self.wait_for_copy_ready(copied, TemporalWarnings::Deferred, progress)
+        // it. Warning here too would name each queue it warns about twice.
+        self.wait_for_copy_ready(copied, SplitWarnings::Deferred, progress)
             .await
     }
 
@@ -3707,7 +3707,7 @@ impl OperatorApi<PreparedClientCert> {
         // A reused copy's split belongs to the session that created the copy, so the connect that
         // follows (under a new session id) cannot see it; this wait is the only place to report
         // it.
-        let warnings = TemporalWarnings::printed(&layer_config.feature.split_queues);
+        let warnings = SplitWarnings::printed(&layer_config.feature.split_queues);
         let existing = match existing {
             Some(existing) => match self.wait_for_copy_ready(existing, warnings, progress).await {
                 Ok(copied) => Some(copied),
@@ -3727,12 +3727,12 @@ impl OperatorApi<PreparedClientCert> {
     }
 
     /// Polls the given [`CopyTargetCrd`] for readiness, reporting its queue split meanwhile.
-    /// `warnings` says whether this wait prints the Temporal warnings or leaves them to the
-    /// connect that follows, see [`TemporalWarnings`].
+    /// `warnings` says whether this wait prints the warnings about the split's queues or leaves
+    /// them to the connect that follows, see [`SplitWarnings`].
     async fn wait_for_copy_ready<P: Progress>(
         &self,
         mut copied: CopyTargetCrd,
-        warnings: TemporalWarnings,
+        warnings: SplitWarnings,
         progress: &P,
     ) -> OperatorApiResult<CopyTargetCrd> {
         let namespace = copied
@@ -3898,7 +3898,7 @@ impl OperatorApi<PreparedClientCert> {
             self.client.clone(),
             namespace,
             format!("{:X}", session.id),
-            TemporalWarnings::printed(&layer_config.feature.split_queues),
+            SplitWarnings::printed(&layer_config.feature.split_queues),
             progress,
         )
         .run(self.connect_to_session(session))

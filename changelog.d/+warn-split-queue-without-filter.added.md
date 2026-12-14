@@ -1,0 +1,1 @@
+Warn at session start about a `split_queues` entry that receives nothing because neither it nor the target's split config gives it a filter, and list such queues in `mirrord queues status` and the TUI (requires operator 3.246.0).

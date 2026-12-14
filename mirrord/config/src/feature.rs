@@ -114,9 +114,11 @@ pub struct FeatureConfig {
     ///
     /// Define filters to split queues by, and make your local application consume only messages
     /// that match those filters.
-    /// If you don't specify any filter for a queue that is however declared in the
-    /// `MirrordWorkloadQueueRegistry` of the target you're using, a match-nothing filter
-    /// will be used, and your local application will not receive any messages from that queue.
+    /// An entry without a filter of its own receives the messages carrying the session's `key`,
+    /// found with the `keyJqFilter` of its `MirrordSplitConfig` queue entry. When there is no
+    /// `keyJqFilter`, as with the legacy `MirrordWorkloadQueueRegistry` and
+    /// `MirrordKafkaTopicsConsumer`, your local application receives nothing from that queue, and
+    /// mirrord warns about it at session start.
     #[config(nested, default, unstable, plan = Team)]
     pub split_queues: SplitQueuesConfig,
 
