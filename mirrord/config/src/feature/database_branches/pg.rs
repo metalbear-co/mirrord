@@ -308,10 +308,6 @@ impl PgBranchConfig {
 /// arguments. The defaults are `--no-owner` and `--no-acl`; include them explicitly when
 /// overriding if you want to preserve the default behavior. An empty list means no dump args.
 ///
-/// A `tables` key names the table as PostgreSQL resolves it on the source database: a bare name
-/// goes through the `search_path`, which is usually just `public`, so a table in a schema outside
-/// it needs a schema-qualified key, such as `schema_a.orders`.
-///
 /// - Empty
 ///
 ///   Creates an empty database. If the source DB connection options are found from the chosen
@@ -327,6 +323,9 @@ impl PgBranchConfig {
 ///
 ///   Copies both schema and data of all tables. This option shall only be used when the data volume
 ///   of the source database is minimal.
+///
+/// A `tables` key without a schema names a table in the `public` schema, so a table outside it
+/// needs a schema-qualified key, such as `schema_a.orders`.
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
 pub enum PgBranchCopyConfig {
