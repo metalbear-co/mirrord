@@ -122,8 +122,9 @@ output at the moment it gives up, when the caller may read it.
 later with operator Helm chart `3.205.0` or later. The operator serves the output, so an earlier
 one cannot answer the command.
 From operator `3.246.0`, on a multi-cluster Primary that is not the Default cluster (always the
-case with `managementOnly: true`, the chart default), whoever runs these commands needs `get` on
-`pods/log` in the target's namespace on every workload cluster that runs the preview, see
+case with `managementOnly: true`, the chart default), `mirrord preview logs` needs `get` on
+`pods/log` in the target's namespace on every workload cluster that holds a copy of the preview;
+without it, `mirrord preview start` prints no pod output when it gives up. See
 [Preview environments in the SSO guide](../managing-mirrord/sso.md#preview-environments).
 
 3. **Stop:** Manually remove a Preview Environment and its associated preview pods when it is no longer needed.

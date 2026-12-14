@@ -29,7 +29,7 @@ This feature is available to users on the **Enterprise** pricing plan.
 
 ## Cluster Access for CI
 
-Your CI job needs a kubeconfig to run `mirrord preview` commands, but it doesn't need (and shouldn't get) cluster-admin credentials. The mirrord operator Helm chart ships a `mirrord-operator-ci` ClusterRole scoped to what CI needs on one cluster: creating and deleting preview sessions, plus the operator APIs the CLI talks to. From operator `3.246.0`, on a multi-cluster Primary that is not the Default cluster (always the case with `managementOnly: true`, the chart default), reading the preview's pod output also needs `get` on `pods/log` in the target's namespace on every workload cluster that runs the preview; see [Preview environments in the SSO guide](../managing-mirrord/sso.md#preview-environments) for the Role and RoleBinding.
+Your CI job needs a kubeconfig to run `mirrord preview` commands, but it doesn't need (and shouldn't get) cluster-admin credentials. The mirrord operator Helm chart ships a `mirrord-operator-ci` ClusterRole scoped to what CI needs on one cluster: creating and deleting preview sessions, plus the operator APIs the CLI talks to. From operator `3.246.0`, on a multi-cluster Primary that is not the Default cluster (always the case with `managementOnly: true`, the chart default), reading the preview's pod output also needs `get` on `pods/log` in the target's namespace on every workload cluster, which step 1 grants.
 
 Setting this up takes three steps: create an identity for CI, grant it the role, and package its credentials as a kubeconfig your CI can use.
 
@@ -68,6 +68,35 @@ metadata:
   annotations:
     kubernetes.io/service-account.name: preview-ci
 type: kubernetes.io/service-account-token
+```
+
+From operator `3.246.0`, on a multi-cluster Primary that is not the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster), also apply this on every workload cluster, so `preview start` can print the preview's pod output and `preview logs` can read it. Every workload cluster that holds a copy of the preview checks it, and one refusal fails the read. The binding names the ServiceAccount's namespace on the Primary and needs no ServiceAccount on the workload cluster:
+
+```yaml
+# Lets the identity read the preview's pod output.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: preview-logs
+  namespace: staging # the target's namespace
+rules:
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: preview-ci-logs
+  namespace: staging
+subjects:
+  - kind: ServiceAccount
+    name: preview-ci
+    namespace: staging # its namespace on the Primary
+roleRef:
+  kind: Role
+  name: preview-logs
+  apiGroup: rbac.authorization.k8s.io
 ```
 
 ### 2. Build a kubeconfig from the token
@@ -275,7 +304,7 @@ From CLI 3.233.0, a repeat run with the same key and target replaces the existin
 |---------|---------------|
 | `ErrImagePull`, `failed to authorize` / `401 Unauthorized` | The cluster can't pull the preview image. Push preview tags to the same registry and repository the target already pulls from — see [Registry Authentication](#registry-authentication). One common trap: a brand-new `ghcr.io` package created by a workflow's `GITHUB_TOKEN` starts out private. |
 | `preview start` refuses because a session already exists for the key and target | A previous run's session is still alive, and the CLI is older than 3.233.0. Upgrade the CLI, which replaces the session by default. On CLI 3.194.0 to 3.232.x, you can also pass `--force`. |
-| The preview fails or times out and the reason is in the application, not mirrord | `preview start` prints the last output from the preview pods alongside the error, which usually names the cause — a missing config file, a failed connection, a stack trace. If the job's log has scrolled away, `mirrord preview logs --key <key>` prints the same output for as long as the failed session is retained. If `preview start` prints no pod output and `preview logs` fails with `may not get pods/log`, the CI identity needs `get` on `pods/log` on the workload clusters, see [Cluster Access for CI](#cluster-access-for-ci). |
+| The preview fails or times out and the reason is in the application, not mirrord | `preview start` prints the last output from the preview pods alongside the error, which usually names the cause — a missing config file, a failed connection, a stack trace. If the job's log has scrolled away, `mirrord preview logs --key <key>` prints the same output for as long as the failed session is retained. If `preview start` prints no pod output and `preview logs` fails with `` ... may not get `pods/log` in namespace ... ``, the CI identity needs `get` on `pods/log` on the workload clusters, see step 1 of [Cluster Access for CI](#cluster-access-for-ci). |
 | Preview pod never shows `Ready` | Intentional — mirrord inserts a readiness gate that never passes, so the target's Service doesn't route unfiltered traffic to the preview pod. See [Readiness](preview-environments.md#readiness). Use `mirrord preview status` to check the session's actual state. |
 | Preview worked, then disappeared before the PR closed | Two causes look the same from the outside. Either the session's TTL elapsed, or the session failed and the Operator deleted it after `operator.preview.cleanupAfterMins`. While the failed session is still retained, `mirrord preview status --failed` lists it with its failure message. A common one is `no live mirrord-agent`: the target lost all its pods, for example when a spot node was reclaimed, and no replacement was ready within `noPodTargetsSessionTimeoutMillis`; see [What happens to an active session](../managing-mirrord/node-upgrades.md#what-happens-to-an-active-session). If no failed session shows up, the TTL is the cause: re-run the workflow to recreate the preview, and consider a longer `ttl_mins`. |
 | Requests with the header still hit the regular deployment | The header value must match the running session's key exactly — check `mirrord preview status` and make sure the config's `header_filter` uses the `{{ key }}` template rather than a hardcoded key. For requests made by backends (not the browser), confirm the header is [propagated](#header-propagation-for-backend-testing). The [`mirrord-header-propagation`](https://github.com/metalbear-co/skills/tree/main/skills/mirrord-header-propagation) skill reports which hops drop it. |
