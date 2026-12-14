@@ -128,10 +128,10 @@ one cannot answer the command.
 mirrord preview stop --key <environment-key>
 ```
 
-4. **Replace:** Re-run `mirrord preview start` with the same key and target using `--force` (for example, after changing the image):
+4. **Replace:** Re-run `mirrord preview start` with the same key and target (for example, after changing the image). From CLI 3.233.0, the new start replaces the existing preview. On CLI 3.194.0 to 3.232.x, add `--force`. In later versions, `--force` is deprecated and has no effect.
 
 ```bash
-mirrord preview start -f <mirrord.json> -i <image> -k <key> --force
+mirrord preview start -f <mirrord.json> -i <image> -k <key>
 ```
 
 ### GitHub Action
