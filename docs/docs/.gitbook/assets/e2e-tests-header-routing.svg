@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 40 1200 490" width="1200" height="490" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">E2E tests with a header against a shared staging cluster</title>
-  <desc id="d">A test runner, Playwright or Cypress, drives a browser that sends requests with the header baggage: mirrord-session=alice to the staging frontend. The frontend propagates the header on its call to the greeting service. The mirrord agent in the greeting pod matches the header and sends the request through the mirrord operator to your machine, where the changed greeting service runs with mirrord up. Requests from other users and test runs have no header, so the agent finds no match and the deployed greeting container handles them.</desc>
+  <desc id="d">A test runner, Playwright or Cypress, opens the staging frontend in a browser. The browser sends requests with the header baggage: mirrord-session=alice to the frontend. The frontend propagates the header on its call to the greeting service. The mirrord agent in the greeting pod matches the header and sends the request through the mirrord operator to your machine, where the changed greeting service runs. Requests from other users and test runs have no header, so the agent finds no match and the deployed greeting container handles them.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#232141"/>
@@ -85,9 +85,8 @@
   <rect x="1039" y="358.5" width="32" height="3.5" rx="1.5" fill="#232141"/>
   <rect x="930" y="364" width="250" height="5" rx="2.5" fill="#232141"/>
   <use href="#mirrord" x="972" y="270" width="22" height="40"/>
-  <text x="1072" y="276" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">greeting</text>
-  <text x="1072" y="296" font-size="12.5" fill="#ffffff" text-anchor="middle">your change</text>
-  <text x="1072" y="316" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#ffffff" text-anchor="middle">mirrord up</text>
+  <text x="1072" y="286" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">greeting</text>
+  <text x="1072" y="306" font-size="12.5" fill="#ffffff" text-anchor="middle">changed version</text>
 
   <!-- mirrord route: requests with the header -->
   <line x1="210" y1="282" x2="432" y2="282" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>

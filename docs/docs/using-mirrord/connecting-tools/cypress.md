@@ -5,32 +5,28 @@ lastmod: 2026-11-27T00:00:00.000Z
 draft: false
 toc: true
 tags:
-  - oss
   - team
   - enterprise
-description: "Run your Cypress E2E tests against shared staging, and send only your test traffic to the service that you changed on your machine."
+description: "Run your Cypress suite against a shared staging cluster, with the services that you changed running on your machine."
 ---
 
 # Cypress
 
-Use mirrord to test a change to one service with your team's Cypress suite, against a shared staging cluster. The changed service runs on your machine with `mirrord up`. Cypress adds a header to the requests of the browser. mirrord sends the requests with your header to your machine. All other requests go to the deployed service, so other people keep the usual staging behavior.
+Use mirrord to run your Cypress suite against a shared staging cluster before you deploy a change. The services that you changed run on your machine with `mirrord up`, and the rest of the app runs in staging. Cypress adds a header to the requests of the browser, and mirrord sends only the requests with your header to your machine. All other requests go to the deployed services, so other users of staging do not see your change.
 
-A developer can do this, and an AI agent can do the same steps after it changes a service.
+Without mirrord, to run the suite against a change, you deploy the change to staging, where it affects all users, or you spin up a separate environment for it. A separate environment takes time to spin up, costs money, and is different from staging. With mirrord, you run the suite against real staging as soon as you change the code. An AI coding agent can use the same steps to check its own change.
 
-![The test runner drives a browser that sends requests with the header baggage: mirrord-session=alice to the staging frontend. The frontend propagates the header to the greeting service. The mirrord agent matches the header and sends the request through the operator to the changed greeting service on your machine. Requests from other users have no header, and the deployed greeting service handles them.](../../.gitbook/assets/e2e-tests-header-routing.svg)
+![The test runner opens the staging frontend in a browser. The browser sends requests with the header baggage: mirrord-session=alice, and the frontend propagates the header to the greeting service. The mirrord agent matches the header and sends the request through the operator to the changed greeting service on your machine. Requests from other users have no header, and the deployed greeting service handles them.](../../.gitbook/assets/e2e-tests-header-routing.svg)
 
 The examples on this page use a frontend that serves a page. The JavaScript of the page calls `/api/greeting` on the frontend, and the frontend calls the `greeting` service. You change `greeting` so that it returns `hello from my change`. The deployed `greeting` returns `hello from staging`.
 
 ## Prerequisites
 
-* The mirrord CLI. See [CLI](../../installing-mirrord/cli.md).
-* Cypress in your project. The examples use Cypress 16. See [Install Cypress](https://docs.cypress.io/app/get-started/install-cypress) on docs.cypress.io.
+* The [mirrord CLI](../../installing-mirrord/cli.md).
+* [Cypress](https://docs.cypress.io/app/get-started/install-cypress) in your project. The examples use Cypress 16.
 * Access to the staging cluster from your machine or CI runner.
-* A frontend that propagates the header to the service that you change. See [Propagate the header](#propagate-the-header).
-
-{% hint style="info" %}
-To let several developers or CI jobs steal from the same service at the same time, [install the mirrord operator](../../getting-started/install-the-operator.md).
-{% endhint %}
+* The [mirrord operator](../../getting-started/install-the-operator.md), with a Team or Enterprise license. With the operator, many developers and CI jobs can use the same service at the same time.
+* A frontend that [propagates the header](#propagate-the-header) to the services that you change.
 
 ## Run the changed service with mirrord up
 
@@ -179,7 +175,7 @@ The output shows that the test with the header gets the local greeting, and the 
 
 ## Run the suite in CI
 
-In CI, use `mirrord ci start`. It starts the service in the background and returns, so the next step can run the tests. When the operator is installed, it uses the CI API key, and the session does not take a seat. See [mirrord for CI](../../use-cases/mirrord-for-ci.md).
+In CI, use `mirrord ci start`. It starts the service in the background and returns, so the next step can run the tests. It uses the CI API key, and the session does not take a seat. See [mirrord for CI](../../use-cases/mirrord-for-ci.md).
 
 `mirrord ci start` takes the arguments of `mirrord exec` and reads a `mirrord.json` file. It does not read `mirrord-up.yaml`. Put the same target and filter in a `mirrord.json` file:
 
@@ -235,7 +231,7 @@ mirrord ci stop
 exit $status
 ```
 
-The script stops with an error if your change does not answer in 60 tries, so the tests never run against staging only. Replace the `grep` check with a check that only your change passes, for example a version field in the response. Set the `MIRRORD_CI_API_KEY` secret when the operator is installed. `mirrord ci start` shows this output, and then the tests run:
+The script stops with an error if your change does not answer in 60 tries, so the tests never run against staging only. Replace the `grep` check with a check that only your change passes, for example a version field in the response. Set the `MIRRORD_CI_API_KEY` secret. `mirrord ci start` shows this output, and then the tests run:
 
 ```
 session started
@@ -256,7 +252,6 @@ child pid: 72642
 | The first tests in CI get the staging response, and the later tests pass. | `mirrord ci start` returns before the steal is active. Wait until your change answers, then run the tests. |
 | Your session gets the requests of another key, such as `alice-e2e2`. | The filter has no delimiter after the key. End the filter with a delimiter group, as in [the example](#run-the-changed-service-with-mirrord-up). |
 | The progress output of `mirrord up` or `mirrord ci start` is unclear in a log file. | There is no terminal. Set `MIRRORD_PROGRESS_MODE=simple`. |
-| A second developer cannot start a session on the same service. | Without the operator, only one session can steal from a target. [Install the mirrord operator](../../getting-started/install-the-operator.md). |
 
 ## FAQ
 
@@ -266,7 +261,7 @@ No. mirrord sends only the requests with your key to your machine. The deployed 
 
 ### Can several developers and CI jobs run the suite at the same time?
 
-Yes, with the mirrord operator. Give each run a unique key, and use a filter that ends at a delimiter.
+Yes. Give each run a unique key, and use a filter that ends at a delimiter.
 
 ### Can I use a header other than `baggage`?
 
