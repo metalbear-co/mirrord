@@ -334,7 +334,7 @@ apt.sources_list(
         "trixie-updates",
     ],
     types = ["deb"],
-    uris = ["https://snapshot.debian.org/archive/debian/20261210T143154Z"],
+    uris = ["https://snapshot.debian.org/archive/debian/20261214T024603Z"],
 )
 
 # trixie's security updates, which Debian publishes in an archive of their own.
@@ -347,7 +347,7 @@ apt.sources_list(
     components = ["main"],
     suites = ["trixie-security"],
     types = ["deb"],
-    uris = ["https://snapshot.debian.org/archive/debian-security/20261210T164335Z"],
+    uris = ["https://snapshot.debian.org/archive/debian-security/20261213T221547Z"],
 )
 
 # The `debian` base image has no trust store, and the CLI's HTTP clients need one, so
