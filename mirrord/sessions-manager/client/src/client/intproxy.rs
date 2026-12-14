@@ -58,7 +58,8 @@ pub struct SessionsManagerConnectInfo {
     pub login_url: Option<String>,
     /// Whether the session authenticates to a standalone sessions-manager with the token
     /// `MIRRORD_SESSIONS_MANAGER_API_KEY` is exchanged for, in place of the developer's `mirrord
-    /// login`: set for a `mirrord ci` session with the key set, which has no developer to log in.
+    /// login`: set for a `mirrord ci` session with the key set, which has no developer to log in,
+    /// and for a `mirrord port-forward` that has `MIRRORD_CI_API_KEY` as well.
     /// Only a sessions-manager that admits API-key clients accepts it.
     ///
     /// The CLI decides it once, so its intproxy and extproxy present the same credential as its

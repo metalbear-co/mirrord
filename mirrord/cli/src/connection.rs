@@ -627,7 +627,9 @@ pub(crate) async fn create_and_connect<R: Reporter>(
             ),
             Some(endpoint) => {
                 // Read here, so that a malformed key fails the session before it connects.
-                connect_info.api_key_client = mirrord_for_ci.is_some_and(MirrordCi::is_session)
+                // `mirrord_for_ci` is also set for a `mirrord port-forward` with
+                // `MIRRORD_CI_API_KEY`, which runs in CI as well and has no login either.
+                connect_info.api_key_client = mirrord_for_ci.is_some()
                     && CloudTokenCredentials::from_env()
                         .map_err(CliError::SessionsManagerConnect)?
                         .is_some();

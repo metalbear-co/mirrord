@@ -1197,14 +1197,14 @@ async fn port_forward(
     result?;
 
     let branch_name = GIT_BRANCH.clone();
-    let mirrord_for_ci = MirrordCi::for_operator_key()?;
+    let mirrord_for_ci = MirrordCi::new(CiCommonArgs::default())?;
 
     let mut connector = create_and_connect(
         &mut config,
         &mut progress,
         &mut analytics,
         branch_name,
-        mirrord_for_ci.as_ref(),
+        mirrord_for_ci.api_key().map(|_| &mirrord_for_ci),
         None,
     )
     .await?
