@@ -1,1 +1,0 @@
-Add the `CommitAs` sync frame, the `PreviewCodeSyncReplicas` operator feature flag and the `replicasDisabled` field of a preview's sync status, which the operator's code sync to multi-cluster replicas uses.
