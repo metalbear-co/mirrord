@@ -22,7 +22,7 @@ The server works offline, from the docs and schema built into your mirrord binar
 ## What you need
 
 - mirrord CLI `3.273.0` or later, and `3.291.0` or later on Windows for the skills. Check with `mirrord --version`, and see [Install mirrord](../getting-started/install-mirrord.md).
-- An agent that supports MCP servers over stdio, such as Claude Code, Codex, Cursor, VS Code, Windsurf, Claude Desktop, or OpenCode.
+- An agent that supports MCP servers over stdio, such as Claude Code, Codex, Cursor, VS Code, GitHub Copilot, Windsurf, Claude Desktop, or OpenCode.
 
 ## Register the server
 
@@ -75,6 +75,27 @@ To register the server by hand, add the entry under `"servers"` in `.vscode/mcp.
 ```
 
 {% endtab %}
+{% tab title="GitHub Copilot" %}
+
+For Copilot in VS Code, see the VS Code tab.
+
+In Copilot CLI, run:
+
+```sh
+copilot mcp add mirrord -- /absolute/path/to/mirrord mcp
+```
+
+In JetBrains IDEs, Xcode, and Eclipse, open Copilot's MCP configuration ([where to find it in each IDE](https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp/extend-copilot-chat-with-mcp)) and add the entry under `"servers"`:
+
+```json
+"mirrord": { "command": "/absolute/path/to/mirrord", "args": ["mcp"] }
+```
+
+The `mirrord` tools show in Copilot Chat's Agent mode.
+
+On Copilot Business and Enterprise plans, Copilot in an IDE or in VS Code uses MCP servers only after an administrator enables the **MCP servers in Copilot** policy.
+
+{% endtab %}
 {% tab title="OpenCode" %}
 
 Add the entry under `"mcp"` in `~/.config/opencode/opencode.json`:
@@ -88,7 +109,7 @@ Add the entry under `"mcp"` in `~/.config/opencode/opencode.json`:
 
 Restart the client after you register the server.
 
-To check the connection, ask the agent to validate your `.mirrord/mirrord.json` with the `validate_config` tool. If the client lists no `mirrord` tools, check the path in the entry with `/absolute/path/to/mirrord mcp --help`.
+To check the connection, ask the agent to validate your `mirrord-up.yaml` or `.mirrord/mirrord.json` with the `validate_config` tool. If the client lists no `mirrord` tools, check the path in the entry with `/absolute/path/to/mirrord mcp --help`.
 
 ## Tools
 
@@ -111,6 +132,7 @@ To check the connection, ask the agent to validate your `.mirrord/mirrord.json` 
 The server sends the agent instructions when it connects. They tell the agent to:
 
 - Get the matching skill with `get_skill` before it starts a mirrord task.
+- Write a new config as a `mirrord-up.yaml`, even for one service, and a `mirrord.json` only for the VS Code or IntelliJ extension, `mirrord exec`, or a `mirrord.json` you already have.
 - Validate every config with `validate_config` before it writes the file, and fix issues until none remain.
 - Look up options with `explain_config_option` instead of guessing.
 - When mirrord fails, validate every config involved before it proposes a fix, and propose one fix at a time.

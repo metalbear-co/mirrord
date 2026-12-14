@@ -411,6 +411,8 @@ Copy schema plus filtered rows per table. Combine with `"empty"` to copy **only*
 MongoDB and DynamoDB use `collections` instead of `tables` and support only `empty` / `all`.
 - MongoDB filter is a MongoDB query as an escaped JSON string: `"{\"name\": {\"$in\": [\"alice\", \"bob\"]}}"`.
 - DynamoDB filter is a `Scan` `FilterExpression` string, e.g. `"active = true"`. It **cannot** use `ExpressionAttributeValues`/`Names` placeholders. An empty `{}` copies the table in full.
+- DynamoDB `connection` names the env var holding the DynamoDB endpoint, usually `{ "url": "AWS_ENDPOINT_URL_DYNAMODB" }`. mirrord sets it to the branch's endpoint in the local process, and copies the source tables from the endpoint that variable holds on the target (or the standard regional AWS endpoint if the target doesn't set it).
+- MongoDB with a custom `image`: from operator `3.238.0`, the branch container's command replaces the image's `CMD`, so the server starts as plain `mongod`. Flags the image's `CMD` carried go in the operator Helm value `operator.mongodbBranchConfig.dbPod.dbServerArgs`, or in the selected profile's `dbPod.dbServerArgs` (a profile inherits nothing from the default `dbPod`).
 
 ```json mirrord=feature.db_branches[]
 { "copy": { "mode": "all", "collections": { "users": { "filter": "active = true" }, "orders": {} } } }
@@ -842,7 +844,7 @@ A session asks for every entry with `"*"`, or for specific ones by id, under the
 
 - An id that matches no entry fails the session, naming the ids the workload actually has. A workload with no `dbBranches` gives no branches, and the session continues without them.
 - **Inline entries in `mirrord.json` win entirely** — with them, the session ignores the workload's `dbBranches` and reports which `MirrordSplitConfig` it passed over.
-- The actual branch id is the entry id plus the session key (`orders-pg-a1b2c3`), so every service started under one key that points at the same entry shares one branch: the first session creates it from its entry, later ones attach and only have their copy mode checked — a service whose entry asks for a different mode than the branch was created with fails, naming the service that created it. Two sessions that request the same branch at once end up on one branch.
+- The actual branch id is the entry id plus the session key (`orders-pg-a1b2c3`), so every service started under one key that points at the same entry shares one branch: the first session creates it from its entry, later ones attach and only have their copy mode checked — a service whose entry asks for a different mode than the branch was created with fails, naming the service that created it. `mirrord up` compares the copy modes its services ask for on these entries, and fails before any of them starts; `mirrord preview up` and `mirrord preview sync` do the same from mirrord `3.295.0`. Two sessions that request the same branch at once end up on one branch.
 - Each branch records the source it was copied from (host, port, database) in its status, as far as the operator can see without reading Secrets. If two branches under one key were copied from different-looking sources, the session that got the second one is told; give both entries the same id if they were meant to be one branch.
 - The feature needs a mirrord Operator that resolves `dbBranches`; against an older one the session fails before it starts, naming the required operator version.
 

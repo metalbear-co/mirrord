@@ -8,15 +8,21 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ops::Not,
+    path::Path,
 };
 
 use kube::ResourceExt;
 use mirrord_config::{
-    LayerConfig, config::ConfigContext, feature::database_branches::DatabaseBranchConfig,
+    LayerConfig,
+    config::ConfigContext,
+    feature::database_branches::{
+        DatabaseBranchConfig, SplitConfigDbBranches, SplitConfigMigrations, SplitConfigRequest,
+        SqlBranchMigrationsConfig,
+    },
 };
 
 use crate::{
-    client::error::OperatorApiError,
+    client::{database_branches::read_migration_archive, error::OperatorApiError},
     crd::{
         TARGET_NAMESPACE_ANNOTATION,
         db_branching::{
@@ -46,9 +52,13 @@ pub struct ResolvedSplitConfigBranches {
     /// The branch ids of those entries, for telling resolved branches from inline ones later
     /// in the flow.
     pub branch_ids: HashSet<String>,
+    /// The `migrations` the session requests, keyed by the id of the entry whose own they
+    /// replace. Empty when it requests none.
+    pub migrations: BTreeMap<String, SqlBranchMigrationsConfig>,
 }
 
-/// Turns the operator's answer into inline branch entries under `session_key`.
+/// Turns the operator's answer into inline branch entries under `session_key`. The session's own
+/// `migrations` are put on them by [`entries_with_migrations`].
 ///
 /// Each entry is parsed with this CLI's config version, so a setting the CLI does not know is
 /// an error naming the entry rather than a silently dropped field.
@@ -77,19 +87,241 @@ pub fn entries_from_response(
     Ok(resolved)
 }
 
-/// Writes the entries a `"*"` / ids request resolved to into `layer_config` as inline entries, so
-/// every later reader (branch creation, portforwards, the internal proxy) sees concrete entries,
-/// and runs the branch checks the config couldn't run while it only held the request (each
-/// entry's own checks, and the env override conflict).
+/// What the messages about the requested `migrations` tell the user to do when no entry of the
+/// workload can take them.
+const NO_ENTRY_RUNS_MIGRATIONS: &str = "remove `migrations`, no branch of this workload runs them";
+
+/// Puts the requested `migrations` on the entries they name, failing on a key that names no entry
+/// that runs migrations. Returns them keyed by entry id; [`apply_resolved_entries`] checks them.
+/// `configs` are the parsed `response.entries`, in the same order, and `request` is what the
+/// session asked for, which the messages describe.
+fn replace_migrations(
+    response: &ResolveSplitConfigDbBranchesResponse,
+    configs: &mut [DatabaseBranchConfig],
+    request: &SplitConfigRequest,
+    migrations: &SplitConfigMigrations,
+) -> Result<BTreeMap<String, SqlBranchMigrationsConfig>, OperatorApiError> {
+    let by_ids = matches!(request.entries(), SplitConfigDbBranches::Ids(_));
+    let by_entry = match migrations {
+        SplitConfigMigrations::ByEntry(by_entry) => by_entry.clone(),
+        SplitConfigMigrations::Only(migrations) => {
+            let id = only_sql_entry(response, configs, by_ids)?;
+            BTreeMap::from([(id.to_owned(), migrations.clone())])
+        }
+    };
+
+    let next_step = if response.entries.is_empty() {
+        NO_ENTRY_RUNS_MIGRATIONS
+    } else if by_ids {
+        "key it by the id of a requested entry whose database runs migrations, or add the entry \
+         to `entries`"
+    } else {
+        "key it by the id of an entry whose database runs migrations"
+    };
+    for (id, migrations) in &by_entry {
+        let entry_error = |problem| OperatorApiError::SplitConfigMigrationsEntry {
+            id: id.clone(),
+            problem,
+            entries: entries_listing(response),
+            next_step,
+        };
+        let Some(config) = response
+            .entries
+            .iter()
+            .zip(configs.iter_mut())
+            .find_map(|(entry, config)| (entry.id == *id).then_some(config))
+        else {
+            return Err(entry_error(
+                "is not one of the entries the session asks for",
+            ));
+        };
+        let Some(slot) = config.migrations_mut() else {
+            return Err(entry_error("is of a database type that runs no migrations"));
+        };
+        *slot = Some(migrations.clone());
+    }
+    Ok(by_entry)
+}
+
+/// The id of the only entry of `response` whose database supports migrations, the one
+/// `migrations` without an entry id apply to. `by_ids` is whether the session asked for a list of
+/// ids, so `response` holds only those.
+fn only_sql_entry<'a>(
+    response: &'a ResolveSplitConfigDbBranchesResponse,
+    configs: &[DatabaseBranchConfig],
+    by_ids: bool,
+) -> Result<&'a str, OperatorApiError> {
+    let sql = response
+        .entries
+        .iter()
+        .zip(configs)
+        .filter(|(_, config)| config.supports_migrations())
+        .map(|(entry, _)| entry.id.as_str())
+        .collect::<Vec<_>>();
+    let holder = if by_ids {
+        "the requested entries hold".to_owned()
+    } else {
+        format!(
+            "MirrordSplitConfig `{}` defines",
+            response.split_configs.join("`, `")
+        )
+    };
+    let (sql_entries, next_step) = match sql.as_slice() {
+        [id] => return Ok(*id),
+        [] if response.entries.is_empty() => (entries_listing(response), NO_ENTRY_RUNS_MIGRATIONS),
+        [] if by_ids => (
+            format!("{holder} no SQL entry"),
+            "request the SQL entry the migrations are for, or remove `migrations`",
+        ),
+        [] => (format!("{holder} no SQL entry"), NO_ENTRY_RUNS_MIGRATIONS),
+        several => (
+            format!("{holder} {}: `{}`", several.len(), several.join("`, `")),
+            "key the migrations by entry id",
+        ),
+    };
+    Err(OperatorApiError::SplitConfigMigrationsNeedEntryId {
+        sql_entries,
+        next_step,
+    })
+}
+
+/// Where a relative migrations `path` resolves, for reading it before the session uploads it.
+/// The session resolves it against the directory it runs in, so the check has to as well.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MigrationPaths<'a> {
+    /// The check runs in the session's directory, as in the session itself and in
+    /// `mirrord preview up`.
+    CurrentDirectory,
+    /// The session runs in this directory, as a `mirrord up` service with `run.directory` does.
+    RelativeTo(&'a Path),
+    /// Only absolute ones: something that runs before the session may create a relative one, as
+    /// a `mirrord up` service's `pre_command` can, so the session reads those when it uploads
+    /// them. A service's own `migrations` are absolute by then, resolved against the up file.
+    AbsoluteOnly,
+}
+
+/// Reads the local migrations `path` of `config`, if it has one, as the session reads it for the
+/// upload, so a missing directory or one over the upload limit fails before anything starts.
+pub fn check_migrations_path(
+    config: &DatabaseBranchConfig,
+    paths: MigrationPaths<'_>,
+) -> Result<(), OperatorApiError> {
+    let Some(path) = config
+        .migrations()
+        .and_then(SqlBranchMigrationsConfig::path)
+    else {
+        return Ok(());
+    };
+    match paths {
+        MigrationPaths::CurrentDirectory => read_migration_archive(path)?,
+        MigrationPaths::RelativeTo(directory) => read_migration_archive(&directory.join(path))?,
+        MigrationPaths::AbsoluteOnly if path.is_absolute() => read_migration_archive(path)?,
+        MigrationPaths::AbsoluteOnly => return Ok(()),
+    };
+    Ok(())
+}
+
+/// Checks the requested migrations now on `config`, the entry `id`, as an inline entry's are
+/// checked, so a mistake in them is reported as theirs and not the entry's, and that a local
+/// `path` can be uploaded. Checked before any session starts, a missing directory or one over the
+/// upload limit stops `mirrord up` and `mirrord preview up` while nothing has changed in the
+/// cluster yet.
+fn check_requested_migrations(
+    id: &str,
+    config: &DatabaseBranchConfig,
+    response: &ResolveSplitConfigDbBranchesResponse,
+    paths: MigrationPaths<'_>,
+) -> Result<(), OperatorApiError> {
+    // Only the MirrordSplitConfig can set the entry's `name`, so this gets its own message.
+    if config
+        .database()
+        .is_some_and(|database| database.name.is_none())
+    {
+        return Err(OperatorApiError::SplitConfigMigrationsEntryWithoutName {
+            id: id.to_owned(),
+            split_configs: response.split_configs.join("`, `"),
+        });
+    }
+    let invalid = |error: String| OperatorApiError::SplitConfigMigrationsInvalid {
+        id: id.to_owned(),
+        error,
+    };
+    config
+        .verify_migrations()
+        .map_err(|error| invalid(error.to_string()))?;
+    check_migrations_path(config, paths).map_err(|error| invalid(error.to_string()))
+}
+
+/// The entries of `response` with their database types, for messages that name the ids a
+/// setting can refer to, or that the workload has none.
+fn entries_listing(response: &ResolveSplitConfigDbBranchesResponse) -> String {
+    let split_configs = response.split_configs.join("`, `");
+    if response.entries.is_empty() {
+        return if response.split_configs.is_empty() {
+            "the workload has no dbBranches entries, no MirrordSplitConfig matches it".to_owned()
+        } else {
+            format!(
+                "the workload has no dbBranches entries on MirrordSplitConfig `{split_configs}`"
+            )
+        };
+    }
+    let entries = response
+        .entries
+        .iter()
+        .map(|entry| {
+            let kind = entry.config.get("type").and_then(serde_json::Value::as_str);
+            format!("`{}` ({})", entry.id, kind.unwrap_or("unknown type"))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("the session's entries on MirrordSplitConfig `{split_configs}` are {entries}")
+}
+
+/// [`entries_from_response`], with the `migrations` the session requests put on the entries they
+/// name (see [`replace_migrations`]). A key that names no entry fails, on a workload without
+/// `dbBranches` too. The migrations themselves are not checked yet: [`apply_resolved_entries`]
+/// checks them, on the entries the session keeps, given what this returns for them.
+pub fn entries_with_migrations(
+    response: &ResolveSplitConfigDbBranchesResponse,
+    layer_config: &LayerConfig,
+) -> Result<ResolvedSplitConfigBranches, OperatorApiError> {
+    let mut resolved = entries_from_response(response, layer_config.key.as_str())?;
+    if let Some(request) = layer_config.feature.db_branches.split_config_request()
+        && let Some(migrations) = request.migrations()
+    {
+        resolved.migrations =
+            replace_migrations(response, &mut resolved.entries, request, migrations)?;
+    }
+    Ok(resolved)
+}
+
+/// Writes `resolved`, what [`entries_with_migrations`] made of `response` for `layer_config`, into
+/// `layer_config` as inline entries, so every later reader (branch creation, portforwards, the
+/// internal proxy) sees concrete entries, and runs the branch checks the config couldn't run
+/// while it only held the request (each entry's own checks, the requested migrations, and the
+/// env override conflict).
 ///
-/// The session applies the answer to its config this way, and `mirrord up`'s check before launch
-/// applies it to a copy of each service's config, so it rejects exactly what the session would.
-/// Returns the resolved branches and the checks' warnings.
+/// The session applies the answer to its config this way, and the checks before `mirrord up`
+/// and `mirrord preview up` start apply it to a copy of each service's config, so they reject
+/// what the session would. Returns the checks' warnings.
 pub fn apply_resolved_entries(
     layer_config: &mut LayerConfig,
     response: &ResolveSplitConfigDbBranchesResponse,
-) -> Result<(ResolvedSplitConfigBranches, Vec<String>), OperatorApiError> {
-    let resolved = entries_from_response(response, layer_config.key.as_str())?;
+    resolved: &ResolvedSplitConfigBranches,
+    paths: MigrationPaths<'_>,
+) -> Result<Vec<String>, OperatorApiError> {
+    // `resolved` holds one entry per entry of `response`, in its order, as long as the caller
+    // placed it from this `response`.
+    debug_assert_eq!(
+        response.entries.len(),
+        resolved.entries.len(),
+        "`resolved` was placed from another `response`"
+    );
+    for (entry, config) in response.entries.iter().zip(&resolved.entries) {
+        if resolved.migrations.contains_key(&entry.id) {
+            check_requested_migrations(&entry.id, config, response, paths)?;
+        }
+    }
     layer_config
         .feature
         .db_branches
@@ -99,7 +331,7 @@ pub fn apply_resolved_entries(
     layer_config
         .verify_db_branches(&mut context)
         .map_err(OperatorApiError::ResolvedDbBranchesInvalid)?;
-    Ok((resolved, context.into_warnings()))
+    Ok(context.into_warnings())
 }
 
 /// The copy mode a branch spec asks for, as the user spells it (`empty`, `schema`, `all`),
@@ -256,6 +488,8 @@ pub fn same_source_warnings<'a>(
 mod tests {
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::MicroTime;
     use kube::api::ObjectMeta;
+    use mirrord_config::{LayerFileConfig, config::MirrordConfig};
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::crd::{
@@ -395,6 +629,346 @@ mod tests {
             "{error}"
         );
         assert!(error.contains("from_the_future"), "{error}");
+    }
+
+    fn pg_entry(id: &str) -> ResolvedSplitConfigDbBranch {
+        ResolvedSplitConfigDbBranch {
+            id: id.to_owned(),
+            config: json!({
+                "type": "pg",
+                "name": "orders",
+                "connection": { "url": "DATABASE_URL" }
+            }),
+        }
+    }
+
+    fn mongodb_entry(id: &str) -> ResolvedSplitConfigDbBranch {
+        ResolvedSplitConfigDbBranch {
+            id: id.to_owned(),
+            config: json!({
+                "type": "mongodb",
+                "connection": { "url": { "type": "env", "variable": "MONGO_URL" } }
+            }),
+        }
+    }
+
+    fn response(entries: Vec<ResolvedSplitConfigDbBranch>) -> ResolveSplitConfigDbBranchesResponse {
+        ResolveSplitConfigDbBranchesResponse {
+            entries,
+            split_configs: vec!["cake-maker".to_owned()],
+            warnings: Vec::new(),
+        }
+    }
+
+    /// A default config whose `feature.db_branches` is `db_branches`.
+    fn config_requesting(db_branches: Value) -> LayerConfig {
+        let mut config = LayerFileConfig::default()
+            .generate_config(&mut ConfigContext::default().strict_env(true))
+            .expect("default config generates");
+        config.feature.db_branches =
+            serde_json::from_value(db_branches).expect("the db_branches request parses");
+        config
+    }
+
+    /// [`apply_resolved_entries`] on what [`entries_with_migrations`] makes of `response`, as the
+    /// session runs them. Returns the resolved branches.
+    fn apply(
+        config: &mut LayerConfig,
+        response: &ResolveSplitConfigDbBranchesResponse,
+        paths: MigrationPaths<'_>,
+    ) -> Result<ResolvedSplitConfigBranches, OperatorApiError> {
+        let resolved = entries_with_migrations(response, config)?;
+        apply_resolved_entries(config, response, &resolved, paths)?;
+        Ok(resolved)
+    }
+
+    /// `migrations` from the request are checked like an inline entry's once they replace the
+    /// entry's own, and a local `path` is read, so migrations without files to run, or with a
+    /// directory that isn't there, stop the session before anything is created, naming the
+    /// entry. The same migrations with an existing directory pass.
+    #[test]
+    fn apply_resolved_entries_checks_the_requested_migrations() {
+        let response = response(vec![pg_entry("orders-pg")]);
+        let directory = tempfile::tempdir().expect("temp dir");
+        std::fs::write(directory.path().join("V1__orders.sql"), "SELECT 1;")
+            .expect("migration file written");
+        let config_with = |migrations: Value| {
+            config_requesting(json!({ "entries": "*", "migrations": migrations }))
+        };
+
+        for (migrations, why) in [
+            (
+                json!({ "flavor": "flyway" }),
+                "flyway without `path` or `locations` has nothing to run",
+            ),
+            (
+                json!({ "flavor": "flyway", "path": directory.path().join("missing") }),
+                "the `path` directory doesn't exist",
+            ),
+        ] {
+            let error = apply(
+                &mut config_with(migrations),
+                &response,
+                MigrationPaths::CurrentDirectory,
+            )
+            .expect_err(why);
+            assert!(
+                matches!(
+                    &error,
+                    OperatorApiError::SplitConfigMigrationsInvalid { id, .. } if id == "orders-pg"
+                ),
+                "{error:?}"
+            );
+        }
+
+        let resolved = apply(
+            &mut config_with(json!({ "flavor": "flyway", "path": directory.path() })),
+            &response,
+            MigrationPaths::CurrentDirectory,
+        )
+        .expect("flyway with an existing `path` is valid");
+        assert!(
+            resolved
+                .entries
+                .first()
+                .and_then(DatabaseBranchConfig::migrations)
+                .is_some()
+        );
+    }
+
+    /// A relative `path` is read where the session resolves it: against the service's
+    /// `run.directory` with [`MigrationPaths::RelativeTo`], as `mirrord up` checks it, and against
+    /// the directory of this process with [`MigrationPaths::CurrentDirectory`], as the session and
+    /// `mirrord preview up` do. A directory that only exists in another place fails, naming the
+    /// entry. An absolute `path` is read as it is, with [`MigrationPaths::AbsoluteOnly`] too, which
+    /// leaves only a relative one to the session.
+    #[test]
+    fn apply_resolved_entries_reads_a_relative_path_where_the_session_runs() {
+        let run_directory = tempfile::tempdir().expect("temp dir");
+        let relative = "migrations-only-the-session-directory-has";
+        let migrations = run_directory.path().join(relative);
+        std::fs::create_dir(&migrations).expect("migrations directory created");
+        std::fs::write(migrations.join("V1__orders.sql"), "SELECT 1;")
+            .expect("migration file written");
+        let config = |path: &Path| {
+            config_requesting(json!({
+                "entries": "*",
+                "migrations": { "flavor": "flyway", "path": path }
+            }))
+        };
+        let response = response(vec![pg_entry("orders-pg")]);
+        let fails_naming_the_entry = |result: Result<_, OperatorApiError>, why: &str| {
+            let error = result.expect_err(why);
+            assert!(
+                matches!(
+                    &error,
+                    OperatorApiError::SplitConfigMigrationsInvalid { id, .. } if id == "orders-pg"
+                ),
+                "{error:?}"
+            );
+        };
+
+        let resolved = apply(
+            &mut config(Path::new(relative)),
+            &response,
+            MigrationPaths::RelativeTo(run_directory.path()),
+        )
+        .expect("the relative `path` exists in the session's directory");
+        assert!(
+            resolved
+                .entries
+                .first()
+                .and_then(DatabaseBranchConfig::migrations)
+                .is_some()
+        );
+
+        fails_naming_the_entry(
+            apply(
+                &mut config(Path::new(relative)),
+                &response,
+                MigrationPaths::CurrentDirectory,
+            ),
+            "the relative `path` doesn't exist in the directory of this process",
+        );
+        let elsewhere = tempfile::tempdir().expect("temp dir");
+        fails_naming_the_entry(
+            apply(
+                &mut config(Path::new(relative)),
+                &response,
+                MigrationPaths::RelativeTo(elsewhere.path()),
+            ),
+            "the relative `path` doesn't exist in another service's directory",
+        );
+
+        apply(
+            &mut config(&migrations),
+            &response,
+            MigrationPaths::RelativeTo(elsewhere.path()),
+        )
+        .expect("an absolute `path` is read as it is");
+        fails_naming_the_entry(
+            apply(
+                &mut config(&elsewhere.path().join("missing")),
+                &response,
+                MigrationPaths::RelativeTo(run_directory.path()),
+            ),
+            "a missing absolute `path` fails wherever the session runs",
+        );
+
+        apply(
+            &mut config(Path::new("migrations-a-pre-command-creates")),
+            &response,
+            MigrationPaths::AbsoluteOnly,
+        )
+        .expect("a relative `path` something may create before the session starts is not read");
+        fails_naming_the_entry(
+            apply(
+                &mut config(&elsewhere.path().join("missing")),
+                &response,
+                MigrationPaths::AbsoluteOnly,
+            ),
+            "a missing absolute `path`, like a service's own `migrations`, is still read",
+        );
+    }
+
+    /// An entry without a database `name` can't run the requested migrations, and only the
+    /// MirrordSplitConfig can set it, so the message sends the user to its owner rather than to
+    /// their own `migrations`.
+    #[test]
+    fn requested_migrations_on_an_entry_without_name_name_the_split_config() {
+        let unnamed = ResolvedSplitConfigDbBranch {
+            id: "orders-pg".to_owned(),
+            config: json!({ "type": "pg", "connection": { "url": "DATABASE_URL" } }),
+        };
+        let error = apply(
+            &mut config_requesting(json!({
+                "entries": "*",
+                "migrations": { "flavor": "container", "image": "example.com/migrate:1" }
+            })),
+            &response(vec![unnamed]),
+            MigrationPaths::CurrentDirectory,
+        )
+        .expect_err("the entry sets no `name`");
+        assert!(
+            matches!(
+                &error,
+                OperatorApiError::SplitConfigMigrationsEntryWithoutName { id, split_configs }
+                    if id == "orders-pg" && split_configs == "cake-maker"
+            ),
+            "{error:?}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("ask the MirrordSplitConfig owner"),
+            "{error}"
+        );
+    }
+
+    /// `migrations` without an entry id go on the only SQL entry. Without one, the message says
+    /// what holds no SQL entry: the MirrordSplitConfig for `"*"`, and for a list of ids the
+    /// requested entries, whose fix is to request the SQL entry.
+    #[test]
+    fn migrations_without_an_entry_id_need_one_sql_entry() {
+        let migrations = json!({ "flavor": "container", "image": "example.com/migrate:1" });
+        let only_mongodb = response(vec![mongodb_entry("events-mongo")]);
+
+        let all = entries_with_migrations(
+            &only_mongodb,
+            &config_requesting(json!({ "entries": "*", "migrations": &migrations })),
+        )
+        .expect_err("the workload has no SQL entry")
+        .to_string();
+        assert!(
+            all.contains("MirrordSplitConfig `cake-maker` defines no SQL entry"),
+            "{all}"
+        );
+        assert!(all.contains(NO_ENTRY_RUNS_MIGRATIONS), "{all}");
+
+        let ids = entries_with_migrations(
+            &only_mongodb,
+            &config_requesting(json!({ "entries": ["events-mongo"], "migrations": &migrations })),
+        )
+        .expect_err("the requested entries hold no SQL entry")
+        .to_string();
+        assert!(
+            ids.contains("the requested entries hold no SQL entry"),
+            "{ids}"
+        );
+        assert!(
+            ids.contains("request the SQL entry the migrations are for"),
+            "{ids}"
+        );
+
+        let resolved = entries_with_migrations(
+            &response(vec![mongodb_entry("events-mongo"), pg_entry("orders-pg")]),
+            &config_requesting(json!({ "entries": "*", "migrations": &migrations })),
+        )
+        .expect("the only SQL entry takes the migrations");
+        assert_eq!(
+            resolved.migrations.keys().collect::<Vec<_>>(),
+            ["orders-pg"]
+        );
+        assert!(
+            resolved
+                .entries
+                .get(1)
+                .and_then(DatabaseBranchConfig::migrations)
+                .is_some()
+        );
+    }
+
+    /// A key must name an entry of the session whose database runs migrations. On a workload
+    /// without `dbBranches` both forms fail, saying the workload has no entries.
+    #[test]
+    fn keyed_migrations_name_an_entry_that_runs_them() {
+        let container = json!({ "flavor": "container", "image": "example.com/migrate:1" });
+
+        let error = entries_with_migrations(
+            &response(vec![mongodb_entry("events-mongo"), pg_entry("orders-pg")]),
+            &config_requesting(
+                json!({ "entries": "*", "migrations": { "events-mongo": &container } }),
+            ),
+        )
+        .expect_err("mongodb runs no migrations")
+        .to_string();
+        assert!(
+            error.contains("`events-mongo`, which is of a database type that runs no migrations"),
+            "{error}"
+        );
+        assert!(error.contains("`orders-pg` (pg)"), "{error}");
+
+        let error = entries_with_migrations(
+            &response(vec![mongodb_entry("events-mongo")]),
+            &config_requesting(json!({
+                "entries": ["events-mongo"],
+                "migrations": { "orders-pg": &container }
+            })),
+        )
+        .expect_err("`orders-pg` is not requested")
+        .to_string();
+        assert!(
+            error.contains("is not one of the entries the session asks for"),
+            "{error}"
+        );
+        assert!(error.contains("or add the entry to `entries`"), "{error}");
+
+        let no_entries = ResolveSplitConfigDbBranchesResponse::default();
+        for migrations in [json!({ "orders-pg": &container }), container.clone()] {
+            let error = entries_with_migrations(
+                &no_entries,
+                &config_requesting(json!({ "entries": "*", "migrations": migrations })),
+            )
+            .expect_err("a workload without dbBranches has no entry to run migrations on")
+            .to_string();
+            assert!(
+                error.contains(
+                    "the workload has no dbBranches entries, no MirrordSplitConfig matches it"
+                ),
+                "{error}"
+            );
+            assert!(error.contains(NO_ENTRY_RUNS_MIGRATIONS), "{error}");
+        }
     }
 
     /// Attaching with the creator's copy mode is fine; a different mode is refused, naming the

@@ -16,11 +16,8 @@ edition.workspace = true
 [lints]
 workspace = true
 
-[features]
-tokio = ["dep:tokio"]
-
 [dependencies]
-tokio = { workspace = true, features = ["process"], optional = true }
+tokio.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 which.workspace = true

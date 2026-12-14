@@ -8,6 +8,7 @@ use thiserror::Error;
 use tower::retry::backoff::InvalidBackoff;
 
 use crate::{
+    client::access::OperatorAccessError,
     crd::{NewOperatorFeature, kube_target::UnknownTargetType},
     types::PaidFeatureGate,
 };
@@ -64,6 +65,11 @@ pub enum OperatorApiError {
 
     #[error("failed to create Kubernetes client: {0}")]
     CreateKubeClient(KubeApiError),
+
+    /// The saved operator login cannot be used, so no client is built. The message is written for
+    /// the developer and names the login to end or renew.
+    #[error(transparent)]
+    Access(#[from] OperatorAccessError),
 
     #[error("{operation} failed: {error}")]
     KubeError {
@@ -171,6 +177,46 @@ pub enum OperatorApiError {
         id: String,
         split_configs: String,
         error: String,
+    },
+
+    /// A key of the requested `migrations` names no resolved entry, or an entry whose engine runs
+    /// no migrations. `entries` lists the session's entries: all the workload has for `"*"`, only
+    /// the requested ones for a list of ids.
+    #[error(
+        "`migrations` names the dbBranches entry `{id}`, which {problem}; {entries}; {next_step}"
+    )]
+    SplitConfigMigrationsEntry {
+        id: String,
+        problem: &'static str,
+        entries: String,
+        next_step: &'static str,
+    },
+
+    /// The requested `migrations` name an entry whose database has no `name`, which migrations
+    /// run against. Only the `MirrordSplitConfig` can set it, so the user can't fix it in their
+    /// own config.
+    #[error(
+        "`migrations` names the dbBranches entry `{id}`, which sets no database `name` on \
+         MirrordSplitConfig `{split_configs}`, and migrations need one; ask the \
+         MirrordSplitConfig owner to set `name` on the entry, or remove the `migrations` for \
+         `{id}`"
+    )]
+    SplitConfigMigrationsEntryWithoutName { id: String, split_configs: String },
+
+    /// The requested `migrations` of an entry fail the checks an inline entry's migrations get,
+    /// or their local `path` can't be uploaded.
+    #[error("the `migrations` for the dbBranches entry `{id}` can't be used: {error}")]
+    SplitConfigMigrationsInvalid { id: String, error: String },
+
+    /// The requested `migrations` have no entry id, and the session did not get exactly one SQL
+    /// entry to apply them to.
+    #[error(
+        "`migrations` without an entry id applies to the workload's only SQL dbBranches entry, \
+         but {sql_entries}; {next_step}"
+    )]
+    SplitConfigMigrationsNeedEntryId {
+        sql_entries: String,
+        next_step: &'static str,
     },
 
     /// The entries resolved from the target's `MirrordSplitConfig` fail a check an inline

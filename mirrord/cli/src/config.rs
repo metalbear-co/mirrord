@@ -65,6 +65,8 @@ macro_rules! windows_unsupported {
 
 #[derive(Debug, Parser)]
 #[command(
+    // Otherwise clap names the command after the package, `mirrord-cli`, which `--version` shows.
+    name = "mirrord",
     author,
     version,
     about,
@@ -119,7 +121,7 @@ pub(super) enum Commands {
     ///
     /// Extracts mirrord-layer lib (which is compiled into the mirrord CLI binary)
     /// to a file, so that it can be used with
-    /// [`INJECTION_ENV_VAR`](crate::execution::INJECTION_ENV_VAR).
+    /// `INJECTION_ENV_VAR`.
     #[command(hide = true)]
     Extract { path: String },
 
@@ -184,12 +186,13 @@ pub(super) enum Commands {
         #[arg(long, default_value_t = 0)]
         port: u16,
 
-        /// Set this when starting the internal proxy from `mirrord ci start`.
+        /// Directory of the CI session that `mirrord ci start` starts this internal proxy for.
         ///
-        /// Enables mirrord-for-ci intproxy pid saving, and checking for the `MIRRORD_CI_API_KEY`
-        /// env var.
-        #[arg(long, default_value_t = false)]
-        mirrord_for_ci: bool,
+        /// With it, the intproxy records its pid in that session's state, so that
+        /// `mirrord ci stop` can find it, and handles the `SIGTERM` that `mirrord ci stop` sends it
+        /// by shutting down gracefully.
+        #[arg(long, value_name = "SESSION_DIR")]
+        mirrord_for_ci: Option<PathBuf>,
 
         /// Debug arguments.
         ///
@@ -279,11 +282,20 @@ pub(super) enum Commands {
     /// Fix issues related to mirrord.
     Fix(FixArgs),
 
-    /// Log in to mirrord Cloud.
+    /// Log in to a mirrord operator with your identity provider, or to mirrord Cloud.
     ///
-    /// Opens the browser to approve the login, and stores the auth token locally.
-    #[command(hide = true)] // the flow is not released yet
+    /// Opens the browser to sign in, and saves the login locally. An operator login is valid
+    /// for 24 hours and becomes the operator mirrord uses.
     Login(Box<LoginArgs>),
+
+    /// Log out of a mirrord operator or of mirrord Cloud.
+    ///
+    /// Removes the saved login. If it was the operator in use, mirrord switches to the most
+    /// recent operator login that has not expired, or back to your kubeconfig.
+    Logout(Box<LogoutArgs>),
+
+    /// Show which operator mirrord uses, your other operator logins and your mirrord Cloud login.
+    Whoami(WhoamiArgs),
 
     /// Attach mirrord layer to an already-running process by PID.
     ///
@@ -358,6 +370,10 @@ pub(super) enum Commands {
     /// Manage per-session chaos rules for local chaos testing.
     Chaos(ChaosArgs),
 
+    /// List the HTTP requests that a local session received, and send them to your application
+    /// again.
+    Replay(Box<ReplayArgs>),
+
     /// Manage local mirrord sessions.
     #[command(visible_alias = "sessions")]
     Session(Box<SessionArgs>),
@@ -410,7 +426,7 @@ impl Commands {
             Self::Preview(args) => match &args.command {
                 PreviewCommand::Status(args) => args.all_namespaces,
                 PreviewCommand::Stop(args) => args.all_namespaces,
-                PreviewCommand::Down => true,
+                PreviewCommand::Down | PreviewCommand::Wake(_) => true,
                 PreviewCommand::Logs(args) => args.all_namespaces,
                 PreviewCommand::Start(_)
                 | PreviewCommand::Up(_)
@@ -419,6 +435,7 @@ impl Commands {
             },
             Self::Session(args) => args.common.all_namespaces,
             Self::Kill(args) => args.common.all_namespaces,
+            Self::Subscribe(args) => args.all_namespaces,
             _ => false,
         }
     }
@@ -1564,17 +1581,34 @@ pub(super) struct PreviewArgs {
 /// Arguments for the `mirrord login` command.
 #[derive(Args, Debug)]
 pub(super) struct LoginArgs {
-    /// URL of the authentication backend.
+    /// URL to log in to: the operator's URL (the chart's `sso.url`, for example
+    /// `https://mirrord.corp.example.com`), or mirrord Cloud.
     ///
-    /// Read from `MIRRORD_METALBEAR_CLOUD_URL` like the cloud a standalone sessions-manager
-    /// trusts, so logging in with it set gets the token that sessions-manager expects.
+    /// Without it, logs in to mirrord Cloud. Read from `MIRRORD_METALBEAR_CLOUD_URL` like the
+    /// cloud a standalone sessions-manager trusts, so logging in with it set gets the token that
+    /// sessions-manager expects.
     #[arg(
         long,
-        hide = true,
         env = "MIRRORD_METALBEAR_CLOUD_URL",
         default_value = "https://app.metalbear.com"
     )]
     pub url: Url,
+}
+
+/// Arguments for the `mirrord logout` command.
+#[derive(Args, Debug)]
+pub(super) struct LogoutArgs {
+    /// URL to log out of: an operator's URL as passed to `mirrord login --url`, or mirrord Cloud.
+    #[arg(long)]
+    pub url: Url,
+}
+
+/// Arguments for the `mirrord whoami` command.
+#[derive(Args, Debug)]
+pub(super) struct WhoamiArgs {
+    /// Print the logins as JSON instead of a table, for the IDE extensions and scripts.
+    #[arg(short = 'o', long = "output", value_name = "FORMAT", value_enum)]
+    pub output: Option<Format>,
 }
 
 /// Arguments for the `mirrord subscribe` command.
@@ -1584,10 +1618,23 @@ pub(super) struct SubscribeArgs {
     ///
     /// Matches the `--key` value passed to `mirrord exec` for the session whose interception
     /// events you want to observe. Can also be set via the `key` field in the mirrord config file.
-    /// Omit it to stream every session's events, each naming its session (operator 3.210.0 or
-    /// newer).
+    /// Omit it to stream the events of every session in the namespace (see `--namespace`), each
+    /// naming its session (operator 3.210.0 or newer).
     #[arg(short = 'k', long)]
     pub key: Option<String>,
+
+    /// Namespace whose events to stream. Defaults to `target.namespace` from the mirrord config,
+    /// then the kubeconfig's default namespace. Use -A to stream every namespace.
+    #[arg(
+        short = 'n',
+        long = "namespace",
+        value_parser = clap::builder::NonEmptyStringValueParser::new()
+    )]
+    pub namespace: Option<String>,
+
+    /// Stream the events of every namespace.
+    #[arg(short = 'A', long = "all-namespaces", conflicts_with = "namespace")]
+    pub all_namespaces: bool,
 
     /// Pretty-print each event instead of emitting compact, one-line JSON.
     #[arg(long)]
@@ -1612,6 +1659,10 @@ impl SubscribeArgs {
 
         if let Some(key) = &self.key {
             envs.insert(env_key::MIRRORD_ENV_KEY.as_ref(), key.as_ref());
+        }
+
+        if let Some(namespace) = &self.namespace {
+            envs.insert("MIRRORD_TARGET_NAMESPACE".as_ref(), namespace.as_ref());
         }
 
         if let Some(ctx) = &self.context {
@@ -1668,6 +1719,18 @@ pub(super) enum PreviewCommand {
     /// `mirrord-up.yaml` when it exists), as `mirrord preview up` picks them. Without a file, in
     /// the context of `--context`, the global config or the kubeconfig.
     Down,
+    /// Wake every preview environment under a key, in all namespaces, and wait until each one's
+    /// pods are ready.
+    ///
+    /// Finds the key and the kube contexts the way `mirrord preview down` does. A preview that is
+    /// idle boots its pods, and one that already runs counts as ready. While the command runs, no
+    /// preview under the key idles, and the idle countdown of each one starts over when it ends.
+    /// A multi-cluster preview also wakes its replica copies on the other workload clusters.
+    ///
+    /// A preview that a `mirrord exec` session pauses is skipped with a warning. The command fails
+    /// when a preview fails or isn't ready within `--timeout`, and succeeds when there is nothing
+    /// to wake.
+    Wake(PreviewWakeArgs),
     /// Print the output of preview environments' pods.
     Logs(PreviewLogsArgs),
     /// Show how the manifests passed with `--resource` differ from the live cluster.
@@ -1684,17 +1747,17 @@ pub(super) struct PreviewCommonArgs {
     /// Environment key for the preview environment.
     ///
     /// Can also be set with the `MIRRORD_KEY` environment variable or via the `key` field in the
-    /// mirrord config file. `mirrord preview up`, `mirrord preview sync` and `mirrord preview
-    /// down` read no mirrord config: without either, their key is the git branch
-    /// (`GITHUB_HEAD_REF` when set).
+    /// mirrord config file. `mirrord preview up`, `mirrord preview sync`, `mirrord preview down`
+    /// and `mirrord preview wake` read no mirrord config: without either, their key is the git
+    /// branch (`GITHUB_HEAD_REF` when set).
     #[arg(short = 'k', long, global = true)]
     pub key: Option<String>,
 
     /// Load config from config file.
     ///
     /// When using -f flag without a value, defaults to "./.mirrord/mirrord.json". For
-    /// `mirrord preview up`, `mirrord preview sync` and `mirrord preview down`, the
-    /// mirrord-up.yaml to read instead, `mirrord-up.yaml` by default.
+    /// `mirrord preview up`, `mirrord preview sync`, `mirrord preview down` and `mirrord preview
+    /// wake`, the mirrord-up.yaml to read instead, `mirrord-up.yaml` by default.
     #[arg(short = 'f', long, value_hint = ValueHint::FilePath, default_missing_value = DEFAULT_PREVIEW_CONFIG_FILE, num_args = 0..=1, global = true)]
     pub config_file: Option<PathBuf>,
 
@@ -2032,6 +2095,21 @@ pub(super) struct PreviewStopArgs {
     pub all_namespaces: bool,
 }
 
+/// Arguments for `mirrord preview wake`.
+#[derive(Args, Debug)]
+pub(super) struct PreviewWakeArgs {
+    /// How long (in seconds) to wait for every preview to be ready.
+    ///
+    /// Defaults to the longest wake timeout of the previews under the key: each one's
+    /// `feature.preview.idle.wake_timeout_secs`, or the operator's default without one.
+    #[arg(long)]
+    pub timeout: Option<u64>,
+
+    /// Ask every preview to wake and return without waiting for its pods.
+    #[arg(long)]
+    pub no_wait: bool,
+}
+
 /// Arguments for `mirrord preview logs`.
 #[derive(Args, Debug)]
 pub(super) struct PreviewLogsArgs {
@@ -2170,7 +2248,10 @@ pub(super) struct UpArgs {
     pub context: Option<Arc<str>>,
 
     /// Experimental: hold this service's program at its entry point until an IDE releases it, so
-    /// a debugger attaches before its first line runs.
+    /// a debugger attaches before its first line runs. A .NET program, and every .NET program the
+    /// service starts, is held at its runtime's startup instead, on a diagnostic port `up` serves.
+    /// That pause needs .NET 5 or later: an older runtime doesn't read the port, and runs on
+    /// without being held.
     ///
     /// Repeat it to hold several services, e.g. `--debug api --debug web`. Each one must be
     /// among the services launched, and run with `type: exec`.
@@ -2179,11 +2260,42 @@ pub(super) struct UpArgs {
     #[arg(long, hide = true, value_name = "SERVICE")]
     pub debug: Vec<String>,
 
+    /// Experimental: how to report the run. `json` writes one JSON event per line on stdout, for
+    /// IDE extensions: the services' output, progress and ends, and as the last line, the run's
+    /// error. `mirrord/up/src/output.rs` lists the events.
+    ///
+    /// `json` never prompts, so a service whose target can't be found fails the run. It needs
+    /// `--no-ui`, since `mirrord ui` prints to stdout.
+    ///
+    /// Experimental, so it's hidden from help and may still change.
+    #[arg(long, hide = true, default_value_t, requires_if("json", "no_ui"))]
+    pub output: UpOutputFormat,
+
     /// Subcommand. When absent, `mirrord up` runs the sessions defined in
     /// the config file. `init` ignores the flags above, and `list` reads only `-f`, `-k`, `-m`
     /// and `--context`.
     #[command(subcommand)]
     pub command: Option<UpSubcommand>,
+}
+
+/// Output formats of a `mirrord up` run, its `--output`.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, ValueEnum, Display)]
+#[strum(serialize_all = "lowercase")]
+pub(super) enum UpOutputFormat {
+    /// Lines for people.
+    #[default]
+    Text,
+    /// One JSON event per line, for IDE extensions.
+    Json,
+}
+
+impl From<UpOutputFormat> for mirrord_up::OutputFormat {
+    fn from(format: UpOutputFormat) -> Self {
+        match format {
+            UpOutputFormat::Text => Self::Text,
+            UpOutputFormat::Json => Self::Json,
+        }
+    }
 }
 
 /// Output formats of `mirrord up list`.
@@ -2431,6 +2543,67 @@ pub(crate) enum ChaosFormat {
 
     /// Don't print anything to `stdout` (still prints errors to `stderr`).
     Silent,
+}
+
+/// Arguments for the `mirrord replay` command.
+#[derive(Args, Debug)]
+pub struct ReplayArgs {
+    /// Subcommand to use with `mirrord replay`.
+    #[command(subcommand)]
+    pub command: ReplaySubcommand,
+
+    /// Local session to use, as `mirrord session list` prints it. Can be omitted while exactly
+    /// one local session is running.
+    #[arg(short = 's', long, global = true)]
+    pub session_id: Option<String>,
+
+    /// Format to print output in.
+    #[arg(long, default_value_t, global = true)]
+    pub format: ReplayFormat,
+}
+
+/// `mirrord replay` subcommands.
+#[derive(Subcommand, Debug)]
+pub enum ReplaySubcommand {
+    /// List the HTTP requests that the session received.
+    #[command(visible_alias = "ls")]
+    List,
+
+    /// Show one request with its headers and body, the response to it and its latest replays.
+    #[command(visible_alias = "get")]
+    Show {
+        /// Id of the request, as `mirrord replay list` prints it.
+        id: u64,
+    },
+
+    /// Send one request to your application again and print the response.
+    ///
+    /// The request goes straight to your application, so the client that made the original
+    /// request is not involved.
+    Send {
+        /// Id of the request, as `mirrord replay list` prints it.
+        id: u64,
+
+        /// Header to set on the replayed request, replacing its original value. Can be repeated
+        /// for different headers.
+        #[arg(short = 'H', long = "header", value_name = "NAME: VALUE")]
+        headers: Vec<String>,
+
+        /// Header to leave out of the replayed request. Can be repeated for different headers.
+        #[arg(long = "remove-header", value_name = "NAME")]
+        remove_headers: Vec<String>,
+    },
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum, Default, Display)]
+#[strum(serialize_all = "lowercase")]
+pub(crate) enum ReplayFormat {
+    /// Print output for reading in a terminal. For output that a script can parse, use `json`.
+    #[default]
+    Pretty,
+
+    /// Print output in JSON.
+    Json,
 }
 
 /// Arguments for the `mirrord session` command.
