@@ -120,6 +120,7 @@
     * [IAM Authentication](sharing-the-cluster/db-branching/iam-authentication.md)
     * [Schema Migrations](sharing-the-cluster/db-branching/migrations.md)
     * [Branch Management](sharing-the-cluster/db-branching/management.md)
+    * [Copy-on-Write Branches](sharing-the-cluster/db-branching/copy-on-write.md)
 
 ## Tutorials
 
