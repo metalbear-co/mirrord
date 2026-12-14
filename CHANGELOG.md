@@ -8,6 +8,25 @@ This project uses [*towncrier*](https://towncrier.readthedocs.io/) and the chang
 
 <!-- towncrier release notes start -->
 
+## [3.296.0](https://github.com/metalbear-co/mirrord/tree/3.296.0) - 2026-12-09
+
+
+### Security
+
+- Stopped `MIRRORD_CI_API_KEY` from leaking into logs.
+
+
+### Added
+
+- Experimental: `mirrord up --output json --no-ui` prints every line as one
+  JSON event for IDEs: each service's output, progress, debug holds and end,
+  and the run's error last. Without the flag, the output doesn't change.
+
+
+### Changed
+
+- The `agent.json_log` option now defaults to `true`.
+
 ## [3.295.0](https://github.com/metalbear-co/mirrord/tree/3.295.0) - 2026-12-08
 
 

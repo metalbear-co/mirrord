@@ -17,7 +17,6 @@ use mirrord_protocol::{
     tcp::{MirrorType, StealType},
 };
 
-#[cfg(feature = "codec")]
 pub mod codec;
 mod macros;
 

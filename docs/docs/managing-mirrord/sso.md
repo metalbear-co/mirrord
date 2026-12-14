@@ -139,13 +139,24 @@ RBAC for SSO users is the same as for any Kubernetes user. See [How do I configu
 
 To grant a group every namespace instead, bind it to the `mirrord-operator-user` ClusterRole, as in the [RBAC examples](security.md#how-do-i-configure-role-based-access-control-for-mirrord-for-teams). Users still need `get` on the workloads they target, the same as without SSO.
 
-A logged-in CLI reaches database branches through the Operator's own API, as `branchdatabases` in the `operator.metalbear.co` group. The Operator checks RBAC on that resource and then acts on the branch with its own account.
+A logged-in CLI reaches database branches through the Operator's own API, as `branchdatabases` in the `operator.metalbear.co` group. The Operator serves a request only when RBAC allows its verb on `branchdatabases` in both groups, that one and `dbs.mirrord.metalbear.co`, and then acts on the branch with its own account.
 
-From Operator `3.241.0`, the chart grants this resource in the `mirrord-operator-user` and `mirrord-operator-ci` ClusterRoles and in every per-namespace Role that `roleNamespaces` creates, next to the same resource in `dbs.mirrord.metalbear.co`. `mirrord-operator-user-basic` carries neither rule. Like the `dbs.mirrord.metalbear.co` rule, it is granted only while database branching is on, that is when at least one `operator.<engine>Branching` value (for example `operator.pgBranching`) is `true`.
+From Operator `3.244.0`, the chart grants this resource in the `mirrord-operator-user` and `mirrord-operator-ci` ClusterRoles and in every per-namespace Role that `roleNamespaces` creates, next to the same resource in `dbs.mirrord.metalbear.co`. `mirrord-operator-user-basic` carries neither rule. Like the `dbs.mirrord.metalbear.co` rule, it is granted only while database branching is on, that is when at least one database engine's `operator.<engine>Branching` value (for example `operator.pgBranching`; `operator.kafkaBranching` does not count) is `true`.
 
-If you bind your own roles instead, give SSO users this rule in every namespace where they create, list or destroy branches:
+If you bind your own roles instead, give SSO users both rules in every namespace where they create, list or destroy branches:
 
 ```yaml
+- apiGroups:
+    - dbs.mirrord.metalbear.co
+  resources:
+    - branchdatabases
+  verbs:
+    - get
+    - list
+    - create
+    - watch
+    - delete
+    - patch
 - apiGroups:
     - operator.metalbear.co
   resources:
@@ -159,9 +170,13 @@ If you bind your own roles instead, give SSO users this rule in every namespace 
     - patch
 ```
 
-`mirrord db-branches status -A` lists branches across every namespace, which RBAC checks cluster-wide, so it needs `list` on this resource in a ClusterRole bound with a ClusterRoleBinding; a RoleBinding never satisfies a cluster-wide check. `mirrord db-branches destroy -A --all` and `destroy -A <names>` list the same way and then delete each branch in its own namespace, so they also need `delete` on this resource in every namespace that holds the branches.
+`mirrord db-branches status -A` lists branches across every namespace, which RBAC checks cluster-wide, so it needs `list` on both resources in a ClusterRole bound with a ClusterRoleBinding; a RoleBinding never satisfies a cluster-wide check. `mirrord db-branches destroy -A --all` and `destroy -A <names>` list the same way and then delete each branch in its own namespace, so they also need `delete` on both resources in every namespace that holds the branches.
 
-A role that grants every resource in `operator.metalbear.co` includes this one too; see the note on [wildcard roles](security.md#how-do-i-configure-role-based-access-control-for-mirrord-for-teams).
+A role that grants every resource in `operator.metalbear.co` covers only the second rule, so its users still need the `dbs.mirrord.metalbear.co` one.
+
+The Operator builds a branch with its own permissions, so before it creates one for an SSO user, it checks that the user may `get` the target workload. The same goes for each ConfigMap and Secret the target's pod template or the branch names. The chart's user roles grant none of these, so give them where SSO users branch. When a multi-cluster primary builds branches on a separate default cluster in another namespace than the request names, the user also needs `create` on `branchdatabases` in that namespace there.
+
+That primary reads the target on the default cluster with the role the member chart gives it. A Job or CronJob target needs the Operator chart `3.244.0` or later on that member, with a branching flag on there.
 
 ## Preview environments
 

@@ -268,7 +268,6 @@ impl Gate {
     }
 }
 
-#[cfg(feature = "runtime-pause")]
 impl Gate {
     /// Takes the IDE's release byte if one arrived, without blocking: for a caller that waits for
     /// the gate to be readable itself, as `mirrord up` does while it also watches a runtime.
@@ -296,7 +295,6 @@ impl Gate {
 }
 
 /// The release FIFO's read end, which turns readable once the IDE wrote its byte.
-#[cfg(feature = "runtime-pause")]
 impl std::os::fd::AsRawFd for Gate {
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
         std::os::fd::AsRawFd::as_raw_fd(&self.read)

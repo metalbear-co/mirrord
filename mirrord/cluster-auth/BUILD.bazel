@@ -1,0 +1,17 @@
+load("@crates//mirrord-cluster-auth:data.bzl", "crate_data")
+load("//bazel:rust.bzl", "crate_package")
+
+crate = crate_package(crate_data = crate_data())
+
+crate.library()
+
+crate.unit_tests()
+
+crate.integration_tests(
+    tests = {
+        "eks": {
+            # The test waits about a minute for several token refreshes.
+            "size": "medium",
+        },
+    },
+)
