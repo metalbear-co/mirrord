@@ -40,7 +40,7 @@ The mirrord skills are distributed as a plugin that you install into your AI cod
 
 Check the <a href="https://github.com/metalbear-co/skills/" target="_blank" rel="noopener noreferrer">mirrord skills repository</a> for the latest installation instructions...
 
-The [mirrord MCP server](./mcp-server.md) also serves the skills, through its `get_skill` tool, in the versions that ship with your installed mirrord CLI. The Claude Code, Codex and Cursor plugins register that server for you, so your agent can validate the configs it writes. If you install the skills another way, [register the server](./mcp-server.md) yourself.
+The [mirrord MCP server](./mcp-server.md) also serves the skills, through its `get_skill` tool, in the versions that ship with your installed mirrord CLI. The Claude Code, Codex and Cursor plugins register that server for you, so your agent can validate the configs it writes, and the agent follows the server's skills over the plugin's copy. The server needs `mirrord` on the client's `PATH`, which clients started from a desktop launcher often don't see. If your client lists no `mirrord` tools, start it from a shell, or turn off the plugin's `mirrord` server and [register the server](./mcp-server.md#register-the-server) with the absolute path to `mirrord`. If you install the skills another way, [register the server](./mcp-server.md) yourself.
 
 ## Agents That Don't Support Agent Skills
 
