@@ -77,7 +77,7 @@ Only workloads use the key; developers don't need it. Store it in a secret store
 
 To rotate the key, pick an overlap in **Rotate…**, then update the new key wherever it's stored and restart the workloads before the overlap ends. The old key keeps working during the overlap. When the overlap ends, new registrations with the old key are refused, and the sessions still open with it end within a minute.
 
-If the key leaks, **Revoke** it instead. Within a minute, the workloads registered with it are disconnected and every session they serve ends, and new registrations with it are refused. Sessions opened with another of the organization's keys, such as the new key of a rotation, keep running. The workloads connect again once they are redeployed with a new key.
+If the key leaks, **Revoke** it instead. Within a minute, the workloads registered with it are disconnected, the sessions only they serve end, and new registrations with it are refused. Sessions opened with another of the organization's keys, such as the new key of a rotation, keep running. The workloads connect again once they are redeployed with a new key.
 
 ## Network access
 
