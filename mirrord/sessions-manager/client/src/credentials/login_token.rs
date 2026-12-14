@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LoginToken {
 /// token (the CLI itself, the intproxy and the extproxy) runs on the developer's machine as the
 /// developer, so each reads the store itself instead of receiving the token from the CLI.
 ///
-/// A `mirrord ci` session has no developer to log in, so its processes may present the token
+/// A CI session has no developer to log in, so its processes may present the token
 /// [`CloudTokenCredentials`](super::CloudTokenCredentials) exchanges an API key for instead
 /// ([`SessionsManagerConnectInfo::api_key_client`](crate::SessionsManagerConnectInfo::api_key_client)).
 pub trait LoginTokenSource: Send + Sync {
@@ -69,7 +69,7 @@ pub trait LoginTokenSource: Send + Sync {
 /// `Authorization: Bearer <token>`. Agents authenticate with
 /// [`CloudTokenCredentials`](super::CloudTokenCredentials) instead: sessions-manager accepts each
 /// token only for its own role, except that one run with API-key clients allowed also accepts an
-/// agent's token from a `mirrord ci` intproxy.
+/// agent's token from a CI session's intproxy.
 ///
 /// The token is read from its [`LoginTokenSource`] for every request, so a session that outlives
 /// its token picks up the one from a later `mirrord login` when it reconnects. It is not verified

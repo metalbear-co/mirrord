@@ -155,7 +155,7 @@ pub(crate) fn credentials_from_env(
 
 /// The credentials an intproxy uses: the environment's shared secret and the developer's login
 /// token from `login_tokens`. The API key in the environment is never read here, since
-/// sessions-manager refuses it from an intproxy unless it admits API-key clients: a `mirrord ci`
+/// sessions-manager refuses it from an intproxy unless it admits API-key clients: a CI
 /// session that relies on that passes it in as `login_tokens`
 /// ([`SessionsManagerConnectInfo::login_tokens`](crate::SessionsManagerConnectInfo::login_tokens)).
 pub(crate) fn intproxy_credentials_from_env(

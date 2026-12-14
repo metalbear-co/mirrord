@@ -321,7 +321,7 @@ impl CredentialProvider for CloudTokenCredentials {
     }
 }
 
-/// Stands in for a `mirrord login` in `mirrord ci`, where nobody can log in. Only a
+/// Stands in for a `mirrord login` in a CI session, where nobody can log in. Only a
 /// sessions-manager that admits API-key clients accepts the exchanged token from an intproxy.
 impl LoginTokenSource for CloudTokenCredentials {
     fn login_token(&self) -> BoxFuture<'_, Result<Option<LoginToken>, SessionsManagerClientError>> {
