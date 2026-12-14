@@ -23,7 +23,7 @@ The examples on this page use a frontend that serves a page. The JavaScript of t
 ## Prerequisites
 
 * The [mirrord CLI](../../installing-mirrord/cli.md).
-* [Cypress](https://docs.cypress.io/app/get-started/install-cypress) in your project. The examples use Cypress 16.
+* [Cypress](https://docs.cypress.io/app/get-started/install-cypress) in your project.
 * Access to the staging cluster from your machine or CI runner.
 * The [mirrord operator](../../getting-started/install-the-operator.md), with a Team or Enterprise license. With the operator, many developers and CI jobs can use the same service at the same time.
 * A frontend that [propagates the header](#propagate-the-header) to the services that you change.
@@ -77,23 +77,23 @@ The header is `baggage: mirrord-session=<key>`. Give the key to Cypress in the `
 
 ### Give the key to the tests
 
-Cypress 16 removed `Cypress.env()`. Put the key in the `expose` section of `cypress.config.js`, and read it with `Cypress.expose()` ([Migrating away from `Cypress.env()`](https://docs.cypress.io/app/references/migration-guide#Migrating-away-from-Cypressenv)):
+The tests run in the browser, so they cannot read environment variables. Add a task in `cypress.config.js` that returns `MIRRORD_KEY`. A [task](https://docs.cypress.io/api/commands/task) runs in Node, so it can read the variable. This works in all versions of Cypress:
 
 ```js
 const { defineConfig } = require('cypress');
 
 module.exports = defineConfig({
-  expose: {
-    MIRRORD_KEY: process.env.MIRRORD_KEY,
-  },
   e2e: {
     baseUrl: process.env.BASE_URL,
     supportFile: false,
+    setupNodeEvents(on) {
+      on('task', {
+        mirrordKey: () => process.env.MIRRORD_KEY ?? null,
+      });
+    },
   },
 });
 ```
-
-On Cypress 15 and earlier, put the key in `env` and read it with `Cypress.env()`.
 
 ### Add the header with cy.intercept
 
@@ -104,8 +104,10 @@ const stagingHost = new URL(Cypress.config('baseUrl')).hostname;
 
 describe('greeting', () => {
   it('shows the greeting from my change', () => {
-    cy.intercept({ hostname: stagingHost, middleware: true }, (req) => {
-      req.headers['baggage'] = `mirrord-session=${Cypress.expose('MIRRORD_KEY')}`;
+    cy.task('mirrordKey').then((key) => {
+      cy.intercept({ hostname: stagingHost, middleware: true }, (req) => {
+        req.headers['baggage'] = `mirrord-session=${key}`;
+      });
     });
     cy.visit('/');
     cy.get('#greeting').should('have.text', 'hello from my change');
@@ -118,7 +120,7 @@ describe('greeting', () => {
 });
 ```
 
-Cypress removes the intercepts after each test, so the second test sends no header. To add the header in all tests, set `e2e.supportFile` to your support file's path instead of `false`, then put the `cy.intercept()` call in a `beforeEach()` in that file.
+Cypress removes the intercepts after each test, so the second test sends no header. To add the header in all tests, set `e2e.supportFile` to your support file's path instead of `false`, then put the `cy.task()` and `cy.intercept()` calls in a `beforeEach()` in that file.
 
 ### What gets the header
 
@@ -247,7 +249,6 @@ child pid: 72642
 | Symptom | Cause and fix |
 |---------|---------------|
 | The tests with the header get the staging response. A request with the header sent directly to the service gets your response. | The frontend does not propagate the header. See [Propagate the header](#propagate-the-header). To see the headers that reach the service, use [`mirrord dump`](../incoming-traffic/inspect-live-traffic.md). |
-| A test fails with `` `Cypress.env()` was removed in Cypress version 16.0.0 ``. | Put the key in `expose` and read it with `Cypress.expose()`. See [Give the key to the tests](#give-the-key-to-the-tests). |
 | `cy.request()` calls get the staging response. | Cypress does not intercept `cy.request()`. Add the header in the `headers` option of `cy.request()`. |
 | The first tests in CI get the staging response, and the later tests pass. | `mirrord ci start` returns before the steal is active. Wait until your change answers, then run the tests. |
 | Your session gets the requests of another key, such as `alice-e2e2`. | The filter has no delimiter after the key. End the filter with a delimiter group, as in [the example](#run-the-changed-service-with-mirrord-up). |
