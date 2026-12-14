@@ -69,7 +69,7 @@ pub(crate) enum SplitWarnings {
         temporal_configured: bool,
         /// The config has an entry without a filter of its own, so a queue without any filter
         /// can exist. Only such an entry can leave a queue without one.
-        split_config_filters: bool,
+        entry_without_filter: bool,
     },
 }
 
@@ -79,7 +79,7 @@ impl SplitWarnings {
         Self::Printed {
             mirror_requested: mirror_requested(config),
             temporal_configured: config.of_kind(QueueKind::Temporal).next().is_some(),
-            split_config_filters: config.uses_split_config_filters(),
+            entry_without_filter: config.uses_split_config_filters(),
         }
     }
 
@@ -99,7 +99,7 @@ impl SplitWarnings {
         matches!(
             self,
             Self::Printed {
-                split_config_filters: true,
+                entry_without_filter: true,
                 ..
             }
         )

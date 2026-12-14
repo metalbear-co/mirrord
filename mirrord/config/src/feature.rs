@@ -118,7 +118,7 @@ pub struct FeatureConfig {
     /// found with the `keyJqFilter` of its `MirrordSplitConfig` queue entry. When there is no
     /// `keyJqFilter`, as with the legacy `MirrordWorkloadQueueRegistry` and
     /// `MirrordKafkaTopicsConsumer`, your local application receives nothing from that queue, and
-    /// mirrord warns about it at session start.
+    /// with mirrord operator 3.246.0 or later, mirrord warns about it at session start.
     #[config(nested, default, unstable, plan = Team)]
     pub split_queues: SplitQueuesConfig,
 

@@ -264,12 +264,12 @@ impl MessageFilterConfig {
 /// An entry that sets neither `filter`, `message_filter` nor `jq_filter` receives the messages
 /// carrying the session's `key`, found with the `keyJqFilter` of the `MirrordSplitConfig` queue
 /// entry. Without a `keyJqFilter` there, or with a legacy `MirrordWorkloadQueueRegistry` or
-/// `MirrordKafkaTopicsConsumer`, which have none, the entry receives nothing, and mirrord warns
-/// about it at session start. A filter set here takes precedence over the `keyJqFilter`, unless
-/// the queue entry has `enforceFilter`, which rejects the session instead. An empty
-/// `message_filter` map is not rejected: it keeps meaning "split the queue, deliver nothing". A
-/// queue missing from `split_queues` altogether delivers nothing to the local application,
-/// whatever the split config says.
+/// `MirrordKafkaTopicsConsumer`, which have none, the entry receives nothing, and with mirrord
+/// operator 3.246.0 or later, mirrord warns about it at session start. A filter set here takes
+/// precedence over the `keyJqFilter`, unless the queue entry has `enforceFilter`, which rejects
+/// the session instead. An empty `message_filter` map is not rejected: it keeps meaning "split the
+/// queue, deliver nothing". A queue missing from `split_queues` altogether delivers nothing to
+/// the local application, whatever the split config says.
 ///
 /// Two shapes are accepted. The classic map form keys each entry by its queue id, which means a
 /// given id can appear only once:

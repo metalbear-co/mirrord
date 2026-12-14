@@ -59,7 +59,7 @@ Pass a `NAME` from the list to see the full detail of a single split:
 mirrord qs status e9f285ea68abf9f9.multi-broker-consumer.deployment
 ```
 
-It prints a summary (session, namespace, user, target, phase, duration), then a table each for the filters requested in the mirrord config, the queues the operator resolved, the temporary queues it created, and the target pods. A single session can split several queues, and those queues can be of different broker types - they all show up together here. When a queue has no filter, so it receives nothing, a table after the filters lists it. While the operator has paused one of the split's Temporal task queues, a last table lists that hold.
+It prints a summary (session, namespace, user, target, phase, duration), then a table each for the filters requested in the mirrord config, the queues the operator resolved, the temporary queues it created, and the target pods. A single session can split several queues, and those queues can be of different broker types - they all show up together here. When a queue has no filter, so it receives nothing, a table after the filters lists it (mirrord `3.297.0` or later, and mirrord operator `3.246.0` or later). While the operator has paused one of the split's Temporal task queues, a last table lists that hold.
 
 ## The `queuesplits` API
 
