@@ -54,6 +54,13 @@ When the split ends, the operator puts each rule back as it found it, with its n
 
 #### How each rule changes
 
+Service Bus has two kinds of filter:
+
+* A **SQL filter** is a written condition, such as `region = 'EU' OR priority > 5`.
+* A **correlation filter** is an exact-match rule. It lists properties and the value each must have, such as the subject `order-created`, with no condition text.
+
+Only a SQL filter can say "and the message has no `mirrord_route`". So the operator adds that to a SQL filter, and rewrites a correlation filter as the SQL filter that keeps the same messages, plus that condition.
+
 | Kind of rule | Example | While the split runs |
 | --- | --- | --- |
 | Accept-all (the default `$Default` rule) | `1=1` | `mirrord_route IS NULL` |
@@ -88,6 +95,28 @@ When it can't, it leaves the rule as it is, and that subscription gets the split
 | Every rule of a subscription whose rules take over 64 KiB | many long rules | more than the operator saves to put them back | remove rules the subscription no longer uses |
 | A rule with a filter type the operator doesn't know | a filter type newer than the operator | the operator can't read it | replace it with a SQL rule ending in `AND mirrord_route IS NULL` |
 | The rules of another split's deployed application subscription | `mirrord_route = 'mirrord-ingest-...'` | they belong to that split, which keeps them | nothing: that split handles them |
+
+#### Why numbers and GUIDs stay as they are
+
+A rewritten correlation filter must keep exactly the messages the old one kept. A correlation filter compares the value and its type, so the whole number `3` and the decimal `3.0` are different to it. A SQL filter compares only the value, so it takes both.
+
+We sent typed messages to a Service Bus namespace, each to a correlation filter and to the SQL filter the operator would write for it:
+
+| Correlation filter | Message carries | Correlation filter takes it | SQL filter takes it | Result |
+| --- | --- | --- | --- | --- |
+| `color` is `"red"` | `"red"` | yes | yes | same |
+| `color` is `"red"` | `"Red"` | no | no | same |
+| `isTest` is `true` | `true` | yes | yes | same |
+| `isTest` is `true` | the string `"true"` | no | no | same |
+| `createdOn` is `2026-01-01T12:30:00Z` | the same moment as `2026-01-01T14:30:00+02:00` | yes | yes | same |
+| `createdOn` is `2026-01-01T12:30:00Z` | the date as the string `"2026-01-01T12:30:00Z"` | no | no | same |
+| `retries` is `3` | `3` | yes | yes | same |
+| `retries` is `3` | `3.0`, a decimal | no | **yes** | **differs** |
+| `amount` is `100000.0` | `100000`, a whole number | no | **yes** | **differs** |
+| `customerId` is the GUID `3f2504e0-...` | the same GUID | yes | yes | same |
+| `customerId` is the GUID `3f2504e0-...` | the same GUID as a string | no | **yes** | **differs** |
+
+So the operator rewrites strings, `true`/`false` and dates, and leaves numbers and GUIDs as found. A rewritten number rule would start sending that service messages it never got before, which is worse than the split's copies. To leave the copies out of such a rule yourself, see the table above.
 
 #### When copies still get through
 
