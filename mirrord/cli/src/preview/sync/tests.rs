@@ -1681,3 +1681,151 @@ async fn another_failure_after_a_refusal_drops_the_reason() {
 
     sync.abort();
 }
+
+/// Once a non-watch sync is told to hold its connection after startup, neither a new pairing nor a
+/// disconnect triggers another push or reconnect.
+#[tokio::test]
+async fn held_non_watch_sync_does_not_push_again_or_reconnect() {
+    let local = tempfile::tempdir().unwrap();
+    write(local.path(), "app.js", "v1");
+
+    let (operators, mut operators_rx) = mpsc::unbounded_channel();
+    let connect: Connect<DuplexStream> = Box::new(move || {
+        let operators = operators.clone();
+        Box::pin(async move {
+            let (cli, operator) = tokio::io::duplex(1 << 20);
+            let (cli, operator) = tokio::join!(
+                WebSocketStream::from_raw_socket(cli, Role::Client, None),
+                WebSocketStream::from_raw_socket(operator, Role::Server, None),
+            );
+            let _ = operators.send(Operator {
+                socket: operator,
+                held: BTreeMap::new(),
+            });
+            Ok(PreviewSyncConnection::new(cli))
+        })
+    });
+
+    let (hold_tx, hold_rx) = tokio::sync::watch::channel(false);
+    let (driver, mut activity) = SyncDriver::with_connect(
+        connect,
+        vec![entry(local.path())].into(),
+        HandledBy::Volume,
+        false,
+        ProgressTracker::null(),
+    )
+    .unwrap();
+    let sync = tokio::spawn(driver.with_hold(hold_rx).run());
+
+    let mut operator = next_connection(&mut operators_rx).await;
+    operator.pair_and_apply(1).await;
+    tokio::time::timeout(
+        FRAME_TIMEOUT,
+        activity.wait_for(|activity| activity.applied_pushes == 1),
+    )
+    .await
+    .expect("first push wasn't recorded")
+    .unwrap();
+
+    hold_tx.send(true).unwrap();
+    write(local.path(), "app.js", "v2");
+    operator
+        .send(SyncFrame::Paired {
+            generation: None,
+            protocol_version: mirrord_operator::sync::SYNC_PROTOCOL_VERSION,
+        })
+        .await;
+
+    let unexpected = tokio::time::timeout(Duration::from_millis(200), operator.socket.next()).await;
+    assert!(
+        unexpected.is_err(),
+        "held non-watch driver sent a frame after re-pairing: {unexpected:?}"
+    );
+
+    drop(operator);
+    let reconnect = tokio::time::timeout(Duration::from_millis(200), operators_rx.recv()).await;
+    assert!(
+        reconnect.is_err(),
+        "held non-watch driver reconnected after disconnect"
+    );
+    assert_eq!(activity.borrow().applied_pushes, 1);
+
+    sync.abort();
+}
+
+/// A failed `sync.prepare` reported by the supervisor on a later `--watch` push is recorded once
+/// per generation in `push_failures`, even if the supervisor repeats the report.
+#[tokio::test]
+async fn watch_prepare_failure_is_recorded_once_per_generation() {
+    let local = tempfile::tempdir().unwrap();
+    write(local.path(), "app.js", "v1");
+
+    let (sync, mut operators, mut activity) = start(vec![entry(local.path())], true);
+    let mut operator = next_connection(&mut operators).await;
+    operator.pair_and_apply(1).await;
+    operator
+        .send(SyncFrame::Supervisor(SupervisorReport {
+            prepare: PrepareReport {
+                state: PrepareState::Succeeded,
+                error: None,
+            },
+            app: AppReport::default(),
+            handled: Some(1),
+        }))
+        .await;
+    tokio::time::timeout(
+        FRAME_TIMEOUT,
+        activity.wait_for(|activity| activity.handled == Some(1)),
+    )
+    .await
+    .expect("first push wasn't handled")
+    .unwrap();
+
+    write(local.path(), "app.js", "v2");
+    let push = operator.recv_push().await;
+    operator
+        .send(SyncFrame::Applied {
+            push_id: push.push_id,
+            generation: 2,
+            entries: Vec::new(),
+        })
+        .await;
+    let failed_report = SupervisorReport {
+        prepare: PrepareReport {
+            state: PrepareState::Failed,
+            error: Some("npm exited 1".to_owned()),
+        },
+        app: AppReport::default(),
+        handled: Some(2),
+    };
+    operator
+        .send(SyncFrame::Supervisor(failed_report.clone()))
+        .await;
+    let progress_after_fail = tokio::time::timeout(
+        FRAME_TIMEOUT,
+        activity.wait_for(|activity| activity.push_failures.get("sync_prepare_failed") == Some(&1)),
+    )
+    .await
+    .expect("watch prepare failure wasn't recorded")
+    .unwrap()
+    .progress;
+
+    // A second supervisor report for the same failed generation (e.g. app state change) must not
+    // double-count the failure.
+    let mut repeated_report = failed_report;
+    repeated_report.app.state = mirrord_operator::sync::AppState::Restarting;
+    operator.send(SyncFrame::Supervisor(repeated_report)).await;
+    tokio::time::timeout(
+        FRAME_TIMEOUT,
+        activity.wait_for(|activity| activity.progress > progress_after_fail),
+    )
+    .await
+    .expect("repeated supervisor report wasn't processed")
+    .unwrap();
+    assert_eq!(
+        activity.borrow().push_failures,
+        BTreeMap::from([("sync_prepare_failed", 1)])
+    );
+
+    sync.abort();
+}

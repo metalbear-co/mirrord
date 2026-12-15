@@ -74,6 +74,7 @@ use mirrord_operator::{
 use mirrord_progress::{Progress, ProgressTracker};
 use mirrord_up::{PreviewRun, SyncEntry};
 use prettytable::{Table, row};
+use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::Level;
 
@@ -1175,8 +1176,8 @@ async fn wait_until_started(
 
     // The pod of a session with `sync` becomes ready only once its sidecar holds a push, so
     // the sync runs while the loop below waits for `Ready`.
-    let (mut sync_task, mut activity) = match sync {
-        None => (None, None),
+    let (mut sync_task, mut activity, hold_tx) = match sync {
+        None => (None, None, None),
         Some(PreparedSync {
             entries,
             handled_by,
@@ -1196,8 +1197,14 @@ async fn wait_until_started(
                 Ok(driver) => driver,
                 Err(error) => return Err(fail(error, &mut subtask).await),
             };
+            let (driver, hold_tx) = if watch_files {
+                (driver, None)
+            } else {
+                let (hold_tx, hold_rx) = watch::channel(false);
+                (driver.with_hold(hold_rx), Some(hold_tx))
+            };
             if let Some(analytics) = sync_analytics {
-                analytics.activity = Some(activity.clone());
+                analytics.activity_rx = Some(activity.clone());
             }
             let api = api.clone();
             let client = client.clone();
@@ -1206,7 +1213,11 @@ async fn wait_until_started(
                 let error = driver.run().await;
                 sync_end(&api, &client, &namespace, &name, error).await
             };
-            (Some(SyncTask::new(tokio::spawn(task))), Some(activity))
+            (
+                Some(SyncTask::new(tokio::spawn(task))),
+                Some(activity),
+                hold_tx,
+            )
         }
     };
 
@@ -1367,6 +1378,13 @@ async fn wait_until_started(
             }
         }
     };
+
+    // Without `--watch`, hold the open connection until the run exits so the operator sees when
+    // the CLI finishes, without pushing again or reconnecting while other services or replicas
+    // finish starting.
+    if let Some(hold_tx) = hold_tx {
+        let _ = hold_tx.send(true);
+    }
 
     subtask.success(Some(if idle {
         "preview session is idle (pods will boot on first traffic)"

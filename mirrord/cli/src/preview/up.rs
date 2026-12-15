@@ -102,13 +102,28 @@ pub(super) async fn preview_up(
     .await;
 
     analytics.get_mut().add("success", result.is_ok());
-    if let Err(error) = &result {
-        analytics
-            .get_mut()
-            .add("error_category", ErrorCategory::from(error) as u32);
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let (category, error) = match error {
+                RunError::Watch(error) => (ErrorCategory::Watch, *error),
+                RunError::Other(error) => (ErrorCategory::from(error.as_ref()), *error),
+            };
+            analytics.get_mut().add("error_category", category as u32);
+            Err(error)
+        }
     }
+}
 
-    result
+enum RunError {
+    Other(Box<CliError>),
+    Watch(Box<CliError>),
+}
+
+impl<E: Into<CliError>> From<E> for RunError {
+    fn from(error: E) -> Self {
+        Self::Other(Box::new(error.into()))
+    }
 }
 
 /// Coarse bucket of a failed `mirrord preview up` or `mirrord preview sync` run, for telemetry.
@@ -122,6 +137,8 @@ enum ErrorCategory {
     Checks = 2,
     /// A session failed to start.
     Start = 3,
+    /// A `--watch` sync failed after startup.
+    Watch = 4,
 }
 
 impl From<&CliError> for ErrorCategory {
@@ -144,7 +161,7 @@ async fn run_preview_up(
     watch: drain::Watch,
     user_data: &UserData,
     analytics: &mut AnalyticsReporter,
-) -> CliResult<()> {
+) -> Result<(), RunError> {
     let mut progress = ProgressTracker::from_env(run.into());
 
     let key = match findable_key_from_env(common.key.as_deref()) {
@@ -361,10 +378,13 @@ async fn run_preview_up(
     let mut syncs = Vec::new();
     let mut sync_services = Vec::new();
     for (name, mut service_progress, result, sync_analytics) in started {
-        sync_services.extend(sync_analytics);
+        let analytics_index = sync_analytics.map(|analytics| {
+            sync_services.push(analytics);
+            sync_services.len() - 1
+        });
         match result {
             Ok((summary, sync_task)) => {
-                syncs.extend(sync_task.map(|sync_task| (name, sync_task)));
+                syncs.extend(sync_task.map(|sync_task| (name, sync_task, analytics_index)));
                 summary.report(&service_progress);
                 summary.report_scaling(&service_progress, "`preview.autoscale` in mirrord-up.yaml");
                 service_progress.success(Some(if summary.idle {
@@ -384,17 +404,26 @@ async fn run_preview_up(
     let result = if failed.is_empty().not() {
         drop(syncs);
         progress.failure(Some("some preview environments failed to start"));
-        Err(match run {
+        Err(RunError::from(match run {
             PreviewRun::Up => PreviewError::UpFailed(failed),
             PreviewRun::Sync => PreviewError::Sync(PreviewSyncError::StartFailed(failed)),
-        }
-        .into())
+        }))
     } else if !watch_files || syncs.is_empty() {
         drop(syncs);
         progress.success(Some("preview environments are up"));
         Ok(())
     } else {
-        watch_services(syncs, &mut progress).await
+        match watch_services(syncs, &mut progress).await {
+            Ok(()) => Ok(()),
+            Err((analytics_index, error)) => {
+                if let Some(analytics) =
+                    analytics_index.and_then(|index| sync_services.get_mut(index))
+                {
+                    analytics.watch_failure = Some(failure_reason(&error));
+                }
+                Err(RunError::Watch(error))
+            }
+        }
     };
 
     if collect_sync_analytics {
@@ -420,11 +449,11 @@ async fn run_preview_up(
 /// Watches until Ctrl-C, a sync fails, or every sync stops because its session was deleted or
 /// taken over. Dropping the remaining handles stops their sync tasks.
 async fn watch_services(
-    syncs: Vec<(Arc<str>, SyncTask)>,
+    syncs: Vec<(Arc<str>, SyncTask, Option<usize>)>,
     progress: &mut ProgressTracker,
-) -> CliResult<()> {
+) -> Result<(), (Option<usize>, Box<CliError>)> {
     progress.info("watching the `sync` directories for changes, press Ctrl-C to stop");
-    let watches = try_join_all(syncs.into_iter().map(|(name, task)| {
+    let watches = try_join_all(syncs.into_iter().map(|(name, task, analytics_index)| {
         let mut sync_progress = progress.subtask("watching for changes").prefixed(&name);
         async move {
             match task.await {
@@ -445,7 +474,7 @@ async fn watch_services(
                 result => {
                     let error = sync_task_error(result);
                     sync_progress.failure(Some(&sync::with_causes(&error)));
-                    Err(error)
+                    Err((analytics_index, Box::new(error)))
                 }
             }
         }

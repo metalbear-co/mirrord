@@ -278,12 +278,14 @@ pub(super) struct ServiceAnalytics {
     pub(super) preview_id: Option<Uuid>,
     pub(super) reused: Option<bool>,
     pub(super) start_failure: Option<&'static str>,
-    pub(super) activity: Option<watch::Receiver<SyncActivity>>,
+    pub(super) watch_failure: Option<&'static str>,
+    /// SyncDriver --sync activity, push counts and failures--> preview_up telemetry.
+    pub(super) activity_rx: Option<watch::Receiver<SyncActivity>>,
 }
 
 impl ServiceAnalytics {
     pub(super) fn push_count(&self) -> u64 {
-        self.activity
+        self.activity_rx
             .as_ref()
             .map_or(0, |activity| activity.borrow().applied_pushes)
     }
@@ -306,8 +308,14 @@ impl CollectAnalytics for &ServiceAnalytics {
                 SanitizedString::new_plaintext(reason),
             );
         }
-        if let Some(activity) = &self.activity {
-            let activity = activity.borrow();
+        if let Some(reason) = self.watch_failure {
+            analytics.add(
+                "watch_failure_reason",
+                SanitizedString::new_plaintext(reason),
+            );
+        }
+        if let Some(activity_rx) = &self.activity_rx {
+            let activity = activity_rx.borrow();
             analytics.add("push_count", activity.applied_pushes);
             if !activity.push_failures.is_empty() {
                 let mut failures = Analytics::default();
@@ -396,6 +404,13 @@ pub(super) struct SyncDriver<S> {
 
     /// Whether the CLI is busy with a push, from the listing of its trees to the sidecar's answer.
     pushing: bool,
+
+    /// Last generation in the current pairing whose supervisor `PrepareState::Failed` report has
+    /// already been counted in `push_failures`, so repeated supervisor reports don't double-count.
+    recorded_prepare_failure: Option<u64>,
+
+    /// wait_until_started --signal to hold the connection without pushing or reconnecting--> SyncDriver.
+    hold_rx: Option<watch::Receiver<bool>>,
 }
 
 /// Whether the operator pairs the connection with the preview pod's sidecar, so that the CLI can
@@ -590,9 +605,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             sidecar: None,
             supervisor: SupervisorReport::default(),
             pushing: false,
+            recorded_prepare_failure: None,
+            hold_rx: None,
         };
 
         Ok((driver, activity_rx))
+    }
+
+    /// Once `hold_rx` becomes `true`, keep the current websocket open without sending further
+    /// pushes or reconnecting if it drops.
+    pub(super) fn with_hold(mut self, hold_rx: watch::Receiver<bool>) -> Self {
+        self.hold_rx = Some(hold_rx);
+        self
+    }
+
+    fn is_held(&self) -> bool {
+        self.hold_rx
+            .as_ref()
+            .is_some_and(|hold_rx| *hold_rx.borrow())
     }
 
     /// Syncs until the sync fails, or until another CLI takes it over, which fails it with
@@ -604,6 +634,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
         let mut reconnect_delay = RECONNECT_DELAY;
 
         loop {
+            if self.is_held() {
+                std::future::pending::<()>().await;
+            }
             let applied_before = self.activity.borrow().applied_pushes;
             let connected = (self.connect)().await;
             // A connection the operator takes, or a failure of another kind, ends the wait for the
@@ -617,6 +650,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                 Ok(connection) => self.serve(connection).await,
                 Err(stop) => stop,
             };
+
+            if self.is_held() {
+                std::future::pending::<()>().await;
+            }
 
             // What the connection reported about the preview pod may no longer hold, such as an
             // `prepare` that ran, which would keep the creation timeout stopped while the CLI
@@ -690,10 +727,31 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
     async fn serve(&mut self, mut connection: PreviewSyncConnection<S>) -> Stop {
         let mut pending = Changes::default();
         self.pairing = Pairing::Waiting;
+        self.recorded_prepare_failure = None;
         self.activity
             .send_if_modified(|activity| activity.first_push.take().is_some());
 
         loop {
+            if self.is_held() {
+                // Keep polling the websocket so protocol pings are answered while the run finishes,
+                // without pushing on subsequent pairings or reconnecting on close.
+                while connection.next_event().await.is_ok() {}
+                return Stop::Disconnected(Box::new(CliError::from(
+                    PreviewSyncConnectionError::Closed,
+                )));
+            }
+
+            let held = async {
+                match &mut self.hold_rx {
+                    Some(hold_rx) => {
+                        if hold_rx.wait_for(|&held| held).await.is_ok() {
+                            return;
+                        }
+                        std::future::pending().await
+                    }
+                    None => std::future::pending().await,
+                }
+            };
             let batch = async {
                 match &mut self.watcher {
                     Some(watcher) => watcher.next_batch().await,
@@ -702,6 +760,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             };
 
             let result = tokio::select! {
+                biased;
+                _ = held => continue,
                 event = connection.next_event() => match event {
                     Ok(SyncEvent::Paired { .. }) => {
                         self.pairing = Pairing::Paired;
@@ -1035,6 +1095,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             _ => Pairing::Waiting,
         };
         self.supervisor = SupervisorReport::default();
+        self.recorded_prepare_failure = None;
         self.activity
             .send_modify(|activity| activity.first_push = None);
         self.publish(false);
@@ -1078,6 +1139,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                     || report.app.state != self.supervisor.app.state
                     || report.handled != self.supervisor.handled;
                 self.supervisor = report.clone();
+                if report.prepare.state == PrepareState::Failed
+                    && let Some(handled) = report.handled
+                    && self
+                        .activity
+                        .borrow()
+                        .first_push
+                        .is_some_and(|first| handled >= first)
+                    && self.recorded_prepare_failure != Some(handled)
+                {
+                    self.recorded_prepare_failure = Some(handled);
+                    self.record_push_failure(PreviewSyncError::PrepareFailed.into());
+                }
                 progressed
             }
             SyncEvent::Paired { .. } | SyncEvent::Unpaired(_) => return,
