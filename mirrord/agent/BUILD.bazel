@@ -9,6 +9,8 @@ crate = crate_package(crate_data = crate_data())
 
 crate.binary(
     compile_data = ["src/http/session_ended.html"],
+    # For the jq sandbox, which finds it in the runfiles under `bazel run`.
+    data = ["//mirrord/jaq:mirrord-jq-worker"],
     target_compatible_with = LINUX_ONLY,
     # Public for the modules that depend on mirrord and ship the agent themselves.
     visibility = ["//visibility:public"],
@@ -24,6 +26,8 @@ image_layer(
     name = "image_layer",
     srcs = {
         "/mirrord-agent": ":agent",
+        # Next to the agent, where the jq sandbox looks for it.
+        "/mirrord-jq-worker": "//mirrord/jaq:mirrord-jq-worker",
         # `iptables` creates its lock file, `/run/xtables.lock`, and fails when `/run` doesn't
         # exist.
         "/run": "//bazel:empty_directory",
@@ -40,6 +44,7 @@ run_binary(
     name = "image_runtime",
     srcs = [
         ":agent",
+        "//mirrord/jaq:mirrord-jq-worker",
         "@agent_runtime//:flat",
     ],
     outs = ["image_runtime.tar.gz"],
@@ -49,6 +54,8 @@ run_binary(
         "$(execpath image_runtime.tar.gz)",
         "--elf",
         "$(execpath :agent)",
+        "--elf",
+        "$(execpath //mirrord/jaq:mirrord-jq-worker)",
         "/usr/sbin/iptables-nft",
         "/usr/sbin/ip6tables-nft",
         "/usr/sbin/iptables-legacy",

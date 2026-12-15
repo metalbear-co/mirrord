@@ -3,7 +3,7 @@ use std::{
     io::{self, Read},
     num::NonZeroU64,
     ops::Not,
-    sync::{Arc, LazyLock, OnceLock},
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 
@@ -19,12 +19,25 @@ use serde_json_path::JsonPath;
 use tracing::Level;
 
 /// Evaluates the [`HttpFilter::HeaderJq`] filters of every client, in worker processes that a
-/// hostile filter can exhaust without taking the agent down. Holds why it could not be started
+/// hostile filter can exhaust without taking the agent down. Holds why it could not be created
 /// instead, so that only those filters fail.
 ///
-/// Set by [`start_jq_sandbox`], only in a process for which
-/// [`runs_jq_filters`](crate::entrypoint::runs_jq_filters) holds.
-static JQ_SANDBOX: OnceLock<Result<Sandbox, Arc<io::Error>>> = OnceLock::new();
+/// Created when the first `header_jq` filter arrives, so an agent process that never gets one
+/// has no workers.
+static JQ_SANDBOX: LazyLock<Result<Sandbox, Arc<io::Error>>> = LazyLock::new(|| {
+    let config = Config {
+        wall_time: *HEADER_JQ_TIME_LIMIT,
+        memory: JQ_WORKER_MEMORY,
+        ..Config::default()
+    };
+    Sandbox::new(config).map_err(|error| {
+        tracing::warn!(
+            error = %Report::new(&error),
+            "Failed to create the jq sandbox, `header_jq` filters will be refused"
+        );
+        Arc::new(error)
+    })
+});
 
 /// 16MiB heap memory of one jq worker. Small enough that both workers at their limit leave the agent
 /// room within its default 100Mi memory limit: running out of memory there kills the whole
@@ -32,34 +45,10 @@ static JQ_SANDBOX: OnceLock<Result<Sandbox, Arc<io::Error>>> = OnceLock::new();
 // `unwrap` on a constant that is not zero, checked when compiling.
 const JQ_WORKER_MEMORY: NonZeroU64 = NonZeroU64::new(16 << 20).unwrap();
 
-/// Starts the [`JQ_SANDBOX`].
-///
-/// Must be called before the process starts its first thread, so before the tokio runtime is
-/// built. See [`Sandbox::new`].
-pub fn start_jq_sandbox() {
-    let config = Config {
-        wall_time: *HEADER_JQ_TIME_LIMIT,
-        memory: JQ_WORKER_MEMORY,
-        ..Config::default()
-    };
-    let _ = JQ_SANDBOX.set(Sandbox::new(config).map_err(Arc::new));
-}
-
 /// `agent.jaq_time_limit`: how long a [`HttpFilter::HeaderJq`] filter may take on one request.
 static HEADER_JQ_TIME_LIMIT: LazyLock<Duration> = LazyLock::new(|| {
     Duration::from_secs(JAQ_TIME_LIMIT.try_from_env().ok().flatten().unwrap_or(1))
 });
-
-/// Logs why the [`JQ_SANDBOX`] could not be started, if it could not, so the agent's log says why
-/// it refuses `header_jq` filters before any client asks for one.
-pub fn warn_if_jq_sandbox_failed() {
-    if let Some(Err(error)) = JQ_SANDBOX.get() {
-        tracing::warn!(
-            error = %Report::new(error.as_ref()),
-            "Failed to start the jq sandbox, `header_jq` filters will be refused"
-        );
-    }
-}
 
 /// Currently supported filtering criterias.
 #[derive(Debug, Clone)]
@@ -100,9 +89,6 @@ pub enum FilterCreationError {
 
     #[error("error compiling jq expression: {0}")]
     Jq(#[from] sandbox::Error),
-
-    #[error("jq filters are not available in this agent process")]
-    JqSandboxNotStarted,
 }
 
 #[derive(Debug, Clone)]
@@ -151,11 +137,7 @@ impl HttpFilter {
                 Ok(Self::Body(http_body_filter.try_into()?))
             }
             mirrord_protocol::tcp::HttpFilter::HeaderJq(query) => {
-                let sandbox = JQ_SANDBOX
-                    .get()
-                    .ok_or(FilterCreationError::JqSandboxNotStarted)?
-                    .clone()
-                    .map_err(sandbox::Error::Unavailable)?;
+                let sandbox = JQ_SANDBOX.clone().map_err(sandbox::Error::Unavailable)?;
                 let filter = sandbox.compile(query).await?;
                 Ok(Self::HeaderJq { sandbox, filter })
             }

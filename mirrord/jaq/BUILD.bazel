@@ -6,10 +6,12 @@ crate = crate_package(crate_data = crate_data())
 
 crate.library()
 
-# The process that the sandbox starts for each worker.
+# The process that the sandbox starts for each worker. Public for the programs that ship it, which
+# have it next to them in their images and in their runfiles for `bazel run`.
 crate.binary(
     name = "mirrord-jq-worker",
     target_compatible_with = LINUX_ONLY,
+    visibility = ["//visibility:public"],
 )
 
 crate.unit_tests()

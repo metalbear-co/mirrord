@@ -58,24 +58,9 @@ mod vpn;
 mod workload_companion;
 
 #[cfg(target_os = "linux")]
-fn main() -> ExitCode {
-    let args = cli::parse_args();
-    if entrypoint::runs_jq_filters(&args) {
-        http::filter::start_jq_sandbox();
-    }
-
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("failed to build the tokio runtime: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    match runtime.block_on(entrypoint::main(args)) {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    match crate::entrypoint::main().await {
         Ok(_) => ExitCode::SUCCESS,
         Err(AgentError::IPTablesDirty) => ExitCode::from(IPTABLES_DIRTY_EXIT_CODE),
         Err(AgentError::IPTablesLocked) => ExitCode::from(IPTABLES_LOCKED_EXIT_CODE),
