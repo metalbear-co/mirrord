@@ -102,6 +102,8 @@ In multi-cluster mode, users only need access to the operator API on the **Prima
 
 To restrict what users can do per target, use [MirrordPolicy](../sharing-the-cluster/policies.md) resources on each cluster.
 
+From operator `3.246.0`, on a Primary that is not the [Default cluster](#default-cluster), which is always so with `managementOnly: true`, the chart default, a [preview environment](../use-cases/preview-environments.md) needs its creator to hold `create` on `previewsessions` (`preview.mirrord.metalbear.co`) in the target's namespace on the Primary. The chart's `mirrord-operator-user` and `mirrord-operator-ci` ClusterRoles grant it, so a ClusterRoleBinding of either is enough. A developer or CI job bound with a RoleBinding in the operator's namespace alone also needs a RoleBinding in the target's namespace on the Primary. Create that namespace on the Primary first if it has none. Without it, `mirrord preview start` fails with `` ... may not create PreviewSessions in namespace ... ``. The check also covers a `PreviewSession` created with `kubectl`, and an edit that changes its `mirrord.metalbear.co/target-namespace` annotation or its creator. It needs the operator `3.246.0` or later on the Primary only.
+
 {% hint style="warning" %}
 Access to the Primary operator API grants the ability to target workloads across all connected clusters. Use `MirrordPolicy` to limit operations per target.
 {% endhint %}
