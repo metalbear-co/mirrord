@@ -8,15 +8,14 @@ use std::{
     time::Duration,
 };
 
-use apple_codesign::{CodeSignatureFlags, SettingsScope, SigningSettings, UnifiedSigner};
+use mirrord_apple_codesign::{CodeSignatureFlags, SigningSettings};
+use plist::Value;
 use rand::Rng;
 
 use crate::{
     error::{Result, SipError},
     logger::SipLoggerGuard,
 };
-
-const EMPTY_ENTITLEMENTS_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict></dict></plist>"#;
 
 /// mirrord auto detects santa (or user can set it) and changes codesign behavior
 /// see sip logic for more info.
@@ -55,27 +54,23 @@ fn sign_with_apple_codesign(input: &Path, original: &Path) -> Result<()> {
     // Replace any existing flags with just the adhoc flag.
     // Important because some binaries (e.g. `go`), have the "runtime" flag set, which means,
     // opting into the hardened runtime, which strips away DYLD_INSERT_LIBRARIES etc.
-    settings.set_code_signature_flags(SettingsScope::Main, CodeSignatureFlags::ADHOC);
+    settings.set_code_signature_flags(CodeSignatureFlags::ADHOC);
 
     // `man codesign`:
     // > It is a **very bad idea** to sign different programs with the same identifier.
-    settings.set_binary_identifier(
-        SettingsScope::Main,
-        format!(
-            "{}-{}",
-            original
-                .file_name()
-                .map(OsStr::to_string_lossy)
-                .unwrap_or_else(|| "mirrord-patched-bin".into()),
-            generate_hex_string()
-        ),
-    );
+    settings.set_binary_identifier(format!(
+        "{}-{}",
+        original
+            .file_name()
+            .map(OsStr::to_string_lossy)
+            .unwrap_or_else(|| "mirrord-patched-bin".into()),
+        generate_hex_string()
+    ));
 
-    // Set an empty entitlements XML, as the default settings leave the existing entitlements set.
-    settings.set_entitlements_xml(SettingsScope::Main, EMPTY_ENTITLEMENTS_PLIST)?;
+    // Set empty entitlements, as the default settings leave existing entitlements intact.
+    settings.set_entitlements_plist(Value::Dictionary(Default::default()));
 
-    let signer = UnifiedSigner::new(settings);
-    signer.sign_path_in_place(input)?;
+    settings.sign_path_in_place(input)?;
     Ok(())
 }
 

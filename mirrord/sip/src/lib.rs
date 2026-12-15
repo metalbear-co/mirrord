@@ -61,8 +61,8 @@ mod main {
         str::from_utf8,
     };
 
-    use apple_codesign::{CodeSignatureFlags, MachFile};
     pub use codesign::MIRRORD_SANTA_MODE_ENV;
+    use mirrord_apple_codesign::{CodeSignatureFlags, MachFile};
     use object::{
         Architecture, Endianness, FileKind,
         macho::{self, LC_RPATH, MachHeader64},
@@ -674,8 +674,7 @@ mod main {
         for macho in mach.into_iter() {
             if let Ok(Some(signature)) = macho.code_signature()
                 && let Ok(Some(entitlements)) = signature.entitlements()
-                && let Ok(entitlements) =
-                    plist::Value::from_reader_xml(entitlements.as_str().as_bytes())
+                && let Ok(entitlements) = plist::Value::from_reader_xml(entitlements.as_bytes())
                 && entitlements
                     .as_dictionary()
                     .and_then(|entitlements| {
@@ -1167,10 +1166,9 @@ mod main {
         ) -> tempfile::NamedTempFile {
             let signed_temp_file = tempfile::NamedTempFile::new().unwrap();
 
-            let mut settings = apple_codesign::SigningSettings::default();
-            settings.set_code_signature_flags(apple_codesign::SettingsScope::Main, flags);
+            let mut settings = mirrord_apple_codesign::SigningSettings::default();
+            settings.set_code_signature_flags(flags);
             settings.set_binary_identifier(
-                apple_codesign::SettingsScope::Main,
                 signed_temp_file
                     .path()
                     .file_name()
@@ -1179,12 +1177,9 @@ mod main {
             );
             if let Some(dyld_entitlement) = dyld_entitlement {
                 settings
-                    .set_entitlements_xml(
-                        apple_codesign::SettingsScope::Main,
-                        format!(
-                            r#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>com.apple.security.cs.allow-dyld-environment-variables</key><{dyld_entitlement}/></dict></plist>"#
-                        ),
-                    )
+                    .set_entitlements_xml(format!(
+                        r#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>com.apple.security.cs.allow-dyld-environment-variables</key><{dyld_entitlement}/></dict></plist>"#
+                    ))
                     .unwrap();
             }
             let data = std::fs::read("/bin/wait4path").unwrap();
@@ -1206,7 +1201,7 @@ mod main {
             )
             .unwrap();
 
-            apple_codesign::UnifiedSigner::new(settings)
+            settings
                 .sign_path(unsigned_temp_file.path(), signed_temp_file.path())
                 .unwrap();
 
@@ -1474,22 +1469,18 @@ mod main {
             let signed_temp_file = tempfile::NamedTempFile::new().unwrap();
             let signed_temp_file_path = signed_temp_file.path().to_str().unwrap();
 
-            let mut settings = apple_codesign::SigningSettings::default();
+            let mut settings = mirrord_apple_codesign::SigningSettings::default();
 
-            settings.set_code_signature_flags(
-                apple_codesign::SettingsScope::Main,
-                CodeSignatureFlags::ADHOC | CodeSignatureFlags::RESTRICT,
-            );
+            settings
+                .set_code_signature_flags(CodeSignatureFlags::ADHOC | CodeSignatureFlags::RESTRICT);
             settings.set_binary_identifier(
-                apple_codesign::SettingsScope::Main,
                 signed_temp_file
                     .path()
                     .file_name()
                     .unwrap()
                     .to_string_lossy(),
             );
-            let signer = apple_codesign::UnifiedSigner::new(settings);
-            signer
+            settings
                 .sign_path("/bin/ls", signed_temp_file.path())
                 .unwrap();
             assert!(matches!(

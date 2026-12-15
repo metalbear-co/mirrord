@@ -37,7 +37,6 @@ archive_override(
 
 # The C libraries that the `-sys` crates link, and the assembler that builds AWS-LC for x86-64
 # Windows (see the crate annotations below).
-bazel_dep(name = "bzip2", version = "1.0.8.bcr.5")
 bazel_dep(name = "nasm", version = "3.02")
 
 # The `nasm` module asks for rules_cc_autoconf 0.21.0, whose checker misses an `#include <iterator>`
@@ -209,11 +208,6 @@ crate.annotation_select(
     },
     build_script_tools = ["//bazel/third_party/nasm:bin"],
     triples = ["x86_64-pc-windows-msvc"],
-)
-crate.annotation(
-    crate = "bzip2-sys",
-    gen_build_script = "off",
-    deps = ["@bzip2//:bz2"],
 )
 
 # The build scripts of these crates run `protoc`, and take the one that Bazel downloads (see
