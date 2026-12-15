@@ -15,7 +15,6 @@ ignore = [
   "RUSTSEC-2025-0134", # rustls-pemfile is unmaintained, but we cannot remove it yet.
   "RUSTSEC-2025-0141", # bincode is unmaintaned, but we cannot remove it yet.
   "RUSTSEC-2024-0449", # unsafe-libyaml, should be removed later.
-  "RUSTSEC-2026-0344", # ruzstd OOM on crafted input, pulled in by object 0.36 default compression feature.
   # chrono and the crates around it are unmaintained, with no maintained release to move to yet
   # (https://github.com/chronotope/chrono/issues/1768). chrono-tz comes from tera.
   "RUSTSEC-2026-0542", # humantime

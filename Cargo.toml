@@ -290,7 +290,7 @@ notify = { version = "8", features = ["macos_fsevent"] }
 null-terminated = { git = "https://github.com/metalbear-co/null-terminated.rs", default-features = false }
 num-traits = "0.2"
 objc2-core-foundation = "0.3"
-object = "0.36"
+object = { version = "0.37", default-features = false, features = ["read", "std"] }
 once_cell = "1"
 opener = "0.8.3"
 pem = "3"

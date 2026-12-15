@@ -795,7 +795,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "miniz_oxide 0.8.9",
- "object 0.37.3",
+ "object",
  "rustc-demangle",
  "windows-link 0.2.1",
 ]
@@ -4394,7 +4394,7 @@ dependencies = [
  "bitflags 2.13.1",
  "bytes",
  "der",
- "object 0.36.7",
+ "object",
  "plist",
  "rstest",
  "sha1",
@@ -4822,7 +4822,7 @@ dependencies = [
  "null-terminated",
  "num-traits",
  "objc2-core-foundation",
- "object 0.36.7",
+ "object",
  "rand 0.10.2",
  "resolv-conf",
  "rstest",
@@ -5263,7 +5263,7 @@ dependencies = [
  "itertools 0.14.0",
  "libc",
  "mirrord-apple-codesign",
- "object 0.36.7",
+ "object",
  "once_cell",
  "plist",
  "rand 0.10.2",
@@ -5826,17 +5826,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7216bd11cbda54ccabcab84d523dc93b858ec75ecfb3a7d89513fa22464da396"
 dependencies = [
  "objc2-core-foundation",
-]
-
-[[package]]
-name = "object"
-version = "0.36.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62948e14d923ea95ea2c7c86c71013138b66525b86bdc08d2dcc262bdb497b87"
-dependencies = [
- "flate2",
- "memchr",
- "ruzstd",
 ]
 
 [[package]]
@@ -7412,15 +7401,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "ruzstd"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fad02996bfc73da3e301efe90b1837be9ed8f4a462b6ed410aa35d00381de89f"
-dependencies = [
- "twox-hash",
-]
-
-[[package]]
 name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8990,16 +8970,6 @@ dependencies = [
  "rand 0.9.5",
  "sha1",
  "thiserror 2.0.20",
-]
-
-[[package]]
-name = "twox-hash"
-version = "1.6.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97fee6b57c6a41524a810daee9286c02d7752c4253064d0b05472833a438f675"
-dependencies = [
- "cfg-if",
- "static_assertions",
 ]
 
 [[package]]
