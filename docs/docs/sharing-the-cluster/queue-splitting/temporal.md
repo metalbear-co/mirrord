@@ -264,7 +264,7 @@ The restart replaces the deployed worker's pods one at a time, which takes minut
 
 * **During the restart**, the proxy answers its polls of the main virtual task queue from the real task queue whenever the split holds no task of that kind.
 * **After the split is removed**, the proxy keeps doing so.
-* **After an operator restart**, the pod gets no tasks until the restarted operator finishes removing the split, which takes up to 10 minutes. When the split was already removed before the operator restart, the pod gets no tasks until it is replaced.
+* **After an operator restart**, the pod gets no tasks until the restarted operator finishes removing the split, which takes up to 10 minutes. When the split was already removed before the operator restart, the pod gets no tasks until it is replaced, so delete it.
 
 Earlier operators give a patched pod no tasks from the start of the restart until the pod is replaced. Delete the pod to get its replacement onto the real task queue.
 
