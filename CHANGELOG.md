@@ -8,6 +8,70 @@ This project uses [*towncrier*](https://towncrier.readthedocs.io/) and the chang
 
 <!-- towncrier release notes start -->
 
+## [3.297.0](https://github.com/metalbear-co/mirrord/tree/3.297.0) - 2026-12-14
+
+
+### Removed
+
+- Removed the `MIRRORD_LAYER_FILE` override: the CLI always loads its own
+  layer. To run a layer that you built, run the CLI from the same checkout with
+  `bazel run //mirrord/cli`, which builds both.
+
+
+### Added
+
+- `mirrord preview sync` runs against a multi-cluster operator that advertises
+  relayed code sync, instead of refusing every multi-cluster primary.
+
+
+### Changed
+
+- A target that does not resolve, such as one that does not exist, is logged at
+  DEBUG instead of ERROR when mirrord looks it up or checks it; the error still
+  goes back to whoever named the target.
+- `mirrord preview sync` asks again every 2 seconds while the operator answers
+  that the preview isn't ready for the sync yet, as a multi-cluster primary
+  does for a moment after the session is created, and a start that times out
+  meanwhile says what the operator answered.
+
+
+### Fixed
+
+- Fixed `mirrord container` failing with an unsupported platform when
+  `container.platform` names a variant, like `linux/arm64/v8`.
+- Fixed a SIP error on macOS when several mirrord sessions started at once
+  while extracting the bundled Apple utilities.
+- Fixed a program sometimes failing to load mirrord's layer when several
+  mirrord commands started at the same time.
+- Fixed database branching sending no migrations when the migration files are
+  symbolic links, as in a Nix store or a Bazel build.
+- Fixed mirrord not loading into macOS programs whose
+  `allow-dyld-environment-variables` entitlement is set to `false`, like
+  `/usr/bin/aa` on recent macOS versions. mirrord took the entitlement's
+  presence to mean that the program keeps `DYLD_INSERT_LIBRARIES`, so it didn't
+  patch the program, and macOS removed the variable.
+- Fixed mirrord panicking on macOS when it ran a script without a shebang while
+  the `SHELL` environment variable wasn't set. It runs such a script with
+  `/bin/sh` now, as a shell would.
+- On Linux, `sendfile` from a local socket into a local pipe leaves unsent
+  bytes in the socket. When either descriptor is remote, copying data requires
+  a regular file or block device as input.
+- When the operator's license is on the mirrord Free plan, the error for label
+  targeting now says that the Free plan doesn't include it. With operators from
+  3.192.0 to 3.226.x, the error asked you to upgrade the operator instead.
+  Operators before 3.192.0 don't have label targeting, so with them the error
+  still asks you to upgrade. License errors for other paid features now name
+  the feature, not only its config key.
+- `mirrord db-branches` and sessions reach database branches while logged in to
+  an operator through SSO.
+- `mirrord up` and `mirrord preview up` look up a service's workload the way
+  its session connects: with the `kubeconfig`, `kube_context` and
+  `accept_invalid_certificates` its `config_patch` sets, and with
+  `MIRRORD_ACCEPT_INVALID_CERTIFICATES`.
+- mirrord no longer logs a `Protocol not supported` error when a Go 1.24 or
+  later app starts listening on a Linux machine whose kernel doesn't support
+  Multipath TCP.
+
 ## [3.296.0](https://github.com/metalbear-co/mirrord/tree/3.296.0) - 2026-12-09
 
 

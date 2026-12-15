@@ -651,7 +651,7 @@ A single session asks for the same with `migrations` next to `entries` in `featu
 
 ## Running With DB Branches
 
-1. Run your app with mirrord and set the `db_branches` field in [the mirrord configuration file](https://metalbear.com/mirrord/docs/config).
+1. Run your app with mirrord and set the `db_branches` field in [the mirrord configuration file](https://metalbear.com/mirrord/docs/config/options#feature-db_branches).
 
 2. mirrord will spin up a database branch according to the following rules:
  - Reusing an existing branch:
