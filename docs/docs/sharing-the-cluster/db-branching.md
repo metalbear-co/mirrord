@@ -67,6 +67,17 @@ DB branches can live in various locations, depending on the exact database engin
 3. **Remote (provider)**  
     Your account with the database provider, for example your AWS account for Amazon S3.
 
+### Network Access to the Source
+
+The `"schema"` and `"all"` copy modes read from the source database, so the branch Pod must be able to reach it. The `"empty"` copy mode copies no schema or data, but some engines still connect to the source when the branch is created. Allow that traffic when you plan Kubernetes NetworkPolicies:
+
+| Database | Connects to the source in `"empty"` mode |
+| --- | --- |
+| MySQL, MariaDB | Yes. Reads the source server's settings and accounts. |
+| PostgreSQL, MSSQL | Yes. Waits for the source to accept connections. |
+| ClickHouse | Yes. Waits for the source to accept connections. |
+| MongoDB, Redis, DynamoDB, CockroachDB, Google Spanner | No. |
+
 ## Prerequisites
 
 Before you start, make sure you have:  
@@ -116,7 +127,7 @@ MySQL `8.4` is the default from operator `3.232.0`. On an older operator, a bran
 | `name` | Remote database name to clone, the override URL uses `name` so the connection URL looks like .../dbname. If name is ommited, the override URL just points to the database server; the application must select the DB manually in that case. For Redis, `name` is the database **index** Redis uses to select a logical database rather than a name, so it must be a valid non-negative number. If omitted, it defaults to index `0`. Does not apply to branches created in your account with the provider. |
 | `ttl_secs` / `ttl_mins` | Override for branch time-to-live (TTL), expressed in seconds or minutes. The two fields are mutually exclusive — set whichever is more convenient. The default is 5 minutes. |
 | `connection` | Describes how to locate the source database connection details. Supports a full connection URL or individual connection parameters. See [Connection Modes](db-branching/connection.md) for details. For DynamoDB, `connection` names the env var that holds the DynamoDB endpoint, usually `AWS_ENDPOINT_URL_DYNAMODB`. See [DynamoDB](db-branching/dynamodb.md#connection). |
-| `copy.mode` | Allows developers to control how the database is cloned when creating a branch. Available modes and filtering options differ per engine - see the Copy Modes section on your [database's page](#choose-your-database). |
+| `copy.mode` | Allows developers to control how the database is cloned when creating a branch. Available modes and filtering options differ per engine - see the Copy Modes section on your [database's page](#choose-your-database). Some engines connect to the source even in `"empty"` mode; see [Network Access to the Source](#network-access-to-the-source). |
 | `copy.dump_args` | (MySQL, MariaDB & PostgreSQL only) Customize the arguments passed to `mysqldump`, `mariadb-dump`, or `pg_dump`. See [MySQL](db-branching/mysql.md#custom-dump-arguments), [MariaDB](db-branching/mariadb.md#custom-dump-arguments), or [PostgreSQL](db-branching/postgresql.md#custom-dump-arguments) for details. |
 | `creation_timeout_secs` | Override for branch creation timeout, in seconds. If the branch isn't ready within this time, the mirrord session fails and returns a timeout error, except while a [copy-on-write](#copy-on-write-branches) branch waits for its snapshot to be built or pulled: the CLI keeps waiting meanwhile, and once that wait ends, the timeout starts over for the rest of the start. Use this field to avoid hanging operations when branch creation takes too long or fails. The default is 60 seconds. Unrecoverable pod failures (for example a bad image reference stuck in `ImagePullBackOff`) fail the branch immediately with the underlying error instead of waiting for this timeout. |
 | `iam_auth` | Optional IAM authentication for AWS RDS or GCP Cloud SQL. See [IAM Authentication](db-branching/iam-authentication.md) for details. For DynamoDB, `iam_auth` is **required** when using copy mode `all`, since DynamoDB has no password-based auth. |
