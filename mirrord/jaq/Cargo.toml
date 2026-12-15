@@ -29,6 +29,7 @@ tokio.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 caps.workspace = true
 libc.workspace = true
+mirrord-runfiles.workspace = true
 nix = { workspace = true, features = [
     "env",
     "fs",
@@ -40,12 +41,6 @@ nix = { workspace = true, features = [
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 nix = { workspace = true, features = ["resource", "signal"] }
-
-# A plain `main` rather than libtest, as `tests/sandbox/main.rs` explains.
-[[test]]
-name = "sandbox"
-path = "tests/sandbox/main.rs"
-harness = false
 
 [lib]
 doctest = false

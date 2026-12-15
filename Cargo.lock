@@ -5387,6 +5387,7 @@ dependencies = [
  "jaq-json",
  "jaq-std",
  "libc",
+ "mirrord-runfiles",
  "nix 0.31.3",
  "serde",
  "serde_json",

@@ -1,13 +1,14 @@
 //! The sandbox against hostile filters, hostile input and process failures.
 //!
-//! The binary also re-runs itself with an argument to play a service that dies, or one that
-//! creates its sandbox too late.
+//! Several tests count the sandbox's workers among the children of the test's process, which only
+//! works with one test per process, as nextest runs them.
 
 use std::{
     fs,
     future::Future,
     num::{NonZeroU32, NonZeroUsize},
-    process::{Command, ExitCode},
+    ops::Not,
+    process::Command,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -43,6 +44,10 @@ fn config() -> Config {
         max_filter_len: NonZeroU32::new(16 << 10).unwrap(),
         ..Config::default()
     }
+}
+
+fn new_sandbox() -> Sandbox {
+    Sandbox::new(config()).expect("failed to create the sandbox")
 }
 
 fn message() -> Value {
@@ -95,21 +100,9 @@ fn children_of(parent: Pid) -> Vec<(Pid, char)> {
     children
 }
 
-/// The one child of this process that is not in `known`: a trampoline, right after a sandbox was
-/// created.
-fn new_child(known: &[Pid]) -> Pid {
-    let children = children_of(Pid::this());
-    let mut new = children.iter().filter(|(pid, _)| !known.contains(pid));
-    let (pid, _) = new.next().expect("a trampoline was just forked");
-    assert!(new.next().is_none(), "one new child: {children:?}");
-    *pid
-}
-
-/// Workers are children of this process, next to the trampolines.
-fn workers(trampolines: &[Pid]) -> Vec<(Pid, char)> {
-    let mut children = children_of(Pid::this());
-    children.retain(|(pid, _)| !trampolines.contains(pid));
-    children
+/// The workers of the test's sandboxes, which are the only children of its process.
+fn workers() -> Vec<(Pid, char)> {
+    children_of(Pid::this())
 }
 
 /// Whether the process is gone, or dead and only waiting to be reaped.
@@ -130,7 +123,9 @@ async fn assert_healthy(sandbox: &Sandbox) {
     );
 }
 
-async fn verdicts(sandbox: &Sandbox) {
+#[tokio::test(flavor = "multi_thread")]
+async fn verdicts() {
+    let sandbox = &new_sandbox();
     let input = message();
     for (filter, expected) in [
         (BENIGN, true),
@@ -160,7 +155,9 @@ async fn verdicts(sandbox: &Sandbox) {
     }
 }
 
-async fn invalid_filters(sandbox: &Sandbox) {
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_filters() {
+    let sandbox = &new_sandbox();
     sandbox.check(BENIGN).await.unwrap();
     sandbox.check(".[] | select(.snow > 25)").await.unwrap();
 
@@ -184,7 +181,9 @@ async fn invalid_filters(sandbox: &Sandbox) {
     );
 }
 
-async fn size_limits(sandbox: &Sandbox) {
+#[tokio::test(flavor = "multi_thread")]
+async fn size_limits() {
+    let sandbox = &new_sandbox();
     let limits = config();
 
     let filter = format!(
@@ -222,7 +221,9 @@ async fn size_limits(sandbox: &Sandbox) {
 
 /// Several filters on one input, in one round trip, with a runaway one in the middle: the
 /// verdicts on both sides of it stand, and only it gets the error.
-async fn batches(sandbox: &Sandbox) {
+#[tokio::test(flavor = "multi_thread")]
+async fn batches() {
+    let sandbox = &new_sandbox();
     let input = sandbox.input(&message()).unwrap();
     let mut filters = Vec::new();
     for source in [
@@ -271,7 +272,9 @@ async fn batches(sandbox: &Sandbox) {
 }
 
 /// Inputs straight from Rust types, reused across evaluations and filters.
-async fn typed_inputs(sandbox: &Sandbox) {
+#[tokio::test(flavor = "multi_thread")]
+async fn typed_inputs() {
+    let sandbox = &new_sandbox();
     #[derive(serde::Serialize)]
     struct Message<'a> {
         priority: &'a str,
@@ -319,7 +322,9 @@ async fn typed_inputs(sandbox: &Sandbox) {
 }
 
 /// A batch with more source than one request carries: it is split across requests.
-async fn batch_split_across_requests(sandbox: &Sandbox) {
+#[tokio::test(flavor = "multi_thread")]
+async fn batch_split_across_requests() {
+    let sandbox = &new_sandbox();
     let input = sandbox.input(&message()).unwrap();
     let filters = futures_join((0..1500).map(|i| {
         let sandbox = sandbox.clone();
@@ -357,7 +362,10 @@ async fn futures_join<T: Send + 'static>(
 }
 
 /// Filters and inputs from one sandbox used with another.
-async fn foreign_handles(sandbox: &Sandbox, other: &Sandbox) {
+#[tokio::test(flavor = "multi_thread")]
+async fn foreign_handles() {
+    let sandbox = &new_sandbox();
+    let other = &new_sandbox();
     let filter = sandbox.compile(BENIGN).await.unwrap();
     let input = sandbox.input(&message()).unwrap();
     assert!(matches!(other.evaluate(&filter, &input).await, Ok(true)));
@@ -365,7 +373,9 @@ async fn foreign_handles(sandbox: &Sandbox, other: &Sandbox) {
 
 /// Filters that, evaluated in-process, would hang a thread forever, exhaust the process's memory,
 /// or abort the process.
-async fn hostile_filters(sandbox: &Sandbox) {
+#[tokio::test(flavor = "multi_thread")]
+async fn hostile_filters() {
+    let sandbox = &new_sandbox();
     // 7,000 nested parentheses: overflows the stack in the compiler, before anything runs.
     let nested = format!("{}1{}", "(".repeat(7000), ")".repeat(7000));
     let cases: &[(&str, &[Limit])] = &[
@@ -416,7 +426,9 @@ async fn hostile_filters(sandbox: &Sandbox) {
 }
 
 /// Builtins that reach outside the evaluation.
-async fn ambient_builtins(sandbox: &Sandbox) {
+#[tokio::test(flavor = "multi_thread")]
+async fn ambient_builtins() {
+    let sandbox = &new_sandbox();
     assert_healthy(sandbox).await;
     let spawned = sandbox.workers_spawned();
 
@@ -452,7 +464,9 @@ async fn ambient_builtins(sandbox: &Sandbox) {
 }
 
 /// A harmless filter and a message built to overflow the stack of whoever parses it.
-async fn hostile_input(sandbox: &Sandbox) {
+#[tokio::test(flavor = "multi_thread")]
+async fn hostile_input() {
+    let sandbox = &new_sandbox();
     let payload = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
     let input = json!({ "payload": payload });
     let filter = r#".payload | fromjson | .priority == "high""#;
@@ -485,10 +499,11 @@ async fn hostile_input(sandbox: &Sandbox) {
 
 /// Hostile and ordinary evaluations side by side: the ordinary ones must all get their verdict,
 /// and the pool must never grow past its size.
-async fn concurrency(sandbox: &Sandbox, trampolines: &[Pid]) {
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrency() {
+    let sandbox = &new_sandbox();
     let evaluations = (0..200).map(|i| {
         let sandbox = sandbox.clone();
-        let trampolines = trampolines.to_vec();
         tokio::spawn(async move {
             if i % 20 == 0 {
                 let result = sandbox.eval(RUNAWAY, &message()).await;
@@ -502,7 +517,7 @@ async fn concurrency(sandbox: &Sandbox, trampolines: &[Pid]) {
                 let verdict = sandbox.eval(BENIGN, &input).await;
                 assert!(matches!(verdict, Ok(v) if v == expected), "{verdict:?}");
             }
-            let workers = workers(&trampolines).len();
+            let workers = workers().len();
             assert!(workers <= WORKERS.get(), "{workers} workers exist at once");
         })
     });
@@ -512,7 +527,9 @@ async fn concurrency(sandbox: &Sandbox, trampolines: &[Pid]) {
 }
 
 /// A caller that gives up must not cost the pool a worker or leave one in a broken state.
-async fn cancellation(sandbox: &Sandbox, trampolines: &[Pid]) {
+#[tokio::test(flavor = "multi_thread")]
+async fn cancellation() {
+    let sandbox = &new_sandbox();
     let input = message();
     for _ in 0..WORKERS.get() * 2 {
         let abandoned =
@@ -528,14 +545,16 @@ async fn cancellation(sandbox: &Sandbox, trampolines: &[Pid]) {
     for evaluation in evaluations.collect::<Vec<_>>() {
         evaluation.await.unwrap();
     }
-    let workers = workers(trampolines).len();
+    let workers = workers().len();
     assert!(workers <= WORKERS.get(), "{workers} workers exist at once");
 }
 
 /// A worker that does not answer and does not burn CPU either is caught by the wall clock.
-async fn wall_clock(sandbox: &Sandbox, trampolines: &[Pid]) {
+#[tokio::test(flavor = "multi_thread")]
+async fn wall_clock() {
+    let sandbox = &new_sandbox();
     assert_healthy(sandbox).await;
-    let workers = workers(trampolines);
+    let workers = workers();
     assert!(!workers.is_empty());
     for (pid, _) in &workers {
         kill(*pid, Signal::SIGSTOP).unwrap();
@@ -558,7 +577,9 @@ async fn wall_clock(sandbox: &Sandbox, trampolines: &[Pid]) {
 
 /// Workers killed from outside while idle, as the kernel's out-of-memory killer could do, are
 /// replaced without failing the evaluation that finds them dead.
-async fn idle_workers_killed(sandbox: &Sandbox, trampolines: &[Pid]) {
+#[tokio::test(flavor = "multi_thread")]
+async fn idle_workers_killed() {
+    let sandbox = &new_sandbox();
     let evaluations = (0..WORKERS.get()).map(|_| {
         let sandbox = sandbox.clone();
         tokio::spawn(async move { assert_healthy(&sandbox).await })
@@ -567,7 +588,7 @@ async fn idle_workers_killed(sandbox: &Sandbox, trampolines: &[Pid]) {
         evaluation.await.unwrap();
     }
 
-    let workers = workers(trampolines);
+    let workers = workers();
     assert!(!workers.is_empty());
     for (pid, _) in &workers {
         kill(*pid, Signal::SIGKILL).unwrap();
@@ -584,7 +605,15 @@ async fn idle_workers_killed(sandbox: &Sandbox, trampolines: &[Pid]) {
 /// The CPU-time limit measures the filter, not the host: with every core oversubscribed, ordinary
 /// filters still pass (each one compiled from scratch), and a runaway one is still stopped by
 /// its CPU time rather than by the wall clock.
-async fn starved_host(sandbox: &Sandbox) {
+#[tokio::test(flavor = "multi_thread")]
+async fn starved_host() {
+    // A wall clock that never gets in the way.
+    let sandbox = &Sandbox::new(Config {
+        cpu_time: Duration::from_millis(200),
+        wall_time: Duration::from_secs(120),
+        ..config()
+    })
+    .unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let cores = thread::available_parallelism().map_or(4, usize::from);
     let spinners = (0..cores * 4)
@@ -619,170 +648,89 @@ async fn starved_host(sandbox: &Sandbox) {
     }
 }
 
-/// Runs this binary again in one of its service roles.
-fn rerun(role: &str) -> std::process::Output {
-    // An absolute path on Linux, which the ban on resolving bare names on Windows is not about.
-    #[allow(clippy::disallowed_methods)]
-    Command::new(std::env::current_exe().unwrap())
-        .arg(role)
-        .output()
-        .unwrap()
-}
+/// Set for this binary run again by [`workers_die_with_the_service`], to play the service.
+const PLAY_DYING_SERVICE: &str = "MIRRORD_JAQ_TEST_PLAY_DYING_SERVICE";
 
-/// Role: a service that dies abruptly while one of its workers is deep in a runaway filter.
-/// Prints the pids of its trampoline and workers first.
-fn service_that_dies() -> ExitCode {
-    let sandbox = Sandbox::new(Config {
-        cpu_time: Duration::from_secs(60),
-        wall_time: Duration::from_secs(60),
-        ..config()
-    })
-    .unwrap();
-    let trampoline = new_child(&[]);
-
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        assert_healthy(&sandbox).await;
-        tokio::spawn(async move { sandbox.eval(RUNAWAY, &message()).await });
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    });
-
-    let workers = workers(&[trampoline]);
-    assert!(workers.iter().any(|(_, state)| *state == 'R'));
-    print!("{trampoline}");
-    for (pid, _) in workers {
-        print!(" {pid}");
+/// A service that dies abruptly, with one worker idle and another deep in a runaway filter.
+/// Prints the workers' pids first. Does nothing unless [`workers_die_with_the_service`] runs it.
+#[tokio::test(flavor = "multi_thread")]
+async fn dying_service() {
+    if std::env::var_os(PLAY_DYING_SERVICE).is_none() {
+        return;
     }
-    println!();
+    let sandbox = new_sandbox();
+    futures_join((0..2).map(|_| {
+        let sandbox = sandbox.clone();
+        async move { assert_healthy(&sandbox).await }
+    }))
+    .await;
+    tokio::spawn(async move { sandbox.eval(RUNAWAY, &message()).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let workers = workers();
+    assert!(workers.iter().any(|(_, state)| *state == 'R'));
+    let pids = workers.iter().map(|(pid, _)| pid.to_string());
+    println!("workers: {}", pids.collect::<Vec<_>>().join(" "));
     // The abort would otherwise leave a core dump of this process wherever the tests run.
     setrlimit(Resource::RLIMIT_CORE, 0, 0).unwrap();
-    // No destructors, no goodbye to the trampoline.
+    // No destructors: nothing closes the workers' sockets or kills them but the process's end.
     std::process::abort()
 }
 
-fn orphans_die_with_the_service() {
-    let output = rerun("service-that-dies");
-    let pids = String::from_utf8(output.stdout)
-        .unwrap()
+/// Workers outlive their service only briefly: an idle one sees its socket close, and a busy one
+/// runs into its CPU time.
+#[test]
+fn workers_die_with_the_service() {
+    // An absolute path on Linux, which the ban on resolving bare names on Windows is not about.
+    #[allow(clippy::disallowed_methods)]
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["linux::dying_service", "--exact", "--nocapture"])
+        .env(PLAY_DYING_SERVICE, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let pids = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("workers: "))
+        .unwrap_or_default()
         .split_whitespace()
         .map(|pid| Pid::from_raw(pid.parse().unwrap()))
         .collect::<Vec<_>>();
     assert!(
         pids.len() >= 2,
-        "expected a trampoline and a worker, got {pids:?}; stderr: {}",
+        "expected an idle and a busy worker, got {pids:?}; stdout: {stdout}; stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !pids.iter().all(|pid| is_dead(*pid)) {
+    while pids.iter().all(|pid| is_dead(*pid)).not() {
         assert!(
             Instant::now() < deadline,
-            "trampoline and workers must not outlive the service: {pids:?}"
+            "workers must not outlive the service: {pids:?}"
         );
         thread::sleep(Duration::from_millis(10));
     }
 }
 
-/// Role: a service that starts a thread before creating its sandbox.
-fn service_that_forks_late() -> ExitCode {
-    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
-    let thread = thread::spawn(move || stop_rx.recv());
-    let result = Sandbox::new(config());
-    drop(stop_tx);
-    let _ = thread.join();
-    match result {
-        Err(error) => {
-            println!("{error}");
-            ExitCode::SUCCESS
-        }
-        Ok(_) => ExitCode::FAILURE,
+/// Dropping the sandbox kills its workers, and tokio reaps them.
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_leaves_no_process() {
+    let sandbox = new_sandbox();
+    futures_join((0..WORKERS.get()).map(|_| {
+        let sandbox = sandbox.clone();
+        async move { assert_healthy(&sandbox).await }
+    }))
+    .await;
+    assert!(workers().is_empty().not());
+
+    drop(sandbox);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while workers().is_empty().not() {
+        assert!(
+            Instant::now() < deadline,
+            "processes left behind: {:?}",
+            workers()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
-}
-
-fn forking_late_is_refused() {
-    let output = rerun("service-that-forks-late");
-    assert!(output.status.success(), "{output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains("before the process starts any thread")
-    );
-}
-
-async fn run<F: Future<Output = ()>>(name: &str, test: F) {
-    println!("test {name} ...");
-    let started = Instant::now();
-    test.await;
-    println!("test {name} ... ok ({:.1?})", started.elapsed());
-}
-
-/// Runs every test, or plays `role` when this binary was run again by one of them.
-pub fn main(role: Option<&str>) -> ExitCode {
-    match role {
-        Some("service-that-dies") => return service_that_dies(),
-        Some("service-that-forks-late") => return service_that_forks_late(),
-        _ => {}
-    }
-
-    let sandbox = Sandbox::new(config()).expect("failed to create the sandbox");
-    let first = new_child(&[]);
-    // A second, independent sandbox whose wall clock never gets in the way. Created while the
-    // process already holds the first one's control socket, which its trampoline must not keep
-    // open.
-    let patient = Sandbox::new(Config {
-        cpu_time: Duration::from_millis(200),
-        wall_time: Duration::from_secs(120),
-        ..config()
-    })
-    .expect("failed to create the second sandbox");
-    let trampolines = [first, new_child(&[first])];
-
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        run("verdicts", verdicts(&sandbox)).await;
-        run("invalid_filters", invalid_filters(&sandbox)).await;
-        run("size_limits", size_limits(&sandbox)).await;
-        run("batches", batches(&sandbox)).await;
-        run("typed_inputs", typed_inputs(&sandbox)).await;
-        run(
-            "batch_split_across_requests",
-            batch_split_across_requests(&sandbox),
-        )
-        .await;
-        run("hostile_filters", hostile_filters(&sandbox)).await;
-        run("ambient_builtins", ambient_builtins(&sandbox)).await;
-        run("hostile_input", hostile_input(&sandbox)).await;
-        // Until `patient` is used, every worker is `sandbox`'s.
-        run("concurrency", concurrency(&sandbox, &trampolines)).await;
-        run("cancellation", cancellation(&sandbox, &trampolines)).await;
-        run("wall_clock", wall_clock(&sandbox, &trampolines)).await;
-        run(
-            "idle_workers_killed",
-            idle_workers_killed(&sandbox, &trampolines),
-        )
-        .await;
-        run("foreign_handles", foreign_handles(&sandbox, &patient)).await;
-        run("starved_host", starved_host(&patient)).await;
-
-        // In the order they were created.
-        drop(sandbox);
-        drop(patient);
-    });
-
-    println!("test orphans_die_with_the_service ...");
-    orphans_die_with_the_service();
-    println!("test forking_late_is_refused ...");
-    forking_late_is_refused();
-
-    // Both sandboxes were dropped inside `block_on`, which kills and reaps everything.
-    let left = children_of(Pid::this());
-    assert!(left.is_empty(), "processes left behind: {left:?}");
-    println!("test shutdown_leaves_no_process ... ok");
-
-    println!("all tests passed");
-    ExitCode::SUCCESS
 }

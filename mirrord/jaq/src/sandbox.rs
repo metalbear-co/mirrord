@@ -126,8 +126,9 @@ struct Worker {
 impl Sandbox {
     /// Creates the sandbox. Starts no worker: workers are started when an operation needs one.
     ///
-    /// The worker binary, `mirrord-jq-worker`, must be next to the program, and the call fails
-    /// when it is not.
+    /// The worker binary, `mirrord-jq-worker`, must be next to the program, as the images ship
+    /// it, or in the program's runfiles, under `bazel test` and `bazel run`. The call fails when
+    /// it is in neither.
     ///
     /// Operations must run within a tokio runtime.
     pub fn new(config: Config) -> io::Result<Self> {
@@ -138,13 +139,22 @@ impl Sandbox {
             ));
         }
 
-        let binary = std::env::current_exe()?.with_file_name(WORKER_BINARY);
-        if binary.is_file().not() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("no jq worker binary at {}", binary.display()),
-            ));
-        }
+        let next_to_program = std::env::current_exe()?.with_file_name(WORKER_BINARY);
+        let binary = if next_to_program.is_file() {
+            next_to_program
+        } else {
+            mirrord_runfiles::try_runfile_program(&format!("jaq/{WORKER_BINARY}")).ok_or_else(
+                || {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!(
+                            "no jq worker binary at {}, nor in the program's runfiles",
+                            next_to_program.display()
+                        ),
+                    )
+                },
+            )?
+        };
 
         Ok(Self(Arc::new(Shared {
             binary,
