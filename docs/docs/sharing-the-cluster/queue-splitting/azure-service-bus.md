@@ -22,7 +22,7 @@ Azure Service Bus supports two messaging models - **Queues** (point-to-point) an
 
 **Topic/Subscription model** Here the operator splits the topic using native Service Bus subscription rules, without creating a temporary topic and without restarting the deployed application (so it works with frameworks like MassTransit that choose their own topic names). The operator adds a temporary subscription on the original topic to capture incoming messages, reads them, evaluates the [user's filter](azure-service-bus.md#setting-a-filter), and re-publishes each message to the same topic with a routing marker. Native subscription rules then deliver each copy to the right place: messages matching a user's filter go to a temporary per-session subscription that their local application reads, while everything else goes to the deployed application's own subscription, which is left untouched. When re-publishing, the operator preserves the message body, application properties, and the standard system fields (message id, correlation id, subject, content type, session id, and so on). Each additional user who starts a session on the same topic gets their own per-session subscription and filter.
 
-The re-published copies carry the `mirrord_route` application property, which the original messages don't. Without more, every other subscription on the topic would get the copies as well as the originals. From mirrord operator `3.245.0`, the operator narrows the rules of those subscriptions while the split runs. Before the split publishes its first copy, each of their rules is rewritten to leave out messages that carry `mirrord_route`. When the split ends, the rules go back as they were:
+The re-published copies carry the `mirrord_route` application property, which the original messages don't. Without more, every other subscription on the topic would get the copies as well as the originals. From mirrord operator `3.246.0`, the operator narrows the rules of those subscriptions while the split runs. Before the split publishes its first copy, each of their rules is rewritten to leave out messages that carry `mirrord_route`. When the split ends, the rules go back as they were:
 
 | Rule as found | While the split runs |
 | --- | --- |
@@ -46,7 +46,7 @@ This is useful when other services read the same topic: they keep getting each m
 * A subscription created while the split runs gets the copies until the next session joins the split.
 * When two deployed applications split the same topic and one split ends, that application's subscription gets the other split's copies for up to about a minute.
 
-To leave the other subscriptions as they are, set `operator.azureServiceBus.filterOtherSubscriptions` to `false` in the Helm chart. They then get the copies too. Operators before `3.245.0` don't narrow other subscriptions either. In both cases, change each subscription's rules by hand to leave the copies out:
+To leave the other subscriptions as they are, set `operator.azureServiceBus.filterOtherSubscriptions` to `false` in the Helm chart. They then get the copies too. Operators before `3.246.0` don't narrow other subscriptions either. In both cases, change each subscription's rules by hand to leave the copies out:
 
 | Rule | Change it to |
 | --- | --- |
@@ -55,7 +55,7 @@ To leave the other subscriptions as they are, set `operator.azureServiceBus.filt
 | correlation filter | a SQL rule with its conditions `AND mirrord_route IS NULL` |
 
 {% hint style="warning" %}
-Downgrade the operator below `3.245.0` only when no topic split runs. An earlier operator doesn't put back the rules this one narrowed, so they stay narrowed until you set them back by hand. An earlier operator that takes over a running topic split, as during a rolling update, sends the deployed application no messages until the split ends.
+Downgrade the operator below `3.246.0` only when no topic split runs. An earlier operator doesn't put back the rules this one narrowed, so they stay narrowed until you set them back by hand. An earlier operator that takes over a running topic split, as during a rolling update, sends the deployed application no messages until the split ends.
 {% endhint %}
 
 {% hint style="warning" %}
