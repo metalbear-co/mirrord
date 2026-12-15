@@ -147,7 +147,7 @@ foreach ($run in $runs) {
         $result.Output | ForEach-Object { Write-Host $_ }
         Write-Host '::endgroup::'
         $message = ("mirrord {0} needs more than {1} KiB of main-thread stack. The report in the group " +
-            "above ranks the frames that used it; see 'Stack Usage' in AGENTS.md.") -f $run.Name, ($Budget / 1KB)
+            "above ranks the frames that used it; see 'Stack usage' in mirrord/cli/src/main.rs.") -f $run.Name, ($Budget / 1KB)
         Write-Host "::error title=Stack budget::$message"
         $failed = $true
     } elseif ($result.ExitCode -ne $run.ExitCode -or -not ($result.Output -match $run.Expect)) {

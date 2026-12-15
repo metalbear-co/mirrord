@@ -28,6 +28,11 @@ passes it to that `crate_package`, which returns the macros bound to it:
 
 They also fail the build on warnings, give each crate a `<name>_doc` target for `--config=doc`, and
 run the tests with cargo-nextest.
+
+Starlark style: `bazel run //:format` sorts keyword arguments in `BUILD.bazel` and `MODULE.bazel`
+using `.buildifier-tables.json` (name/kind first, then inputs/outputs, tool/args, build settings,
+deps, and metadata like `tags`/`target_compatible_with`/`visibility`). Buildifier does not sort
+calls inside `.bzl` files, so write calls in macros in that same order by hand.
 """
 
 load("@rules_rs//rs:rust_binary.bzl", _rust_binary = "rust_binary")

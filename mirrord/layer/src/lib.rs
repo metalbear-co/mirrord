@@ -5,6 +5,8 @@
 #![warn(clippy::indexing_slicing)]
 #![deny(unused_crate_dependencies)]
 
+//! # mirrord-layer
+//!
 //! Loaded dynamically with your local process.
 //!
 //! Paired with `mirrord-agent`, it makes your local process behave as if it was running in a
@@ -56,6 +58,22 @@
 //! The functions we intercept are controlled via the `mirrord-config` crate, check its
 //! documentation for more details, or
 //! [Configuration](https://metalbear.com/mirrord/docs/reference/configuration/) for usage information.
+//!
+//! ## Adding a new hook
+//!
+//! Introducing a new libc hook (file system, network, etc.) has many edge cases. Follow this flow:
+//!
+//! 1. Start from a concrete user use case (for example, "app needs to read credentials from a
+//!    file") and write a minimal reproducer app (Node or Python are most common).
+//! 2. Trace which libc calls need interception (for example with `strace`) and write a short
+//!    design note covering which calls are hooked, which flags/conditions trigger remote vs. local
+//!    handling, and what local state (such as fd mappings) must be tracked.
+//! 3. Add tests covering:
+//!    - A call forwarded to the agent with a result distinguishable from running locally.
+//!    - Calls that should be bypassed locally, covering each distinct bypass reason (for example a
+//!      relative path and a path configured to stay local; `mirrord-layer-tests` integration tests
+//!      are often the fastest way to cover bypass cases).
+//!    - Relevant configuration mappings (such as file path mappings), when supported.
 
 extern crate alloc;
 extern crate core;

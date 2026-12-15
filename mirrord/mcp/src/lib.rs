@@ -4,6 +4,7 @@
 //! The server speaks MCP over stdio: the agent's harness spawns `mirrord mcp` and exchanges
 //! JSON-RPC messages over its stdin/stdout, so nothing else may ever be written to stdout (logs go
 //! to stderr). It exposes:
+//!
 //! - the tools in [`tools`], answered offline from what is compiled into this binary: the
 //!   [`corpus`] of docs and skills of the checkout it was built from, and the config schemas;
 //! - the `mirrord://info` resource, which gives the version of this mirrord installation;
@@ -12,7 +13,13 @@
 //! - [`INSTRUCTIONS`], which clients hand to the model.
 //!
 //! Usage is reported through [`telemetry`], from [`McpServer`]'s handler methods, so tools do not
-//! report anything themselves.
+//! report anything themselves. Every new tool needs a corresponding variant in
+//! [`telemetry::McpTool`].
+//!
+//! The docs and skills packed into the binary come from `docs/docs` and `skills/skills` at the
+//! repository root (`:corpus` in `BUILD.bazel`, selected by `docs/BUILD.bazel` and
+//! `skills/BUILD.bazel`), so edit them there. The tests in [`corpus`] enforce the checks every
+//! page and skill must pass to ship.
 
 use std::{sync::Once, time::Instant};
 

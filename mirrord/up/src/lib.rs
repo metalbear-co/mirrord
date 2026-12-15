@@ -1,5 +1,22 @@
+//! # mirrord up
+//!
 //! Implementation of the `mirrord up` command, which runs multiple mirrord sessions
-//! from a single configuration file.
+//! from a single `mirrord-up.yaml` configuration file.
+//!
+//! ## Plans and schema
+//!
+//! Every `mirrord-up.yaml` option records the plan it needs using
+//! `#[schemars(extend("x-mirrord-plan" = mirrord_config::plan::Plan::Team))]` (matching
+//! `mirrord-config`); `every_up_option_has_a_plan` in `mirrord-mcp` fails on any option without
+//! one.
+//!
+//! `mirrord-up-schema.json` embeds both this crate's config types and `mirrord-config`'s. After
+//! any change to either crate's types or their doc comments, regenerate it (or
+//! `//mirrord/up:write_schema_test` fails):
+//!
+//! ```text
+//! bazel run //mirrord/up:write_schema
+//! ```
 
 #![warn(clippy::indexing_slicing)]
 #![deny(unused_crate_dependencies)]

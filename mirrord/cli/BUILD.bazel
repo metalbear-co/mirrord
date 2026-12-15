@@ -73,7 +73,7 @@ run_binary(
 )
 
 # Gives the CLI's main thread a 4 MiB stack on Windows, which otherwise gives it 1 MiB. The CLI
-# polls its whole async runtime on that thread (see "Stack Usage" in `AGENTS.md`).
+# polls its whole async runtime on that thread (see "Stack usage" in `mirrord/cli/src/main.rs`).
 MAIN_THREAD_STACK_FLAGS = select({
     "@llvm//constraints/windows/abi:msvc": ["-Clink-arg=/STACK:4194304"],
     "//conditions:default": [],

@@ -1,3 +1,14 @@
+//! # mirrord-agent
+//!
+//! In-cluster agent component of mirrord. Runs in the target pod's context and network namespace
+//! to perform the I/O requested by local layers over `mirrord-protocol`.
+//!
+//! ## Naming convention
+//!
+//! Avoid the word `local` in identifiers and comments in agent code, because it is ambiguous
+//! between the agent/pod side and the user's machine. Name the side explicitly: `agent`, `cluster`,
+//! `pod`, `container`, `layer`, or `user_application`.
+
 #![warn(clippy::indexing_slicing)]
 #![deny(unused_crate_dependencies)]
 #![allow(

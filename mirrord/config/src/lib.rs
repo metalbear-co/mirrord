@@ -2,9 +2,37 @@
 #![deny(unused_crate_dependencies)]
 
 //! <!--${internal}-->
-//! Remember to regenerate `mirrord-schema.json` with `bazel run //mirrord/config:write_schema` if
-//! you make **ANY** changes to this lib, including if you only made documentation changes, or
-//! `//mirrord/config:write_schema_test` fails.
+//! # mirrord-config
+//!
+//! Configuration types and validation used by the CLI and layer to decide which features are
+//! enabled and which target to use.
+//!
+//! ## Plans
+//!
+//! Every option records the plan it needs (`oss`, `team`, or `enterprise`, matching its docs page)
+//! as `x-mirrord-plan` in the schema via [`plan::Plan`]: use `#[config(plan = Team)]` on
+//! `MirrordConfig` fields, or `#[schemars(extend("x-mirrord-plan" = crate::plan::Plan::Team))]`
+//! elsewhere. Nested options inherit the plan, except that every option under `feature` and every
+//! target kind needs its own; tests in `mirrord-mcp` fail on an option without one.
+//!
+//! ## Schemas and user documentation
+//!
+//! Doc comments in this crate are user documentation: they are emitted into `mirrord-schema.json`,
+//! and on each release that changes the schema, the release workflow publishes them as the
+//! configuration reference on this repository's `docs` branch. Mark internal doc comments with
+//! `<!--${internal}-->` to keep them out of the reference. `typos` checks this crate's Rust files
+//! in CI.
+//!
+//! After **any** change to the types or their docs, regenerate `mirrord-schema.json` (or
+//! `//mirrord/config:write_schema_test` fails):
+//!
+//! ```text
+//! bazel run //mirrord/config:write_schema
+//! ```
+//!
+//! The same change can also affect `mirrord-up-schema.json`, which embeds these types (see
+//! `mirrord-up`). `schema_file_text` sorts every object's keys because Bazel builds `serde_json`
+//! with `preserve_order`, which would otherwise emit properties in field declaration order.
 pub mod agent;
 pub mod ci;
 pub mod config;

@@ -1,9 +1,29 @@
 {
   "files": [
     {
+      "path": "docs/README.md",
+      "description": "Documentation publishing, page structure, multi-page update rules, and style conventions.",
+      "scope": ["docs/**"]
+    },
+    {
       "path": "skills/CONTRIBUTING.md",
-      "description": "Fence tag convention for json and yaml blocks in skills: the tag set, the schema path rule for fragments, and the files exempt from the check.",
+      "description": "Fence tag convention for json and yaml blocks in skills: the tag set, the schema path rule for fragments, plugin versioning, and the files exempt from the check.",
       "scope": ["skills/**"]
+    },
+    {
+      "path": "mirrord/protocol/src/lib.rs",
+      "description": "Bincode wire compatibility rules and independent versioning policy for mirrord-protocol.",
+      "scope": ["mirrord/protocol/**"]
+    },
+    {
+      "path": "mirrord/operator/src/lib.rs",
+      "description": "CRD backwards-compatibility rules, operator feature gating, and finalizer cleanup requirements.",
+      "scope": ["mirrord/operator/**"]
+    },
+    {
+      "path": "mirrord/config/src/lib.rs",
+      "description": "Plan annotation rules, user-facing doc comments, and schema regeneration for mirrord-config.",
+      "scope": ["mirrord/config/**", "mirrord/up/**"]
     }
   ]
 }

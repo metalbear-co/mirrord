@@ -247,6 +247,7 @@
 //! ### `mirrord fix [COMMAND]`
 //!
 //! Detect and fix issues related to mirrord.
+//!
 //! - [`fix::fix_command`]
 //!
 //! > Contains fixes for commonly occuring issues that prevent mirrord from working optimally.
@@ -255,9 +256,27 @@
 //!
 //! Spawns and manage multiple child mirrord sessions, based on a single `mirrord-up.yaml`
 //! configuration file.
+//!
 //! - [`up::up_command`]
 //!
 //! > Think docker compose but for mirrord.
+//!
+//! ## Stack usage
+//!
+//! The CLI polls its entire async runtime on the main thread, and on Windows that thread only gets
+//! the `/STACK` size linked in `mirrord/cli/BUILD.bazel`. Debug builds are hit hardest: a
+//! function's stack frame reserves a slot for every future it constructs before awaiting it, so a
+//! `match` with a large future per arm pays for all of them at once.
+//!
+//! - Annotate any `async fn` with a large future (such as a subcommand or connection step) with
+//!   `#[mirrord_macros::boxed_future]` above `#[tracing::instrument]`. It allocates the future on
+//!   the heap inside its own frame while callers keep writing `f(..).await`. `Box::pin(f(..))` and
+//!   `.boxed()` do not help in debug builds because `f(..)` is still constructed in the caller's
+//!   frame first.
+//! - On a stack overflow, the Windows CLI prints every frame with its size, largest first.
+//!   `bazel test //...` on Windows runs `//mirrord/cli:win_stack_check`, which fails when the CLI
+//!   exceeds its stack budget; run `bazel run //mirrord/cli:win_stack_report` locally to measure
+//!   peak stack and large frames.
 
 #![warn(clippy::indexing_slicing)]
 #![deny(unused_crate_dependencies)]

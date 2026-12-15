@@ -1,29 +1,45 @@
 # mirrord docs
 
-This directory of the mirrord repository contains the source for the [mirrord docs site](https://metalbear.com/mirrord/docs) Documentation tab. It uses [GitBook](https://gitbook.com/) to generate documentation from markdown.
+This directory of the mirrord repository contains the source for the [mirrord docs site](https://metalbear.com/mirrord/docs) Documentation tab, built by [GitBook](https://gitbook.com/) from the Markdown under `docs/`.
 
-> **NOTE** that the mirrord docs' Configuration tab is not built from this directory, but from [the mirrord repository's `docs` branch](https://github.com/metalbear-co/mirrord/tree/docs), which mirrord's release workflow updates.
+> **NOTE** The Configuration tab is generated from doc comments in `mirrord/config/src` (published onto the `docs` branch by the release workflow), and the Changelog tab comes from each product's `CHANGELOG.md`. Fix them there rather than here.
 
-> The Changelog tab also has [a separate repo](https://github.com/metalbear-co/docs-changelog), and is also updated automatically by CI.
-
-### Structure
+## Structure
 
 The root of the GitBook docs is `./docs`, as defined in `.gitbook.yaml`. See [the GitBook docs](https://gitbook.com/docs/getting-started/git-sync/content-configuration) for more info.
 
-### Development
+- When creating a new page, update `./docs/SUMMARY.md`. New folders should have a `README.md` overview page.
+- A page's label in `docs/SUMMARY.md` is its title, and an optional quoted title after the path is its sidebar text. GitBook ignores `title` front matter, but `mirrord mcp` shows it, so keep it equal to the label.
+- `description` front matter is the meta description and subtitle: one sentence on what the page is for, in 200
+  characters or fewer (GitBook cuts a longer description at 200 characters, in the middle of a word).
+- Open the body with a `# Title` line matching the label; without it, GitBook renders `##` as `<h3>`. Do not skip heading levels.
+- A moved or renamed page gets a redirect in `.gitbook.yaml`. Point it at an existing page, never at another redirect.
 
-GitBook syncs this directory on the mirrord repository's `main` branch, so a merged change reaches the site once GitBook imports it, while `mirrord mcp` gets it with the next mirrord release. A pull request into `main` from a branch of the mirrord repository gets a preview, linked from its `GitBook (./docs) - metalbear.com/mirrord/docs/` status, and a pull request from a fork gets none. `AGENTS.md` says what to do when GitBook fails to import a change.
+## Plan tags and linting
 
-Changes to **content and basic structure** can be made in this directory. Other changes, such as a space's settings, must be made via the [GitBook platform](https://app.gitbook.com), because GitBook doesn't store them in this directory. To do so, you will need access to the MetalBear organisation.
+Every feature page under `docs/using-mirrord`, `docs/sharing-the-cluster`, and `docs/use-cases` must list at least one of `oss`, `team`, or `enterprise` in its `tags` front matter, alongside `alpha` or `beta` where relevant. `mirrord mcp` reads these tags to tell users which plan a feature needs. Run `bazel run //:lint -- docs-plan-tags` (or `python3 .github/scripts/check_plan_tags.py` from this directory) to verify.
 
-When **changing the structure** of the docs, like creating a new page, you must update `./docs/SUMMARY.md` to reflect this. New folders should have a `README.md` as their overview page.
+## Publishing and previews
 
-**Every feature page needs a plan tag.** Pages under `docs/using-mirrord`, `docs/sharing-the-cluster` and `docs/use-cases` must list at least one of `oss`, `team` or `enterprise` in their `tags` frontmatter, alongside `alpha` or `beta` where relevant. `mirrord mcp` reads these tags to tell users which plan a feature needs. The `docs-plan-tags` check of the mirrord repository's `bazel run //:lint`, which CI runs on every PR, runs `.github/scripts/check_plan_tags.py` and fails on any page in those directories without one, so a new page cannot ship untagged.
+GitBook syncs `docs/` on `main` (and the Guides space syncs root `guides/` the same way). A merged change goes live once GitBook imports its merge commit, while `mirrord mcp` gets it with the next mirrord release. Because pages go live before a release ships, a page for an unreleased change (including operator features) must name the versions expected to ship it.
 
-### Diagrams
+There is no local site build; a pull request into `main` from a branch of this repository gets a `GitBook (./docs) - metalbear.com/mirrord/docs/` preview status (visible to GitBook account holders; fork PRs get no preview). Space settings live in the [GitBook platform](https://app.gitbook.com). GitBook cannot push directly to `main`, so always make content changes here rather than in the GitBook editor.
 
-All diagrams use one style. Read [DIAGRAMS.md](DIAGRAMS.md) before you add or change a diagram.
+GitBook reports imports as two commit statuses: `GitBook (./docs)` and `GitBook (./docs) - metalbear.com/mirrord/docs/` (and the `guides` equivalents). No CI job waits for them. If an import fails, trigger a resync from the space's Git Sync settings in GitBook, or merge a subsequent commit changing `docs/` (or `guides/`), which re-imports all content. To take a page off the site, merge a revert of its PR. If GitBook cannot sync `main`, point the space's Git Sync back at `docs-published` or `guides-published` (no project directory, GitHub -> GitBook initial sync direction).
 
-### GitBook
+## Changes That Reach Several Pages
 
-Each tab on the docs site corresponds to a GitBook "space". Adding a space is done through GitBook, and GitHub sync must be set up to sync changes between the space's repo and the website. Note that changes made in GitBook may be live. GitBook can't push to the mirrord repository's `main`, which only takes pull requests, so a change request merged in the GitBook editor doesn't reach `main` directly. The export fails, or GitBook opens a pull request for it, and the next import from `main` replaces the edit on the site. Make page changes here.
+A change in behavior can make pages false that it does not touch: search `docs/` for the config field, flag, or Helm value it alters, and fix every page that describes it.
+
+A new database engine or queue service goes into every list of its siblings, including a row in `docs/reference/feature-matrix.md` and the lists in `docs/sharing-the-cluster/queue-splitting.md`. Some lists name only a few siblings, so search for several (`grep -rliE 'MariaDB|ClickHouse|Spanner' docs`, `grep -rliE 'RabbitMQ|BullMQ|Temporal' docs`). An engine with a default branch image also gets a row in the default images table in `docs/managing-mirrord/operator.md`.
+
+## Diagrams and style
+
+All diagrams use one style — read [DIAGRAMS.md](DIAGRAMS.md) before adding or changing one.
+
+Readers are engineers scanning for an answer. Write terse and factual prose:
+
+- Change as little as possible. Tighten or correct a sentence before adding one, and leave a sentence alone once it is true.
+- State the behavior without rationale asides or consequences that already follow from the page.
+- Mirror the closest sibling page: its sections, their order, and its hints.
+- Use plain English, American spelling, and Oxford commas.

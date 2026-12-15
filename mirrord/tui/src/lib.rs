@@ -1,9 +1,18 @@
-//! Terminal UI for mirrord.
+//! # Terminal UI for mirrord
 //!
 //! [`run`] takes over the terminal and returns once the user quits. It is what both the standalone
 //! `mirrord-tui` binary and the CLI's `mirrord tui` subcommand call, so everything it touches is
 //! restored on the way out - the interface may be one command in a longer-lived process, not the
 //! only thing that process ever does.
+//!
+//! ## Keeping `SPEC.md` in sync
+//!
+//! `SPEC.md` is the source of truth for what the TUI currently does. Whenever a change alters
+//! user-observable behavior (screens, tabs, key bindings, layout, colors, status bar, connection
+//! error dialog, startup/logging behavior, or how it connects to the cluster), update `SPEC.md` in
+//! the same change to describe the new current state (not the diff, and not planned behavior).
+//! Pure refactors, formatting, comments, and renames with no observable effect do not need a spec
+//! update; when unsure, err on the side of updating `SPEC.md`.
 
 use std::{io::stdout, sync::Arc};
 

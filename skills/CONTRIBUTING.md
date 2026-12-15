@@ -79,4 +79,8 @@ A pull request that changes `skills/` or `.claude-plugin/`, the files that Claud
 
 Keep the version in `plugin.json` only. Don't set `version` in the plugin's entry in `.claude-plugin/marketplace.json`: [Claude Code's plugin marketplace docs](https://code.claude.com/docs/en/plugins/host-marketplace#release-a-new-version) say not to set it in both files, because `plugin.json` wins and the entry's copy is ignored. Leave `.codex-plugin/plugin.json` and `.cursor-plugin/plugin.json` at their own versions: nothing shows that Codex or Cursor cache a plugin by version.
 
+## Docs sync
+
+`.github/docs-sync-prompt.md` is the prompt for the root `.github/workflows/docs-sync.yaml`, which runs Claude weekly to update `skills/` for docs changes merged since the commit in `.github/docs-sync-sha` and opens a pull request from `auto/docs-sync`. The prompt repeats the fence tag rules and the exempt files list above, so update it when either changes. It leaves `.claude-plugin/plugin.json` alone because the workflow raises the plugin version itself. Leave `.github/docs-sync-sha` to that workflow, and edit it by hand only when a run fails because the recorded commit is missing from `main` (see "Syncing the skills with the docs" in the root `CONTRIBUTING.md`).
+
 When the version check fails in the merge queue after the pull request passed, another pull request that changes the plugin took the same or a higher version first: it either merged or is ahead in the queue. Raise the version above the one that the error names, which is the base's. Once the other pull request has merged, merge `main` into the branch first, so that the branch has its version.
