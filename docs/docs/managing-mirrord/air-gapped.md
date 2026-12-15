@@ -28,7 +28,7 @@ A certificate is enough for a single cluster. Use the License Server when you ru
 | **Where the license lives** | A `license.pem` secret in each cluster | Your License Server, which every Operator connects to |
 | **Seats** | Each cluster's Operator counts seats on its own | Counted centrally, across clusters |
 | **Dashboard** | None | [License Server dashboard](dashboard/license-server.md) |
-| **If it's unreachable** | Nothing to reach | Operators refuse new sessions after their hourly license check fails |
+| **If it's unreachable** | Nothing to reach | From Operator `3.246.0`, Operators refuse new sessions [24 hours](licensing.md#when-the-license-backend-is-unreachable) after their hourly license check first fails. Older Operators refuse them right after it fails |
 
 ## Copy the chart and images
 
