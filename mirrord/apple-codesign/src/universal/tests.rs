@@ -31,13 +31,20 @@ fn roundtrips_universal_binary() {
 
 #[test]
 fn plan_layout_falls_back_to_fat64_when_slice_end_crosses_4gib() {
-    // A slice starting below u32::MAX whose end exceeds u32::MAX must trigger FAT64 fallback.
-    let small = [0u8; 32];
-    let near_4gib_header_end = u64::from(u32::MAX) - 15;
-    let (_, total_size) = plan_layout(
-        &[(macho::CPU_TYPE_ARM64, 0, small.as_slice())],
-        near_4gib_header_end,
-    )
-    .unwrap();
-    assert!(u32::try_from(total_size).is_err());
+    // Place the slice start at the last 16 KiB-aligned offset below 4 GiB so the start fits in
+    // `u32`, while a slice longer than `ALIGN_BYTES` pushes the end past `u32::MAX` and triggers
+    // `FAT_MAGIC_64` selection.
+    let last_aligned_u32 = (1u64 << 32) - ALIGN_BYTES;
+    let slice = vec![0u8; (ALIGN_BYTES as usize) + 1];
+    let slices = [(macho::CPU_TYPE_ARM64, 0, slice.as_slice())];
+
+    let (records32, total_size32) = plan_layout(&slices, last_aligned_u32).unwrap();
+    assert!(u32::try_from(records32[0].offset).is_ok());
+    assert!(u32::try_from(total_size32).is_err());
+
+    let (is_fat64, records, total_size) =
+        select_layout(&slices, last_aligned_u32, last_aligned_u32).unwrap();
+    assert!(is_fat64);
+    assert_eq!(records[0].offset, last_aligned_u32);
+    assert_eq!(total_size, last_aligned_u32 + slice.len() as u64);
 }

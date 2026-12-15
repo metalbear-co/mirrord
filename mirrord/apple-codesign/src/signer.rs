@@ -66,7 +66,7 @@ impl SigningSettings {
     }
 
     /// Sets the entitlements from an XML plist string, replacing any existing entitlements on the
-    /// binary. When unset, existing entitlements on the binary are preserved.
+    /// binary. When unset, existing XML entitlements on the binary are preserved.
     pub fn set_entitlements_xml(&mut self, xml: impl AsRef<str>) -> Result<()> {
         let value = plist::Value::from_reader_xml(xml.as_ref().as_bytes())?;
         self.entitlements = Some(value);
@@ -74,7 +74,8 @@ impl SigningSettings {
     }
 
     /// Sets the entitlements directly from a parsed [`plist::Value`], replacing any existing
-    /// entitlements on the binary. When unset, existing entitlements on the binary are preserved.
+    /// entitlements on the binary. When unset, existing XML entitlements on the binary are
+    /// preserved.
     pub fn set_entitlements_plist(&mut self, value: plist::Value) {
         self.entitlements = Some(value);
     }

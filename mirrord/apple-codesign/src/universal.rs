@@ -39,15 +39,8 @@ pub(crate) fn write_universal_macho_slices<T: AsRef<[u8]>>(
     let fat64_header_end =
         (size_of::<macho::FatHeader>() + slices.len() * size_of::<macho::FatArch64>()) as u64;
 
-    // Because slice offsets increase monotonically, checking `total_size` against `u32::MAX`
-    // guarantees every slice offset, size, and end offset fits in 32 bits.
-    let (records, total_size) = plan_layout(slices, fat32_header_end)?;
-    let (is_fat64, records, total_size) = if u32::try_from(total_size).is_ok() {
-        (false, records, total_size)
-    } else {
-        let (records, total_size) = plan_layout(slices, fat64_header_end)?;
-        (true, records, total_size)
-    };
+    let (is_fat64, records, total_size) =
+        select_layout(slices, fat32_header_end, fat64_header_end)?;
 
     let total_usize = usize::try_from(total_size)
         .map_err(|_| AppleCodesignError::UniversalOverflow("total size exceeds usize"))?;
@@ -105,6 +98,22 @@ struct SliceRecord<'a> {
     size: u64,
     pad: usize,
     data: &'a [u8],
+}
+
+fn select_layout<'a, T: AsRef<[u8]>>(
+    slices: &'a [(u32, u32, T)],
+    fat32_header_end: u64,
+    fat64_header_end: u64,
+) -> Result<(bool, Vec<SliceRecord<'a>>, u64)> {
+    // Because slice offsets increase monotonically, checking `total_size` against `u32::MAX`
+    // guarantees every slice offset, size, and end offset fits in 32 bits.
+    let (records, total_size) = plan_layout(slices, fat32_header_end)?;
+    if u32::try_from(total_size).is_ok() {
+        Ok((false, records, total_size))
+    } else {
+        let (records, total_size) = plan_layout(slices, fat64_header_end)?;
+        Ok((true, records, total_size))
+    }
 }
 
 fn plan_layout<'a, T: AsRef<[u8]>>(

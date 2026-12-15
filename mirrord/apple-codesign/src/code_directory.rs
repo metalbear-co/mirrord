@@ -66,7 +66,91 @@ pub struct CodeDirectoryBlob<'a> {
     pub(crate) ident: Cow<'a, str>,
     /// Flat concatenation of all `n_code_slots` page digests (`n_code_slots * digest_size` bytes).
     pub(crate) code_digests: Cow<'a, [u8]>,
-    pub(crate) special_digests: Vec<(CodeSigningSlot, Cow<'a, [u8]>)>,
+    pub(crate) special_digests: SpecialDigests<'a>,
+}
+
+/// Storage for `CS_CodeDirectory` special-slot digests.
+///
+/// Parsed blobs borrow the raw special-slot table directly with zero allocations and look up
+/// individual slots in O(1); newly constructed code directories accumulate a sparse owned list.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum SpecialDigests<'a> {
+    Borrowed {
+        raw: &'a [u8],
+        n_special_slots: u32,
+        digest_size: u8,
+    },
+    Owned(Vec<(CodeSigningSlot, Cow<'a, [u8]>)>),
+}
+
+impl Default for SpecialDigests<'_> {
+    fn default() -> Self {
+        Self::Owned(Vec::new())
+    }
+}
+
+impl<'a> SpecialDigests<'a> {
+    fn get(&self, slot: CodeSigningSlot) -> Option<&[u8]> {
+        match self {
+            Self::Borrowed {
+                raw,
+                n_special_slots,
+                digest_size,
+            } => {
+                let stride = usize::from(*digest_size);
+                if slot.0 == 0 || slot.0 > *n_special_slots || stride == 0 {
+                    return None;
+                }
+                let start = (*n_special_slots - slot.0) as usize * stride;
+                let end = start.checked_add(stride)?;
+                raw.get(start..end)
+                    .filter(|digest| digest.iter().any(|&b| b != 0))
+            }
+            Self::Owned(entries) => entries
+                .iter()
+                .find(|(s, _)| *s == slot)
+                .map(|(_, digest)| digest.as_ref()),
+        }
+    }
+
+    fn highest_slot(&self) -> u32 {
+        match self {
+            Self::Borrowed {
+                n_special_slots, ..
+            } => *n_special_slots,
+            Self::Owned(entries) => entries.iter().map(|(slot, _)| slot.0).max().unwrap_or(0),
+        }
+    }
+
+    fn insert(&mut self, slot: CodeSigningSlot, digest: Cow<'a, [u8]>) {
+        if let Self::Borrowed {
+            raw,
+            n_special_slots,
+            digest_size,
+        } = *self
+        {
+            let mut entries = Vec::new();
+            if n_special_slots > 0 && digest_size > 0 {
+                for (i, h) in raw.chunks_exact(usize::from(digest_size)).enumerate() {
+                    if h.iter().any(|&b| b != 0) {
+                        entries.push((
+                            CodeSigningSlot(n_special_slots - i as u32),
+                            Cow::Borrowed(h),
+                        ));
+                    }
+                }
+            }
+            *self = Self::Owned(entries);
+        }
+
+        if let Self::Owned(entries) = self {
+            if let Some((_, existing)) = entries.iter_mut().find(|(s, _)| *s == slot) {
+                *existing = digest;
+            } else {
+                entries.push((slot, digest));
+            }
+        }
+    }
 }
 
 impl<'a> CodeDirectoryBlob<'a> {
@@ -160,17 +244,11 @@ impl<'a> CodeDirectoryBlob<'a> {
             n_special_slots as usize,
             digest_size as usize,
         )?;
-        let mut special_digests = Vec::new();
-        if n_special_slots > 0 {
-            for (i, h) in special_raw.chunks_exact(digest_size as usize).enumerate() {
-                if h.iter().any(|&b| b != 0) {
-                    special_digests.push((
-                        CodeSigningSlot(n_special_slots - i as u32),
-                        Cow::Borrowed(h),
-                    ));
-                }
-            }
-        }
+        let special_digests = SpecialDigests::Borrowed {
+            raw: special_raw,
+            n_special_slots,
+            digest_size,
+        };
 
         Ok(Self {
             flags,
@@ -314,31 +392,19 @@ impl<'a> CodeDirectoryBlob<'a> {
             ));
         }
 
-        if let Some((_, existing)) = self.special_digests.iter_mut().find(|(s, _)| *s == slot) {
-            *existing = digest;
-        } else {
-            self.special_digests.push((slot, digest));
-        }
+        self.special_digests.insert(slot, digest);
         Ok(())
     }
 
     /// Returns the recorded digest for `slot`, if present.
     pub(crate) fn special_digest(&self, slot: CodeSigningSlot) -> Option<&[u8]> {
-        self.special_digests
-            .iter()
-            .find(|(s, _)| *s == slot)
-            .map(|(_, digest)| digest.as_ref())
+        self.special_digests.get(slot)
     }
 
     fn wire_layout(&self, n_code_slots: usize) -> Result<CodeDirectoryLayout> {
         let header_len = header_len_for_version(self.version)?;
         let digest_size = self.digest_type.digest_len()?;
-        let highest_slot = self
-            .special_digests
-            .iter()
-            .map(|(slot, _)| slot.0)
-            .max()
-            .unwrap_or(0);
+        let highest_slot = self.special_digests.highest_slot();
 
         let ident_offset = u32::try_from(header_len).map_err(|_| {
             AppleCodesignError::MalformedSignature("code directory offset exceeds u32")
