@@ -16,22 +16,24 @@ use std::{
 };
 
 use http::StatusCode;
+use mirrord_analytics::{Analytics, CollectAnalytics, SanitizedString};
 use mirrord_config::target::Target;
 use mirrord_operator::{
     client::{
         MaybeClientCert, OperatorApi,
         error::OperatorApiError,
         preview_sync::{
-            PackedEntry, PreviewSyncConnection, PreviewSyncError, RuleSources, SyncEvent,
-            TreeListing, UpgradedConnection, pack_changes,
+            PackedEntry, PreviewSyncConnection, PreviewSyncError as PreviewSyncConnectionError,
+            RuleSources, SyncEvent, TreeListing, UpgradedConnection, pack_changes,
         },
     },
     crd::preview::{
         PreviewSyncConfig, PreviewSyncEntry, PreviewSyncPrepare, PreviewSyncRestart, PreviewSyncRun,
     },
     sync::{
-        AppReport, ManifestPath, PrepareReport, PrepareState, PushMode, RejectReason, SidecarState,
-        SupervisorReport, UnpairReason, rules::IgnoreRules,
+        AppReport, ManifestPath, PrepareReport, PrepareState, PushMode, RejectReason,
+        RejectReasonDiscriminants, SidecarState, SupervisorReport, UnpairReason,
+        rules::IgnoreRules,
     },
 };
 use mirrord_progress::{Progress, ProgressTracker};
@@ -46,7 +48,9 @@ use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::{Notify, watch},
 };
+use uuid::Uuid;
 
+use super::error::{PreviewSyncError, failure_reason};
 use crate::error::{CliError, CliResult};
 
 // `mirrord preview sync` refuses to run on Windows, so its tests only run elsewhere.
@@ -86,31 +90,31 @@ impl ServiceSync {
         // every script, and the translated `triggered_by` globs would hold `\`, which the pod
         // doesn't read as a separator.
         if cfg!(windows) {
-            return Err(CliError::PreviewSyncOnWindows);
+            return Err(PreviewSyncError::OnWindows.into());
         }
 
         // A session that starts idle has no pod to push into, and the pod that the first request
         // wakes would wait for a push that nobody sends.
         let preview = &service.config.feature.preview;
         if preview.idle.start_idle {
-            return Err(CliError::PreviewSyncStartIdle);
+            return Err(PreviewSyncError::StartIdle.into());
         }
 
         // Only one pod at a time can write the code volume.
         if preview.replicas != 1 {
-            return Err(CliError::PreviewSyncReplicas(preview.replicas));
+            return Err(PreviewSyncError::Replicas(preview.replicas).into());
         }
         // `common.preview.autoscale` speaks for every service, so a sync service drops it (see
         // `prepare_service`); only the service's own setting is a conflict the user has to fix.
         if preview.autoscale_range().is_some()
             && service.autoscale_origin == Some(AutoscaleOrigin::Service)
         {
-            return Err(CliError::PreviewSyncAutoscale);
+            return Err(PreviewSyncError::Autoscale.into());
         }
 
         // A CronJob creates its pods on a schedule, after the CLI has pushed.
         if matches!(service.config.target.path, Some(Target::CronJob(_))) {
-            return Err(CliError::PreviewSyncCronJobTarget);
+            return Err(PreviewSyncError::CronJobTarget.into());
         }
 
         let prepare = match &sync.prepare {
@@ -125,7 +129,7 @@ impl ServiceSync {
                     .iter()
                     .map(|glob| {
                         container_glob(glob, &sync.files).ok_or_else(|| {
-                            CliError::PreviewSyncTriggeredByOutsideLocal(glob.clone())
+                            CliError::from(PreviewSyncError::TriggeredByOutsideLocal(glob.clone()))
                         })
                     })
                     .collect::<CliResult<_>>()?;
@@ -260,6 +264,68 @@ pub(super) struct SyncActivity {
     /// the latest thing the operator answered, so that a start that times out says why. A
     /// connection the operator takes, or a failure of another kind, clears it.
     pub(super) not_ready: Option<String>,
+
+    /// Pushes acknowledged by the sidecar, including the initial push.
+    pub(super) applied_pushes: u64,
+
+    /// Failed attempts by reason, including attempts that the driver retries.
+    pub(super) push_failures: BTreeMap<&'static str, u32>,
+}
+
+#[derive(Default)]
+pub(super) struct ServiceAnalytics {
+    pub(super) preview_key_identifier: Option<SanitizedString>,
+    pub(super) preview_id: Option<Uuid>,
+    pub(super) reused: Option<bool>,
+    pub(super) start_failure: Option<&'static str>,
+    pub(super) watch_failure: Option<&'static str>,
+    /// SyncDriver --sync activity, push counts and failures--> preview_up telemetry.
+    pub(super) activity_rx: Option<watch::Receiver<SyncActivity>>,
+}
+
+impl ServiceAnalytics {
+    pub(super) fn push_count(&self) -> u64 {
+        self.activity_rx
+            .as_ref()
+            .map_or(0, |activity| activity.borrow().applied_pushes)
+    }
+}
+
+impl CollectAnalytics for &ServiceAnalytics {
+    fn collect_analytics(&self, analytics: &mut Analytics) {
+        if let Some(identifier) = &self.preview_key_identifier {
+            analytics.add("preview_key_identifier", identifier.clone());
+        }
+        if let Some(id) = self.preview_id {
+            analytics.add("preview_id", id);
+        }
+        if let Some(reused) = self.reused {
+            analytics.add("reused", reused);
+        }
+        if let Some(reason) = self.start_failure {
+            analytics.add(
+                "start_failure_reason",
+                SanitizedString::new_plaintext(reason),
+            );
+        }
+        if let Some(reason) = self.watch_failure {
+            analytics.add(
+                "watch_failure_reason",
+                SanitizedString::new_plaintext(reason),
+            );
+        }
+        if let Some(activity_rx) = &self.activity_rx {
+            let activity = activity_rx.borrow();
+            analytics.add("push_count", activity.applied_pushes);
+            if !activity.push_failures.is_empty() {
+                let mut failures = Analytics::default();
+                for (reason, count) in &activity.push_failures {
+                    failures.add(reason, *count);
+                }
+                analytics.add("push_failures", failures);
+            }
+        }
+    }
 }
 
 /// Opens a sync connection of the session, as many times as the sync needs one. A failure says
@@ -317,10 +383,6 @@ pub(super) struct SyncDriver<S> {
     /// still hold when this one takes over.
     next_push_id: u64,
 
-    /// How many pushes the sidecar applied, so that the one retry becomes available again after
-    /// one.
-    applied_pushes: u64,
-
     pairing: Pairing,
 
     /// The generation that the volume holds after this CLI's last push, which an incremental
@@ -342,6 +404,13 @@ pub(super) struct SyncDriver<S> {
 
     /// Whether the CLI is busy with a push, from the listing of its trees to the sidecar's answer.
     pushing: bool,
+
+    /// Last generation in the current pairing whose supervisor `PrepareState::Failed` report has
+    /// already been counted in `push_failures`, so repeated supervisor reports don't double-count.
+    recorded_prepare_failure: Option<u64>,
+
+    /// wait_until_started --signal to hold the connection without pushing or reconnecting--> SyncDriver.
+    hold_rx: Option<watch::Receiver<bool>>,
 }
 
 /// Whether the operator pairs the connection with the preview pod's sidecar, so that the CLI can
@@ -397,17 +466,17 @@ pub(super) enum Stop {
     Fatal(Box<CliError>),
 }
 
-impl From<PreviewSyncError> for Stop {
-    fn from(error: PreviewSyncError) -> Self {
+impl From<PreviewSyncConnectionError> for Stop {
+    fn from(error: PreviewSyncConnectionError) -> Self {
         match error {
-            PreviewSyncError::WebSocket(_) | PreviewSyncError::Closed => {
+            PreviewSyncConnectionError::WebSocket(_) | PreviewSyncConnectionError::Closed => {
                 Stop::Disconnected(Box::new(error.into()))
             }
-            PreviewSyncError::Rejected(RejectReason::Io(_) | RejectReason::NotReady) => {
+            PreviewSyncConnectionError::Rejected(RejectReason::Io(_) | RejectReason::NotReady) => {
                 Stop::Transient(Box::new(error.into()))
             }
-            PreviewSyncError::Unpaired(UnpairReason::Replaced) => {
-                Stop::Fatal(Box::new(CliError::PreviewSyncReplaced))
+            PreviewSyncConnectionError::Unpaired(UnpairReason::Replaced) => {
+                Stop::Fatal(Box::new(CliError::from(PreviewSyncError::Replaced)))
             }
             error => Stop::Fatal(Box::new(error.into())),
         }
@@ -528,7 +597,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             progress,
             handled_by,
             next_push_id: rand::random(),
-            applied_pushes: 0,
             pairing: Pairing::Waiting,
             generation: None,
             sources: None,
@@ -537,13 +605,28 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             sidecar: None,
             supervisor: SupervisorReport::default(),
             pushing: false,
+            recorded_prepare_failure: None,
+            hold_rx: None,
         };
 
         Ok((driver, activity_rx))
     }
 
+    /// Once `hold_rx` becomes `true`, keep the current websocket open without sending further
+    /// pushes or reconnecting if it drops.
+    pub(super) fn with_hold(mut self, hold_rx: watch::Receiver<bool>) -> Self {
+        self.hold_rx = Some(hold_rx);
+        self
+    }
+
+    fn is_held(&self) -> bool {
+        self.hold_rx
+            .as_ref()
+            .is_some_and(|hold_rx| *hold_rx.borrow())
+    }
+
     /// Syncs until the sync fails, or until another CLI takes it over, which fails it with
-    /// [`CliError::PreviewSyncReplaced`], and returns the error. It never ends on its own: the
+    /// [`PreviewSyncError::Replaced`], and returns the error. It never ends on its own: the
     /// caller drops it once it no longer needs the sync, such as when the session is ready and the
     /// run has no `--watch`.
     pub(super) async fn run(mut self) -> CliError {
@@ -551,7 +634,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
         let mut reconnect_delay = RECONNECT_DELAY;
 
         loop {
-            let applied_before = self.applied_pushes;
+            if self.is_held() {
+                std::future::pending::<()>().await;
+            }
+            let applied_before = self.activity.borrow().applied_pushes;
             let connected = (self.connect)().await;
             // A connection the operator takes, or a failure of another kind, ends the wait for the
             // operator, so a start that times out later doesn't name an answer that no longer
@@ -565,6 +651,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                 Err(stop) => stop,
             };
 
+            if self.is_held() {
+                std::future::pending::<()>().await;
+            }
+
             // What the connection reported about the preview pod may no longer hold, such as an
             // `prepare` that ran, which would keep the creation timeout stopped while the CLI
             // can't hear of its end.
@@ -573,7 +663,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             self.pushing = false;
             self.publish(false);
 
-            if self.applied_pushes > applied_before {
+            if self.activity.borrow().applied_pushes > applied_before {
                 may_retry = true;
                 reconnect_delay = RECONNECT_DELAY;
             }
@@ -637,10 +727,31 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
     async fn serve(&mut self, mut connection: PreviewSyncConnection<S>) -> Stop {
         let mut pending = Changes::default();
         self.pairing = Pairing::Waiting;
+        self.recorded_prepare_failure = None;
         self.activity
             .send_if_modified(|activity| activity.first_push.take().is_some());
 
         loop {
+            if self.is_held() {
+                // Keep polling the websocket so protocol pings are answered while the run finishes,
+                // without pushing on subsequent pairings or reconnecting on close.
+                while connection.next_event().await.is_ok() {}
+                return Stop::Disconnected(Box::new(CliError::from(
+                    PreviewSyncConnectionError::Closed,
+                )));
+            }
+
+            let held = async {
+                match &mut self.hold_rx {
+                    Some(hold_rx) => {
+                        if hold_rx.wait_for(|&held| held).await.is_ok() {
+                            return;
+                        }
+                        std::future::pending().await
+                    }
+                    None => std::future::pending().await,
+                }
+            };
             let batch = async {
                 match &mut self.watcher {
                     Some(watcher) => watcher.next_batch().await,
@@ -649,6 +760,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             };
 
             let result = tokio::select! {
+                biased;
+                _ = held => continue,
                 event = connection.next_event() => match event {
                     Ok(SyncEvent::Paired { .. }) => {
                         self.pairing = Pairing::Paired;
@@ -656,7 +769,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                         self.push_full(&mut connection, None).await
                     }
                     Ok(SyncEvent::Unpaired(UnpairReason::Replaced)) => {
-                        return Stop::Fatal(Box::new(CliError::PreviewSyncReplaced));
+                        return Stop::Fatal(Box::new(CliError::from(PreviewSyncError::Replaced)));
                     }
                     Ok(SyncEvent::Unpaired(reason)) => {
                         self.unpaired(reason);
@@ -706,6 +819,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
     ) -> Result<(), Stop> {
         self.set_pushing(true);
         let result = self.full_push(connection, pending).await;
+        if let Err(Stop::Fatal(error) | Stop::Transient(error) | Stop::Disconnected(error)) =
+            &result
+        {
+            self.record_push_failure(failure_reason(error));
+        }
         self.set_pushing(false);
         result
     }
@@ -740,7 +858,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             .await;
         let mut wanted = match wanted {
             Ok(wanted) => wanted,
-            Err(PreviewSyncError::Unpaired(reason)) if reason != UnpairReason::Replaced => {
+            Err(error @ PreviewSyncConnectionError::Unpaired(reason))
+                if reason != UnpairReason::Replaced =>
+            {
+                self.record_push_failure((&error).into());
                 self.unpaired(reason);
                 return Ok(());
             }
@@ -759,9 +880,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                         let wanted = wanted.remove(&(index as u32)).unwrap_or_default();
                         listing
                             .pack_wanted(index as u32, &entry.local, &wanted)
-                            .map_err(|error| CliError::PreviewSyncReadFailed {
-                                path: entry.local.clone(),
-                                error,
+                            .map_err(|error| {
+                                CliError::from(PreviewSyncError::ReadFailed {
+                                    path: entry.local.clone(),
+                                    error,
+                                })
                             })
                     })
                     .collect::<Result<Vec<_>, _>>()
@@ -788,7 +911,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                 Ok(())
             }
             // A full push builds on no generation.
-            Pushed::StaleBase => Err(PreviewSyncError::Rejected(RejectReason::StaleBase).into()),
+            Pushed::StaleBase => {
+                Err(PreviewSyncConnectionError::Rejected(RejectReason::StaleBase).into())
+            }
         }
     }
 
@@ -801,6 +926,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
     ) -> Result<(), Stop> {
         match pending {
             Some(pending) => {
+                self.record_push_failure(failure_reason(&error));
                 self.progress.warning(&with_causes(&error));
                 pending.full = true;
                 Ok(())
@@ -821,6 +947,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
     ) -> Result<(), Stop> {
         self.set_pushing(true);
         let result = self.changes_push(connection, changes, pending).await;
+        if let Err(Stop::Fatal(error) | Stop::Transient(error) | Stop::Disconnected(error)) =
+            &result
+        {
+            self.record_push_failure(failure_reason(error));
+        }
         self.set_pushing(false);
         result
     }
@@ -847,6 +978,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             // A change touched the rules.
             Ok(None) => return self.full_push(connection, Some(pending)).await,
             Err(error) => {
+                self.record_push_failure(failure_reason(&error));
                 self.progress.warning(&with_causes(&error));
                 pending.full = true;
                 return Ok(());
@@ -861,7 +993,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
         let mode = PushMode::Incremental { base_generation };
         match self.send_push(connection, push_id, mode, packed).await? {
             Pushed::Applied(_) => Ok(()),
-            Pushed::StaleBase => self.full_push(connection, Some(pending)).await,
+            Pushed::StaleBase => {
+                self.record_push_failure(RejectReasonDiscriminants::StaleBase.into());
+                self.full_push(connection, Some(pending)).await
+            }
             Pushed::Unpaired(reason) => {
                 self.unpaired(reason);
                 Ok(())
@@ -882,7 +1017,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             (watcher, result)
         })
         .await
-        .map_err(|error| Stop::Fatal(Box::new(CliError::PreviewSyncFailed(Box::new(error)))))?;
+        .map_err(|error| Stop::Fatal(Box::new(PreviewSyncError::TaskFailed(error).into())))?;
 
         if let (Some(tree_watcher), Some(watcher)) = (&mut self.watcher, watcher) {
             tree_watcher.put_back(watcher);
@@ -918,16 +1053,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
         // Without a supervisor, the applied generation is what `publish` reports as handled.
         if let Ok(generation) = &result {
             self.generation = Some(*generation);
-            self.applied_pushes += 1;
+            self.activity
+                .send_modify(|activity| activity.applied_pushes += 1);
         }
         self.publish(result.is_ok());
 
         let generation = match result {
             Ok(generation) => generation,
-            Err(PreviewSyncError::Rejected(RejectReason::StaleBase)) => {
+            Err(PreviewSyncConnectionError::Rejected(RejectReason::StaleBase)) => {
                 return Ok(Pushed::StaleBase);
             }
-            Err(PreviewSyncError::Unpaired(reason)) if reason != UnpairReason::Replaced => {
+            Err(error @ PreviewSyncConnectionError::Unpaired(reason))
+                if reason != UnpairReason::Replaced =>
+            {
+                self.record_push_failure((&error).into());
                 return Ok(Pushed::Unpaired(reason));
             }
             Err(error) => return Err(error.into()),
@@ -937,6 +1076,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             .info(&format!("synced the local code (generation {generation})"));
 
         Ok(Pushed::Applied(generation))
+    }
+
+    fn record_push_failure(&self, reason: &'static str) {
+        self.activity.send_modify(|activity| {
+            let count = activity.push_failures.entry(reason).or_default();
+            *count = count.saturating_add(1);
+        });
     }
 
     /// Waits for the next `Paired` after the operator unpaired the connection for `reason`.
@@ -949,6 +1095,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             _ => Pairing::Waiting,
         };
         self.supervisor = SupervisorReport::default();
+        self.recorded_prepare_failure = None;
         self.activity
             .send_modify(|activity| activity.first_push = None);
         self.publish(false);
@@ -992,6 +1139,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                     || report.app.state != self.supervisor.app.state
                     || report.handled != self.supervisor.handled;
                 self.supervisor = report.clone();
+                if report.prepare.state == PrepareState::Failed
+                    && let Some(handled) = report.handled
+                    && self
+                        .activity
+                        .borrow()
+                        .first_push
+                        .is_some_and(|first| handled >= first)
+                    && self.recorded_prepare_failure != Some(handled)
+                {
+                    self.recorded_prepare_failure = Some(handled);
+                    self.record_push_failure(PreviewSyncError::PrepareFailed.into());
+                }
                 progressed
             }
             SyncEvent::Paired { .. } | SyncEvent::Unpaired(_) => return,
@@ -1069,9 +1228,11 @@ fn list_entries(
 
     for (index, (entry, entry_sources)) in entries.iter().zip(sources.iter()).enumerate() {
         let failed = |error| read_failed(&entry.local, error);
-        let watch_failed = |error| CliError::PreviewSyncWatchFailed {
-            path: entry.local.clone(),
-            error,
+        let watch_failed = |error| {
+            CliError::from(PreviewSyncError::WatchFailed {
+                path: entry.local.clone(),
+                error,
+            })
         };
 
         // A watch follows its directory, so only a watch of the parent reports a directory that
@@ -1228,14 +1389,14 @@ impl DirectoryWatcher {
 /// listing that watches the directories it reads carries the watcher's error in an `io::Error`.
 fn read_failed(path: &Path, error: io::Error) -> CliError {
     match error.downcast::<notify::Error>() {
-        Ok(error) => CliError::PreviewSyncWatchFailed {
+        Ok(error) => CliError::from(PreviewSyncError::WatchFailed {
             path: path.to_owned(),
             error,
-        },
-        Err(error) => CliError::PreviewSyncReadFailed {
+        }),
+        Err(error) => CliError::from(PreviewSyncError::ReadFailed {
             path: path.to_owned(),
             error,
-        },
+        }),
     }
 }
 
@@ -1385,7 +1546,7 @@ impl TreeWatcher {
                 changed.notify_one();
             }
         })
-        .map_err(|error| CliError::PreviewSyncFailed(Box::new(error)))?;
+        .map_err(PreviewSyncError::WatchInitFailed)?;
 
         Ok(Self {
             watcher: Some(DirectoryWatcher {

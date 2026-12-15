@@ -33,7 +33,7 @@ use kube::{
     },
 };
 use mirrord_analytics::{
-    AnalyticsReporter, ExecutionKind,
+    AnalyticsReporter, ExecutionKind, SanitizedString,
     preview::{PreviewEvent, PreviewEventKind},
 };
 use mirrord_config::{
@@ -74,6 +74,7 @@ use mirrord_operator::{
 use mirrord_progress::{Progress, ProgressTracker};
 use mirrord_up::{PreviewRun, SyncEntry};
 use prettytable::{Table, row};
+use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::Level;
 
@@ -84,9 +85,12 @@ use crate::{
     },
     connection::report_local_feature_gate,
     data::UserData,
-    error::{CliError, CliResult, format_preview_logs},
+    error::{CliError, CliResult},
 };
 
+use self::error::{PreviewError, PreviewSyncError, format_preview_logs};
+
+pub(crate) mod error;
 mod multicluster;
 pub(crate) mod resources;
 mod sync;
@@ -194,7 +198,7 @@ async fn preview_start(
         analytics,
     )
     .await?
-    .start(false, &mut progress)
+    .start(false, &mut progress, None)
     .await?;
 
     progress.success(Some("preview environment created successfully"));
@@ -406,7 +410,7 @@ impl PreparedPreview {
                 .db_branches
                 .any_provisioned_by_operator()
             {
-                return Err(CliError::PreviewTargetOrDbBranchesRequired);
+                return Err(PreviewError::TargetOrDbBranchesRequired.into());
             }
             if !sources.is_empty() {
                 return Err(manifests_need_a_target());
@@ -563,7 +567,7 @@ impl PreparedPreview {
             None if targetless || sync.is_some() => String::new(),
             None => {
                 subtask.failure(None);
-                return Err(CliError::PreviewImageRequired);
+                return Err(PreviewError::ImageRequired.into());
             }
         };
 
@@ -805,12 +809,13 @@ impl PreparedPreview {
     /// it to be ready. A session with `sync` and no image of its own reuses the live session under
     /// the same key and target when its spec is the same (see [`reusable_session`]). Once a
     /// session with `sync` is ready, its sync has pushed the local code, and the preview pod is
-    /// done with that push. With `watch_files`, also returns the sync's task, which
-    /// keeps pushing the changes; without it, the sync stops once the session is ready.
+    /// done with that push. The caller keeps the sync task alive until the run ends, so the
+    /// operator can tell when the CLI stops syncing the preview.
     async fn start(
         self,
         watch_files: bool,
         progress: &mut ProgressTracker,
+        mut sync_analytics: Option<&mut sync::ServiceAnalytics>,
     ) -> CliResult<(PreviewSummary, Option<SyncTask>)> {
         let Self {
             mut layer_config,
@@ -824,6 +829,13 @@ impl PreparedPreview {
             mut spec,
             sync,
         } = self;
+
+        if let Some(analytics) = &mut sync_analytics
+            && let Some(fingerprint) = operator_api.operator().spec.license.fingerprint.as_deref()
+        {
+            analytics.preview_key_identifier =
+                Some(SanitizedString::for_session_key(&spec.key, fingerprint));
+        }
 
         // Read before `spec` goes to the operator.
         let autoscale_requested = spec.autoscale.is_some();
@@ -969,18 +981,20 @@ impl PreparedPreview {
                     {
                         Err(_) => {
                             subtask.failure(None);
-                            return Err(CliError::PreviewDeleteFailed {
+                            return Err(PreviewError::DeleteFailed {
                                 name: name.clone(),
                                 reason: "timed out waiting for previous session to be deleted"
                                     .to_owned(),
-                            });
+                            }
+                            .into());
                         }
                         Ok(Err(e)) => {
                             subtask.failure(None);
-                            return Err(CliError::PreviewDeleteFailed {
+                            return Err(PreviewError::DeleteFailed {
                                 name,
                                 reason: e.to_string(),
-                            });
+                            }
+                            .into());
                         }
                         _ => continue,
                     };
@@ -1004,6 +1018,14 @@ impl PreparedPreview {
             }
         };
         let session_name = session.name_any();
+        if let Some(analytics) = &mut sync_analytics {
+            analytics.reused = Some(!created);
+            analytics.preview_id = session
+                .metadata
+                .uid
+                .as_deref()
+                .and_then(|uid| uid.parse().ok());
+        }
 
         let Started {
             share_host,
@@ -1020,6 +1042,7 @@ impl PreparedPreview {
             watch_files,
             Duration::from_secs(layer_config.feature.preview.creation_timeout_secs),
             progress,
+            sync_analytics,
         )
         .await?;
 
@@ -1059,7 +1082,7 @@ impl PreparedPreview {
             }
             multicluster::ReplicaOutcome::Deleted => {
                 progress.failure(None);
-                return Err(CliError::PreviewSessionDeleted);
+                return Err(PreviewError::SessionDeleted.into());
             }
         }
 
@@ -1090,7 +1113,7 @@ struct Started {
     /// How the operator resolved the session's scaling, when it reports it.
     autoscaling: Option<PreviewAutoscalingStatus>,
 
-    /// With `watch_files`, the task of the session's sync, which keeps pushing the changes.
+    /// The session's sync task, which stays connected until the run ends.
     sync_task: Option<SyncTask>,
 }
 
@@ -1112,6 +1135,7 @@ async fn wait_until_started(
     watch_files: bool,
     creation_timeout: Duration,
     progress: &mut ProgressTracker,
+    sync_analytics: Option<&mut sync::ServiceAnalytics>,
 ) -> CliResult<Started> {
     let mut subtask = progress.subtask("waiting for preview to be ready");
 
@@ -1136,9 +1160,11 @@ async fn wait_until_started(
     let fail = async |error: CliError, subtask: &mut ProgressTracker| {
         let gone = matches!(
             error,
-            CliError::PreviewSyncReplaced
-                | CliError::PreviewSessionFailed { .. }
-                | CliError::PreviewSessionDeleted
+            CliError::Preview(
+                PreviewError::Sync(PreviewSyncError::Replaced)
+                    | PreviewError::SessionFailed { .. }
+                    | PreviewError::SessionDeleted
+            )
         );
         if created && gone.not() {
             abandon_session(api, session_name, subtask, error).await
@@ -1150,8 +1176,8 @@ async fn wait_until_started(
 
     // The pod of a session with `sync` becomes ready only once its sidecar holds a push, so
     // the sync runs while the loop below waits for `Ready`.
-    let (mut sync_task, mut activity) = match sync {
-        None => (None, None),
+    let (mut sync_task, mut activity, hold_tx) = match sync {
+        None => (None, None, None),
         Some(PreparedSync {
             entries,
             handled_by,
@@ -1171,6 +1197,15 @@ async fn wait_until_started(
                 Ok(driver) => driver,
                 Err(error) => return Err(fail(error, &mut subtask).await),
             };
+            let (driver, hold_tx) = if watch_files {
+                (driver, None)
+            } else {
+                let (hold_tx, hold_rx) = watch::channel(false);
+                (driver.with_hold(hold_rx), Some(hold_tx))
+            };
+            if let Some(analytics) = sync_analytics {
+                analytics.activity_rx = Some(activity.clone());
+            }
             let api = api.clone();
             let client = client.clone();
             let (namespace, name) = (session_namespace.to_owned(), session_name.to_owned());
@@ -1178,7 +1213,11 @@ async fn wait_until_started(
                 let error = driver.run().await;
                 sync_end(&api, &client, &namespace, &name, error).await
             };
-            (Some(SyncTask::new(tokio::spawn(task))), Some(activity))
+            (
+                Some(SyncTask::new(tokio::spawn(task))),
+                Some(activity),
+                hold_tx,
+            )
         }
     };
 
@@ -1196,19 +1235,20 @@ async fn wait_until_started(
         let first_push_handled = match &mut activity {
             None => true,
             Some(activity) => {
-                let activity = activity.borrow_and_update().clone();
-                deadline.on_activity(&activity);
-                match activity.first_push {
-                    Some(first_push) if activity.handled >= Some(first_push) => {
-                        if activity.prepare_failed {
-                            return Err(
-                                fail(CliError::PreviewSyncPrepareFailed, &mut subtask).await
-                            );
-                        }
-                        true
-                    }
-                    _ => false,
+                let (handled, prepare_failed) = {
+                    let activity = activity.borrow_and_update();
+                    deadline.on_activity(&activity);
+                    (
+                        activity
+                            .first_push
+                            .is_some_and(|first| activity.handled >= Some(first)),
+                        activity.prepare_failed,
+                    )
+                };
+                if handled && prepare_failed {
+                    return Err(fail(PreviewSyncError::PrepareFailed.into(), &mut subtask).await);
                 }
+                handled
             }
         };
         if first_push_handled && let Some(outcome) = started.take() {
@@ -1244,11 +1284,11 @@ async fn wait_until_started(
                     })
                     .unwrap_or_default();
                 let error = if paused {
-                    CliError::PreviewSyncPaused { logs }
+                    PreviewSyncError::Paused { logs }.into()
                 } else if let Some(reason) = not_ready {
-                    CliError::PreviewSyncNotReady { reason, logs }
+                    PreviewSyncError::NotReady { reason, logs }.into()
                 } else {
-                    CliError::PreviewTimeout { logs }
+                    CliError::Preview(PreviewError::Timeout { logs })
                 };
                 return Err(fail(error, &mut subtask).await);
             }
@@ -1320,28 +1360,31 @@ async fn wait_until_started(
                     }
 
                     Some(Ok(Event::Delete(_))) => {
-                        return Err(fail(CliError::PreviewSessionDeleted, &mut subtask).await);
+                        return Err(fail(CliError::Preview(PreviewError::SessionDeleted), &mut subtask).await);
                     }
 
                     Some(Ok(Event::Init | Event::InitDone)) => continue,
 
                     Some(Err(error)) => {
                         subtask.failure(None);
-                        return Err(CliError::PreviewWatchFailed(error.to_string()));
+                        return Err(PreviewError::WatchFailed(error.to_string()).into());
                     }
 
                     None => {
                         subtask.failure(None);
-                        return Err(CliError::PreviewWatchFailed("stream closed".to_owned()));
+                        return Err(PreviewError::WatchFailed("stream closed".to_owned()).into());
                     }
                 }
             }
         }
     };
 
-    // Without `--watch`, nothing needs the sync once the session is ready, and dropping the
-    // task stops it.
-    let sync_task = sync_task.filter(|_| watch_files);
+    // Without `--watch`, hold the open connection until the run exits so the operator sees when
+    // the CLI finishes, without pushing again or reconnecting while other services or replicas
+    // finish starting.
+    if let Some(hold_tx) = hold_tx {
+        let _ = hold_tx.send(true);
+    }
 
     subtask.success(Some(if idle {
         "preview session is idle (pods will boot on first traffic)"
@@ -1417,14 +1460,16 @@ async fn create_session(
     let session = api
         .create(&PostParams::default(), &session)
         .await
-        .map_err(|e| CliError::PreviewSessionRejected(e.to_string()))?;
+        .map_err(|e| PreviewError::SessionRejected(e.to_string()))?;
 
     // Now that the session exists we can hand its secret-mount contents to the operator, tagging
     // the Secret with the session's owner reference so it is garbage-collected together with the
     // session. Done after creation so a rejected session never leaves an orphaned Secret.
     if !secret_values.is_empty() {
         let owner_ref = session.owner_ref(&()).ok_or_else(|| {
-            CliError::PreviewSecretMountFailed("created session is missing a UID".to_owned())
+            CliError::Preview(PreviewError::SecretMountFailed(
+                "created session is missing a UID".to_owned(),
+            ))
         })?;
 
         if let Err(error) = operator_api
@@ -1433,7 +1478,7 @@ async fn create_session(
         {
             // The session can never become ready without its Secret, so remove it.
             let _ = api.delete(&session_name, &DeleteParams::default()).await;
-            return Err(CliError::PreviewSecretMountFailed(error.to_string()));
+            return Err(PreviewError::SecretMountFailed(error.to_string()).into());
         }
     }
 
@@ -1446,9 +1491,9 @@ async fn create_session(
 pub(crate) type SyncTask = AbortOnDropHandle<CliError>;
 
 /// The error that ended a code sync task. A panic of the task becomes
-/// [`CliError::PreviewSyncFailed`].
+/// [`PreviewSyncError::TaskFailed`].
 fn sync_task_error(result: Result<CliError, tokio::task::JoinError>) -> CliError {
-    result.unwrap_or_else(|error| CliError::PreviewSyncFailed(Box::new(error)))
+    result.unwrap_or_else(|error| PreviewSyncError::TaskFailed(error).into())
 }
 
 /// How long the CLI waits for the status of a session whose code sync ended, to tell whether the
@@ -1470,9 +1515,11 @@ async fn sync_end(
 ) -> CliError {
     if matches!(
         error,
-        CliError::PreviewSyncReplaced
-            | CliError::PreviewSyncReadFailed { .. }
-            | CliError::PreviewSyncWatchFailed { .. }
+        CliError::Preview(PreviewError::Sync(
+            PreviewSyncError::Replaced
+                | PreviewSyncError::ReadFailed { .. }
+                | PreviewSyncError::WatchFailed { .. }
+        ))
     ) {
         return error;
     }
@@ -1495,7 +1542,7 @@ async fn sync_end(
                 .unwrap_or_default();
             session_failed(client, namespace, name, message).await
         }
-        Ok(Ok(_)) => CliError::PreviewSessionDeleted,
+        Ok(Ok(_)) => PreviewError::SessionDeleted.into(),
         // The watch failed, or the session showed no failure or deletion in time.
         Ok(Err(_)) | Err(_) => error,
     }
@@ -1505,7 +1552,7 @@ async fn sync_end(
 /// its pods.
 async fn session_failed(client: &Client, namespace: &str, name: &str, message: String) -> CliError {
     let logs = fetch_preview_logs_best_effort(client, namespace, name).await;
-    CliError::PreviewSessionFailed { message, logs }
+    PreviewError::SessionFailed { message, logs }.into()
 }
 
 /// The least TTL a session must have left to be reused, enough for a push and a start. A session
@@ -2023,7 +2070,7 @@ async fn preview_logs(
     // finding nothing has to say so. `preview stop` treats an empty match the same way.
     if sessions.is_empty() {
         subtask.failure(None);
-        return Err(CliError::PreviewNotFound(matcher.as_str().to_owned()));
+        return Err(PreviewError::NotFound(matcher.as_str().to_owned()).into());
     }
 
     subtask.success(Some(&format!(
@@ -2036,7 +2083,7 @@ async fn preview_logs(
     let sessions: Vec<&PreviewSession> = sessions.iter().collect();
     print_session_logs(operator_api.client(), &sessions)
         .await
-        .map_err(|error| CliError::PreviewLogsFailed(error.to_string()))?;
+        .map_err(|error| PreviewError::LogsFailed(error.to_string()))?;
 
     Ok(())
 }
@@ -2177,7 +2224,7 @@ async fn preview_stop(
             return Ok(());
         }
         subtask.failure(None);
-        return Err(CliError::PreviewNotFound(matcher.as_str().to_owned()));
+        return Err(PreviewError::NotFound(matcher.as_str().to_owned()).into());
     }
 
     subtask.success(Some(&format!(
@@ -2225,19 +2272,21 @@ async fn preview_stop(
 
     if let [(name, error)] = failures.as_slice() {
         delete_subtask.failure(None);
-        return Err(CliError::PreviewDeleteFailed {
+        return Err(PreviewError::DeleteFailed {
             name: (*name).to_owned(),
             reason: error.to_string(),
-        });
+        }
+        .into());
     }
     if failures.is_empty().not() {
         delete_subtask.failure(None);
-        return Err(CliError::PreviewDeletesFailed(
+        return Err(PreviewError::DeletesFailed(
             failures
                 .iter()
                 .map(|(name, error)| format!("`{name}`: {error}"))
                 .collect(),
-        ));
+        )
+        .into());
     }
 
     delete_subtask.success(Some("all sessions deleted"));
@@ -2264,7 +2313,7 @@ async fn preview_diff(
 
     let sources = manifest_sources(args.manifests, &mut layer_config);
     if sources.is_empty() {
-        return Err(CliError::PreviewResourcesRequired);
+        return Err(PreviewError::ResourcesRequired.into());
     }
     let mut objects = if sources.paths.is_empty() {
         Vec::new()
@@ -2283,10 +2332,11 @@ async fn preview_diff(
     // The comparison reads the live objects themselves, which an SSO login's URL does not serve,
     // so it is refused before anything asks the operator for features the command never uses.
     if let Some(login) = active_operator_login().await? {
-        return Err(CliError::PreviewNeedsKubeconfig {
+        return Err(PreviewError::NeedsKubeconfig {
             feature: "`mirrord preview diff`",
             url: login.url,
-        });
+        }
+        .into());
     }
     let (operator_api, _) =
         create_preview_api(&layer_config, false, &[], &progress, &mut analytics).await?;
@@ -2309,7 +2359,7 @@ async fn preview_diff(
 
     let config_target = layer_config.target.path.as_ref().ok_or_else(|| {
         subtask.failure(None);
-        CliError::PreviewTargetRequired
+        CliError::Preview(PreviewError::TargetRequired)
     })?;
 
     let (session_target, _) = resolve_config_target(
@@ -2437,7 +2487,7 @@ async fn render_chart(
     let mut subtask = progress.subtask("rendering chart");
     let release_name = chart_release_name(chart, config).ok_or_else(|| {
         subtask.failure(None);
-        CliError::PreviewTargetRequired
+        CliError::Preview(PreviewError::TargetRequired)
     })?;
 
     if chart.values.is_empty() {
@@ -2559,11 +2609,11 @@ fn check_sync(sync: &sync::ServiceSync, spec: &MirrordOperatorSpec) -> CliResult
             .contains(&NewOperatorFeature::PreviewCodeSyncMultiCluster)
             .not()
     {
-        return Err(CliError::PreviewSyncMultiCluster);
+        return Err(PreviewSyncError::MultiCluster.into());
     }
 
     if let Some(entry) = sync.entries.iter().find(|entry| entry.local.is_dir().not()) {
-        return Err(CliError::PreviewSyncLocalNotADirectory(entry.local.clone()));
+        return Err(PreviewSyncError::LocalNotADirectory(entry.local.clone()).into());
     }
 
     Ok(())
@@ -2571,7 +2621,7 @@ fn check_sync(sync: &sync::ServiceSync, spec: &MirrordOperatorSpec) -> CliResult
 
 fn reject_management_only(spec: &MirrordOperatorSpec) -> CliResult<()> {
     if spec.operator_namespace.is_some() {
-        return Err(CliError::PreviewResourcesManagementOnly);
+        return Err(PreviewError::ResourcesManagementOnly.into());
     }
     Ok(())
 }
@@ -2683,12 +2733,12 @@ async fn resolve_config_target(
     let target_crd = target_api
         .get(&TargetCrd::urlfied_name(config_target))
         .await
-        .map_err(|e| CliError::PreviewTargetResolutionFailed(e.to_string()))?;
+        .map_err(|e| PreviewError::TargetResolutionFailed(e.to_string()))?;
     let mut target = target_crd
         .spec
         .target
         .as_known()
-        .map_err(|e| CliError::PreviewTargetResolutionFailed(e.to_string()))?
+        .map_err(|e| PreviewError::TargetResolutionFailed(e.to_string()))?
         .clone();
 
     // Older operators don't resolve the container in GET TargetCrd. Fall back to
@@ -2697,12 +2747,14 @@ async fn resolve_config_target(
         let runtime_data = config_target
             .runtime_data(client, namespace)
             .await
-            .map_err(|e| CliError::PreviewTargetResolutionFailed(e.to_string()))?;
+            .map_err(|e| PreviewError::TargetResolutionFailed(e.to_string()))?;
         target.set_container(runtime_data.container_name);
     }
 
     let session_target = SessionTarget::from_config(target).ok_or_else(|| {
-        CliError::PreviewTargetResolutionFailed("no valid container found".to_owned())
+        CliError::Preview(PreviewError::TargetResolutionFailed(
+            "no valid container found".to_owned(),
+        ))
     })?;
 
     Ok((session_target, target_crd.spec.image))
@@ -2718,7 +2770,8 @@ fn label_session_target(label_target: &LabelTarget) -> SessionTarget {
 }
 
 /// Resolves the mirrord config of a `mirrord preview` command from `env_overrides` (the CLI
-/// flags) over the process environment. With `strict_env`, only `env_overrides` are read.
+/// flags) over the process environment. Strict loads read only the flags and
+/// [`STRICT_PREVIEW_ENVS`].
 async fn load_preview_config(
     mut env_overrides: HashMap<&OsStr, Cow<'_, OsStr>>,
     strict_env: bool,
@@ -2727,7 +2780,7 @@ async fn load_preview_config(
     let mut subtask = progress.subtask("loading configuration");
 
     if strict_env {
-        keep_connection_envs(&mut env_overrides, |name| std::env::var_os(name));
+        keep_strict_preview_envs(&mut env_overrides, |name| std::env::var_os(name));
     }
     let mut cfg_context = ConfigContext::default()
         .override_envs(env_overrides)
@@ -2738,7 +2791,6 @@ async fn load_preview_config(
         .inspect_err(|_| {
             subtask.failure(None);
         })?;
-
     let result = config.verify_for_preview_env(&mut cfg_context);
     for warning in cfg_context.into_warnings() {
         subtask.warning(&warning);
@@ -2750,18 +2802,19 @@ async fn load_preview_config(
     Ok(config)
 }
 
-/// Variables a strict config load (`mirrord preview down`, `mirrord preview wake`) still takes
-/// from the environment. They decide only how the CLI reaches the operator, never what the
-/// command acts on, and under an operator login, which ignores the kubeconfig's TLS settings,
-/// they are the only way to accept the operator's certificate.
-const CONNECTION_ENVS: [&str; 1] = ["MIRRORD_ACCEPT_INVALID_CERTIFICATES"];
+const TELEMETRY_ENV: &str = "MIRRORD_TELEMETRY";
 
-/// Adds each of [`CONNECTION_ENVS`] that `lookup` finds to `overrides`, unless the command set it.
-fn keep_connection_envs(
+/// The settings that `mirrord preview down` and `mirrord preview wake` still read from the
+/// environment. Under an operator login, the TLS option is the only way to accept the operator's
+/// certificate because the login ignores the kubeconfig's TLS settings.
+const STRICT_PREVIEW_ENVS: [&str; 2] = ["MIRRORD_ACCEPT_INVALID_CERTIFICATES", TELEMETRY_ENV];
+
+/// Adds each of [`STRICT_PREVIEW_ENVS`] that `lookup` finds to `overrides`, unless the command set it.
+fn keep_strict_preview_envs(
     overrides: &mut HashMap<&OsStr, Cow<'_, OsStr>>,
     lookup: impl Fn(&str) -> Option<OsString>,
 ) {
-    for name in CONNECTION_ENVS {
+    for name in STRICT_PREVIEW_ENVS {
         if let Some(value) = lookup(name) {
             overrides
                 .entry(OsStr::new(name))
@@ -2820,7 +2873,9 @@ impl KeyMatcher<'_> {
                 .map(|sessions| sessions.items),
             Self::Glob(glob) => {
                 let pattern = Pattern::new(glob).map_err(|error| {
-                    CliError::PreviewListFailed(format!("invalid key glob `{glob}`: {error}"))
+                    CliError::Preview(PreviewError::ListFailed(format!(
+                        "invalid key glob `{glob}`: {error}"
+                    )))
                 })?;
 
                 api.list(&ListParams::default()).await.map(|sessions| {
@@ -2833,7 +2888,7 @@ impl KeyMatcher<'_> {
             }
         };
 
-        sessions.map_err(|error| CliError::PreviewListFailed(error.to_string()))
+        sessions.map_err(|error| CliError::Preview(PreviewError::ListFailed(error.to_string())))
     }
 }
 
@@ -2857,7 +2912,9 @@ fn resolve_secret_mounts(
             Some(ConfigMountType::Binary) => BASE64_STANDARD
                 .decode(resolved.payload.unwrap_or_default())
                 .map_err(|error| {
-                    CliError::PreviewSecretMountFailed(format!("decoding {key}: {error}"))
+                    CliError::Preview(PreviewError::SecretMountFailed(format!(
+                        "decoding {key}: {error}"
+                    )))
                 })?,
             _ => resolved.payload.unwrap_or_default().into_bytes(),
         };
@@ -2982,9 +3039,11 @@ fn resolve_tls_delivery(
 }
 
 fn read_tls_client_auth_file(path: &Path) -> CliResult<Vec<u8>> {
-    std::fs::read(path).map_err(|error| CliError::PreviewTlsClientAuthFile {
-        path: path.to_path_buf(),
-        error,
+    std::fs::read(path).map_err(|error| {
+        CliError::Preview(PreviewError::TlsClientAuthFile {
+            path: path.to_path_buf(),
+            error,
+        })
     })
 }
 
@@ -3055,10 +3114,10 @@ fn refuse_under_login(
     } else {
         return Ok(());
     };
-    Err(CliError::PreviewNeedsKubeconfig {
+    Err(CliError::Preview(PreviewError::NeedsKubeconfig {
         feature,
         url: url.to_owned(),
-    })
+    }))
 }
 
 /// Resolves the namespace a preview session and its resources live in.
@@ -3397,33 +3456,37 @@ mod tests {
         }
     }
 
-    /// `mirrord preview down` and `wake` read no mirrord config from the environment, but still
-    /// accept the operator's certificate when `MIRRORD_ACCEPT_INVALID_CERTIFICATES` says so: under
-    /// an operator login nothing else can. A value the command set itself wins, and no other
-    /// variable comes through.
+    /// `mirrord preview down` and `wake` let the environment control TLS and telemetry
+    /// without letting it select a target. A value the command sets takes precedence.
     #[test]
-    fn strict_loads_keep_only_the_connection_envs() {
-        let env = |name: &str| {
-            matches!(
-                name,
-                "MIRRORD_ACCEPT_INVALID_CERTIFICATES" | "MIRRORD_TARGET"
-            )
-            .then(|| OsString::from("true"))
+    fn strict_loads_keep_tls_and_telemetry() {
+        let env = |name: &str| match name {
+            "MIRRORD_ACCEPT_INVALID_CERTIFICATES" => Some(OsString::from("true")),
+            TELEMETRY_ENV => Some(OsString::from("false")),
+            "MIRRORD_TARGET" => Some(OsString::from("deployment/app")),
+            _ => None,
         };
 
         let mut overrides = HashMap::new();
-        keep_connection_envs(&mut overrides, env);
+        keep_strict_preview_envs(&mut overrides, env);
         assert_eq!(
             overrides.get(OsStr::new("MIRRORD_ACCEPT_INVALID_CERTIFICATES")),
             Some(&Cow::Owned(OsString::from("true")))
         );
         assert!(!overrides.contains_key(OsStr::new("MIRRORD_TARGET")));
+        let config = LayerConfig::resolve(
+            &mut ConfigContext::default()
+                .override_envs(overrides)
+                .strict_env(true),
+        )
+        .unwrap();
+        assert!(!config.telemetry);
 
         let mut set_by_command = HashMap::from([(
             OsStr::new("MIRRORD_ACCEPT_INVALID_CERTIFICATES"),
             Cow::Borrowed(OsStr::new("false")),
         )]);
-        keep_connection_envs(&mut set_by_command, env);
+        keep_strict_preview_envs(&mut set_by_command, env);
         assert_eq!(
             set_by_command.get(OsStr::new("MIRRORD_ACCEPT_INVALID_CERTIFICATES")),
             Some(&Cow::Borrowed(OsStr::new("false")))
@@ -3605,7 +3668,7 @@ mod tests {
         supported.operator_namespace = Some("mirrord".to_owned());
         assert!(matches!(
             require_spec_resources_support(&supported),
-            Err(CliError::PreviewResourcesManagementOnly)
+            Err(CliError::Preview(PreviewError::ResourcesManagementOnly))
         ));
     }
 
@@ -3644,7 +3707,9 @@ mod tests {
         ]);
         assert!(matches!(
             check_sync(&existing_dir, &old_primary),
-            Err(CliError::PreviewSyncMultiCluster)
+            Err(CliError::Preview(PreviewError::Sync(
+                PreviewSyncError::MultiCluster
+            )))
         ));
 
         let primary = operator_with(&[
@@ -3656,7 +3721,9 @@ mod tests {
 
         assert!(matches!(
             check_sync(&sync(local.path().join("missing")), &supported),
-            Err(CliError::PreviewSyncLocalNotADirectory(_))
+            Err(CliError::Preview(PreviewError::Sync(
+                PreviewSyncError::LocalNotADirectory(_)
+            )))
         ));
     }
 
@@ -3877,7 +3944,7 @@ mod tests {
             resolve_tls_delivery(Some(&config), &mut secret_values, &operator(true)).unwrap_err();
 
         assert!(
-            matches!(&error, CliError::PreviewTlsClientAuthFile { path, .. } if path == Path::new("/definitely/missing.pem")),
+            matches!(&error, CliError::Preview(PreviewError::TlsClientAuthFile { path, .. }) if path == Path::new("/definitely/missing.pem")),
             "{error}",
         );
     }

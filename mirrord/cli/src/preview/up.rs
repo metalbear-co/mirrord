@@ -42,14 +42,17 @@ use mirrord_operator::{
 };
 use mirrord_progress::{Progress, ProgressTracker};
 use mirrord_up::{
-    AutoscaleOrigin, PreviewImageSource, PreviewRun, RequestOrigin, SkipReason, SubprocessCfg,
-    UpError, WorkloadSource, load_preview_up_config, preview_image_env,
+    AutoscaleOrigin, PreviewImageError, PreviewImageSource, PreviewRun, RequestOrigin, SkipReason,
+    SubprocessCfg, UpError, WorkloadSource, load_preview_up_config, preview_image_env,
 };
 
 use super::{
-    PreparedPreview, StopMode, create_preview_api, load_manifests, manifest_sources,
-    preview_branch_feature, preview_namespace, preview_stop, report_local_feature_gate, sync,
-    sync::ServiceSync, sync_task_error, target_namespace,
+    PreparedPreview, StopMode, SyncTask, create_preview_api,
+    error::{PreviewError, PreviewSyncError, failure_reason},
+    load_manifests, manifest_sources, preview_branch_feature, preview_namespace, preview_stop,
+    report_local_feature_gate,
+    sync::{self, ServiceAnalytics, ServiceSync},
+    sync_task_error, target_namespace,
 };
 use crate::{
     config::{
@@ -85,6 +88,7 @@ pub(super) async fn preview_up(
     );
 
     analytics.get_mut().add("sync", run == PreviewRun::Sync);
+    analytics.get_mut().add("watch", watch_files);
 
     let result = run_preview_up(
         common,
@@ -98,13 +102,28 @@ pub(super) async fn preview_up(
     .await;
 
     analytics.get_mut().add("success", result.is_ok());
-    if let Err(error) = &result {
-        analytics
-            .get_mut()
-            .add("error_category", ErrorCategory::from(error) as u32);
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let (category, error) = match error {
+                RunError::Watch(error) => (ErrorCategory::Watch, *error),
+                RunError::Other(error) => (ErrorCategory::from(error.as_ref()), *error),
+            };
+            analytics.get_mut().add("error_category", category as u32);
+            Err(error)
+        }
     }
+}
 
-    result
+enum RunError {
+    Other(Box<CliError>),
+    Watch(Box<CliError>),
+}
+
+impl<E: Into<CliError>> From<E> for RunError {
+    fn from(error: E) -> Self {
+        Self::Other(Box::new(error.into()))
+    }
 }
 
 /// Coarse bucket of a failed `mirrord preview up` or `mirrord preview sync` run, for telemetry.
@@ -118,13 +137,17 @@ enum ErrorCategory {
     Checks = 2,
     /// A session failed to start.
     Start = 3,
+    /// A `--watch` sync failed after startup.
+    Watch = 4,
 }
 
 impl From<&CliError> for ErrorCategory {
     fn from(error: &CliError) -> Self {
         match error {
-            CliError::PreviewUpInvalid(_) => Self::Checks,
-            CliError::PreviewUpFailed(_) | CliError::PreviewSyncStartFailed(_) => Self::Start,
+            CliError::Preview(PreviewError::UpInvalid(_)) => Self::Checks,
+            CliError::Preview(
+                PreviewError::UpFailed(_) | PreviewError::Sync(PreviewSyncError::StartFailed(_)),
+            ) => Self::Start,
             _ => Self::Setup,
         }
     }
@@ -138,7 +161,7 @@ async fn run_preview_up(
     watch: drain::Watch,
     user_data: &UserData,
     analytics: &mut AnalyticsReporter,
-) -> CliResult<()> {
+) -> Result<(), RunError> {
     let mut progress = ProgressTracker::from_env(run.into());
 
     let key = match findable_key_from_env(common.key.as_deref()) {
@@ -150,17 +173,30 @@ async fn run_preview_up(
     let path = up_file_path(common.config_file.as_deref());
     let mut up_config = match load_preview_up_config(path, &key) {
         Err(UpError::Io(error)) if error.kind() == ErrorKind::NotFound => {
-            return Err(CliError::PreviewUpFileNotFound(path.to_owned()));
+            return Err(PreviewError::UpFileNotFound(path.to_owned()).into());
         }
         result => result?,
     };
     up_config.default_context(GlobalConfig::load().await.kube_context().map(Arc::from));
     analytics.enabled = up_config.telemetry_enabled();
 
-    let mut images =
-        up_config.select_preview_images(&args.image, &ConfigContext::default(), run)?;
+    let mut images = up_config
+        .select_preview_images(&args.image, &ConfigContext::default(), run)
+        .inspect_err(|error| {
+            if matches!(error, PreviewImageError::NothingToSync) {
+                analytics.get_mut().add("sync_services", 0u32);
+            }
+        })?;
     let analytics_data = analytics.get_mut();
     analytics_data.add("services_previewed", up_config.services.len());
+    analytics_data.add(
+        "sync_services",
+        if run == PreviewRun::Sync {
+            up_config.services.len()
+        } else {
+            0
+        },
+    );
     analytics_data.add("services_skipped", images.skipped.len());
     for (property, source) in [
         ("images_from_flag", PreviewImageSource::Flag),
@@ -319,23 +355,36 @@ async fn run_preview_up(
             service.progress.failure(Some("not started"));
         }
         progress.failure(Some("no preview environment was started"));
-        return Err(CliError::PreviewUpInvalid(failed));
+        return Err(PreviewError::UpInvalid(failed).into());
     }
 
+    let collect_sync_analytics = analytics.enabled && run == PreviewRun::Sync;
     let started = join_all(ready_to_start.into_iter().map(|mut service| async move {
+        let mut sync_analytics = (collect_sync_analytics
+            && service.preview.layer_config.telemetry
+            && service.preview.sync.is_some())
+        .then(ServiceAnalytics::default);
         let result = service
             .preview
-            .start(watch_files, &mut service.progress)
+            .start(watch_files, &mut service.progress, sync_analytics.as_mut())
             .await;
-        (service.name, service.progress, result)
+        if let (Some(analytics), Err(error)) = (&mut sync_analytics, &result) {
+            analytics.start_failure = Some(failure_reason(error));
+        }
+        (service.name, service.progress, result, sync_analytics)
     }))
     .await;
 
     let mut syncs = Vec::new();
-    for (name, mut service_progress, result) in started {
+    let mut sync_services = Vec::new();
+    for (name, mut service_progress, result, sync_analytics) in started {
+        let analytics_index = sync_analytics.map(|analytics| {
+            sync_services.push(analytics);
+            sync_services.len() - 1
+        });
         match result {
             Ok((summary, sync_task)) => {
-                syncs.extend(sync_task.map(|sync_task| (name.clone(), sync_task)));
+                syncs.extend(sync_task.map(|sync_task| (name, sync_task, analytics_index)));
                 summary.report(&service_progress);
                 summary.report_scaling(&service_progress, "`preview.autoscale` in mirrord-up.yaml");
                 service_progress.success(Some(if summary.idle {
@@ -352,35 +401,70 @@ async fn run_preview_up(
     }
 
     analytics.get_mut().add("services_failed", failed.len());
-    if failed.is_empty().not() {
+    let result = if failed.is_empty().not() {
+        drop(syncs);
         progress.failure(Some("some preview environments failed to start"));
-        return Err(match run {
-            PreviewRun::Up => CliError::PreviewUpFailed(failed),
-            PreviewRun::Sync => CliError::PreviewSyncStartFailed(failed),
-        });
-    }
-
-    if watch_files.not() || syncs.is_empty() {
+        Err(RunError::from(match run {
+            PreviewRun::Up => PreviewError::UpFailed(failed),
+            PreviewRun::Sync => PreviewError::Sync(PreviewSyncError::StartFailed(failed)),
+        }))
+    } else if !watch_files || syncs.is_empty() {
+        drop(syncs);
         progress.success(Some("preview environments are up"));
-        return Ok(());
+        Ok(())
+    } else {
+        match watch_services(syncs, &mut progress).await {
+            Ok(()) => Ok(()),
+            Err((analytics_index, error)) => {
+                if let Some(analytics) =
+                    analytics_index.and_then(|index| sync_services.get_mut(index))
+                {
+                    analytics.watch_failure = Some(failure_reason(&error));
+                }
+                Err(RunError::Watch(error))
+            }
+        }
+    };
+
+    if collect_sync_analytics {
+        let data = analytics.get_mut();
+        if watch_files {
+            data.add(
+                "push_count",
+                sync_services
+                    .iter()
+                    .map(ServiceAnalytics::push_count)
+                    .sum::<u64>(),
+            );
+        }
+        data.add(
+            "sync_service_results",
+            sync_services.iter().map(Into::into).collect::<Vec<_>>(),
+        );
     }
 
+    result
+}
+
+/// Watches until Ctrl-C, a sync fails, or every sync stops because its session was deleted or
+/// taken over. Dropping the remaining handles stops their sync tasks.
+async fn watch_services(
+    syncs: Vec<(Arc<str>, SyncTask, Option<usize>)>,
+    progress: &mut ProgressTracker,
+) -> Result<(), (Option<usize>, Box<CliError>)> {
     progress.info("watching the `sync` directories for changes, press Ctrl-C to stop");
-    // A sync only ends when it fails, when another CLI takes it over, or when its session is
-    // deleted, and the last two stop only that service's sync. The first failure stops the others
-    // and fails the run: dropping a sync's task stops it.
-    let watches = try_join_all(syncs.into_iter().map(|(name, sync_task)| {
+    let watches = try_join_all(syncs.into_iter().map(|(name, task, analytics_index)| {
         let mut sync_progress = progress.subtask("watching for changes").prefixed(&name);
         async move {
-            match sync_task.await {
-                Ok(CliError::PreviewSyncReplaced) => {
+            match task.await {
+                Ok(CliError::Preview(PreviewError::Sync(PreviewSyncError::Replaced))) => {
                     sync_progress.success(Some(&format!(
                         "{}, so this one stopped and left the preview environment as it is",
                         UnpairReason::Replaced
                     )));
                     Ok(())
                 }
-                Ok(CliError::PreviewSessionDeleted) => {
+                Ok(CliError::Preview(PreviewError::SessionDeleted)) => {
                     sync_progress.success(Some(
                         "the preview session was deleted, so `mirrord preview sync` stopped \
                          syncing into it",
@@ -390,7 +474,7 @@ async fn run_preview_up(
                 result => {
                     let error = sync_task_error(result);
                     sync_progress.failure(Some(&sync::with_causes(&error)));
-                    Err(error)
+                    Err((analytics_index, Box::new(error)))
                 }
             }
         }
@@ -734,7 +818,7 @@ pub(super) async fn preview_down(
 /// environment.
 pub(super) async fn key_scopes(common: &PreviewCommonArgs) -> CliResult<Vec<PreviewCommonArgs>> {
     let key =
-        findable_key_from_env(common.key.as_deref()).ok_or(CliError::PreviewFindableKeyRequired)?;
+        findable_key_from_env(common.key.as_deref()).ok_or(PreviewError::FindableKeyRequired)?;
     let context_arg = common.context.as_deref().map(Arc::from);
 
     let path = up_file_path(common.config_file.as_deref());
@@ -749,7 +833,7 @@ pub(super) async fn key_scopes(common: &PreviewCommonArgs) -> CliResult<Vec<Prev
             Default::default()
         }
         Err(UpError::Io(error)) if error.kind() == ErrorKind::NotFound => {
-            return Err(CliError::PreviewUpFileNotFound(path.to_owned()));
+            return Err(PreviewError::UpFileNotFound(path.to_owned()).into());
         }
         Err(error) => return Err(error.into()),
     };

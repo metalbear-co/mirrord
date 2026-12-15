@@ -16,6 +16,7 @@ use flate2::{Compression, write::GzEncoder};
 use futures::{SinkExt, StreamExt};
 use hyper_util::rt::TokioIo;
 use sha2::{Digest, Sha256};
+use strum_macros::IntoStaticStr;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_tungstenite::{
@@ -35,7 +36,8 @@ use crate::sync::{
 mod tests;
 
 /// Errors of a preview code sync.
-#[derive(Debug, Error)]
+#[derive(Debug, Error, IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
 pub enum PreviewSyncError {
     #[error("the sync connection to the operator failed: {0}")]
     WebSocket(#[from] tungstenite::Error),

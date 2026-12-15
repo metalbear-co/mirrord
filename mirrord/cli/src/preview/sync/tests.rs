@@ -23,7 +23,7 @@ use mirrord_config::{
 use mirrord_operator::{
     client::{
         error::{OperatorApiError, OperatorOperation},
-        preview_sync::{PreviewSyncConnection, PreviewSyncError},
+        preview_sync::{PreviewSyncConnection, PreviewSyncError as PreviewSyncConnectionError},
     },
     crd::preview::{
         PreviewSyncConfig, PreviewSyncConfigError, PreviewSyncEntry, PreviewSyncPrepare,
@@ -50,7 +50,10 @@ use super::{
     Connect, HandledBy, ServiceSync, Stop, SyncActivity, SyncDriver, WATCH_DEBOUNCE,
     WATCH_MAX_DELAY,
 };
-use crate::error::CliError;
+use crate::{
+    error::CliError,
+    preview::error::{PreviewError, PreviewSyncError},
+};
 
 /// How long a test waits for a frame that must come: the debounce of `--watch`, packing and the
 /// push.
@@ -663,7 +666,7 @@ async fn a_failed_push_is_retried_once_unless_it_would_repeat() {
     write(local.path(), "app.js", "v1");
     let io = || RejectReason::Io("disk error".to_owned());
 
-    let (sync, mut operators, _activity) = start(vec![entry(local.path())], false);
+    let (sync, mut operators, activity) = start(vec![entry(local.path())], false);
     for attempt in 0..2 {
         let mut operator = next_connection(&mut operators).await;
         operator
@@ -688,11 +691,12 @@ async fn a_failed_push_is_retried_once_unless_it_would_repeat() {
                 super::with_causes(&error).contains("disk error"),
                 "{error:?}"
             );
+            assert_eq!(activity.borrow().push_failures, BTreeMap::from([("io", 2)]));
             break;
         }
     }
 
-    let (sync, mut operators, _activity) = start(vec![entry(local.path())], false);
+    let (sync, mut operators, activity) = start(vec![entry(local.path())], false);
     let mut operator = next_connection(&mut operators).await;
     operator
         .send(SyncFrame::Paired {
@@ -719,6 +723,10 @@ async fn a_failed_push_is_retried_once_unless_it_would_repeat() {
         operators.try_recv().is_err(),
         "the CLI connected again after a rejection that would repeat"
     );
+    assert_eq!(
+        activity.borrow().push_failures,
+        BTreeMap::from([("conflict", 1)])
+    );
 }
 
 /// When another CLI takes over the sync, this one stops and doesn't connect again.
@@ -741,7 +749,10 @@ async fn a_replaced_sync_stops_without_reconnecting() {
         .expect("the sync didn't end after another CLI took over")
         .unwrap();
     assert!(
-        matches!(result, CliError::PreviewSyncReplaced),
+        matches!(
+            result,
+            CliError::Preview(PreviewError::Sync(PreviewSyncError::Replaced))
+        ),
         "{result:?}"
     );
     assert!(operators.try_recv().is_err());
@@ -787,6 +798,7 @@ async fn the_activity_reports_busy_work_and_counts_progress() {
         }
     };
     assert_eq!(pushed.first_push, Some(1));
+    assert_eq!(pushed.applied_pushes, 1);
     assert!(pushed.busy.not());
 
     let preparing = SupervisorReport {
@@ -1338,7 +1350,7 @@ fn settings_that_a_sync_preview_cannot_run_are_refused() {
         assert!(
             matches!(
                 ServiceSync::of_service(&with_glob(glob)),
-                Err(CliError::PreviewSyncTriggeredByOutsideLocal(refused)) if refused == Path::new(glob)
+                Err(CliError::Preview(PreviewError::Sync(PreviewSyncError::TriggeredByOutsideLocal(refused)))) if refused == Path::new(glob)
             ),
             "{glob}"
         );
@@ -1348,23 +1360,27 @@ fn settings_that_a_sync_preview_cannot_run_are_refused() {
     prepare_without_run.sync.as_mut().unwrap().run = None;
     assert!(matches!(
         ServiceSync::of_service(&prepare_without_run),
-        Err(CliError::PreviewSyncConfigInvalid(
-            PreviewSyncConfigError::PrepareWithoutRun
-        ))
+        Err(CliError::Preview(PreviewError::Sync(
+            PreviewSyncError::ConfigInvalid(PreviewSyncConfigError::PrepareWithoutRun)
+        )))
     ));
 
     let mut start_idle = service(&[("frontend", "/app")], None);
     start_idle.config.feature.preview.idle.start_idle = true;
     assert!(matches!(
         ServiceSync::of_service(&start_idle),
-        Err(CliError::PreviewSyncStartIdle)
+        Err(CliError::Preview(PreviewError::Sync(
+            PreviewSyncError::StartIdle
+        )))
     ));
 
     let mut replicas = service(&[("frontend", "/app")], None);
     replicas.config.feature.preview.replicas = 2;
     assert!(matches!(
         ServiceSync::of_service(&replicas),
-        Err(CliError::PreviewSyncReplicas(2))
+        Err(CliError::Preview(PreviewError::Sync(
+            PreviewSyncError::Replicas(2)
+        )))
     ));
 
     let mut cron_job = service(&[("frontend", "/app")], None);
@@ -1374,12 +1390,14 @@ fn settings_that_a_sync_preview_cannot_run_are_refused() {
     }));
     assert!(matches!(
         ServiceSync::of_service(&cron_job),
-        Err(CliError::PreviewSyncCronJobTarget)
+        Err(CliError::Preview(PreviewError::Sync(
+            PreviewSyncError::CronJobTarget
+        )))
     ));
 
     assert!(matches!(
         ServiceSync::of_service(&service(&[("frontend", "/mirrord/app")], None)),
-        Err(CliError::PreviewSyncConfigInvalid(PreviewSyncConfigError::Reserved { path, .. }))
+        Err(CliError::Preview(PreviewError::Sync(PreviewSyncError::ConfigInvalid(PreviewSyncConfigError::Reserved { path, .. }))))
             if path == "/mirrord/app"
     ));
 }
@@ -1452,7 +1470,7 @@ async fn a_broken_connection_is_retried_once_without_watch() {
             attempts.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {
                 Err(Stop::Disconnected(Box::new(
-                    PreviewSyncError::Closed.into(),
+                    PreviewSyncConnectionError::Closed.into(),
                 )))
             })
         }
@@ -1660,6 +1678,154 @@ async fn another_failure_after_a_refusal_drops_the_reason() {
     .await
     .expect("the activity still names the 503 after a failure of another kind")
     .unwrap();
+
+    sync.abort();
+}
+
+/// Once a non-watch sync is told to hold its connection after startup, neither a new pairing nor a
+/// disconnect triggers another push or reconnect.
+#[tokio::test]
+async fn held_non_watch_sync_does_not_push_again_or_reconnect() {
+    let local = tempfile::tempdir().unwrap();
+    write(local.path(), "app.js", "v1");
+
+    let (operators, mut operators_rx) = mpsc::unbounded_channel();
+    let connect: Connect<DuplexStream> = Box::new(move || {
+        let operators = operators.clone();
+        Box::pin(async move {
+            let (cli, operator) = tokio::io::duplex(1 << 20);
+            let (cli, operator) = tokio::join!(
+                WebSocketStream::from_raw_socket(cli, Role::Client, None),
+                WebSocketStream::from_raw_socket(operator, Role::Server, None),
+            );
+            let _ = operators.send(Operator {
+                socket: operator,
+                held: BTreeMap::new(),
+            });
+            Ok(PreviewSyncConnection::new(cli))
+        })
+    });
+
+    let (hold_tx, hold_rx) = tokio::sync::watch::channel(false);
+    let (driver, mut activity) = SyncDriver::with_connect(
+        connect,
+        vec![entry(local.path())].into(),
+        HandledBy::Volume,
+        false,
+        ProgressTracker::null(),
+    )
+    .unwrap();
+    let sync = tokio::spawn(driver.with_hold(hold_rx).run());
+
+    let mut operator = next_connection(&mut operators_rx).await;
+    operator.pair_and_apply(1).await;
+    tokio::time::timeout(
+        FRAME_TIMEOUT,
+        activity.wait_for(|activity| activity.applied_pushes == 1),
+    )
+    .await
+    .expect("first push wasn't recorded")
+    .unwrap();
+
+    hold_tx.send(true).unwrap();
+    write(local.path(), "app.js", "v2");
+    operator
+        .send(SyncFrame::Paired {
+            generation: None,
+            protocol_version: mirrord_operator::sync::SYNC_PROTOCOL_VERSION,
+        })
+        .await;
+
+    let unexpected = tokio::time::timeout(Duration::from_millis(200), operator.socket.next()).await;
+    assert!(
+        unexpected.is_err(),
+        "held non-watch driver sent a frame after re-pairing: {unexpected:?}"
+    );
+
+    drop(operator);
+    let reconnect = tokio::time::timeout(Duration::from_millis(200), operators_rx.recv()).await;
+    assert!(
+        reconnect.is_err(),
+        "held non-watch driver reconnected after disconnect"
+    );
+    assert_eq!(activity.borrow().applied_pushes, 1);
+
+    sync.abort();
+}
+
+/// A failed `sync.prepare` reported by the supervisor on a later `--watch` push is recorded once
+/// per generation in `push_failures`, even if the supervisor repeats the report.
+#[tokio::test]
+async fn watch_prepare_failure_is_recorded_once_per_generation() {
+    let local = tempfile::tempdir().unwrap();
+    write(local.path(), "app.js", "v1");
+
+    let (sync, mut operators, mut activity) = start(vec![entry(local.path())], true);
+    let mut operator = next_connection(&mut operators).await;
+    operator.pair_and_apply(1).await;
+    operator
+        .send(SyncFrame::Supervisor(SupervisorReport {
+            prepare: PrepareReport {
+                state: PrepareState::Succeeded,
+                error: None,
+            },
+            app: AppReport::default(),
+            handled: Some(1),
+        }))
+        .await;
+    tokio::time::timeout(
+        FRAME_TIMEOUT,
+        activity.wait_for(|activity| activity.handled == Some(1)),
+    )
+    .await
+    .expect("first push wasn't handled")
+    .unwrap();
+
+    write(local.path(), "app.js", "v2");
+    let push = operator.recv_push().await;
+    operator
+        .send(SyncFrame::Applied {
+            push_id: push.push_id,
+            generation: 2,
+            entries: Vec::new(),
+        })
+        .await;
+    let failed_report = SupervisorReport {
+        prepare: PrepareReport {
+            state: PrepareState::Failed,
+            error: Some("npm exited 1".to_owned()),
+        },
+        app: AppReport::default(),
+        handled: Some(2),
+    };
+    operator
+        .send(SyncFrame::Supervisor(failed_report.clone()))
+        .await;
+    let progress_after_fail = tokio::time::timeout(
+        FRAME_TIMEOUT,
+        activity.wait_for(|activity| activity.push_failures.get("sync_prepare_failed") == Some(&1)),
+    )
+    .await
+    .expect("watch prepare failure wasn't recorded")
+    .unwrap()
+    .progress;
+
+    // A second supervisor report for the same failed generation (e.g. app state change) must not
+    // double-count the failure.
+    let mut repeated_report = failed_report;
+    repeated_report.app.state = mirrord_operator::sync::AppState::Restarting;
+    operator.send(SyncFrame::Supervisor(repeated_report)).await;
+    tokio::time::timeout(
+        FRAME_TIMEOUT,
+        activity.wait_for(|activity| activity.progress > progress_after_fail),
+    )
+    .await
+    .expect("repeated supervisor report wasn't processed")
+    .unwrap();
+    assert_eq!(
+        activity.borrow().push_failures,
+        BTreeMap::from([("sync_prepare_failed", 1)])
+    );
 
     sync.abort();
 }
