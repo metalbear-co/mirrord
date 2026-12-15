@@ -59,6 +59,7 @@ Copying large datasets can significantly increase branch creation time and stora
 ### Filtered Data Clone
 
 Developers can customize what gets copied per table. This allows copying only specific rows or subsets of data using SQL query filters.
+For tables outside the `public` schema, use a schema-qualified key in `copy.tables`, such as `schema_a.orders`.
 
 ```Json
 {
