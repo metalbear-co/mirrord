@@ -22,7 +22,41 @@ Azure Service Bus supports two messaging models - **Queues** (point-to-point) an
 
 **Topic/Subscription model** Here the operator splits the topic using native Service Bus subscription rules, without creating a temporary topic and without restarting the deployed application (so it works with frameworks like MassTransit that choose their own topic names). The operator adds a temporary subscription on the original topic to capture incoming messages, reads them, evaluates the [user's filter](azure-service-bus.md#setting-a-filter), and re-publishes each message to the same topic with a routing marker. Native subscription rules then deliver each copy to the right place: messages matching a user's filter go to a temporary per-session subscription that their local application reads, while everything else goes to the deployed application's own subscription, which is left untouched. When re-publishing, the operator preserves the message body, application properties, and the standard system fields (message id, correlation id, subject, content type, session id, and so on). Each additional user who starts a session on the same topic gets their own per-session subscription and filter.
 
-Other subscriptions on a split topic receive the operator's re-published copies as well as the original messages. The copies carry the `mirrord_route` application property, which the originals don't, so a subscription can leave them out by adding `AND mirrord_route IS NULL` to each of its SQL filter rules. A subscription with only the accept-all `$Default` rule has no filter to extend: replace that rule with a SQL rule `mirrord_route IS NULL`. A correlation filter can't express that condition, so replace it with a SQL rule that combines its own conditions with `AND mirrord_route IS NULL`.
+The re-published copies carry the `mirrord_route` application property, which the original messages don't. Without more, every other subscription on the topic would get the copies as well as the originals. From mirrord operator `3.245.0`, the operator narrows the rules of those subscriptions while the split runs. Before the split publishes its first copy, each of their rules is rewritten to leave out messages that carry `mirrord_route`. When the split ends, the rules go back as they were:
+
+| Rule as found | While the split runs |
+| --- | --- |
+| accept-all (the default `$Default` rule) | `mirrord_route IS NULL` |
+| SQL filter `<filter>` | `(<filter>) AND mirrord_route IS NULL` |
+| correlation filter on system properties, or on string, number or `true`/`false` properties | `(<the same conditions in SQL>) AND mirrord_route IS NULL` |
+| correlation filter on another kind of property, such as a date or a GUID | left as it is |
+| false filter | left as it is: it keeps no message, copies included |
+
+Each rule keeps its name and its action. The operator saves each rule as it found it in a cleanup record, so the rules come back after an operator restart too. Some rules stay as they are:
+
+* a correlation filter on a date or another kind of property the table leaves out
+* a rule whose narrowed filter would pass a Service Bus limit: 1,024 characters per filter, or 2,000 SQL filters per topic
+* the rules of a subscription that another split of the same topic uses for its deployed application
+
+The status of the split names each subscription the operator left with copies, see [Troubleshooting](azure-service-bus.md#another-subscription-on-a-split-topic-gets-the-copies).
+
+This is useful when other services read the same topic: they keep getting each message once while someone splits it. A few cases still let copies through for a short time:
+
+* An application that writes its subscription's rules again while the split runs, often when it starts, gets the copies for up to about a minute. The operator then narrows the new rules, and puts back the application's version when the split ends.
+* A subscription created while the split runs gets the copies until the next session joins the split.
+* When two deployed applications split the same topic and one split ends, that application's subscription gets the other split's copies for up to about a minute.
+
+To leave the other subscriptions as they are, set `operator.azureServiceBus.filterOtherSubscriptions` to `false` in the Helm chart. They then get the copies too. Operators before `3.245.0` don't narrow other subscriptions either. In both cases, change each subscription's rules by hand to leave the copies out:
+
+| Rule | Change it to |
+| --- | --- |
+| SQL filter | the same filter `AND mirrord_route IS NULL` |
+| accept-all `$Default` | a SQL rule `mirrord_route IS NULL` |
+| correlation filter | a SQL rule with its conditions `AND mirrord_route IS NULL` |
+
+{% hint style="warning" %}
+Downgrade the operator below `3.245.0` only when no topic split runs. An earlier operator doesn't put back the rules this one narrowed, so they stay narrowed until you set them back by hand. An earlier operator that takes over a running topic split, as during a rolling update, sends the deployed application no messages until the split ends.
+{% endhint %}
 
 {% hint style="warning" %}
 A topic with duplicate detection can't be split: the re-published copies keep the original message id, so the topic would drop every one of them as a duplicate. From mirrord operator `3.241.0`, a session that splits such a topic fails at start, before the operator changes anything on the topic, with ``topic `<topic>` detects duplicate messages, so its split would drop every copy the operator sends back to it, and it can't be split``.
@@ -512,6 +546,22 @@ If you are having issues with Azure Service Bus splitting, start with these gene
     ```shell
     helm upgrade mirrord-operator --reuse-values --set operator.logLevel "mirrord=info,operator=info,operator_queue_splitting::azure_service_bus=trace" metalbear/mirrord-operator
     ```
+
+### Another subscription on a split topic gets the copies
+
+Look at the status of the split, which names each subscription the operator could not narrow and why:
+
+```shell
+kubectl get queuesplits.operator.metalbear.co -n <target-namespace> -o yaml
+```
+
+| Status says | Meaning | Do |
+| --- | --- | --- |
+| nothing about the subscription | the operator narrowed it, or it was created after the split started | wait for the next session to join, or start the split again |
+| `rule ... is left as found because its correlation filter compares the property ...` | the operator does not write that comparison as a SQL filter | replace the rule with a SQL rule that ends with `AND mirrord_route IS NULL` |
+| `rule ... is left as found because the narrowed filter would be ... characters` or `... already holds 2000 SQL filters` | the narrowed rule would pass a Service Bus limit | shorten the rule, or remove unused SQL rules on the topic |
+| `its rules were written back ... checks in a row` | something, often the application on start, keeps rewriting the rules | expect copies for up to a minute after each rewrite |
+| `its rules could not be read` | the operator could not read the subscription's rules | check the operator logs for the error, and the operator's access to the Service Bus namespace |
 
 ### Messages are not reaching the local application
 
