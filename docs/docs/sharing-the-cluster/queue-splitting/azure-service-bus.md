@@ -100,21 +100,27 @@ When it can't, it leaves the rule as it is, and that subscription gets the split
 
 A rewritten correlation filter must keep exactly the messages the old one kept. A correlation filter compares the value and its type, so the whole number `3` and the decimal `3.0` are different to it. A SQL filter compares only the value, so it takes both.
 
-We sent typed messages to a Service Bus namespace, each to a correlation filter and to the SQL filter the operator would write for it:
+The two can look the same and still differ. Take this correlation filter and its SQL version, which look alike:
 
-| Correlation filter | Message carries | Correlation filter takes it | SQL filter takes it | Result |
-| --- | --- | --- | --- | --- |
-| `color` is `"red"` | `"red"` | yes | yes | same |
-| `color` is `"red"` | `"Red"` | no | no | same |
-| `isTest` is `true` | `true` | yes | yes | same |
-| `isTest` is `true` | the string `"true"` | no | no | same |
-| `createdOn` is `2026-01-01T12:30:00Z` | the same moment as `2026-01-01T14:30:00+02:00` | yes | yes | same |
-| `createdOn` is `2026-01-01T12:30:00Z` | the date as the string `"2026-01-01T12:30:00Z"` | no | no | same |
-| `retries` is `3` | `3` | yes | yes | same |
-| `retries` is `3` | `3.0`, a decimal | no | **yes** | **differs** |
-| `amount` is `100000.0` | `100000`, a whole number | no | **yes** | **differs** |
-| `customerId` is the GUID `3f2504e0-...` | the same GUID | yes | yes | same |
-| `customerId` is the GUID `3f2504e0-...` | the same GUID as a string | no | **yes** | **differs** |
+| Correlation filter | Its SQL version | A message with `retries` = `3.0` |
+| --- | --- | --- |
+| `retries` is `3` | `user.[retries] = 3` | the correlation filter refuses it, the SQL version takes it |
+
+We sent typed messages to a Service Bus namespace, each to a correlation filter and to its SQL version. Each SQL version also ends with `AND mirrord_route IS NULL` during a split; the table leaves that out.
+
+| Correlation filter | Its SQL version | Message carries | Correlation filter takes it | SQL version takes it | Result |
+| --- | --- | --- | --- | --- | --- |
+| `color` is `"red"` | `user.[color] = 'red'` | `"red"` | yes | yes | same |
+| `color` is `"red"` | `user.[color] = 'red'` | `"Red"` | no | no | same |
+| `isTest` is `true` | `user.[isTest] = TRUE` | `true` | yes | yes | same |
+| `isTest` is `true` | `user.[isTest] = TRUE` | the string `"true"` | no | no | same |
+| `createdOn` is `2026-01-01T12:30:00Z` | `user.[createdOn] = @p0`, the date in `@p0` | the same moment as `2026-01-01T14:30:00+02:00` | yes | yes | same |
+| `createdOn` is `2026-01-01T12:30:00Z` | `user.[createdOn] = @p0`, the date in `@p0` | the date as the string `"2026-01-01T12:30:00Z"` | no | no | same |
+| `retries` is `3` | `user.[retries] = 3` | `3` | yes | yes | same |
+| `retries` is `3` | `user.[retries] = 3` | `3.0`, a decimal | no | **yes** | **differs** |
+| `amount` is `100000.0` | `user.[amount] = @p0`, the decimal in `@p0` | `100000`, a whole number | no | **yes** | **differs** |
+| `customerId` is the GUID `3f2504e0-...` | `user.[customerId] = @p0`, the GUID in `@p0` | the same GUID | yes | yes | same |
+| `customerId` is the GUID `3f2504e0-...` | `user.[customerId] = @p0`, the GUID in `@p0` | the same GUID as a string | no | **yes** | **differs** |
 
 So the operator rewrites strings, `true`/`false` and dates, and leaves numbers and GUIDs as found. A rewritten number rule would start sending that service messages it never got before, which is worse than the split's copies. To leave the copies out of such a rule yourself, see the table above.
 
