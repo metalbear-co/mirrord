@@ -7,19 +7,9 @@
 //! filters run in separate worker processes instead, where the kernel enforces the limits and a
 //! worker that breaks one is simply killed and replaced.
 //!
-//! ```text
-//!   service ---- "spawn" ---->  trampoline      forked first thing in `main`
-//!      |   <--- pidfd, socket ---   |
-//!      |                            | clone(CLONE_PARENT)
-//!      |       worker socket        v
-//!      +------------------------> worker(s)     children of the service, one request at a time
-//! ```
-//!
-//! - The **trampoline** is forked by [`Sandbox::new`] before the service starts any thread. It
-//!   stays single-threaded and does nothing but fork workers on request.
-//! - A **worker** is a copy of the trampoline, but a child of the service. The service holds it
-//!   through a pidfd, talks to it over a socket of its own, and reaps it to learn which limit, if
-//!   any, killed it.
+//! - A **worker** is a process of the worker binary, `mirrord-jq-worker`, started when the pool
+//!   needs one. Its standard input is its end of a socket, over which it gets its config and then
+//!   one request at a time. The service reaps it to learn which limit, if any, killed it.
 //! - The **service** side ([`Sandbox`]) keeps a pool of workers and hands each request to an idle
 //!   one.
 //!
@@ -29,60 +19,55 @@
 //! ```no_run
 //! use mirrord_jaq::sandbox::{Config, Sandbox};
 //!
-//! fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     // Before anything else: no thread may exist yet.
+//! #[tokio::main]
+//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     let sandbox = Sandbox::new(Config::default())?;
 //!
-//!     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-//!     runtime.block_on(async {
-//!         let high = sandbox.compile(r#".priority == "high""#).await?;
-//!         let acme = sandbox.compile(r#".tenant | startswith("ac")"#).await?;
+//!     let high = sandbox.compile(r#".priority == "high""#).await?;
+//!     let acme = sandbox.compile(r#".tenant | startswith("ac")"#).await?;
 //!
-//!         let message = sandbox.input(&serde_json::json!({"priority": "high", "tenant": "acme"}))?;
-//!         assert!(sandbox.evaluate(&high, &message).await?);
-//!         let verdicts = sandbox.evaluate_many(&[&high, &acme], &message).await;
-//!         assert!(verdicts.into_iter().all(|verdict| matches!(verdict, Ok(true))));
-//!         Ok(())
-//!     })
+//!     let message = sandbox.input(&serde_json::json!({"priority": "high", "tenant": "acme"}))?;
+//!     assert!(sandbox.evaluate(&high, &message).await?);
+//!     let verdicts = sandbox.evaluate_many(&[&high, &acme], &message).await;
+//!     assert!(verdicts.into_iter().all(|verdict| matches!(verdict, Ok(true))));
+//!     Ok(())
 //! }
 //! ```
 //!
 //! What the caller has to get right:
 //!
-//! - **Create it first.** [`Sandbox::new`] refuses to run once the process has a second thread.
-//!   `#[tokio::main]` builds the runtime before the function body, so `main` has to be a plain
-//!   function that creates the sandbox and then builds the runtime.
+//! - **Ship the worker binary** next to the program.
 //! - **Leave room for the pool.** A container needs `workers * (memory + stack)` on top of the
 //!   service. On cgroup v2 the kubelet kills every process in a container whose cgroup runs out
 //!   of memory, so the per-worker limits must trip first.
 //! - **Reap only your own children.** Workers are children of the service. Code that calls
 //!   `waitpid(-1)` would take their exit statuses. Tokio's `process` module does not.
-//! - **Linux 5.4 or later** (`clone` with `CLONE_PIDFD`, `pidfd_send_signal`, `waitid(P_PIDFD)`),
-//!   and a seccomp profile that allows those. Docker's and containerd's default profiles do.
 
 mod config;
 mod error;
 mod jq;
-mod spawner;
 mod wire;
 mod worker;
 
 use std::{
-    fmt, fs, io,
+    fmt, io,
     num::NonZeroU32,
     ops::Not,
+    os::{fd::OwnedFd, unix::process::ExitStatusExt},
+    path::PathBuf,
+    process::{ExitStatus, Stdio},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
 };
 
-use caps::CapSet;
-use nix::sys::{prctl, signal::Signal, wait::WaitStatus};
+use nix::sys::signal::Signal;
 use serde::Serialize;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
+    process::{Child, Command},
     runtime::Handle,
     sync::{OwnedSemaphorePermit, Semaphore},
     time::timeout,
@@ -96,13 +81,15 @@ pub use self::{
     error::{Error, Limit},
 };
 use self::{
-    spawner::{Child, Trampoline},
     wire::verdict,
     worker::{CPU_TIME_SIGNAL, MEMORY_SIGNAL, STACK_SIGNAL},
 };
 
 /// Most bytes of filter source sent to a worker in one request. A larger batch is split.
 const MAX_REQUEST_SOURCES: usize = 1 << 20;
+
+/// The file name of the worker binary.
+const WORKER_BINARY: &str = "mirrord-jq-worker";
 
 /// Evaluates jq filters in sandboxed worker processes.
 ///
@@ -121,32 +108,28 @@ pub struct Input(Arc<[u8]>);
 
 struct Shared {
     config: Config,
+    /// The worker binary, `mirrord-jq-worker`.
+    binary: PathBuf,
     /// Workers that are alive and not evaluating anything.
     idle: Mutex<Vec<Worker>>,
     /// One permit per worker that may exist.
     permits: Arc<Semaphore>,
     workers_spawned: AtomicU64,
-    trampoline: Mutex<Trampoline>,
 }
 
 struct Worker {
+    /// Killed when dropped.
     process: Child,
     stream: BufReader<UnixStream>,
 }
 
 impl Sandbox {
-    /// Creates the sandbox, forking the trampoline that workers will be forked from.
+    /// Creates the sandbox. Starts no worker: workers are started when an operation needs one.
     ///
-    /// Must be called before the process starts its first thread, which in practice means at the
-    /// very top of `main`, ahead of building the tokio runtime. A `fork` copies only the calling
-    /// thread: locks held by any other thread at that instant, the allocator's included, would
-    /// stay locked forever in the child. The call fails if the process already has more than one
-    /// thread.
+    /// The worker binary, `mirrord-jq-worker`, must be next to the program, and the call fails
+    /// when it is not.
     ///
-    /// Calling it this early also keeps the service's secrets out of the workers: whatever the
-    /// process has not loaded yet is not in the copy.
-    ///
-    /// Evaluations must run within a tokio runtime.
+    /// Operations must run within a tokio runtime.
     pub fn new(config: Config) -> io::Result<Self> {
         if config.cpu_time.is_zero() || config.wall_time.is_zero() {
             return Err(io::Error::new(
@@ -155,30 +138,19 @@ impl Sandbox {
             ));
         }
 
-        let worker_config = config.clone();
-        let trampoline = Trampoline::create(move || {
-            // Neither the trampoline nor its workers need any privilege the service may have.
-            // Workers inherit the dropped state.
-            prctl::set_no_new_privs()?;
-            for set in [
-                CapSet::Ambient,
-                CapSet::Inheritable,
-                CapSet::Effective,
-                CapSet::Permitted,
-            ] {
-                caps::clear(None, set).map_err(io::Error::other)?;
-            }
-            // Parsing jaq's library here, once, spares every worker doing it.
-            jq::init();
-            let data_limit = data_size()? + worker_config.memory.get();
-            Ok(move |socket| worker::run(socket, &worker_config, data_limit))
-        })?;
+        let binary = std::env::current_exe()?.with_file_name(WORKER_BINARY);
+        if binary.is_file().not() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no jq worker binary at {}", binary.display()),
+            ));
+        }
 
         Ok(Self(Arc::new(Shared {
+            binary,
             idle: Mutex::default(),
             permits: Arc::new(Semaphore::new(config.workers.get())),
             workers_spawned: AtomicU64::new(0),
-            trampoline: Mutex::new(trampoline),
             config,
         })))
     }
@@ -359,8 +331,9 @@ impl Sandbox {
         lease.release();
     }
 
-    /// How many workers have been forked so far. Each one beyond the pool size replaced a worker
-    /// that was killed, so a climbing rate means filters are hitting their limits.
+    /// How many workers have been started so far. For tests, which tell from it whether a filter
+    /// cost a worker: each one beyond the pool size replaced a worker that was killed.
+    #[doc(hidden)]
     pub fn workers_spawned(&self) -> u64 {
         self.0.workers_spawned.load(Ordering::Relaxed)
     }
@@ -387,12 +360,14 @@ impl Lease {
             // The semaphore is never closed.
             .expect("the worker semaphore is closed");
         let worker = loop {
-            match shared.idle().pop() {
-                // Killed while idle, by something outside the sandbox such as the kernel's
-                // out-of-memory killer. Dropping it reaps it.
-                Some(worker) if worker.process.has_exited() => continue,
-                Some(worker) => break worker,
-                None => break shared.spawn()?,
+            let idle = shared.idle().pop();
+            let Some(mut worker) = idle else {
+                break shared.spawn().await?;
+            };
+            // Otherwise killed while idle, by something outside the sandbox such as the kernel's
+            // out-of-memory killer, and reaped by the check.
+            if let Ok(None) = worker.process.try_wait() {
+                break worker;
             }
         };
         Ok(Self {
@@ -416,13 +391,13 @@ impl Lease {
         }
     }
 
-    /// Kills the worker, which a dead worker does not notice, and turns the way it ended into
-    /// the error of the operation that was running on it.
+    /// Kills the worker if it is still running, reaps it, and turns the way it ended into the
+    /// error of the operation that was running on it.
     async fn died(mut self, stopped: Stopped) -> Error {
-        let Some(worker) = self.worker.take() else {
+        let Some(mut worker) = self.worker.take() else {
             unreachable!("a lease holds its worker until it is released");
         };
-        if let Err(error) = worker.process.kill() {
+        if let Err(error) = worker.process.start_kill() {
             return Error::Unavailable(error.into());
         }
         match worker.process.wait().await {
@@ -434,21 +409,21 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        let Some(worker) = self.worker.take() else {
+        let Some(mut worker) = self.worker.take() else {
             return;
         };
-        let _ = worker.process.kill();
+        let _ = worker.process.start_kill();
         let permit = self.permit.take();
         match Handle::try_current() {
-            // Reaped without blocking. The permit is held until then, so that the pool never has
-            // more processes than its size.
+            // The permit is held until the worker is reaped, so that the pool never has more
+            // processes than its size.
             Ok(runtime) => {
                 runtime.spawn(async move {
                     let _ = worker.process.wait().await;
                     drop(permit);
                 });
             }
-            // Dropping the worker reaps it.
+            // Tokio reaps a dropped child in the background.
             Err(_) => drop(worker),
         }
     }
@@ -465,19 +440,21 @@ enum Stopped {
 }
 
 /// What a worker's end says about the operation that was running on it.
-fn error_for(status: WaitStatus, stopped: Stopped) -> Error {
-    match status {
-        WaitStatus::Signaled(_, CPU_TIME_SIGNAL, _) => Error::LimitExceeded(Limit::CpuTime),
-        WaitStatus::Signaled(_, MEMORY_SIGNAL, _) => Error::LimitExceeded(Limit::Memory),
-        WaitStatus::Signaled(_, STACK_SIGNAL, _) => Error::LimitExceeded(Limit::Stack),
+fn error_for(status: ExitStatus, stopped: Stopped) -> Error {
+    if let Some(code) = status.code() {
+        return Error::WorkerDied(format!("exited with code {code}"));
+    }
+    match status.signal().map(Signal::try_from) {
+        Some(Ok(CPU_TIME_SIGNAL)) => Error::LimitExceeded(Limit::CpuTime),
+        Some(Ok(MEMORY_SIGNAL)) => Error::LimitExceeded(Limit::Memory),
+        Some(Ok(STACK_SIGNAL)) => Error::LimitExceeded(Limit::Stack),
         // The worker was still running when it was killed for taking too long.
-        WaitStatus::Signaled(_, Signal::SIGKILL, _) if stopped == Stopped::TimedOut => {
+        Some(Ok(Signal::SIGKILL)) if stopped == Stopped::TimedOut => {
             Error::LimitExceeded(Limit::WallTime)
         }
         // Includes a `SIGKILL` nobody here sent, such as the kernel's out-of-memory killer.
-        WaitStatus::Signaled(_, signal, _) => Error::WorkerDied(format!("killed by {signal}")),
-        WaitStatus::Exited(_, code) => Error::WorkerDied(format!("exited with code {code}")),
-        other => Error::WorkerDied(format!("ended with {other:?}")),
+        Some(Ok(signal)) => Error::WorkerDied(format!("killed by {signal}")),
+        _ => Error::WorkerDied(format!("ended with {status}")),
     }
 }
 
@@ -488,22 +465,42 @@ impl Shared {
         self.idle.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Forks a worker. Blocks the thread for the fork, which is short.
-    fn spawn(&self) -> Result<Worker, Error> {
-        let (process, stream) = self
-            .trampoline
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    /// Starts a worker and sends it its config.
+    ///
+    /// The worker's end of its socket is its standard input. Its output streams are discarded, so
+    /// nothing a worker prints reaches the service's logs, and it gets none of the service's
+    /// environment.
+    async fn spawn(&self) -> Result<Worker, Error> {
+        let unavailable = |error| Error::Unavailable(Arc::new(error));
+        let (stream, worker_end) = std::os::unix::net::UnixStream::pair().map_err(unavailable)?;
+        // The command, and with it the service's copy of the worker's end, is dropped at the end
+        // of the statement. Otherwise neither side would see the other one close.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Linux-only, the Windows lookup in `mirrord_command` never applies"
+        )]
+        let process = Command::new(&self.binary)
+            .env_clear()
+            .stdin(OwnedFd::from(worker_end))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
             .spawn()
-            .map_err(Arc::new)
-            .map_err(Error::Unavailable)?;
+            .map_err(unavailable)?;
+
         self.workers_spawned.fetch_add(1, Ordering::Relaxed);
+
         // On failure, dropping `process` kills the worker.
-        let stream = stream
+        let mut stream = stream
             .set_nonblocking(true)
             .and_then(|()| UnixStream::from_std(stream))
-            .map_err(Arc::new)
-            .map_err(Error::Unavailable)?;
+            .map_err(unavailable)?;
+
+        stream
+            .write_all(&wire::encode_config(&self.config))
+            .await
+            .map_err(unavailable)?;
+
         Ok(Worker {
             process,
             stream: BufReader::new(stream),
@@ -514,17 +511,6 @@ impl Shared {
 /// Whether `len` is over `limit`.
 fn exceeds(len: usize, limit: NonZeroU32) -> bool {
     usize::try_from(limit.get()).is_ok_and(|limit| len > limit)
-}
-
-/// Size in bytes of the mappings that `RLIMIT_DATA` is charged against.
-fn data_size() -> io::Result<u64> {
-    fs::read_to_string("/proc/self/status")?
-        .lines()
-        .find_map(|line| line.strip_prefix("VmData:"))
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(|kilobytes| kilobytes.parse::<u64>().ok())
-        .map(|kilobytes| kilobytes * 1024)
-        .ok_or_else(|| io::Error::other("no `VmData:` in /proc/self/status"))
 }
 
 impl fmt::Debug for Sandbox {

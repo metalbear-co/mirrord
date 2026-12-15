@@ -26,9 +26,8 @@ pub enum Error {
     #[error("jq worker died unexpectedly: {0}")]
     WorkerDied(String),
 
-    /// No worker could be forked, for example because the trampoline process is gone. Without
-    /// it nothing can be evaluated, and it cannot be started again once the service runs
-    /// threads.
+    /// No worker could be started, for example because the process is out of descriptors. Every
+    /// operation that needs a worker tries to start one, so this lasts as long as its cause.
     #[error("jq sandbox is unavailable: {0}")]
     Unavailable(#[source] Arc<io::Error>),
 }

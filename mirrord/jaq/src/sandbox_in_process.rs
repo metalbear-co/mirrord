@@ -124,7 +124,9 @@ impl Sandbox {
         results
     }
 
-    /// How many workers have been forked so far, which is none: there are no workers here.
+    /// How many workers have been started so far, which is none: there are no workers here. For
+    /// tests, as on Linux.
+    #[doc(hidden)]
     pub fn workers_spawned(&self) -> u64 {
         0
     }

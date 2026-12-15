@@ -35,9 +35,7 @@ nix = { workspace = true, features = [
     "process",
     "resource",
     "signal",
-    "socket",
     "time",
-    "uio",
 ] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

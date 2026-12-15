@@ -5,8 +5,7 @@ use std::{
 
 /// Limits applied to every evaluation, and the size of the worker pool.
 ///
-/// The configuration is fixed when the sandbox is created: every worker is a copy of the process
-/// as it was at that moment, so nothing set later reaches them.
+/// The configuration is fixed when the sandbox is created, and sent to every worker it starts.
 #[derive(Debug, Clone)]
 pub struct Config {
     /// How many worker processes may exist at once, which is also how many evaluations run

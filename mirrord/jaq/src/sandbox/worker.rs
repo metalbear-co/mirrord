@@ -143,7 +143,7 @@ fn data_size() -> io::Result<u64> {
 /// Applies the limits to a ready worker and serves requests. Returns its exit code.
 ///
 /// `data_limit` is its `RLIMIT_DATA`: the configured budget plus what the worker already holds.
-pub fn run(socket: UnixStream, config: &Config, data_limit: u64) -> i32 {
+fn run(socket: UnixStream, config: &Config, data_limit: u64) -> i32 {
     let Ok(timer) = set_up(config, data_limit) else {
         return EXIT_SETUP_FAILED;
     };
@@ -165,8 +165,8 @@ fn set_up(config: &Config, data_limit: u64) -> io::Result<Timer> {
     drop(null);
 
     setrlimit(Resource::RLIMIT_DATA, data_limit, data_limit)?;
-    // The worker runs on the stack of the trampoline's only thread, which the kernel grows on
-    // demand up to this limit. Stack is not charged to `RLIMIT_DATA`, so without its own limit
+    // The worker runs on the stack of its only thread, which the kernel grows on demand up to
+    // this limit. Stack is not charged to `RLIMIT_DATA`, so without its own limit
     // (it can be "unlimited" in a container) runaway recursion would be bounded by nothing.
     setrlimit(
         Resource::RLIMIT_STACK,
