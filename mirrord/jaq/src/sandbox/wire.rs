@@ -1,8 +1,11 @@
 //! Messages between the service and a worker, over the worker's stream socket.
 //!
-//! The service sends one request and reads its whole reply before sending the next. Lengths are
-//! little-endian `u32`s.
+//! The service first sends the worker's [`Config`], then one request at a time, and reads each
+//! request's whole reply before sending the next. Lengths are little-endian `u32`s.
 //!
+//! - The config is its fields in declaration order: `workers`, `memory` and `stack` as
+//!   little-endian `u64`s, `cpu_time` and `wall_time` as `u64` nanoseconds, and the two length
+//!   limits as `u32`s.
 //! - `CHECK` marker, then the length and text of a filter's source. The reply is [`VALID`], or
 //!   [`INVALID`] followed by the length and text of the compiler's message.
 //! - `EVALUATE` marker, then the length and JSON text of the input, the number of filters, and the
@@ -11,7 +14,11 @@
 //!   soon as the filter is done. A worker that dies over a filter leaves every verdict before it
 //!   readable on the socket.
 
-use std::io::{self, Read};
+use std::{
+    io::{self, Read},
+    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
+    time::Duration,
+};
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -37,6 +44,52 @@ pub const MAX_MESSAGE_LEN: usize = 4096;
 
 /// Most filters in one `EVALUATE` request.
 pub const MAX_FILTERS: usize = 1 << 16;
+
+pub fn encode_config(config: &Config) -> Vec<u8> {
+    let nanos = |duration: Duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
+    let mut encoded = Vec::new();
+    for field in [
+        u64::try_from(config.workers.get()).unwrap_or(u64::MAX),
+        nanos(config.cpu_time),
+        nanos(config.wall_time),
+        config.memory.get(),
+        config.stack.get(),
+    ] {
+        encoded.extend_from_slice(&field.to_le_bytes());
+    }
+    for field in [config.max_filter_len, config.max_input_len] {
+        encoded.extend_from_slice(&field.get().to_le_bytes());
+    }
+    encoded
+}
+
+pub fn read_config(reader: &mut impl Read) -> io::Result<Config> {
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+    Ok(Config {
+        workers: usize::try_from(read_u64(reader)?)
+            .ok()
+            .and_then(NonZeroUsize::new)
+            .ok_or_else(invalid)?,
+        cpu_time: Duration::from_nanos(read_u64(reader)?),
+        wall_time: Duration::from_nanos(read_u64(reader)?),
+        memory: NonZeroU64::new(read_u64(reader)?).ok_or_else(invalid)?,
+        stack: NonZeroU64::new(read_u64(reader)?).ok_or_else(invalid)?,
+        max_filter_len: NonZeroU32::new(read_u32(reader)?).ok_or_else(invalid)?,
+        max_input_len: NonZeroU32::new(read_u32(reader)?).ok_or_else(invalid)?,
+    })
+}
+
+fn read_u64(reader: &mut impl Read) -> io::Result<u64> {
+    let mut bytes = [0; 8];
+    reader.read_exact(&mut bytes)?;
+    Ok(u64::from_le_bytes(bytes))
+}
+
+fn read_u32(reader: &mut impl Read) -> io::Result<u32> {
+    let mut bytes = [0; 4];
+    reader.read_exact(&mut bytes)?;
+    Ok(u32::from_le_bytes(bytes))
+}
 
 pub fn encode_check(source: &str) -> Vec<u8> {
     let mut request = vec![CHECK];
@@ -114,9 +167,7 @@ fn read_source(reader: &mut impl Read, config: &Config) -> io::Result<String> {
 }
 
 fn read_len(reader: &mut impl Read, limit: usize) -> io::Result<usize> {
-    let mut len = [0; 4];
-    reader.read_exact(&mut len)?;
-    match usize::try_from(u32::from_le_bytes(len)) {
+    match usize::try_from(read_u32(reader)?) {
         Ok(len) if len <= limit => Ok(len),
         _ => Err(io::ErrorKind::InvalidData.into()),
     }

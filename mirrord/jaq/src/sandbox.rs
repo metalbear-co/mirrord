@@ -88,6 +88,9 @@ use tokio::{
     time::timeout,
 };
 
+/// The `main` of the worker binary, `mirrord-jq-worker`, which [`Sandbox`] starts for each worker.
+#[doc(hidden)]
+pub use self::worker::main as worker_main;
 pub use self::{
     config::Config,
     error::{Error, Limit},

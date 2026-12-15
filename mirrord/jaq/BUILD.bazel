@@ -1,9 +1,16 @@
 load("@crates//mirrord-jaq:data.bzl", "crate_data")
+load("//bazel:compatibility.bzl", "LINUX_ONLY")
 load("//bazel:rust.bzl", "crate_package")
 
 crate = crate_package(crate_data = crate_data())
 
 crate.library()
+
+# The process that the sandbox starts for each worker.
+crate.binary(
+    name = "mirrord-jq-worker",
+    target_compatible_with = LINUX_ONLY,
+)
 
 crate.unit_tests()
 

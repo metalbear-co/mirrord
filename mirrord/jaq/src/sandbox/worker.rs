@@ -1,5 +1,5 @@
-//! A worker: a child of the trampoline that evaluates filters for the service, one request at a
-//! time, over its own socket.
+//! A worker: a process of the worker binary that evaluates filters for the service, one request
+//! at a time, over the socket it is started with.
 //!
 //! All limits are enforced by the kernel on the worker process, so a filter cannot opt out of
 //! them, and the way the worker dies tells the service which limit it was:
@@ -13,13 +13,17 @@
 //! The wall-clock limit is the service's: it stops waiting and kills the worker.
 
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{self, BufReader, Write},
-    os::unix::net::UnixStream,
+    os::{
+        fd::{FromRawFd, OwnedFd, RawFd},
+        unix::net::UnixStream,
+    },
     panic,
     time::Duration,
 };
 
+use caps::CapSet;
 use nix::sys::{
     prctl,
     resource::{Resource, setrlimit},
@@ -28,7 +32,7 @@ use nix::sys::{
     timer::{Expiration, Timer, TimerSetTimeFlags},
 };
 use nix::time::ClockId;
-use nix::unistd::{dup2_stderr, dup2_stdin, dup2_stdout};
+use nix::unistd::{close, dup2_stderr, dup2_stdout};
 
 use super::{
     Config, jq,
@@ -49,10 +53,96 @@ const EXIT_PANICKED: i32 = 71;
 /// Exit code of a worker that got a request it could not read.
 const EXIT_BAD_REQUEST: i32 = 72;
 
-/// The worker's whole life. Returns its exit code.
+/// The worker binary's whole life. Returns its exit code.
 ///
-/// `data_limit` is its `RLIMIT_DATA`: the configured budget plus what the trampoline held when it
-/// forked the worker, which the worker starts with a copy of.
+/// The service starts the binary with one end of a Unix stream socket as its standard input, and
+/// sends the worker's [`Config`] over it before the first request.
+pub fn main() -> i32 {
+    match prepare() {
+        Ok(Prepared {
+            socket,
+            config,
+            data_limit,
+        }) => run(socket, &config, data_limit),
+        Err(_) => EXIT_SETUP_FAILED,
+    }
+}
+
+/// A worker ready for its limits, as [`prepare`] leaves it.
+struct Prepared {
+    /// The worker's end of its socket, its standard input.
+    socket: UnixStream,
+    config: Config,
+    /// The `RLIMIT_DATA` to apply: the configured budget plus what the worker already holds.
+    data_limit: u64,
+}
+
+/// Takes the socket off standard input, reads the config, and readies the worker for its limits.
+fn prepare() -> io::Result<Prepared> {
+    close_inherited()?;
+    // Safety: standard input is the socket, and nothing else in the worker uses it.
+    let socket = UnixStream::from(unsafe { OwnedFd::from_raw_fd(libc::STDIN_FILENO) });
+    let config = wire::read_config(&mut &socket)?;
+    drop_privileges()?;
+    // Parsed before the worker measures itself, so that jaq's library is not charged to the
+    // memory a filter may use.
+    jq::init();
+    let data_limit = data_size()? + config.memory.get();
+    Ok(Prepared {
+        socket,
+        config,
+        data_limit,
+    })
+}
+
+/// Closes every descriptor but the standard streams.
+///
+/// `exec` closes only the descriptors marked close-on-exec. Rust marks every descriptor it
+/// creates, but a C library in the service, such as librdkafka, may not, and the worker would
+/// hold its sockets and files open for as long as it lives.
+fn close_inherited() -> io::Result<()> {
+    // Listed in full first: the listing has a descriptor of its own, which closing during the
+    // iteration would pull out from under it. Collecting into a Vec is necessary.
+    let inherited = fs::read_dir("/proc/self/fd")?
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<RawFd>().ok())
+        .collect::<Vec<_>>();
+    for fd in inherited {
+        if fd > libc::STDERR_FILENO {
+            // The list includes the listing's descriptor, which is closed already.
+            let _ = close(fd);
+        }
+    }
+    Ok(())
+}
+
+/// Drops every privilege the service may have run with. A worker needs none.
+fn drop_privileges() -> io::Result<()> {
+    prctl::set_no_new_privs()?;
+    for set in [
+        CapSet::Ambient,
+        CapSet::Inheritable,
+        CapSet::Effective,
+        CapSet::Permitted,
+    ] {
+        caps::clear(None, set).map_err(io::Error::other)?;
+    }
+    Ok(())
+}
+
+/// Size in bytes of the mappings that `RLIMIT_DATA` is charged against.
+fn data_size() -> io::Result<u64> {
+    fs::read_to_string("/proc/self/status")?
+        .lines()
+        .find_map(|line| line.strip_prefix("VmData:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|kilobytes| kilobytes.parse::<u64>().ok())
+        .map(|kilobytes| kilobytes * 1024)
+        .ok_or_else(|| io::Error::other("couldn't parse `VmData:` in /proc/self/status"))
+}
+
+/// Applies the limits to a ready worker and serves requests. Returns its exit code.
+///
+/// `data_limit` is its `RLIMIT_DATA`: the configured budget plus what the worker already holds.
 pub fn run(socket: UnixStream, config: &Config, data_limit: u64) -> i32 {
     let Ok(timer) = set_up(config, data_limit) else {
         return EXIT_SETUP_FAILED;
@@ -69,8 +159,7 @@ fn set_up(config: &Config, data_limit: u64) -> io::Result<Timer> {
     //
     // Safety: the worker has a single thread, so nothing reads the environment concurrently.
     unsafe { nix::env::clearenv() }.map_err(io::Error::other)?;
-    let null = File::options().read(true).write(true).open("/dev/null")?;
-    dup2_stdin(&null)?;
+    let null = File::options().write(true).open("/dev/null")?;
     dup2_stdout(&null)?;
     dup2_stderr(&null)?;
     drop(null);

@@ -61,8 +61,8 @@ static PRELUDE: OnceLock<Prelude> = OnceLock::new();
 /// so that their error is the one the whole library gives.)
 static FULL_COMPILES: AtomicUsize = AtomicUsize::new(0);
 
-/// Parses jaq's library. Called in the trampoline before it forks any worker, so that every
-/// worker starts with it.
+/// Parses jaq's library. A worker calls it before it applies its limits, so that neither the CPU
+/// time nor the memory of parsing it is charged to the first filter.
 pub fn init() {
     prelude();
 }
