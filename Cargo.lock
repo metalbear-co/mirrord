@@ -5028,6 +5028,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "mirrord-apple-codesign"
+version = "3.297.0"
+dependencies = [
+ "bitflags 2.13.1",
+ "bytes",
+ "der",
+ "object 0.36.7",
+ "plist",
+ "rstest",
+ "sha1",
+ "sha2 0.11.0",
+ "tempfile",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "mirrord-auth"
 version = "3.297.0"
 dependencies = [

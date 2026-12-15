@@ -11,6 +11,7 @@ members = [
     "mirrord/agent/env",
     "mirrord/agent/iptables",
     "mirrord/analytics",
+    "mirrord/apple-codesign",
     "mirrord/auth",
     "mirrord/cli",
     "mirrord/cluster-auth",
@@ -166,6 +167,7 @@ clap_complete = "4.4.1"
 containerd-client = "0.9"
 crossterm = { version = "0.29.0", features = ["event-stream"] }
 ctor = "0.2"
+der = { version = "0.7", features = ["std"] }
 derive_more = { version = "2.0.1", features = ["debug", "eq", "from", "into", "deref", "display"] }
 dns-lookup = "3"
 dotenvy = "0.15"
@@ -240,6 +242,7 @@ minhook-detours-rs = { git = "https://github.com/metalbear-co/minhook-detours-rs
 mirrord-agent-env = { path = "mirrord/agent/env" }
 mirrord-agent-iptables = { path = "mirrord/agent/iptables" }
 mirrord-analytics = { path = "mirrord/analytics" }
+mirrord-apple-codesign = { path = "mirrord/apple-codesign" }
 mirrord-auth = { path = "mirrord/auth" }
 mirrord-command = { path = "mirrord/command" }
 mirrord-config = { path = "mirrord/config" }
@@ -358,6 +361,7 @@ serde_urlencoded = "0.7"
 serde_with = "3.18"
 serde_yaml = "0.9"
 secrecy = "0.10"
+sha1 = "0.10"
 sha2 = "0.11"
 shellexpand = "3"
 shlex = "2"
