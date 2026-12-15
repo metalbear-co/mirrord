@@ -371,6 +371,50 @@
       }
     ]
   },
+  "rumdl": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://github.com/rvben/rumdl/releases/download/v0.4.2/rumdl-v0.4.2-aarch64-unknown-linux-musl.tar.gz",
+        "sha256": "a38b39d67e650c1e8133df66a0eed2406a7ed441aec0cd12e4e1381ef8b4c810",
+        "os": "linux",
+        "cpu": "arm64",
+        "file": "rumdl"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/rvben/rumdl/releases/download/v0.4.2/rumdl-v0.4.2-x86_64-unknown-linux-musl.tar.gz",
+        "sha256": "0e095a6c1f26f59fb9afbd5e330ace2fb6a389f8b04faa808d562d02bd95ea35",
+        "os": "linux",
+        "cpu": "x86_64",
+        "file": "rumdl"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/rvben/rumdl/releases/download/v0.4.2/rumdl-v0.4.2-aarch64-apple-darwin.tar.gz",
+        "sha256": "955132f6a20e44fcfb1bac4b1ae53996e463b00679ee27fb752f4f70c70531b6",
+        "os": "macos",
+        "cpu": "arm64",
+        "file": "rumdl"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/rvben/rumdl/releases/download/v0.4.2/rumdl-v0.4.2-x86_64-apple-darwin.tar.gz",
+        "sha256": "d3791b32dfd07b471e38d2a560a520009e641e074adc84960ae999efba75093d",
+        "os": "macos",
+        "cpu": "x86_64",
+        "file": "rumdl"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/rvben/rumdl/releases/download/v0.4.2/rumdl-v0.4.2-x86_64-pc-windows-msvc.zip",
+        "sha256": "c11b9f638c954cdc8701276519f95d8eee8a753cfb243c824e108e14d3a4915c",
+        "os": "windows",
+        "cpu": "x86_64",
+        "file": "rumdl.exe"
+      }
+    ]
+  },
   "starpls": {
     "binaries": [
       {

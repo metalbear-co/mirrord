@@ -4,12 +4,13 @@ with one command. This file lists mirrord's formatters, and `run_format` in `mir
 
 import os
 
-from mirrord_runner import Formatter, Setup, run_format
+from mirrord_runner import Formatter, Setup, git_files, run_format
 from mirrord_tools import PNPM_INSTALL, rlocation
 
 from scripts.frontends import FRONTENDS
 
 rustfmt = rlocation(os.environ["RUSTFMT"])
+md_files = git_files("*.md", ":!CHANGELOG.md", ":!changelog.d", ":!docs", ":!guides", ":!skills", ":!.vale")
 
 formatters = {
     # rules_rust's runner formats each target's sources with the target's edition, as
@@ -21,6 +22,11 @@ formatters = {
         ["buildifier", "-r", "-mode=check", "-lint=warn", "."],
     ),
     "ruff": Formatter("the Python code", ["ruff", "format"], ["ruff", "format", "--check"]),
+    "rumdl": Formatter(
+        "the Markdown files",
+        ["rumdl", "fmt", "--no-cache", *md_files],
+        ["rumdl", "fmt", "--check", "--no-cache", *md_files],
+    ),
 }
 
 # The frontends take Prettier from their packages.

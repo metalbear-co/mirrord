@@ -36,7 +36,15 @@ checks = {
             *git_files(":(glob)*.md", ":!CHANGELOG.md", "changelog.d/*.md"),
         ],
     ),
-    "markdownlint": Check("the Markdown of README.md", ["markdownlint-cli2", "README.md"]),
+    "rumdl": Check(
+        "the Markdown files",
+        [
+            "rumdl",
+            "check",
+            "--no-cache",
+            *git_files("*.md", ":!CHANGELOG.md", ":!changelog.d", ":!docs", ":!guides", ":!skills", ":!.vale"),
+        ],
+    ),
     "towncrier": Check("that the branch adds a changelog fragment, compared with origin/main", ["towncrier", "check"]),
     "cargo-deny": Check(
         "the dependencies' licenses, sources and security advisories",

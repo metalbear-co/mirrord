@@ -2,7 +2,7 @@
 <!-- Please use the checklist below as a guide for docs, tests and admin tasks for your PR -->
 <!-- Feel free to remove any items that don't apply -->
 
-### Quality Checklist:
+### Quality Checklist
 
 - [ ] Documented new code sufficiently and updated existing comments and docs
 - [ ] Written or updated user-facing website docs for new features, or opened a (sub)issue to do so

@@ -1,8 +1,10 @@
 # Tracing
 
 Mind that in mfT:
+
 1. mirrord-agent is a **shared** resource. It can be used by multiple mirrord sessions at the same time.
-2. mirrord-agent logs are most likely collected and monitored. Any warnings or errors will alarm the person responsible for cluster management.
+2. mirrord-agent logs are most likely collected and monitored. Any warnings or errors will alarm the person responsible
+   for cluster management.
 3. Remote IO requests originate from **untested code**.
 
 Be very careful when logging on or above the default log level, which is `INFO`.
@@ -25,7 +27,7 @@ Examples of mirrord-agent events that **are** meaningful to the mirrord admin:
 5. Encountered an error in an incoming HTTP connection.
    This might be on us or on the HTTP client application. Either way, interesting.
 
-### `tracing::instrument`
+## `tracing::instrument`
 
 When instrumenting a fallible function, mind that by default `err` uses `Level::ERROR` to log the error:
 
@@ -53,7 +55,7 @@ async fn open_file(path: &Path) -> io::Result<File> {
 }
 ```
 
-# Blocking Tokio's event loop
+## Blocking Tokio's event loop
 
 mirrord-agent uses one or two (depending on mode) **single-threaded** Tokio runtimes.
 This means that doing any kind blocking IO will most probably make the agent temporarily unresponsive.
@@ -116,11 +118,12 @@ async fn handle_requests(
     }
 }
 ```
-Seemingly, `handle_requests` implementation is fine. There's no blocking IO anywhere.
-However, from the moment the token is cancelled, the future returned from `token.cancelled()` will always be instantly ready.
-Also, since there is no `.await` point in this branch, the control will never go back to the runtime, and no other future will ever be progressed.
-The `tokio::select!` will always go into the first branch, and the whole agent will be stuck at calling `connection.start_graceful_shutdown()` in a loop,
-doing **no other work**.
+
+Seemingly, `handle_requests` implementation is fine. There's no blocking IO anywhere. However, from the moment the token
+is cancelled, the future returned from `token.cancelled()` will always be instantly ready. Also, since there is no
+`.await` point in this branch, the control will never go back to the runtime, and no other future will ever be
+progressed. The `tokio::select!` will always go into the first branch, and the whole agent will be stuck at calling
+`connection.start_graceful_shutdown()` in a loop, doing **no other work**.
 
 Even if there was an `.await` point in the first branch, and the `tokio::select!` was not `biased`,
 polling `token.cancelled()` in a loop would still result burn the CPU, and dramatically reduce agent's responsiveness.
@@ -131,8 +134,8 @@ More examples of similar buggy loops:
 2. Receiving from an `mpsc` channel that already returned `None`.
 3. Polling an empty `FuturesUnordered`/`FuturesOrdered`/`JoinSet`.
 
-# Security
+## Security
 
-## Access to target's filesystem
+### Access to target's filesystem
 
 Always do it with the [target_root.rs](./src/util/target_root.rs) module.
