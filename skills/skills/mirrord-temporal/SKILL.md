@@ -320,6 +320,8 @@ Present results as:
 
 **"Tasks pile up while I'm on a breakpoint"** → on operator `3.241.0` or later the buffer stops at 128 of each kind and the split's polls of the task queue pause until the local worker takes tasks or the session ends (the operator logs `Virtual queue buffer is full, pausing polls of the original task queue`); `max_buffered_tasks` in a `queueConfig` property list raises or lowers that from the next split start or operator restart on. On earlier operators set `max_buffered_tasks` to cap the buffer; there, overflow goes back to the deployed worker, and new tasks are dropped once its main queue is full.
 
+**"The deployed worker stopped getting tasks after the split ended"** → check whether a worker pod is still patched (its task queue env var is a `mirrord-` name, or it points at the operator's Temporal proxy), for example because its replacement never became ready. Operator `3.246.0` or later relays that pod's polls to the real task queue until the pod is replaced, unless the operator restarted in between; on earlier operators, or after such a restart, delete the pod so its replacement polls the real task queue.
+
 ## What NOT to Do
 
 - Don't hallucinate CRD fields or properties — use only fields from the reference files.
