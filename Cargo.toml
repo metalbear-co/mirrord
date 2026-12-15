@@ -476,8 +476,39 @@ zip = { version = "9", default-features = false }
 private_intra_doc_links = "allow"
 
 [workspace.lints.clippy]
+all = { level = "warn", priority = -1 } # correctness, suspicious, style, complexity, perf
+
+# clippy::restriction
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
 indexing_slicing = "warn"
+lossy_float_literal = "warn"
+mod_module_files = "warn"
+rc_mutex = "warn"
+rest_pat_in_fully_bound_structs = "warn"
 str_to_string = "warn"
+todo = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
+
+# clippy::pedantic
+cloned_instead_of_copied = "warn"
+explicit_iter_loop = "warn"
+flat_map_option = "warn"
+implicit_clone = "warn"
+inefficient_to_string = "warn"
+items_after_statements = "warn"
+large_futures = "warn"
+manual_let_else = "warn"
+map_unwrap_or = "warn"
+match_same_arms = "warn"
+redundant_closure_for_method_calls = "warn"
+redundant_else = "warn"
+semicolon_if_nothing_returned = "warn"
+trivially_copy_pass_by_ref = "warn"
+unnested_or_patterns = "warn"
+unused_async = "warn"
 
 [patch.crates-io]
 tree-sitter = { git = "https://github.com/metalbear-co/tree-sitter.git", tag = "hotfix" }
