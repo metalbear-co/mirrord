@@ -106,6 +106,15 @@ The two can look the same and still differ. Take this correlation filter and its
 | --- | --- | --- |
 | `retries` is `3` | `user.[retries] = 3` | the correlation filter refuses it, the SQL version takes it |
 
+No other SQL version does better. Service Bus SQL has no way to ask what type a value is, so every SQL filter on a number treats `3` and `3.0` as equal. We tried both ways to write the number:
+
+| How the number is written | Correlation filter | SQL version | Message it refuses | SQL version takes it |
+| --- | --- | --- | --- | --- |
+| in the filter text | `retries` is `3` | `user.[retries] = 3` | `3.0`, a decimal | yes |
+| as a typed parameter | `amount` is `100000.0` | `user.[amount] = @p0`, the decimal in `@p0` | `100000`, a whole number | yes |
+
+The same goes for a GUID: the SQL version also takes the same GUID sent as a string.
+
 We sent typed messages to a Service Bus namespace, each to a correlation filter and to its SQL version. Each SQL version also ends with `AND mirrord_route IS NULL` during a split; the table leaves that out.
 
 | Correlation filter | Its SQL version | Message carries | Correlation filter takes it | SQL version takes it | Result |
@@ -122,7 +131,7 @@ We sent typed messages to a Service Bus namespace, each to a correlation filter 
 | `customerId` is the GUID `3f2504e0-...` | `user.[customerId] = @p0`, the GUID in `@p0` | the same GUID | yes | yes | same |
 | `customerId` is the GUID `3f2504e0-...` | `user.[customerId] = @p0`, the GUID in `@p0` | the same GUID as a string | no | **yes** | **differs** |
 
-So the operator rewrites strings, `true`/`false` and dates, and leaves numbers and GUIDs as found. A rewritten number rule would start sending that service messages it never got before, which is worse than the split's copies. To leave the copies out of such a rule yourself, see the table above.
+So the operator rewrites strings, `true`/`false` and dates, where SQL keeps the types apart as the correlation filter does. It leaves numbers and GUIDs as found, since no SQL filter keeps exactly their messages. A rewritten number rule would start sending that service messages it never got before, which is worse than the split's copies. To leave the copies out of such a rule yourself, see the table above.
 
 #### When copies still get through
 
