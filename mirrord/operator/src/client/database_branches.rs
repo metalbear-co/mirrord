@@ -3172,6 +3172,7 @@ mod test {
             conditions: Vec::new(),
             source: None,
             source_names: Vec::new(),
+            created_by_session: None,
         });
         let branch = BranchDatabase {
             metadata: ObjectMeta {

@@ -1296,6 +1296,7 @@ fn main() -> miette::Result<()> {
             .await
             .inspect_err(|fail| trace!(?fail, "Failed initializing `UserData`!"))
             .unwrap_or_default();
+        mirrord_operator::client::set_machine_id(user_data.machine_id());
         match cli.commands {
             Commands::Exec(args) => {
                 if ci_api_key_available()?.is_some() {

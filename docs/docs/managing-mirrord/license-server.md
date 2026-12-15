@@ -277,6 +277,109 @@ mirrord exec -- curl "mirrord-operator-license-server.mirrord.svc.cluster.local/
 }
 ```
 
+## Getting the Audit Log from the License Server
+
+{% hint style="info" %}
+This feature requires an Enterprise license, at least mirrord-operator-license-server Helm chart version **3.245.0**, and at least mirrord-operator Helm chart version **3.245.0**. The machine ID is recorded for mirrord CLI **3.298.0** and later.
+{% endhint %}
+
+Operators connected to the license server record what each user does in the cluster. Each cluster's Operator records its own actions. The license server has an endpoint that returns this audit log. It answers `403 Forbidden` when the license server's license is not on the Enterprise plan.
+
+The audit log records these actions:
+
+* `session_start`, `session_stop`: a mirrord session started or ended
+* `target_copied`: a session copied its target
+* `port_stolen`, `port_mirrored`, `port_released`: a session started or stopped stealing or mirroring a port
+* `queue_split_start`, `queue_split_stop`: a queue split started or ended
+* `db_branch_create`, `db_branch_expire`, `db_branch_fail`: a database branch was created, expired, or failed
+* `preview_create`, `preview_destroy`, `preview_fail`: a preview environment was created, destroyed, or failed
+* `policy_denial`: a mirrord policy blocked something a user asked for. A session's denials of opening the same file have one entry, and then at most one every five minutes, which counts the denials in between
+* `conflict_detected`: a session tried to steal a port another session holds, or lost a port it held to another user's session
+
+Each entry has:
+
+* `timestamp`
+* `action`
+* `kubernetes_username`, `client_username` (the user's account on their machine), and `user_id` (the hash mirrord identifies the user by in usage reports)
+* `machine_id`: the ID the mirrord CLI keeps for the user's machine
+* `key`: the session key, when the session has one
+* `target` and `namespace`
+* `session`: the session ID, the preview environment's key, the session that owns a queue split, or the session that created a database branch
+* `cluster_id`: the cluster whose Operator recorded the entry
+* `details`: what else the action has, such as the `port`, the preview environment's `image`, or the `reason` for a failure or a policy denial. A policy denial of opening a file has its `path`, and `repeats`, the denials of that path since its previous entry. `session_stop` and `preview_destroy` have `messages`, the number of `http_requests`, `tcp_connections` (new TCP connections) and `queue_messages` routed to the session, and `session_stop` has `path_denials`, the denials of each path that no entry counted yet, with `other_path_denials` for the paths past the 64 a session counts apart
+
+**Messages**
+
+The Operator can also record every message it routes to a session: each stolen or mirrored HTTP request, each new TCP connection, and each queue message. Kafka messages are recorded only for the default `librdkafka` client: with the Java client ([`mirrord.client_implementation: java`](../sharing-the-cluster/queue-splitting/kafka.md#configure-the-operators-kafka-client)), the Operator's Kafka sidecar routes the messages and doesn't report each one to the Operator. Turn it on in the Operator Helm chart, since it records a lot of data:
+
+```yaml
+operator:
+  auditMessages: true
+```
+
+Whether it is on or off, the `messages` of each `session_stop` and `preview_destroy` entry count what was routed to the session. Kafka messages routed by the Java client's sidecar are not counted.
+
+**Query params**
+
+* `from` (optional): A date time, e.g. `"2025-08-20T00:00:00Z"`, to bound the beginning of the period.
+* `to` (optional): A date time, e.g. `"2025-08-20T00:00:00Z"`, to bound the end of the period. Both bounds are inclusive.
+* `user` (optional): A Kubernetes username, a username on the user's machine, or a user ID.
+* `machine_id` (optional)
+* `key` (optional)
+* `target` (optional): The target as the entries show it, e.g. `"deployment/api"`.
+* `namespace` (optional)
+* `session` (optional)
+* `action` (optional): One of the actions above. For messages, one of `http_request`, `tcp_connection`, or `queue_message`.
+* `limit` (optional): The most entries to return, newest first. Defaults to 1000, at most 10000.
+
+**Retention**
+
+* By default, audit events and messages are kept for **90 days**.
+
+This can be configured via the Helm chart. Messages are kept as long as audit events, unless you set `auditMessages`:
+
+```yaml
+server:
+  retention:
+    auditEvents: 90
+    auditMessages: 30
+```
+
+To get the audit log:
+
+* Ensure that the license server is accessible - by default it is installed as a `ClusterIP` so either expose it outside the cluster or access it from inside the cluster (for example, you can use `mirrord exec -- curl`).
+
+* Run `curl` by referencing the license server service by its domain name and ensuring that you use the correct API license key, for example with the service name `mirrord-operator-license-server` in the namespace `mirrord` with cluster domain `cluster.local`:
+
+```bash
+mirrord exec -- curl "mirrord-operator-license-server.mirrord.svc.cluster.local/api/v1/reports/audit?from=2026-03-01T00:00:00Z&user=alice@example.com" --header 'x-license-key: <operator API license key>'
+```
+
+```json
+{
+  "entries": [
+    {
+      "timestamp": "2026-03-19T18:43:17Z",
+      "action": "port_stolen",
+      "kubernetes_username": "alice@example.com",
+      "client_username": "alice",
+      "user_id": "c2b3...",
+      "machine_id": "6f1d0c52-...",
+      "key": "alice-feature",
+      "target": "deployment/api",
+      "namespace": "default",
+      "session": "8C2F0E1A9B3D4E5F",
+      "cluster_id": "1c7e...",
+      "details": {
+        "port": 8080
+      }
+    }
+  ]
+}
+```
+
+To get the messages, use `/api/v1/reports/audit/messages` with the same query params. Each message has the identity fields above, its `kind` (`http_request`, `tcp_connection`, or `queue_message`), its `mode` (`steal` or `mirror`), and the `port`, the HTTP `method` and `path`, or the `queue` it came from.
+
 ## Getting an OpenAPI Description of the License Server API
 
 {% hint style="info" %}
@@ -285,7 +388,7 @@ This feature requires at least mirrord-operator-license-server Helm chart versio
 
 The license server has an endpoint that returns an OpenAPI 3.1 description of its HTTP API, for use with Swagger UI and other OpenAPI tools. Use it to browse the API or to generate a client for an integration.
 
-The description covers the report endpoints (usage, usage trends, operator errors, and topology) and the adoption and deployment endpoints.
+The description covers the report endpoints (usage, usage trends, operator errors, topology, and the audit log) and the adoption and deployment endpoints.
 
 The endpoints in the description require the `x-license-key` header. The description itself is returned without it.
 

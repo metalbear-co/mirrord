@@ -337,8 +337,9 @@ impl<T: CollectAnalytics> From<T> for AnalyticValue {
 }
 
 pub trait Reporter: Sized {
-    /// Workstation identity is exported only with telemetry consent. Non-CLI reporters need not
-    /// invent one for operator reports.
+    /// Workstation identity that telemetry exports, only with telemetry consent. Non-CLI
+    /// reporters need not invent one for operator reports. The operator's audit log gets the id
+    /// whatever the consent, through a header of its own on every operator request.
     fn machine_id(&self) -> Option<Uuid> {
         None
     }

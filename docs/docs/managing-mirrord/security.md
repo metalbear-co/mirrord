@@ -166,6 +166,12 @@ Logged events include `Session Start`, `Session End`, `Port Steal`, `Port Mirror
 
 Together with the session start and end times, these fields let you attribute mirrord sessions to individual Kubernetes users and targets, including when several engineers are working against the same service concurrently.
 
+### Audit log
+
+On the Enterprise plan, Operators connected to a self-hosted [License Server](license-server.md) also keep an audit log there, which you can query by user, machine, session key, target, namespace, session, action, and time. It records session starts and stops, copied targets, stolen, mirrored, and released ports, queue splits, database branches, preview environments, policy denials, and conflicts between sessions over a port. You can also have it record every HTTP request, TCP connection, and queue message routed to a session. See [Getting the Audit Log from the License Server](license-server.md#getting-the-audit-log-from-the-license-server).
+
+On the Team and Enterprise plans without a License Server, organizations with identity sharing enabled have the same audit log kept at app.metalbear.com, for 30 days on the Team plan and for one year on the Enterprise plan. On the Enterprise plan, turning off telemetry also turns it off. Without identity sharing, the Operator keeps no audit log and sends none of it to MetalBear.
+
 ## Can mirrord run air-gapped?
 
 Yes, on the Enterprise plan. The Operator gets its license from a certificate file or from your own [License Server](license-server.md), and you can turn off usage telemetry. See [Air-gapped Clusters](air-gapped.md).
@@ -227,6 +233,8 @@ Identity sharing is an organization-level setting. An organization admin chooses
 4. cluster_name, from Operator 3.227.0 (optional; only present if you set the `operator.clusterName` Helm value to give the cluster a recognizable label). It is shown in the Clusters view at app.metalbear.com. Without identity sharing, clusters are listed by `cluster_id` only. A self-hosted [License Server](license-server.md) receives it regardless, since that data never leaves your infrastructure.
 
 These are what the usage dashboard at app.metalbear.com uses to show usernames and service names instead of hashes. Anonymized metrics go to `analytics.metalbear.com`; events that carry identity go to `app.metalbear.com`.
+
+On the Team and Enterprise plans, the Operator also sends its [audit log](#audit-log) to `app.metalbear.com`, never to `analytics.metalbear.com`. Each entry carries the Kubernetes username, the username on the client machine, the user ID, the machine ID the mirrord CLI keeps, the session key, the target and its namespace, and the session ID.
 
 Identity is not sent when:
 

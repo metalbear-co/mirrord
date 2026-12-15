@@ -576,6 +576,7 @@ mod tests {
                 database: Some(database.to_owned()),
             }),
             source_names: Vec::new(),
+            created_by_session: None,
         });
         branch
     }
