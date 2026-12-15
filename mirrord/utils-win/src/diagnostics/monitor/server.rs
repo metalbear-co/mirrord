@@ -34,7 +34,9 @@ use winapi::{
         memoryapi::{CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile},
         minwinbase::STILL_ACTIVE,
         processthreadsapi::{GetExitCodeProcess, OpenProcess},
-        synchapi::{CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject},
+        synchapi::{
+            CreateEventW, CreateSemaphoreW, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+        },
         winbase::{INFINITE, WAIT_OBJECT_0},
         winnt::{
             FILE_SHARE_READ, PAGE_READWRITE, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
@@ -67,8 +69,8 @@ use windows_sys::{
 
 use super::{
     ACK_FAILED, ACK_READY, CLEAN_EVENT_PREFIX, CRASH_EVENT_PREFIX, CrashInfo, DONE_EVENT_PREFIX,
-    ENDED_EVENT_PREFIX, INFO_SECTION_PREFIX, InitReport, KIND_INIT_FAILURE, MAX_STEM_LEN, Message,
-    Registration, STEM_PREFIX, is_log_name, read_message, read_reason,
+    INFO_SECTION_PREFIX, InitReport, KIND_INIT_FAILURE, MAX_STEM_LEN, Message, Registration,
+    STEM_PREFIX, TERMINATION_SEMAPHORE_PREFIX, is_log_name, read_message, read_reason,
     vendor_scan::{self, ModuleReport, VendorLine, VendorScanner},
 };
 use crate::{
@@ -1057,9 +1059,8 @@ struct PidWatch {
     done_event: OwnedHandle,
     /// Manual-reset event the layer sets on a clean shutdown; read after death to classify it.
     clean_event: OwnedHandle,
-    /// Manual-reset event another process of the session sets just before it terminates this one
-    /// (see `TerminationMark`); read after death to classify it.
-    ended_event: OwnedHandle,
+    /// One mark per `TerminateProcess` call that is in flight or succeeded.
+    terminations: OwnedHandle,
     /// The shared-section mapping handle, held so the mapped `view` stays valid.
     _mapping: OwnedHandle,
     /// A mapped view of the shared `CrashInfo` section the layer writes the crash facts into.
@@ -1072,7 +1073,7 @@ fn prepare(registration: &Registration) -> Option<PidWatch> {
     let crash_name = string_to_u16_buffer(format!("{CRASH_EVENT_PREFIX}{pid}"));
     let done_name = string_to_u16_buffer(format!("{DONE_EVENT_PREFIX}{pid}"));
     let clean_name = string_to_u16_buffer(format!("{CLEAN_EVENT_PREFIX}{pid}"));
-    let ended_name = string_to_u16_buffer(format!("{ENDED_EVENT_PREFIX}{pid}"));
+    let termination_name = string_to_u16_buffer(format!("{TERMINATION_SEMAPHORE_PREFIX}{pid}"));
     let info_name = string_to_u16_buffer(format!("{INFO_SECTION_PREFIX}{pid}"));
 
     unsafe {
@@ -1121,12 +1122,12 @@ fn prepare(registration: &Registration) -> Option<PidWatch> {
             FALSE,
             clean_name.as_ptr(),
         ))?;
-        // Manual-reset too: the process that sets it never waits on it, the monitor reads it later.
-        let ended_event = OwnedHandle::kernel(CreateEventW(
+        // Start with no marks. A failed retry must not clear the first call's mark.
+        let terminations = OwnedHandle::kernel(CreateSemaphoreW(
             std::ptr::null_mut(),
-            TRUE,
-            FALSE,
-            ended_name.as_ptr(),
+            0,
+            i32::MAX,
+            termination_name.as_ptr(),
         ))?;
         let mapping = OwnedHandle::kernel(CreateFileMappingW(
             INVALID_HANDLE_VALUE,
@@ -1156,7 +1157,7 @@ fn prepare(registration: &Registration) -> Option<PidWatch> {
             crash_event,
             done_event,
             clean_event,
-            ended_event,
+            terminations,
             _mapping: mapping,
             view,
         })
@@ -1205,10 +1206,9 @@ enum DeathVerdict {
 /// Who ended a registered process, as far as the monitor can tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EndedBy {
-    /// Another process of the session, which set the process's ended event before terminating it.
+    /// Another process of the session marked this termination.
     Session,
-    /// Nothing set the ended event: the process exited by itself, or something outside the session
-    /// ended it.
+    /// No mark remains: the process exited on its own or something outside the session ended it.
     Unknown,
 }
 
@@ -1221,7 +1221,7 @@ enum EndedBy {
 ///
 /// * `clean` - whether the layer set the clean-shutdown event before dying.
 /// * `debugged` - whether a debugger was attached when the process registered.
-/// * `ended_by` - whether a process of the session set the ended event.
+/// * `ended_by` - whether a process of the session marked this termination.
 /// * `exit_code` - the process exit code, `None` when it could not be read.
 ///
 /// # Returns
@@ -1426,7 +1426,7 @@ impl PidWatch {
                 match classify_death(
                     self.shut_down_cleanly(),
                     self.debugged,
-                    self.ended_by(),
+                    self.take_termination_mark(),
                     exit_code,
                 ) {
                     DeathVerdict::CleanShutdown => {
@@ -1606,11 +1606,10 @@ impl PidWatch {
         unsafe { WaitForSingleObject(self.clean_event.as_ptr() as HANDLE, 0) == WAIT_OBJECT_0 }
     }
 
-    /// Reports whether a process of the session set the ended event before this one died.
-    fn ended_by(&self) -> EndedBy {
-        let set =
-            unsafe { WaitForSingleObject(self.ended_event.as_ptr() as HANDLE, 0) == WAIT_OBJECT_0 };
-        if set {
+    /// Consumes at most one mark. The watcher classifies the process only once, after it dies.
+    fn take_termination_mark(&self) -> EndedBy {
+        // SAFETY: the watch owns the semaphore handle throughout the wait.
+        if unsafe { WaitForSingleObject(self.terminations.as_ptr(), 0) } == WAIT_OBJECT_0 {
             EndedBy::Session
         } else {
             EndedBy::Unknown
@@ -1885,7 +1884,7 @@ fn wait_for_relay_drain(directory: &Path, deadline: Duration) -> RelayDrain {
 
 #[cfg(test)]
 mod tests {
-    use std::net::TcpListener;
+    use std::{net::TcpListener, thread};
 
     use winapi::{
         shared::{
@@ -1987,20 +1986,16 @@ mod tests {
         );
     }
 
-    /// Watches a running process, terminates it with [`POOL_TERMINATE`] as a pool parent does,
-    /// and waits until the monitor has judged its death.
-    ///
-    /// # Arguments
-    ///
-    /// * `name` - names the test's scratch session directory.
-    /// * `ended_by` - [`EndedBy::Session`] sets the ended event first, as the layer's
-    ///   `TerminateProcess` detour does in the terminating process. [`EndedBy::Unknown`] doesn't,
-    ///   as with a kill from outside the session.
-    ///
-    /// # Returns
-    ///
-    /// What the monitor recorded and wrote about the death.
-    fn terminate_a_watched_process(name: &str, ended_by: EndedBy) -> Aftermath {
+    enum Termination {
+        BySession,
+        BySessionWithFailedRetry,
+        BySessionWithOverlappingAttempt,
+        External,
+        ExternalAfterFailedAttempt,
+    }
+
+    /// Terminates a real child and checks what the monitor recorded and wrote about its death.
+    fn terminate_a_watched_process(name: &str, termination: Termination) -> Aftermath {
         let session = SessionDir::new(name);
         let monitor = quiet_session(&session);
         let mut child = mirrord_command::resolve_command("ping")
@@ -2020,20 +2015,49 @@ mod tests {
             launch: None,
         })
         .expect("prepare the watch");
-        let watcher = {
-            let monitor = Arc::clone(&monitor);
-            std::thread::spawn(move || watch.run(monitor))
+        let mark = || TerminationMark::set(pid).expect("the monitor is watching the child");
+        let process = child.as_raw_handle() as HANDLE;
+        let mut terminate = || {
+            // SAFETY: `child` owns the process handle until the test finishes.
+            let terminated = unsafe { TerminateProcess(process, POOL_TERMINATE) };
+            assert_ne!(terminated, FALSE, "the process was terminated");
+            child.wait().expect("reap the process");
         };
 
-        let _mark = match ended_by {
-            EndedBy::Session => Some(TerminationMark::set(pid).expect("the ended event exists")),
-            EndedBy::Unknown => None,
+        let _mark = match termination {
+            Termination::BySession | Termination::BySessionWithFailedRetry => Some(mark()),
+            Termination::BySessionWithOverlappingAttempt => {
+                // A failed earlier attempt must leave the second caller's mark intact.
+                let first = mark();
+                let second = mark();
+                first.withdraw();
+                Some(second)
+            }
+            Termination::ExternalAfterFailedAttempt => {
+                mark().withdraw();
+                None
+            }
+            Termination::External => None,
         };
-        let terminated =
-            unsafe { TerminateProcess(child.as_raw_handle() as HANDLE, POOL_TERMINATE) };
-        assert_ne!(terminated, FALSE, "the process was terminated");
-        child.wait().expect("reap the process");
-        watcher.join().expect("the watcher ends with the process");
+
+        if let Termination::BySessionWithFailedRetry = termination {
+            terminate();
+            let retry = mark();
+            // SAFETY: waiting for the child doesn't close its handle.
+            let retried = unsafe { TerminateProcess(process, POOL_TERMINATE) };
+            assert_eq!(retried, FALSE, "Windows rejects termination after exit");
+            retry.withdraw();
+
+            // Delay the verdict until after withdrawal so the scheduler can't hide a lost mark.
+            watch.run(Arc::clone(&monitor));
+        } else {
+            let watcher = {
+                let monitor = Arc::clone(&monitor);
+                thread::spawn(move || watch.run(monitor))
+            };
+            terminate();
+            watcher.join().expect("the watcher ends with the process");
+        }
 
         let incidents = monitor.lock().incidents.len();
         let reports = std::fs::read_dir(&session.0)
@@ -2056,7 +2080,7 @@ mod tests {
     #[test]
     fn a_worker_its_parent_terminates_files_no_report() {
         assert_eq!(
-            terminate_a_watched_process("ended-by-session", EndedBy::Session),
+            terminate_a_watched_process("ended-by-session", Termination::BySession),
             Aftermath {
                 incidents: 0,
                 reports: 0
@@ -2066,9 +2090,48 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_retry_does_not_turn_a_session_termination_into_a_crash() {
+        let termination = Termination::BySessionWithFailedRetry;
+        assert_eq!(
+            terminate_a_watched_process("failed-retry", termination),
+            Aftermath {
+                incidents: 0,
+                reports: 0
+            },
+            "the successful termination still accounts for the child's exit"
+        );
+    }
+
+    #[test]
+    fn withdrawing_an_earlier_attempt_preserves_an_overlapping_termination() {
+        let termination = Termination::BySessionWithOverlappingAttempt;
+        assert_eq!(
+            terminate_a_watched_process("overlapping-attempts", termination),
+            Aftermath {
+                incidents: 0,
+                reports: 0
+            },
+            "one caller's failure must not erase another caller's mark"
+        );
+    }
+
+    #[test]
+    fn a_failed_attempt_does_not_hide_a_later_external_kill() {
+        let termination = Termination::ExternalAfterFailedAttempt;
+        assert_eq!(
+            terminate_a_watched_process("failed-attempt", termination),
+            Aftermath {
+                incidents: 1,
+                reports: 1
+            },
+            "a failed attempt alone cannot account for the child's exit"
+        );
+    }
+
+    #[test]
     fn a_process_terminated_from_outside_is_reported() {
         assert_eq!(
-            terminate_a_watched_process("ended-from-outside", EndedBy::Unknown),
+            terminate_a_watched_process("ended-from-outside", Termination::External),
             Aftermath {
                 incidents: 1,
                 reports: 1

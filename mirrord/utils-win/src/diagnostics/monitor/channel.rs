@@ -8,24 +8,23 @@
 //! [`TerminationMark`] is the one object a layer opens about another process: the one it is about
 //! to terminate.
 
-use std::{io, net::SocketAddr, time::Duration};
+use std::{io, net::SocketAddr, ptr::null_mut, time::Duration};
 
 use mirrord_str_win::string_to_u16_buffer;
 use winapi::{
     shared::{minwindef::FALSE, ntdef::HANDLE},
     um::{
         memoryapi::{FILE_MAP_ALL_ACCESS, MapViewOfFile, OpenFileMappingW},
-        synchapi::{OpenEventW, ResetEvent, SetEvent, WaitForSingleObject},
+        synchapi::{OpenEventW, OpenSemaphoreW, ReleaseSemaphore, SetEvent, WaitForSingleObject},
         winbase::WAIT_OBJECT_0,
-        winnt::{EVENT_MODIFY_STATE, SYNCHRONIZE},
+        winnt::{EVENT_MODIFY_STATE, SEMAPHORE_MODIFY_STATE, SYNCHRONIZE},
     },
 };
 
 use super::{
     ACK_READY, CLEAN_EVENT_PREFIX, CRASH_EVENT_PREFIX, CrashInfo, DONE_EVENT_PREFIX,
-    DUMP_ACK_TIMEOUT_MS, ENDED_EVENT_PREFIX, INFO_SECTION_PREFIX, KIND_CRASH, KIND_INIT_FAILURE,
-    Message,
-    REASON_CAPACITY, Registration, exchange,
+    DUMP_ACK_TIMEOUT_MS, INFO_SECTION_PREFIX, KIND_CRASH, KIND_INIT_FAILURE, Message,
+    REASON_CAPACITY, Registration, TERMINATION_SEMAPHORE_PREFIX, exchange,
 };
 use crate::diagnostics::handle::OwnedHandle;
 
@@ -141,19 +140,26 @@ impl TerminationMark {
     ///
     /// # Returns
     ///
-    /// The mark, or `None` when `pid` has no ended event: it isn't watched by a crash monitor, so
-    /// there is no report to spare it.
+    /// The mark, or `None` if the monitor isn't watching `pid` or the mark couldn't be added.
     pub fn set(pid: u32) -> Option<Self> {
-        let name = string_to_u16_buffer(format!("{ENDED_EVENT_PREFIX}{pid}"));
-        let event =
-            OwnedHandle::kernel(unsafe { OpenEventW(EVENT_MODIFY_STATE, FALSE, name.as_ptr()) })?;
-        unsafe { SetEvent(event.as_ptr() as HANDLE) };
-        Some(Self(event))
+        let name = string_to_u16_buffer(format!("{TERMINATION_SEMAPHORE_PREFIX}{pid}"));
+        let access = SEMAPHORE_MODIFY_STATE | SYNCHRONIZE;
+        // SAFETY: `name` is null-terminated and the handle stays open through the release.
+        unsafe {
+            let handle = OpenSemaphoreW(access, FALSE, name.as_ptr());
+            let semaphore = OwnedHandle::kernel(handle)?;
+            if ReleaseSemaphore(handle, 1, null_mut()) == FALSE {
+                return None;
+            }
+            Some(Self(semaphore))
+        }
     }
 
-    /// Takes the mark back, for a termination that failed.
+    /// Withdraws one failed attempt without erasing a successful or concurrent termination.
     pub fn withdraw(self) {
-        unsafe { ResetEvent(self.0.as_ptr() as HANDLE) };
+        // The monitor may already have consumed the mark at process exit. Never wait for another.
+        // SAFETY: `self` owns the semaphore handle until the wait returns.
+        unsafe { WaitForSingleObject(self.0.as_ptr(), 0) };
     }
 }
 
