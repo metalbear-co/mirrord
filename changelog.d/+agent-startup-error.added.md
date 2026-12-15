@@ -1,0 +1,1 @@
+When the operator can't start or connect to a session's agent, for example because an admission policy denies the agent pod or the agent image can't be pulled, the CLI now shows the operator's reason while it waits, and fails with that reason instead of only timing out. This needs an operator that reports agent start-up errors.
