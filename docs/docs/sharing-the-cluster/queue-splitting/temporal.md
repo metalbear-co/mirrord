@@ -260,7 +260,13 @@ Unlike the other queue types, an unset `spec.drainTimeout` on a Temporal split i
 
 The drain also waits for the operator's polls in flight on the task queue to end, which takes up to about 30 seconds. So a split that holds no task still stays for up to about 30 seconds after `spec.ttl`, or for `spec.drainTimeout` when that is shorter.
 
-The restart replaces the deployed worker's pods one at a time, which takes minutes, and a pod can outlive the split when the operator stops waiting for the restart after 10 minutes. With mirrord operator `3.246.0` or later, a pod that is still patched keeps getting tasks from the real task queue: once the restart starts, the proxy answers its polls of the main virtual task queue from the real task queue whenever the split holds no task of that kind for it, and it keeps doing so after the split is removed, until the pod is replaced. After an operator restart the pod gets no tasks until the restarted operator finishes the split's removal, which takes up to 10 minutes, or, when the split was already removed, until the pod is replaced. Earlier operators give a patched pod no tasks from the start of the restart until the pod is replaced; delete it to get its replacement onto the real task queue.
+The restart replaces the deployed worker's pods one at a time, which takes minutes. The operator waits for it for up to 10 minutes, so a patched pod can also outlive the split. With mirrord operator `3.246.0` or later, a patched pod keeps getting tasks from the real task queue until it is replaced:
+
+* **During the restart**, the proxy answers its polls of the main virtual task queue from the real task queue whenever the split holds no task of that kind.
+* **After the split is removed**, the proxy keeps doing so.
+* **After an operator restart**, the pod gets no tasks until the restarted operator finishes removing the split, which takes up to 10 minutes. When the split was already removed before the operator restart, the pod gets no tasks until it is replaced.
+
+Earlier operators give a patched pod no tasks from the start of the restart until the pod is replaced. Delete the pod to get its replacement onto the real task queue.
 
 When the split is removed with tasks still held, the operator logs a warning with the task queue and the number of tasks it drops. This holds with `spec.drainTimeout: 0` too. A poll still in flight when the split is removed can still take a task, which then reaches no worker until it times out. That happens only when the split is removed before its drain ends, or after the operator polled the task queue again while another queue of the split drained. Temporal schedules a dropped workflow task again once its timeout runs out, and a dropped activity task once its timeout runs out if its retry policy allows another attempt.
 
