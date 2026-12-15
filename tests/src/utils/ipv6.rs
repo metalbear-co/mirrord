@@ -90,7 +90,7 @@ pub async fn send_request_with_method(
 /// - If a response's code is not OK
 /// - If a response's body is not the method's name.
 pub async fn portforward_http_requests(api: &Api<Pod>, service: KubeService) {
-    portforward_http_requests_with_body(api, service, |method| method.to_owned()).await
+    portforward_http_requests_with_body(api, service, ToOwned::to_owned).await;
 }
 
 /// Same as [`portforward_http_requests`], but with custom expected response bodies, and a

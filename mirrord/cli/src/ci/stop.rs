@@ -526,7 +526,7 @@ mod tests {
         timeout(Duration::from_secs(5), stdout.read_line(&mut ready))
             .await
             .expect("script announces readiness")
-            .unwrap();
+            .expect("reading script readiness line succeeds");
         assert_eq!(ready, "ready\n");
 
         (child, stdout)
@@ -738,7 +738,7 @@ mod tests {
             spawn_ready_script("echo ready; while :; do :; done", &mut free).await;
         for (session_dir, store) in [(&contested_dir, &contested), (&free_dir, &free)] {
             MirrordCiStore::update(session_dir, LOCK_TIMEOUT, |persisted| {
-                *persisted = store.clone()
+                *persisted = store.clone();
             })
             .await
             .unwrap();
@@ -855,7 +855,7 @@ mod tests {
         };
         store.sidecar_containers.insert(container.clone());
         MirrordCiStore::update(&session_dir, LOCK_TIMEOUT, |persisted| {
-            *persisted = store.clone()
+            *persisted = store.clone();
         })
         .await
         .unwrap();

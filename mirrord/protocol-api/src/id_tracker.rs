@@ -63,8 +63,7 @@ impl IdTracker {
     pub fn server_connection_lost(&mut self) {
         self.current_offset = self
             .highest_client_facing_id
-            .map(|fd| fd.checked_add(1).expect("remote id overflow"))
-            .unwrap_or(0);
+            .map_or(0, |fd| fd.checked_add(1).expect("remote id overflow"));
     }
 }
 

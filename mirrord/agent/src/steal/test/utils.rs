@@ -177,7 +177,10 @@ impl TestHttpKind {
 pub struct TestBody {
     body_gen: Box<dyn Fn() -> BoxBody<Bytes, hyper::Error> + Send + Sync>,
 
-    #[allow(clippy::type_complexity)]
+    #[expect(
+        clippy::type_complexity,
+        reason = "boxed async verifier callback used only in tests"
+    )]
     verifier: Box<
         dyn Fn(
                 &request::Parts,
@@ -262,11 +265,8 @@ impl TestRequest {
                 .body(Empty::<Bytes>::new().map_err(|_| unreachable!()).boxed())
                 .unwrap(),
             None => {
-                let body = self
-                    .body
-                    .as_ref()
-                    .map(|t| (t.body_gen)())
-                    .unwrap_or_else(|| {
+                let body = self.body.as_ref().map_or_else(
+                    || {
                         let (frame_tx, frame_rx) =
                             mpsc::channel::<Result<Frame<Bytes>, hyper::Error>>(1);
 
@@ -280,7 +280,9 @@ impl TestRequest {
                             }
                         });
                         BoxBody::new(StreamBody::new(ReceiverStream::new(frame_rx)))
-                    });
+                    },
+                    |t| (t.body_gen)(),
+                );
                 Request::builder()
                     .method(Method::POST)
                     .uri(uri)
@@ -561,7 +563,7 @@ impl TestRequest {
         sender: &mut HttpSender<BoxBody<Bytes, hyper::Error>>,
         expect_handled_by: ClientId,
     ) {
-        self.send_verify(sender, expect_handled_by, |_| ()).await
+        self.send_verify(sender, expect_handled_by, |_| ()).await;
     }
 
     pub async fn send_verify<F>(

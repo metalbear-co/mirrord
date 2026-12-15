@@ -311,7 +311,6 @@ fn without_nulls(value: &Value) -> Value {
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)] // Tests read JSON fixtures with `value[key]`; a panic just fails the test.
 mod tests {
     use serde_json::json;
 

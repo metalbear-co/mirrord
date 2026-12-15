@@ -206,7 +206,6 @@ fn render_response(services: &[PickedService], default_namespace: &str) -> Respo
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
 mod tests {
     use axum::body::to_bytes;
 

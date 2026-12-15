@@ -123,6 +123,10 @@ pub struct FsMetadataInternal {
 
 #[cfg(target_os = "linux")]
 impl From<Statfs> for FsMetadataInternal {
+    #[expect(
+        clippy::allow_attributes,
+        reason = "target-dependent cast differs between glibc and musl"
+    )]
     #[allow(
         clippy::unnecessary_cast,
         reason = "glibc's `statfs64` fields are `i64`, but musl's are `u64`, so the casts only do something on musl"
@@ -218,6 +222,10 @@ impl From<FsMetadataInternalV2> for FsMetadataInternal {
 
 #[cfg(target_os = "linux")]
 impl From<Statfs> for FsMetadataInternalV2 {
+    #[expect(
+        clippy::allow_attributes,
+        reason = "target-dependent cast differs between glibc and musl"
+    )]
     #[allow(
         clippy::unnecessary_cast,
         reason = "glibc's `statfs64` fields are `i64`, but musl's are `u64`, so the casts only do something on musl"

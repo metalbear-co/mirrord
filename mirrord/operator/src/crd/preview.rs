@@ -569,8 +569,7 @@ impl PreviewSession {
             .and_then(|status| {
                 Duration::try_from(Timestamp::now().duration_since(status.started_at.0)).ok()
             })
-            .map(|runtime| runtime.as_secs().try_into().unwrap_or(u32::MAX))
-            .unwrap_or_default()
+            .map_or_default(|runtime| runtime.as_secs().try_into().unwrap_or(u32::MAX))
     }
 }
 
@@ -1874,7 +1873,7 @@ impl PreviewEnvVarsConfig {
         }
 
         let include = value.include.clone().map(Vec::from);
-        let exclude = value.exclude.clone().map(Vec::from).unwrap_or_default();
+        let exclude = value.exclude.clone().map_or_default(Vec::from);
 
         if include.is_none() && exclude.is_empty() && overrides.is_empty() {
             Ok(None)
@@ -1905,7 +1904,7 @@ impl PreviewLabelFilter {
     /// Converts from the user's preview label config. Returns `None` when no filters are set.
     pub fn from_config(value: &PreviewLabelsConfig) -> Option<Self> {
         let include = value.include.clone().map(Vec::from);
-        let exclude = value.exclude.clone().map(Vec::from).unwrap_or_default();
+        let exclude = value.exclude.clone().map_or_default(Vec::from);
 
         if include.is_none() && exclude.is_empty() {
             None

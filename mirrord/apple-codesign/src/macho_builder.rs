@@ -317,7 +317,10 @@ fn name16(s: &str) -> [u8; 16] {
     buf
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "maps directly to Mach-O segment header fields"
+)]
 fn write_segment(
     out: &mut Vec<u8>,
     is_64: bool,
@@ -366,7 +369,10 @@ fn write_segment(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "maps directly to Mach-O section header fields"
+)]
 fn write_section(
     out: &mut Vec<u8>,
     is_64: bool,

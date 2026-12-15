@@ -137,7 +137,6 @@ struct PreparedProxies {
     execution_info: MirrordExecution,
 
     /// TLS setup.
-    #[allow(unused)]
     tls_setup: Option<SecureChannelSetup>,
 
     /// PID of the sidecar container.
@@ -200,8 +199,9 @@ async fn prepare_proxies(
     let extproxy_addr = config
         .container
         .override_host_ip
-        .map(|host_ip| SocketAddr::new(host_ip, extproxy_addr.port()))
-        .unwrap_or(extproxy_addr);
+        .map_or(extproxy_addr, |host_ip| {
+            SocketAddr::new(host_ip, extproxy_addr.port())
+        });
 
     let sidecar =
         IntproxySidecar::create(config, runtime, extproxy_addr, tls_setup.as_ref()).await?;

@@ -99,8 +99,7 @@ impl FileRequestExt for FileRequest {
             Self::Access(..) => dummy_file_response!(Access),
             Self::FdOpenDir(..) => dummy_file_response!(OpenDir),
             Self::GetDEnts64(..) => dummy_file_response!(GetDEnts64),
-            Self::Open(..) => dummy_file_response!(Open),
-            Self::OpenRelative(..) => dummy_file_response!(Open),
+            Self::Open(..) | Self::OpenRelative(..) => dummy_file_response!(Open),
             Self::Read(..) => dummy_file_response!(Read),
             Self::ReadDir(..) => dummy_file_response!(ReadDir),
             Self::ReadDirBatch(..) => dummy_file_response!(ReadDirBatch),
@@ -109,16 +108,12 @@ impl FileRequestExt for FileRequest {
             Self::Write(..) => dummy_file_response!(Write),
             Self::WriteLimited(..) => dummy_file_response!(WriteLimited),
             Self::Xstat(..) => dummy_file_response!(Xstat),
-            Self::XstatFs(..) => dummy_file_response!(XstatFs),
-            Self::XstatFsV2(..) => dummy_file_response!(XstatFsV2),
+            Self::XstatFs(..) | Self::StatFs(..) => dummy_file_response!(XstatFs),
+            Self::XstatFsV2(..) | Self::StatFsV2(..) => dummy_file_response!(XstatFsV2),
             Self::ReadLink(..) => dummy_file_response!(ReadLink),
-            Self::MakeDir(..) => dummy_file_response!(MakeDir),
-            Self::MakeDirAt(..) => dummy_file_response!(MakeDir),
-            Self::Unlink(..) => dummy_file_response!(Unlink),
-            Self::UnlinkAt(..) => dummy_file_response!(Unlink),
+            Self::MakeDir(..) | Self::MakeDirAt(..) => dummy_file_response!(MakeDir),
+            Self::Unlink(..) | Self::UnlinkAt(..) => dummy_file_response!(Unlink),
             Self::RemoveDir(..) => dummy_file_response!(RemoveDir),
-            Self::StatFs(..) => dummy_file_response!(XstatFs),
-            Self::StatFsV2(..) => dummy_file_response!(XstatFsV2),
             Self::Rename(..) => dummy_file_response!(Rename),
             Self::Ftruncate(..) => dummy_file_response!(Ftruncate),
             Self::Futimens(..) => dummy_file_response!(Futimens),
@@ -314,7 +309,7 @@ impl RouterFileOps {
                 ..
             })
             | FileRequest::Read(ReadFileRequest { remote_fd, .. })
-            | FileRequest::ReadDir(ReadDirRequest { remote_fd, .. })
+            | FileRequest::ReadDir(ReadDirRequest { remote_fd })
             | FileRequest::ReadDirBatch(ReadDirBatchRequest { remote_fd, .. })
             | FileRequest::ReadLimited(ReadLimitedFileRequest { remote_fd, .. })
             | FileRequest::Seek(SeekFileRequest { fd: remote_fd, .. })
@@ -385,7 +380,7 @@ impl RouterFileOps {
 
             FileResponse::GetDEnts64(Ok(GetDEnts64Response { fd: remote_fd, .. }))
             | FileResponse::Open(Ok(OpenFileResponse { fd: remote_fd }))
-            | FileResponse::OpenDir(Ok(OpenDirResponse { fd: remote_fd, .. }))
+            | FileResponse::OpenDir(Ok(OpenDirResponse { fd: remote_fd }))
             | FileResponse::ReadDirBatch(Ok(ReadDirBatchResponse { fd: remote_fd, .. })) => {
                 *remote_fd += self.current_fd_offset;
 
@@ -406,7 +401,7 @@ impl RouterFileOps {
     /// Return messages to be sent to the user.
     #[tracing::instrument(level = Level::TRACE)]
     pub fn agent_lost(&mut self) -> VecDeque<AgentLostFileResponse> {
-        self.current_fd_offset = self.highest_user_facing_fd.map(|fd| fd + 1).unwrap_or(0);
+        self.current_fd_offset = self.highest_user_facing_fd.map_or(0, |fd| fd + 1);
         std::mem::take(&mut self.queued_error_responses)
     }
 }
@@ -1232,7 +1227,7 @@ impl BackgroundTask for FilesProxy {
                         }
                         Ok(Some(request)) => {
                             self.file_request(request, layer_id, message_id, message_bus)
-                                .await
+                                .await;
                         }
                     };
                 }
@@ -1246,7 +1241,7 @@ impl BackgroundTask for FilesProxy {
                 FilesProxyMessage::LayerForked(forked) => self.layer_forked(forked),
                 FilesProxyMessage::ProtocolVersion(version) => self.protocol_version(version),
                 FilesProxyMessage::ConnectionRefresh(refresh) => {
-                    self.handle_reconnect(message_bus, refresh).await
+                    self.handle_reconnect(message_bus, refresh).await;
                 }
             }
         }

@@ -252,8 +252,12 @@ impl HttpFilterConfig {
     }
 
     pub fn ensure_usable_with(&self, agent_protocol_version: &Version) -> Result<(), ConfigError> {
-        #![allow(clippy::type_complexity)]
-        static REQUIREMENTS: [(fn(&HttpFilterConfig) -> bool, &LazyLock<VersionReq>, &str); 4] = [
+        type Requirement = (
+            fn(&HttpFilterConfig) -> bool,
+            &'static LazyLock<VersionReq>,
+            &'static str,
+        );
+        static REQUIREMENTS: [Requirement; 4] = [
             (
                 HttpFilterConfig::is_composite,
                 &HTTP_COMPOSITE_FILTER_VERSION,
@@ -282,7 +286,7 @@ impl HttpFilterConfig {
                     "Cannot use {what}, protocol version used by mirrord-agent must match {}. \
                     Consider using a newer version of mirrord-agent",
                     **version
-                )))?
+                )))?;
             }
         }
 

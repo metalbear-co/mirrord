@@ -131,9 +131,8 @@ impl TcpMirrorApi {
                         M::Tcp(tcp) => {
                             if filters.contains_key(&tcp.info.original_destination.port()) {
                                 continue
-                            } else {
-                                Ok(M::Tcp(tcp))
                             }
+                            Ok(M::Tcp(tcp))
                         }
 
                         M::Http(mut http) if version.matches(&MODE_AGNOSTIC_HTTP_REQUESTS) => {
@@ -247,8 +246,7 @@ impl TcpMirrorApi {
                         transport: tcp
                             .info
                             .tls_connector
-                            .map(|tls| tls.transport_type(&self.protocol_version))
-                            .unwrap_or(IncomingTrafficTransportType::Tcp),
+                            .map_or(IncomingTrafficTransportType::Tcp, |tls| tls.transport_type(&self.protocol_version)),
                     };
                     self.incoming_streams.insert(id, tcp.stream);
                     DaemonTcp::NewConnectionV2(message)
@@ -297,8 +295,7 @@ impl TcpMirrorApi {
                             .info
                             .tls_connector
                             .as_ref()
-                            .map(|tls| tls.transport_type(&self.protocol_version))
-                            .unwrap_or(IncomingTrafficTransportType::Tcp),
+                            .map_or(IncomingTrafficTransportType::Tcp, |tls| tls.transport_type(&self.protocol_version)),
                         request: InternalHttpRequest {
                             method: http.request_head.parts.method,
                             uri: http.request_head.parts.uri,

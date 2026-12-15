@@ -1,7 +1,7 @@
 use std::{
     io,
     ops::ControlFlow,
-    sync::{Arc, RwLock},
+    sync::{Arc, PoisonError, RwLock},
     time::Duration,
 };
 
@@ -81,7 +81,7 @@ impl QueuesScreen {
             };
 
             {
-                let mut data = data.write().unwrap();
+                let mut data = data.write().unwrap_or_else(PoisonError::into_inner);
                 data.state = state;
                 data.updated_at = Timestamp::now();
             }
@@ -107,7 +107,7 @@ impl QueuesScreen {
                 ))))
             })
             .inspect(|list| {
-                tracing::debug!("Fetched {} {}", list.items.len(), QueueSplit::plural(&()),)
+                tracing::debug!("Fetched {} {}", list.items.len(), QueueSplit::plural(&()),);
             })
             .inspect_err(|error| {
                 tracing::warn!(
@@ -201,7 +201,7 @@ impl QueuesScreen {
     /// Does nothing when there is nothing to select.
     fn open_details(&mut self) {
         let data = self.data.clone();
-        let data = data.read().unwrap();
+        let data = data.read().unwrap_or_else(PoisonError::into_inner);
 
         let State::Ready(splits) = &data.state else {
             return;
@@ -307,7 +307,7 @@ impl Screen for QueuesScreen {
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) {
         let data = self.data.clone();
-        let data = data.read().unwrap();
+        let data = data.read().unwrap_or_else(PoisonError::into_inner);
 
         // The search box is only in the way while the user is not searching.
         let search_height = u16::from(self.search.visible() && self.details.is_none());
@@ -657,9 +657,7 @@ impl Column {
                 None => (dash(), theme::muted()),
             },
             Self::Pods => {
-                let pods = status
-                    .map(|status| status.target_pods.as_slice())
-                    .unwrap_or_default();
+                let pods = status.map_or_default(|status| status.target_pods.as_slice());
 
                 if pods.is_empty() {
                     (dash(), theme::muted())
@@ -823,9 +821,7 @@ fn details_lines(split: &QueueSplit, width: usize) -> Vec<Line<'static>> {
         )),
     }
 
-    let queues = status
-        .map(|status| status.queues.as_slice())
-        .unwrap_or_default();
+    let queues = status.map_or_default(|status| status.queues.as_slice());
     lines.extend([
         Line::default(),
         section(format!("QUEUES ({})", queues.len())),
@@ -881,9 +877,7 @@ fn details_lines(split: &QueueSplit, width: usize) -> Vec<Line<'static>> {
     }
 
     // Few splits have a queue without a filter, so the section only appears when one does.
-    let no_filter_queues = status
-        .map(|status| status.no_filter_queues.as_slice())
-        .unwrap_or_default();
+    let no_filter_queues = status.map_or_default(|status| status.no_filter_queues.as_slice());
     if !no_filter_queues.is_empty() {
         lines.extend([
             Line::default(),
@@ -902,9 +896,7 @@ fn details_lines(split: &QueueSplit, width: usize) -> Vec<Line<'static>> {
         ]);
     }
 
-    let pods = status
-        .map(|status| status.target_pods.as_slice())
-        .unwrap_or_default();
+    let pods = status.map_or_default(|status| status.target_pods.as_slice());
     // A pod only takes part in the split once it has been patched and has come
     // back up.
     let live = pods.iter().filter(|pod| pod.patched && pod.ready).count();
@@ -943,9 +935,7 @@ fn details_lines(split: &QueueSplit, width: usize) -> Vec<Line<'static>> {
 
     // Most splits are never held, so the section only appears when the operator has stopped
     // reading one of this split's queues.
-    let held_queues = status
-        .map(|status| status.held_queues.as_slice())
-        .unwrap_or_default();
+    let held_queues = status.map_or_default(|status| status.held_queues.as_slice());
     if !held_queues.is_empty() {
         lines.extend([
             Line::default(),

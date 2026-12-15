@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "test app")]
 use std::{
     io::Read,
     net::{SocketAddr, TcpListener},
@@ -16,7 +17,7 @@ fn main() {
     let (mut connection, _) = cloned
         .accept()
         .inspect_err(|fail| {
-            eprintln!("Failed accept operation for cloned listener with {fail:#?}!")
+            eprintln!("Failed accept operation for cloned listener with {fail:#?}!");
         })
         .expect("failed to accept");
 

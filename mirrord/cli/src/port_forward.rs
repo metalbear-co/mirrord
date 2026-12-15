@@ -256,7 +256,7 @@ impl PortForwarder {
                                         )))
                                         .await;
                                     self.task_txs.remove(&socket_pair);
-                                    self.remove_ongoing(&res.connection_id);
+                                    self.remove_ongoing(res.connection_id);
                                     tracing::warn!(
                                         "failed to send connection ID {uid} to task on oneshot channel"
                                     );
@@ -292,7 +292,7 @@ impl PortForwarder {
                             Ok(_) => (),
                             Err(_) => {
                                 self.task_txs.remove(socket_pair);
-                                self.remove_ongoing(&res.connection_id);
+                                self.remove_ongoing(res.connection_id);
                                 self.agent_tx
                                     .send(ClientMessage::TcpOutgoing(LayerTcpOutgoing::Close(
                                         LayerClose {
@@ -316,7 +316,7 @@ impl PortForwarder {
                     let Some(ConnectionPortMapping {
                         pair: socket_pair,
                         remote: remote_socket,
-                    }) = self.remove_ongoing(&connection_id)
+                    }) = self.remove_ongoing(connection_id)
                     else {
                         // ignore unknown connection IDs
                         return Ok(());
@@ -338,7 +338,7 @@ impl PortForwarder {
                     // use first IPv4 is it exists, otherwise use IPv6
                     let resolved_ip = match resolved_ipv4.first() {
                         Some(first) => first.ip,
-                        None => record.first().unwrap().ip,
+                        None => record.first().expect("record is checked non-empty").ip,
                     };
                     let Some((socket_pair, channel)) = self.dns_oneshots.pop_front() else {
                         return Err(PortForwardError::LookupReqNotFound(resolved_ip));
@@ -365,7 +365,7 @@ impl PortForwarder {
                     let remote = self.raw_mappings.get(&socket_pair.local);
                     match remote {
                         Some((remote, _)) => {
-                            tracing::warn!("failed to resolve remote hostname for {remote:?}")
+                            tracing::warn!("failed to resolve remote hostname for {remote:?}");
                         }
                         None => unreachable!("remote always exists here"),
                     }
@@ -383,7 +383,7 @@ impl PortForwarder {
                 self.waiting_for_pong = false;
             }
             DaemonMessage::OperatorPing(id) => {
-                self.agent_tx.send(ClientMessage::OperatorPong(id)).await
+                self.agent_tx.send(ClientMessage::OperatorPong(id)).await;
             }
             message @ (DaemonMessage::File(..)
             | DaemonMessage::Pong
@@ -509,7 +509,7 @@ impl PortForwarder {
                             LayerClose { connection_id },
                         )))
                         .await;
-                    self.remove_ongoing(&connection_id);
+                    self.remove_ongoing(connection_id);
                 }
             }
         }
@@ -523,7 +523,11 @@ impl PortForwarder {
     ) {
         self.id_oneshots.insert(id, pair);
         if let Some(conns_state) = &self.connections_state {
-            conns_state.pending.lock().unwrap().insert(id);
+            conns_state
+                .pending
+                .lock()
+                .expect("pending connections mutex poisoned")
+                .insert(id);
         }
     }
 
@@ -532,7 +536,11 @@ impl PortForwarder {
         id: &Uid,
     ) -> Option<(ConnectionSocketPair, oneshot::Sender<ConnectionId>)> {
         if let Some(conns_state) = &self.connections_state {
-            conns_state.pending.lock().unwrap().remove(id);
+            conns_state
+                .pending
+                .lock()
+                .expect("pending connections mutex poisoned")
+                .remove(id);
         }
         self.id_oneshots.remove(id)
     }
@@ -540,15 +548,23 @@ impl PortForwarder {
     fn insert_ongoing(&mut self, id: ConnectionId, map: ConnectionPortMapping) {
         self.sockets.insert(id, map);
         if let Some(conns_state) = &self.connections_state {
-            conns_state.ongoing.lock().unwrap().insert(id);
+            conns_state
+                .ongoing
+                .lock()
+                .expect("ongoing connections mutex poisoned")
+                .insert(id);
         }
     }
 
-    fn remove_ongoing(&mut self, id: &ConnectionId) -> Option<ConnectionPortMapping> {
+    fn remove_ongoing(&mut self, id: ConnectionId) -> Option<ConnectionPortMapping> {
         if let Some(conns_state) = &self.connections_state {
-            conns_state.ongoing.lock().unwrap().remove(id);
+            conns_state
+                .ongoing
+                .lock()
+                .expect("ongoing connections mutex poisoned")
+                .remove(&id);
         }
-        self.sockets.remove(id)
+        self.sockets.remove(&id)
     }
 
     /// Returns an iterator over the local:remote mappings of this portforwarder.
@@ -613,9 +629,10 @@ impl ReversePortForwarder {
                 mirrord_protocol::VERSION.clone(),
             ))
             .await;
-        let protocol_version = match agent_connection.recv().await {
-            Some(DaemonMessage::SwitchProtocolVersionResponse(version)) => version,
-            _ => return Err(PortForwardError::AgentConnectionFailed),
+        let Some(DaemonMessage::SwitchProtocolVersionResponse(protocol_version)) =
+            agent_connection.recv().await
+        else {
+            return Err(PortForwardError::AgentConnectionFailed);
         };
 
         if CLIENT_READY_FOR_LOGS.matches(&protocol_version) {
@@ -667,7 +684,7 @@ impl ReversePortForwarder {
 
                 message = self.agent_connection.recv() => match message {
                     Some(message) => {
-                        self.handle_msg_from_agent(message).await?
+                        self.handle_msg_from_agent(message).await?;
                     },
                     None => {
                         break Err(PortForwardError::AgentError("unexpected end of connection with agent".into()));
@@ -675,7 +692,7 @@ impl ReversePortForwarder {
                 },
 
                 Some((_, update)) = self.background_tasks.next() => {
-                    self.handle_msg_from_local(update).await?
+                    self.handle_msg_from_local(update).await?;
                 },
             }
         }
@@ -690,17 +707,17 @@ impl ReversePortForwarder {
             DaemonMessage::Tcp(msg) => {
                 self.incoming_proxy
                     .send(IncomingProxyMessage::AgentMirror(msg))
-                    .await
+                    .await;
             }
             DaemonMessage::TcpSteal(msg) => {
                 self.incoming_proxy
                     .send(IncomingProxyMessage::AgentSteal(msg))
-                    .await
+                    .await;
             }
             DaemonMessage::OperatorPing(id) => {
                 self.agent_connection
                     .send(ClientMessage::OperatorPong(id))
-                    .await
+                    .await;
             }
             DaemonMessage::LogMessage(log_message) => match log_message.level {
                 LogLevel::Warn => tracing::warn!("agent log: {}", log_message.message),
@@ -713,17 +730,17 @@ impl ReversePortForwarder {
             DaemonMessage::Pong if self.waiting_for_pong => {
                 self.waiting_for_pong = false;
             }
-            message @ DaemonMessage::UdpOutgoing(_)
-            | message @ DaemonMessage::TcpOutgoing(_)
-            | message @ DaemonMessage::SeqpacketOutgoing(_)
-            | message @ DaemonMessage::File(_)
-            | message @ DaemonMessage::GetEnvVarsResponse(_)
-            | message @ DaemonMessage::GetAddrInfoResponse(_)
-            | message @ DaemonMessage::PauseTarget(_)
-            | message @ DaemonMessage::SwitchProtocolVersionResponse(_)
-            | message @ DaemonMessage::Vpn(_)
-            | message @ DaemonMessage::Pong
-            | message @ DaemonMessage::ReverseDnsLookup(_) => {
+            message @ (DaemonMessage::UdpOutgoing(_)
+            | DaemonMessage::TcpOutgoing(_)
+            | DaemonMessage::SeqpacketOutgoing(_)
+            | DaemonMessage::File(_)
+            | DaemonMessage::GetEnvVarsResponse(_)
+            | DaemonMessage::GetAddrInfoResponse(_)
+            | DaemonMessage::PauseTarget(_)
+            | DaemonMessage::SwitchProtocolVersionResponse(_)
+            | DaemonMessage::Vpn(_)
+            | DaemonMessage::Pong
+            | DaemonMessage::ReverseDnsLookup(_)) => {
                 return Err(PortForwardError::AgentError(format!(
                     "unexpected message from agent: {message:?}"
                 )));
@@ -751,7 +768,7 @@ impl ReversePortForwarder {
                 other => {
                     tracing::debug!(
                         "unexpected message type from background task (message ignored): {other:?}"
-                    )
+                    );
                 }
             },
 
@@ -1023,7 +1040,7 @@ impl IncomingMode {
                 %protocol_version,
                 "Negotiated mirrord-protocol does not support using an HTTP filter when mirroring traffic. \
                 The HTTP filter will be ignored."
-            )
+            );
         }
 
         let ports = config
@@ -1486,7 +1503,7 @@ mod test {
             .unwrap()
             .run()
             .await
-            .unwrap()
+            .unwrap();
         });
 
         // expect port subscription for remote port and send subscribe result
@@ -1558,7 +1575,7 @@ mod test {
             .unwrap()
             .run()
             .await
-            .unwrap()
+            .unwrap();
         });
 
         // expect port subscription for remote port and send subscribe result
@@ -1644,7 +1661,7 @@ mod test {
             )
             .await
             .unwrap();
-            port_forwarder.run().await.unwrap()
+            port_forwarder.run().await.unwrap();
         });
 
         // expect port subscription for each remote port and send subscribe result
@@ -1759,7 +1776,7 @@ mod test {
             )
             .await
             .unwrap();
-            port_forwarder.run().await.unwrap()
+            port_forwarder.run().await.unwrap();
         });
 
         assert_eq!(

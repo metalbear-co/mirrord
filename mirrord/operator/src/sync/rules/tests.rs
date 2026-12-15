@@ -19,8 +19,10 @@ fn write(repo: &Path, path: &str, contents: &str) {
 }
 
 /// Whether git ignores `path`, relative to the root of `repo`, by the rules alone.
-// Git is an `.exe` on Windows, which `Command::new` finds.
-#[allow(clippy::disallowed_methods)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "git is an .exe on Windows, which Command::new finds"
+)]
 fn git_ignores(repo: &Path, global_excludes: &Path, path: &str) -> bool {
     let status = Command::new("git")
         .arg("-c")
@@ -46,8 +48,10 @@ fn git_ignores(repo: &Path, global_excludes: &Path, path: &str) -> bool {
 /// patterns relative to the repository's root, and nested `.gitignore` files, negations and
 /// ignored directories interact as git defines.
 #[test]
-// Git is an `.exe` on Windows, which `Command::new` finds.
-#[allow(clippy::disallowed_methods)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "git is an .exe on Windows, which Command::new finds"
+)]
 fn rules_ignore_what_git_ignores() {
     let repo = tempfile::tempdir().unwrap();
     let repo = repo.path();

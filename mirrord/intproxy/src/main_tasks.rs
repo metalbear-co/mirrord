@@ -11,7 +11,10 @@ use tokio::net::TcpStream;
 /// [`MainTaskId`].
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
-#[allow(clippy::large_enum_variant)] // the difference is not that big
+#[expect(
+    clippy::large_enum_variant,
+    reason = "size difference between variants is small"
+)]
 pub enum ProxyMessage {
     /// Message to be sent to a layer instance.
     ToLayer(ToLayer),

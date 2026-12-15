@@ -52,7 +52,7 @@ pub fn update_dns_reverse_mapping_bulk(lookups: &Vec<(String, IpAddr)>) {
 
             // Evict entries ahead of time so new inserts are safe.
             while to_evict > 0 && !mapping.is_empty() {
-                if let Some(key) = mapping.keys().next().cloned() {
+                if let Some(key) = mapping.keys().next().copied() {
                     mapping.remove(&key);
                     to_evict -= 1;
                 } else {

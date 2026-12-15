@@ -157,7 +157,7 @@ impl BackgroundTask for Interceptor {
                         break Ok(());
                     };
 
-                    message_bus.send((bytes, permit)).await
+                    message_bus.send((bytes, permit)).await;
                 },
 
                 msg = message_bus.recv() => match msg {

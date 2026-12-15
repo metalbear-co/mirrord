@@ -41,5 +41,5 @@ async fn test_issue2614(
         permissions.mode() & 0b111111111,
         libc::S_IRUSR | libc::S_IRGRP | libc::S_IROTH,
         "test app created file with unexpected permissions"
-    )
+    );
 }

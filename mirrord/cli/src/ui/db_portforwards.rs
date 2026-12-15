@@ -137,11 +137,10 @@ pub(crate) async fn attach(
     let mut agent = connect_and_ping(&request.config, request.connect_info, &mut analytics)
         .await
         .map_err(internal_error)?;
-    let remote = identity
-        .remote_host
-        .parse::<Ipv4Addr>()
-        .map(RemoteAddr::Ip)
-        .unwrap_or_else(|_| RemoteAddr::Hostname(identity.remote_host.clone()));
+    let remote = identity.remote_host.parse::<Ipv4Addr>().map_or_else(
+        |_| RemoteAddr::Hostname(identity.remote_host.clone()),
+        RemoteAddr::Ip,
+    );
     let agent_tx = agent.connection.tx_handle();
     let incoming = agent.connection.split_incoming(64, |_| true);
     let mut forwarder = PortForwarder::new(

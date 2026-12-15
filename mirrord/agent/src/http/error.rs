@@ -26,10 +26,9 @@ impl MirrordErrorResponse {
 
 impl From<MirrordErrorResponse> for BoxResponse {
     fn from(value: MirrordErrorResponse) -> Self {
-        Response::builder()
-            .status(StatusCode::BAD_GATEWAY)
-            .version(value.version)
-            .body(Full::new(value.body).map_err(|_| unreachable!()).boxed())
-            .unwrap()
+        let mut response = Response::new(Full::new(value.body).map_err(|_| unreachable!()).boxed());
+        *response.status_mut() = StatusCode::BAD_GATEWAY;
+        *response.version_mut() = value.version;
+        response
     }
 }

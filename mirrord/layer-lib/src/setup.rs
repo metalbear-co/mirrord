@@ -292,8 +292,7 @@ impl LayerSetup {
             .target
             .path
             .as_ref()
-            .map(|path| matches!(path, Target::Targetless))
-            .unwrap_or(true)
+            .is_none_or(|path| matches!(path, Target::Targetless))
     }
 
     #[cfg(target_os = "macos")]

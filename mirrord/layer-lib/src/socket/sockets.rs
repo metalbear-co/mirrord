@@ -62,7 +62,7 @@ pub static SOCKETS: LazyLock<Mutex<HashMap<SocketDescriptor, Arc<UserSocket>>>> 
                         tracing::warn!(
                             ?error,
                             "failed decoding base64 value from {SHARED_SOCKETS_ENV_VAR}"
-                        )
+                        );
                     })
                     .ok()
             })
@@ -72,11 +72,11 @@ pub static SOCKETS: LazyLock<Mutex<HashMap<SocketDescriptor, Arc<UserSocket>>>> 
                     bincode::config::standard(),
                 )
                 .inspect_err(|error| {
-                    tracing::warn!(?error, "failed parsing shared sockets env value")
+                    tracing::warn!(?error, "failed parsing shared sockets env value");
                 })
                 .ok()
             })
-            .map(|(fds_and_sockets, _)| {
+            .map_or_default(|(fds_and_sockets, _)| {
                 #[cfg(unix)]
                 {
                     Mutex::new(HashMap::from_iter(fds_and_sockets.into_iter().filter_map(
@@ -103,7 +103,6 @@ pub static SOCKETS: LazyLock<Mutex<HashMap<SocketDescriptor, Arc<UserSocket>>>> 
                     ))
                 }
             })
-            .unwrap_or_default()
     });
 
 // Helper function to convert socket types to SocketKind (not unix).
@@ -141,8 +140,7 @@ pub fn reconstruct_user_socket(sockfd: SocketDescriptor) -> Detour<Arc<UserSocke
             let domain = getsockname::<SockaddrStorage>(sockfd)
                 .map_err(io::Error::from)?
                 .family()
-                .map(|family| family as i32)
-                .unwrap_or(-1);
+                .map_or(-1, |family| family as i32);
             if domain != libc::AF_INET && domain != libc::AF_UNIX {
                 return Err(DetourError::Bypass(Bypass::Domain(domain)));
             }
@@ -196,8 +194,7 @@ pub fn reconstruct_user_socket(sockfd: SocketDescriptor) -> Detour<Arc<UserSocke
 pub fn is_socket_managed(socket: SocketDescriptor) -> bool {
     SOCKETS
         .lock()
-        .map(|sockets| sockets.contains_key(&socket))
-        .unwrap_or(false)
+        .is_ok_and(|sockets| sockets.contains_key(&socket))
 }
 
 /// Get socket state for a specific socket
@@ -213,9 +210,7 @@ pub fn is_socket_in_state(
     socket: SocketDescriptor,
     state_check: impl Fn(&SocketState) -> bool,
 ) -> bool {
-    get_socket_state(socket)
-        .map(|state| state_check(&state))
-        .unwrap_or(false)
+    get_socket_state(socket).is_some_and(|state| state_check(&state))
 }
 
 /// Get connected addresses for a socket if it's in connected state

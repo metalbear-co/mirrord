@@ -536,7 +536,7 @@ pub(crate) async fn start_metrics(
         .await
         .map_err(AgentError::from)
         .inspect_err(|fail| {
-            tracing::error!(?fail, "Failed to bind TCP socket for metrics server")
+            tracing::error!(?fail, "Failed to bind TCP socket for metrics server");
         })?;
 
     let cancel_on_error = cancellation_token.clone();
@@ -619,7 +619,7 @@ mod tests {
         tokio::spawn(async move {
             start_metrics(metrics_address, metrics_cancellation)
                 .await
-                .unwrap()
+                .unwrap();
         });
 
         OPEN_FD_COUNT.fetch_add(1, Ordering::Relaxed);

@@ -160,20 +160,19 @@ impl StatusCommandHandler {
                     original_name,
                     output_name,
                 },
-            ) in names.iter()
+            ) in names
             {
                 // Parse the composite key format "queue_id::input_name" to extract queue_id
                 let queue_id = composite_key
                     .split_once("::")
-                    .map(|(id, _)| id)
-                    .unwrap_or(composite_key.as_str());
+                    .map_or(composite_key.as_str(), |(id, _)| id);
 
                 // Match with filters by queue_id, or use wildcard "*" if present
                 let filters_by_id = filters.get(queue_id).or_else(|| filters.get("*"));
 
                 if let Some(filters_by_id) = filters_by_id {
                     // Loop over the filters and start building the rows.
-                    for (filter_key, filter) in filters_by_id.iter() {
+                    for (filter_key, filter) in filters_by_id {
                         rows.entry(consumer.clone()).or_default().push(row![
                             session_id,
                             queue_id,
@@ -311,29 +310,24 @@ Operator License
         let mut kafka_rows: HashMap<String, Vec<Row>> = HashMap::new();
 
         for session in status.sessions.iter().filter(|s| !s.is_preview()) {
-            let locked_ports = session
-                .locked_ports
-                .as_deref()
-                .map(|ports| {
-                    ports
-                        .iter()
-                        .map(|locked_port_compat| {
-                            let locked_port = locked_port_compat.to_locked_port();
-                            format!(
-                                "Port: {}, Type: {}{}",
-                                locked_port.port,
-                                locked_port.kind,
-                                locked_port
-                                    .filter
-                                    .as_ref()
-                                    .map(|f| format!(", Filter: {}", f))
-                                    .unwrap_or_default()
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-                .unwrap_or_default();
+            let locked_ports = session.locked_ports.as_deref().map_or_default(|ports| {
+                ports
+                    .iter()
+                    .map(|locked_port_compat| {
+                        let locked_port = locked_port_compat.to_locked_port();
+                        format!(
+                            "Port: {}, Type: {}{}",
+                            locked_port.port,
+                            locked_port.kind,
+                            locked_port
+                                .filter
+                                .as_ref()
+                                .map_or_default(|f| format!(", Filter: {}", f))
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
 
             sessions.add_row(row![
                 session.id.as_deref().unwrap_or_default(),
@@ -342,8 +336,7 @@ Operator License
                 &session.user,
                 session
                     .auth_method
-                    .map(|method| method.to_string())
-                    .unwrap_or_default(),
+                    .map_or_default(|method| method.to_string()),
                 locked_ports,
                 humantime::format_duration(Duration::from_secs(session.duration_secs)),
             ]);

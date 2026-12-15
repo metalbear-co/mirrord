@@ -1,9 +1,6 @@
 //! Drives [`McpServer`] through a real MCP client over an in-memory pipe, on both the
 //! `initialize` handshake lifecycle and the handshake-less one that replaced it.
 
-// Tests index into the JSON results with `value[key]`; a panic just fails the test.
-#![allow(clippy::indexing_slicing)]
-
 use crate::{INSTRUCTIONS, McpServer, McpTelemetry};
 use rmcp::{
     ClientHandler, RoleClient, ServiceExt,

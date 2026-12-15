@@ -207,14 +207,13 @@ pub(crate) async fn subscribe_command(args: SubscribeArgs) -> CliResult<()> {
                 eprintln!("Could not read the operator's features ({error}); streaming anyway.");
             }
         }
-        StreamScope::Unconfirmed => {}
+        StreamScope::Unconfirmed | StreamScope::OneCluster { note: None } => {}
         StreamScope::AllClusters => {
             eprintln!(
                 "Streaming from the primary and its linked clusters; `cluster` names each event's source."
-            )
+            );
         }
         StreamScope::OneCluster { note: Some(note) } => eprintln!("Warning: {note}"),
-        StreamScope::OneCluster { note: None } => {}
     }
 
     let mut stdout = std::io::stdout();

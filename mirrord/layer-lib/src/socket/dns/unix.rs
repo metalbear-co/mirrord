@@ -87,7 +87,7 @@ pub fn getaddrinfo(
     let ipv6_enabled = setup.layer_config().feature.network.ipv6;
 
     let raw_hints = raw_hints
-        .cloned()
+        .copied()
         .unwrap_or_else(|| unsafe { mem::zeroed() });
 
     let libc::addrinfo {
@@ -126,7 +126,9 @@ pub fn getaddrinfo(
             // Must outlive this function, as it is stored as a pointer in `libc::addrinfo`.
             let ai_addr =
                 Box::into_raw(Box::new(rawish_sock_addr.as_storage())).cast::<libc::sockaddr>();
-            let ai_canonname = CString::new(name).unwrap().into_raw();
+            let ai_canonname = CString::new(name)
+                .expect("DNS lookup hostname contains no interior NUL bytes")
+                .into_raw();
 
             libc::addrinfo {
                 ai_flags: 0,

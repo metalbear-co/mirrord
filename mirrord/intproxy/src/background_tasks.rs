@@ -58,7 +58,7 @@ impl<MessageIn, MessageOut> MessageBusInner<MessageIn, MessageOut> {
 
     /// Sends a message to the agent connection task.
     pub async fn send_agent(&self, msg: ClientMessage) {
-        self.agent_tx.send(msg).await
+        self.agent_tx.send(msg).await;
     }
 
     /// Creates a clone of the agent tx handle

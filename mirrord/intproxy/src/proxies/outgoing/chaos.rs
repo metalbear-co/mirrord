@@ -130,7 +130,10 @@ impl OutgoingProxy {
     // of the socket attribute. Disabled for now.
     //
     // https://github.com/metalbear-co/mirrord/pull/4752
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "temporarily disabled until connect hook handles non-blocking sockets"
+    )]
     #[tracing::instrument(level = Level::DEBUG, skip(self, message_bus), ret)]
     pub(super) async fn chaos_effect_for_connect_latency(
         &self,
@@ -167,7 +170,7 @@ impl OutgoingProxy {
                         .send(OutgoingProxyMessage::DeferredConnect(deferred))
                         .await
                         .inspect_err(|fail| {
-                            tracing::warn!(?fail, "Failed sending deferred connect!")
+                            tracing::warn!(?fail, "Failed sending deferred connect!");
                         });
                 });
 

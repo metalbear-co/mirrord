@@ -106,7 +106,7 @@ pub fn get_iptables(nftables: Option<bool>, ip6: bool) -> IPTablesWrapper {
                 command = legacy.tables.cmd,
                 "Failed to add a dummy rule using iptables-legacy binary, \
                 assuming no kernel support for it.",
-            )
+            );
         })
         .is_ok();
     let _ = detected_nftables.set(legacy_works.not());
@@ -118,7 +118,7 @@ pub fn get_iptables(nftables: Option<bool>, ip6: bool) -> IPTablesWrapper {
                     command = legacy.tables.cmd,
                     "Failed to delete a dummy rule added when checking kernel support for iptables-legacy. \
                     The rule should not affect any traffic."
-                )
+                );
             });
         legacy
     } else {

@@ -61,7 +61,6 @@ impl ContainerVariant for PodVariant<'_> {
             agent,
             args,
             params,
-            ..
         } = self;
 
         let resources = agent.resources.clone().unwrap_or_else(|| {
@@ -85,15 +84,14 @@ impl ContainerVariant for PodVariant<'_> {
             secrets
                 .iter()
                 .map(|secret| LocalObjectReference {
-                    name: secret.name.to_string(),
+                    name: secret.name.clone(),
                 })
                 .collect()
         });
         let node_selector = agent
             .node_selector
             .clone()
-            .map(BTreeMap::from_iter)
-            .unwrap_or_default();
+            .map_or_default(BTreeMap::from_iter);
 
         let mut labels = BTreeMap::from([("app".to_owned(), "mirrord".to_owned())]);
 
@@ -159,7 +157,7 @@ impl<'c> PodTargetedVariant<'c> {
         args.extend([
             "targeted".to_owned(),
             "--container-id".to_owned(),
-            runtime_data.container_id.to_string(),
+            runtime_data.container_id.clone(),
             "--container-runtime".to_owned(),
             runtime_data.container_runtime.to_string(),
         ]);

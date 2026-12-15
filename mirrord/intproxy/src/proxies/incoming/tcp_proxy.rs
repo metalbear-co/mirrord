@@ -50,8 +50,7 @@ impl LocalTcpConnection {
             } => {
                 let stream = socket.connect(peer).await?;
                 let stream = match (&transport, tls_setup) {
-                    (IncomingTrafficTransportType::Tcp, ..) => MaybeTls::NoTls(stream),
-                    (.., None) => MaybeTls::NoTls(stream),
+                    (IncomingTrafficTransportType::Tcp, ..) | (.., None) => MaybeTls::NoTls(stream),
                     (.., Some(setup)) => {
                         let client_identity =
                             setup.select_identity(transport.client_identity()).await?;
@@ -177,7 +176,7 @@ impl BackgroundTask for TcpProxyTask {
                                 peer_addr = %peer_addr,
                                 self_addr = %self_addr,
                                 "The user application shut down its side of the connection",
-                            )
+                            );
                         } else {
                             tracing::trace!(
                                 data_len = buf.len(),

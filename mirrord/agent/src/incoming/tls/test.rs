@@ -429,7 +429,7 @@ async fn server_verification(
 async fn agent_connects_with_original_params() {
     let _ = CryptoProvider::install_default(rustls::crypto::aws_lc_rs::default_provider());
 
-    let mut setup = SimpleStore::new(443, &["h2", "http/1.1"]).await;
+    let mut setup = SimpleStore::new(443, &["h2", "http/1.1"]);
 
     let connector = {
         setup.client_config.alpn_protocols.push(b"http/1.1".into());
@@ -848,7 +848,7 @@ async fn transport_type_depends_on_protocol_version(
     #[case] protocol_version: &str,
     #[case] expect_client_identity: bool,
 ) {
-    let setup = SimpleStore::new(443, &["h2"]).await;
+    let setup = SimpleStore::new(443, &["h2"]);
     let client_connector = setup.connector(Some("h2"));
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -887,7 +887,7 @@ pub struct SimpleStore {
 }
 
 impl SimpleStore {
-    pub async fn new(port: u16, alpn_protocols: &[&str]) -> Self {
+    pub fn new(port: u16, alpn_protocols: &[&str]) -> Self {
         let _ = CryptoProvider::install_default(rustls::crypto::aws_lc_rs::default_provider());
 
         let root_dir = tempfile::tempdir().unwrap();

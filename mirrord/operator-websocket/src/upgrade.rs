@@ -17,7 +17,7 @@ use std::future::Future;
 
 use base64::Engine;
 use http::{HeaderValue, Request, Response, StatusCode};
-use http_body_util::{BodyExt, combinators::UnsyncBoxBody};
+use http_body_util::{BodyExt, Collected, combinators::UnsyncBoxBody};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use kube::{
@@ -93,7 +93,7 @@ async fn verify_response(
                 .collect()
                 .await
                 .ok()
-                .map(|body| body.to_bytes())
+                .map(Collected::to_bytes)
                 .and_then(|body_bytes| serde_json::from_slice::<Status>(&body_bytes).ok());
 
             if let Some(error_response) = error_response {
@@ -108,8 +108,7 @@ async fn verify_response(
     if !headers
         .get(http::header::UPGRADE)
         .and_then(|h| h.to_str().ok())
-        .map(|h| h.eq_ignore_ascii_case("websocket"))
-        .unwrap_or(false)
+        .is_some_and(|h| h.eq_ignore_ascii_case("websocket"))
     {
         return Err(UpgradeConnectionError::MissingUpgradeWebSocketHeader.into());
     }
@@ -117,8 +116,7 @@ async fn verify_response(
     if !headers
         .get(http::header::CONNECTION)
         .and_then(|h| h.to_str().ok())
-        .map(|h| h.eq_ignore_ascii_case("Upgrade"))
-        .unwrap_or(false)
+        .is_some_and(|h| h.eq_ignore_ascii_case("Upgrade"))
     {
         return Err(UpgradeConnectionError::MissingConnectionUpgradeHeader.into());
     }
@@ -126,8 +124,7 @@ async fn verify_response(
     let accept_key = tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.as_ref());
     if !headers
         .get(http::header::SEC_WEBSOCKET_ACCEPT)
-        .map(|h| h == &accept_key)
-        .unwrap_or(false)
+        .is_some_and(|h| h == &accept_key)
     {
         return Err(UpgradeConnectionError::SecWebSocketAcceptKeyMismatch.into());
     }
@@ -136,8 +133,7 @@ async fn verify_response(
     if matches!(contract, UpgradeContract::KubeApiserver)
         && !headers
             .get(http::header::SEC_WEBSOCKET_PROTOCOL)
-            .map(|h| h == WS_PROTOCOL)
-            .unwrap_or(false)
+            .is_some_and(|h| h == WS_PROTOCOL)
     {
         return Err(UpgradeConnectionError::SecWebSocketProtocolMismatch.into());
     }

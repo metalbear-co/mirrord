@@ -65,11 +65,9 @@ fn open_flags(options: OpenOptionsInternal) -> io::Result<OFlag> {
     };
 
     match (write, append) {
-        (true, false) => {}
         (false, false) if truncate || create || create_new => return Err(invalid()),
-        (false, false) => {}
         (_, true) if truncate && !create_new => return Err(invalid()),
-        (_, true) => {}
+        _ => {}
     }
 
     let creation = match (create, truncate, create_new) {
@@ -553,7 +551,7 @@ impl FileManager {
                 let result = unsafe {
                     libc::futimens(
                         file.as_raw_fd(),
-                        times.map(|times| times.as_ptr()).unwrap_or(ptr::null()),
+                        times.map_or(ptr::null(), |times| times.as_ptr()),
                     )
                 };
                 match result {

@@ -1,5 +1,8 @@
-#![allow(clippy::unused_io_amount)]
-#![allow(clippy::indexing_slicing)]
+#![expect(clippy::unwrap_used, reason = "test harness crate")]
+#![expect(
+    clippy::indexing_slicing,
+    reason = "test harness crate slices output buffers directly"
+)]
 
 use core::ops::Not;
 #[cfg(not(target_os = "windows"))]
@@ -141,12 +144,11 @@ pub fn output_label<S: AsRef<str>>(program: &str, args: &[S]) -> String {
         .iter()
         .position(|arg| arg.as_ref() == "--")
         .and_then(|separator| args.get(separator + 1))
-        .map(AsRef::as_ref)
-        .unwrap_or(program);
-    Path::new(executable)
-        .file_stem()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "process".to_owned())
+        .map_or(program, AsRef::as_ref);
+    Path::new(executable).file_stem().map_or_else(
+        || "process".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 #[cfg(test)]
@@ -398,7 +400,7 @@ impl TestProcess {
         let unexpected_warns: Vec<String> = self
             .warn_capture
             .captures_iter(stderr)
-            .filter_map(|m| m.ok())
+            .filter_map(Result::ok)
             .filter_map(|m| m.get(1).map(|m| m.as_str().trim().to_owned()))
             .filter(|warning_text| ALLOWED_WARNINGS.contains(&warning_text.as_str()).not())
             .collect();
@@ -415,14 +417,14 @@ impl TestProcess {
     /// total: every byte the process writes restarts it. Gives up after `timeout` without new
     /// output, or [`MAX_SILENCE_EXTENSIONS`] times `timeout` overall.
     pub async fn wait_for_line(&self, timeout: Duration, line: &str) {
-        self.wait_for_line_in(timeout, line, Stream::Stderr).await
+        self.wait_for_line_in(timeout, line, Stream::Stderr).await;
     }
 
     /// Waits for `line` to appear in the process's `stdout`.
     ///
     /// Bounds silence rather than total time, exactly as [`TestProcess::wait_for_line`] does.
     pub async fn wait_for_line_stdout(&self, timeout: Duration, line: &str) {
-        self.wait_for_line_in(timeout, line, Stream::Stdout).await
+        self.wait_for_line_in(timeout, line, Stream::Stdout).await;
     }
 
     fn stream_closed(&self, stream: Stream) -> bool {
@@ -554,7 +556,7 @@ impl TestProcess {
     pub async fn write_to_stdin(&mut self, data: &[u8]) {
         match self.child.stdin {
             Some(ref mut stdin) => {
-                stdin.write(data).await.unwrap();
+                stdin.write_all(data).await.unwrap();
             }
             _ => {
                 panic!("Can't write to test app's stdin!");
@@ -653,6 +655,10 @@ impl TestProcess {
         }
     }
 
+    #[expect(
+        clippy::unused_async,
+        reason = "requires an active tokio runtime to spawn output reader tasks"
+    )]
     pub async fn start_process(
         executable: String,
         args: Vec<String>,

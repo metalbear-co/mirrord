@@ -143,7 +143,7 @@ struct HttpGatewayHandle {
 /// intproxy log file and, for preview environments, in the operator's logs.
 fn redact_sensitive_headers(headers: &HeaderMap) -> HeaderMap {
     let mut headers = headers.clone();
-    for (name, value) in headers.iter_mut() {
+    for (name, value) in &mut headers {
         if is_sensitive_name(name.as_str()) {
             value.set_sensitive(true);
         }
@@ -376,22 +376,26 @@ impl IncomingProxy {
         });
         tracing::info!(%listening_on, "Forwarding HTTP request");
 
-        let tx = self.tasks.as_mut().unwrap().register(
-            HttpGatewayTask::new(
-                request,
-                self.client_store.clone(),
-                is_steal.then_some(self.response_mode),
-                listening_on,
-                transport,
-                capture.clone(),
-            ),
-            if is_steal {
-                InProxyTask::StealHttpGateway(id)
-            } else {
-                InProxyTask::MirrorHttpGateway(id)
-            },
-            Self::CHANNEL_SIZE,
-        );
+        let tx = self
+            .tasks
+            .as_mut()
+            .expect("tasks are initialized when IncomingProxy::run starts")
+            .register(
+                HttpGatewayTask::new(
+                    request,
+                    self.client_store.clone(),
+                    is_steal.then_some(self.response_mode),
+                    listening_on,
+                    transport,
+                    capture.clone(),
+                ),
+                if is_steal {
+                    InProxyTask::StealHttpGateway(id)
+                } else {
+                    InProxyTask::MirrorHttpGateway(id)
+                },
+                Self::CHANNEL_SIZE,
+            );
         self.http_gateways
             .get_mut(is_steal)
             .entry(connection_id)
@@ -498,20 +502,24 @@ impl IncomingProxy {
         } else {
             InProxyTask::MirrorTcpProxy(connection_id)
         };
-        let tx = self.tasks.as_mut().unwrap().register(
-            TcpProxyTask::new(
-                connection_id,
-                LocalTcpConnection::FromTheStart {
-                    socket,
-                    peer: peer_address,
-                    transport,
-                    tls_setup: self.tls_setup.clone(),
-                },
-                is_steal.not(),
-            ),
-            id,
-            Self::CHANNEL_SIZE,
-        );
+        let tx = self
+            .tasks
+            .as_mut()
+            .expect("tasks are initialized when IncomingProxy::run starts")
+            .register(
+                TcpProxyTask::new(
+                    connection_id,
+                    LocalTcpConnection::FromTheStart {
+                        socket,
+                        peer: peer_address,
+                        transport,
+                        tls_setup: self.tls_setup.clone(),
+                    },
+                    is_steal.not(),
+                ),
+                id,
+                Self::CHANNEL_SIZE,
+            );
 
         self.tcp_proxies.get_mut(is_steal).insert(connection_id, tx);
 
@@ -874,7 +882,7 @@ impl IncomingProxy {
                             .send_agent(
                                 subscription.resubscribe_message(self.protocol_version.as_ref()),
                             )
-                            .await
+                            .await;
                     }
                     self.restore_subscriptions_on_protocol_version_switch = false;
                 }
@@ -887,7 +895,10 @@ impl IncomingProxy {
                         self.tcp_proxies.steal.clear();
                         self.http_gateways.mirror.clear();
                         self.http_gateways.steal.clear();
-                        self.tasks.as_mut().unwrap().clear();
+                        self.tasks
+                            .as_mut()
+                            .expect("tasks are initialized when IncomingProxy::run starts")
+                            .clear();
 
                         // Reset protocol version since we'll need another negotiation
                         // round for the new connection.
@@ -898,7 +909,7 @@ impl IncomingProxy {
                         message_bus.set_agent_tx(tx_handle);
                         self.tasks
                             .as_mut()
-                            .unwrap()
+                            .expect("tasks are initialized when IncomingProxy::run starts")
                             .set_agent_tx(message_bus.clone_agent_tx());
                     }
                     ConnectionRefresh::Request => {}
@@ -1024,19 +1035,23 @@ impl IncomingProxy {
 
                 match message {
                     HttpOut::Upgraded(on_upgrade) => {
-                        let proxy = self.tasks.as_mut().unwrap().register(
-                            TcpProxyTask::new(
-                                id.connection_id,
-                                LocalTcpConnection::AfterUpgrade(on_upgrade),
-                                is_steal.not(),
-                            ),
-                            if is_steal {
-                                InProxyTask::StealTcpProxy(id.connection_id)
-                            } else {
-                                InProxyTask::MirrorTcpProxy(id.connection_id)
-                            },
-                            Self::CHANNEL_SIZE,
-                        );
+                        let proxy = self
+                            .tasks
+                            .as_mut()
+                            .expect("tasks are initialized when IncomingProxy::run starts")
+                            .register(
+                                TcpProxyTask::new(
+                                    id.connection_id,
+                                    LocalTcpConnection::AfterUpgrade(on_upgrade),
+                                    is_steal.not(),
+                                ),
+                                if is_steal {
+                                    InProxyTask::StealTcpProxy(id.connection_id)
+                                } else {
+                                    InProxyTask::MirrorTcpProxy(id.connection_id)
+                                },
+                                Self::CHANNEL_SIZE,
+                            );
 
                         self.tcp_proxies
                             .get_mut(is_steal)
@@ -1070,7 +1085,11 @@ impl BackgroundTask for IncomingProxy {
                     Some(message) => self.handle_message(message, message_bus).await?,
                 },
 
-                Some((id, update)) = self.tasks.as_mut().unwrap().next() => match id {
+                Some((id, update)) = self
+                    .tasks
+                    .as_mut()
+                    .expect("tasks are initialized when IncomingProxy::run starts")
+                    .next() => match id {
                     InProxyTask::MirrorTcpProxy(connection_id) => {
                         self.handle_tcp_proxy_update(connection_id, false, update, message_bus).await;
                     }

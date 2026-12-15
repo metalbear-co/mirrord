@@ -201,8 +201,7 @@ async fn approve_in_browser(
 fn host_of(url: &Url) -> String {
     issuer(url)
         .split_once("://")
-        .map(|(_, host)| host.to_owned())
-        .unwrap_or_else(|| url.to_string())
+        .map_or_else(|| url.to_string(), |(_, host)| host.to_owned())
 }
 
 /// A point in time in the developer's time zone, how login messages show when a login ends.
@@ -287,6 +286,11 @@ async fn exchange_grant(
         redirect_uri: &'a str,
     }
 
+    #[derive(Deserialize)]
+    struct TokenResponse {
+        token: String,
+    }
+
     let url = backend_url.join(GRANT_EXCHANGE_PATH)?;
     // Built fallibly: `reqwest::Client::new` panics when the system has no CA certificates.
     let response = reqwest::Client::builder()
@@ -301,11 +305,6 @@ async fn exchange_grant(
         })
         .send()
         .await?;
-
-    #[derive(Deserialize)]
-    struct TokenResponse {
-        token: String,
-    }
 
     let status = response.status();
     if !status.is_success() {

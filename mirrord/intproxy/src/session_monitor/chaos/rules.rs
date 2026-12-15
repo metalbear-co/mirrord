@@ -106,7 +106,7 @@ impl ChaosRule {
                 upstream.matches_socket_address(remote_address, remote_hostname)
                     && matches!(protocol, NetProtocol::Stream)
             }
-            unimpl @ ChaosSelector::Http { .. } | unimpl @ ChaosSelector::Fs { .. } => {
+            unimpl @ (ChaosSelector::Http { .. } | ChaosSelector::Fs { .. }) => {
                 let error = ChaosRuleError::Unimplemented(format!(
                     "{} selector",
                     ChaosSelectorType::from(unimpl)
@@ -180,8 +180,7 @@ impl ChaosRule {
 
         let cell = self
             .effect_type()
-            .map(|x| x.to_string())
-            .unwrap_or("none".to_owned());
+            .map_or("none".to_owned(), |x| x.to_string());
         table.add_row(row!["effect", cell]);
 
         table.add_row(row!["hit count", self.hit_count.load(Ordering::Acquire)]);
@@ -252,9 +251,9 @@ impl TryFrom<ChaosEffectRequest> for TcpChaosEffect {
                 write_ms,
                 jitter_ms,
             } => Ok(Self::Latency(ChaosEffectLatency::new(
-                read_ms.map(Duration::from_millis).unwrap_or_default(),
-                write_ms.map(Duration::from_millis).unwrap_or_default(),
-                jitter_ms.map(Duration::from_millis).unwrap_or_default(),
+                read_ms.map_or_default(Duration::from_millis),
+                write_ms.map_or_default(Duration::from_millis),
+                jitter_ms.map_or_default(Duration::from_millis),
             )?)),
 
             ChaosEffectRequest::ConnectionError {
@@ -264,7 +263,7 @@ impl TryFrom<ChaosEffectRequest> for TcpChaosEffect {
                 error_type: ConnectionErrorType::from_str(&error_type)
                     .context("unknown value for 'effect.connection_error.type'")
                     .map_err(ChaosRuleError::Invalid)?,
-                after: after_ms.map(Duration::from_millis).unwrap_or_default(),
+                after: after_ms.map_or_default(Duration::from_millis),
             })),
 
             other => Err(ChaosRuleError::Unimplemented(format!("{other:?} effect"))),
@@ -278,10 +277,7 @@ impl TryFrom<(ChaosSelectorRequest, ChaosEffectRequest)> for ChaosSelector {
     fn try_from(
         (selector, effect): (ChaosSelectorRequest, ChaosEffectRequest),
     ) -> Result<Self, Self::Error> {
-        let percentage = selector
-            .percentage
-            .map(Percentage::from)
-            .unwrap_or_default();
+        let percentage = selector.percentage.map_or_default(Percentage::from);
 
         match selector {
             ChaosSelectorRequest {
@@ -675,12 +671,7 @@ impl From<ConnectionErrorType> for RemoteIOError {
         let kind = ErrorKindInternal::from(error_type);
         let raw_os_error = kind.raw_os_error();
 
-        match kind.clone() {
-            ErrorKindInternal::ConnectionRefused => RemoteIOError { raw_os_error, kind },
-            ErrorKindInternal::ConnectionReset => RemoteIOError { raw_os_error, kind },
-            ErrorKindInternal::TimedOut => RemoteIOError { raw_os_error, kind },
-            _ => RemoteIOError { raw_os_error, kind },
-        }
+        RemoteIOError { raw_os_error, kind }
     }
 }
 

@@ -84,11 +84,8 @@ impl ExecuteArgs {
     }
 
     fn is_build_tool(&self, skip_extra_build_tools: Option<&[String]>) -> bool {
-        let mut skip_build_tools = HashSet::<_>::from_iter(
-            skip_extra_build_tools
-                .map(<[_]>::to_vec)
-                .unwrap_or_default(),
-        );
+        let mut skip_build_tools =
+            HashSet::<_>::from_iter(skip_extra_build_tools.map_or_default(<[_]>::to_vec));
 
         skip_build_tools.extend(BUILD_TOOL_PROCESSES.iter().map(ToString::to_string));
 

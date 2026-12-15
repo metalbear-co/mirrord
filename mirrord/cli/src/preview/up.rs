@@ -429,6 +429,7 @@ struct ServicePreview {
 ///
 /// Returns the prepared preview and the branches its `feature.db_branches` request resolved to,
 /// less those dropped here.
+#[mirrord_macros::boxed_future]
 async fn prepare_service(
     service: SubprocessCfg,
     args: &PreviewUpArgs,

@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "test app")]
 use std::net::{SocketAddr, UdpSocket};
 
 /// Counterpart test for issue 1458, where we check that mirrord doesn't intercept UDP when `sendto`

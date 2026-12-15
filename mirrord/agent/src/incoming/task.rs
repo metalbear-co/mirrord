@@ -222,7 +222,7 @@ where
                                 %source,
                                 %destination,
                                 "HTTP detection failed on a redirected connection",
-                            )
+                            );
                         }
                     }
                 },
@@ -696,14 +696,12 @@ impl RedirectorTaskConfig {
             .try_from_env()
             .ok()
             .flatten()
-            .map(Duration::from_secs)
-            .unwrap_or(Duration::from_secs(2));
+            .map_or(Duration::from_secs(2), Duration::from_secs);
         let unused_port_linger = envs::UNUSED_PORT_LINGER
             .try_from_env()
             .ok()
             .flatten()
-            .map(Duration::from_secs)
-            .unwrap_or_default();
+            .map_or_default(Duration::from_secs);
         // Unlike most agent flags, this one defaults to enabled, so it cannot use
         // `from_env_or_default`.
         let override_cache_control = match envs::OVERRIDE_CACHE_CONTROL.try_from_env() {
@@ -934,7 +932,7 @@ mod test {
                     r = io.read(&mut buf) => {
                         // We never rx any data, just use this to
                         // detect termination.
-                        assert!(r.is_ok_and(|c| c == 0))
+                        assert!(r.is_ok_and(|c| c == 0));
                     }
                 }
             }))

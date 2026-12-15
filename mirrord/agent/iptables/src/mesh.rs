@@ -12,11 +12,13 @@ use crate::{
 pub mod exclusion;
 pub mod istio;
 
-static MULTIPORT_SKIP_PORTS_LOOKUP_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"-p tcp -m multiport --dports ([\d:,]+)").unwrap());
+static MULTIPORT_SKIP_PORTS_LOOKUP_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-p tcp -m multiport --dports ([\d:,]+)").expect("valid multiport iptables regex")
+});
 
-static TCP_SKIP_PORTS_LOOKUP_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"-p tcp -m tcp --dport ([\d:,]+)").unwrap());
+static TCP_SKIP_PORTS_LOOKUP_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-p tcp -m tcp --dport ([\d:,]+)").expect("valid tcp iptables regex")
+});
 
 pub struct MeshRedirect {
     prerouting: PreroutingRedirect,
@@ -33,7 +35,7 @@ impl MeshRedirect {
     ) -> IPTablesResult<Self> {
         let prerouting = PreroutingRedirect::create(ipt.clone(), chain_names.prerouting.clone())?;
 
-        for port in Self::get_skip_ports(&ipt, &vendor)? {
+        for port in Self::get_skip_ports(&ipt, vendor)? {
             prerouting.add_rule(format!("-m multiport -p tcp ! --dports {port} -j RETURN"))?;
         }
 
@@ -61,11 +63,9 @@ impl MeshRedirect {
         })
     }
 
-    fn get_skip_ports(ipt: &IPTablesBackend, vendor: &MeshVendor) -> IPTablesResult<Vec<String>> {
+    fn get_skip_ports(ipt: &IPTablesBackend, vendor: MeshVendor) -> IPTablesResult<Vec<String>> {
         let chain_name = vendor.input_chain();
-        let lookup_regex = if let Some(regex) = vendor.skip_ports_regex() {
-            regex
-        } else {
+        let Some(lookup_regex) = vendor.skip_ports_regex() else {
             return Ok(vec![]);
         };
 
@@ -186,8 +186,9 @@ impl MeshVendorExt for MeshVendor {
     fn skip_ports_regex(&self) -> Option<&Regex> {
         match self {
             MeshVendor::Linkerd => Some(&MULTIPORT_SKIP_PORTS_LOOKUP_REGEX),
-            MeshVendor::Istio | MeshVendor::IstioAmbient => Some(&TCP_SKIP_PORTS_LOOKUP_REGEX),
-            MeshVendor::Kuma => Some(&TCP_SKIP_PORTS_LOOKUP_REGEX),
+            MeshVendor::Istio | MeshVendor::IstioAmbient | MeshVendor::Kuma => {
+                Some(&TCP_SKIP_PORTS_LOOKUP_REGEX)
+            }
             MeshVendor::IstioCni => None,
         }
     }

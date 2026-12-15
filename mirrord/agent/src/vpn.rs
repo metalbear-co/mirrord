@@ -1,6 +1,9 @@
 //! This code is not used anywhere.
 
-#![allow(dead_code)]
+#![expect(
+    dead_code,
+    reason = "experimental VPN module is not wired into the agent yet"
+)]
 use std::{
     fmt,
     io::{self, Read},
@@ -111,7 +114,7 @@ impl AsyncRawSocket {
     }
 }
 
-async fn create_raw_socket() -> io::Result<AsyncRawSocket> {
+fn create_raw_socket() -> io::Result<AsyncRawSocket> {
     let index = nix::net::if_::if_nametoindex("eth0")?;
 
     let socket = Socket::new(
@@ -143,12 +146,7 @@ async fn resolve_interface() -> io::Result<(IpAddr, IpAddr, IpAddr)> {
 
     // Try to find an interface that matches the local ip we have.
     let usable_interface = nix::ifaddrs::getifaddrs()?
-        .find(|iface| {
-            iface
-                .address
-                .map(|addr| addr == raw_local_address)
-                .unwrap_or(false)
-        })
+        .find(|iface| iface.address.is_some_and(|addr| addr == raw_local_address))
         .ok_or_else(|| io::Error::other("no usable interface"))?;
 
     let ip = usable_interface
@@ -233,7 +231,10 @@ impl VpnTask {
         }
     }
 
-    #[allow(clippy::indexing_slicing)]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "len is returned by Read::read on buffer, so len <= buffer.len()"
+    )]
     async fn run(mut self) -> io::Result<()> {
         // so host won't respond with RST to our packets.
         // TODO: need to do it for UDP as well to avoid ICMP unreachable.
@@ -327,7 +328,7 @@ impl VpnTask {
                 }
             },
             ClientVpn::OpenSocket => {
-                self.socket.replace(create_raw_socket().await?);
+                self.socket.replace(create_raw_socket()?);
             }
         }
 

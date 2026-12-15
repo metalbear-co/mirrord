@@ -1,4 +1,5 @@
 #![cfg(unix)]
+#![cfg_attr(unix, expect(clippy::unwrap_used, reason = "integration test"))]
 
 use std::{ops::Not, process::Output, sync::Arc, time::Duration};
 
@@ -140,8 +141,7 @@ async fn operator_request(
 fn sent_certificate(headers: &HeaderMap) -> Vec<u8> {
     headers
         .get("x-client-der")
-        .map(|value| BASE64_STANDARD.decode(value.as_bytes()).unwrap())
-        .unwrap_or_default()
+        .map_or_default(|value| BASE64_STANDARD.decode(value.as_bytes()).unwrap())
 }
 
 struct Fixture {

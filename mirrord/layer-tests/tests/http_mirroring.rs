@@ -1,5 +1,8 @@
 #![warn(clippy::indexing_slicing)]
-#![allow(non_snake_case)]
+#![allow(
+    non_snake_case,
+    reason = "rstest generates test names from variant names"
+)]
 
 use std::{path::Path, time::Duration};
 

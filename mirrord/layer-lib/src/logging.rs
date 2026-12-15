@@ -534,7 +534,7 @@ use windows_support::{
 /// * `message` - the line to write, without a trailing newline.
 #[cfg_attr(
     not(windows),
-    allow(
+    expect(
         clippy::disallowed_macros,
         reason = "no DllMain or loader lock outside Windows"
     )
@@ -676,7 +676,7 @@ fn build_subscriber(log_file: Option<File>) -> impl tracing::Subscriber + Send +
     });
 
     #[cfg(not(windows))]
-    #[allow(
+    #[expect(
         clippy::disallowed_methods,
         reason = "thread ids are safe to ask for outside Windows"
     )]
@@ -706,7 +706,7 @@ fn build_subscriber(log_file: Option<File>) -> impl tracing::Subscriber + Send +
     );
 
     #[cfg(not(windows))]
-    #[allow(
+    #[expect(
         clippy::disallowed_methods,
         reason = "thread ids and std::io::stderr are safe outside Windows"
     )]
@@ -820,7 +820,11 @@ fn sanitized_process_name() -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, net::TcpListener, sync::Mutex};
+    use std::{
+        fs,
+        net::TcpListener,
+        sync::{Mutex, PoisonError},
+    };
 
     use tempfile::tempdir;
     use tracing::subscriber::with_default;
@@ -883,7 +887,7 @@ mod tests {
     fn files_in(dir: &Path) -> Vec<PathBuf> {
         let mut paths = fs::read_dir(dir)
             .expect("read temp log dir")
-            .filter_map(|entry| entry.ok())
+            .filter_map(Result::ok)
             .map(|entry| entry.path())
             .collect::<Vec<_>>();
         paths.sort();
@@ -902,7 +906,7 @@ mod tests {
     ///
     /// The contents of the log file that the subscriber created.
     fn log_file_contents(mirrord_log: Option<&str>, emit: impl FnOnce()) -> String {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let temp_dir = tempdir().expect("temp dir");
 
         let prev_log_level = swap_env("MIRRORD_LOG", mirrord_log);
@@ -975,7 +979,7 @@ mod tests {
     /// functions. The other tests scope theirs to one thread with [`with_default`].
     #[test]
     fn unreachable_console_falls_back_to_the_sinks() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let temp_dir = tempdir().expect("temp dir");
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind console listener");
@@ -1002,7 +1006,7 @@ mod tests {
     /// has a default. Otherwise every `mirrord exec` prints layer logs to the user's terminal.
     #[test]
     fn stderr_stays_quiet_without_mirrord_log_set() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
 
         let prev_log_level = swap_env("MIRRORD_LOG", None);
 

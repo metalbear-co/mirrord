@@ -415,6 +415,7 @@ pub(super) mod tests {
             }
         }
 
+        #[expect(clippy::unused_async, reason = "axum Handler requires an async fn")]
         async fn handle(
             State(state): State<Arc<TokenEndpointState>>,
             headers: reqwest::header::HeaderMap,

@@ -78,7 +78,6 @@ impl ConfigField {
             ty,
             option,
             flags,
-            ..
         } = &self;
 
         let docs = flags.doc.iter().map(ToTokens::to_token_stream);

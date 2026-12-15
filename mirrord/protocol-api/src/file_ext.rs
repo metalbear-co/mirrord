@@ -232,7 +232,7 @@ impl FileResponseExt for FileResponse {
 
             FileResponse::GetDEnts64(Ok(GetDEnts64Response { fd, .. }))
             | FileResponse::Open(Ok(OpenFileResponse { fd }))
-            | FileResponse::OpenDir(Ok(OpenDirResponse { fd, .. }))
+            | FileResponse::OpenDir(Ok(OpenDirResponse { fd }))
             | FileResponse::ReadDirBatch(Ok(ReadDirBatchResponse { fd, .. })) => Some(fd),
         }
     }

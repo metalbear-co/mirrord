@@ -3,7 +3,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, RwLock},
+    sync::{Arc, PoisonError, RwLock},
 };
 
 use futures_util::StreamExt;
@@ -82,7 +82,8 @@ pub async fn run(
             match outcome {
                 Some(Ok(client)) => break client,
                 Some(Err(message)) => {
-                    *data.write().unwrap() = Some(Err(anyhow::anyhow!(message)));
+                    *data.write().unwrap_or_else(PoisonError::into_inner) =
+                        Some(Err(anyhow::anyhow!(message)));
                     context.redraw.notify_one();
                 }
                 None => {}
@@ -94,7 +95,7 @@ pub async fn run(
         };
 
         let (store, writer) = reflector::store::<PreviewSession>();
-        *data.write().unwrap() = Some(Ok(store));
+        *data.write().unwrap_or_else(PoisonError::into_inner) = Some(Ok(store));
         context.redraw.notify_one();
 
         let api: Api<PreviewSession> = Api::all(client);

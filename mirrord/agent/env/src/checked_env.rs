@@ -197,7 +197,7 @@ impl EnvValue for Vec<IpAddr> {
 
         as_str
             .split(',')
-            .map(|item| item.parse::<IpAddr>())
+            .map(str::parse::<IpAddr>)
             .collect::<Result<Vec<_>, _>>()
             .map_err(ParseEnvError::ParseError)
     }

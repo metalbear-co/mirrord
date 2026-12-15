@@ -283,8 +283,7 @@ pub(super) fn kind(object: &DynamicObject) -> &str {
     object
         .types
         .as_ref()
-        .map(|types| types.kind.as_str())
-        .unwrap_or_default()
+        .map_or_default(|types| types.kind.as_str())
 }
 
 pub(super) fn describe(object: &DynamicObject) -> String {

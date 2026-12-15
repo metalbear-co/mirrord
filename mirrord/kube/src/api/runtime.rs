@@ -586,14 +586,14 @@ impl RuntimeDataProvider for ResolvedTarget<true> {
     async fn runtime_data(&self, client: &Client, namespace: Option<&str>) -> Result<RuntimeData> {
         match self {
             Self::Deployment(target) => target.runtime_data(client, namespace).await,
-            Self::Pod(target) => target.runtime_data().await,
+            Self::Pod(target) => target.runtime_data(),
             Self::Rollout(target) => target.runtime_data(client, namespace).await,
             Self::Job(target) => target.runtime_data(client, namespace).await,
             Self::CronJob(target) => target.runtime_data(client, namespace).await,
             Self::StatefulSet(target) => target.runtime_data(client, namespace).await,
             Self::Service(target) => target.runtime_data(client, namespace).await,
             Self::ReplicaSet(target) => target.runtime_data(client, namespace).await,
-            Self::Label(target) => target.representative.runtime_data().await,
+            Self::Label(target) => target.representative.runtime_data(),
             Self::Targetless(_) => Err(KubeApiError::MissingRuntimeData),
         }
     }
@@ -904,10 +904,9 @@ mod tests {
     #[case("service/foo/container/baz", Target::Service(ServiceTarget { service: "foo".into(), container: Some("baz".into()) }))]
     fn target_parses(#[case] target: &str, #[case] expected: Target) {
         let target = target.parse::<Target>().unwrap();
-        assert_eq!(target, expected)
+        assert_eq!(target, expected);
     }
 
-    #[allow(clippy::duplicated_attributes)]
     #[rstest]
     #[should_panic(expected = "InvalidTarget")]
     #[case::panic("deployment/foobaz/blah")]
@@ -921,6 +920,6 @@ mod tests {
                 deployment: "foobaz".to_owned(),
                 container: None
             })
-        )
+        );
     }
 }

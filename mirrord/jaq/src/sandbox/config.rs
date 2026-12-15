@@ -59,15 +59,14 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        // Every `unwrap` below is on a constant that is not zero.
         Self {
-            workers: NonZeroUsize::new(2).unwrap(),
+            workers: NonZeroUsize::new(2).expect("non-zero constant"),
             cpu_time: Duration::from_millis(250),
             wall_time: Duration::from_secs(2),
-            memory: NonZeroU64::new(32 << 20).unwrap(),
-            stack: NonZeroU64::new(2 << 20).unwrap(),
-            max_filter_len: NonZeroU32::new(4 << 10).unwrap(),
-            max_input_len: NonZeroU32::new(1 << 20).unwrap(),
+            memory: NonZeroU64::new(32 << 20).expect("non-zero constant"),
+            stack: NonZeroU64::new(2 << 20).expect("non-zero constant"),
+            max_filter_len: NonZeroU32::new(4 << 10).expect("non-zero constant"),
+            max_input_len: NonZeroU32::new(1 << 20).expect("non-zero constant"),
         }
     }
 }

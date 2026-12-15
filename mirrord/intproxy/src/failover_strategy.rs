@@ -67,14 +67,18 @@ fn send_agent_failure_signal(pid: i32, signal: Signal) {
     match kill(Pid::from_raw(pid), signal) {
         Ok(()) | Err(Errno::ESRCH) => {}
         Err(error) => {
-            tracing::warn!(pid, ?signal, %error, "Failed to signal process after agent failure")
+            tracing::warn!(pid, ?signal, %error, "Failed to signal process after agent failure");
         }
     }
 }
 
 #[cfg(windows)]
+#[expect(
+    clippy::unused_async,
+    reason = "matches async signature of unix implementation"
+)]
 async fn terminate_after_agent_failure(pids: HashSet<i32>) {
-    if let Err(error) = process_termination::terminate_processes(pids).await {
+    if let Err(error) = process_termination::terminate_processes(pids) {
         tracing::warn!(%error, "Failed to terminate processes after agent failure");
     }
 }
@@ -170,9 +174,7 @@ impl FailoverStrategy {
                         terminate_after_agent_failure(pids).await;
                         Ok(())
                     }
-                    TerminationPolicy::CiShutdown => {
-                        process_termination::terminate_processes(pids).await
-                    }
+                    TerminationPolicy::CiShutdown => process_termination::terminate_processes(pids),
                 }
             },
         )
@@ -428,8 +430,12 @@ mod tests {
     async fn make_failover(
         inherited_pids: impl IntoIterator<Item = i32>,
     ) -> (FailoverStrategy, SocketAddr) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let proxy_addr = listener.local_addr().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let proxy_addr = listener
+            .local_addr()
+            .expect("test listener should have a local address");
         let (connection, _proxy_tx, _proxy_rx) = Connection::dummy();
         let agent_conn = AgentConnection {
             connection,
@@ -447,7 +453,7 @@ mod tests {
             },
             &ExperimentalFileConfig::default()
                 .generate_config(&mut Default::default())
-                .unwrap(),
+                .expect("default experimental config should generate"),
             MonitorTx::disabled(),
             ChaosWatcherRx::new(chaos_rx),
         );
@@ -476,7 +482,7 @@ mod tests {
     fn record_signals(pids: &HashSet<i32>, signal: Signal, signals: &Mutex<Vec<(i32, Signal)>>) {
         signals
             .lock()
-            .unwrap()
+            .expect("signals mutex should not be poisoned")
             .extend(pids.iter().map(|pid| (*pid, signal)));
     }
 

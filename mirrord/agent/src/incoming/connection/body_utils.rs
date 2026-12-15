@@ -72,16 +72,14 @@ impl<T: Framelike> Read for FramesReader<'_, T> {
             }
         };
 
-        let until = Ord::min(frame.len(), self.read_until + buf.len());
-        let range = self.read_until..until;
+        let mut slice = frame
+            .get(self.read_until..)
+            .expect("read_until is strictly less than frame.len()");
+        let read = slice.read(buf)?;
 
-        buf.get_mut(..range.len())
-            .unwrap()
-            .copy_from_slice(frame.get(range.clone()).unwrap());
+        self.read_until += read;
 
-        self.read_until = until;
-
-        Ok(range.len())
+        Ok(read)
     }
 }
 
@@ -108,14 +106,6 @@ mod test {
             read_until: 0,
         };
 
-        // Helper for shorter test code
-        fn read_n<R: Read>(r: &mut R, n: usize) -> Vec<u8> {
-            let mut buf = vec![0; n];
-            let read = r.read(&mut buf).unwrap();
-            buf.truncate(read);
-            buf
-        }
-
         // Read F1 part by part
         assert_eq!(read_n(&mut reader, 3), b"012");
         assert_eq!(read_n(&mut reader, 4), b"3456");
@@ -141,6 +131,13 @@ mod test {
     }
 
     // ===== Helper Functions =====
+
+    fn read_n<R: Read>(r: &mut R, n: usize) -> Vec<u8> {
+        let mut buf = vec![0; n];
+        let read = r.read(&mut buf).unwrap();
+        buf.truncate(read);
+        buf
+    }
 
     fn data(data: &[u8]) -> TestFrame {
         TestFrame::Data(data.to_vec())

@@ -196,16 +196,9 @@ pub async fn wait_until_rollout_available(
     min_available: usize,
     client: Client,
 ) {
-    let api = Api::<Rollout>::namespaced(client, namespace);
-    let config = Config {
-        field_selector: Some(format!("metadata.name={}", rollout_name)),
-        ..Default::default()
-    };
-
     fn has_available_replicas(rollout: &Rollout, min: usize) -> bool {
-        let status = match &rollout.status {
-            Some(status) => status,
-            None => return false,
+        let Some(status) = &rollout.status else {
+            return false;
         };
 
         match status.available_replicas {
@@ -213,6 +206,12 @@ pub async fn wait_until_rollout_available(
             None => false,
         }
     }
+
+    let api = Api::<Rollout>::namespaced(client, namespace);
+    let config = Config {
+        field_selector: Some(format!("metadata.name={}", rollout_name)),
+        ..Default::default()
+    };
 
     let mut watcher = Watcher::new(api, config, move |map| {
         map.values()
@@ -237,16 +236,9 @@ pub async fn wait_until_stateful_set_available(
     min_available: usize,
     client: Client,
 ) {
-    let api = Api::<StatefulSet>::namespaced(client, namespace);
-    let config = Config {
-        field_selector: Some(format!("metadata.name={}", stateful_set_name)),
-        ..Default::default()
-    };
-
     fn has_available_replicas(stateful_set: &StatefulSet, min: usize) -> bool {
-        let status = match &stateful_set.status {
-            Some(status) => status,
-            None => return false,
+        let Some(status) = &stateful_set.status else {
+            return false;
         };
 
         match status.available_replicas {
@@ -254,6 +246,12 @@ pub async fn wait_until_stateful_set_available(
             None => false,
         }
     }
+
+    let api = Api::<StatefulSet>::namespaced(client, namespace);
+    let config = Config {
+        field_selector: Some(format!("metadata.name={}", stateful_set_name)),
+        ..Default::default()
+    };
 
     let mut watcher = Watcher::new(api, config, move |map| {
         map.values()

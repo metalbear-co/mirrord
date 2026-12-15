@@ -3,6 +3,7 @@
 //!    (socket **could** later be used for port subscription)
 //! 2. Socket is first bound to an address `0.0.0.0:80`, that goes through `bind` detour completely
 //!    (socket **could not** later be used for port subscription)
+#![expect(clippy::unwrap_used, reason = "test app")]
 
 #[cfg(target_family = "unix")]
 use std::{

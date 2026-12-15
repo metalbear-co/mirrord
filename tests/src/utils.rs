@@ -1,5 +1,5 @@
-#![allow(clippy::unused_io_amount)]
-#![allow(clippy::indexing_slicing)]
+#![allow(clippy::unused_io_amount, reason = "e2e test utilities")]
+#![allow(clippy::indexing_slicing, reason = "e2e test utilities")]
 
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -238,7 +238,7 @@ pub fn config_dir() -> PathBuf {
 }
 
 /// Detect if Operator is installed
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "used by cfg(test) e2e tests"))]
 pub(crate) async fn operator_installed(client: &Client) -> kube::Result<bool> {
     let gvk = GroupVersionKind {
         group: MirrordOperatorCrd::group(&()).into_owned(),

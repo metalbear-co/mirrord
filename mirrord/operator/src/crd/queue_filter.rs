@@ -111,7 +111,7 @@ impl MessageFilter {
         match self {
             Self::Attribute { pattern, .. } | Self::Metadata { pattern } => out.push(pattern),
             Self::AllOf { filters } | Self::AnyOf { filters } => {
-                filters.iter().for_each(|f| f.collect_patterns(out))
+                filters.iter().for_each(|f| f.collect_patterns(out));
             }
             Self::Unknown => {}
         }

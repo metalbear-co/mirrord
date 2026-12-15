@@ -920,13 +920,7 @@ impl LayerConfig {
     /// [`verify_for_preview_env`](Self::verify_for_preview_env).
     pub fn apply_magic(&mut self) {
         if self.feature.magic.aws {
-            let mut unset: Vec<String> = self
-                .feature
-                .env
-                .unset
-                .take()
-                .map(Vec::from)
-                .unwrap_or_default();
+            let mut unset: Vec<String> = self.feature.env.unset.take().map_or_default(Vec::from);
             unset.push("AWS_PROFILE".to_owned());
             self.feature.env.unset = Some(VecOrSingle::Multiple(unset));
 
@@ -1107,11 +1101,7 @@ impl LayerConfig {
             return Ok(());
         }
         let incoming = &self.feature.network.incoming;
-        if incoming
-            .ports
-            .as_ref()
-            .is_some_and(|ports| ports.is_empty())
-        {
+        if incoming.ports.as_ref().is_some_and(Vec::is_empty) {
             return Err(ConfigError::Share("The share link has no port to open, because feature.network.incoming.ports is empty. Add the port that the link should open to feature.network.incoming.ports.".to_owned()));
         }
         if incoming.is_steal().not() {
@@ -1314,7 +1304,7 @@ impl LayerConfig {
             Err(ConfigError::ConflictAt {
                 setting: "feature.network.incoming.http_filter".into(),
                 message: "Cannot use multiple types of HTTP filter at the same time, use 'any_of' or 'all_of' to combine filters".to_owned(),
-            })?
+            })?;
         }
 
         if [http_filter.all_of.as_ref(), http_filter.any_of.as_ref()]
@@ -1344,7 +1334,7 @@ impl LayerConfig {
                 JsonPathQuery::new(query.clone()).map(|_| ()).map_err(|e| {
                     ConfigError::InvalidValue {
                         name: "feature.network.incoming.http_filter.body_filter.query".into(),
-                        provided: query.to_string(),
+                        provided: query.clone(),
                         error: Box::new(e),
                     }
                 })
@@ -1358,7 +1348,7 @@ impl LayerConfig {
         if let Some(all_of) = &http_filter.all_of {
             for filter in all_of {
                 if let InnerFilter::Body(body) = filter {
-                    verify_body_filter(body)?
+                    verify_body_filter(body)?;
                 }
             }
         }
@@ -1366,7 +1356,7 @@ impl LayerConfig {
         if let Some(any_of) = &http_filter.any_of {
             for filter in any_of {
                 if let InnerFilter::Body(body) = filter {
-                    verify_body_filter(body)?
+                    verify_body_filter(body)?;
                 }
             }
         }
@@ -1398,10 +1388,10 @@ impl LayerConfig {
             for (index, filter) in filters.iter().flatten().enumerate() {
                 match filter {
                     InnerFilter::Header { header } => {
-                        verify_regex(format!("{filter_path}.{name}[{index}].header"), header)?
+                        verify_regex(format!("{filter_path}.{name}[{index}].header"), header)?;
                     }
                     InnerFilter::Path { path } => {
-                        verify_regex(format!("{filter_path}.{name}[{index}].path"), path)?
+                        verify_regex(format!("{filter_path}.{name}[{index}].path"), path)?;
                     }
                     _ => {}
                 }
@@ -1425,7 +1415,7 @@ impl LayerConfig {
                 message:
                     "Cannot use both `incoming.ignore_ports` and `incoming.ports` at the same time"
                         .to_owned(),
-            })?
+            })?;
         }
 
         match (
@@ -1446,7 +1436,7 @@ impl LayerConfig {
                     use `feature.network.incoming.tls_delivery` instead."
                         .into(),
                 );
-                config.verify(context)?
+                config.verify(context)?;
             }
             (.., Some(config)) => config.verify(context)?,
             (None, None) => {}
@@ -1463,7 +1453,7 @@ impl LayerConfig {
                 Err(ConfigError::ConflictAt {
                     setting: "feature.network.incoming.mode".into(),
                     message: "Steal mode is not compatible with a targetless agent, please either disable this option or specify a target.".into(),
-                })?
+                })?;
             }
 
             if self.agent.ephemeral {
@@ -1473,7 +1463,7 @@ impl LayerConfig {
                          compatible with a targetless agent, please either disable this option or \
                         specify a target."
                         .into(),
-                })?
+                })?;
             }
 
             if self.agent.namespace.is_some() {
@@ -2262,8 +2252,7 @@ mod tests {
         fn empty(&self) -> &'static str {
             match self {
                 ConfigType::Json => "{}",
-                ConfigType::Toml => "",
-                ConfigType::Yaml => "",
+                ConfigType::Toml | ConfigType::Yaml => "",
             }
         }
 
@@ -3832,8 +3821,7 @@ mod tests {
             .fs
             .read_only
             .clone()
-            .map(Vec::from)
-            .unwrap_or_default()
+            .map_or_default(Vec::from)
     }
 
     #[test]

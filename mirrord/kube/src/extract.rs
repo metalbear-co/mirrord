@@ -31,7 +31,6 @@ macro_rules! impl_tuple_from_resource {
 	(
         [$($ty:ident),*], $last:ident
     ) => {
-    	#[allow(non_snake_case)]
     	impl<'r, R, C, Rej, $($ty,)* $last> FromResource<'r, R, C> for ($($ty,)* $last,)
 		where
 			$( $ty: FromResource<'r, R, C, Rejection = Rej>, )*
@@ -39,7 +38,7 @@ macro_rules! impl_tuple_from_resource {
 		{
 		    type Rejection = Rej;
 
-		    #[allow(non_snake_case)]
+		    #[expect(non_snake_case, reason = "tuple extractor reuses type param names as bindings")]
 		    fn from_resource(resource: &'r R, context: &C) -> Result<Self, Self::Rejection> {
 		    	$(
                     let $ty = $ty::from_resource(resource.clone(), context.clone())?;
@@ -119,6 +118,6 @@ mod tests {
     fn multiple_fields() {
         let resource = Pod::default();
 
-        assert!(<(TestField, TestField2)>::from_resource(&resource, &()).is_ok())
+        assert!(<(TestField, TestField2)>::from_resource(&resource, &()).is_ok());
     }
 }

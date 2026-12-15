@@ -99,7 +99,7 @@ async fn connect_to_kubernetes_api_service_over_ipv6() {
     let res = process.wait().await;
     assert!(res.success());
     let stdout = process.get_stdout().await;
-    assert!(stdout.contains(r#""apiVersion": "v1""#))
+    assert!(stdout.contains(r#""apiVersion": "v1""#));
 }
 
 /// IPv6 is enabled by default, so this runs with no extra config.

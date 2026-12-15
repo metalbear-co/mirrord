@@ -114,7 +114,7 @@ impl From<(&ChaosRule, Instant)> for ChaosRuleInfo {
             .unwrap_or(u32::MAX);
 
         let selector_percentage = rule.selector_percentage().as_percentage();
-        let effect_type = rule.effect_type().map(|t| t as u8).unwrap_or(u8::MAX);
+        let effect_type = rule.effect_type().map_or(u8::MAX, |t| t as u8);
         let selector_type = rule.selector_type() as u8;
         let custom_http_filter_set = match &rule.selector {
             ChaosSelector::Http { filter, .. } => filter.is_some(),
@@ -252,7 +252,7 @@ mod test {
         let mut analytics = Analytics::default();
         analytics.add("rule", expected_rule_info);
 
-        assert_json_eq!(analytics, expected_json)
+        assert_json_eq!(analytics, expected_json);
     }
 
     #[rstest]
@@ -305,6 +305,6 @@ mod test {
             .collect();
         analytics.add("rules", chaos_rules);
 
-        assert_json_eq!(analytics, expected_json)
+        assert_json_eq!(analytics, expected_json);
     }
 }

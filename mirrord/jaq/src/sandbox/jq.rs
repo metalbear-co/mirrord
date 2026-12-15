@@ -285,6 +285,7 @@ pub fn matches(filter: &CompiledFilter, input: Val) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use jaq_core::Exn;
     use serde_json::json;
 
     use super::*;
@@ -313,7 +314,7 @@ mod tests {
             .id
             .run((ctx, input))
             .take(50)
-            .map(|output| match output.map_err(|e| e.get_err()) {
+            .map(|output| match output.map_err(Exn::get_err) {
                 Ok(value) => format!("{value}"),
                 Err(Ok(error)) => format!("error: {}", error.into_val()),
                 Err(Err(_)) => "halt".to_owned(),

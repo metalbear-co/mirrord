@@ -138,7 +138,7 @@ fn report_create_rule(state: &AppState, rule: &ChaosRule) {
     match state.reporter.upgrade().as_deref().map(RwLock::try_write) {
         Some(Ok(mut reporter)) => reporter.create_rule(rule),
         Some(Err(error)) => {
-            tracing::trace!("failed to get write lock on analytics reporter: {error}")
+            tracing::trace!("failed to get write lock on analytics reporter: {error}");
         }
         None => tracing::trace!(
             "failed to upgrade reference to analytics reporter (reporter was moved or missing)"
@@ -152,7 +152,7 @@ fn report_delete_rule(state: &AppState, rule: &ChaosRule) {
     match state.reporter.upgrade().as_deref().map(RwLock::try_write) {
         Some(Ok(mut reporter)) => reporter.delete_rule(rule),
         Some(Err(error)) => {
-            tracing::trace!("failed to get write lock on analytics reporter: {error}")
+            tracing::trace!("failed to get write lock on analytics reporter: {error}");
         }
         None => tracing::trace!(
             "failed to upgrade reference to analytics reporter (reporter was moved or missing)"
@@ -166,7 +166,7 @@ fn report_clear_session_rules(state: &AppState) {
     match state.reporter.upgrade().as_deref().map(RwLock::try_write) {
         Some(Ok(mut reporter)) => reporter.clear_session_rules(),
         Some(Err(error)) => {
-            tracing::trace!("failed to get write lock on analytics reporter: {error}")
+            tracing::trace!("failed to get write lock on analytics reporter: {error}");
         }
         None => tracing::trace!(
             "failed to upgrade reference to analytics reporter (reporter was moved or missing)"

@@ -144,10 +144,10 @@ fn sign_eks_token(
     cluster_name: &str,
     time: SystemTime,
 ) -> Result<EksToken> {
-    let expires_at = credentials
-        .expiry()
-        .map(|expiry| expiry.min(time + Duration::from_secs(TOKEN_EXPIRATION_SECS)))
-        .unwrap_or(time + Duration::from_secs(TOKEN_EXPIRATION_SECS));
+    let expires_at = credentials.expiry().map_or(
+        time + Duration::from_secs(TOKEN_EXPIRATION_SECS),
+        |expiry| expiry.min(time + Duration::from_secs(TOKEN_EXPIRATION_SECS)),
+    );
     if expires_at <= time + Duration::from_secs(REFRESH_BUFFER_SECS) {
         return Err(ClusterAuthError::CredentialsUnavailable(
             "AWS credentials expire within the token refresh buffer; waiting for credential rotation"

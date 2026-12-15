@@ -711,10 +711,7 @@ fn confirm_stop_lines(
     let headline = match scope {
         Selection::Env(..) => {
             // `request_stop` only opens the dialog with at least one candidate.
-            let key = candidates
-                .first()
-                .map(|env| env.key.as_str())
-                .unwrap_or_default();
+            let key = candidates.first().map_or_default(|env| env.key.as_str());
             format!("Stop preview environment \"{key}\"?")
         }
         Selection::Target(namespace, target) => format!(

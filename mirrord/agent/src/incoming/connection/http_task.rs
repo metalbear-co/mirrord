@@ -285,14 +285,13 @@ impl RequestDestination for StealingClient {
 
     async fn send_frame(&mut self, frame: Frame<Bytes>) -> Result<(), ConnError> {
         self.mirror_data_tx.send_frame(&frame);
-        let frame = frame
-            .into_data()
-            .map(Payload)
-            .map(InternalHttpBodyFrame::Data)
-            .unwrap_or_else(|frame| {
+        let frame = frame.into_data().map(Payload).map_or_else(
+            |frame| {
                 let trailers = frame.into_trailers().expect("malformed frame");
                 InternalHttpBodyFrame::Trailers(trailers)
-            });
+            },
+            InternalHttpBodyFrame::Data,
+        );
         self.data_tx
             .send(IncomingStreamItem::Frame(frame))
             .await

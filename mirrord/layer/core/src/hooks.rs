@@ -20,7 +20,7 @@ impl ProbedCall<'_> {
 
     /// Replaces the `n`th argument the original function is called with.
     pub fn set_arg(&self, n: u32, value: usize) {
-        self.0.set_arg(n, value)
+        self.0.set_arg(n, value);
     }
 }
 
@@ -29,7 +29,7 @@ struct Probe(fn(&ProbedCall<'_>));
 
 impl ProbeListener for Probe {
     fn on_hit(&mut self, context: InvocationContext) {
-        (self.0)(&ProbedCall(context))
+        (self.0)(&ProbedCall(context));
     }
 }
 
@@ -38,7 +38,10 @@ pub struct HookManager<'a> {
     interceptor: Interceptor,
     modules: Vec<Module>,
     // process is need for Linux build and having different struct between OS feels over kill
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "only used on Linux")
+    )]
     process: Process<'a>,
 }
 
@@ -66,7 +69,7 @@ impl<'a> HookManager<'a> {
                 ) {
                     Ok(original) => return Ok(original),
                     Err(err) => {
-                        trace!("hook {symbol:?} in {module_name:?} failed with err {err:?}")
+                        trace!("hook {symbol:?} in {module_name:?} failed with err {err:?}");
                     }
                 }
             }
@@ -117,7 +120,7 @@ impl<'a> HookManager<'a> {
                         return Ok(());
                     }
                     Err(err) => {
-                        trace!("probe {symbol:?} in {module_name:?} failed with err {err:?}")
+                        trace!("probe {symbol:?} in {module_name:?} failed with err {err:?}");
                     }
                 }
             }
@@ -232,6 +235,6 @@ impl<'a> Default for HookManager<'a> {
 
 impl<'a> Drop for HookManager<'a> {
     fn drop(&mut self) {
-        self.interceptor.end_transaction()
+        self.interceptor.end_transaction();
     }
 }

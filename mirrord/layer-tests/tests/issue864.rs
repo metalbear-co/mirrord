@@ -1,6 +1,9 @@
 #![cfg(target_family = "unix")]
 #![warn(clippy::indexing_slicing)]
-#![allow(non_snake_case)]
+#![allow(
+    non_snake_case,
+    reason = "rstest generates test names from variant names"
+)]
 
 use std::{
     panic::{AssertUnwindSafe, resume_unwind},
@@ -31,6 +34,19 @@ async fn test_issue864(
     #[values(Application::PythonIssue864)] application: Application,
     config_dir: &Path,
 ) {
+    fn prepare_request_body(method: &str, content: &str) -> String {
+        let content_headers = if content.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "content-type: text/plain; charset=utf-8\r\ncontent-length: {}\r\n",
+                content.len()
+            )
+        };
+
+        format!("{method} / HTTP/1.1\r\nhost: localhost\r\n{content_headers}\r\n{content}",)
+    }
+
     let config = config_dir.join("port_mapping_shared_sockets.toml");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let env = get_env(
@@ -44,19 +60,6 @@ async fn test_issue864(
     let mut test_process = application.get_test_process(env, Some(&config)).await;
     let pid = Pid::from_raw(test_process.child.id().unwrap() as i32);
     let mut intproxy = None;
-
-    fn prepare_request_body(method: &str, content: &str) -> String {
-        let content_headers = if content.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "content-type: text/plain; charset=utf-8\r\ncontent-length: {}\r\n",
-                content.len()
-            )
-        };
-
-        format!("{method} / HTTP/1.1\r\nhost: localhost\r\n{content_headers}\r\n{content}",)
-    }
 
     // A startup or request failure must still let the parent stop and join its worker.
     let operation = AssertUnwindSafe(async {

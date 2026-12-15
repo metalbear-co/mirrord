@@ -65,7 +65,8 @@ fn helper_args(helper: &str) -> [String; 5] {
 }
 
 fn helper(helper: &str, directory: &Path) -> Command {
-    let mut command = resolve_tokio_command(std::env::current_exe().unwrap());
+    let mut command =
+        resolve_tokio_command(std::env::current_exe().expect("resolve current test binary"));
     command
         .args(helper_args(helper))
         .env(DIRECTORY_ENV, directory)
@@ -105,8 +106,8 @@ fn wait_for_file_blocking(path: &Path) {
 /// half-written.
 fn write_atomically(path: &Path, contents: impl AsRef<[u8]>) {
     let partial = path.with_extension("partial");
-    fs::write(&partial, contents).unwrap();
-    fs::rename(&partial, path).unwrap();
+    fs::write(&partial, contents).expect("write partial file");
+    fs::rename(&partial, path).expect("rename partial file into place");
 }
 
 /// A process opened while it was known to be running, so that checking on it later cannot be
@@ -118,7 +119,10 @@ impl Process {
     async fn wait_for(directory: &Path, name: &str) -> Self {
         let path = directory.join(format!("{name}.pid"));
         wait_for_file(&path).await;
-        let pid = fs::read_to_string(&path).unwrap().parse().unwrap();
+        let pid = fs::read_to_string(&path)
+            .expect("read helper PID file")
+            .parse()
+            .expect("parse helper PID");
         let handle = unsafe { OpenProcess(SYNCHRONIZE, FALSE, pid) };
         assert!(
             handle.is_null().not(),
@@ -167,7 +171,10 @@ fn child_helper() {
         "tree" | "tree-exit" => {
             let grandchild = format!("{name}-grandchild");
             // Never waited for on purpose: only the service's Job Object may end the grandchild.
-            #[allow(clippy::zombie_processes)]
+            #[expect(
+                clippy::zombie_processes,
+                reason = "only the service's Job Object may end the grandchild"
+            )]
             resolve_command(std::env::current_exe().unwrap())
                 .args(helper_args("child_helper"))
                 .env(NAME_ENV, &grandchild)
@@ -272,7 +279,7 @@ fn supervisor(directory: &Path, service_mode: &str, drain: bool) -> Child {
     if drain {
         command.env(DRAIN_ENV, "1");
     }
-    command.spawn().unwrap()
+    command.spawn().expect("spawn supervisor helper")
 }
 
 /// Has the [`supervisor_helper`] in `directory` generate `event` in its console.
@@ -284,7 +291,7 @@ async fn wait_for_exit(supervisor: &mut Child) -> ExitStatus {
     tokio::time::timeout(TIMEOUT, supervisor.wait())
         .await
         .expect("supervisor did not exit")
-        .unwrap()
+        .expect("wait for supervisor exit")
 }
 
 #[tokio::test]
@@ -389,11 +396,11 @@ async fn crash_remains_failure_and_stops_siblings() {
 /// Supervises a `serve` sibling next to a debugged service in `mode`, which exits with 7 once the
 /// sibling runs, and returns what supervision returned once the sibling is gone.
 async fn supervise_debugged_exit(mode: &str) -> Result<(), UpError> {
-    let directory = TempDir::new().unwrap();
+    let directory = TempDir::new().expect("create temp directory");
     let mut sibling = None;
     let release = async {
         sibling = Some(Process::wait_for(directory.path(), "sibling").await);
-        fs::write(directory.path().join("release"), []).unwrap();
+        fs::write(directory.path().join("release"), []).expect("write release trigger");
         std::future::pending::<io::Result<ShutdownSignal>>().await
     };
     let result = tokio::time::timeout(
@@ -414,7 +421,7 @@ async fn supervise_debugged_exit(mode: &str) -> Result<(), UpError> {
     .await
     .expect("the sibling was not stopped");
 
-    assert!(sibling.unwrap().exits());
+    assert!(sibling.expect("sibling started before release").exits());
     result
 }
 

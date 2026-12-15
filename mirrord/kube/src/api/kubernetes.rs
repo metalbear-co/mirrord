@@ -123,7 +123,6 @@ impl KubernetesAPI {
             pod_name,
             pod_namespace,
             agent_port,
-            ..
         }: &AgentKubernetesConnectInfo,
     ) -> Result<tokio::net::TcpStream> {
         use std::{net::IpAddr, time::Duration};
@@ -615,9 +614,8 @@ mod tests {
 
     fn kubeconfig_with_current_context(context: Option<&str>) -> NamedTempFile {
         let file = NamedTempFile::new().unwrap();
-        let current_context = context
-            .map(|context| format!("current-context: {context}\n"))
-            .unwrap_or_default();
+        let current_context =
+            context.map_or_default(|context| format!("current-context: {context}\n"));
         fs::write(
             file.path(),
             format!(

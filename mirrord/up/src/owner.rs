@@ -363,7 +363,7 @@ async fn keep_alive(link: &mut Link, exit_rx: &mut oneshot::Receiver<i32>) -> Ev
                 Some(Ok(DaemonMessage::Pong)) => {
                     link.awaiting_pongs = link.awaiting_pongs.saturating_sub(1);
                 }
-                Some(Ok(DaemonMessage::Close(_))) | Some(Err(_)) | None => {
+                Some(Ok(DaemonMessage::Close(_)) | Err(_)) | None => {
                     return Event::Dropped("lost the connection to the task");
                 }
                 Some(Ok(_)) => {}

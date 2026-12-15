@@ -360,8 +360,7 @@ async fn info_reflects_port_subscription_upsert_by_port() {
         client.fetch_info().await.ok().filter(|info| {
             info.port_subscriptions
                 .first()
-                .map(|p| p.mode == "steal" && p.hit_count == Some(2))
-                .unwrap_or(false)
+                .is_some_and(|p| p.mode == "steal" && p.hit_count == Some(2))
         })
     })
     .await

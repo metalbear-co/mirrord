@@ -83,9 +83,10 @@ fn display_command(args: &[OsString]) -> String {
     std::iter::once("helm".to_owned())
         .chain(args.iter().map(|arg| {
             let arg = arg.to_string_lossy();
-            shlex::try_quote(&arg)
-                .map(|quoted| quoted.into_owned())
-                .unwrap_or_else(|_| arg.into_owned())
+            match shlex::try_quote(&arg) {
+                Ok(quoted) => quoted.into_owned(),
+                Err(_) => arg.into_owned(),
+            }
         }))
         .collect::<Vec<_>>()
         .join(" ")
@@ -157,7 +158,6 @@ fn template_path(chart: &Path, template: &str) -> PathBuf {
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)] // Tests read rendered objects with `objects[0]`; a panic just fails the test.
 mod tests {
     use std::{fs, time::Duration};
 

@@ -1,6 +1,6 @@
 use std::{
     ops::ControlFlow,
-    sync::{Arc, RwLock},
+    sync::{Arc, PoisonError, RwLock},
 };
 
 use crossterm::event::{Event, KeyCode, KeyEventKind};
@@ -41,7 +41,7 @@ impl PreviewEnvsScreen {
     /// Reads the current data, flattens it under the current UI state, and applies `f` to the
     /// resulting rows. A no-op while still connecting or on a connection error.
     fn with_rows(&mut self, f: impl FnOnce(&mut UiState, &[view::Row])) {
-        let guard = self.data.read().unwrap();
+        let guard = self.data.read().unwrap_or_else(PoisonError::into_inner);
         let Some(Ok(store)) = &*guard else {
             return;
         };
@@ -103,7 +103,7 @@ impl Screen for PreviewEnvsScreen {
     }
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) {
-        let guard = self.data.read().unwrap();
+        let guard = self.data.read().unwrap_or_else(PoisonError::into_inner);
         match &*guard {
             None => draw_message(frame, area, "connecting...", false),
             Some(Err(error)) => draw_message(frame, area, &error.to_string(), true),
@@ -219,7 +219,7 @@ impl Screen for PreviewEnvsScreen {
                             origin,
                             found,
                         };
-                        self.with_rows(|ui, rows| ui.update_goto_search(rows));
+                        self.with_rows(UiState::update_goto_search);
                     }
                     KeyCode::Backspace => {
                         input.pop();
@@ -228,7 +228,7 @@ impl Screen for PreviewEnvsScreen {
                             origin,
                             found,
                         };
-                        self.with_rows(|ui, rows| ui.update_goto_search(rows));
+                        self.with_rows(UiState::update_goto_search);
                     }
                     // Enter locks in wherever the search landed and returns to navigation.
                     KeyCode::Enter => self.ui.mode = Mode::Browsing,
@@ -269,7 +269,7 @@ impl Screen for PreviewEnvsScreen {
                         ControlFlow::Break(())
                     }
                     KeyCode::Char('s') => {
-                        self.with_rows(|ui, rows| ui.request_stop(rows));
+                        self.with_rows(UiState::request_stop);
                         ControlFlow::Break(())
                     }
                     KeyCode::Up | KeyCode::Char('k') => {
@@ -281,35 +281,35 @@ impl Screen for PreviewEnvsScreen {
                         ControlFlow::Break(())
                     }
                     KeyCode::Left | KeyCode::Char('h') => {
-                        self.with_rows(|ui, rows| ui.collapse_or_up(rows));
+                        self.with_rows(UiState::collapse_or_up);
                         ControlFlow::Break(())
                     }
                     KeyCode::Right | KeyCode::Char('l') => {
-                        self.with_rows(|ui, rows| ui.expand_or_down(rows));
+                        self.with_rows(UiState::expand_or_down);
                         ControlFlow::Break(())
                     }
                     KeyCode::Char('n') => {
-                        self.with_rows(|ui, rows| ui.next_namespace(rows));
+                        self.with_rows(UiState::next_namespace);
                         ControlFlow::Break(())
                     }
                     KeyCode::Char('N') => {
-                        self.with_rows(|ui, rows| ui.prev_namespace(rows));
+                        self.with_rows(UiState::prev_namespace);
                         ControlFlow::Break(())
                     }
                     KeyCode::Char('t') => {
-                        self.with_rows(|ui, rows| ui.next_target(rows));
+                        self.with_rows(UiState::next_target);
                         ControlFlow::Break(())
                     }
                     KeyCode::Char('T') => {
-                        self.with_rows(|ui, rows| ui.prev_target(rows));
+                        self.with_rows(UiState::prev_target);
                         ControlFlow::Break(())
                     }
                     KeyCode::Char('e') => {
-                        self.with_rows(|ui, rows| ui.next_env(rows));
+                        self.with_rows(UiState::next_env);
                         ControlFlow::Break(())
                     }
                     KeyCode::Char('E') => {
-                        self.with_rows(|ui, rows| ui.prev_env(rows));
+                        self.with_rows(UiState::prev_env);
                         ControlFlow::Break(())
                     }
                     KeyCode::Esc if !self.ui.filter.is_empty() => {
@@ -319,7 +319,7 @@ impl Screen for PreviewEnvsScreen {
                     // Toggles the focused env card's detail view. Navigating no longer changes
                     // card size on its own — only an explicit Enter does.
                     KeyCode::Enter => {
-                        self.with_rows(|ui, rows| ui.toggle_expanded(rows));
+                        self.with_rows(UiState::toggle_expanded);
                         ControlFlow::Break(())
                     }
                     _ => ControlFlow::Continue(event),

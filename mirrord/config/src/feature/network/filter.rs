@@ -73,10 +73,8 @@ pub enum AddressFilter {
 impl AddressFilter {
     pub fn port(&self) -> u16 {
         match self {
-            Self::Port(port) => *port,
-            Self::Name(_, port) => *port,
+            Self::Port(port) | Self::Name(_, port) | Self::Subnet(_, port) => *port,
             Self::Socket(socket) => socket.port(),
-            Self::Subnet(_, port) => *port,
         }
     }
 

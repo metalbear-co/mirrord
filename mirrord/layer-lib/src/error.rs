@@ -461,8 +461,7 @@ fn get_platform_errno(fail: HookError) -> i32 {
         HookError::BincodeEncode(_) => libc::EINVAL,
         HookError::ResponseError(response_fail) => match response_fail {
             ResponseError::IdsExhausted(_) => libc::ENOMEM,
-            ResponseError::OpenLocal => libc::ENOENT,
-            ResponseError::NotFound(_) => libc::ENOENT,
+            ResponseError::OpenLocal | ResponseError::NotFound(_) => libc::ENOENT,
             ResponseError::NotDirectory(_) => libc::ENOTDIR,
             ResponseError::NotFile(_) => libc::EISDIR,
             ResponseError::RemoteIO(io_fail) => io_fail.raw_os_error.unwrap_or(libc::EIO),
@@ -476,9 +475,9 @@ fn get_platform_errno(fail: HookError) -> i32 {
             // Will not happen, because this ResponseError is not return from any hook, so it
             // never appears as HookError::ResponseError(PortAlreadyStolen(_)).
             // this could be changed by waiting for the Subscribed response from agent.
-            ResponseError::PortAlreadyStolen(_port) => libc::EINVAL,
-            ResponseError::NotImplemented => libc::EINVAL,
-            ResponseError::StripPrefix(_) => libc::EINVAL,
+            ResponseError::PortAlreadyStolen(_)
+            | ResponseError::NotImplemented
+            | ResponseError::StripPrefix(_) => libc::EINVAL,
             ResponseError::SystemFailure { .. } => libc::EIO,
             err @ (ResponseError::Forbidden { .. } | ResponseError::ForbiddenWithReason { .. }) => {
                 graceful_exit!(
@@ -657,16 +656,16 @@ impl From<HookError> for i64 {
                 | ResponseError::Remote(_)
                 | ResponseError::RemoteIO(_),
             ) => {
-                info!("libc error (doesn't indicate a problem) >> {fail:#?}")
+                info!("libc error (doesn't indicate a problem) >> {fail:#?}");
             }
             HookError::IO(ref e) if (ignore_codes::is_ignored_code(e.raw_os_error())) => {
-                info!("libc error (doesn't indicate a problem) >> {fail:#?}")
+                info!("libc error (doesn't indicate a problem) >> {fail:#?}");
             }
             HookError::FileNotFound(ref path) => {
-                info!("mirrord file not found triggered: {path}")
+                info!("mirrord file not found triggered: {path}");
             }
             HookError::SocketUnsuportedIpv6 => {
-                info!("{fail}")
+                info!("{fail}");
             }
             HookError::ResponseError(ResponseError::NotImplemented) => {
                 // this means we bypass, so we can just return to avoid setting libc.

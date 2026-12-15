@@ -109,7 +109,7 @@ impl IpTablesRedirector {
             tracing::error!(
                 %error,
                 "Failed to add exclusion to redirector",
-            )
+            );
         };
 
         self.iptables = Some(iptables);
@@ -163,7 +163,7 @@ impl PortRedirector for IpTablesRedirector {
                 tracing::error!(
                     %error,
                     "Failed to add exclusion to redirector",
-                )
+                );
             };
 
             iptables.cleanup_verified().await?;

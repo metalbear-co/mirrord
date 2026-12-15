@@ -109,8 +109,7 @@ impl TcpStealerTask {
             .tls_connector
             .is_some()
             .then_some(&*MODE_AGNOSTIC_HTTP_REQUESTS)
-            .map(Cow::Borrowed)
-            .unwrap_or(Cow::Owned(semver::VersionReq::STAR))
+            .map_or(Cow::Owned(semver::VersionReq::STAR), Cow::Borrowed)
     }
 
     /// Returns a [`semver::VersionReq`] for the given subscription and stolen traffic.
@@ -137,8 +136,7 @@ impl TcpStealerTask {
                     .contains_key(UPGRADE)
                     .then_some(&*HTTP_FILTERED_UPGRADE_VERSION)
             })
-            .map(Cow::Borrowed)
-            .unwrap_or(Cow::Owned(semver::VersionReq::STAR))
+            .map_or(Cow::Owned(semver::VersionReq::STAR), Cow::Borrowed)
     }
 
     #[tracing::instrument(level = Level::TRACE, ret)]
@@ -270,7 +268,7 @@ impl TcpStealerTask {
                 http
             });
         } else {
-            Self::finish_stealing(clients, filters, http, protocol_version_req).await
+            Self::finish_stealing(clients, filters, http, protocol_version_req).await;
         }
     }
 

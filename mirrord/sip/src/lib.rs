@@ -1,4 +1,3 @@
-#![allow(unstable_name_collisions)]
 #![warn(clippy::indexing_slicing)]
 #![cfg(target_os = "macos")]
 #![allow(

@@ -93,12 +93,12 @@ impl IntoResponse for ApiError {
             Self::ReadKubeconfig(_)
             | Self::InferKubeconfig(_)
             | Self::InvalidBaggage(_)
-            | Self::KubeClient(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            | Self::KubeClient(_)
+            | Self::InvalidLoginUrl { .. } => StatusCode::INTERNAL_SERVER_ERROR,
             Self::LoadContext { .. } | Self::InvalidTarget(_) | Self::NotThroughLogin { .. } => {
                 StatusCode::BAD_REQUEST
             }
             Self::Login(_) => StatusCode::UNAUTHORIZED,
-            Self::InvalidLoginUrl { .. } => StatusCode::INTERNAL_SERVER_ERROR,
             Self::NotFound { .. } => StatusCode::NOT_FOUND,
             Self::KubeApi(_) | Self::KubeResource(_) | Self::Up(_) => StatusCode::BAD_GATEWAY,
             Self::Timeout { .. } => StatusCode::GATEWAY_TIMEOUT,

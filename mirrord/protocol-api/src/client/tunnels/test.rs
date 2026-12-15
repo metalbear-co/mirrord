@@ -429,10 +429,9 @@ async fn http_upgrade_stolen(
     }
     let received_data = tunnel.stream.collect::<Vec<_>>().await;
     let expect = match (early_data, early_shutdown) {
-        (true, true) => vec![PAYLOAD.clone()],
+        (true, true) | (false, false) => vec![PAYLOAD.clone()],
         (true, false) => vec![PAYLOAD.clone(), PAYLOAD.clone()],
         (false, true) => vec![],
-        (false, false) => vec![PAYLOAD.clone()],
     };
     assert_eq!(received_data, expect,);
 

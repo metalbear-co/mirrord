@@ -236,7 +236,7 @@ impl LocalTlsSetup {
                             tracing::error!(
                                 "Invalid server name was specified for the local HTTPS delivery. \
                                 This should be detected during config verification."
-                            )
+                            );
                         })
                         .ok()
                 });
@@ -322,8 +322,7 @@ impl LocalTlsSetup {
         );
         let mut config = identity
             .and_then(|index| resolved.identity_configs.get(index))
-            .map(|(_, config)| config)
-            .unwrap_or(&resolved.config)
+            .map_or(&resolved.config, |(_, config)| config)
             .clone();
         config.alpn_protocols.extend(alpn_protocol);
 
@@ -347,7 +346,7 @@ impl LocalTlsSetup {
                 server_name = end_entity
                     .subject_alternate_names()
                     .inspect_err(|error| {
-                        tracing::error!(%error, "Failed to extract Subject Alternate Names from the local server's certificate")
+                        tracing::error!(%error, "Failed to extract Subject Alternate Names from the local server's certificate");
                     })
                     .unwrap_or_default()
                     .into_iter()
@@ -606,7 +605,7 @@ mod tests {
     /// the agent sends for an original client presenting it.
     fn cert_with_sans(sans: &[&str]) -> (LocalClientAuth, TlsClientIdentity) {
         let key = KeyPair::generate().unwrap();
-        let sans = sans.iter().map(|san| san.to_string()).collect::<Vec<_>>();
+        let sans = sans.iter().map(ToString::to_string).collect::<Vec<_>>();
         let cert = CertificateParams::new(sans)
             .unwrap()
             .self_signed(&key)

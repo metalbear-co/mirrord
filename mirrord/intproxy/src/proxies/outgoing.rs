@@ -533,11 +533,15 @@ impl OutgoingProxy {
             "Starting interceptor task"
         );
         let write_budget = Arc::new(Semaphore::new(WRITE_BUDGET_BYTES));
-        let interceptor = self.background_tasks.as_mut().unwrap().register(
-            Interceptor::new(id, prepared_socket, write_budget),
-            id,
-            Self::CHANNEL_SIZE,
-        );
+        let interceptor = self
+            .background_tasks
+            .as_mut()
+            .expect("background tasks are initialized when OutgoingProxy::run starts")
+            .register(
+                Interceptor::new(id, prepared_socket, write_budget),
+                id,
+                Self::CHANNEL_SIZE,
+            );
         let agent_write_queue = AgentWriteQueue::new(message_bus.clone_agent_tx());
         let interceptor_read_queue = InterceptorReadQueue::new(interceptor);
         self.interceptor_connection_info.insert(
@@ -672,7 +676,10 @@ impl OutgoingProxy {
                 tracing::debug!("Closing all local connections");
                 self.interceptor_connection_info.clear();
                 self.chaos_blocked_interceptors.clear();
-                self.background_tasks.as_mut().unwrap().clear();
+                self.background_tasks
+                    .as_mut()
+                    .expect("background tasks are initialized when OutgoingProxy::run starts")
+                    .clear();
                 self.abort_all_agent_write_queues();
                 self.abort_all_interceptor_read_queues();
                 self.protocol_version = None;
@@ -786,7 +793,7 @@ impl BackgroundTask for OutgoingProxy {
         match &mut self.background_tasks {
             Some(tasks) => tasks.set_agent_tx(message_bus.clone_agent_tx()),
             None => {
-                self.background_tasks = Some(BackgroundTasks::new(message_bus.clone_agent_tx()))
+                self.background_tasks = Some(BackgroundTasks::new(message_bus.clone_agent_tx()));
             }
         };
 
@@ -885,7 +892,11 @@ impl BackgroundTask for OutgoingProxy {
                     }
                 },
 
-                Some(task_update) = self.background_tasks.as_mut().unwrap().next() => match task_update {
+                Some(task_update) = self
+                    .background_tasks
+                    .as_mut()
+                    .expect("background tasks are initialized when OutgoingProxy::run starts")
+                    .next() => match task_update {
                     (id, TaskUpdate::Message((bytes, permit))) => {
                         if self.chaos_blocked_interceptors.contains(&id) {
                             continue;

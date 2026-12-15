@@ -24,9 +24,7 @@ impl<const USE_INSERT: bool> OutputRedirect<USE_INSERT> {
             |e| tracing::error!(%e, "Could not create iptables chain \"{chain_name}\"."),
         )?;
 
-        let exclude_source_ips = pod_ips
-            .map(|pod_ips| format!("! -s {pod_ips}"))
-            .unwrap_or_default();
+        let exclude_source_ips = pod_ips.map_or_default(|pod_ips| format!("! -s {pod_ips}"));
 
         let gid = getgid();
         managed
@@ -34,7 +32,7 @@ impl<const USE_INSERT: bool> OutputRedirect<USE_INSERT> {
                 "-m owner --gid-owner {gid} -p tcp {exclude_source_ips} -j RETURN"
             ))
             .inspect_err(|_| {
-                warn!("Unable to create iptable rule with \"--gid-owner {gid}\" filter")
+                warn!("Unable to create iptable rule with \"--gid-owner {gid}\" filter");
             })?;
 
         // With `external_ip_fix`, the agent passes connections through to the pod IP, which would
@@ -49,7 +47,7 @@ impl<const USE_INSERT: bool> OutputRedirect<USE_INSERT> {
                     "-m owner --gid-owner {gid} -p tcp -m mark --mark {mark:#x}/{mark:#x} -j RETURN"
                 ))
                 .inspect_err(|_| {
-                    warn!("Unable to create iptable rule with passthrough mark filter")
+                    warn!("Unable to create iptable rule with passthrough mark filter");
                 })?;
         }
 

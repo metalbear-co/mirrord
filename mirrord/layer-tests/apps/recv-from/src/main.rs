@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "test app")]
 use std::{mem::MaybeUninit, net::SocketAddr};
 
 use socket2::{Domain, Socket, Type};

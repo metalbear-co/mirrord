@@ -121,7 +121,7 @@ impl Input {
 
     /// The token being completed: everything after the last space.
     fn last_token(&self) -> (usize, &str) {
-        let start = self.value.rfind(' ').map(|at| at + 1).unwrap_or(0);
+        let start = self.value.rfind(' ').map_or(0, |at| at + 1);
         (start, &self.value[start..])
     }
 
@@ -214,8 +214,7 @@ impl Input {
         self.value
             .char_indices()
             .nth(at)
-            .map(|(index, _)| index)
-            .unwrap_or(self.value.len())
+            .map_or(self.value.len(), |(index, _)| index)
     }
 
     /// Deletes the character range `from..to` and parks the cursor at the
@@ -513,10 +512,8 @@ impl<T> SettingsForm<T> {
                     // select while it is not being edited; inside the
                     // editor the arrows stay cursor movement.
                     WidgetKind::Text { get, set } => {
-                        let suggestions = def
-                            .suggest
-                            .map(|suggest| suggest(&self.draft))
-                            .unwrap_or_default();
+                        let suggestions =
+                            def.suggest.map_or_default(|suggest| suggest(&self.draft));
                         let Some(last) = suggestions.len().checked_sub(1) else {
                             return FormOutcome::Consumed;
                         };
@@ -565,8 +562,7 @@ impl<T> SettingsForm<T> {
             .visible()
             .get(self.cursor)
             .and_then(|def| def.suggest)
-            .map(|suggest| suggest(&self.draft))
-            .unwrap_or_default();
+            .map_or_default(|suggest| suggest(&self.draft));
         (suggestions, false)
     }
 
@@ -594,13 +590,10 @@ impl<T> SettingsForm<T> {
     /// Lines the error needs at `width`, capped so a huge message cannot
     /// swallow the form.
     fn error_height(&self, width: u16) -> u16 {
-        self.error
-            .as_ref()
-            .map(|error| {
-                let width = (width as usize).max(1);
-                ((error.chars().count() + 2).div_ceil(width) as u16).clamp(1, 3)
-            })
-            .unwrap_or(0)
+        self.error.as_ref().map_or(0, |error| {
+            let width = (width as usize).max(1);
+            ((error.chars().count() + 2).div_ceil(width) as u16).clamp(1, 3)
+        })
     }
 
     /// Total height a floating dialog needs to show the whole form: fields,
@@ -876,7 +869,10 @@ pub const SERVICE_SETTINGS: &[SettingDef<ServiceEntry>] = &[
             },
             set: |entry, index| {
                 // Taken modulo `VARIANTS`' own length.
-                #[allow(clippy::indexing_slicing)]
+                #[expect(
+                    clippy::indexing_slicing,
+                    reason = "index is taken modulo VARIANTS.len()"
+                )]
                 let mode = ServiceMode::VARIANTS[index % ServiceMode::VARIANTS.len()];
                 entry.spec.default_mode = mode;
             },
@@ -949,8 +945,7 @@ pub const SERVICE_SETTINGS: &[SettingDef<ServiceEntry>] = &[
                     .run
                     .dir
                     .as_deref()
-                    .map(suggest::compress_home)
-                    .unwrap_or_default()
+                    .map_or_default(suggest::compress_home)
             },
             set: |entry, value| {
                 // Completion leaves a trailing `/` on directories; strip
@@ -973,8 +968,7 @@ pub const SERVICE_SETTINGS: &[SettingDef<ServiceEntry>] = &[
             // What ran for this target before comes first; then whatever
             // the directory's project markers suggest.
             let mut suggestions = history::recall(&history::target_key(&entry.spec.target))
-                .map(|past| past.commands)
-                .unwrap_or_default();
+                .map_or_default(|past| past.commands);
             for command in suggest::commands_in(entry.spec.run.dir.as_deref()) {
                 if !suggestions.contains(&command) {
                     suggestions.push(command);
@@ -1050,8 +1044,7 @@ pub fn draft_for_target(path: &str, namespace: &str, workload_name: &str) -> Ser
     let command = past
         .as_ref()
         .and_then(|past| past.commands.first())
-        .map(|command| split_command(command).unwrap_or_default())
-        .unwrap_or_default();
+        .map_or_default(|command| split_command(command).unwrap_or_default());
 
     ServiceEntry {
         name: workload_name.to_owned(),

@@ -19,7 +19,6 @@ pub fn centered(area: Rect, width: Constraint, height: Constraint) -> Rect {
 /// Draws a dialog over `area`.
 ///
 /// Returns the rectangle to draw contents into.
-#[allow(unused, reason = "Nothing uses this yet.")]
 pub fn dialog(frame: &mut Frame, area: Rect, title: &str) -> Rect {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)

@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "test app")]
 use std::net::{SocketAddr, UdpSocket};
 
 /// Test that java [`netty`](https://netty.io/) can resolve DNS with UDP `send_to` and `recv_from`.

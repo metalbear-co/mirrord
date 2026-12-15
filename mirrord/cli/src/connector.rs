@@ -426,8 +426,7 @@ impl ProtocolConnector for AgentConnector {
         match self {
             AgentConnector::Operator(operator) => operator.can_reconnect(),
             // Reconnects are only supported on operator.
-            AgentConnector::Direct(_) => false,
-            AgentConnector::SessionsManager(_) => false,
+            AgentConnector::Direct(_) | AgentConnector::SessionsManager(_) => false,
         }
     }
 }

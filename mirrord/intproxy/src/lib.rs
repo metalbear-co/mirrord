@@ -343,7 +343,10 @@ impl IntProxy {
     /// Creates a new [`IntProxy`] using existing [`AgentConnection`].
     /// The returned instance will accept connections from the layers using the given
     /// [`TcpListener`].
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "constructor accepts intproxy configuration and task channels"
+    )]
     pub fn new_with_connection(
         agent_conn: AgentConnection,
         listener: TcpListener,
@@ -586,9 +589,8 @@ impl IntProxy {
             pids = ?shutdown_layers.pids(),
             "Proxy exiting. Terminating registered processes before closing their layer connections.",
         );
-        let termination_error = process_termination::terminate_processes(shutdown_layers.pids())
-            .await
-            .err();
+        let termination_error =
+            process_termination::terminate_processes(shutdown_layers.pids()).err();
         let shutdown_error = shutdown_layers.error.take();
         std::mem::drop(shutdown_layers);
 
@@ -681,7 +683,7 @@ impl IntProxy {
                 ) {
                     self.pending_layers.insert((msg.layer_id, msg.message_id));
                 }
-                self.handle_layer_message(msg).await?
+                self.handle_layer_message(msg).await?;
             }
             ProxyMessage::ToLayer(msg) => {
                 let ToLayer {
@@ -790,53 +792,53 @@ impl IntProxy {
                 self.task_txs
                     .ping_pong
                     .send(PingPongMessage::AgentSentPong)
-                    .await
+                    .await;
             }
             DaemonMessage::OperatorPing(id) => {
-                self.agent_tx.send(ClientMessage::OperatorPong(id)).await
+                self.agent_tx.send(ClientMessage::OperatorPong(id)).await;
             }
             DaemonMessage::Close(reason) => Err(ProxyRuntimeError::AgentFailed(reason))?,
             DaemonMessage::TcpOutgoing(msg) => {
                 self.task_txs
                     .outgoing
                     .send(OutgoingProxyMessage::AgentStream(msg))
-                    .await
+                    .await;
             }
             DaemonMessage::UdpOutgoing(msg) => {
                 self.task_txs
                     .outgoing
                     .send(OutgoingProxyMessage::AgentDatagrams(msg))
-                    .await
+                    .await;
             }
             DaemonMessage::SeqpacketOutgoing(msg) => {
                 self.task_txs
                     .outgoing
                     .send(OutgoingProxyMessage::AgentSeqpacket(msg))
-                    .await
+                    .await;
             }
             DaemonMessage::File(msg) => {
                 self.task_txs
                     .files
                     .send(FilesProxyMessage::FileRes(msg))
-                    .await
+                    .await;
             }
             DaemonMessage::GetAddrInfoResponse(msg) => {
                 self.task_txs
                     .simple
                     .send(SimpleProxyMessage::AddrInfoRes(msg))
-                    .await
+                    .await;
             }
             DaemonMessage::Tcp(msg) => {
                 self.task_txs
                     .incoming
                     .send(IncomingProxyMessage::AgentMirror(msg))
-                    .await
+                    .await;
             }
             DaemonMessage::TcpSteal(msg) => {
                 self.task_txs
                     .incoming
                     .send(IncomingProxyMessage::AgentSteal(msg))
-                    .await
+                    .await;
             }
             DaemonMessage::SwitchProtocolVersionResponse(protocol_version) => {
                 let previous = self.protocol_version.replace(protocol_version.clone());
@@ -892,11 +894,11 @@ impl IntProxy {
                 self.task_txs
                     .simple
                     .send(SimpleProxyMessage::GetEnvRes(res.map(Into::into)))
-                    .await
+                    .await;
             }
-            message @ DaemonMessage::PauseTarget(_)
-            | message @ DaemonMessage::Vpn(_)
-            | message @ DaemonMessage::ReverseDnsLookup(_) => {
+            message @ (DaemonMessage::PauseTarget(_)
+            | DaemonMessage::Vpn(_)
+            | DaemonMessage::ReverseDnsLookup(_)) => {
                 Err(ProxyRuntimeError::UnexpectedAgentMessage(
                     UnexpectedAgentMessage(message.into()),
                 ))?;
@@ -932,13 +934,13 @@ impl IntProxy {
                 self.task_txs
                     .simple
                     .send(SimpleProxyMessage::AddrInfoReq(message_id, layer_id, req))
-                    .await
+                    .await;
             }
             LayerToProxyMessage::Outgoing(req) => {
                 self.task_txs
                     .outgoing
                     .send(OutgoingProxyMessage::Layer(req, message_id, layer_id))
-                    .await
+                    .await;
             }
             LayerToProxyMessage::Incoming(req) => {
                 self.task_txs
@@ -946,7 +948,7 @@ impl IntProxy {
                     .send(IncomingProxyMessage::LayerRequest(
                         message_id, layer_id, req,
                     ))
-                    .await
+                    .await;
             }
             LayerToProxyMessage::GetEnv(req) => {
                 self.monitor_tx.emit(MonitorEvent::EnvVar {
@@ -961,7 +963,7 @@ impl IntProxy {
                 self.task_txs
                     .simple
                     .send(SimpleProxyMessage::GetEnvReq(message_id, layer_id, req))
-                    .await
+                    .await;
             }
             other => Err(ProxyRuntimeError::UnexpectedLayerMessage(other))?,
         }
@@ -1192,7 +1194,7 @@ mod test {
 
         match proxy_rx.next().await.unwrap() {
             ClientMessage::SwitchProtocolVersion(version) => {
-                assert_eq!(version, *mirrord_protocol::VERSION)
+                assert_eq!(version, *mirrord_protocol::VERSION);
             }
             other => panic!("unexpected client message from the proxy: {other:?}"),
         }
@@ -2223,6 +2225,8 @@ mod test {
     #[tokio::test]
     #[rstest::rstest]
     async fn reconnect_during_http(#[values(true, false)] drop_during_response: bool) {
+        const EXPECTED_REQUEST: &[u8] = b"GET /test/ HTTP/1.0\r\ncontent-length: 5\r\n\r\nhello";
+
         let ReconnectTestSetup {
             mut conn_rx,
             // Keep the connection so intproxy doesn't exit
@@ -2300,8 +2304,6 @@ mod test {
             .unwrap();
 
         let (mut conn, _) = server.accept().await.unwrap();
-
-        const EXPECTED_REQUEST: &[u8] = b"GET /test/ HTTP/1.0\r\ncontent-length: 5\r\n\r\nhello";
 
         if drop_during_response {
             to_proxy

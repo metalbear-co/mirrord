@@ -261,10 +261,17 @@ pub enum FileResponse {
 }
 
 /// `-agent` --> `-layer` messages.
+#[allow(
+    clippy::allow_attributes,
+    reason = "rustc only propagates #[allow(deprecated)], not #[expect(deprecated)], into derive-generated impls"
+)]
+#[allow(
+    deprecated,
+    reason = "cannot remove deprecated variants without breaking the protocol"
+)]
 #[derive(Encode, BorrowDecode, PartialEq, Eq, Clone, Debug)]
 #[bincode(decode_context = "crate::codec::DecodeCtx")]
 #[protocol_break(2)]
-#[allow(deprecated)] // We can't remove deprecated variants without breaking the protocol
 pub enum DaemonMessage {
     /// Kills the intproxy, no guarantee that messages that were sent before a `Close` will be
     /// handled by the intproxy and forwarded to the layer before the intproxy exits.

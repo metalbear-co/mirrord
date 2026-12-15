@@ -133,5 +133,5 @@ metadata:
         service_subnet: IpNet::from_str("10.96.0.0/12").unwrap(),
     };
 
-    assert_eq!(config, expected)
+    assert_eq!(config, expected);
 }

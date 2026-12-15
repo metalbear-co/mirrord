@@ -9,7 +9,7 @@ pub struct LocalSessions {
 impl LocalSessions {
     /// Loads the local session registry.
     #[expect(unused, reason = "Not yet implemented.")]
-    pub async fn load() -> Self {
+    pub fn load() -> Self {
         // TODO: Implement
 
         Self {
@@ -18,7 +18,7 @@ impl LocalSessions {
     }
 
     /// Returns the set of local session IDs.
-    #[allow(unused, reason = "Nothing uses this yet.")]
+    #[expect(unused, reason = "Nothing uses this yet.")]
     pub fn ids(&self) -> &HashSet<String> {
         &self.ids
     }

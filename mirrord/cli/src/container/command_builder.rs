@@ -26,7 +26,7 @@ impl<T> RuntimeCommandBuilder<T> {
     where
         V: Into<String>,
     {
-        self.extra_args.push(value.into())
+        self.extra_args.push(value.into());
     }
 }
 
@@ -41,7 +41,7 @@ impl RuntimeCommandBuilder {
 
     pub fn add_env(&mut self, key: &str, value: &str) {
         self.push_arg("-e");
-        self.push_arg(format!("{key}={value}"))
+        self.push_arg(format!("{key}={value}"));
     }
 
     pub fn add_envs<'a, I>(&mut self, iter: I)

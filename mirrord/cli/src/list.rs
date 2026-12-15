@@ -83,6 +83,7 @@ impl FoundTargets {
     /// If `rich_output` is set:
     /// 1. returned [`FoundTargets`] will contain info about namespaces available in the cluster;
     /// 2. only deployment, rollout, and pod targets will be fetched.
+    #[mirrord_macros::boxed_future]
     #[tracing::instrument(level = Level::DEBUG, skip(layer_config), name = "resolve_targets", err)]
     async fn resolve(
         layer_config: LayerConfig,
@@ -154,7 +155,7 @@ impl FoundTargets {
                                 && ALL_TARGETS_SUPPORTED_OPERATOR_VERSION
                                     .matches(&api.operator().spec.operator_version) =>
                         {
-                            seeker.all().await.map_err(|error| {
+                            Box::pin(seeker.all()).await.map_err(|error| {
                                 CliError::friendlier_error_or_else(
                                     error,
                                     CliError::ListTargetsFailed,
@@ -184,7 +185,7 @@ impl FoundTargets {
                             })
                         }
 
-                        _ => seeker.all_open_source().await.map_err(|error| {
+                        _ => Box::pin(seeker.all_open_source()).await.map_err(|error| {
                             CliError::friendlier_error_or_else(error, CliError::ListTargetsFailed)
                         }),
                     }?;
@@ -492,9 +493,9 @@ pub(super) async fn print_targets(args: ListTargetArgs, rich_output: bool) -> Cl
     match args.output {
         Format::Json => {
             let serialized = if rich_output {
-                serde_json::to_string(&targets).unwrap()
+                serde_json::to_string(&targets)?
             } else {
-                serde_json::to_string(&FoundTargetsList(&targets)).unwrap()
+                serde_json::to_string(&FoundTargetsList(&targets))?
             };
 
             println!("{serialized}");

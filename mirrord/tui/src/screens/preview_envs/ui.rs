@@ -455,7 +455,10 @@ impl UiState {
 mod tests {
     // Fixtures are built right above each assertion, so an out-of-range index is a broken test
     // rather than a reachable panic.
-    #![allow(clippy::indexing_slicing)]
+    #![allow(
+        clippy::indexing_slicing,
+        reason = "test fixtures are built right above each assertion"
+    )]
     use std::sync::Arc;
 
     use mirrord_operator::crd::{

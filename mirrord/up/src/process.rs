@@ -10,7 +10,7 @@ use std::{
     ops::Not,
     process::ExitStatus,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -244,7 +244,10 @@ impl Service {
     /// Spawns `command` in its own process tree and forwards its output.
     ///
     /// `watch` says what the child's stdout is read for.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal helper taking independent process supervision inputs"
+    )]
     fn spawn(
         name: Arc<str>,
         debugged: bool,
@@ -350,10 +353,7 @@ impl Service {
 
     /// Whether the session's program is to pause at its .NET runtime's startup, and nothing has.
     fn no_runtime_paused(&self) -> bool {
-        let planned = *self
-            .planned
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let planned = *self.planned.lock().unwrap_or_else(PoisonError::into_inner);
         self.debugged
             && planned == Some(Trigger::Runtime)
             && self.held.load(Ordering::Relaxed).not()
@@ -398,7 +398,7 @@ impl Service {
         let error = self
             .error
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(error) = error {
             self.printer.print(&Event::Output {
@@ -423,9 +423,7 @@ impl Service {
         // ESRCH is benign. If the leader was already reaped, PGID reuse is an
         // unavoidable OS race; retaining the PGID is still required to reach
         // an original grandchild that outlives that leader.
-        let signal = received_signal
-            .map(ShutdownSignal::unix_signal)
-            .unwrap_or(Signal::SIGTERM);
+        let signal = received_signal.map_or(Signal::SIGTERM, ShutdownSignal::unix_signal);
         let mut group_exists = self.group_exists()?;
         if group_exists {
             group_exists = self.signal_group(signal)?;
@@ -1141,7 +1139,10 @@ impl Default for Timing {
 /// is spawned in its place, and on failure only that service is dropped, unless
 /// it was the last one left. Neither is an instance of a task-driven service exiting, so a run
 /// with only task-driven services lasts until it is stopped.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal supervision loop coordinating independent service states"
+)]
 async fn wait_for_first_exit(
     services: &mut Vec<Service>,
     tasks: &mut [TaskService],
@@ -1192,7 +1193,7 @@ async fn wait_for_first_exit(
                 let error = service
                     .error
                     .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .unwrap_or_else(PoisonError::into_inner)
                     .take();
                 let name = service.name.clone();
                 printer.print(&Event::exited(&name, reason, status, error.as_deref()));
@@ -1451,7 +1452,7 @@ async fn forward_output(
             source,
             stream: stream_name,
             line,
-        })
+        });
     };
     let error_slot = match &forwarded {
         Forwarded::SessionStderr(errors) if printer.format() == OutputFormat::Json => {
@@ -1470,18 +1471,18 @@ async fn forward_output(
         match reader.read_until(b'\n', &mut buffer).await {
             Ok(0) => break,
             Ok(_) => {
+                let bytes = buffer.as_slice();
                 let line = String::from_utf8_lossy(
-                    buffer
+                    bytes
                         .strip_suffix(b"\n")
-                        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
-                        .unwrap_or(&buffer),
+                        .map_or(bytes, |line| line.strip_suffix(b"\r").unwrap_or(line)),
                 );
                 let Forwarded::SessionStdout(session) = &forwarded else {
                     let Some(slot) = error_slot else {
                         output(&line);
                         continue;
                     };
-                    let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
                     // An empty slot means `exited` took the report as the session's error.
                     if let Some(previous) = held_back.take()
                         && slot.take().is_some()
@@ -1521,7 +1522,7 @@ async fn forward_output(
                     *session
                         .planned
                         .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = planned_trigger(plan);
+                        .unwrap_or_else(PoisonError::into_inner) = planned_trigger(plan);
                 }
                 printer.print(&session_line_event(&name, &line));
                 if ready && session.readiness.is_some() {
@@ -1963,7 +1964,7 @@ mod output_tests {
         .await;
         let printed = printed
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .clone();
         (printed, tracker)
     }
@@ -2032,9 +2033,7 @@ mod output_tests {
         )
         .await;
 
-        let printed = printed
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let printed = printed.lock().unwrap_or_else(PoisonError::into_inner);
         let actual: Vec<Value> = printed
             .iter()
             .map(|event| serde_json::from_str(&event.line).expect("a JSON event"))
@@ -2119,7 +2118,7 @@ mod output_tests {
 
         let lines = stderr.lines().collect::<Vec<_>>();
         let printed_lines = match expected {
-            Kept::LastLine => lines.split_last().map(|(_, rest)| rest).unwrap_or_default(),
+            Kept::LastLine => lines.split_last().map_or_default(|(_, rest)| rest),
             Kept::Nothing => lines.as_slice(),
         };
         // JSON lines compare as values, so the test doesn't depend on the order of their keys.
@@ -2138,7 +2137,7 @@ mod output_tests {
             .collect::<Vec<_>>();
         let printed = printed
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .map(|printed| match format {
                 OutputFormat::Json => {
@@ -2152,10 +2151,7 @@ mod output_tests {
             "every line but a kept report is printed as output"
         );
 
-        let kept = error
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let kept = error.lock().unwrap_or_else(PoisonError::into_inner).take();
         match expected {
             Kept::LastLine => {
                 let kept = kept.expect("the last line was a report");
@@ -2196,10 +2192,7 @@ mod output_tests {
 
         let taken = tokio::time::timeout(test_support::TIMEOUT, async {
             loop {
-                let taken = error
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .take();
+                let taken = error.lock().unwrap_or_else(PoisonError::into_inner).take();
                 if let Some(taken) = taken {
                     break taken;
                 }
@@ -2222,7 +2215,7 @@ mod output_tests {
         forwarding.await.expect("the forwarding doesn't panic");
         let lines = printed
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .map(|printed| {
                 serde_json::from_str::<serde_json::Value>(&printed.line)
@@ -2240,7 +2233,6 @@ mod output_tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
 mod event_tests;
 
 #[cfg(all(test, windows))]
@@ -2623,7 +2615,7 @@ mod tests {
     /// `hold_line` if any, then exits with 7. Returns what supervision returned once the sibling
     /// was stopped.
     async fn supervise_debugged_exit(hold_line: Option<&str>) -> Result<(), UpError> {
-        let directory = TempDir::new().unwrap();
+        let directory = TempDir::new().expect("create temp directory");
         let sibling = command(
             "trap 'touch stopped; exit 0' TERM; touch started; while :; do sleep 0.02; done",
             directory.path(),
@@ -2768,7 +2760,8 @@ mod tests {
         natural_exit: bool,
         ignores_term: bool,
     ) -> Child {
-        let mut helper = resolve_tokio_command(std::env::current_exe().unwrap());
+        let mut helper =
+            resolve_tokio_command(std::env::current_exe().expect("resolve current test binary"));
         helper
             .args([
                 "--exact",
@@ -2790,7 +2783,7 @@ mod tests {
         if ignores_term {
             helper.env("MIRRORD_UP_SIGNAL_TEST_IGNORES_TERM", "1");
         }
-        helper.spawn().unwrap()
+        helper.spawn().expect("spawn signal test helper")
     }
 
     #[rstest]

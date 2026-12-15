@@ -241,8 +241,9 @@ impl TcpStealerApi {
                     transport: info
                         .tls_connector
                         .as_ref()
-                        .map(|tls| tls.transport_type(&self.protocol_version))
-                        .unwrap_or(IncomingTrafficTransportType::Tcp),
+                        .map_or(IncomingTrafficTransportType::Tcp, |tls| {
+                            tls.transport_type(&self.protocol_version)
+                        }),
                 }),
             ));
             self.queue(message);
@@ -346,8 +347,9 @@ impl TcpStealerApi {
                 connection: new_connection,
                 transport: info
                     .tls_connector
-                    .map(|tls| tls.transport_type(&self.protocol_version))
-                    .unwrap_or(IncomingTrafficTransportType::Tcp),
+                    .map_or(IncomingTrafficTransportType::Tcp, |tls| {
+                        tls.transport_type(&self.protocol_version)
+                    }),
             })
         } else {
             DaemonTcp::NewConnectionV1(new_connection)
@@ -395,7 +397,7 @@ impl TcpStealerApi {
                 self.queue(DaemonMessage::TcpSteal(DaemonTcp::Data(TcpData {
                     connection_id,
                     bytes: Default::default(),
-                })))
+                })));
             }
 
             IncomingStreamItem::Finished(result) => {
@@ -691,10 +693,8 @@ impl From<SendError<Frame<Bytes>>> for SendResponseError {
 
 impl ClientConnectionState {
     async fn send_data(&mut self, data: Bytes) {
-        let sender = match self {
-            Self::Tcp { data_tx } => data_tx,
-            Self::HttpUpgraded { data_tx } => data_tx,
-            _ => return,
+        let (Self::Tcp { data_tx: sender } | Self::HttpUpgraded { data_tx: sender }) = self else {
+            return;
         };
 
         if data.is_empty() {

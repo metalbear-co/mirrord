@@ -108,7 +108,7 @@ impl DefaultTlsBuilder {
             })?;
 
             let certs_result: Vec<CertificateDer<'static>> = certs(&mut Cursor::new(&ca_bytes))
-                .filter_map(|r| r.ok())
+                .filter_map(std::result::Result::ok)
                 .collect();
 
             if certs_result.is_empty() {
@@ -163,7 +163,7 @@ impl DefaultTlsBuilder {
         })?;
 
         let cert_chain: Vec<_> = certs(&mut Cursor::new(cert_pem))
-            .filter_map(|r| r.ok())
+            .filter_map(std::result::Result::ok)
             .collect();
 
         let key = rustls_pemfile::private_key(&mut Cursor::new(key_pem))

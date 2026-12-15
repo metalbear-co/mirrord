@@ -1,6 +1,7 @@
 //! A local HTTPS server standing in for a Kubernetes API server with its own CA.
 
 use std::{
+    future,
     net::SocketAddr,
     sync::{Arc, Mutex},
 };
@@ -36,7 +37,8 @@ pub type SeenAuthorizations = Arc<Mutex<Vec<Option<String>>>>;
 ///
 /// Returns the address and the certificate as PEM.
 pub async fn start_server(seen: SeenAuthorizations) -> (SocketAddr, String) {
-    let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
+        .expect("self-signed test certificate generation should succeed");
     let certificate_pem = certified.cert.pem();
     let server_config = ServerConfig::builder()
         .with_no_client_auth()
@@ -46,21 +48,29 @@ pub async fn start_server(seen: SeenAuthorizations) -> (SocketAddr, String) {
                 certified.signing_key.serialize_der(),
             )),
         )
-        .unwrap();
+        .expect("test TLS server config should be valid");
     let acceptor = TlsAcceptor::from(Arc::new(server_config));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test server should bind localhost");
+    let address = listener
+        .local_addr()
+        .expect("bound test listener should have local address");
 
     tokio::spawn(async move {
         loop {
-            let (stream, _) = listener.accept().await.unwrap();
+            let (stream, _) = listener
+                .accept()
+                .await
+                .expect("test server accept should succeed");
             let acceptor = acceptor.clone();
             let seen = seen.clone();
             tokio::spawn(async move {
                 let Ok(stream) = acceptor.accept(stream).await else {
                     return;
                 };
-                let service = service_fn(move |request| handle(request, seen.clone()));
+                let service =
+                    service_fn(move |request| future::ready(handle(request, seen.clone())));
                 let _ = http1::Builder::new()
                     .serve_connection(TokioIo::new(stream), service)
                     .with_upgrades()
@@ -72,16 +82,18 @@ pub async fn start_server(seen: SeenAuthorizations) -> (SocketAddr, String) {
     (address, certificate_pem)
 }
 
-async fn handle(
+fn handle(
     mut request: Request<Incoming>,
     seen: SeenAuthorizations,
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
-    seen.lock().unwrap().push(
-        request
-            .headers()
-            .get(AUTHORIZATION)
-            .map(|value| value.to_str().unwrap().to_owned()),
-    );
+    seen.lock()
+        .expect("seen authorizations lock should not be poisoned")
+        .push(request.headers().get(AUTHORIZATION).map(|value| {
+            value
+                .to_str()
+                .expect("authorization header should be valid UTF-8")
+                .to_owned()
+        }));
 
     let Some(key) = request.headers().get(SEC_WEBSOCKET_KEY).cloned() else {
         return Ok(Response::new(Full::new(Bytes::from_static(b"{}"))));
@@ -89,12 +101,12 @@ async fn handle(
 
     let upgrade = hyper::upgrade::on(&mut request);
     tokio::spawn(async move {
-        let upgraded = upgrade.await.unwrap();
+        let upgraded = upgrade.await.expect("websocket upgrade should succeed");
         let mut socket =
             WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
         futures::SinkExt::send(&mut socket, Message::text("hello"))
             .await
-            .unwrap();
+            .expect("sending test websocket message should succeed");
     });
 
     Ok(Response::builder()
@@ -104,5 +116,5 @@ async fn handle(
         .header(SEC_WEBSOCKET_ACCEPT, derive_accept_key(key.as_bytes()))
         .header(SEC_WEBSOCKET_PROTOCOL, "v4.channel.k8s.io")
         .body(Full::default())
-        .unwrap())
+        .expect("websocket upgrade response should be valid"))
 }

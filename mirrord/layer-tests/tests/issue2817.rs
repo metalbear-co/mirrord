@@ -1,5 +1,6 @@
 #![cfg(target_family = "unix")]
 #![warn(clippy::indexing_slicing)]
+#![expect(clippy::unwrap_used, reason = "test harness")]
 
 use std::str::FromStr;
 
@@ -42,24 +43,16 @@ impl TestedStealVariant {
         match (self, steal_type) {
             (Self::Unfiltered, StealType::All(80)) => {}
             (Self::Header, StealType::FilteredHttpEx(80, HttpFilter::Header(filter))) => {
-                assert_eq!(filter, Filter::new("some: header".into()).unwrap())
+                assert_eq!(filter, Filter::new("some: header".into()).unwrap());
             }
             (Self::Path, StealType::FilteredHttpEx(80, HttpFilter::Path(filter))) => {
-                assert_eq!(filter, Filter::new("/some/path".into()).unwrap())
+                assert_eq!(filter, Filter::new("/some/path".into()).unwrap());
             }
             (
                 Self::AllOf,
                 StealType::FilteredHttpEx(80, HttpFilter::Composite { all: true, filters }),
-            ) => {
-                assert_eq!(
-                    filters,
-                    vec![
-                        HttpFilter::Path(Filter::new("/some/path".into()).unwrap()),
-                        HttpFilter::Header(Filter::new("some: header".into()).unwrap()),
-                    ],
-                )
-            }
-            (
+            )
+            | (
                 Self::AnyOf,
                 StealType::FilteredHttpEx(
                     80,
@@ -75,7 +68,7 @@ impl TestedStealVariant {
                         HttpFilter::Path(Filter::new("/some/path".into()).unwrap()),
                         HttpFilter::Header(Filter::new("some: header".into()).unwrap()),
                     ],
-                )
+                );
             }
             (
                 TestedStealVariant::Method,

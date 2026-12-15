@@ -187,8 +187,7 @@ pub fn common_prefix(candidates: &[String]) -> String {
             .zip(candidate.chars())
             .take_while(|((_, a), b)| a == b)
             .last()
-            .map(|((at, c), _)| at + c.len_utf8())
-            .unwrap_or(0);
+            .map_or(0, |((at, c), _)| at + c.len_utf8());
         prefix = &prefix[..shared];
     }
     prefix.to_owned()

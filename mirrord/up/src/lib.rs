@@ -30,7 +30,7 @@ use std::{
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     str::FromStr,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::Duration,
 };
 
@@ -122,14 +122,14 @@ impl ReadyTracker {
     pub fn db_branches(&self) -> HashMap<Arc<str>, Vec<UpSessionDbBranch>> {
         self.db_branches
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
     fn record_db_branches(&self, service: Arc<str>, branches: Vec<UpSessionDbBranch>) {
         self.db_branches
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(service, branches);
     }
 }
@@ -810,8 +810,7 @@ async fn resolve_unresolved_workloads(
                     println!(
                         "{name}: No workload named \"{name}\" found in namespace \"{namespace}\"{}.",
                         kube_context
-                            .map(|context| format!(" using context \"{context}\""))
-                            .unwrap_or_default()
+                            .map_or_default(|context| format!(" using context \"{context}\""))
                     );
                 }
                 prompt_for_target(lister, name, config_path).await?
@@ -1432,7 +1431,7 @@ fn task_commands(
     config.target.tag_filter = None;
     config.target.jq_filter = None;
 
-    let TaskWatch { tasks, owners, .. } = watch;
+    let TaskWatch { tasks, owners } = watch;
     let pre = pre_command(&run);
     let name = service_name.clone();
     let instance = move |replica: &ReplicaId| {
@@ -1527,7 +1526,6 @@ fn pre_command(run: &RunConfig) -> Option<Command> {
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
 mod tests {
     use super::*;
 

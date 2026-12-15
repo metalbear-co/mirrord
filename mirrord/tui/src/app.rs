@@ -166,13 +166,12 @@ impl App {
             let names = kube::Api::<k8s_openapi::api::core::v1::Namespace>::all(client)
                 .list(&Default::default())
                 .await
-                .map(|list| {
+                .map_or_default(|list| {
                     list.items
                         .into_iter()
                         .filter_map(|namespace| namespace.metadata.name)
                         .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+                });
             if let Ok(mut slot) = store.write() {
                 *slot = Some(names);
             }
@@ -265,6 +264,8 @@ impl App {
         const GAP: &str = "  ";
         /// Left gutter so the header doesn't sit glued to the corner.
         const GUTTER: &str = " ";
+        /// A discoverability nudge, right-aligned when there is room.
+        const SWITCH_HINT: &str = "⇥ switch ";
 
         let mut top: Vec<Span> = vec![
             Span::raw(GUTTER),
@@ -300,8 +301,6 @@ impl App {
             cursor += 1;
         }
 
-        // A discoverability nudge, right-aligned when there is room.
-        const SWITCH_HINT: &str = "⇥ switch ";
         let width = area.width as usize;
         if width > cursor + SWITCH_HINT.chars().count() + 2 {
             top.push(Span::raw(
@@ -373,8 +372,7 @@ impl App {
             status::draw_details(frame, body, error);
         }
 
-        if let Some(AppPicker::Context(picker)) | Some(AppPicker::Namespace(picker)) = &self.picker
-        {
+        if let Some(AppPicker::Context(picker) | AppPicker::Namespace(picker)) = &self.picker {
             picker.draw(frame, body);
         }
     }
@@ -397,7 +395,7 @@ impl App {
         if self.picker.is_some() {
             let Event::Key(key) = event else { return };
             let outcome = match &mut self.picker {
-                Some(AppPicker::Context(picker)) | Some(AppPicker::Namespace(picker)) => {
+                Some(AppPicker::Context(picker) | AppPicker::Namespace(picker)) => {
                     picker.handle_key(key)
                 }
                 None => return,
@@ -428,10 +426,7 @@ impl App {
         // underneath cannot act on one the user aimed at the dialog.
         if self.error_details {
             let Event::Key(key) = event else { return };
-            if matches!(
-                key.code,
-                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('e')
-            ) {
+            if matches!(key.code, KeyCode::Esc | KeyCode::Char('q' | 'e')) {
                 self.error_details = false;
             }
             return;
@@ -470,13 +465,15 @@ impl App {
             KeyCode::Tab => {
                 let current = self.active as usize;
                 let count = ActiveScreen::COUNT;
-                self.active = ActiveScreen::from_repr((current + 1) % count).unwrap();
+                self.active = ActiveScreen::from_repr((current + 1) % count)
+                    .expect("modulo ActiveScreen::COUNT is always a valid variant");
                 self.telemetry.tab_visited(self.active.label());
             }
             KeyCode::BackTab => {
                 let current = self.active as usize;
                 let count = ActiveScreen::COUNT;
-                self.active = ActiveScreen::from_repr((current + count - 1) % count).unwrap();
+                self.active = ActiveScreen::from_repr((current + count - 1) % count)
+                    .expect("modulo ActiveScreen::COUNT is always a valid variant");
                 self.telemetry.tab_visited(self.active.label());
             }
             _ => {}

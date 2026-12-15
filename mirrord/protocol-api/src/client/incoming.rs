@@ -588,8 +588,7 @@ impl Subscription {
         };
 
         match time::timeout(timeout, traffic_tx.send(traffic)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(FifoClosedError)) => {}
+            Ok(Ok(()) | Err(FifoClosedError)) => {}
             Err(_elapsed) => {
                 if let Some(traffic) = traffic_tx.take_pending() {
                     tracing::warn!(

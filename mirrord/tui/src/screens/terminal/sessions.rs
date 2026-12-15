@@ -16,7 +16,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    sync::{Arc, RwLock},
+    sync::{Arc, PoisonError, RwLock},
     time::Duration,
 };
 
@@ -119,7 +119,10 @@ impl SessionWatcher {
             return;
         }
 
-        self.data.write().unwrap().state = State::NoShell;
+        self.data
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .state = State::NoShell;
         self.shell_pid.send_replace(pid);
     }
 
@@ -145,7 +148,7 @@ impl SessionWatcher {
             let Some(pid) = *shell_pid.borrow_and_update() else {
                 // A shell that has not started yet is not the same as one with no sessions, and
                 // the panel says so rather than claiming the shell is idle.
-                data.write().unwrap().state = State::NoShell;
+                data.write().unwrap_or_else(PoisonError::into_inner).state = State::NoShell;
                 context.redraw.notify_one();
                 continue;
             };
@@ -161,7 +164,7 @@ impl SessionWatcher {
             }
 
             {
-                let mut data = data.write().unwrap();
+                let mut data = data.write().unwrap_or_else(PoisonError::into_inner);
                 data.state = state;
                 data.updated_at = Some(Timestamp::now());
             }
@@ -460,7 +463,7 @@ mod tests {
     /// Serves one `SessionInfo` over a unix socket the way intproxy's session monitor does, so the
     /// discovery path is exercised through the real client rather than around it.
     #[cfg(unix)]
-    async fn fake_session(sessions_dir: &Path, session_id: &str, info: SessionInfo) {
+    fn fake_session(sessions_dir: &Path, session_id: &str, info: SessionInfo) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let socket = sessions_dir.join(format!("{session_id}.sock"));
@@ -512,8 +515,8 @@ mod tests {
         let mut theirs = session(vec![process(1, None)]);
         theirs.target = "deployment/theirs".to_owned();
 
-        fake_session(&sessions_dir, "ours", ours).await;
-        fake_session(&sessions_dir, "theirs", theirs).await;
+        fake_session(&sessions_dir, "ours", ours);
+        fake_session(&sessions_dir, "theirs", theirs);
 
         let state = SessionWatcher::fetch(std::process::id(), &sessions_dir).await;
 

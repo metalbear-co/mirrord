@@ -130,8 +130,9 @@ impl DnsConfig {
                 );
                 return Ok(());
             }
-            Some(DnsFilterConfig::Local(filters)) => filters.deref(),
-            Some(DnsFilterConfig::Remote(filters)) => filters.deref(),
+            Some(DnsFilterConfig::Local(filters) | DnsFilterConfig::Remote(filters)) => {
+                filters.deref()
+            }
         };
 
         for filter in filters {
@@ -141,7 +142,7 @@ impl DnsConfig {
 
             return Err(ConfigError::InvalidValue {
                 name: "feature.network.dns.filter".into(),
-                provided: filter.to_string(),
+                provided: filter.clone(),
                 error: Box::new(error),
             });
         }

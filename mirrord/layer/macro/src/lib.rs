@@ -351,7 +351,7 @@ fn named_after(attr: &syn::Attribute, hook: &Ident) -> syn::Attribute {
 
 /// Removes `mut` and `ref` from every parameter binding, which leaves the function's type alone.
 fn strip_binding_mode(sig: &mut syn::Signature) {
-    for input in sig.inputs.iter_mut() {
+    for input in &mut sig.inputs {
         if let syn::FnArg::Typed(pat_type) = input
             && let syn::Pat::Ident(pat_ident) = pat_type.pat.as_mut()
         {
@@ -469,7 +469,7 @@ pub fn hook_guard_fn(
                 mirrord_layer_lib::detour::HookFn::default_const()
         };
 
-        let statements = proper_function.block.stmts.to_vec();
+        let statements = proper_function.block.stmts.clone();
         let mut modified_function = proper_function;
         modified_function.block.stmts = Block::parse_within
             .parse2(quote!(
@@ -478,7 +478,7 @@ pub fn hook_guard_fn(
                     return #static_name (#fn_arg_names);
                 }
             ))
-            .unwrap();
+            .expect("generated detour guard statements are valid Rust syntax");
         modified_function.block.stmts.extend(statements);
 
         let output = quote! {

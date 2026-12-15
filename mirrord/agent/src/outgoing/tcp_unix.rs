@@ -49,6 +49,16 @@ impl ConnectionKind for TcpOrUnixConnection {
         addr: &SocketAddress,
         target_root: &TargetRoot,
     ) -> io::Result<NewConnection<Self>> {
+        fn convert_unix_addr(addr: unix::SocketAddr) -> UnixAddr {
+            if let Some(path) = addr.as_pathname() {
+                UnixAddr::Pathname(path.to_path_buf())
+            } else if let Some(name) = addr.as_abstract_name() {
+                UnixAddr::Abstract(name.to_vec())
+            } else {
+                UnixAddr::Unnamed
+            }
+        }
+
         let (reader, writer) = match addr {
             SocketAddress::Ip(addr) => {
                 let stream = TcpStream::connect(addr).await?;
@@ -86,16 +96,6 @@ impl ConnectionKind for TcpOrUnixConnection {
                 return Err(io::Error::other("unexpected unnamed UNIX address"));
             }
         };
-
-        fn convert_unix_addr(addr: unix::SocketAddr) -> UnixAddr {
-            if let Some(path) = addr.as_pathname() {
-                UnixAddr::Pathname(path.to_path_buf())
-            } else if let Some(name) = addr.as_abstract_name() {
-                UnixAddr::Abstract(name.to_vec())
-            } else {
-                UnixAddr::Unnamed
-            }
-        }
 
         let local_addr = match &reader {
             Reader::Tcp(stream) => SocketAddress::Ip(stream.local_addr()?),

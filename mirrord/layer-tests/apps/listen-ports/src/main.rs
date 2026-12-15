@@ -7,6 +7,7 @@
 //! without parsing panic messages.
 //! Each announcement ends with a newline: `LISTENING PORT <port>` after a successful bind,
 //! or `<ErrorKind:?> PORT <port>` before a failed bind panics.
+#![expect(clippy::unwrap_used, reason = "test app")]
 
 use std::{
     io::Read,

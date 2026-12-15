@@ -779,7 +779,10 @@ pub struct AgentDnsConfig {
 }
 
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "rstest parameterized tests take one argument per config field"
+)]
 mod tests {
     use rstest::rstest;
 

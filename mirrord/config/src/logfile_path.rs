@@ -147,10 +147,8 @@ impl<S: LogSource> MirrordConfig for LogDestinationConfig<S> {
             .to_string_lossy()
             .ends_with(std::path::MAIN_SEPARATOR);
         let push_name = match (exists, is_dir, has_trailing_slash) {
-            (false, _, true) => true,
-            (false, _, false) => false,
-            (true, true, _) => true,
-            (true, false, false) => false,
+            (false, _, true) | (true, true, _) => true,
+            (false, _, false) | (true, false, false) => false,
             (true, false, true) => {
                 return Err(ConfigError::FileAccessFailed {
                     path: self.path.clone(),
@@ -245,9 +243,9 @@ mod test {
     }
 
     fn test_tmpdir() -> TempDir {
-        let tmpdir = tempfile::tempdir().unwrap();
-        std::fs::write(tmpdir.path().join("file"), "").unwrap();
-        std::fs::create_dir(tmpdir.path().join("dir")).unwrap();
+        let tmpdir = tempfile::tempdir().expect("create temp dir");
+        std::fs::write(tmpdir.path().join("file"), "").expect("create temp file");
+        std::fs::create_dir(tmpdir.path().join("dir")).expect("create temp subdir");
         tmpdir
     }
 

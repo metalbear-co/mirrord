@@ -201,7 +201,7 @@ impl<Type: ProtocolEndpoint> Connection<Type> {
     /// independently.
     #[inline]
     pub async fn send(&self, msg: Type::OutMsg) {
-        self.shared_state.push(QueueId(0), msg).await
+        self.shared_state.push(QueueId(0), msg).await;
     }
 
     /// Returns a send handle to a *new* queue.
@@ -413,7 +413,7 @@ impl<Type: ProtocolEndpoint> SharedState<Type> {
         queue_id: QueueId,
         encoded: Vec<u8>,
     ) -> Result<(), (Vec<u8>, OwnedNotified)> {
-        let mut lock = self.queues.lock().unwrap();
+        let mut lock = self.queues.lock().expect("queues mutex is not poisoned");
 
         // Garbage-collect unused queues
         if lock.queues.len() > 8 && lock.ready.len() < lock.queues.len() / 3 {
@@ -447,7 +447,8 @@ impl<Type: ProtocolEndpoint> SharedState<Type> {
     /// Will wait for the queue to free up if necessary, resolves only
     /// when the message has been successfully pushed.
     async fn push(&self, id: QueueId, msg: Type::OutMsg) {
-        let mut encoded = bincode::encode_to_vec(msg, bincode::config::standard()).unwrap();
+        let mut encoded = bincode::encode_to_vec(msg, bincode::config::standard())
+            .expect("encoding protocol message into Vec cannot fail");
 
         loop {
             match self.try_push(id, encoded) {
@@ -463,11 +464,14 @@ impl<Type: ProtocolEndpoint> SharedState<Type> {
     /// Check for enqueued messages and return one from a
     /// randomly-picked nonempty queue.
     fn poll_next(&self) -> Option<Vec<u8>> {
-        let mut lock = self.queues.lock().unwrap();
+        let mut lock = self.queues.lock().expect("queues mutex is not poisoned");
 
         // If `ready` is empty then we have nothing to do.
         let key_idx = (0..lock.ready.len()).choose(&mut rand::rng())?;
-        let key = *lock.ready.get(key_idx).unwrap();
+        let key = *lock
+            .ready
+            .get(key_idx)
+            .expect("key_idx was chosen within 0..lock.ready.len()");
 
         let queue = lock
             .queues
@@ -552,7 +556,7 @@ impl<Type: ProtocolEndpoint> fmt::Debug for TxHandle<Type> {
 
 impl<Type: ProtocolEndpoint> TxHandle<Type> {
     pub async fn send(&self, msg: Type::OutMsg) {
-        self.shared_state.push(self.id, msg).await
+        self.shared_state.push(self.id, msg).await;
     }
 
     /// Returns a `TxHandle` to a *new* queue, independent from this
@@ -628,7 +632,7 @@ mod tests {
         }
 
         // Collect all received messages and verify they're in a valid order.
-        let mut sequences: Vec<_> = sequences.into_iter().map(|v| v.into_iter()).collect();
+        let mut sequences: Vec<_> = sequences.into_iter().map(IntoIterator::into_iter).collect();
 
         loop {
             let Ok(msg) = timeout(Duration::from_millis(100), output.next()).await else {

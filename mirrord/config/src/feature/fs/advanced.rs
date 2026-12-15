@@ -460,33 +460,24 @@ impl CollectAnalytics for &FsConfig {
         analytics.add("mode", self.mode);
         analytics.add(
             "local_paths",
-            self.local.as_deref().map(<[_]>::len).unwrap_or_default(),
+            self.local.as_deref().map_or_default(<[_]>::len),
         );
         analytics.add(
             "read_write_paths",
-            self.read_write
-                .as_deref()
-                .map(<[_]>::len)
-                .unwrap_or_default(),
+            self.read_write.as_deref().map_or_default(<[_]>::len),
         );
         analytics.add(
             "read_only_paths",
-            self.read_only
-                .as_deref()
-                .map(<[_]>::len)
-                .unwrap_or_default(),
+            self.read_only.as_deref().map_or_default(<[_]>::len),
         );
         analytics.add(
             "not_found_paths",
-            self.not_found
-                .as_deref()
-                .map(<[_]>::len)
-                .unwrap_or_default(),
+            self.not_found.as_deref().map_or_default(<[_]>::len),
         );
         analytics.add("readonly_file_buffer", self.readonly_file_buffer);
         analytics.add(
             "prefetch_paths",
-            self.prefetch.as_deref().map(<[_]>::len).unwrap_or_default(),
+            self.prefetch.as_deref().map_or_default(<[_]>::len),
         );
         analytics.add("prefetch_timeout", self.prefetch_timeout);
     }

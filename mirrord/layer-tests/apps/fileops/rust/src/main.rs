@@ -1,4 +1,5 @@
 #![warn(clippy::indexing_slicing)]
+#![expect(clippy::unwrap_used, reason = "test app")]
 
 #[cfg(target_family = "unix")]
 extern crate alloc;

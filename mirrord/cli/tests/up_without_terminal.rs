@@ -25,7 +25,7 @@ async fn up_without_a_terminal_fails_on_a_missing_target_instead_of_prompting() 
     let server = tokio::spawn(async move {
         axum::serve(listener, Router::new().fallback(empty_list))
             .await
-            .unwrap()
+            .unwrap();
     });
 
     let kubeconfig = directory.path().join("kubeconfig.json");

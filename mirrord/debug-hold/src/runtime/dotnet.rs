@@ -30,7 +30,7 @@ use std::{
     collections::HashMap,
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -280,10 +280,7 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send + 'static> Runtimes<C> {
         timing: Timing,
         report: Arc<dyn Fn(Report) + Send + Sync>,
     ) -> Option<Pin<Box<dyn Future<Output = ()> + Send>>> {
-        let mut slots = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match slots.get(&advertise.cookie) {
             // A task that just ended drops this connection unread; the runtime reconnects, and
             // finds the slot the task left.
@@ -312,10 +309,7 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send + 'static> Runtimes<C> {
     /// Records how a runtime's task ended. A runtime that was resumed is never held again,
     /// whatever it sends; one that wasn't is forgotten, and starts over if it ever reconnects.
     fn finish(&self, cookie: Uuid, served: Served) {
-        let mut slots = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match served {
             Served::Resumed => {
                 slots.insert(cookie, Slot::Resumed);
@@ -388,7 +382,7 @@ async fn serve_runtime<C: AsyncRead + AsyncWrite + Unpin>(
                 break;
             }
             Err(error) => {
-                tracing::debug!(pid, ?command, %error, "a paused runtime didn't say what it runs")
+                tracing::debug!(pid, ?command, %error, "a paused runtime didn't say what it runs");
             }
         }
     }

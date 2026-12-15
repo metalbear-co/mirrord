@@ -112,7 +112,7 @@ pub struct FileFilter {
 
 impl FileFilter {
     pub fn make_regex_set(patterns: Option<VecOrSingle<String>>) -> Result<RegexSet, regex::Error> {
-        RegexSetBuilder::new(patterns.as_deref().map(<[_]>::to_vec).unwrap_or_default())
+        RegexSetBuilder::new(patterns.as_deref().map_or_default(<[_]>::to_vec))
             .case_insensitive(true)
             .build()
     }

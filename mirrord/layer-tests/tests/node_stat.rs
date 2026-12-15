@@ -18,9 +18,10 @@ use mirrord_layer_tests::*;
 #[rstest]
 #[tokio::test]
 async fn node_stat() {
+    const FD: u64 = 1;
+
     let _tracing = init_tracing();
 
-    const FD: u64 = 1;
     let file = MetadataInternal {
         mode: 0o100644,
         size: 5,

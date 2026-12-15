@@ -1101,13 +1101,13 @@ mod tests {
 
     #[test]
     fn unknown_reason_keeps_the_list_readable() {
-        let list =
-            r#"[{"id":1,"not_replayable":null},{"id":2,"not_replayable":"body_compressed"}]"#;
-
         #[derive(serde::Deserialize)]
         struct Summary {
             not_replayable: Option<NotReplayable>,
         }
+
+        let list =
+            r#"[{"id":1,"not_replayable":null},{"id":2,"not_replayable":"body_compressed"}]"#;
         let list: Vec<Summary> = serde_json::from_str(list).unwrap();
 
         let reasons: Vec<_> = list.iter().map(|summary| summary.not_replayable).collect();

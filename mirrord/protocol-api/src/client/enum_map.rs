@@ -42,14 +42,20 @@ impl<E: EnumKey, T: Default, const SIZE: usize> Default for EnumMap<E, T, SIZE> 
 impl<E: EnumKey, T, const SIZE: usize> Index<E> for EnumMap<E, T, SIZE> {
     type Output = T;
 
-    #[allow(clippy::indexing_slicing)]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "EnumKey::into_index is guaranteed to be within 0..SIZE"
+    )]
     fn index(&self, index: E) -> &Self::Output {
         &self.values[index.into_index()]
     }
 }
 
 impl<E: EnumKey, T, const SIZE: usize> IndexMut<E> for EnumMap<E, T, SIZE> {
-    #[allow(clippy::indexing_slicing)]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "EnumKey::into_index is guaranteed to be within 0..SIZE"
+    )]
     fn index_mut(&mut self, index: E) -> &mut Self::Output {
         &mut self.values[index.into_index()]
     }

@@ -59,7 +59,7 @@ impl Column {
     fn value(self, split: &QueueSplit) -> String {
         let spec = &split.spec;
         let status = split.status.as_ref();
-        let phase = status.map(|s| s.phase.as_str()).unwrap_or("-");
+        let phase = status.map_or("-", |s| s.phase.as_str());
         match self {
             Self::Name => split.meta().name.clone().unwrap_or_default(),
             Self::Session => spec.session.clone(),
@@ -74,8 +74,7 @@ impl Column {
             Self::Phase => phase.to_owned(),
             Self::Duration => render_duration(split),
             Self::TempQueues => status
-                .map(|s| s.tmp_queues.as_slice())
-                .unwrap_or_default()
+                .map_or_default(|s| s.tmp_queues.as_slice())
                 .iter()
                 .map(|tmp| short_name(&tmp.name))
                 .collect::<Vec<_>>()
@@ -87,15 +86,13 @@ impl Column {
 /// How long the session has been running, derived from when the view object was
 /// created. Falls back to `-` if the timestamp is missing.
 fn render_duration(split: &QueueSplit) -> String {
-    split
-        .meta()
-        .creation_timestamp
-        .as_ref()
-        .map(|created| {
+    split.meta().creation_timestamp.as_ref().map_or_else(
+        || "-".to_owned(),
+        |created| {
             let secs = Timestamp::now().duration_since(created.0).as_secs().max(0) as u64;
             humantime::format_duration(Duration::from_secs(secs)).to_string()
-        })
-        .unwrap_or_else(|| "-".to_owned())
+        },
+    )
 }
 
 #[mirrord_macros::boxed_future]
@@ -234,7 +231,7 @@ impl DetailField {
             Self::Namespace => Some(split.meta().namespace.clone().unwrap_or_else(dash)),
             Self::User => Some(split.spec.owner.to_string()),
             Self::Target => Some(render_target(&spec.target)),
-            Self::Phase => Some(status.map(|s| s.phase.clone()).unwrap_or_else(dash)),
+            Self::Phase => Some(status.map_or_else(dash, |s| s.phase.clone())),
             Self::Duration => Some(render_duration(split)),
             Self::Message => status.and_then(|s| s.message.clone()),
         }
@@ -390,9 +387,7 @@ fn print_detail(split: &QueueSplit) {
     });
     // Like held queues, these are rare, so the section is left out rather than printed as
     // `(none)`.
-    let no_filter_queues = status
-        .map(|s| s.no_filter_queues.as_slice())
-        .unwrap_or_default();
+    let no_filter_queues = status.map_or_default(|s| s.no_filter_queues.as_slice());
     if !no_filter_queues.is_empty() {
         println!("\nQueues without a filter:");
         broker_table(no_filter_queues, |queue| {
@@ -402,7 +397,7 @@ fn print_detail(split: &QueueSplit) {
     }
     print_broker_table(
         "Queues",
-        status.map(|s| s.queues.as_slice()).unwrap_or_default(),
+        status.map_or_default(|s| s.queues.as_slice()),
         |queue| {
             (
                 &queue.id,
@@ -413,7 +408,7 @@ fn print_detail(split: &QueueSplit) {
     );
     print_broker_table(
         "Temp queues",
-        status.map(|s| s.tmp_queues.as_slice()).unwrap_or_default(),
+        status.map_or_default(|s| s.tmp_queues.as_slice()),
         |tmp| {
             (
                 &tmp.id,
@@ -424,7 +419,7 @@ fn print_detail(split: &QueueSplit) {
     );
     print_field_table::<PodField, _>(
         "Target pods",
-        status.map(|s| s.target_pods.as_slice()).unwrap_or_default(),
+        status.map_or_default(|s| s.target_pods.as_slice()),
         PodField::value,
     );
     if let Some(table) = held_queues_table(split) {

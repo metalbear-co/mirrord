@@ -78,13 +78,13 @@ where
     if let Some(spec_env) = container_spec.env.as_ref() {
         let mut env = ephemeral_container.env.unwrap_or_default();
         env.extend(spec_env.iter().cloned());
-        ephemeral_container.env = Some(env)
+        ephemeral_container.env = Some(env);
     }
 
     if let Some(env_from) = container_spec.env_from.as_ref() {
         let mut env = ephemeral_container.env_from.unwrap_or_default();
         env.extend(env_from.iter().cloned());
-        ephemeral_container.env_from = Some(env)
+        ephemeral_container.env_from = Some(env);
     }
 
     let mut ephemeral_containers_subresource: Pod = pod_api
@@ -147,9 +147,8 @@ where
         if is_ephemeral_container_running(pod, &params.name) {
             debug!("container ready");
             break;
-        } else {
-            debug!("container not ready yet");
         }
+        debug!("container not ready yet");
     }
 
     let version =
@@ -169,7 +168,7 @@ where
 
     debug!("container is ready");
     Ok(AgentKubernetesConnectInfo {
-        pod_name: runtime_data.pod_name.to_string(),
+        pod_name: runtime_data.pod_name.clone(),
         pod_namespace: runtime_data.pod_namespace.clone(),
         agent_port: params.port,
     })

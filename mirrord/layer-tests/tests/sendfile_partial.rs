@@ -24,6 +24,9 @@ use mirrord_layer_tests::*;
 #[rstest]
 #[tokio::test]
 async fn sendfile_partial() {
+    const SOURCE_FD: u64 = 1;
+    const DESTINATION_FD: u64 = 2;
+
     let _tracing = init_tracing();
 
     let dir = tempfile::tempdir().unwrap();
@@ -43,9 +46,6 @@ async fn sendfile_partial() {
     let (mut test_process, mut intproxy) = Application::SendfilePartial
         .start_process(Default::default(), Some(&config_path))
         .await;
-
-    const SOURCE_FD: u64 = 1;
-    const DESTINATION_FD: u64 = 2;
 
     intproxy
         .expect_file_open_for_writing("/sendfile_partial_source", SOURCE_FD)

@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+#![allow(dead_code, reason = "shared by cfg(test) e2e tests")]
 use std::fmt;
 
 use mirrord_test_utils::{
@@ -10,7 +10,10 @@ pub mod env;
 pub(crate) mod file_ops;
 
 /// Go versions used with test applications.
-#[allow(non_camel_case_types)]
+#[expect(
+    non_camel_case_types,
+    reason = "Go version variants mirror version numbers"
+)]
 #[derive(Debug, Clone, Copy)]
 pub enum GoVersion {
     GO_1_25,

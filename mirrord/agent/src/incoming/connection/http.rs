@@ -225,7 +225,7 @@ impl RedirectedHttp {
             .request
             .body_head
             .iter()
-            .map(|f| f.data_ref().map(Bytes::len).unwrap_or(0))
+            .map(|f| f.data_ref().map_or(0, Bytes::len))
             .sum();
 
         let result = tokio::time::timeout(*MAX_BODY_BUFFER_TIMEOUT, async {
@@ -237,14 +237,14 @@ impl RedirectedHttp {
                         return Ok(());
                     }
                     Some(Ok(frame)) => {
-                        rxd += frame.data_ref().map(|f| f.len()).unwrap_or(0);
+                        rxd += frame.data_ref().map_or(0, Bytes::len);
                         mirror.send_frame(&frame);
                         self.request.body_head.push(frame);
                     }
                     Some(Err(error)) => {
                         let error = ConnError::IncomingHttpError(Arc::new(error));
                         mirror.send_item(IncomingStreamItem::Finished(Err(error.clone())));
-                        Err(error)?
+                        Err(error)?;
                     }
                 }
             }

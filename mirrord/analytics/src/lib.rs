@@ -700,11 +700,6 @@ mod tests {
     /// serializes it and verifies it's correct
     #[test]
     fn happy_flow() {
-        let mut analytics = Analytics::default();
-        analytics.add("a", true);
-        analytics.add("b", false);
-        analytics.add("c", 3usize);
-
         struct A {}
         impl CollectAnalytics for A {
             fn collect_analytics(&self, analytics: &mut Analytics) {
@@ -720,6 +715,12 @@ mod tests {
                 analytics.add("e", true);
             }
         }
+
+        let mut analytics = Analytics::default();
+        analytics.add("a", true);
+        analytics.add("b", false);
+        analytics.add("c", 3usize);
+
         let b = B {};
         analytics.add("extra", b);
 

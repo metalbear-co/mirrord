@@ -76,7 +76,7 @@ impl ToTokens for ConfigStruct {
                 },
         } = &self;
 
-        let field_definitions = fields.iter().map(|field| field.definition());
+        let field_definitions = fields.iter().map(ConfigField::definition);
         let field_impl = fields.iter().map(|field| field.implementation(source));
 
         let generator = generator.as_ref().unwrap_or(ident);

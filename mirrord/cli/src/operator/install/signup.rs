@@ -60,7 +60,7 @@ pub(crate) async fn operator_signup(args: OperatorSignupArgs) -> Result<(), Oper
         .user_agent(USER_AGENT)
         .build()
         .map_err(OperatorInstallError::HttpClient)?;
-    let agent = AiAgent::detect().map(<&str>::from).unwrap_or(USER_AGENT);
+    let agent = AiAgent::detect().map_or(USER_AGENT, <&str>::from);
     let Trial {
         api_key,
         trial_ends_at,

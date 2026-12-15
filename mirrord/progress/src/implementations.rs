@@ -58,12 +58,12 @@ impl Progress for JsonProgress {
 
     fn success(&mut self, msg: Option<&str>) {
         self.done = true;
-        self.print_finished_task(true, msg)
+        self.print_finished_task(true, msg);
     }
 
     fn failure(&mut self, msg: Option<&str>) {
         self.done = true;
-        self.print_finished_task(false, msg)
+        self.print_finished_task(false, msg);
     }
 
     fn warning(&self, msg: &str) {
@@ -157,7 +157,7 @@ fn spinner(indent: usize) -> ProgressBar {
     ProgressBar::hidden().with_style(
         ProgressStyle::default_spinner()
             .template(&spinner_template(indent))
-            .unwrap(),
+            .expect("spinner template is a valid indicatif template"),
     )
 }
 
@@ -256,7 +256,7 @@ impl Progress for SpinnerProgress {
     }
 
     fn add_to_print_buffer(&mut self, msg: &str) {
-        self.message_buffer.push(msg.to_owned())
+        self.message_buffer.push(msg.to_owned());
     }
 
     fn set_fail_on_drop(&mut self, fail: bool) {
@@ -316,37 +316,37 @@ impl Progress for PrefixedProgress {
 
     fn success(&mut self, msg: Option<&str>) {
         let msg = msg.map(|msg| self.prefixed(msg));
-        self.inner.success(msg.as_deref())
+        self.inner.success(msg.as_deref());
     }
 
     fn failure(&mut self, msg: Option<&str>) {
         let msg = msg.map(|msg| self.prefixed(msg));
-        self.inner.failure(msg.as_deref())
+        self.inner.failure(msg.as_deref());
     }
 
     fn warning(&self, msg: &str) {
-        self.inner.warning(&self.prefixed(msg))
+        self.inner.warning(&self.prefixed(msg));
     }
 
     fn info(&self, msg: &str) {
-        self.inner.info(&self.prefixed(msg))
+        self.inner.info(&self.prefixed(msg));
     }
 
     fn ide(&self, value: Value) {
-        self.inner.ide(value)
+        self.inner.ide(value);
     }
 
     fn print(&self, text: &str) {
-        self.inner.print(&self.prefixed(text))
+        self.inner.print(&self.prefixed(text));
     }
 
     fn add_to_print_buffer(&mut self, msg: &str) {
         let msg = self.prefixed(msg);
-        self.inner.add_to_print_buffer(&msg)
+        self.inner.add_to_print_buffer(&msg);
     }
 
     fn set_fail_on_drop(&mut self, fail: bool) {
-        self.inner.set_fail_on_drop(fail)
+        self.inner.set_fail_on_drop(fail);
     }
 
     fn suspend<F: FnOnce() -> R, R>(&self, f: F) -> R {

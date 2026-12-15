@@ -9,9 +9,9 @@ use mirrord_protocol::{
 /// Retrieves subscribed port from the given [`StealType`].
 fn get_port(steal_type: &StealType) -> Port {
     match steal_type {
-        StealType::All(port) => *port,
-        StealType::FilteredHttp(port, _) => *port,
-        StealType::FilteredHttpEx(port, _) => *port,
+        StealType::All(port)
+        | StealType::FilteredHttp(port, _)
+        | StealType::FilteredHttpEx(port, _) => *port,
     }
 }
 

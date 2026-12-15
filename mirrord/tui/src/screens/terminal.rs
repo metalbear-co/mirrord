@@ -17,7 +17,7 @@ use std::{
     collections::VecDeque,
     fmt,
     ops::ControlFlow,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use portable_pty::CommandBuilder;
@@ -242,7 +242,11 @@ impl Screen for TerminalScreen {
         // worth the columns once the shell it was attributed to is gone.
         let running = matches!(self.state.as_ref(), Some(Ok(state)) if state.exited.is_none());
 
-        let data = self.sessions.data().read().unwrap();
+        let data = self
+            .sessions
+            .data()
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
         let sessions = match running {
             true => data.sessions(),
             false => &[],
@@ -307,7 +311,7 @@ impl Screen for TerminalScreen {
                         .expect("pty_queue poisoned")
                         .pop_front()
                     {
-                        tri!(state.handle(event))
+                        tri!(state.handle(event));
                     }
 
                     state.draw(frame, shell_area);
@@ -340,9 +344,8 @@ impl Screen for TerminalScreen {
                         self.sessions.set_shell_pid(None);
 
                         return ControlFlow::Break(());
-                    } else {
-                        return ControlFlow::Continue(event);
                     }
+                    return ControlFlow::Continue(event);
                 }
 
                 // The panel polls on its own, but a session started a moment ago is worth not

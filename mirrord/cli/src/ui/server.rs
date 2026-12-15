@@ -276,28 +276,24 @@ impl OperatorSessionSummary {
         let http_filter = session.http_filter.as_ref().map(|f| SessionHttpFilter {
             header_filter: f.header_filter.clone(),
         });
-        let locked_ports = session
-            .locked_ports
-            .as_ref()
-            .map(|ports| {
-                ports
-                    .iter()
-                    .map(|lp| {
-                        let lp = lp.to_locked_port();
-                        OperatorLockedPort {
-                            port: lp.port,
-                            kind: lp.kind,
-                            filter: lp.filter,
-                            hit_count: lp.hit_count,
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let locked_ports = session.locked_ports.as_ref().map_or_default(|ports| {
+            ports
+                .iter()
+                .map(|lp| {
+                    let lp = lp.to_locked_port();
+                    OperatorLockedPort {
+                        port: lp.port,
+                        kind: lp.kind,
+                        filter: lp.filter,
+                        hit_count: lp.hit_count,
+                    }
+                })
+                .collect()
+        });
         let queue_splits = OperatorQueueSplits {
-            sqs: session.sqs.as_ref().map(|v| v.len()).unwrap_or(0),
-            rabbitmq: session.rmq.as_ref().map(|v| v.len()).unwrap_or(0),
-            kafka: session.kafka.as_ref().map(|v| v.len()).unwrap_or(0),
+            sqs: session.sqs.as_ref().map_or(0, Vec::len),
+            rabbitmq: session.rmq.as_ref().map_or(0, Vec::len),
+            kafka: session.kafka.as_ref().map_or(0, Vec::len),
         };
         Some(Self {
             id,
@@ -679,10 +675,7 @@ async fn session_events_sse(State(state): State<AppState>, Path(id): Path<String
         };
 
         while let Some(result) = sse_stream.next().await {
-            let event = match result {
-                Ok(e) => e,
-                Err(_) => break,
-            };
+            let Ok(event) = result else { break };
             if let Ok(event) = serde_json::from_str::<MonitorEvent>(&event.data) {
                 let data_str =
                     serde_json::to_string(&event).expect("SSE event serialization cannot fail");
@@ -1307,8 +1300,7 @@ async fn reconcile_operator_sessions(state: &AppState, operator: &MirrordOperato
     let status = operator.status.as_ref();
 
     let observed_sessions: HashMap<String, OperatorSessionSummary> = status
-        .map(|s| s.sessions.as_slice())
-        .unwrap_or_default()
+        .map_or_default(|s| s.sessions.as_slice())
         .iter()
         .filter_map(OperatorSessionSummary::from_session)
         .map(|session| (session.id.clone(), session))
@@ -1333,8 +1325,7 @@ async fn reconcile_operator_sessions(state: &AppState, operator: &MirrordOperato
     }
 
     let observed_previews: HashMap<String, OperatorPreviewSession> = status
-        .map(|s| s.preview_sessions.as_slice())
-        .unwrap_or_default()
+        .map_or_default(|s| s.preview_sessions.as_slice())
         .iter()
         .filter_map(OperatorPreviewSession::from_preview)
         .map(|preview| (preview.id.clone(), preview))
@@ -1956,7 +1947,6 @@ mod tests {
     /// shape `GET /api/sessions` returns. A wrapped payload (e.g. `{"info": {...}}`) shows up
     /// as a phantom session with no target, "NaNs" uptime, and a crash on click.
     #[test]
-    #[allow(clippy::indexing_slicing)]
     fn session_added_notification_serializes_flat_session_info() {
         let notification = SessionNotification::SessionAdded {
             session: Box::new(SessionInfo {
@@ -2308,8 +2298,8 @@ mod tests {
 
             let resp = list_operator_sessions(axum::extract::State(state)).await.0;
             assert_eq!(resp.sessions.len(), 3);
-            assert_eq!(resp.by_key.get("k").map(|v| v.len()), Some(2));
-            assert_eq!(resp.by_key.get("k2").map(|v| v.len()), Some(1));
+            assert_eq!(resp.by_key.get("k").map(Vec::len), Some(2));
+            assert_eq!(resp.by_key.get("k2").map(Vec::len), Some(1));
             assert!(matches!(resp.watch_status, OperatorWatchStatus::Watching));
         }
     }

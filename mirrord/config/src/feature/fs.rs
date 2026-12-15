@@ -56,7 +56,10 @@ pub mod mode;
 /// ```
 // `Advanced` is much larger than `Simple`, but this config is deserialized once on startup,
 // so boxing it would only add indirection to a public type.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "deserialized once on startup; boxing Advanced would add indirection to a public type"
+)]
 #[derive(Deserialize, Serialize, PartialEq, Eq, Clone, Debug, JsonSchema)]
 #[serde(untagged, deny_unknown_fields, rename_all = "lowercase")]
 pub enum FsUserConfig {

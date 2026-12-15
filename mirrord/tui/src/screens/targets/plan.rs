@@ -85,7 +85,7 @@ impl PlanPane {
 
         match editing {
             // Bounds are the arm's own guard.
-            #[allow(clippy::indexing_slicing)]
+            #[expect(clippy::indexing_slicing, reason = "bounds checked by match guard")]
             Some(index) if index < self.services.len() => {
                 self.services[index] = entry;
                 self.selected = index;
@@ -102,9 +102,7 @@ impl PlanPane {
         // per-service directory. A dir equal to the TUI's own cwd is
         // where the command runs anyway and just drops out; any other dir
         // is folded into the command as a shell `cd`.
-        let cwd = std::env::current_dir()
-            .map(|dir| dir.display().to_string())
-            .unwrap_or_default();
+        let cwd = std::env::current_dir().map_or_default(|dir| dir.display().to_string());
         let mut services = self.services.clone();
         for service in &mut services {
             let run = &mut service.spec.run;
@@ -412,7 +410,10 @@ pub const EXPORT_SETTINGS: &[SettingDef<ExportDraft>] = &[
             set: |draft, index| {
                 let previous = draft.format;
                 // Taken modulo `VARIANTS`' own length.
-                #[allow(clippy::indexing_slicing)]
+                #[expect(
+                    clippy::indexing_slicing,
+                    reason = "index is taken modulo VARIANTS.len()"
+                )]
                 let format = ExportFormat::VARIANTS[index % ExportFormat::VARIANTS.len()];
                 draft.format = format;
                 // Follow the format with the default file name, but never
@@ -485,7 +486,10 @@ pub fn write_export(draft: &ExportDraft, file: &UpFile) -> anyhow::Result<PathBu
 mod tests {
     // Fixtures are built right above each assertion, so an out-of-range index is a broken test
     // rather than a reachable panic.
-    #![allow(clippy::indexing_slicing)]
+    #![allow(
+        clippy::indexing_slicing,
+        reason = "test fixtures are built right above each assertion"
+    )]
     use super::*;
     use crate::screens::targets::model::{
         RunSpec, ServiceEntry, ServiceMode, ServiceSpec, TargetSpec,

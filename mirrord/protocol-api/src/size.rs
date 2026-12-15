@@ -59,7 +59,7 @@ impl HeapSize for InternalHttpBodyNew {
 
 impl HeapSize for BodyError {
     fn heap_size(&self) -> usize {
-        self.0.as_ref().map(HeapSize::heap_size).unwrap_or_default()
+        self.0.as_ref().map_or_default(HeapSize::heap_size)
     }
 }
 
@@ -152,6 +152,6 @@ impl<T: HeapSize, E: HeapSize> HeapSize for Result<T, E> {
 
 impl<T: HeapSize> HeapSize for Option<T> {
     fn heap_size(&self) -> usize {
-        self.as_ref().map(HeapSize::heap_size).unwrap_or_default()
+        self.as_ref().map_or_default(HeapSize::heap_size)
     }
 }

@@ -38,11 +38,16 @@ use syn::{FnArg, ItemFn, Pat, ReturnType, parse_macro_input, spanned::Spanned};
 pub fn protocol_break(attr: TokenStream, input: TokenStream) -> TokenStream {
     // Get the version to break on
     let break_on_str = parse_macro_input!(attr as syn::LitInt);
-    let break_on_value = break_on_str.base10_parse::<u64>().unwrap();
+    let break_on_value = break_on_str
+        .base10_parse::<u64>()
+        .expect("protocol_break version must fit in u64");
     let input: TokenStream2 = input.into();
-    if Version::parse(&std::env::var("CARGO_PKG_VERSION").unwrap())
-        .unwrap()
-        .major
+    if Version::parse(
+        &std::env::var("CARGO_PKG_VERSION")
+            .expect("CARGO_PKG_VERSION is set during crate compilation"),
+    )
+    .expect("CARGO_PKG_VERSION must be a valid semver version")
+    .major
         >= break_on_value
     {
         input

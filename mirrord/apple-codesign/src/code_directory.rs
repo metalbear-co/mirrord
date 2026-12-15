@@ -18,7 +18,6 @@ use crate::{
 };
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
 mod tests;
 
 bitflags::bitflags! {

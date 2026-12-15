@@ -99,9 +99,8 @@ impl SessionEndpoint {
 /// Lists every session sentinel file in `sessions_dir` and returns its session id alongside
 /// the [`SessionEndpoint`] it identifies.
 pub fn session_endpoints(sessions_dir: &Path) -> Vec<(String, SessionEndpoint)> {
-    let entries = match std::fs::read_dir(sessions_dir) {
-        Ok(entries) => entries,
-        Err(_) => return Vec::new(),
+    let Ok(entries) = std::fs::read_dir(sessions_dir) else {
+        return Vec::new();
     };
 
     entries

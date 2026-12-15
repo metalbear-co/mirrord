@@ -172,7 +172,7 @@ impl Drop for PrefetchedFilesGuard {
     fn drop(&mut self) {
         match fs::remove_dir_all(&self.0) {
             Ok(()) => {
-                tracing::debug!(directory = %self.0.display(), "Removed prefetched files")
+                tracing::debug!(directory = %self.0.display(), "Removed prefetched files");
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => tracing::warn!(
@@ -223,7 +223,7 @@ impl Downloader<'_> {
                     tracing::debug!(
                         path = %path.display(),
                         "Not prefetching a path that is neither a regular file nor a directory",
-                    )
+                    );
                 }
 
                 Err(error) => {
@@ -486,7 +486,14 @@ impl Downloader<'_> {
 fn set_permissions(path: &Path, mode: u32) -> Result<(), PrefetchError> {
     // Everything but the file type is the permission bits. `mode_t` is `u16` on macOS, where the
     // cast widens it, but `u32` on Linux, where clippy calls it useless.
-    #[allow(clippy::unnecessary_cast)]
+    #[expect(
+        clippy::allow_attributes,
+        reason = "target-dependent cast only triggers clippy::unnecessary_cast when mode_t is u32"
+    )]
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "libc::mode_t is u16 on macOS and u32 on Linux"
+    )]
     let permissions = mode & !(libc::S_IFMT as u32);
 
     fs::set_permissions(path, Permissions::from_mode(permissions))

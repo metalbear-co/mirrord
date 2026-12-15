@@ -56,11 +56,11 @@ pub async fn best_effort_root_store<P: IntoIterator<Item = PathBuf> + fmt::Debug
                                     %error,
                                     ?path,
                                     "Failed to list a directory when building a root cert store."
-                                )
+                                );
                             })
                             .ok()
                     })
-                    .for_each(|entry| queue.push((entry.path(), false)))
+                    .for_each(|entry| queue.push((entry.path(), false)));
             } else if is_dir {
                 continue;
             } else {
@@ -95,7 +95,7 @@ pub fn add_pem_certs(root_store: &mut RootCertStore, mut pem: impl BufRead, path
                     %error,
                     ?path,
                     "Failed to parse a file when building a root cert store.",
-                )
+                );
             })
             .ok()
     });

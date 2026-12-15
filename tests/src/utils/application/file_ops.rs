@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+#![allow(dead_code, reason = "shared by cfg(test) e2e tests")]
 
 use mirrord_test_utils::{TestProcess, python};
 
@@ -35,7 +35,7 @@ impl FileOps {
 
     pub async fn assert(&self, process: TestProcess) {
         if let FileOps::Python = self {
-            process.assert_python_fileops_stderr().await
+            process.assert_python_fileops_stderr().await;
         }
     }
 }

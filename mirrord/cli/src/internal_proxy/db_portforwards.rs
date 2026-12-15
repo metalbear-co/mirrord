@@ -3,6 +3,7 @@ use std::{
     fmt::Write as _,
     iter,
     net::{IpAddr, SocketAddr},
+    path::PathBuf,
 };
 
 use mirrord_config::{
@@ -232,15 +233,20 @@ impl ConnInfo {
                 database,
                 query_overrides,
             } => {
-                let mut url = Url::parse(&format!("{scheme}://localhost")).unwrap();
+                let mut url = Url::parse(&format!("{scheme}://localhost"))
+                    .expect("static database scheme forms a valid URL");
                 let host = match local.ip() {
                     IpAddr::V4(v4) => v4.to_string(),
                     IpAddr::V6(v6) => format!("[{v6}]"),
                 };
-                url.set_host(Some(&host)).unwrap();
-                url.set_port(Some(local.port())).unwrap();
-                url.set_username(user).unwrap();
-                url.set_password(Some(password)).unwrap();
+                url.set_host(Some(&host))
+                    .expect("local IP address is a valid URL host");
+                url.set_port(Some(local.port()))
+                    .expect("hierarchical URL supports port");
+                url.set_username(user)
+                    .expect("hierarchical URL supports username");
+                url.set_password(Some(password))
+                    .expect("hierarchical URL supports password");
                 if let Some(db) = database {
                     url.set_path(&format!("/{db}"));
                 }
@@ -266,7 +272,7 @@ impl ConnInfo {
                     local.port()
                 );
                 if let Some(db) = database {
-                    write!(conn, ";Database={db}").unwrap();
+                    write!(conn, ";Database={db}").expect("writing to a String cannot fail");
                 }
                 conn.push(';');
                 conn
@@ -306,12 +312,13 @@ fn extract_portforward_configs(config: &DatabaseBranchesConfig, key: &str) -> Ha
             DatabaseBranchConfig::Clickhouse(_) => Some("clickhouse"),
             // CockroachDB is PostgreSQL-wire-compatible and the app keeps its PostgreSQL driver,
             // which rejects a `cockroachdb://` scheme, so the branch URL uses `postgresql`.
-            DatabaseBranchConfig::Cockroachdb(_) => Some("postgresql"),
+            DatabaseBranchConfig::Cockroachdb(_) | DatabaseBranchConfig::Pg(_) => {
+                Some("postgresql")
+            }
             DatabaseBranchConfig::Dynamodb(_) => Some("dynamodb"),
             DatabaseBranchConfig::Mongodb(_) => Some("mongodb"),
             DatabaseBranchConfig::Mysql(_) => Some("mysql"),
             DatabaseBranchConfig::Mariadb(_) => Some("mariadb"),
-            DatabaseBranchConfig::Pg(_) => Some("postgresql"),
             DatabaseBranchConfig::Mssql(_) => Some("mssql"),
             DatabaseBranchConfig::Redis(db) => match &**db {
                 RedisBranchConfig::Local(_) => continue,
@@ -469,7 +476,7 @@ fn resolve_port_mappings(
                             env_var = %param.variable,
                             "failed to parse url for db branch connection string, \
                              portforward will not be made"
-                        )
+                        );
                     })
                     .ok()?
             }),
@@ -479,8 +486,7 @@ fn resolve_port_mappings(
         let to_remote = |value: &str| {
             value
                 .parse()
-                .map(RemoteAddr::Ip)
-                .unwrap_or_else(|_| RemoteAddr::Hostname(value.to_owned()))
+                .map_or_else(|_| RemoteAddr::Hostname(value.to_owned()), RemoteAddr::Ip)
         };
 
         let resolved_port: Option<u16> = match &port {
@@ -494,7 +500,7 @@ fn resolve_port_mappings(
                             ?e,
                             "failed to parse u16 from db branch port env var, \
                              portforward will not be made"
-                        )
+                        );
                     })
                     .ok()?,
             ),
@@ -515,7 +521,7 @@ fn resolve_port_mappings(
                             ?e,
                             "failed to parse port from db branch host:port env var, \
                              portforward will not be made"
-                        )
+                        );
                     })
                     .ok()?;
 
@@ -561,10 +567,9 @@ fn resolve_port_mappings(
                     query_overrides,
                 }
             }
-            None => scheme
-                .zip(user)
-                .zip(password)
-                .map(|((scheme, user), password)| {
+            None => scheme.zip(user).zip(password).map_or(
+                ConnInfo::HostPort,
+                |((scheme, user), password)| {
                     if scheme == "mssql" {
                         ConnInfo::BuildMssql {
                             user,
@@ -580,8 +585,8 @@ fn resolve_port_mappings(
                             query_overrides,
                         }
                     }
-                })
-                .unwrap_or(ConnInfo::HostPort),
+                },
+            ),
         };
 
         let (host, port) = (remote_host, port_val);
@@ -600,6 +605,22 @@ fn remote_host(remote: &RemoteAddr) -> String {
     match remote {
         RemoteAddr::Ip(ip) => ip.to_string(),
         RemoteAddr::Hostname(host) => host.clone(),
+    }
+}
+
+struct PortforwardFileGuard {
+    path: PathBuf,
+}
+
+impl Drop for PortforwardFileGuard {
+    fn drop(&mut self) {
+        if let Err(err) = std::fs::remove_file(&self.path) {
+            tracing::warn!(
+                ?err,
+                path = %self.path.display(),
+                "failed to remove portforward session file"
+            );
+        }
     }
 }
 
@@ -674,22 +695,6 @@ pub(super) async fn setup(
             db_id: mapping.db_id,
             connection_string: mapping.conn_info.connection_string(response.local),
         }));
-    }
-
-    struct PortforwardFileGuard {
-        path: std::path::PathBuf,
-    }
-
-    impl Drop for PortforwardFileGuard {
-        fn drop(&mut self) {
-            if let Err(err) = std::fs::remove_file(&self.path) {
-                tracing::warn!(
-                    ?err,
-                    path = %self.path.display(),
-                    "failed to remove portforward session file"
-                );
-            }
-        }
     }
 
     let pf_guard = {

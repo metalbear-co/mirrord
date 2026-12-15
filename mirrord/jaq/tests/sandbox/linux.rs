@@ -41,7 +41,7 @@ fn config() -> Config {
         cpu_time: Duration::from_millis(300),
         wall_time: Duration::from_secs(2),
         // Room for the nested filter of `hostile_filters`, which has to reach the compiler.
-        max_filter_len: NonZeroU32::new(16 << 10).unwrap(),
+        max_filter_len: NonZeroU32::new(16 << 10).expect("non-zero constant"),
         ..Config::default()
     }
 }
@@ -77,7 +77,10 @@ impl EvaluateOnce for Sandbox {
 /// `(pid, state)` of every process whose parent is `parent`, from `/proc`.
 fn children_of(parent: Pid) -> Vec<(Pid, char)> {
     let mut children = Vec::new();
-    for entry in fs::read_dir("/proc").unwrap().flatten() {
+    for entry in fs::read_dir("/proc")
+        .expect("failed to read /proc")
+        .flatten()
+    {
         let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
             continue;
         };
@@ -274,7 +277,6 @@ async fn batches() {
 /// Inputs straight from Rust types, reused across evaluations and filters.
 #[tokio::test(flavor = "multi_thread")]
 async fn typed_inputs() {
-    let sandbox = &new_sandbox();
     #[derive(serde::Serialize)]
     struct Message<'a> {
         priority: &'a str,
@@ -286,6 +288,8 @@ async fn typed_inputs() {
     enum Kind {
         Order { id: u64 },
     }
+
+    let sandbox = &new_sandbox();
 
     let message = Message {
         priority: "high",
@@ -356,7 +360,7 @@ async fn futures_join<T: Send + 'static>(
     let tasks: Vec<_> = futures.map(tokio::spawn).collect();
     let mut outputs = Vec::new();
     for task in tasks {
-        outputs.push(task.await.unwrap());
+        outputs.push(task.await.expect("spawned test task panicked"));
     }
     outputs
 }
@@ -681,8 +685,10 @@ async fn dying_service() {
 /// runs into its CPU time.
 #[test]
 fn workers_die_with_the_service() {
-    // An absolute path on Linux, which the ban on resolving bare names on Windows is not about.
-    #[allow(clippy::disallowed_methods)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "absolute path on Linux; Windows bare-name resolution ban does not apply"
+    )]
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["linux::dying_service", "--exact", "--nocapture"])
         .env(PLAY_DYING_SERVICE, "1")

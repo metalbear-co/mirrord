@@ -599,7 +599,6 @@ fn is_scalar(value: &serde_yaml::Value) -> bool {
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
 mod tests {
     use std::str::FromStr;
 

@@ -233,7 +233,10 @@ pub fn abandon_proxy_connection() {
 /// [`HookError::CannotGetProxyConnection`] when there is no connection after the wait. What that
 /// means for the call is up to its hook: some answer the application with an error, not with a
 /// local operation.
-#[allow(static_mut_refs)]
+#[expect(
+    static_mut_refs,
+    reason = "PROXY_CONNECTION is a static mut initialized once at layer startup"
+)]
 fn proxy_connection() -> HookResult<&'static ProxyConnection> {
     #[cfg(target_os = "windows")]
     if unsafe { PROXY_CONNECTION.get() }.is_none() {

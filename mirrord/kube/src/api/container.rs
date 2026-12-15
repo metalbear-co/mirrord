@@ -126,7 +126,10 @@ pub trait ContainerApi<V>
 where
     V: ContainerVariant,
 {
-    #[allow(async_fn_in_trait)]
+    #[expect(
+        async_fn_in_trait,
+        reason = "internal trait only used within this workspace"
+    )]
     async fn create_agent<P>(&self, progress: &mut P) -> Result<AgentKubernetesConnectInfo>
     where
         P: Progress;

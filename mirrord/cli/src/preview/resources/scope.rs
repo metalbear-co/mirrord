@@ -158,7 +158,7 @@ pub(crate) fn select<'a>(
         Some(definition) => pod_template(&definition.kind, &definition.value),
         None => live_template.cloned(),
     };
-    let references = template.as_ref().map(references).unwrap_or_default();
+    let references = template.as_ref().map_or_default(references);
 
     let mut scope = Scope {
         target: target_definition,
@@ -210,7 +210,6 @@ fn reject_duplicate(
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)] // Tests read JSON fixtures with `value[key]`; a panic just fails the test.
 mod tests {
     use std::path::Path;
 

@@ -80,7 +80,7 @@ pub fn regex_escape(text: &str) -> Result<String, PatternFilterError> {
     for character in text.chars() {
         match character {
             '.' | '+' | '*' | '?' | '(' | ')' | '|' | '{' | '}' | '$' | '#' | '&' | '-' | '~' => {
-                escaped.extend(['[', character, ']'])
+                escaped.extend(['[', character, ']']);
             }
             ']' => escaped.push_str("[]]"),
             '[' => escaped.push_str("[Z-[&&[^]Z]]"),

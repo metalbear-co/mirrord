@@ -588,7 +588,7 @@ fn service_analytics(
     modes
         .iter()
         .map(|(name, mode)| {
-            let branches = db_branches.get(name).map(Vec::as_slice).unwrap_or_default();
+            let branches = db_branches.get(name).map_or_default(Vec::as_slice);
             let mut service = Analytics::default();
             let mode = ServiceMode::from_name(mode).map_or("custom", <&str>::from);
             service.add("mode", SanitizedString::new_plaintext(mode));
@@ -640,23 +640,29 @@ impl From<&UpCliError> for ErrorCategory {
         match err {
             UpCliError::ConfigNotFound
             | UpCliError::UsernameFetch(_)
-            | UpCliError::Up(UpError::Parse(_))
-            | UpCliError::Up(UpError::InvalidRunDirectory { .. })
-            | UpCliError::Up(UpError::ContainerRunDirectory { .. })
-            | UpCliError::Up(UpError::Select(_))
-            | UpCliError::Up(UpError::Validation(_))
-            | UpCliError::Up(UpError::ConfigPatch(_))
-            | UpCliError::Up(UpError::Tera(_))
-            | UpCliError::Up(UpError::Mode(_))
-            | UpCliError::Up(UpError::BuiltinModeName(_))
-            | UpCliError::Up(UpError::UnknownMode(_))
-            | UpCliError::Up(UpError::NoInferredTarget { .. })
-            | UpCliError::Up(UpError::TaskDrivenContainer { .. })
-            | UpCliError::Up(UpError::TaskSelector { .. })
-            | UpCliError::Up(UpError::ReplaceWithoutSelector { .. })
-            | UpCliError::Up(UpError::TaskDrivenTarget { .. })
-            | UpCliError::Up(UpError::TaskDrivenPreview { .. })
-            | UpCliError::Up(UpError::WindowsUnsupported(_)) => Self::ConfigValidation,
+            | UpCliError::ModeQueuesNoOperator { .. }
+            | UpCliError::ModeQueuesUnsupported { .. }
+            | UpCliError::Login(_)
+            | UpCliError::ServiceUnderLogin { .. }
+            | UpCliError::Up(
+                UpError::Parse(_)
+                | UpError::InvalidRunDirectory { .. }
+                | UpError::ContainerRunDirectory { .. }
+                | UpError::Select(_)
+                | UpError::Validation(_)
+                | UpError::ConfigPatch(_)
+                | UpError::Tera(_)
+                | UpError::Mode(_)
+                | UpError::BuiltinModeName(_)
+                | UpError::UnknownMode(_)
+                | UpError::NoInferredTarget { .. }
+                | UpError::TaskDrivenContainer { .. }
+                | UpError::TaskSelector { .. }
+                | UpError::ReplaceWithoutSelector { .. }
+                | UpError::TaskDrivenTarget { .. }
+                | UpError::TaskDrivenPreview { .. }
+                | UpError::WindowsUnsupported(_),
+            ) => Self::ConfigValidation,
             // The operator refused the filters.
             UpCliError::TaskWatch { error, .. }
                 if matches!(
@@ -673,24 +679,23 @@ impl From<&UpCliError> for ErrorCategory {
             | UpCliError::ModeCopyModeUnsupported { .. }
             | UpCliError::BranchCopyModeConflict { .. }
             | UpCliError::ModeCopyModeNotAllowed { .. } => Self::DbBranching,
-            UpCliError::ModeQueuesNoOperator { .. }
-            | UpCliError::ModeQueuesUnsupported { .. }
-            | UpCliError::Login(_)
-            | UpCliError::ServiceUnderLogin { .. } => Self::ConfigValidation,
-            UpCliError::Up(UpError::PreCommandFailed { .. })
-            | UpCliError::Up(UpError::PreCommandSpawn { .. }) => Self::PreCommandFailed,
-            UpCliError::Up(UpError::Io(_))
-            | UpCliError::Up(UpError::DiagnosticPort { .. })
-            | UpCliError::Up(UpError::Panic(_))
-            | UpCliError::Up(UpError::Kube(_))
-            | UpCliError::Up(UpError::OperatorTargets { .. })
-            | UpCliError::Up(UpError::OperatorTargetsForbidden { .. })
-            | UpCliError::Up(UpError::Inquire(_))
-            | UpCliError::Up(UpError::Exited)
-            | UpCliError::Up(UpError::NoWorkloads(_))
-            | UpCliError::Up(UpError::YamlPatch(_))
-            | UpCliError::Up(UpError::YamlQuery(_))
-            | UpCliError::Up(UpError::TaskWatch { .. })
+            UpCliError::Up(UpError::PreCommandFailed { .. } | UpError::PreCommandSpawn { .. }) => {
+                Self::PreCommandFailed
+            }
+            UpCliError::Up(
+                UpError::Io(_)
+                | UpError::DiagnosticPort { .. }
+                | UpError::Panic(_)
+                | UpError::Kube(_)
+                | UpError::OperatorTargets { .. }
+                | UpError::OperatorTargetsForbidden { .. }
+                | UpError::Inquire(_)
+                | UpError::Exited
+                | UpError::NoWorkloads(_)
+                | UpError::YamlPatch(_)
+                | UpError::YamlQuery(_)
+                | UpError::TaskWatch { .. },
+            )
             | UpCliError::TaskWatch { .. }
             | UpCliError::TaskWatchSetup { .. }
             | UpCliError::Init(_)
@@ -714,7 +719,6 @@ fn record_outcome(result: &Result<(), UpCliError>, analytics: &mut Analytics) {
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
 mod tests {
     use std::{
         path::{Path, PathBuf},
@@ -897,18 +901,17 @@ current-context: closed
         unsafe {
             match environment {
                 Some(accept) => {
-                    std::env::set_var("MIRRORD_ACCEPT_INVALID_CERTIFICATES", accept.to_string())
+                    std::env::set_var("MIRRORD_ACCEPT_INVALID_CERTIFICATES", accept.to_string());
                 }
                 None => std::env::remove_var("MIRRORD_ACCEPT_INVALID_CERTIFICATES"),
             }
         }
 
-        let common = common
-            .map(|accept| format!("common: {{ accept_invalid_certificates: {accept} }}"))
-            .unwrap_or_default();
-        let accept = config_patch
-            .map(|accept| format!("accept_invalid_certificates: {accept}"))
-            .unwrap_or_default();
+        let common = common.map_or_default(|accept| {
+            format!("common: {{ accept_invalid_certificates: {accept} }}")
+        });
+        let accept =
+            config_patch.map_or_default(|accept| format!("accept_invalid_certificates: {accept}"));
         // A JSON string is a YAML string, whatever characters the temp path holds.
         let kubeconfig = serde_json::to_string(&kubeconfig).expect("a path serializes");
         let path = directory.path().join("mirrord-up.yaml");

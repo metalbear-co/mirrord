@@ -36,11 +36,7 @@ async fn mirrord_exec(
     .await?;
 
     // Check if MIRRORD_EXT_PRINT_CONFIG is set to TRUE and print config if so
-    if std::env::var("MIRRORD_EXT_PRINT_CONFIG")
-        .ok()
-        .map(|v| v.to_uppercase() == "TRUE")
-        .unwrap_or(false)
-    {
+    if std::env::var("MIRRORD_EXT_PRINT_CONFIG").is_ok_and(|v| v.to_uppercase() == "TRUE") {
         let mut sub_progress_config = progress.subtask("config summary");
         print_config(
             &sub_progress_config,

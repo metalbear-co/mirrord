@@ -1,4 +1,4 @@
-#[allow(
+#[expect(
     clippy::disallowed_methods,
     reason = "exercises the layer's exec hooks with the exact paths the test hands over"
 )]

@@ -1096,11 +1096,10 @@ impl DatabaseBranchConfig {
                 RedisBranchConfig::Local(_) => None,
                 RedisBranchConfig::Remote(remote) => Some(&remote.pod),
             },
-            // An S3 branch is a bucket in the provider's cloud, not a server mirrord runs.
-            DatabaseBranchConfig::S3(_) => None,
+            // An S3 branch is a bucket in the provider's cloud, and a turbopuffer branch is a
+            // namespace in turbopuffer's cloud, neither runs a server pod.
+            DatabaseBranchConfig::S3(_) | DatabaseBranchConfig::Turbopuffer(_) => None,
             DatabaseBranchConfig::Spanner(cfg) => Some(&cfg.pod),
-            // A turbopuffer branch is a namespace in turbopuffer's cloud.
-            DatabaseBranchConfig::Turbopuffer(_) => None,
         }
     }
 
@@ -1121,13 +1120,10 @@ impl DatabaseBranchConfig {
                 RedisBranchConfig::Local(_) => None,
                 RedisBranchConfig::Remote(remote) => Some(&remote.database),
             },
-            // An S3 branch has no server hosting many databases; its source is a single
-            // bucket, located by the `bucket` param of `S3BranchConfig::source`.
-            DatabaseBranchConfig::S3(_) => None,
+            // S3 and turbopuffer branches have no server hosting many databases; their source is a
+            // single bucket or namespace in their respective `source` param.
+            DatabaseBranchConfig::S3(_) | DatabaseBranchConfig::Turbopuffer(_) => None,
             DatabaseBranchConfig::Spanner(cfg) => Some(&cfg.database),
-            // Same for a turbopuffer branch: one namespace, located by the `namespace`
-            // param of `TurbopufferBranchConfig::source`.
-            DatabaseBranchConfig::Turbopuffer(_) => None,
         }
     }
 
@@ -1148,9 +1144,8 @@ impl DatabaseBranchConfig {
                 RedisBranchConfig::Local(_) => None,
                 RedisBranchConfig::Remote(remote) => Some(&mut remote.database),
             },
-            DatabaseBranchConfig::S3(_) => None,
+            DatabaseBranchConfig::S3(_) | DatabaseBranchConfig::Turbopuffer(_) => None,
             DatabaseBranchConfig::Spanner(cfg) => Some(&mut cfg.database),
-            DatabaseBranchConfig::Turbopuffer(_) => None,
         }
     }
 
@@ -1557,7 +1552,7 @@ impl DatabaseBranchConfig {
             DatabaseBranchConfig::Redis(cfg) => match &**cfg {
                 RedisBranchConfig::Local(local) => local.connection.collect_env_keys(&mut keys),
                 RedisBranchConfig::Remote(remote) => {
-                    remote.database.connection.collect_env_keys(&mut keys)
+                    remote.database.connection.collect_env_keys(&mut keys);
                 }
             },
             other => {
@@ -2653,7 +2648,7 @@ impl ParamSource {
         match self {
             ParamSource::Variable(v) => out.push(v),
             ParamSource::Env { env_var_name, .. } | ParamSource::Pattern { env_var_name, .. } => {
-                out.push(env_var_name)
+                out.push(env_var_name);
             }
             ParamSource::Secret {
                 env_var_name: Some(name),

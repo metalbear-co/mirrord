@@ -1,7 +1,6 @@
 // NOTE(gabriela): prevent compiling lib.rs so layer acts as empty
 // library to allow layer-lib as optional dependency for unix.
 #![cfg(unix)]
-#![allow(rustdoc::private_intra_doc_links)]
 #![warn(clippy::indexing_slicing)]
 #![deny(unused_crate_dependencies)]
 
@@ -386,10 +385,13 @@ fn load_only_layer_start(config: &LayerConfig) {
     unsafe {
         // SAFETY
         // Called only from library constructor.
-        #[allow(static_mut_refs)]
+        #[expect(
+            static_mut_refs,
+            reason = "PROXY_CONNECTION is a static mut OnceLock initialized in the library constructor"
+        )]
         PROXY_CONNECTION
             .set(new_connection)
-            .expect("setting PROXY_CONNECTION singleton")
+            .expect("setting PROXY_CONNECTION singleton");
     }
 }
 
@@ -403,12 +405,11 @@ fn mirrord_layer_entry_point() {
     }
 
     let res = panic::catch_unwind(|| match layer_pre_initialization() {
-        Err(LayerError::NoProcessFound) => {}
+        Err(LayerError::NoProcessFound) | Ok(()) => {}
         Err(e) => {
             eprintln!("mirrord layer setup failed with {e:?}");
             std::process::exit(-1)
         }
-        Ok(()) => {}
     });
 
     if res.is_err() {
@@ -484,7 +485,10 @@ fn layer_start(config: LayerConfig) {
         return;
     }
 
-    #[allow(static_mut_refs)]
+    #[expect(
+        static_mut_refs,
+        reason = "PROXY_CONNECTION is a static mut OnceLock initialized once during layer startup"
+    )]
     unsafe {
         let address = setup().proxy_address();
         let new_connection = ProxyConnection::new(
@@ -498,7 +502,7 @@ fn layer_start(config: LayerConfig) {
         .unwrap_or_else(|_| panic!("failed to initialize proxy connection at {address}"));
         PROXY_CONNECTION
             .set(new_connection)
-            .expect("setting PROXY_CONNECTION singleton")
+            .expect("setting PROXY_CONNECTION singleton");
     }
 
     let fetch_env = setup().env_config().load_from_process.unwrap_or(false)
@@ -591,7 +595,7 @@ fn fetch_env_vars() -> HashMap<String, String> {
 
     if let Some(file) = &setup().env_config().env_file {
         let envs_from_file = dotenvy::from_path_iter(file)
-            .and_then(|iter| iter.collect::<Result<Vec<_>, _>>())
+            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
             .expect("failed to access the env file");
 
         env_vars.extend(envs_from_file);
@@ -719,7 +723,7 @@ fn enable_hooks(state: &LayerSetup) {
             &mut hook_manager,
             enabled_remote_dns,
             state.experimental(),
-        )
+        );
     };
 
     if cfg!(target_os = "macos") || state.experimental().enable_exec_hooks_linux {
@@ -993,13 +997,13 @@ unsafe fn fork_with_detour_guard() -> pid_t {
         match res.cmp(&0) {
             Ordering::Equal => {
                 tracing::debug!("Child process initializing layer.");
-                #[allow(static_mut_refs)]
-                let parent_connection = match PROXY_CONNECTION.take() {
-                    Some(conn) => conn,
-                    None => {
-                        tracing::debug!("Skipping new inptroxy connection (trace only)");
-                        return res;
-                    }
+                #[expect(
+                    static_mut_refs,
+                    reason = "PROXY_CONNECTION is a static mut OnceLock replaced in the forked child before other threads exist"
+                )]
+                let Some(parent_connection) = PROXY_CONNECTION.take() else {
+                    tracing::debug!("Skipping new inptroxy connection (trace only)");
+                    return res;
                 };
 
                 let new_connection = ProxyConnection::new(
@@ -1017,7 +1021,10 @@ unsafe fn fork_with_detour_guard() -> pid_t {
                         .expect("PROXY_CONNECTION_TIMEOUT should be set by now!"),
                 )
                 .expect("failed to establish proxy connection for child");
-                #[allow(static_mut_refs)]
+                #[expect(
+                    static_mut_refs,
+                    reason = "PROXY_CONNECTION is a static mut OnceLock replaced in the forked child before other threads exist"
+                )]
                 PROXY_CONNECTION
                     .set(new_connection)
                     .expect("Failed setting PROXY_CONNECTION in child fork");
@@ -1112,7 +1119,7 @@ pub(crate) unsafe extern "C" fn vfork_detour() -> pid_t {
                         read_from_dummy_pipe = %String::from_utf8_lossy(&buf),
                         "Unexpected error in vfork emulation. \
                         This is a bug, please report it."
-                    )
+                    );
                 }
                 Err(error) => {
                     tracing::error!(

@@ -195,7 +195,7 @@ pub(crate) unsafe extern "C" fn accept4_detour(
 
 #[cfg(target_os = "linux")]
 #[hook_guard_fn]
-#[allow(non_snake_case)]
+#[expect(non_snake_case, reason = "matches the libuv symbol name uv__accept4")]
 pub(super) unsafe extern "C" fn uv__accept4_detour(
     sockfd: c_int,
     address: *mut sockaddr,

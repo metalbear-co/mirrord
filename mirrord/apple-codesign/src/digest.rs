@@ -43,12 +43,12 @@ impl DigestType {
         page_size: usize,
         digest_types: &[Self],
     ) -> Result<Vec<Vec<u8>>> {
-        let page_count = code_bytes.len().div_ceil(page_size);
-
         enum HasherState {
             Sha1(sha1::Sha1, Vec<u8>),
             Sha256(sha2::Sha256, Vec<u8>),
         }
+
+        let page_count = code_bytes.len().div_ceil(page_size);
 
         let mut states = Vec::with_capacity(digest_types.len());
         for &dt in digest_types {

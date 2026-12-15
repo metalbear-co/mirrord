@@ -551,7 +551,7 @@ mod test {
             match hyper::upgrade::on(&mut req).await {
                 Ok(upgraded) => {
                     if let Err(e) = dummy_echo(upgraded).await {
-                        eprintln!("server foobar io error: {}", e)
+                        eprintln!("server foobar io error: {}", e);
                     };
                 }
                 Err(e) => eprintln!("upgrade error: {}", e),
@@ -838,7 +838,7 @@ mod test {
             http1::Builder::new()
                 .serve_connection(TokioIo::new(connection), service)
                 .await
-                .unwrap()
+                .unwrap();
         });
 
         let request = HttpRequest {
@@ -990,7 +990,7 @@ mod test {
             http1::Builder::new()
                 .serve_connection(TokioIo::new(connection), service)
                 .await
-                .unwrap()
+                .unwrap();
         });
 
         let (frame_tx, frame_rx) = mpsc::channel(1);
@@ -1072,7 +1072,7 @@ mod test {
             http1::Builder::new()
                 .serve_connection(TokioIo::new(connection), service)
                 .await
-                .unwrap()
+                .unwrap();
         });
 
         let mut request = HttpRequest {

@@ -300,12 +300,10 @@ fn location(namespace: &str, context: Option<&str>) -> String {
 /// The name is quoted for the shell, since a kubeconfig can give a kubecontext any name, also
 /// with spaces or shell syntax.
 fn context_flag(flag: &str, context: Option<&str>) -> String {
-    context
-        .map(|context| {
-            let context = shlex::try_quote(context).unwrap_or(context.into());
-            format!(" {flag} {context}")
-        })
-        .unwrap_or_default()
+    context.map_or_default(|context| {
+        let context = shlex::try_quote(context).unwrap_or(context.into());
+        format!(" {flag} {context}")
+    })
 }
 
 /// What the user needs to know after a successful installation, printed once.

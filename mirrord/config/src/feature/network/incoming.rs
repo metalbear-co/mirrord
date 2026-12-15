@@ -124,8 +124,7 @@ impl MirrordConfig for IncomingFileConfig {
                     .unwrap_or_default(),
                 ignore_ports: advanced
                     .ignore_ports
-                    .map(|m| m.into_iter().collect())
-                    .unwrap_or_default(),
+                    .map_or_default(|m| m.into_iter().collect()),
                 ignore_localhost: advanced.ignore_localhost.unwrap_or_default(),
                 listen_ports: advanced
                     .listen_ports

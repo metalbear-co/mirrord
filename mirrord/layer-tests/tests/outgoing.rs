@@ -42,7 +42,7 @@ async fn outgoing_udp() {
 
     let peers = RUST_OUTGOING_PEERS
         .split(',')
-        .map(|s| s.parse::<SocketAddr>().unwrap())
+        .map(|s| s.parse::<SocketAddr>().expect("valid peer socket address"))
         .collect::<Vec<_>>();
 
     for (connection_id, peer) in peers.into_iter().enumerate() {
@@ -108,7 +108,7 @@ async fn outgoing_tcp_logic(with_config: Option<&str>, config_dir: &Path) {
 
     let peers = RUST_OUTGOING_PEERS
         .split(',')
-        .map(|s| s.parse::<SocketAddr>().unwrap())
+        .map(|s| s.parse::<SocketAddr>().expect("valid peer socket address"))
         .collect::<Vec<_>>();
 
     // Verify that intproxy sends concurrent connect requests.
@@ -132,7 +132,14 @@ async fn outgoing_tcp_logic(with_config: Option<&str>, config_dir: &Path) {
     }
     for (addr, id, uid) in &received_connects {
         intproxy
-            .send_tcp_connect_ok(*uid, *id, *addr, RUST_OUTGOING_LOCAL.parse().unwrap())
+            .send_tcp_connect_ok(
+                *uid,
+                *id,
+                *addr,
+                RUST_OUTGOING_LOCAL
+                    .parse()
+                    .expect("valid local socket address"),
+            )
             .await;
     }
 
@@ -318,9 +325,11 @@ async fn outgoing_tcp_high_port() {
                 remote_address: SocketAddress::Ip(addr),
                 uid,
             })) => (addr, uid),
-            ClientMessage::TcpOutgoing(LayerTcpOutgoing::Close(..)) => continue,
-            ClientMessage::TcpOutgoing(LayerTcpOutgoing::Connect(..)) => continue,
-            ClientMessage::TcpOutgoing(LayerTcpOutgoing::ConnectV2(..)) => continue,
+            ClientMessage::TcpOutgoing(
+                LayerTcpOutgoing::Close(..)
+                | LayerTcpOutgoing::Connect(..)
+                | LayerTcpOutgoing::ConnectV2(..),
+            ) => continue,
             other => panic!("Received an unexpected message from the test app: {other:?}"),
         };
 

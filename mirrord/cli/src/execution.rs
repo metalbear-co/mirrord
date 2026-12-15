@@ -64,8 +64,6 @@ use tracing::{Level, debug, trace};
 
 #[cfg(target_os = "macos")]
 use crate::extract::extract_arm64;
-#[cfg(unix)]
-use crate::util::reparent_to_init;
 use crate::{
     CliResult, MirrordCi,
     ci::MIRRORD_CI_API_KEY,
@@ -76,6 +74,8 @@ use crate::{
     up::MirrordUp,
     util::remove_proxy_env,
 };
+#[cfg(unix)]
+use crate::{prefetch::PrefetchedFilesGuard, util::reparent_to_init};
 
 /// Returns the gzipped tar of the macOS utilities that the CLI uses to run SIP-protected programs.
 #[cfg(target_os = "macos")]
@@ -450,7 +450,7 @@ where
 
 /// Creates a task that reads stderr and returns a vector of warnings at the end.
 /// Caller should cancel the token and wait on join handle.
-async fn watch_stderr<P>(stderr: ChildStderr, progress: &P) -> DropProgress<'_, P>
+fn watch_stderr<P>(stderr: ChildStderr, progress: &P) -> DropProgress<'_, P>
 where
     P: Progress,
 {
@@ -503,7 +503,7 @@ impl MirrordExecution {
     ///
     /// Used so we can store the `external proxy` pid when running `mirrord ci container`.
     pub(crate) fn child_id(&self) -> Option<u32> {
-        self.child.as_ref().and_then(|child| child.id())
+        self.child.as_ref().and_then(Child::id)
     }
 
     /// Makes the agent connection and starts the internal proxy child process.
@@ -543,7 +543,11 @@ impl MirrordExecution {
         progress: &mut ProgressTracker,
         analytics: &mut AnalyticsReporter,
         mirrord_for_ci: Option<&MirrordCi>,
-        #[cfg_attr(not(windows), allow(unused_variables))] crash_reporting: CrashReporting,
+        #[cfg_attr(
+            not(windows),
+            expect(unused_variables, reason = "crash reporting is only used on Windows")
+        )]
+        crash_reporting: CrashReporting,
     ) -> CliResult<Self> {
         let lib_path = extract_library(None, progress, true)?;
 
@@ -643,11 +647,7 @@ impl MirrordExecution {
                         sip_patch(
                             exe,
                             SipPatchOptions {
-                                patch: &config
-                                    .sip_binaries
-                                    .clone()
-                                    .map(|x| x.to_vec())
-                                    .unwrap_or_default(),
+                                patch: &config.sip_binaries.clone().map_or_default(|x| x.to_vec()),
                                 skip: &config.skip_sip,
                                 sip_binaries_dir: config
                                     .experimental
@@ -696,8 +696,7 @@ impl MirrordExecution {
                 .env
                 .unset
                 .clone()
-                .map(|unset| unset.to_vec())
-                .unwrap_or_default(),
+                .map_or_default(|unset| unset.to_vec()),
             uses_operator,
             share_link,
             remote_args,
@@ -853,7 +852,7 @@ impl MirrordExecution {
         })?;
 
         let stderr = proxy_process.stderr.take().expect("stderr was piped");
-        let _stderr_guard = watch_stderr(stderr, progress).await;
+        let _stderr_guard = watch_stderr(stderr, progress);
 
         let stdout = proxy_process.stdout.take().expect("stdout was piped");
 
@@ -887,8 +886,7 @@ impl MirrordExecution {
                 .env
                 .unset
                 .clone()
-                .map(|unset| unset.to_vec())
-                .unwrap_or_default(),
+                .map_or_default(|unset| unset.to_vec()),
             uses_operator: connect_info.is_operator(),
             share_link: None,
             remote_args: RemoteArgs::default(),
@@ -1006,7 +1004,7 @@ impl MirrordExecution {
 
                 // Held here until the internal proxy is up and takes over, so that failing to
                 // start it does not leave copies of the target's files behind.
-                Some(crate::prefetch::PrefetchedFilesGuard::new(directory))
+                Some(PrefetchedFilesGuard::new(directory))
             }
             _ => None,
         };
@@ -1044,7 +1042,7 @@ impl MirrordExecution {
             .env(MIRRORD_KUBE_VERSION_MINOR_ENV, api_version.1.to_string());
 
         #[cfg(unix)]
-        if let Some(directory) = prefetch_guard.as_ref().map(|guard| guard.path()) {
+        if let Some(directory) = prefetch_guard.as_ref().map(PrefetchedFilesGuard::path) {
             proxy_command.env(mirrord_config::MIRRORD_FS_PREFETCH_DIR, directory);
         }
 
@@ -1071,7 +1069,7 @@ impl MirrordExecution {
         })?;
 
         let stderr = proxy_process.stderr.take().expect("stderr was piped");
-        let _stderr_guard = watch_stderr(stderr, progress).await;
+        let _stderr_guard = watch_stderr(stderr, progress);
 
         let stdout = proxy_process.stdout.take().expect("stdout was piped");
 
@@ -1084,7 +1082,10 @@ impl MirrordExecution {
             // reparenting our (now former) grandchild to init.
             // This should *never* fail, see https://man7.org/linux/man-pages/man2/wait.2.html for
             // reference.
-            proxy_process.wait().await.unwrap();
+            proxy_process
+                .wait()
+                .await
+                .expect("waiting for forked proxy child should never fail");
         }
 
         let intproxy_address: SocketAddr = BufReader::new(stdout)
@@ -1251,7 +1252,7 @@ impl MirrordExecution {
 
         if let Some(file) = &config.feature.env.env_file {
             let envs_from_file = dotenvy::from_path_iter(file)
-                .and_then(|iter| iter.collect::<Result<Vec<_>, _>>())
+                .and_then(Iterator::collect::<Result<Vec<_>, _>>)
                 .map_err(|error| CliError::EnvFileAccessError(file.clone(), error))?;
 
             env_vars.extend(envs_from_file);

@@ -27,7 +27,6 @@ use crate::{
 };
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
 mod tests;
 
 /// Page size used by Apple `codesign` for CodeDirectory page digests (4 KiB on both arm64 and
@@ -386,11 +385,10 @@ fn build_code_directory_skeleton(
 
     let (exec_seg_base, exec_seg_limit) = macho.executable_segment_boundary()?;
     let exec_seg_flags = if macho.is_executable() {
-        let implied = resolved
-            .entitlements
-            .as_deref()
-            .map(plist_to_executable_segment_flags)
-            .unwrap_or_else(ExecutableSegmentFlags::empty);
+        let implied = resolved.entitlements.as_deref().map_or_else(
+            ExecutableSegmentFlags::empty,
+            plist_to_executable_segment_flags,
+        );
         Some(implied | ExecutableSegmentFlags::MAIN_BINARY)
     } else {
         None

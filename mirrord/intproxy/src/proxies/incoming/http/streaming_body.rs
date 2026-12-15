@@ -57,7 +57,13 @@ impl StreamingBody {
     /// with the frames it was created with.
     pub fn buffered<R>(&self, read: impl FnOnce(&[InternalHttpBodyFrame]) -> R) -> R {
         // No holder of this lock panics, so it is never poisoned.
-        read(&self.shared_state.lock().unwrap().1)
+        read(
+            &self
+                .shared_state
+                .lock()
+                .expect("shared_state lock is never poisoned")
+                .1,
+        )
     }
 }
 
@@ -81,7 +87,10 @@ impl Body for StreamingBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.get_mut();
-        let mut guard = this.shared_state.lock().unwrap();
+        let mut guard = this
+            .shared_state
+            .lock()
+            .expect("shared_state lock is never poisoned");
 
         if let Some(frame) = guard.1.get(this.idx) {
             this.idx += 1;

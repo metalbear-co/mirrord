@@ -33,13 +33,21 @@ impl ClientProtocolVersion {
     /// [`ClientMessage::SwitchProtocolVersion`](mirrord_protocol::ClientMessage::SwitchProtocolVersion)
     /// is received from the client.
     pub fn replace(&self, version: semver::Version) {
-        *self.0.lock().unwrap() = version;
+        *self
+            .0
+            .lock()
+            .expect("protocol version mutex is never poisoned") = version;
     }
 
     /// Returns whether the protocol version stored in this struct matches the given
     /// [`semver::VersionReq`].
     pub fn matches(&self, version_req: &semver::VersionReq) -> bool {
-        version_req.matches(&self.0.lock().unwrap())
+        version_req.matches(
+            &self
+                .0
+                .lock()
+                .expect("protocol version mutex is never poisoned"),
+        )
     }
 }
 

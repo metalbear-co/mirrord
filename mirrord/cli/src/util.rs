@@ -35,15 +35,14 @@ pub(crate) const MIRRORD_CLI_STRICT_ENV_ALLOWLIST: &str = "MIRRORD_CLI_STRICT_EN
 
 pub(crate) fn cli_strict_env_enabled() -> bool {
     std::env::var(MIRRORD_CLI_STRICT_ENV)
-        .map(|value| matches!(value.to_lowercase().as_str(), "1" | "true"))
-        .unwrap_or(false)
+        .is_ok_and(|value| matches!(value.to_lowercase().as_str(), "1" | "true"))
 }
 
 /// Returns a list of env var names allowed to pass through in strict env mode.
 pub(crate) fn cli_strict_env_allowlist() -> Vec<String> {
     std::env::var(MIRRORD_CLI_STRICT_ENV_ALLOWLIST)
         .ok()
-        .map(|value| {
+        .map_or_default(|value| {
             value
                 .split(|c: char| c == ',' || c.is_whitespace())
                 .map(str::trim)
@@ -51,7 +50,6 @@ pub(crate) fn cli_strict_env_allowlist() -> Vec<String> {
                 .map(ToOwned::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 pub(crate) fn apply_test_env_overrides(mut cfg_context: ConfigContext) -> ConfigContext {
@@ -92,8 +90,7 @@ fn resolve_project_config(
     let config = LayerConfig::resolve(cfg_context)?;
     let source = config_path
         .clone()
-        .map(ConfigSource::File)
-        .unwrap_or(ConfigSource::None);
+        .map_or(ConfigSource::None, ConfigSource::File);
 
     Ok((config_path, config, source))
 }
@@ -159,7 +156,7 @@ pub(crate) fn maybe_enable_santa_mode() {
     unsafe {
         env::set_var(MIRRORD_SANTA_MODE_ENV, present.to_string());
     }
-    tracing::debug!("santa mode: {present}")
+    tracing::debug!("santa mode: {present}");
 }
 
 /// Used to pipe std[in/out/err] to "/dev/null" to prevent any printing to prevent any unwanted
@@ -222,10 +219,9 @@ pub(crate) fn is_pid_alive(pid: u32) -> bool {
     use nix::{sys::signal::kill, unistd::Pid};
 
     match kill(Pid::from_raw(pid as i32), None) {
-        Ok(()) => true,
         Err(nix::errno::Errno::ESRCH) => false,
         // EPERM means the process exists but we can't signal it.
-        Err(_) => true,
+        Ok(()) | Err(_) => true,
     }
 }
 
@@ -235,8 +231,7 @@ pub(crate) fn is_pid_alive(pid: u32) -> bool {
     resolve_command("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/NH"])
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
-        .unwrap_or(false)
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
 }
 
 /// Poll `watch_pid` until it exits, then clean up the given container and/or process.
