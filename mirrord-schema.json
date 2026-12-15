@@ -3586,7 +3586,7 @@
         },
         "split_queues": {
           "title": "feature.split_queues {#feature-split_queues}",
-          "description": "Define filters to split queues by, and make your local application consume only messages\nthat match those filters.\nIf you don't specify any filter for a queue that is however declared in the\n`MirrordWorkloadQueueRegistry` of the target you're using, a match-nothing filter\nwill be used, and your local application will not receive any messages from that queue.",
+          "description": "Define filters to split queues by, and make your local application consume only messages\nthat match those filters.\nAn entry without a filter of its own receives the messages carrying the session's `key`,\nfound with the `keyJqFilter` of its `MirrordSplitConfig` queue entry. When there is no\n`keyJqFilter`, as with the legacy `MirrordWorkloadQueueRegistry` and\n`MirrordKafkaTopicsConsumer`, your local application receives nothing from that queue, and\nwith mirrord operator 3.246.0 or later, mirrord warns about it at session start.",
           "anyOf": [
             {
               "$ref": "#/$defs/SplitQueuesConfig"
