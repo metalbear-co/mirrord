@@ -36,7 +36,7 @@
 //!
 //! What the caller has to get right:
 //!
-//! - **Ship the worker binary** next to the program.
+//! - **Ship the worker binary** next to the program, see [`Sandbox::new`].
 //! - **Leave room for the pool.** A container needs `workers * (memory + stack)` on top of the
 //!   service. On cgroup v2 the kubelet kills every process in a container whose cgroup runs out
 //!   of memory, so the per-worker limits must trip first.

@@ -1,5 +1,5 @@
-//! [`sandbox`](self) off Linux, where it has no worker processes: it forks them with Linux's
-//! `clone` and holds them through pidfds. Filters are compiled and run in the calling process
+//! [`sandbox`](self) off Linux, where it has no worker processes: the worker binary relies on
+//! Linux's limits and only builds there. Filters are compiled and run in the calling process
 //! instead, by the same code the workers run, so they give the same results. A service that only
 //! runs in production on Linux keeps its filters working when a developer runs it on their own
 //! machine, such as the operator run through mirrord on a Mac.
