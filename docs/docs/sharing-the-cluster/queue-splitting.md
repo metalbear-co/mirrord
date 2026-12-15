@@ -566,7 +566,7 @@ To have your AI agent do this, use the [`mirrord-header-propagation`](https://gi
 {% endhint %}
 
 {% hint style="info" %}
-An entry with no `filter`, no `message_filter` and no `jq_filter` uses the `keyJqFilter` of its split config queue entry (see [Filters in the split config](#filters-in-the-split-config)). When the split config has none either, the entry matches nothing. An empty `message_filter: {}` is a filter of the entry's own and matches nothing.
+An entry with no `filter`, no `message_filter` and no `jq_filter` uses the `keyJqFilter` of its split config queue entry (see [Filters in the split config](#filters-in-the-split-config)). When the split config has none either, as with a queue from a legacy `MirrordWorkloadQueueRegistry` or `MirrordKafkaTopicsConsumer`, the entry matches nothing, and mirrord warns at session start, naming the queue and its broker type as `mirrord queues status` shows it (mirrord `3.298.0` or later, and mirrord operator `3.246.0` or later). An empty `message_filter: {}` is a filter of the entry's own and matches nothing.
 {% endhint %}
 
 For complete, copy-pasteable filter examples, see the "Setting a filter" section on each queue service page.
