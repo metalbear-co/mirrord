@@ -61,10 +61,26 @@ Service Bus has two kinds of filter:
 
 Only a SQL filter can say "and the message has no `mirrord_route`". So the operator adds that to a SQL filter, and rewrites a correlation filter as the SQL filter that keeps the same messages, plus that condition.
 
+At a glance:
+
+| Your rule | Kind | Handled during a split |
+| --- | --- | --- |
+| `region = 'EU' OR priority > 5` | SQL filter | yes |
+| `retries = 3` | SQL filter | yes: any SQL filter, numbers included |
+| subject `order-created` | correlation filter | yes |
+| property `tenant`, value `"eu-1"` (text) | correlation filter | yes |
+| property `isTest`, value `true` | correlation filter | yes |
+| property `createdOn`, value `2026-01-01T12:30:00Z` (a date) | correlation filter | yes |
+| property `retries`, value `3` (a number) | correlation filter | no, see [Why numbers and GUIDs stay as they are](azure-service-bus.md#why-numbers-and-guids-stay-as-they-are) |
+| property `customerId`, value `3f2504e0-...` (a GUID) | correlation filter | no, for the same reason |
+
+A SQL filter on a number keeps what it takes today, because it is already SQL and only gets `AND mirrord_route IS NULL` added. Only a correlation filter on a number or GUID stays as it is.
+
 | Kind of rule | Example | While the split runs |
 | --- | --- | --- |
 | Accept-all (the default `$Default` rule) | `1=1` | `mirrord_route IS NULL` |
 | SQL filter | `region = 'EU' OR priority > 5` | `(region = 'EU' OR priority > 5) AND mirrord_route IS NULL` |
+| SQL filter on a number | `retries = 3` | `(retries = 3) AND mirrord_route IS NULL` |
 | Correlation filter on system properties | subject is `order-created` | `(sys.Label = 'order-created') AND mirrord_route IS NULL` |
 | Correlation filter on string or `true`/`false` properties | `tenant` is `"eu-1"` and `isTest` is `true` | `(user.[tenant] = 'eu-1' AND user.[isTest] = TRUE) AND mirrord_route IS NULL` |
 | Correlation filter on a date property | `createdOn` is `2026-01-01T12:30:00Z` | `(user.[createdOn] = @p0) AND mirrord_route IS NULL`, with the date in the SQL filter parameter `@p0` |
@@ -87,7 +103,7 @@ When it can't, it leaves the rule as it is, and that subscription gets the split
 
 | Rule | Example | Why it stays | To leave the copies out |
 | --- | --- | --- | --- |
-| Correlation filter on a number | `retries` is `3` | a SQL filter would also take `3.0`, which the correlation filter doesn't | replace it with a SQL rule ending in `AND mirrord_route IS NULL`, if the subscription may take the other number types too |
+| Correlation filter on a number | property `retries`, value `3` | a SQL filter would also take `3.0`, which the correlation filter doesn't | replace it with a SQL rule ending in `AND mirrord_route IS NULL`, if the subscription may take the other number types too |
 | Correlation filter on a GUID | `customerId` is `3f2504e0-4f89-11d3-9a0c-0305e82c3301` | a SQL filter would also take the same GUID sent as a string | the same, if the subscription may take the string form too |
 | Correlation filter on a property with no value (nil), or whose name holds `]` | `note` has no value | a SQL filter can't compare it the same way | the same |
 | A rule whose narrowed filter would be over 1,024 characters | a long SQL filter | the Service Bus limit for one SQL filter | shorten the rule |
