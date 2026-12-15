@@ -45,9 +45,11 @@ The status of the split names most subscriptions the operator left with copies. 
 
 This is useful when other services read the same topic: they keep getting each message once while someone splits it. A few cases still let copies through for a while:
 
-* An application that writes its subscription's rules again while the split runs, often when it starts, gets the copies for up to about a minute. The operator then narrows the new rules, and puts back the application's version when the split ends.
+* An application that writes its subscription's rules again while the split runs, often when it starts, gets the copies until the operator's next check, a minute by default. The operator then narrows the new rules, and puts back the application's version when the split ends.
 * A subscription created while the split runs gets the copies until the next session joins the split, or until the operator restarts.
-* Two deployed applications can split the same topic. When one split ends, its subscription gets the other split's copies: for up to a minute if the other split started first, else until its next session joins.
+* Two deployed applications can split the same topic. When one split ends, its subscription gets the other split's copies: until the other split's next check if it started first, else until its next session joins.
+
+Service Bus gives no notice when a rule changes, so the operator reads the narrowed subscriptions' rules again every `operator.azureServiceBus.filterCheckIntervalSeconds` (60 by default, from 10 to 3600). Each check is one request per narrowed subscription. A shorter interval shortens the time a rewritten rule lets copies through.
 
 To leave the other subscriptions as they are, set `operator.azureServiceBus.filterOtherSubscriptions` to `false` in the Helm chart. They then get the copies too. Operators before `3.246.0` don't narrow other subscriptions either. In both cases, change each subscription's rules by hand to leave the copies out:
 
@@ -563,9 +565,9 @@ kubectl get queuesplits.operator.metalbear.co -n <target-namespace> -o yaml
 | nothing about the subscription | the operator narrowed it or did not get to it: the subscription is new, another message fills the status, or listing or saving failed | wait for the next session to join, or start the split again; if it still gets copies, check the operator logs |
 | `rule ... is left as found because its correlation filter compares the property ...` | the operator does not write that comparison as a SQL filter | replace the rule with a SQL rule that ends with `AND mirrord_route IS NULL` |
 | `rule ... is left as found because the narrowed filter would be ... characters` or `... already holds 2000 SQL filters` | the narrowed rule would pass a Service Bus limit | shorten the rule, or remove unused SQL rules on the topic |
-| `its rules were written back ... checks in a row` | something, often the application on start, keeps rewriting the rules | expect copies for up to a minute after each rewrite |
+| `its rules were written back ... checks in a row` | something, often the application on start, keeps rewriting the rules | expect copies until the next check after each rewrite; lower `filterCheckIntervalSeconds` to shorten that |
 | `its rules take ... bytes, more than the 65536 bytes ...` | the subscription has too many rules for the operator to save and put back | remove rules you don't use, or leave the copies out by hand |
-| `rule ... could not be narrowed: ...` | Service Bus refused the narrowed rule, often because the topic holds 2,000 SQL filters | read the error; the next check, about a minute later, tries again |
+| `rule ... could not be narrowed: ...` | Service Bus refused the narrowed rule, often because the topic holds 2,000 SQL filters | read the error; the next check tries again |
 | `its filter is of the unknown type ...` or `its filter could not be read` | the operator doesn't know that kind of filter | replace the rule with a SQL rule that ends with `AND mirrord_route IS NULL` |
 | `its rules could not be read` | the operator could not read the subscription's rules | check the operator logs for the error, and the operator's access to the Service Bus namespace |
 
