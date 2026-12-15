@@ -34,9 +34,7 @@ use winapi::{
         memoryapi::{CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile},
         minwinbase::STILL_ACTIVE,
         processthreadsapi::{GetExitCodeProcess, OpenProcess},
-        synchapi::{
-            CreateEventW, CreateSemaphoreW, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
-        },
+        synchapi::{CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject},
         winbase::{INFINITE, WAIT_OBJECT_0},
         winnt::{
             FILE_SHARE_READ, PAGE_READWRITE, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
@@ -70,7 +68,8 @@ use windows_sys::{
 use super::{
     ACK_FAILED, ACK_READY, CLEAN_EVENT_PREFIX, CRASH_EVENT_PREFIX, CrashInfo, DONE_EVENT_PREFIX,
     INFO_SECTION_PREFIX, InitReport, KIND_INIT_FAILURE, MAX_STEM_LEN, Message, Registration,
-    STEM_PREFIX, TERMINATION_SEMAPHORE_PREFIX, is_log_name, read_message, read_reason,
+    STEM_PREFIX, is_log_name, read_message, read_reason,
+    termination::TerminationWatch,
     vendor_scan::{self, ModuleReport, VendorLine, VendorScanner},
 };
 use crate::{
@@ -158,6 +157,8 @@ impl Registry {
 struct Session {
     /// The session-wide output policy.
     config: MonitorConfig,
+    /// Sent at registration so only layers registered with this monitor look up its terminations.
+    termination_session: u64,
     /// Everything recorded about the session's processes and reports. Taken only through
     /// [`Session::lock`].
     registry: Mutex<Registry>,
@@ -181,6 +182,7 @@ impl Session {
         Self {
             log_directory: LogDirectory::new(config.dump_directory.clone()),
             config,
+            termination_session: rand::random(),
             registry: Mutex::new(Registry::new(root_pid)),
             idle: Condvar::new(),
             report_files: Mutex::new(()),
@@ -576,12 +578,7 @@ fn accept(stream: &mut TcpStream, session: &Arc<Session>) -> io::Result<()> {
         return acked;
     }
 
-    let watch = prepare(&registration);
-    let ack = if watch.is_some() {
-        ACK_READY
-    } else {
-        ACK_FAILED
-    };
+    let watch = prepare(&registration, session.termination_session);
 
     // The watcher starts only once the ack is out. A client that never got it fell back to its
     // in-process dump and holds no channel, so it never sets the clean-shutdown event, and a
@@ -589,12 +586,17 @@ fn accept(stream: &mut TcpStream, session: &Arc<Session>) -> io::Result<()> {
     // the watcher is still seen: the process handle was opened in `prepare`, before the ack, and
     // stays signaled. A successful write does not prove the client read the ack; a client that
     // timed out just after it is the one case this cannot tell apart.
-    stream.write_all(&[ack])?;
-    stream.flush()?;
-
     if let Some(watch) = watch {
+        let mut response = [ACK_READY; 1 + size_of::<u64>()];
+        response[1..].copy_from_slice(&session.termination_session.to_le_bytes());
+        stream.write_all(&response)?;
+        stream.flush()?;
+
         let session = Arc::clone(session);
         std::thread::spawn(move || watch.run(session));
+    } else {
+        stream.write_all(&[ACK_FAILED])?;
+        stream.flush()?;
     }
     if let Some(log_name) = registration.log_name.take() {
         let pid = registration.pid;
@@ -1059,8 +1061,8 @@ struct PidWatch {
     done_event: OwnedHandle,
     /// Manual-reset event the layer sets on a clean shutdown; read after death to classify it.
     clean_event: OwnedHandle,
-    /// One mark per `TerminateProcess` call that is in flight or succeeded.
-    terminations: OwnedHandle,
+    /// Evidence of a successful in-session termination, independent of crash signalling.
+    termination: Option<TerminationWatch>,
     /// The shared-section mapping handle, held so the mapped `view` stays valid.
     _mapping: OwnedHandle,
     /// A mapped view of the shared `CrashInfo` section the layer writes the crash facts into.
@@ -1068,12 +1070,11 @@ struct PidWatch {
 }
 
 /// Opens a process handle and creates the per-pid crash objects for a registration.
-fn prepare(registration: &Registration) -> Option<PidWatch> {
+fn prepare(registration: &Registration, termination_session: u64) -> Option<PidWatch> {
     let pid = registration.pid;
     let crash_name = string_to_u16_buffer(format!("{CRASH_EVENT_PREFIX}{pid}"));
     let done_name = string_to_u16_buffer(format!("{DONE_EVENT_PREFIX}{pid}"));
     let clean_name = string_to_u16_buffer(format!("{CLEAN_EVENT_PREFIX}{pid}"));
-    let termination_name = string_to_u16_buffer(format!("{TERMINATION_SEMAPHORE_PREFIX}{pid}"));
     let info_name = string_to_u16_buffer(format!("{INFO_SECTION_PREFIX}{pid}"));
 
     unsafe {
@@ -1122,13 +1123,6 @@ fn prepare(registration: &Registration) -> Option<PidWatch> {
             FALSE,
             clean_name.as_ptr(),
         ))?;
-        // Start with no marks. A failed retry must not clear the first call's mark.
-        let terminations = OwnedHandle::kernel(CreateSemaphoreW(
-            std::ptr::null_mut(),
-            0,
-            i32::MAX,
-            termination_name.as_ptr(),
-        ))?;
         let mapping = OwnedHandle::kernel(CreateFileMappingW(
             INVALID_HANDLE_VALUE,
             std::ptr::null_mut(),
@@ -1157,7 +1151,7 @@ fn prepare(registration: &Registration) -> Option<PidWatch> {
             crash_event,
             done_event,
             clean_event,
-            terminations,
+            termination: TerminationWatch::create(termination_session, pid),
             _mapping: mapping,
             view,
         })
@@ -1166,9 +1160,8 @@ fn prepare(registration: &Registration) -> Option<PidWatch> {
 
 /// How the monitor classifies a registered process's death when no crash signal fired.
 ///
-/// The precedence is fixed: a clean-shutdown signal wins over a debugger stop, which wins over a
-/// termination by the session, which wins over an application-level exit code; only a death with
-/// none of those is a reportable kill.
+/// The process is reportable only if it lacked a clean signal, was not being debugged, and
+/// exited with a failure code. The watcher then checks for a confirmed in-session termination.
 #[derive(Debug, PartialEq, Eq)]
 enum DeathVerdict {
     /// No clean signal, no debugger, and the exit code could not be read.
@@ -1180,12 +1173,6 @@ enum DeathVerdict {
     CleanShutdown,
     /// The process was being debugged — an intentional developer stop, not a fault.
     DebuggerStop,
-    /// Another process of the session terminated it, at any exit code.
-    ///
-    /// That is the application's own doing: `multiprocessing.Pool.terminate()` ends every worker
-    /// with `0x10000`, Node's `child.kill()` with `1`. Even a crash-like code isn't a fault here,
-    /// since a process that really faults signals the crash event, which is handled first.
-    EndedBySession,
     /// The exit code is a runtime-defined exception or a Ctrl-C the runtime reports itself.
     ApplicationLevel,
     /// Ended from outside, but with a success code, so nothing went wrong.
@@ -1203,15 +1190,6 @@ enum DeathVerdict {
     },
 }
 
-/// Who ended a registered process, as far as the monitor can tell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EndedBy {
-    /// Another process of the session marked this termination.
-    Session,
-    /// No mark remains: the process exited on its own or something outside the session ended it.
-    Unknown,
-}
-
 /// Classifies a death from the signals the watcher gathered.
 ///
 /// Pure, so the precedence is unit-testable away from live Win32 state. `run` only gathers the
@@ -1221,26 +1199,17 @@ enum EndedBy {
 ///
 /// * `clean` - whether the layer set the clean-shutdown event before dying.
 /// * `debugged` - whether a debugger was attached when the process registered.
-/// * `ended_by` - whether a process of the session marked this termination.
 /// * `exit_code` - the process exit code, `None` when it could not be read.
 ///
 /// # Returns
 ///
 /// The [`DeathVerdict`] for the death.
-fn classify_death(
-    clean: bool,
-    debugged: bool,
-    ended_by: EndedBy,
-    exit_code: Option<u32>,
-) -> DeathVerdict {
+fn classify_death(clean: bool, debugged: bool, exit_code: Option<u32>) -> DeathVerdict {
     if clean {
         return DeathVerdict::CleanShutdown;
     }
     if debugged {
         return DeathVerdict::DebuggerStop;
-    }
-    if ended_by == EndedBy::Session {
-        return DeathVerdict::EndedBySession;
     }
     let Some(exit_code) = exit_code else {
         return DeathVerdict::ExitCodeUnavailable;
@@ -1423,12 +1392,7 @@ impl PidWatch {
                 if let Some(exit_code) = exit_code {
                     mark_dead(&session, self.pid, exit_code);
                 }
-                match classify_death(
-                    self.shut_down_cleanly(),
-                    self.debugged,
-                    self.take_termination_mark(),
-                    exit_code,
-                ) {
+                match classify_death(self.shut_down_cleanly(), self.debugged, exit_code) {
                     DeathVerdict::CleanShutdown => {
                         // The layer ran its detach, so this is a normal close at any exit code.
                         tracing::debug!(
@@ -1447,15 +1411,6 @@ impl PidWatch {
                             name = %self.name,
                             exit,
                             "crash monitor: layer process terminated under a debugger (intentional stop)",
-                        );
-                    }
-                    DeathVerdict::EndedBySession => {
-                        tracing::debug!(
-                            pid = self.pid,
-                            parent_pid = self.parent_pid,
-                            name = %self.name,
-                            exit,
-                            "crash monitor: layer process was terminated by another process of the session, so no report is written",
                         );
                     }
                     DeathVerdict::ApplicationLevel => {
@@ -1488,7 +1443,25 @@ impl PidWatch {
                         );
                     }
                     DeathVerdict::Reportable { exit_code } if !reported => {
-                        // No clean-shutdown signal and no crash signal: killed or died abruptly.
+                        // Hold the session open while the terminating caller can still confirm.
+                        let Some(_pending) = PendingReport::start(&session) else {
+                            break;
+                        };
+                        if self
+                            .termination
+                            .as_ref()
+                            .is_some_and(|termination| termination.confirmed(exit_code))
+                        {
+                            tracing::debug!(
+                                pid = self.pid,
+                                parent_pid = self.parent_pid,
+                                name = %self.name,
+                                exit,
+                                "crash monitor: layer process was terminated by another process of the session, so no report is written",
+                            );
+                            break;
+                        }
+                        // No clean shutdown, crash signal, or confirmed termination.
                         tracing::warn!(
                             pid = self.pid,
                             parent_pid = self.parent_pid,
@@ -1496,9 +1469,6 @@ impl PidWatch {
                             exit,
                             "crash monitor: layer process died without a clean shutdown",
                         );
-                        let Some(_pending) = PendingReport::start(&session) else {
-                            break;
-                        };
                         let subject = IncidentSubject {
                             pid: self.pid,
                             name: &self.name,
@@ -1604,16 +1574,6 @@ impl PidWatch {
     /// This is the verdict the death classification rests on, not the exit code.
     fn shut_down_cleanly(&self) -> bool {
         unsafe { WaitForSingleObject(self.clean_event.as_ptr() as HANDLE, 0) == WAIT_OBJECT_0 }
-    }
-
-    /// Consumes at most one mark. The watcher classifies the process only once, after it dies.
-    fn take_termination_mark(&self) -> EndedBy {
-        // SAFETY: the watch owns the semaphore handle throughout the wait.
-        if unsafe { WaitForSingleObject(self.terminations.as_ptr(), 0) } == WAIT_OBJECT_0 {
-            EndedBy::Session
-        } else {
-            EndedBy::Unknown
-        }
     }
 
     /// Writes an out-of-process minidump using the shared crash facts.
@@ -1884,27 +1844,28 @@ fn wait_for_relay_drain(directory: &Path, deadline: Duration) -> RelayDrain {
 
 #[cfg(test)]
 mod tests {
-    use std::{net::TcpListener, thread};
+    use std::net::TcpListener;
 
     use winapi::{
         shared::{
             ntstatus::{
                 STATUS_ACCESS_VIOLATION, STATUS_CONTROL_C_EXIT, STATUS_STACK_BUFFER_OVERRUN,
             },
-            winerror::{E_ACCESSDENIED, ERROR_IO_PENDING},
+            winerror::{E_ACCESSDENIED, ERROR_ACCESS_DENIED, ERROR_IO_PENDING},
         },
         um::{
             errhandlingapi::GetLastError,
             ioapiset::{CancelIoEx, DeviceIoControl, GetOverlappedResult},
             minwinbase::OVERLAPPED,
-            processthreadsapi::TerminateProcess,
+            processthreadsapi::{GetCurrentProcess, GetProcessId, TerminateProcess},
             winbase::FILE_FLAG_OVERLAPPED,
             winioctl::FSCTL_REQUEST_BATCH_OPLOCK,
+            winnt::{PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE},
         },
     };
 
     use super::{
-        super::{LOG_PREFIX, LateHandover, MAX_FILE_NAME_LEN, TerminationMark},
+        super::{LOG_PREFIX, LateHandover, MAX_FILE_NAME_LEN, TerminationConfirmation},
         *,
     };
     use crate::event::EventAccess;
@@ -1921,7 +1882,7 @@ mod tests {
     fn clean_shutdown_wins_over_everything() {
         // A clean signal is a normal close regardless of debugger state or a fault-looking code.
         assert_eq!(
-            classify_death(true, true, EndedBy::Session, Some(FAIL_FAST)),
+            classify_death(true, true, Some(FAIL_FAST)),
             DeathVerdict::CleanShutdown,
         );
     }
@@ -1930,7 +1891,7 @@ mod tests {
     fn debugger_stop_beats_a_kill() {
         // No clean signal, but debugged: an intentional stop, not a reportable kill.
         assert_eq!(
-            classify_death(false, true, EndedBy::Unknown, Some(0)),
+            classify_death(false, true, Some(0)),
             DeathVerdict::DebuggerStop
         );
     }
@@ -1939,7 +1900,7 @@ mod tests {
     fn application_level_exit_is_not_reported() {
         // Ctrl-C is the runtime's business even with no clean signal and no debugger.
         assert_eq!(
-            classify_death(false, false, EndedBy::Unknown, Some(CTRL_C)),
+            classify_death(false, false, Some(CTRL_C)),
             DeathVerdict::ApplicationLevel,
         );
     }
@@ -1948,11 +1909,11 @@ mod tests {
     fn bare_death_with_a_failure_code_is_reportable() {
         // No clean signal, not debugged, a failure exit code: an external kill worth a report.
         assert_eq!(
-            classify_death(false, false, EndedBy::Unknown, Some(1)),
+            classify_death(false, false, Some(1)),
             DeathVerdict::Reportable { exit_code: 1 }
         );
         assert_eq!(
-            classify_death(false, false, EndedBy::Unknown, Some(7)),
+            classify_death(false, false, Some(7)),
             DeathVerdict::Reportable { exit_code: 7 }
         );
     }
@@ -1963,48 +1924,73 @@ mod tests {
         // Each is killed from outside, so none of them runs its detach, and each exits 0. A
         // crash bundle for every one of those buries the one process that really failed.
         assert_eq!(
-            classify_death(false, false, EndedBy::Unknown, Some(0)),
+            classify_death(false, false, Some(0)),
             DeathVerdict::TerminatedButSucceeded
         );
     }
 
-    #[test]
-    fn a_process_the_session_terminates_is_not_reported() {
-        // `Pool.terminate()` ends each worker with its own code: the application's doing.
-        assert_eq!(
-            classify_death(false, false, EndedBy::Session, Some(POOL_TERMINATE)),
-            DeathVerdict::EndedBySession
-        );
-    }
-
-    #[test]
-    fn a_crash_like_code_from_the_session_is_not_reported() {
-        // The code is whatever the terminating process chose; a real fault signals a crash instead.
-        assert_eq!(
-            classify_death(false, false, EndedBy::Session, Some(ACCESS_VIOLATION)),
-            DeathVerdict::EndedBySession
-        );
-    }
-
+    #[derive(Debug, Clone, Copy)]
     enum Termination {
         BySession,
-        BySessionWithFailedRetry,
-        BySessionWithOverlappingAttempt,
+        Retry,
+        OverlappingAttempts,
+        TerminateOnlyHandle,
+        CrashLikeExitCode,
         External,
-        ExternalAfterFailedAttempt,
+        AbandonedAttempt,
+        OtherSession,
+        StaleObjects,
+        DifferentExitCode,
     }
 
-    /// Terminates a real child and checks what the monitor recorded and wrote about its death.
-    fn terminate_a_watched_process(name: &str, termination: Termination) -> Aftermath {
-        let session = SessionDir::new(name);
+    #[derive(Debug)]
+    enum ExpectedReport {
+        Suppressed,
+        Written,
+    }
+
+    #[rstest::rstest]
+    // Python's pool terminates its own worker with a nonzero code.
+    #[case::parent_cleanup(Termination::BySession, ExpectedReport::Suppressed)]
+    // A failed retry runs after the worker has exited.
+    #[case::failed_retry(Termination::Retry, ExpectedReport::Suppressed)]
+    // One caller fails while another successfully terminates the worker.
+    #[case::overlap(Termination::OverlappingAttempts, ExpectedReport::Suppressed)]
+    // The caller may terminate this worker but cannot query its PID on that handle.
+    #[case::restricted_handle(Termination::TerminateOnlyHandle, ExpectedReport::Suppressed)]
+    // A crash-looking exit code is not itself a crash signal.
+    #[case::crash_like_exit(Termination::CrashLikeExitCode, ExpectedReport::Suppressed)]
+    // No in-session call tried to end this process.
+    #[case::external_kill(Termination::External, ExpectedReport::Written)]
+    // One caller failed and another never published a result.
+    #[case::abandoned_attempt(Termination::AbandonedAttempt, ExpectedReport::Written)]
+    // Another monitor has its own confirmation objects for the same PID.
+    #[case::other_session(Termination::OtherSession, ExpectedReport::Written)]
+    // A conflicting confirmation must not replace the ordinary crash watch.
+    #[case::stale_objects(Termination::StaleObjects, ExpectedReport::Written)]
+    // Evidence for a different exit code does not explain Windows' observed code.
+    #[case::different_code(Termination::DifferentExitCode, ExpectedReport::Written)]
+    fn termination_reports_match_confirmed_outcomes(
+        #[case] termination: Termination,
+        #[case] expected: ExpectedReport,
+    ) {
+        let session = SessionDir::new(&format!("termination-{termination:?}"));
         let monitor = quiet_session(&session);
-        let mut child = mirrord_command::resolve_command("ping")
+        let child = mirrord_command::resolve_command("ping")
             .args(["-n", "60", "127.0.0.1"])
             .stdout(std::process::Stdio::null())
             .spawn()
             .expect("a process to watch");
-        let pid = child.id();
-        let watch = prepare(&Registration {
+        let mut child = WatchedChild(child);
+        let pid = child.0.id();
+        let identity = monitor.termination_session;
+        let other_identity = !identity;
+        let _other_watch = match termination {
+            Termination::OtherSession => TerminationWatch::create(other_identity, pid),
+            Termination::StaleObjects => TerminationWatch::create(identity, pid),
+            _ => None,
+        };
+        let registration = Registration {
             pid,
             parent_pid: std::process::id(),
             name: "ping.exe".to_owned(),
@@ -2013,130 +1999,143 @@ mod tests {
             log_name: None,
             init_report: None,
             launch: None,
-        })
-        .expect("prepare the watch");
-        let mark = || TerminationMark::set(pid).expect("the monitor is watching the child");
-        let process = child.as_raw_handle() as HANDLE;
-        let mut terminate = || {
-            // SAFETY: `child` owns the process handle until the test finishes.
-            let terminated = unsafe { TerminateProcess(process, POOL_TERMINATE) };
-            assert_ne!(terminated, FALSE, "the process was terminated");
-            child.wait().expect("reap the process");
+        };
+        let watch = prepare(&registration, identity).expect("prepare the watch");
+        let process = child.0.as_raw_handle() as HANDLE;
+        let confirmation = |session, process| {
+            TerminationConfirmation::for_process(session, process)
+                .expect("open the termination confirmation")
         };
 
-        let _mark = match termination {
-            Termination::BySession | Termination::BySessionWithFailedRetry => Some(mark()),
-            Termination::BySessionWithOverlappingAttempt => {
-                // A failed earlier attempt must leave the second caller's mark intact.
-                let first = mark();
-                let second = mark();
-                first.withdraw();
-                Some(second)
-            }
-            Termination::ExternalAfterFailedAttempt => {
-                mark().withdraw();
-                None
-            }
-            Termination::External => None,
+        let confirm_with = match termination {
+            Termination::External | Termination::AbandonedAttempt => None,
+            Termination::OtherSession => Some(confirmation(other_identity, process)),
+            Termination::TerminateOnlyHandle => None,
+            _ => Some(confirmation(identity, process)),
         };
 
-        if let Termination::BySessionWithFailedRetry = termination {
-            terminate();
-            let retry = mark();
-            // SAFETY: waiting for the child doesn't close its handle.
-            let retried = unsafe { TerminateProcess(process, POOL_TERMINATE) };
-            assert_eq!(retried, FALSE, "Windows rejects termination after exit");
-            retry.withdraw();
+        let query_only = match termination {
+            Termination::OverlappingAttempts | Termination::AbandonedAttempt => {
+                // SAFETY: the child pins its process ID until this test completes.
+                let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
+                Some(OwnedHandle::kernel(handle).expect("open a query-only handle"))
+            }
+            _ => None,
+        };
+        let unconfirmed = query_only.as_ref().map(|handle| {
+            let attempt = confirmation(identity, handle.as_ptr());
+            assert_access_denied(handle.as_ptr());
+            if let Termination::AbandonedAttempt = termination {
+                drop(attempt);
+                confirmation(identity, handle.as_ptr())
+            } else {
+                attempt
+            }
+        });
 
-            // Delay the verdict until after withdrawal so the scheduler can't hide a lost mark.
-            watch.run(Arc::clone(&monitor));
+        let restricted = if let Termination::TerminateOnlyHandle = termination {
+            // SAFETY: the child pins its process ID until this test completes.
+            let handle = unsafe { OpenProcess(PROCESS_TERMINATE, FALSE, pid) };
+            let handle = OwnedHandle::kernel(handle).expect("open a terminate-only handle");
+            // SAFETY: `handle` owns a valid process handle even though it lacks query access.
+            let directly_read_pid = unsafe { GetProcessId(handle.as_ptr()) };
+            assert_eq!(directly_read_pid, 0, "the caller cannot query this handle");
+            Some(handle)
         } else {
-            let watcher = {
-                let monitor = Arc::clone(&monitor);
-                thread::spawn(move || watch.run(monitor))
+            None
+        };
+        let (handle, confirm_with) = if let Some(restricted) = &restricted {
+            let handle = restricted.as_ptr();
+            (handle, Some(confirmation(identity, handle)))
+        } else {
+            (process, confirm_with)
+        };
+        let exit_code = match termination {
+            Termination::CrashLikeExitCode => ACCESS_VIOLATION,
+            Termination::DifferentExitCode => FAIL_FAST,
+            _ => POOL_TERMINATE,
+        };
+
+        // SAFETY: the child and any restricted handle remain open through the termination.
+        let terminated = unsafe { TerminateProcess(handle, exit_code) };
+        assert_ne!(terminated, FALSE, "Windows accepted termination");
+        let exit = child.0.wait().expect("reap the process");
+        assert_eq!(
+            exit.code(),
+            Some(exit_code as i32),
+            "Windows used the requested code"
+        );
+
+        if let Some(confirmation) = confirm_with {
+            let code = if let Termination::DifferentExitCode = termination {
+                POOL_TERMINATE
+            } else {
+                exit_code
             };
-            terminate();
-            watcher.join().expect("the watcher ends with the process");
+            confirmation.publish(code);
+        }
+        if let Termination::Retry = termination {
+            let retry = confirmation(identity, process);
+            assert_access_denied(process);
+            drop(retry);
         }
 
+        // Run the verdict after the failed retry but while the abandoned attempt still exists.
+        watch.run(Arc::clone(&monitor));
+        drop(unconfirmed);
+
+        let expected = match expected {
+            ExpectedReport::Suppressed => 0,
+            ExpectedReport::Written => 1,
+        };
         let incidents = monitor.lock().incidents.len();
         let reports = std::fs::read_dir(&session.0)
             .expect("read the session directory")
             .filter_map(Result::ok)
             .filter(|entry| entry.file_name().to_string_lossy().ends_with(".report.txt"))
             .count();
-        Aftermath { incidents, reports }
+        assert_eq!(incidents, expected, "record only reportable deaths");
+        assert_eq!(reports, expected, "write a report for each incident");
     }
 
-    /// What the monitor recorded and wrote about one death.
-    #[derive(Debug, PartialEq, Eq)]
-    struct Aftermath {
-        /// Incidents in the session's registry.
-        incidents: usize,
-        /// Report files in the session directory.
-        reports: usize,
+    struct WatchedChild(std::process::Child);
+
+    impl Drop for WatchedChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn assert_access_denied(process: HANDLE) {
+        // SAFETY: every caller keeps the process handle open until this call returns.
+        let terminated = unsafe { TerminateProcess(process, POOL_TERMINATE) };
+        // SAFETY: the call above set the error for this thread.
+        let error = unsafe { GetLastError() };
+        assert_eq!(terminated, FALSE, "Windows rejects the termination");
+        assert_eq!(error, ERROR_ACCESS_DENIED, "Windows preserves the reason");
     }
 
     #[test]
-    fn a_worker_its_parent_terminates_files_no_report() {
-        assert_eq!(
-            terminate_a_watched_process("ended-by-session", Termination::BySession),
-            Aftermath {
-                incidents: 0,
-                reports: 0
-            },
-            "a process the session ended is no incident and gets no report"
+    fn self_termination_never_gets_a_confirmation() {
+        let identity = rand::random();
+        let pid = std::process::id();
+        let _watch = TerminationWatch::create(identity, pid).expect("watch the current process");
+        // SAFETY: OpenProcess returns a separate handle; GetCurrentProcess returns a pseudo-handle.
+        let (real, pseudo) = unsafe {
+            (
+                OpenProcess(PROCESS_TERMINATE, FALSE, pid),
+                GetCurrentProcess(),
+            )
+        };
+        let real = OwnedHandle::kernel(real).expect("open a real handle to the current process");
+        assert!(
+            TerminationConfirmation::for_process(identity, real.as_ptr()).is_none(),
+            "a real handle to self cannot hide the layer's failure exit",
         );
-    }
-
-    #[test]
-    fn a_failed_retry_does_not_turn_a_session_termination_into_a_crash() {
-        let termination = Termination::BySessionWithFailedRetry;
-        assert_eq!(
-            terminate_a_watched_process("failed-retry", termination),
-            Aftermath {
-                incidents: 0,
-                reports: 0
-            },
-            "the successful termination still accounts for the child's exit"
-        );
-    }
-
-    #[test]
-    fn withdrawing_an_earlier_attempt_preserves_an_overlapping_termination() {
-        let termination = Termination::BySessionWithOverlappingAttempt;
-        assert_eq!(
-            terminate_a_watched_process("overlapping-attempts", termination),
-            Aftermath {
-                incidents: 0,
-                reports: 0
-            },
-            "one caller's failure must not erase another caller's mark"
-        );
-    }
-
-    #[test]
-    fn a_failed_attempt_does_not_hide_a_later_external_kill() {
-        let termination = Termination::ExternalAfterFailedAttempt;
-        assert_eq!(
-            terminate_a_watched_process("failed-attempt", termination),
-            Aftermath {
-                incidents: 1,
-                reports: 1
-            },
-            "a failed attempt alone cannot account for the child's exit"
-        );
-    }
-
-    #[test]
-    fn a_process_terminated_from_outside_is_reported() {
-        assert_eq!(
-            terminate_a_watched_process("ended-from-outside", Termination::External),
-            Aftermath {
-                incidents: 1,
-                reports: 1
-            },
-            "nothing in the session ended it, so it is a kill with a report"
+        assert!(
+            TerminationConfirmation::for_process(identity, pseudo).is_none(),
+            "the pseudo-handle cannot hide the layer's failure exit",
         );
     }
 
@@ -2585,7 +2584,7 @@ mod tests {
                 .expect("a process to watch");
             let pid = child.id();
             let stem = super::super::incident_stem("ping", pid);
-            let watch = prepare(&Registration {
+            let registration = Registration {
                 pid,
                 parent_pid: 1,
                 name: "ping.exe".to_owned(),
@@ -2594,14 +2593,16 @@ mod tests {
                 log_name: None,
                 init_report: None,
                 launch: None,
-            })
-            .expect("prepare the watch");
+            };
+            let watch =
+                prepare(&registration, monitor.termination_session).expect("prepare the watch");
             let watcher = {
                 let monitor = Arc::clone(&monitor);
                 std::thread::spawn(move || watch.run(monitor))
             };
             // What the layer in that process holds.
-            let channel = super::super::channel::open_channel(pid).expect("open the channel");
+            let channel = super::super::channel::open_channel(pid, monitor.termination_session)
+                .expect("open the channel");
 
             let let_go = if crash {
                 channel.signal_crash(0, 0)
@@ -2627,9 +2628,20 @@ mod tests {
                 );
             }
 
-            child.kill().expect("end the process");
+            let process = child.as_raw_handle() as HANDLE;
+            let confirmation =
+                TerminationConfirmation::for_process(monitor.termination_session, process)
+                    .expect("open the termination confirmation");
+            // SAFETY: `child` still owns the process handle.
+            let terminated = unsafe { TerminateProcess(process, ACCESS_VIOLATION) };
+            assert_ne!(terminated, FALSE, "Windows accepted termination");
+            confirmation.publish(ACCESS_VIOLATION);
             child.wait().expect("reap the process");
             watcher.join().expect("the watcher ends with the process");
+            assert!(
+                session.0.join(format!("{stem}.report.txt")).exists(),
+                "a confirmed termination does not erase the earlier signal",
+            );
         }
     }
 
@@ -2963,7 +2975,8 @@ mod tests {
         );
 
         // What the layer in that process holds.
-        let channel = super::super::channel::open_channel(pid).expect("open the channel");
+        let channel = super::super::channel::open_channel(pid, monitor.termination_session)
+            .expect("open the channel");
         assert!(
             channel.signal_crash(0, 0),
             "the watch answers while the log's open waits"
@@ -3122,7 +3135,7 @@ mod tests {
     #[test]
     fn an_unreadable_exit_code_is_not_a_success() {
         assert_eq!(
-            classify_death(false, false, EndedBy::Unknown, None),
+            classify_death(false, false, None),
             DeathVerdict::ExitCodeUnavailable
         );
     }

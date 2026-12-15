@@ -91,7 +91,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, MINIDUMP_EXCEPTION
 
 use self::codes::{code_name, exception_code, is_severe};
 use super::{
-    monitor::{MonitorChannel, Registration},
+    monitor::{MonitorChannel, Registration, TerminationConfirmation},
     report::is_native_fault,
     stack::{self, Frame},
 };
@@ -328,6 +328,13 @@ pub fn uninstall(process_terminating: bool) {
     if veh != 0 {
         unsafe { RemoveVectoredExceptionHandler(veh as *mut c_void) };
     }
+}
+
+/// Opens a confirmation for a different process in this layer's crash-monitor session.
+///
+/// Call this before attempting termination; publish it only if the original call succeeds.
+pub fn termination_confirmation(process: HANDLE) -> Option<TerminationConfirmation> {
+    STATE.get()?.monitor.as_ref()?.termination(process)
 }
 
 /// Tells the out-of-process monitor that layer initialization failed.

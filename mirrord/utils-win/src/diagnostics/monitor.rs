@@ -27,8 +27,8 @@
 //! runs and no dump is possible.
 //!
 //! A process the session itself ends is not reported, such as a pool worker its parent terminates.
-//! Each `TerminateProcess` call adds a [`TerminationMark`] to the target's semaphore. A failed
-//! call withdraws only its own mark, even when two processes try to end the same worker.
+//! The caller confirms only a successful `TerminateProcess`. The monitor checks that the
+//! confirmation belongs to its own session and matches the exit code Windows reported.
 //!
 //! ## The vendor scan
 //!
@@ -52,10 +52,12 @@ use std::{
 
 mod channel;
 mod server;
+mod termination;
 pub mod vendor_scan;
 
-pub use channel::{MonitorChannel, TerminationMark, register};
+pub use channel::{MonitorChannel, register};
 pub use server::{MonitorConfig, serve};
+pub use termination::TerminationConfirmation;
 
 use self::vendor_scan::ModuleReport;
 use crate::layer_log::LaunchId;
@@ -282,6 +284,16 @@ fn exchange(
     connect_timeout: Duration,
     budget: Duration,
 ) -> io::Result<u8> {
+    exchange_with_ack::<0>(address, message, connect_timeout, budget).map(|(ack, _)| ack)
+}
+
+/// Reads the optional success payload within the same deadline as the acknowledgement.
+fn exchange_with_ack<const N: usize>(
+    address: SocketAddr,
+    message: &Message,
+    connect_timeout: Duration,
+    budget: Duration,
+) -> io::Result<(u8, [u8; N])> {
     let deadline = Instant::now() + budget;
     let remaining = || {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -317,7 +329,20 @@ fn exchange(
     stream.set_read_timeout(Some(remaining()?))?;
     let mut ack = [0u8; 1];
     stream.read_exact(&mut ack)?;
-    Ok(ack[0])
+    let mut payload = [0u8; N];
+    if ack[0] == ACK_READY {
+        let mut unread = payload.as_mut_slice();
+        while !unread.is_empty() {
+            stream.set_read_timeout(Some(remaining()?))?;
+            match stream.read(unread) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(read) => unread = unread.split_at_mut(read).1,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok((ack[0], payload))
 }
 
 /// Name prefix for the per-pid crash event. The handler sets it; the monitor waits on it.
@@ -330,8 +355,6 @@ const DONE_EVENT_PREFIX: &str = "mirrord_crash_done_";
 /// runs the detach and sets it; an abrupt `TerminateProcess` or a crash does not. The monitor reads
 /// its state when the process dies. So the death verdict never has to guess from the exit code.
 const CLEAN_EVENT_PREFIX: &str = "mirrord_crash_clean_";
-/// Name prefix for the per-pid semaphore that counts [`TerminationMark`]s.
-const TERMINATION_SEMAPHORE_PREFIX: &str = "mirrord_crash_terminations_";
 /// Name prefix for the per-pid shared crash-info section.
 const INFO_SECTION_PREFIX: &str = "mirrord_crash_info_";
 
