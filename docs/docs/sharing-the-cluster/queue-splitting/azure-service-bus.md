@@ -52,6 +52,10 @@ Before the split publishes its first copy, the operator adds `AND mirrord_route 
 
 When the split ends, the operator puts each rule it narrowed back, with its name and action unchanged: as it found it, or as the rule's owner last wrote it while the split ran. A rule its owner changed after the operator narrowed it keeps the owner's change. The operator saves the rules in a `MirrordClusterExternalResource` first, so they come back after an operator restart too.
 
+{% hint style="warning" %}
+One case keeps a rule narrowed: two splits share the topic, the rule's owner rewrites it, and the split that narrows the new version ends within one check interval (a minute by default). The other split then saves the narrowed form, so the rule stays narrowed after it ends. Set the rule back by hand.
+{% endhint %}
+
 #### How each rule changes
 
 Service Bus has two kinds of filter:
@@ -59,18 +63,20 @@ Service Bus has two kinds of filter:
 * A **SQL filter** is a written condition, such as `region = 'EU' OR priority > 5`.
 * A **correlation filter** is an exact-match rule. It lists properties and the value each must have, such as the subject `order-created`, with no condition text.
 
+A rule can also hold a true filter, which keeps every message, or a false filter, which keeps none.
+
 Only a SQL filter can say "and the message has no `mirrord_route`". So the operator adds that to a SQL filter, and rewrites a correlation filter as the SQL filter that keeps the same messages, plus that condition.
 
 | Your rule | Kind | While the split runs |
 | --- | --- | --- |
-| accept-all, the default `$Default` rule (`1=1`) | SQL filter | `mirrord_route IS NULL` |
+| accept-all, such as the default `$Default` rule | true filter | `mirrord_route IS NULL` |
 | `region = 'EU' OR priority > 5` | SQL filter | `(region = 'EU' OR priority > 5) AND mirrord_route IS NULL` |
 | `retries = 3` | SQL filter | `(retries = 3) AND mirrord_route IS NULL`: any SQL filter, numbers included |
 | subject `order-created` | correlation filter | `(sys.Label = 'order-created') AND mirrord_route IS NULL` |
 | `tenant` is `"eu-1"` (text) and `isTest` is `true` | correlation filter | `(user.[tenant] = 'eu-1' AND user.[isTest] = TRUE) AND mirrord_route IS NULL` |
 | `createdOn` is `2026-01-01T12:30:00Z` (a date) | correlation filter | `(user.[createdOn] = @p0) AND mirrord_route IS NULL`, with the date in the SQL filter parameter `@p0` |
 | `mirrord_route IS NULL`, already leaving out the copies | SQL filter | left as it is, also after the split |
-| `1=0`, a false filter | SQL filter | left as it is: it keeps no message, copies included |
+| a rule that keeps no message | false filter | left as it is: it keeps no message, copies included |
 
 {% hint style="info" %}
 The operator keeps the found filter in parentheses. Without them, a filter with an OR would still let some copies through, because AND binds before OR. This rule keeps every copy from the EU:
@@ -82,7 +88,7 @@ region = 'EU' OR priority > 5 AND mirrord_route IS NULL
 
 #### Rules the operator leaves as they are
 
-The operator changes a rule only when the new rule keeps the same original messages. When it can't, it leaves the rule as it is, and that subscription gets the split's copies too. The status of the split names each such subscription and the reason. See [Another subscription on a split topic gets the copies](azure-service-bus.md#another-subscription-on-a-split-topic-gets-the-copies).
+The operator changes a rule only when the new rule keeps the same original messages. When it can't, it leaves the rule as it is, and that subscription gets the split's copies too. The status of the split names each such subscription and the reason, once the operator has listed the topic's subscriptions and saved their rules. See [Another subscription on a split topic gets the copies](azure-service-bus.md#another-subscription-on-a-split-topic-gets-the-copies).
 
 | Rule | Example | Why it stays | To leave the copies out |
 | --- | --- | --- | --- |
