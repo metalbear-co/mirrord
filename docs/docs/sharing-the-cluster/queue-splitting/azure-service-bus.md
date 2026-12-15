@@ -49,7 +49,7 @@ This is useful when other services read the same topic: they keep getting each m
 * A subscription created while the split runs gets the copies until the next session joins the split, or until the operator restarts.
 * Two deployed applications can split the same topic. When one split ends, its subscription gets the other split's copies: until the other split's next check if it started first, else until its next session joins.
 
-Service Bus gives no notice when a rule changes, so the operator reads the narrowed subscriptions' rules again every `operator.azureServiceBus.filterCheckIntervalSeconds` (60 by default, from 10 to 3600). Each check is one request per narrowed subscription. A shorter interval shortens the time a rewritten rule lets copies through.
+Service Bus gives no notice when a rule changes, so the operator reads the narrowed subscriptions' rules again every `operator.azureServiceBus.filterCheckIntervalSeconds` (60 by default, from 10 to 3600). Each check is one request per narrowed subscription, more when it holds over 100 rules. A shorter interval shortens the time a rewritten rule lets copies through.
 
 To leave the other subscriptions as they are, set `operator.azureServiceBus.filterOtherSubscriptions` to `false` in the Helm chart. They then get the copies too. Operators before `3.246.0` don't narrow other subscriptions either. In both cases, change each subscription's rules by hand to leave the copies out:
 
