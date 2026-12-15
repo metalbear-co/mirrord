@@ -51,7 +51,7 @@ fn signs_modern_macos_binary_with_sha256_only() {
     settings.set_code_signature_flags(CodeSignatureFlags::ADHOC);
     settings.set_entitlements_plist(plist::Value::Dictionary(plist::Dictionary::new()));
 
-    let signed = sign_macho_bytes(&raw, &settings).unwrap();
+    let signed = settings.sign_bytes(&raw).unwrap();
     let parsed = MachOBinary::parse(&signed).unwrap();
     let sig = parsed.code_signature().unwrap().unwrap();
     let cd = sig.code_directory().unwrap().unwrap();
@@ -84,7 +84,7 @@ fn signs_legacy_or_untargeted_binary_with_sha1_and_sha256() {
     let mut settings = SigningSettings::default();
     settings.set_binary_identifier("legacy-bin");
 
-    let signed = sign_macho_bytes(&raw, &settings).unwrap();
+    let signed = settings.sign_bytes(&raw).unwrap();
     let parsed = MachOBinary::parse(&signed).unwrap();
     let sig = parsed.code_signature().unwrap().unwrap();
 
@@ -105,7 +105,7 @@ fn signs_32bit_macho_binary() {
     let mut settings = SigningSettings::default();
     settings.set_binary_identifier("i386-bin");
 
-    let signed = sign_macho_bytes(&raw, &settings).unwrap();
+    let signed = settings.sign_bytes(&raw).unwrap();
     let parsed = MachOBinary::parse(&signed).unwrap();
     let cd = parsed
         .code_signature()
@@ -154,7 +154,7 @@ fn signs_universal_binary_and_reconciles_identifier() {
         der_encode_plist(&plist::Value::from_reader_xml(DYLD_ENTITLEMENTS.as_bytes()).unwrap())
             .unwrap();
 
-    let signed = sign_macho_bytes(&fat, &settings).unwrap();
+    let signed = settings.sign_bytes(&fat).unwrap();
     let parsed = MachFile::parse(&signed).unwrap();
     assert!(parsed.is_fat());
 
@@ -198,7 +198,7 @@ fn reconciles_identifier_when_first_universal_slice_is_unsigned() {
 
     let mut arm64_settings = SigningSettings::default();
     arm64_settings.set_binary_identifier("slice-one-ident");
-    let signed_arm64 = sign_macho_bytes(&arm64_raw, &arm64_settings).unwrap();
+    let signed_arm64 = arm64_settings.sign_bytes(&arm64_raw).unwrap();
 
     let partial_fat = write_universal_macho_slices(&[
         (
@@ -214,7 +214,7 @@ fn reconciles_identifier_when_first_universal_slice_is_unsigned() {
     ])
     .unwrap();
 
-    let signed = sign_macho_bytes(&partial_fat, &SigningSettings::default()).unwrap();
+    let signed = SigningSettings::default().sign_bytes(&partial_fat).unwrap();
     let slices: Vec<_> = MachFile::parse(&signed).unwrap().into_iter().collect();
     assert_eq!(slices.len(), 2);
     for slice in &slices {
@@ -268,7 +268,7 @@ fn resigns_binary_stripping_runtime_and_entitlements() {
     first_settings
         .set_entitlements_xml(DYLD_ENTITLEMENTS)
         .unwrap();
-    let first_signed = sign_macho_bytes(&raw, &first_settings).unwrap();
+    let first_signed = first_settings.sign_bytes(&raw).unwrap();
 
     let first_cd = MachOBinary::parse(&first_signed)
         .unwrap()
@@ -287,7 +287,7 @@ fn resigns_binary_stripping_runtime_and_entitlements() {
     resign_settings
         .set_entitlements_xml(EMPTY_ENTITLEMENTS)
         .unwrap();
-    let resigned = sign_macho_bytes(&first_signed, &resign_settings).unwrap();
+    let resigned = resign_settings.sign_bytes(&first_signed).unwrap();
 
     let parsed = MachOBinary::parse(&resigned).unwrap();
     let sig = parsed.code_signature().unwrap().unwrap();
@@ -325,7 +325,7 @@ fn derives_sdk_runtime_when_existing_code_directory_has_zero_runtime() {
     initial_settings.set_binary_identifier("zero-rt");
     initial_settings
         .set_code_signature_flags(CodeSignatureFlags::ADHOC | CodeSignatureFlags::RUNTIME);
-    let mut with_zero_runtime = sign_macho_bytes(&raw, &initial_settings).unwrap();
+    let mut with_zero_runtime = initial_settings.sign_bytes(&raw).unwrap();
 
     // Zero out the 4-byte `runtime` field (offset 88 inside the v0x20500 CodeDirectory blob) to
     // simulate an existing v0x20500 signature created without a hardened runtime version.
@@ -350,7 +350,7 @@ fn derives_sdk_runtime_when_existing_code_directory_has_zero_runtime() {
     let mut runtime_settings = SigningSettings::default();
     runtime_settings
         .set_code_signature_flags(CodeSignatureFlags::ADHOC | CodeSignatureFlags::RUNTIME);
-    let resigned = sign_macho_bytes(&with_zero_runtime, &runtime_settings).unwrap();
+    let resigned = runtime_settings.sign_bytes(&with_zero_runtime).unwrap();
 
     let cd = MachOBinary::parse(&resigned)
         .unwrap()
@@ -383,7 +383,7 @@ fn handles_nonzero_text_fileoff_extra_empty_segment_and_long_identifier() {
     let mut settings = SigningSettings::default();
     settings.set_binary_identifier(long_ident.clone());
 
-    let signed = sign_macho_bytes(&raw, &settings).unwrap();
+    let signed = settings.sign_bytes(&raw).unwrap();
     let parsed = MachOBinary::parse(&signed).unwrap();
     let cd = parsed
         .code_signature()
@@ -411,7 +411,7 @@ fn hashes_embedded_info_plist_into_info_slot() {
     let mut settings = SigningSettings::default();
     settings.set_binary_identifier("with-info");
 
-    let signed = sign_macho_bytes(&raw, &settings).unwrap();
+    let signed = settings.sign_bytes(&raw).unwrap();
     let parsed = MachOBinary::parse(&signed).unwrap();
     let cd = parsed
         .code_signature()
@@ -441,7 +441,7 @@ fn dylib_omits_exec_seg_flags_and_der_entitlements() {
     settings.set_binary_identifier("libfoo");
     settings.set_entitlements_xml(EMPTY_ENTITLEMENTS).unwrap();
 
-    let signed = sign_macho_bytes(&raw, &settings).unwrap();
+    let signed = settings.sign_bytes(&raw).unwrap();
     let parsed = MachOBinary::parse(&signed).unwrap();
     let sig = parsed.code_signature().unwrap().unwrap();
     let cd = sig.code_directory().unwrap().unwrap();

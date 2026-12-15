@@ -79,6 +79,14 @@ impl SigningSettings {
         self.entitlements = Some(value);
     }
 
+    /// Ad-hoc signs a thin or universal Mach-O binary in memory and returns the signed bytes.
+    ///
+    /// Returns [`AppleCodesignError::NoIdentifier`] if no identifier was configured with
+    /// [`Self::set_binary_identifier`] and the input Mach-O has no existing `CodeDirectory`.
+    pub fn sign_bytes(&self, macho_data: &[u8]) -> Result<Vec<u8>> {
+        sign_macho_inner(macho_data, self, None)
+    }
+
     /// Signs a Mach-O binary at `input_path` and writes the result to `output_path`, preserving
     /// file permissions from `input_path`.
     pub fn sign_path(
@@ -110,12 +118,6 @@ impl SigningSettings {
         let path = path.as_ref();
         self.sign_path(path, path)
     }
-}
-
-/// Ad-hoc signs a thin or universal Mach-O binary in memory and returns the signed bytes.
-#[cfg(test)]
-pub(crate) fn sign_macho_bytes(macho_data: &[u8], settings: &SigningSettings) -> Result<Vec<u8>> {
-    sign_macho_inner(macho_data, settings, None)
 }
 
 fn sign_macho_inner(

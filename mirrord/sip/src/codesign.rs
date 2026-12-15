@@ -33,8 +33,13 @@ fn generate_hex_string() -> String {
     hex::encode(bytes)
 }
 
-pub(crate) fn sign(input: &Path, original: &Path, logger: &mut SipLoggerGuard<'_>) -> Result<()> {
-    if use_codesign_binary() {
+pub(crate) fn sign_path(
+    input: &Path,
+    original: &Path,
+    use_codesign_binary: bool,
+    logger: &mut SipLoggerGuard<'_>,
+) -> Result<()> {
+    if use_codesign_binary {
         logger.log("Using codesign binary");
         sign_with_codesign_binary(input, logger)
     } else {
@@ -43,7 +48,16 @@ pub(crate) fn sign(input: &Path, original: &Path, logger: &mut SipLoggerGuard<'_
     }
 }
 
-fn sign_with_apple_codesign(input: &Path, original: &Path) -> Result<()> {
+pub(crate) fn sign_bytes(
+    binary: &[u8],
+    original: &Path,
+    logger: &mut SipLoggerGuard<'_>,
+) -> Result<Vec<u8>> {
+    logger.log("Using apple codesign binary");
+    Ok(adhoc_signing_settings(original).sign_bytes(binary)?)
+}
+
+fn adhoc_signing_settings(original: &Path) -> SigningSettings {
     // In the past, we used the codesign binary
     // but we had an issue where it received EBADF (bad file descriptor)
     // probably since in some flows, like Go,
@@ -70,7 +84,11 @@ fn sign_with_apple_codesign(input: &Path, original: &Path) -> Result<()> {
     // Set empty entitlements, as the default settings leave existing entitlements intact.
     settings.set_entitlements_plist(Value::Dictionary(Default::default()));
 
-    settings.sign_path_in_place(input)?;
+    settings
+}
+
+fn sign_with_apple_codesign(input: &Path, original: &Path) -> Result<()> {
+    adhoc_signing_settings(original).sign_path_in_place(input)?;
     Ok(())
 }
 
@@ -138,7 +156,7 @@ fn log_command_result(
 /// macOS's codesign binary is usually set as a "Compiler Rule"
 /// and has transistive allowance - meaning any binary it creates is also allowed to run
 /// so if we use the systems' codesign, we can bypass Santa's block.
-fn use_codesign_binary() -> bool {
+pub(crate) fn use_codesign_binary() -> bool {
     std::env::var(MIRRORD_SANTA_MODE_ENV)
         .ok()
         .and_then(|value| value.trim().to_ascii_lowercase().parse::<bool>().ok())

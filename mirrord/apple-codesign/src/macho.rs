@@ -126,7 +126,8 @@ impl<'a> MachFile<'a> {
         self.is_fat
     }
 
-    pub(crate) fn machos(&self) -> &[MachOBinary<'a>] {
+    /// Returns the parsed Mach-O slices contained in this file.
+    pub fn machos(&self) -> &[MachOBinary<'a>] {
         &self.machos
     }
 }
