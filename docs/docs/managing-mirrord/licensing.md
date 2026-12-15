@@ -68,14 +68,21 @@ File-based licenses (`.pem` certificates) are not supported for Team subscriptio
 
 ### When the license backend is unreachable
 
-The Operator checks its license with MetalBear's servers, or with your [License Server](license-server.md), every hour. From Operator `3.246.0`, when a check gets no answer (the connection fails, breaks off or times out, or the server answers with a 5xx, 408 or 429 status), the Operator keeps its license, checks again every minute, and keeps accepting sessions for:
+The Operator checks its license with MetalBear's servers, or with your [License Server](license-server.md), every hour. A check gets no answer when the connection fails, breaks off or times out, or when the server answers with a 5xx, 408 or 429 status. From Operator `3.246.0`, the Operator then keeps its license, checks again every minute, and keeps accepting sessions for:
 
 | License | Time without an answer |
 |---|---|
 | Enterprise | 24 hours |
 | Team and Free | 1 hour |
 
-The time counts from the first check that got no answer. When it runs out, the Operator refuses new sessions from its next check until a check gets an answer. Each Operator replica keeps its own license: a replica that restarts during this time, with no license file to fall back on, refuses the new sessions it serves until a check gets an answer. An answer that refuses the license, such as a revoked API key with no license key or file to fall back on, applies from the check that gets it. A license from a certificate file is not checked with MetalBear's servers or your License Server, so their outages don't affect it.
+The time counts from the first check that got no answer. During and after it:
+
+- **When the time runs out**, the Operator refuses new sessions from its next check, until a check gets an answer.
+- **If the license itself expires during this time**, the Operator refuses new sessions from the moment it expires.
+- **Sessions that are already connected keep running** until their connection closes, because the Operator checks the license when a connection opens. A session that reconnects after its connection drops is checked like a new one.
+- **A replica that restarts during this time**, with no license file to fall back on, refuses the new sessions it serves until a check gets an answer. Each Operator replica keeps its own license.
+- **An answer that refuses the license**, such as a revoked API key with no license key or file to fall back on, applies from the check that gets it.
+- **A license from a certificate file** is not checked with MetalBear's servers or your License Server, so their outages don't affect it.
 
 ## Telemetry
 
