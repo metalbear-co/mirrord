@@ -3382,9 +3382,9 @@ dependencies = [
 
 [[package]]
 name = "hifijson"
-version = "0.2.3"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a7763b98ba8a24f59e698bf9ab197e7676c640d6455d1580b4ce7dc560f0f0d"
+checksum = "5a9dfcf92104a9752d8dbac1879032a51873d7cebcf7e4cb2bdd0513e069440f"
 
 [[package]]
 name = "hkdf"
@@ -4053,9 +4053,9 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "jaq-core"
-version = "2.2.1"
+version = "3.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77526a72eb79412c29fd141767a6549bbfcb1cb40e00556fe16532d5e878e098"
+checksum = "723ad9253808e95daa2d10ad5b258ac4e65c07003e223e08d1d8734c2942d606"
 dependencies = [
  "dyn-clone",
  "once_cell",
@@ -4064,31 +4064,37 @@ dependencies = [
 
 [[package]]
 name = "jaq-json"
-version = "1.1.3"
+version = "2.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01dbdbd07b076e8403abac68ce7744d93e2ecd953bbc44bf77bf00e1e81172bc"
+checksum = "4be2f53207ffb1313a2d2ad819cfa8bfaa7936cb85a110eda10fd5da822cec94"
 dependencies = [
+ "bstr",
+ "bytes",
  "foldhash 0.1.5",
  "hifijson",
  "indexmap 2.14.1",
  "jaq-core",
  "jaq-std",
- "serde_json",
+ "num-bigint",
+ "num-traits",
+ "ryu",
+ "self_cell",
 ]
 
 [[package]]
 name = "jaq-std"
-version = "2.1.2"
+version = "3.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c264fe397c981705976c71f1bfe020382b9eda52ae950e57fe885e147bdd67d"
+checksum = "56b378d4f7587d332111a92608348db6d6b9b8f7cb5ee1d2bd162ec715d7c5bf"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",
- "chrono",
+ "bstr",
  "jaq-core",
+ "jiff",
  "libm",
  "log",
- "regex-lite",
+ "regex-bites",
  "urlencoding",
 ]
 
@@ -4914,7 +4920,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-agent"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "actix-codec",
  "async-pidfd",
@@ -4935,8 +4941,6 @@ dependencies = [
  "httparse",
  "hyper",
  "hyper-util",
- "jaq-core",
- "jaq-json",
  "k8s-cri",
  "libc",
  "mirrord-agent-env",
@@ -4967,7 +4971,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
- "tokio-retry",
  "tokio-rustls",
  "tokio-seqpacket",
  "tokio-stream",
@@ -4982,7 +4985,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-agent-env"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "base64 0.22.1",
  "k8s-openapi",
@@ -4995,7 +4998,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-agent-iptables"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "async-trait",
  "caps",
@@ -5011,7 +5014,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-analytics"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "assert-json-diff",
  "base64 0.22.1",
@@ -5029,7 +5032,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-auth"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "base64 0.22.1",
  "bcder",
@@ -5057,7 +5060,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-cli"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "actix-codec",
  "atomic-write-file",
@@ -5170,7 +5173,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-cluster-auth"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "aws-config",
  "aws-credential-types",
@@ -5204,7 +5207,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-command"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "tempfile",
  "tokio",
@@ -5213,7 +5216,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-config"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "base64 0.22.1",
  "bimap",
@@ -5257,7 +5260,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-config-derive"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "proc-macro2",
  "proc-macro2-diagnostics",
@@ -5267,7 +5270,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-console"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "bincode",
  "drain",
@@ -5286,7 +5289,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-debug-hold"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "libc",
  "mirrord-command",
@@ -5306,7 +5309,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-intproxy"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "actix-codec",
  "anyhow",
@@ -5363,7 +5366,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-intproxy-protocol"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "bincode",
  "bytes",
@@ -5377,12 +5380,16 @@ dependencies = [
 
 [[package]]
 name = "mirrord-jaq"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
+ "caps",
  "jaq-core",
  "jaq-json",
  "jaq-std",
- "mirrord-test-macros",
+ "libc",
+ "mirrord-runfiles",
+ "nix 0.31.3",
+ "serde",
  "serde_json",
  "thiserror 2.0.20",
  "tokio",
@@ -5390,7 +5397,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-kube"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "async-stream",
  "futures",
@@ -5419,7 +5426,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-layer"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "actix-codec",
  "apple-codesign",
@@ -5462,7 +5469,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-layer-core"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "frida-gum",
  "frida-gum-sys",
@@ -5473,7 +5480,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-layer-go"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "frida-gum",
  "libc",
@@ -5485,7 +5492,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-layer-lib"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "base64 0.22.1",
  "bincode",
@@ -5525,7 +5532,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-layer-macro"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5534,7 +5541,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-layer-tests"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "actix-codec",
  "apple-codesign",
@@ -5562,7 +5569,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-layer-win"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "libc",
  "minhook-detours-rs",
@@ -5585,7 +5592,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-macros"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "proc-macro2",
  "proc-macro2-diagnostics",
@@ -5596,7 +5603,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-mcp"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "drain",
  "dunce",
@@ -5626,11 +5633,11 @@ dependencies = [
 
 [[package]]
 name = "mirrord-nightly-polyfill"
-version = "3.297.0"
+version = "3.298.0"
 
 [[package]]
 name = "mirrord-operator"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "base64 0.22.1",
  "bincode",
@@ -5678,7 +5685,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-operator-websocket"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "base64 0.22.1",
  "bincode",
@@ -5699,7 +5706,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-progress"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "enum_dispatch",
  "indicatif",
@@ -5739,7 +5746,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-protocol-api"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "bytes",
  "futures",
@@ -5763,7 +5770,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-protocol-io"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "actix-codec",
  "bincode",
@@ -5781,7 +5788,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-remote-layer-protocol"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "bincode",
  "tracing",
@@ -5789,14 +5796,14 @@ dependencies = [
 
 [[package]]
 name = "mirrord-runfiles"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "runfiles",
 ]
 
 [[package]]
 name = "mirrord-session-monitor-client"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "bytes",
  "eventsource-stream",
@@ -5816,7 +5823,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-session-monitor-protocol"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5824,7 +5831,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-sessions-manager-client"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5863,7 +5870,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-sessions-manager-protocol"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "base64 0.22.1",
  "http 1.5.0",
@@ -5880,7 +5887,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-sip"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "apple-codesign",
  "flate2",
@@ -5911,17 +5918,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "mirrord-test-macros"
-version = "3.297.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "mirrord-test-utils"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "chrono",
  "fancy-regex 0.14.0",
@@ -5934,7 +5932,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-tests"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "fancy-regex 0.14.0",
  "futures",
@@ -5966,7 +5964,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-tls-util"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "http 1.5.0",
  "pem 3.0.6",
@@ -5984,7 +5982,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-tui"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -6021,7 +6019,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-up"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "assert-json-diff",
  "dunce",
@@ -6089,7 +6087,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-vpn"
-version = "3.297.0"
+version = "3.298.0"
 dependencies = [
  "futures",
  "ipnet",
@@ -7822,6 +7820,12 @@ dependencies = [
  "memchr",
  "regex-syntax",
 ]
+
+[[package]]
+name = "regex-bites"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6a15a2fa0bfda9361941c45550896ae87b15cc6c8c939ea350079670332e211"
 
 [[package]]
 name = "regex-lite"
