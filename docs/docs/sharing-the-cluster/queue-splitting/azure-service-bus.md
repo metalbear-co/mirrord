@@ -22,7 +22,7 @@ Azure Service Bus supports two messaging models - **Queues** (point-to-point) an
 
 **Topic/Subscription model** Here the operator splits the topic using native Service Bus subscription rules, without creating a temporary topic and without restarting the deployed application (so it works with frameworks like MassTransit that choose their own topic names). The operator adds a temporary subscription on the original topic to capture incoming messages, reads them, evaluates the [user's filter](azure-service-bus.md#setting-a-filter), and re-publishes each message to the same topic with a routing marker. Native subscription rules then deliver each copy to the right place: messages matching a user's filter go to a temporary per-session subscription that their local application reads, while everything else goes to the deployed application's own subscription, which is left untouched. When re-publishing, the operator preserves the message body, application properties, and the standard system fields (message id, correlation id, subject, content type, session id, and so on). Each additional user who starts a session on the same topic gets their own per-session subscription and filter.
 
-The re-published copies carry the `mirrord_route` application property, which the original messages don't. From mirrord operator `3.246.0`, the operator keeps the topic's other subscriptions from getting them, see [Other subscriptions on the topic](azure-service-bus.md#other-subscriptions-on-the-topic).
+The re-published copies carry the `mirrord_route` application property, which the original messages don't. From mirrord operator `3.245.0`, the operator keeps the topic's other subscriptions from getting them, see [Other subscriptions on the topic](azure-service-bus.md#other-subscriptions-on-the-topic).
 
 {% hint style="warning" %}
 A topic with duplicate detection can't be split: the re-published copies keep the original message id, so the topic would drop every one of them as a duplicate. From mirrord operator `3.241.0`, a session that splits such a topic fails at start, before the operator changes anything on the topic, with ``topic `<topic>` detects duplicate messages, so its split would drop every copy the operator sends back to it, and it can't be split``.
@@ -46,7 +46,7 @@ The diagram below shows the two-pass routing used by the Topic/Subscription mode
 
 ### Other subscriptions on the topic
 
-From mirrord operator `3.246.0`, a topic split keeps the copies it re-publishes away from the topic's other subscriptions. This is useful when other services read the same topic: they keep getting each message once while someone splits it, with nothing to set up.
+From mirrord operator `3.245.0`, a topic split keeps the copies it re-publishes away from the topic's other subscriptions. This is useful when other services read the same topic: they keep getting each message once while someone splits it, with nothing to set up.
 
 Before the split publishes its first copy, the operator adds `AND mirrord_route IS NULL` to each rule it can narrow on the topic's other subscriptions. The original messages don't carry that property, so they still match; the copies do, so they don't.
 
@@ -131,7 +131,7 @@ Service Bus gives no notice when a rule changes, so the check interval is about 
 
 #### Leaving the copies out by hand
 
-With `filterOtherSubscriptions` set to `false`, or with an operator before `3.246.0`, change each subscription's rules by hand:
+With `filterOtherSubscriptions` set to `false`, or with an operator before `3.245.0`, change each subscription's rules by hand:
 
 | Rule | Change it to |
 | --- | --- |
@@ -140,7 +140,7 @@ With `filterOtherSubscriptions` set to `false`, or with an operator before `3.24
 | correlation filter | a SQL rule with its conditions and `AND mirrord_route IS NULL` |
 
 {% hint style="warning" %}
-Downgrade the operator below `3.246.0` only when no topic split runs. An earlier operator doesn't put back the rules this one narrowed, so they stay narrowed until you set them back by hand. An earlier operator that takes over a running topic split, as during a rolling update, sends the deployed application no messages until the split ends.
+Downgrade the operator below `3.245.0` only when no topic split runs. An earlier operator doesn't put back the rules this one narrowed, so they stay narrowed until you set them back by hand. An earlier operator that takes over a running topic split, as during a rolling update, sends the deployed application no messages until the split ends.
 {% endhint %}
 
 ## Enabling Azure Service Bus Splitting in Your Cluster
