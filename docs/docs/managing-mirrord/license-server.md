@@ -289,11 +289,11 @@ The audit log records these actions:
 
 * `session_start`, `session_stop`: a mirrord session started or ended
 * `target_copied`: a session copied its target
-* `port_stolen`, `port_mirrored`, `port_released`: a session started or stopped stealing or mirroring a port
+* `port_stolen`, `port_mirrored`, `port_released`: a session started or stopped stealing or mirroring a port. Preview environments have no port entries
 * `queue_split_start`, `queue_split_stop`: a queue split started or ended
-* `db_branch_create`, `db_branch_expire`, `db_branch_fail`: a database branch was created, expired, or failed
+* `db_branch_create`, `db_branch_expire`, `db_branch_fail`: a database branch was created, expired, or failed. Kafka branches have `db_branch_create` and `db_branch_fail` only
 * `preview_create`, `preview_destroy`, `preview_fail`: a preview environment was created, destroyed, or failed
-* `policy_denial`: a mirrord policy blocked something a user asked for. A session's denials of opening the same file have one entry, and then at most one every five minutes, which counts the denials in between
+* `policy_denial`: a mirrord policy blocked something a user asked for. A session's denials of opening the same file, or of connecting to the same outgoing address, have one entry, and then at most one every five minutes, which counts the denials in between
 * `conflict_detected`: a session tried to steal a port another session holds, or lost a port it held to another user's session
 
 Each entry has:
@@ -304,9 +304,9 @@ Each entry has:
 * `machine_id`: the ID the mirrord CLI keeps for the user's machine
 * `key`: the session key, when the session has one
 * `target` and `namespace`
-* `session`: the session ID, the preview environment's key, the session that owns a queue split, or the session that created a database branch
+* `session`: the session ID, the preview environment's key, the session or preview environment that a queue split belongs to, or, for a database branch, one of the sessions that use it, which is not necessarily the one that created it
 * `cluster_id`: the cluster whose Operator recorded the entry
-* `details`: what else the action has, such as the `port`, the preview environment's `image`, or the `reason` for a failure or a policy denial. A policy denial of opening a file has its `path`, and `repeats`, the denials of that path since its previous entry. `session_stop` and `preview_destroy` have `messages`, the number of `http_requests`, `tcp_connections` (new TCP connections) and `queue_messages` routed to the session, and `session_stop` has `path_denials`, the denials of each path that no entry counted yet, with `other_path_denials` for the paths past the 64 a session counts apart
+* `details`: what else the action has, such as the `port`, the preview environment's `image`, or the `reason` for a failure or a policy denial. A queue split's or a database branch's `kinds` name its brokers or its database the way the Operator's resources do: a broker as a split session's `spec.queues[].kind` does (`sqs`, `kafka`, `rmq`, `googlePubSub`, `azureServiceBus`, `redisPubSub`, `temporal`, `bullMq`, `nats`, `natsPubSub`), and a database by the prefix of its `BranchDatabase` options field (`postgres`, `mysql`, `mariadb`, `dynamodb`, `mongodb`, `mssql`, `redis`, `spanner`, `clickhouse`, `cockroachdb`, `s3`, `turbopuffer`, `generic`). A policy denial of opening a file has its `path`, and one of an outgoing connection its `destination` (`tcp://<address>` or `udp://<address>`), with `repeats`, the denials of that path or destination since its previous entry. `session_stop` and `preview_destroy` have `messages`, the number of `http_requests`, `tcp_connections` (new TCP connections) and `queue_messages` routed to the session, and `path_denials` and `destination_denials`, the denials of each path and destination that no entry counted yet, with `other_path_denials` and `other_destination_denials` for the paths and destinations past the 64 of each that a session counts apart
 
 **Messages**
 
@@ -319,10 +319,12 @@ operator:
 
 Whether it is on or off, the `messages` of each `session_stop` and `preview_destroy` entry count what was routed to the session. Kafka messages routed by the Java client's sidecar are not counted.
 
+The Operator keeps these counts in memory, in the replica that leads, so a session that outlives a change of leader, such as an Operator restart or upgrade, counts only what was routed to it after the change. The Operator also drops the counts of a session that nothing was routed to for 12 hours, and, past 10,000 sessions, those of the session that went longest without a message. A session whose counts were dropped has no `messages` on its last entry, rather than counts that miss some.
+
 **Query params**
 
 * `from` (optional): A date time, e.g. `"2025-08-20T00:00:00Z"`, to bound the beginning of the period.
-* `to` (optional): A date time, e.g. `"2025-08-20T00:00:00Z"`, to bound the end of the period. Both bounds are inclusive.
+* `to` (optional): A date time, e.g. `"2025-08-20T00:00:00Z"`, to bound the end of the period. `from` is inclusive and `to` is exclusive, so consecutive periods never return the same entry twice.
 * `user` (optional): A Kubernetes username, a username on the user's machine, or a user ID.
 * `machine_id` (optional)
 * `key` (optional)
