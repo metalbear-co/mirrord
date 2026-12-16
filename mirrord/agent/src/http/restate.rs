@@ -58,13 +58,17 @@ pub fn is_invocation(parts: &Parts) -> bool {
 }
 
 /// The client headers of a Restate invocation, read from `body_head`, the buffered start of its
-/// body. [`None`] for a request that is not an invocation, and when that start holds no complete,
-/// readable `InputCommandMessage`.
-pub fn invocation_headers(parts: &Parts, body_head: impl Read) -> Option<Vec<String>> {
+/// body. [`None`] for a request that is not an invocation, and when the first `max_len` bytes of
+/// the body hold no complete, readable `InputCommandMessage`.
+pub fn invocation_headers(
+    parts: &Parts,
+    body_head: impl Read,
+    max_len: u64,
+) -> Option<Vec<String>> {
     if !is_invocation(parts) {
         return None;
     }
-    match InvocationPrefix::read(body_head) {
+    match InvocationPrefix::read(body_head.take(max_len)) {
         InvocationPrefix::Headers(headers) => Some(headers),
         InvocationPrefix::Incomplete | InvocationPrefix::Malformed => None,
     }
@@ -73,8 +77,9 @@ pub fn invocation_headers(parts: &Parts, body_head: impl Read) -> Option<Vec<Str
 /// How many bytes of an invocation's body hold its client headers, as far as `body`, the
 /// buffered start of the body, tells. Each message header gives its message's length, so the
 /// answer grows as the two headers arrive: the first header's end, then the second header's end,
-/// then the end of the `InputCommandMessage`. A first message of another type ends the count
-/// there, since that much shows the body is malformed. Skips the messages without copying them.
+/// then the end of the `InputCommandMessage`. A message of the wrong type ends the count at its
+/// header, since that much shows the body is malformed. Reads past the first message without
+/// keeping it.
 pub fn prefix_len(mut body: impl Read) -> u64 {
     let mut needed = 0;
     for expected in [START_MESSAGE_TYPE, INPUT_COMMAND_TYPE] {
@@ -84,23 +89,22 @@ pub fn prefix_len(mut body: impl Read) -> u64 {
             break;
         }
         let (message_type, len) = parse_header(header);
+        if message_type != expected {
+            break;
+        }
         needed += len;
-        if message_type != expected
-            || io::copy(&mut (&mut body).take(len), &mut io::sink()).is_err()
-        {
+        if io::copy(&mut (&mut body).take(len), &mut io::sink()).is_err() {
             break;
         }
     }
     needed
 }
 
-/// Logs that the start of an invocation couldn't be read, so its client headers don't reach the
-/// filters.
+/// Logs that buffering the start of an invocation, which holds its client headers, failed.
 pub fn warn_client_headers_unread(error: &impl Display) {
     tracing::warn!(
         %error,
-        "failed to read the client headers of a Restate invocation, so the filters see only the \
-         request's own headers"
+        "failed to buffer the start of a Restate invocation, which holds its client headers"
     );
 }
 
@@ -121,45 +125,54 @@ impl InvocationPrefix {
     /// Reads the start of an invocation's body. A reader that ends early gives
     /// [`InvocationPrefix::Incomplete`].
     fn read(mut body: impl Read) -> Self {
-        let Some(start) = read_message(&mut body) else {
-            return Self::Incomplete;
-        };
-        let Ok((START_MESSAGE_TYPE, _)) = start else {
-            return Self::Malformed;
-        };
-        let Some(input) = read_message(&mut body) else {
-            return Self::Incomplete;
-        };
-        let Ok((INPUT_COMMAND_TYPE, message)) = input else {
-            return Self::Malformed;
-        };
-
-        input_headers(&message).map_or(Self::Malformed, Self::Headers)
+        match read_message(&mut body, START_MESSAGE_TYPE) {
+            Message::Incomplete => return Self::Incomplete,
+            Message::Unexpected => return Self::Malformed,
+            Message::Read(_) => {}
+        }
+        match read_message(&mut body, INPUT_COMMAND_TYPE) {
+            Message::Incomplete => Self::Incomplete,
+            Message::Unexpected => Self::Malformed,
+            Message::Read(message) => {
+                input_headers(&message).map_or(Self::Malformed, Self::Headers)
+            }
+        }
     }
 }
 
-/// Reads one message with its header: [`None`] when the reader ends first, and the type
-/// with the message's bytes otherwise. A message read whole keeps the type it has; the `Err`
-/// is for a reader that fails.
-fn read_message(body: &mut impl Read) -> Option<io::Result<(u16, Vec<u8>)>> {
+/// One message of an invocation's body, as [`read_message`] finds it.
+enum Message {
+    /// The reader ends before the message does.
+    Incomplete,
+    /// The message has another type than the one expected there, or the reader fails.
+    Unexpected,
+    /// The message's bytes, without its header.
+    Read(Vec<u8>),
+}
+
+/// Reads one message with its header, which must give the `expected` type.
+fn read_message(body: &mut impl Read, expected: u16) -> Message {
     let mut header = [0; MESSAGE_HEADER_LEN];
     match body.read_exact(&mut header) {
         Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return None,
-        Err(error) => return Some(Err(error)),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Message::Incomplete,
+        Err(_) => return Message::Unexpected,
     }
     let (message_type, len) = parse_header(header);
+    if message_type != expected {
+        return Message::Unexpected;
+    }
 
     // `take` stops where the body ends, so a length the body doesn't back reads only what the
     // body has.
     let mut message = Vec::new();
-    if let Err(error) = body.take(len).read_to_end(&mut message) {
-        return Some(Err(error));
+    if body.take(len).read_to_end(&mut message).is_err() {
+        return Message::Unexpected;
     }
     if (message.len() as u64) < len {
-        return None;
+        return Message::Incomplete;
     }
-    Some(Ok((message_type, message)))
+    Message::Read(message)
 }
 
 /// The type and the length of the message that a message header starts.

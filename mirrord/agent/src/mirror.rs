@@ -360,30 +360,27 @@ fn reads_invocation_headers(filter: &HttpFilter, http: &MirroredHttp) -> bool {
 /// with the client headers of an invocation when they were read, and no body.
 async fn match_with_body(filter: HttpFilter, mut http: MirroredHttp) -> Option<MirroredHttp> {
     let invocation = reads_invocation_headers(&filter, &http);
-    if invocation {
-        match http.buffer_invocation_prefix().await {
-            Ok(()) => {
-                if let Some(headers) = http.invocation_headers() {
-                    add_invocation_headers(&mut http.request_head.parts, headers);
-                }
-            }
-            // The request failed and its stream has ended, so there is nothing to mirror.
-            Err(BufferBodyError::Conn(error)) => {
-                tracing::debug!(%error, "a Restate invocation failed before its client headers");
-                return None;
-            }
-            Err(error) => restate::warn_client_headers_unread(&error),
+    if invocation && let Err(error) = http.buffer_invocation_prefix().await {
+        // The copy of the request broke (the request failed, or the copy fell behind and lost
+        // frames), so there is nothing whole to mirror.
+        if matches!(error, BufferBodyError::Conn(_)) {
+            tracing::debug!(%error, "the copy of a Restate invocation broke before its client headers");
+            return None;
         }
+        restate::warn_client_headers_unread(&error);
     }
     if filter.needs_body()
         && let Err(error) = http.buffer_body().await
     {
         tracing::debug!(?error, "failed to buffer request body");
         // Without a body, only the headers can match, and those of any other request already
-        // failed to match on its head. A failed request has nothing left to mirror.
+        // failed to match on its head. A broken copy has nothing whole left to mirror.
         if !invocation || matches!(error, BufferBodyError::Conn(_)) {
             return None;
         }
+    }
+    if invocation && let Some(headers) = http.invocation_headers() {
+        add_invocation_headers(&mut http.request_head.parts, headers);
     }
     let (parts, body) = http.parts_and_body();
     filter.matches(parts, body).await.then_some(http)

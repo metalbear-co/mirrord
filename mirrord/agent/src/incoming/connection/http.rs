@@ -236,17 +236,20 @@ impl RedirectedHttp {
 
     /// The client headers of a Restate invocation, read from the buffered start of its body
     /// ([`Self::buffer_invocation_prefix`]). [`None`] for a request that is not an invocation, and
-    /// when that start holds no complete, readable `InputCommandMessage`.
+    /// when the first `MAX_BODY_BUFFER_SIZE` bytes hold no complete, readable
+    /// `InputCommandMessage`, whichever buffering step read them.
     pub fn invocation_headers(&self) -> Option<Vec<String>> {
         restate::invocation_headers(
             &self.request.parts,
             FramesReader::from(&*self.request.body_head),
+            *MAX_BODY_BUFFER_SIZE as u64,
         )
     }
 
     /// Buffers body frames within `MAX_BODY_BUFFER_SIZE` and `MAX_BODY_BUFFER_TIMEOUT`: the whole
     /// body, or with `prefix_len`, as many bytes as it says the buffered frames call for. It is
-    /// asked again only once that many have arrived, so each frame costs a length check.
+    /// asked again only once that many have arrived, so it reads the buffered frames a few times
+    /// per request rather than once per frame.
     async fn buffer_until(
         &mut self,
         prefix_len: Option<PrefixLen<Frame<Bytes>>>,
@@ -271,11 +274,14 @@ impl RedirectedHttp {
                     && rxd as u64 >= needed
                 {
                     needed = prefix_len(FramesReader::from(&**body_head));
+                    if needed > *MAX_BODY_BUFFER_SIZE as u64 {
+                        return Err(BufferBodyError::BodyTooBig);
+                    }
                     if rxd as u64 >= needed {
                         return Ok(BodyRead::Partly);
                     }
                 }
-                if rxd >= *MAX_BODY_BUFFER_SIZE || needed > *MAX_BODY_BUFFER_SIZE as u64 {
+                if rxd >= *MAX_BODY_BUFFER_SIZE {
                     return Err(BufferBodyError::BodyTooBig);
                 }
                 match tail.frame().await {
@@ -534,6 +540,7 @@ impl MirroredHttp {
         restate::invocation_headers(
             &self.request_head.parts,
             FramesReader::from(&*self.request_head.body_head),
+            *MAX_BODY_BUFFER_SIZE as u64,
         )
     }
 
@@ -565,11 +572,14 @@ impl MirroredHttp {
                     && rxd as u64 >= needed
                 {
                     needed = prefix_len(FramesReader::from(&**body_head));
+                    if needed > *MAX_BODY_BUFFER_SIZE as u64 {
+                        return Err(BufferBodyError::BodyTooBig);
+                    }
                     if rxd as u64 >= needed {
                         return Ok(BodyRead::Partly);
                     }
                 }
-                if rxd >= *MAX_BODY_BUFFER_SIZE || needed > *MAX_BODY_BUFFER_SIZE as u64 {
+                if rxd >= *MAX_BODY_BUFFER_SIZE {
                     return Err(BufferBodyError::BodyTooBig);
                 }
                 match stream.next().await {
