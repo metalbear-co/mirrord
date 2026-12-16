@@ -89,7 +89,9 @@ use crate::{
         NewOperatorFeature, OPERATOR_STATUS_NAME, SessionCrd, SessionShare, TargetCrd,
         copy_target::{CopyTargetCrd, CopyTargetPhase, CopyTargetSpec},
         db_branching::{
-            branch_database::{BranchDatabase, BranchDatabaseSpec, DatabaseDialect, DialectConfig},
+            branch_database::{
+                BranchDatabase, BranchDatabaseSpec, BranchOwner, DatabaseDialect, DialectConfig,
+            },
             mongodb::MongodbBranchDatabase,
             mysql::MysqlBranchDatabase,
             pg::PgBranchDatabase,
@@ -144,6 +146,24 @@ static MACHINE_ID: OnceLock<Uuid> = OnceLock::new();
 /// telemetry sends on.
 pub fn set_machine_id(machine_id: Uuid) {
     let _ = MACHINE_ID.set(machine_id);
+}
+
+/// `raw` with what a header value can't hold removed: every character outside ASCII, and the
+/// whitespace around it.
+fn header_text(raw: &str) -> String {
+    raw.replace(|c: char| !c.is_ascii(), "").trim().to_owned()
+}
+
+/// Who creates the branches of the session of `key`, as this CLI says: the same user name,
+/// hostname and machine ID it sends with every operator request.
+fn branch_owner(key: &str) -> BranchOwner {
+    let UserIdentity { name, hostname } = UserIdentity::load();
+    BranchOwner {
+        username: header_text(&name),
+        hostname: header_text(&hostname),
+        machine_id: MACHINE_ID.get().map(Uuid::to_string),
+        key: key.to_owned(),
+    }
 }
 
 /// Builds a client from `config` with the layers mirrord's operator clients carry: a request
@@ -1622,6 +1642,10 @@ where
                 &split_config.branch_ids,
                 &subtask,
             )?;
+            let owner = branch_owner(layer_config.key.as_str());
+            for params in create_params.values_mut() {
+                params.spec.owner = Some(owner.clone());
+            }
 
             // For each branch that had literal `value` fields in its config,
             // create a K8s Secret and replace the CRD connection entries with
@@ -2155,11 +2179,7 @@ where
             (CLIENT_HOSTNAME_HEADER, hostname),
         ];
         for (name, raw_value) in headers {
-            // Replace non-ascii (not supported in headers) chars and trim.
-            let cleaned = raw_value
-                .replace(|c: char| !c.is_ascii(), "")
-                .trim()
-                .to_owned();
+            let cleaned = header_text(&raw_value);
             let value = HeaderValue::from_str(&cleaned);
             match value {
                 Ok(value) => client_config

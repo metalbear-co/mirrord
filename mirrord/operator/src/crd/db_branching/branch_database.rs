@@ -122,6 +122,30 @@ pub struct BranchDatabaseSpec {
     /// When unset, everything runs in the branch resource's namespace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dedicated_namespace_key: Option<String>,
+    /// Who created the branch, as the mirrord CLI that created it says, which the operator's
+    /// audit log names on the branch's entries. Unset on branches of CLIs older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<BranchOwner>,
+}
+
+/// Who created a [`BranchDatabase`], as the mirrord CLI that created it says.
+///
+/// The CLI creates the branch itself, so this is its own claim, unlike a session's owner, which
+/// the operator takes from the requests the session makes. It names only what the CLI knows
+/// about itself, sent the same way it sends them with every operator request: not the user's
+/// Kubernetes username or user ID, which the operator derives from the user's credentials.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchOwner {
+    /// Name of the user that ran the CLI, on their machine.
+    pub username: String,
+    /// Hostname of the machine that ran the CLI.
+    pub hostname: String,
+    /// The ID the CLI keeps for the machine that ran it, unset when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
+    /// The key of the session that created the branch.
+    pub key: String,
 }
 
 /// Prefix of every namespace the operator creates for a session key.
@@ -1814,6 +1838,7 @@ mod tests {
             generic_options: None,
             migrations: None,
             dedicated_namespace_key: None,
+            owner: None,
         };
 
         assert!(spec("sslmode").dialect().is_ok());

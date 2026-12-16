@@ -304,8 +304,10 @@ Each entry has:
 * `machine_id`: the ID the mirrord CLI keeps for the user's machine
 * `key`: the session key, when the session has one
 * `target` and `namespace`
-* `session`: the session ID, the preview environment's key, the session or preview environment that a queue split belongs to, or, for a database branch, one of the sessions that use it, which is not necessarily the one that created it
+* `session`: the session ID, the preview environment's key, the session or preview environment that a queue split belongs to, or, for a database branch, one of the sessions that use it, which is not necessarily the one that created it. A queue message routed through a copy target's split names the session connected to the copy target, which can be a later session than the one that created it, and no session while several are connected
 * `cluster_id`: the cluster whose Operator recorded the entry
+
+A database branch's entries name who created it as the mirrord CLI that created it says: the username and hostname of the user's machine, the machine ID and the session key, with no Kubernetes username or user ID. Since the CLI creates the branch itself, this is the CLI's own claim rather than what the Operator authenticated. Branches created by mirrord CLIs older than **3.298.0** carry no such claim, and their entries name a session that uses the branch instead.
 * `details`: what else the action has, such as the `port`, the preview environment's `image`, or the `reason` for a failure or a policy denial. A queue split's or a database branch's `kinds` name its brokers or its database the way the Operator's resources do: a broker as a split session's `spec.queues[].kind` does (`sqs`, `kafka`, `rmq`, `googlePubSub`, `azureServiceBus`, `redisPubSub`, `temporal`, `bullMq`, `nats`, `natsPubSub`), and a database by the prefix of its `BranchDatabase` options field (`postgres`, `mysql`, `mariadb`, `dynamodb`, `mongodb`, `mssql`, `redis`, `spanner`, `clickhouse`, `cockroachdb`, `s3`, `turbopuffer`, `generic`). A policy denial of opening a file has its `path`, and one of an outgoing connection its `destination` (`tcp://<address>` or `udp://<address>`), with `repeats`, the denials of that path or destination since its previous entry. `session_stop` and `preview_destroy` have `messages`, the number of `http_requests`, `tcp_connections` (new TCP connections) and `queue_messages` routed to the session, and `path_denials` and `destination_denials`, the denials of each path and destination that no entry counted yet, with `other_path_denials` and `other_destination_denials` for the paths and destinations past the 64 of each that a session counts apart
 
 **Messages**
@@ -319,12 +321,12 @@ operator:
 
 Whether it is on or off, the `messages` of each `session_stop` and `preview_destroy` entry count what was routed to the session. Kafka messages routed by the Java client's sidecar are not counted.
 
-The Operator keeps these counts in memory, in the replica that leads, so a session that outlives a change of leader, such as an Operator restart or upgrade, counts only what was routed to it after the change. The Operator also drops the counts of a session that nothing was routed to for 12 hours, and, past 10,000 sessions, those of the session that went longest without a message. A session whose counts were dropped has no `messages` on its last entry, rather than counts that miss some.
+The Operator keeps these counts in memory, in the replica that leads, so a session that outlives a change of leader, such as an Operator restart or upgrade, counts only what was routed to it after the change. The Operator also drops the counts of a session that nothing was routed to for 12 hours, and, past 10,000 sessions, those of the session that went longest without a message. The Operator also drops the counts of the sessions that queue messages were routed to when it falls too far behind recording them to record them all. A session whose counts were dropped has no `messages` on its last entry, rather than counts that miss some.
 
 **Query params**
 
 * `from` (optional): A date time, e.g. `"2025-08-20T00:00:00Z"`, to bound the beginning of the period.
-* `to` (optional): A date time, e.g. `"2025-08-20T00:00:00Z"`, to bound the end of the period. `from` is inclusive and `to` is exclusive, so consecutive periods never return the same entry twice.
+* `to` (optional): A date time, e.g. `"2025-08-20T00:00:00Z"`, to bound the end of the period. `from` is inclusive and `to` is exclusive, so consecutive periods never return the same entry twice. A license server on SQLite stores timestamps to the second, so a bound within a second returns the entries of that whole second: a period whose bounds are whole seconds returns the same entries on SQLite and on PostgreSQL.
 * `user` (optional): A Kubernetes username, a username on the user's machine, or a user ID.
 * `machine_id` (optional)
 * `key` (optional)

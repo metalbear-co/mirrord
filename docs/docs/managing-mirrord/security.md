@@ -172,6 +172,8 @@ On the Enterprise plan, Operators connected to a self-hosted [License Server](li
 
 On the Team and Enterprise plans without a License Server, organizations with identity sharing enabled have the same audit log kept at app.metalbear.com, for 30 days on the Team plan and for one year on the Enterprise plan. On the Enterprise plan, turning off telemetry also turns it off. Without identity sharing, the Operator keeps no audit log and sends none of it to MetalBear.
 
+Only the organization's admins can read the audit log kept at app.metalbear.com. The dashboard has no view of it yet: an admin signed in to app.metalbear.com reads it from `https://app.metalbear.com/dashboard/api/v1/reports/audit`, and the messages from `https://app.metalbear.com/dashboard/api/v1/reports/audit/messages`, which take the same query parameters as the [License Server's](license-server.md#getting-the-audit-log-from-the-license-server).
+
 ## Can mirrord run air-gapped?
 
 Yes, on the Enterprise plan. The Operator gets its license from a certificate file or from your own [License Server](license-server.md), and you can turn off usage telemetry. See [Air-gapped Clusters](air-gapped.md).
@@ -234,7 +236,7 @@ Identity sharing is an organization-level setting. An organization admin chooses
 
 These are what the usage dashboard at app.metalbear.com uses to show usernames and service names instead of hashes. Anonymized metrics go to `analytics.metalbear.com`; events that carry identity go to `app.metalbear.com`.
 
-On the Team and Enterprise plans, the Operator also sends its [audit log](#audit-log) to `app.metalbear.com`, never to `analytics.metalbear.com`. Each entry carries the Kubernetes username, the username on the client machine, the user ID, the machine ID the mirrord CLI keeps, the session key, the target and its namespace, and the session ID.
+On the Team and Enterprise plans, the Operator also sends its [audit log](#audit-log) to `app.metalbear.com`, never to `analytics.metalbear.com`. Each entry carries the Kubernetes username, the username on the client machine, the user ID, the machine ID the mirrord CLI keeps, the session key, the target and its namespace, and the session ID. With `operator.auditMessages` set to `true` in the Operator's Helm values, it also sends an entry for each message it routes to a session: the method and path of each HTTP request, the port of each TCP connection, and the queue of each queue message, with the same fields naming the user.
 
 Identity is not sent when:
 

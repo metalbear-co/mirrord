@@ -2433,6 +2433,7 @@ impl UnifiedBranchParams {
             generic_options: None,
             migrations,
             dedicated_namespace_key: None,
+            owner: None,
         };
         let labels = BTreeMap::from([(labels::MIRRORD_BRANCH_ID_LABEL.to_owned(), id.to_owned())]);
         Self {
@@ -2479,6 +2480,7 @@ impl UnifiedBranchParams {
             generic_options: None,
             migrations,
             dedicated_namespace_key: None,
+            owner: None,
             cockroachdb_options: None,
             s3_options: None,
             turbopuffer_options: None,
@@ -2531,6 +2533,7 @@ impl UnifiedBranchParams {
             generic_options: None,
             migrations,
             dedicated_namespace_key: None,
+            owner: None,
         };
         let labels = BTreeMap::from([(labels::MIRRORD_BRANCH_ID_LABEL.to_owned(), id.to_owned())]);
         Self {
@@ -2578,6 +2581,7 @@ impl UnifiedBranchParams {
             generic_options: None,
             migrations: None,
             dedicated_namespace_key: None,
+            owner: None,
         };
         let labels = BTreeMap::from([(labels::MIRRORD_BRANCH_ID_LABEL.to_owned(), id.to_owned())]);
         Self {
@@ -2627,6 +2631,7 @@ impl UnifiedBranchParams {
             generic_options: None,
             migrations,
             dedicated_namespace_key: None,
+            owner: None,
         };
         let labels = BTreeMap::from([(labels::MIRRORD_BRANCH_ID_LABEL.to_owned(), id.to_owned())]);
         Self {
@@ -2674,6 +2679,7 @@ impl UnifiedBranchParams {
             generic_options: None,
             migrations,
             dedicated_namespace_key: None,
+            owner: None,
         };
         let labels = BTreeMap::from([(labels::MIRRORD_BRANCH_ID_LABEL.to_owned(), id.to_owned())]);
         Self {
@@ -2722,6 +2728,7 @@ impl UnifiedBranchParams {
             spanner_options: None,
             migrations,
             dedicated_namespace_key: None,
+            owner: None,
         };
         let labels = BTreeMap::from([(labels::MIRRORD_BRANCH_ID_LABEL.to_owned(), id.to_owned())]);
         Self {
@@ -2766,6 +2773,7 @@ impl UnifiedBranchParams {
             turbopuffer_options: None,
             migrations: None,
             dedicated_namespace_key: None,
+            owner: None,
             spanner_options: None,
             generic_options: None,
         };
@@ -2815,6 +2823,7 @@ impl UnifiedBranchParams {
             profile: config.base.profile.clone(),
             migrations,
             dedicated_namespace_key: None,
+            owner: None,
         };
         let labels = BTreeMap::from([(labels::MIRRORD_BRANCH_ID_LABEL.to_owned(), id.to_owned())]);
         Self {
@@ -2870,6 +2879,7 @@ impl UnifiedBranchParams {
             }),
             migrations: None,
             dedicated_namespace_key: None,
+            owner: None,
         };
         let labels = BTreeMap::from([(labels::MIRRORD_BRANCH_ID_LABEL.to_owned(), id.to_owned())]);
         Self {
@@ -2955,6 +2965,7 @@ impl UnifiedBranchParams {
             }),
             migrations: None,
             dedicated_namespace_key: None,
+            owner: None,
         };
         let labels = BTreeMap::from([(labels::MIRRORD_BRANCH_ID_LABEL.to_owned(), id.to_owned())]);
         Self {
@@ -3008,6 +3019,7 @@ impl UnifiedBranchParams {
             generic_options: None,
             migrations: None,
             dedicated_namespace_key: None,
+            owner: None,
         };
         let labels = BTreeMap::from([(labels::MIRRORD_BRANCH_ID_LABEL.to_owned(), id.to_owned())]);
         Self {
@@ -3061,6 +3073,7 @@ impl UnifiedBranchParams {
             generic_options: None,
             migrations: None,
             dedicated_namespace_key: None,
+            owner: None,
         };
         let labels = BTreeMap::from([(labels::MIRRORD_BRANCH_ID_LABEL.to_owned(), id.to_owned())]);
         Self {
