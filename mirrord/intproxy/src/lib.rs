@@ -1072,6 +1072,7 @@ mod test {
     use mirrord_analytics::NullReporter;
     #[cfg(unix)]
     use mirrord_command::resolve_command;
+    use mirrord_command::resolve_tokio_command;
     use mirrord_config::{
         LayerFileConfig, config::MirrordConfig, experimental::ExperimentalFileConfig,
     };
@@ -1280,9 +1281,32 @@ mod test {
 
         proxy_handle.await.unwrap().unwrap();
     }
+    /// Spawns a process for a test to register as its layer.
+    ///
+    /// When the [`IntProxy`] fails, it terminates every registered process, so a test that makes
+    /// it fail must register a process it owns, not a made-up pid that may belong to another
+    /// process on the machine.
+    fn spawn_layer_process() -> tokio::process::Child {
+        #[cfg(unix)]
+        let mut command = resolve_tokio_command("sleep");
+        #[cfg(unix)]
+        command.arg("60");
+        #[cfg(windows)]
+        let mut command = resolve_tokio_command("ping");
+        #[cfg(windows)]
+        command.args(["-n", "60", "127.0.0.1"]);
+
+        command
+            .stdout(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    }
+
     /// Verifies that [`IntProxy`] goes in failover state when a runtime error happens
     #[tokio::test]
     async fn switch_to_failover() {
+        let layer_process = spawn_layer_process();
         let listener = TcpListener::bind("127.0.0.1:0".parse::<SocketAddr>().unwrap())
             .await
             .unwrap();
@@ -1325,8 +1349,8 @@ mod test {
                 message_id: 0,
                 inner: LayerToProxyMessage::NewSession(NewSessionRequest {
                     process_info: ProcessInfo {
-                        pid: 1337,
-                        parent_pid: 1336,
+                        pid: i32::try_from(layer_process.id().unwrap()).unwrap(),
+                        parent_pid: i32::try_from(std::process::id()).unwrap(),
                         name: "hello there".into(),
                         cmdline: vec!["hello there".into()],
                         loaded: true,
@@ -1386,6 +1410,7 @@ mod test {
     /// layer waits for the answer to a close, so a close left unanswered blocks the application.
     #[tokio::test]
     async fn failover_answers_closes() {
+        let layer_process = spawn_layer_process();
         let listener = TcpListener::bind("127.0.0.1:0".parse::<SocketAddr>().unwrap())
             .await
             .unwrap();
@@ -1428,8 +1453,8 @@ mod test {
                 message_id: 0,
                 inner: LayerToProxyMessage::NewSession(NewSessionRequest {
                     process_info: ProcessInfo {
-                        pid: 1337,
-                        parent_pid: 1336,
+                        pid: i32::try_from(layer_process.id().unwrap()).unwrap(),
+                        parent_pid: i32::try_from(std::process::id()).unwrap(),
                         name: "hello there".into(),
                         cmdline: vec!["hello there".into()],
                         loaded: true,
