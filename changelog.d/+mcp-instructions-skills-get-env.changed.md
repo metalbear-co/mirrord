@@ -1,0 +1,1 @@
+`mirrord mcp` tells the agent to follow the skills it serves, which match the installed mirrord version, over any other copy of the mirrord skills, and to leave a `get_env` reference that fails to render in the server's environment as it is and tell the user.

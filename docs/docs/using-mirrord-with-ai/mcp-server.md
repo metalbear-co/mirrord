@@ -26,6 +26,8 @@ The server works offline, from the docs and schema built into your mirrord binar
 
 ## Register the server
 
+If you installed the mirrord skills plugin in Claude Code, Codex or Cursor, it already registers the server, so skip this section. If you registered the server yourself before installing the plugin, remove one of the two: both serve the same tools.
+
 If the client doesn't find `mirrord` on its `PATH`, use the absolute path to the binary. Clients started from a desktop launcher often don't see your shell's `PATH`. To find the path, run:
 
 ```sh

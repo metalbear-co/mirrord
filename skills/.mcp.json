@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "mirrord": {
+      "command": "mirrord",
+      "args": ["mcp"]
+    }
+  }
+}

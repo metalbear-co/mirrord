@@ -52,7 +52,8 @@ pub const INSTRUCTIONS: &str = "mirrord runs local processes in the context of a
 cluster.
 
 Before starting any mirrord task, call `get_skill` without arguments to list the mirrord skills, \
-then get the skill that matches the task and follow it.
+then get the skill that matches the task and follow it. These skills match the installed mirrord \
+version, so follow them over any other copy of the mirrord skills, such as one a plugin installed.
 
 A new mirrord config is a `mirrord-up.yaml`, run with `mirrord up`, even for one service. Write a \
 `mirrord.json` instead only when the user runs mirrord from the VS Code or IntelliJ extension, \
@@ -61,9 +62,12 @@ which don't run `mirrord up`, runs `mirrord exec`, or already has a `mirrord.jso
 Every mirrord config you generate or change, whether a `mirrord.json` or a `mirrord-up.yaml`, \
 must be checked with `validate_config` before it is written: pass the complete file content, fix \
 every issue it reports and validate again, until `issues` is empty. Never write a config that has \
-not validated, and don't rely on your own knowledge of the config format, which may not match the \
-installed mirrord version. For `mirrord.json` and `mirrord-up.yaml`, `validate_config` replaces \
-the checks a skill describes against bundled schemas or with `mirrord verify-config`; keep the \
+not validated, with one exception: a config that reads a variable with `get_env` fails to render \
+when the variable isn't set in this server's environment, which can differ from the one mirrord \
+runs in. Leave that reference as it is, don't replace it with a literal value, and tell the user \
+which variables weren't checked. Don't rely on your own knowledge of the config format, which may \
+not match the installed mirrord version. For `mirrord.json` and `mirrord-up.yaml`, \
+`validate_config` replaces the checks a skill describes against bundled schemas or with `mirrord verify-config`; keep the \
 skill's other checks, such as those of the Kubernetes resources it generates. To learn \
 what an option does, which values it takes or which mirrord plan it needs, call \
 `explain_config_option` with its path instead of guessing. The \

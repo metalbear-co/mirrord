@@ -69,7 +69,13 @@ mirrord up init -o path/to/mirrord-up.yaml
 
 **Step 2:** Or write / edit `mirrord-up.yaml` by hand using only fields from the official docs (below).
 
-**Step 3:** Run from the directory that contains the file (or pass `-f`):
+**Step 3:** Validate the file before you write it, and an edited file before you save it. If the mirrord MCP server is connected, call its `validate_config` tool with the complete file content, the absolute path of the directory the user runs `mirrord up` from as `directory`, and, when the file's templates use `{{ key }}`, the session key as `key`: the `--key` they pass, otherwise their username. Fix every issue it reports and validate again until `issues` is empty. The one exception is a file that reads a variable with `get_env`: it fails to render when the variable isn't set in the server's environment, which can differ from the shell that runs `mirrord up`. Leave the reference as it is, don't ask for the value or replace it with a literal, and tell the user which variables weren't checked.
+
+An empty `issues` list means the file is valid, not that `mirrord up` will start: the tool doesn't check that each `run.directory` exists, which workload an inferred target resolves to, or the mode `--mode` sets, so those problems still show up at launch.
+
+Without the server, write the file and run `mirrord up list` (mirrord 3.282.0 or later) from the same directory, with `-f` for another file and the same `--key` the run uses. It loads the file and reports YAML and template errors without starting any service. Report only whether it succeeded and the error if it failed, not the services it prints, which can include rendered values. Then tell the user the file is only partly validated, and that the [mirrord MCP server](https://metalbear.com/mirrord/docs/using-mirrord-with-ai/mcp-server) checks it against the schema of the mirrord version they run.
+
+**Step 4:** Run from the directory that contains the file (or pass `-f`):
 
 ```bash
 mirrord up
