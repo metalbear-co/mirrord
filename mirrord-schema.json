@@ -231,7 +231,7 @@
     },
     "skip_processes": {
       "title": "skip_processes {#root-skip_processes}",
-      "description": "Allows mirrord to skip unwanted processes.\n\nUseful when process A spawns process B, and the user wants mirrord to operate only on\nprocess B.\nAccepts a single value, or an array of values.\n\n```json\n{\n \"skip_processes\": [\"bash\", \"node\"]\n}\n```",
+      "description": "Allows mirrord to skip unwanted processes.\n\nUseful when process A spawns process B, and the user wants mirrord to operate only on\nprocess B.\nAccepts a single value, or an array of values.\n\n```json\n{\n \"skip_processes\": [\"bash\", \"node\"]\n}\n```\n\nOn Windows, mirrord doesn't load into a skipped process at all, so the processes it\nstarts run without mirrord too. Names match case-insensitively, with or without the\n`.exe` extension. When unset, Windows defaults to `[\"chrome.exe\"]`, because Chrome's\nsandbox doesn't start with mirrord loaded. Set it to `[]` to skip nothing.",
       "anyOf": [
         {
           "$ref": "#/$defs/VecOrSingle"

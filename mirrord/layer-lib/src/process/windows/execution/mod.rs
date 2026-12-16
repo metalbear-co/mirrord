@@ -61,6 +61,7 @@ use winapi::{
 use super::{
     environment::WindowsEnv,
     injection::{InjectionMethod, MIRRORD_INJECTION_METHOD_ENV},
+    skip,
     sync::{InitWaitOutcome, ParentInitEvents},
 };
 use crate::{
@@ -711,6 +712,7 @@ impl LayerManagedProcess {
         let mut env_storage = environment.to_block();
         let environment_ptr = env_storage.as_mut_ptr() as LPVOID;
         let reporting = StartupReporting::from_environment(&environment);
+        let skip_processes = skip::skip_processes_for(&environment);
         let debugger_setting = environment
             .get(MIRRORD_LAYER_WAIT_FOR_DEBUGGER)
             .map(str::to_owned);
@@ -753,6 +755,39 @@ impl LayerManagedProcess {
                     tracing::warn!(%error, "failed to bind child process to a kill-on-close job");
                 }
             }
+        }
+
+        // Matched against the image that was actually created, rather than the caller's
+        // arguments: the application name may be missing, and the command line names the program
+        // the way a search of `PATH` resolves it.
+        if let Some(image) =
+            mirrord_utils_win::process::process_image_name(managed_process.process_handle())
+            && skip::is_skipped(&skip_processes, &image)
+        {
+            tracing::info!(
+                child_pid = process_info.dwProcessId,
+                image,
+                ?skip_processes,
+                "skip_processes names this program, so it runs without mirrord"
+            );
+            if held {
+                tracing::warn!(
+                    image,
+                    "a program skipped by skip_processes is not held for a debugger"
+                );
+            }
+            if let Some(mut progress) = progress {
+                progress.success(Some("process skipped, running without mirrord"));
+            }
+            if !caller_suspended {
+                managed_process
+                    .resume_main_thread()
+                    .map_err(|error| LaunchError {
+                        error,
+                        created: true,
+                    })?;
+            }
+            return Ok(managed_process);
         }
 
         // Matched against the image that was actually created, the way the child's layer matches

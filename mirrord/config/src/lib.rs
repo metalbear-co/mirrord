@@ -420,6 +420,11 @@ pub struct LayerConfig {
     ///  "skip_processes": ["bash", "node"]
     /// }
     /// ```
+    ///
+    /// On Windows, mirrord doesn't load into a skipped process at all, so the processes it
+    /// starts run without mirrord too. Names match case-insensitively, with or without the
+    /// `.exe` extension. When unset, Windows defaults to `["chrome.exe"]`, because Chrome's
+    /// sandbox doesn't start with mirrord loaded. Set it to `[]` to skip nothing.
     #[config(env = "MIRRORD_SKIP_PROCESSES", plan = Oss)]
     pub skip_processes: Option<VecOrSingle<String>>,
 
