@@ -18,11 +18,12 @@
 //! `dev/restate/service/protocol.proto` of the same repository.
 
 use std::{
-    fmt::Display,
+    error::Error,
     io::{self, Read},
 };
 
 use http::{Method, header::CONTENT_TYPE, request::Parts};
+use mirrord_nightly_polyfill::error::Report;
 
 /// Start of the `content-type` of every invocation request, followed by the protocol version,
 /// like `application/vnd.restate.invocation.v6`.
@@ -101,9 +102,9 @@ pub fn prefix_len(mut body: impl Read) -> u64 {
 }
 
 /// Logs that buffering the start of an invocation, which holds its client headers, failed.
-pub fn warn_client_headers_unread(error: &impl Display) {
+pub fn warn_client_headers_unread(error: &impl Error) {
     tracing::warn!(
-        %error,
+        error = %Report::new(error),
         "failed to buffer the start of a Restate invocation, which holds its client headers"
     );
 }
@@ -140,7 +141,7 @@ impl InvocationPrefix {
     }
 }
 
-/// One message of an invocation's body, as [`read_message`] finds it.
+/// One message of an invocation's body, as `read_message` finds it.
 enum Message {
     /// The reader ends before the message does.
     Incomplete,

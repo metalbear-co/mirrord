@@ -364,7 +364,10 @@ async fn match_with_body(filter: HttpFilter, mut http: MirroredHttp) -> Option<M
         // The copy of the request broke (the request failed, or the copy fell behind and lost
         // frames), so there is nothing whole to mirror.
         if matches!(error, BufferBodyError::Conn(_)) {
-            tracing::debug!(%error, "the copy of a Restate invocation broke before its client headers");
+            tracing::debug!(
+                error = %Report::new(&error),
+                "the copy of a Restate invocation broke before its client headers"
+            );
             return None;
         }
         restate::warn_client_headers_unread(&error);
