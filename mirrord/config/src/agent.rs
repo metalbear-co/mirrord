@@ -490,7 +490,7 @@ pub struct AgentConfig {
     /// the client headers that header filters match. HTTP body filters
     /// will not match any requests with bodies larger than this, and
     /// header filters see no client headers of an invocation whose
-    /// start is larger.
+    /// start is not complete by the time this much is buffered.
     #[config(default = 65535)]
     pub max_body_buffer_size: u32,
 

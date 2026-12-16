@@ -627,7 +627,7 @@
         },
         "max_body_buffer_size": {
           "title": "agent.max_body_buffer_size {#agent-max_body_buffer_size}",
-          "description": "Maximum size, in bytes, of HTTP request body buffers. Used for\ntemporarily storing bodies of incoming HTTP requests to run\nbody filters, and the start of Restate invocations, which holds\nthe client headers that header filters match. HTTP body filters\nwill not match any requests with bodies larger than this, and\nheader filters see no client headers of an invocation whose\nstart is larger.",
+          "description": "Maximum size, in bytes, of HTTP request body buffers. Used for\ntemporarily storing bodies of incoming HTTP requests to run\nbody filters, and the start of Restate invocations, which holds\nthe client headers that header filters match. HTTP body filters\nwill not match any requests with bodies larger than this, and\nheader filters see no client headers of an invocation whose\nstart is not complete by the time this much is buffered.",
           "type": [
             "integer",
             "null"
