@@ -1167,6 +1167,14 @@ pub enum NewOperatorFeature {
     /// the preview's pod runs on the Default cluster only.
     PreviewCodeSyncReplicas,
 
+    /// This operator records who creates a branch database through its `branchdatabases` route
+    /// ([`db_branching::branch_database::branch_databases_api_path`]) in the branch's
+    /// `spec.owner`, from the identity the request was authenticated with, for a kubeconfig user
+    /// as for an SSO one. The CLI then creates its branches through the route, so that the
+    /// operator's audit log names their creator, and straight through the Kubernetes API
+    /// otherwise.
+    DbBranchOwner,
+
     /// This variant is what a client sees when the operator includes a feature the client is not
     /// yet aware of, because it was introduced in a version newer than the client's.
     #[schemars(skip)]
@@ -1267,6 +1275,7 @@ impl NewOperatorFeature {
             | Self::ProfileRoutes
             | Self::NamespaceRoutes
             | Self::DbBranchRoutes
+            | Self::DbBranchOwner
             | Self::Unknown => None,
         }
     }
@@ -1341,6 +1350,7 @@ impl Display for NewOperatorFeature {
             NewOperatorFeature::ProfileRoutes => "mirrord profiles served by the operator API",
             NewOperatorFeature::NamespaceRoutes => "namespace listing served by the operator API",
             NewOperatorFeature::DbBranchRoutes => "database branches served by the operator API",
+            NewOperatorFeature::DbBranchOwner => "database branch owners recorded by the operator",
             NewOperatorFeature::PreviewAutoQueueSplitting => {
                 "default queue splitting in preview environments"
             }
@@ -1510,6 +1520,7 @@ impl NewOperatorFeature {
             | NewOperatorFeature::ProfileRoutes
             | NewOperatorFeature::NamespaceRoutes
             | NewOperatorFeature::DbBranchRoutes
+            | NewOperatorFeature::DbBranchOwner
             | NewOperatorFeature::CopyTarget
             | NewOperatorFeature::CopyTargetExcludeContainers
             | NewOperatorFeature::SessionManagement

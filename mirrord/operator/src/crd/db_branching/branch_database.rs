@@ -24,7 +24,10 @@ pub use super::core::{
     BranchDatabasePhase, BranchDatabaseStatus, ConnectionSource, ConnectionSourceKind, SessionInfo,
 };
 use super::core::{ExtraParamSet, IamAuthConfig};
-use crate::crd::{MirrordOperatorCrd, session::KubeResourceTarget};
+use crate::crd::{
+    MirrordOperatorCrd,
+    session::{KubeResourceTarget, SessionOwner},
+};
 
 #[derive(CustomResource, Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[kube(
@@ -122,31 +125,41 @@ pub struct BranchDatabaseSpec {
     /// When unset, everything runs in the branch resource's namespace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dedicated_namespace_key: Option<String>,
-    /// Who created the branch, as the mirrord CLI that created it says, which the operator's
-    /// audit log names on the branch's entries. Unset on branches of CLIs older than the field.
+    /// Who created the branch, as the operator authenticated them, which the operator's audit
+    /// log names on the branch's entries. An operator that advertises
+    /// [`crate::crd::NewOperatorFeature::DbBranchOwner`] records it on a create through its
+    /// `branchdatabases` route ([`branch_databases_api_path`]), replacing whatever owner the
+    /// request carried. A branch created straight through the Kubernetes API keeps whatever its
+    /// creator wrote here, which is nothing for the mirrord CLI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<BranchOwner>,
 }
 
-/// Who created a [`BranchDatabase`], as the mirrord CLI that created it says.
-///
-/// The CLI creates the branch itself, so this is its own claim, unlike a session's owner, which
-/// the operator takes from the requests the session makes. It names only what the CLI knows
-/// about itself, sent the same way it sends them with every operator request: not the user's
-/// Kubernetes username or user ID, which the operator derives from the user's credentials.
+/// Who created a [`BranchDatabase`], as the operator's `branchdatabases` route saw the create:
+/// the identity the operator records as the owner of the user's sessions, with the machine ID
+/// and the session key the request named.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchOwner {
-    /// Name of the user that ran the CLI, on their machine.
-    pub username: String,
-    /// Hostname of the machine that ran the CLI.
-    pub hostname: String,
-    /// The ID the CLI keeps for the machine that ran it, unset when it has none.
+    /// The user, as the operator names the owner of their sessions: the Kubernetes username the
+    /// request was authenticated as, the user ID the license counts them by, and the username
+    /// and hostname of their machine that the CLI sends with every request.
+    #[serde(flatten)]
+    pub user: SessionOwner,
+    /// The ID the CLI keeps for the user's machine, from the request's
+    /// [`crate::types::MIRRORD_MACHINE_ID_HEADER`]. Unset when the request carried none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_id: Option<String>,
-    /// The key of the session that created the branch.
-    pub key: String,
+    /// The key of the session that created the branch, from the branch's
+    /// [`BRANCH_SESSION_KEY_ANNOTATION`]. Unset when the branch carried none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
+
+/// Annotation carrying the key of the session whose CLI created a branch, which the operator's
+/// `branchdatabases` route records in [`BranchOwner::key`]. A key is any string the user typed,
+/// so it travels in an annotation, whose value may be anything, rather than in a label.
+pub const BRANCH_SESSION_KEY_ANNOTATION: &str = "mirrord.metalbear.co/session-key";
 
 /// Prefix of every namespace the operator creates for a session key.
 pub const DEDICATED_NAMESPACE_PREFIX: &str = "mirrord-";

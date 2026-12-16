@@ -1,11 +1,12 @@
 //! The client the CLI manages `PreviewSession`s with.
 //!
 //! An operator that advertises `PreviewSessionRoutes` serves the sessions under its own API group
-//! (see [`PREVIEW_SESSIONS_ROUTE_GROUP_VERSION`]). The CLI keeps its typed `Api<PreviewSession>`
-//! calls (list, get, create, delete, watch) and hands them a client whose requests for the
-//! resource go to that route instead: [`routed_through_operator`] rewrites only the path, so the
-//! query string, the body, the watch stream and every response stay what the Kubernetes API
-//! would send.
+//! (see [`crate::crd::preview::PREVIEW_SESSIONS_ROUTE_GROUP_VERSION`]). The CLI keeps its typed
+//! `Api<PreviewSession>` calls (list, get, create, delete, watch) and hands them a client whose
+//! requests for the resource go to that route instead: [`routed_through_operator`] rewrites only
+//! the path, so the query string, the body, the watch stream and every response stay what the
+//! Kubernetes API would send. [`rerouted`] does the same for another resource the operator serves
+//! a route for, such as branch databases.
 
 use std::{
     future::Future,
@@ -19,10 +20,7 @@ use tower::Service;
 
 use crate::{
     client::error::{OperatorApiError, OperatorApiResult},
-    crd::{
-        MirrordOperatorSpec, NewOperatorFeature,
-        preview::{PREVIEW_SESSIONS_ROUTE_GROUP_VERSION, preview_sessions_route_path},
-    },
+    crd::{MirrordOperatorSpec, NewOperatorFeature, preview::preview_sessions_route_path},
 };
 
 /// Where the CLI sends its `PreviewSession` requests.
@@ -53,24 +51,32 @@ pub fn session_path(
 
 /// Wraps `client` so that its `PreviewSession` requests reach the operator's preview session
 /// route. Requests for anything else go out unchanged.
+pub fn routed_through_operator(client: &Client) -> Client {
+    rerouted(client, preview_sessions_route_path)
+}
+
+/// Wraps `client` so that each request whose path `route_path` maps goes to the path it returns,
+/// with its query kept. Requests whose path it maps to `None` go out unchanged.
 ///
 /// `client` keeps doing the work (its base URL, its credentials, its timeouts), so this works
 /// the same with a kubeconfig, where the API server forwards the route to the operator, and with
 /// an SSO login, where `client` already talks to the operator.
-pub fn routed_through_operator(client: &Client) -> Client {
+pub fn rerouted(client: &Client, route_path: fn(&str) -> Option<String>) -> Client {
     Client::new(
         RouteRewrite {
             inner: client.clone(),
+            route_path,
         },
         client.default_namespace(),
     )
 }
 
-/// The service behind [`routed_through_operator`]: sends each request through `inner`, with the
-/// path of a `PreviewSession` request moved to the route.
+/// The service behind [`rerouted`]: sends each request through `inner`, with its path moved by
+/// `route_path`.
 #[derive(Clone)]
 struct RouteRewrite {
     inner: Client,
+    route_path: fn(&str) -> Option<String>,
 }
 
 impl Service<Request<Body>> for RouteRewrite {
@@ -85,14 +91,17 @@ impl Service<Request<Body>> for RouteRewrite {
 
     fn call(&mut self, request: Request<Body>) -> Self::Future {
         let inner = self.inner.clone();
-        Box::pin(async move { inner.send(with_route_path(request)).await })
+        let request = with_route_path(request, self.route_path);
+        Box::pin(async move { inner.send(request).await })
     }
 }
 
-/// `request` with its path moved to the preview session route when it names the
-/// `PreviewSession` resource.
-fn with_route_path(mut request: Request<Body>) -> Request<Body> {
-    let Some(path) = preview_sessions_route_path(request.uri().path()) else {
+/// `request` with its path moved to the one `route_path` maps it to, if any.
+fn with_route_path(
+    mut request: Request<Body>,
+    route_path: fn(&str) -> Option<String>,
+) -> Request<Body> {
+    let Some(path) = route_path(request.uri().path()) else {
         return request;
     };
     let path_and_query = match request.uri().query() {
@@ -104,7 +113,7 @@ fn with_route_path(mut request: Request<Body>) -> Request<Body> {
     let Ok(path_and_query) = path_and_query.parse::<PathAndQuery>() else {
         tracing::warn!(
             uri = %request.uri(),
-            "could not rewrite a PreviewSession request to {PREVIEW_SESSIONS_ROUTE_GROUP_VERSION}"
+            "could not move a request to the operator's route"
         );
         return request;
     };
@@ -136,7 +145,9 @@ mod tests {
             .uri(uri)
             .body(Body::empty())
             .expect("a test request builds");
-        with_route_path(request).uri().to_string()
+        with_route_path(request, preview_sessions_route_path)
+            .uri()
+            .to_string()
     }
 
     /// Every request the CLI's typed API sends for a session moves to the route, with the query

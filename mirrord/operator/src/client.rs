@@ -90,7 +90,8 @@ use crate::{
         copy_target::{CopyTargetCrd, CopyTargetPhase, CopyTargetSpec},
         db_branching::{
             branch_database::{
-                BranchDatabase, BranchDatabaseSpec, BranchOwner, DatabaseDialect, DialectConfig,
+                BRANCH_SESSION_KEY_ANNOTATION, BranchDatabase, BranchDatabaseSpec, DatabaseDialect,
+                DialectConfig,
             },
             mongodb::MongodbBranchDatabase,
             mysql::MysqlBranchDatabase,
@@ -146,24 +147,6 @@ static MACHINE_ID: OnceLock<Uuid> = OnceLock::new();
 /// telemetry sends on.
 pub fn set_machine_id(machine_id: Uuid) {
     let _ = MACHINE_ID.set(machine_id);
-}
-
-/// `raw` with what a header value can't hold removed: every character outside ASCII, and the
-/// whitespace around it.
-fn header_text(raw: &str) -> String {
-    raw.replace(|c: char| !c.is_ascii(), "").trim().to_owned()
-}
-
-/// Who creates the branches of the session of `key`, as this CLI says: the same user name,
-/// hostname and machine ID it sends with every operator request.
-fn branch_owner(key: &str) -> BranchOwner {
-    let UserIdentity { name, hostname } = UserIdentity::load();
-    BranchOwner {
-        username: header_text(&name),
-        hostname: header_text(&hostname),
-        machine_id: MACHINE_ID.get().map(Uuid::to_string),
-        key: key.to_owned(),
-    }
 }
 
 /// Builds a client from `config` with the layers mirrord's operator clients carry: a request
@@ -1078,6 +1061,25 @@ where
         }
     }
 
+    /// The client to create and watch a session's `BranchDatabase`s with: through the operator's
+    /// `branchdatabases` route when the operator records a branch's owner there
+    /// ([`NewOperatorFeature::DbBranchOwner`]), so that its audit log names who created the
+    /// branch as it authenticated them, and straight through the Kubernetes API otherwise. Under
+    /// an SSO login `self.client` sends branch requests to the route either way (see
+    /// [`login_routes`]).
+    fn branch_database_client(&self) -> Client {
+        if self
+            .operator
+            .spec
+            .require_feature(NewOperatorFeature::DbBranchOwner)
+            .is_ok()
+        {
+            preview_sessions::rerouted(&self.client, login_routes::operator_route_path)
+        } else {
+            self.client.clone()
+        }
+    }
+
     /// Opens the wake websocket of the preview session `name` in `namespace`, through which the
     /// operator wakes the preview, reports its state, and keeps it from idling until the
     /// connection closes. Requires [`NewOperatorFeature::PreviewWake`].
@@ -1642,10 +1644,6 @@ where
                 &split_config.branch_ids,
                 &subtask,
             )?;
-            let owner = branch_owner(layer_config.key.as_str());
-            for params in create_params.values_mut() {
-                params.spec.owner = Some(owner.clone());
-            }
 
             // For each branch that had literal `value` fields in its config,
             // create a K8s Secret and replace the CRD connection entries with
@@ -1711,8 +1709,15 @@ where
                 }
             }
 
+            for params in create_params.values_mut() {
+                params.annotations.insert(
+                    BRANCH_SESSION_KEY_ANNOTATION.to_owned(),
+                    layer_config.key.as_str().to_owned(),
+                );
+            }
+
             let branch_api: Api<BranchDatabase> =
-                Api::namespaced(self.client.clone(), api_namespace);
+                Api::namespaced(self.branch_database_client(), api_namespace);
 
             let existing = list_existing_branches(&branch_api, &create_params, &subtask).await?;
 
@@ -2179,7 +2184,11 @@ where
             (CLIENT_HOSTNAME_HEADER, hostname),
         ];
         for (name, raw_value) in headers {
-            let cleaned = header_text(&raw_value);
+            // Replace non-ascii (not supported in headers) chars and trim.
+            let cleaned = raw_value
+                .replace(|c: char| !c.is_ascii(), "")
+                .trim()
+                .to_owned();
             let value = HeaderValue::from_str(&cleaned);
             match value {
                 Ok(value) => client_config
