@@ -21,7 +21,10 @@ use tracing::{Level, instrument};
 use crate::{
     AgentError,
     error::AgentResult,
-    http::filter::HttpFilter,
+    http::{
+        filter::{HttpFilter, add_invocation_headers},
+        restate,
+    },
     incoming::{
         IncomingStream, IncomingStreamItem, MirrorHandle, MirroredHttp, MirroredTraffic,
         RedirectorTaskError,
@@ -158,7 +161,7 @@ impl TcpMirrorApi {
                                         return Some(http);
                                     }
 
-                                    if filter.needs_body() {
+                                    if needs_more_than_head(&filter, &http) {
                                         match_with_body(filter, http).await
                                     } else {
                                         None
@@ -172,7 +175,7 @@ impl TcpMirrorApi {
                                 return Ok(M::Http(http));
                             }
 
-                            if filter.needs_body() {
+                            if needs_more_than_head(filter, &http) {
                                 let filter = filter.clone();
                                 ongoing.spawn(match_with_body(filter, http));
                             }
@@ -328,10 +331,30 @@ impl TcpMirrorApi {
     }
 }
 
+/// Whether `filter` may match `http` on more than its head: a body filter on its body, a header
+/// filter on the client headers in the start of a Restate invocation's body.
+fn needs_more_than_head(filter: &HttpFilter, http: &MirroredHttp) -> bool {
+    filter.needs_body()
+        || (filter.reads_headers() && restate::is_invocation(&http.request_head.parts))
+}
+
 /// Buffers the body of a request that `filter` didn't match on its head alone, and
-/// matches it again. A body that fails to buffer can't be checked, so the request is skipped.
+/// matches it again: the start of a Restate invocation's body for the client headers in it, and
+/// the whole body for a body filter. A body that fails to buffer can't be checked, so the request
+/// is skipped.
 async fn match_with_body(filter: HttpFilter, mut http: MirroredHttp) -> Option<MirroredHttp> {
-    if let Err(error) = http.buffer_body().await {
+    if filter.reads_headers() && restate::is_invocation(&http.request_head.parts) {
+        if let Err(error) = http.buffer_invocation_prefix().await {
+            tracing::debug!(?error, "failed to buffer the start of a Restate invocation");
+            return None;
+        }
+        if let Some(headers) = http.invocation_headers() {
+            add_invocation_headers(&mut http.request_head.parts, headers);
+        }
+    }
+    if filter.needs_body()
+        && let Err(error) = http.buffer_body().await
+    {
         tracing::debug!(?error, "failed to buffer request body");
         return None;
     }

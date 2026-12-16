@@ -1,0 +1,199 @@
+//! Restate invocations, which carry the headers of the client that started them in their body.
+//!
+//! restate-server runs a handler by sending `POST /invoke/{service}/{handler}` to the worker.
+//! The request's own headers are Restate's (`x-restate-invocation-id` and the like). The headers
+//! of the client that called Restate, such as `baggage`, travel in the body: a stream of
+//! messages, each an 8-byte header (`u16` type, `u16` flags, `u32` length, big endian) and a
+//! protobuf message. The stream starts with a `StartMessage` and then the journal, whose first
+//! entry, the `InputCommandMessage`, holds those headers. Every attempt of an invocation, a retry
+//! or a resume after a suspension, is a new request that starts the same way.
+//!
+//! The header filters match on these headers too (see [`super::filter::HttpFilter`]), so the
+//! agent reads the body up to the end of that first entry before it decides where an invocation
+//! goes. The rest of the body is still on its way then: in bidirectional mode it stays open while
+//! the handler runs.
+//!
+//! The protocol: <https://github.com/restatedev/service-protocol/blob/main/service-invocation-protocol.md>,
+//! and the messages in `dev/restate/service/protocol.proto` of the same repository.
+
+use std::io::{self, Read};
+
+use http::{Method, header::CONTENT_TYPE, request::Parts};
+
+/// Start of the `content-type` of every invocation request, followed by the protocol version,
+/// like `application/vnd.restate.invocation.v6`.
+const INVOCATION_CONTENT_TYPE_PREFIX: &str = "application/vnd.restate.invocation.";
+
+/// Length of the header in front of each message of an invocation's body.
+const MESSAGE_HEADER_LEN: usize = 8;
+
+/// Type of the `StartMessage`, the first message of an invocation's body.
+const START_MESSAGE_TYPE: u16 = 0x0000;
+
+/// Type of the `InputCommandMessage`, the first entry of the journal, which follows the
+/// `StartMessage`. Protocol versions 1 to 4 call it `InputEntryMessage`, with the same type and
+/// the same field for the headers.
+const INPUT_COMMAND_TYPE: u16 = 0x0400;
+
+/// Field number of `repeated Header headers` in the `InputCommandMessage`.
+const INPUT_HEADERS_FIELD: u64 = 1;
+
+/// Field numbers of `string key` and `string value` in a `Header`.
+const HEADER_KEY_FIELD: u64 = 1;
+const HEADER_VALUE_FIELD: u64 = 2;
+
+/// Whether the request is restate-server running a handler, judged by its method and
+/// `content-type`.
+pub fn is_invocation(parts: &Parts) -> bool {
+    parts.method == Method::POST
+        && parts
+            .headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with(INVOCATION_CONTENT_TYPE_PREFIX))
+}
+
+/// What the start of an invocation's body says about the client's headers.
+#[derive(Debug, PartialEq, Eq)]
+pub enum InvocationPrefix {
+    /// The body read so far ends before the end of the `InputCommandMessage`.
+    Incomplete,
+    /// The `InputCommandMessage` is complete, with these headers, formatted `name: value` like
+    /// the request's own headers for the header filters.
+    Headers(Vec<String>),
+    /// The body doesn't start like an invocation, so it has no client headers.
+    Malformed,
+}
+
+impl InvocationPrefix {
+    /// Reads the start of an invocation's body. A reader that ends early gives
+    /// [`InvocationPrefix::Incomplete`].
+    pub fn read(mut body: impl Read) -> Self {
+        let Some(start) = read_message(&mut body) else {
+            return Self::Incomplete;
+        };
+        let Ok((START_MESSAGE_TYPE, _)) = start else {
+            return Self::Malformed;
+        };
+        let Some(input) = read_message(&mut body) else {
+            return Self::Incomplete;
+        };
+        let Ok((INPUT_COMMAND_TYPE, message)) = input else {
+            return Self::Malformed;
+        };
+
+        input_headers(&message).map_or(Self::Malformed, Self::Headers)
+    }
+
+    /// Whether the agent has read enough of the body to tell.
+    pub fn is_complete(&self) -> bool {
+        !matches!(self, Self::Incomplete)
+    }
+}
+
+/// Reads one message with its header: [`None`] when the reader ends first, and the type
+/// with the message's bytes otherwise. A message read whole keeps the type it has; the `Err`
+/// is for a reader that fails.
+fn read_message(body: &mut impl Read) -> Option<io::Result<(u16, Vec<u8>)>> {
+    let mut header = [0; MESSAGE_HEADER_LEN];
+    match body.read_exact(&mut header) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return None,
+        Err(error) => return Some(Err(error)),
+    }
+    let [type_high, type_low, _, _, len @ ..] = header;
+    let message_type = u16::from_be_bytes([type_high, type_low]);
+    let len = u64::from(u32::from_be_bytes(len));
+
+    // `take` reads at most what the body has, so a length the body doesn't back allocates
+    // nothing more than the body read so far.
+    let mut message = Vec::new();
+    if let Err(error) = body.take(len).read_to_end(&mut message) {
+        return Some(Err(error));
+    }
+    if (message.len() as u64) < len {
+        return None;
+    }
+    Some(Ok((message_type, message)))
+}
+
+/// The `headers` of an `InputCommandMessage`, [`None`] when the message is not valid protobuf.
+fn input_headers(mut message: &[u8]) -> Option<Vec<String>> {
+    let mut headers = Vec::new();
+    while !message.is_empty() {
+        let (field, value) = next_field(&mut message)?;
+        if let (INPUT_HEADERS_FIELD, FieldValue::Bytes(header)) = (field, value) {
+            headers.push(header_line(header)?);
+        }
+    }
+    Some(headers)
+}
+
+/// A `Header` formatted `name: value`, the way the header filters see the request's own headers.
+fn header_line(mut header: &[u8]) -> Option<String> {
+    let mut name = "";
+    let mut value = "";
+    while !header.is_empty() {
+        match next_field(&mut header)? {
+            (HEADER_KEY_FIELD, FieldValue::Bytes(bytes)) => name = str::from_utf8(bytes).ok()?,
+            (HEADER_VALUE_FIELD, FieldValue::Bytes(bytes)) => value = str::from_utf8(bytes).ok()?,
+            _ => {}
+        }
+    }
+    Some(format!("{name}: {value}"))
+}
+
+/// The value of a protobuf field. Only length-delimited values are kept, since the fields read
+/// here are all strings or messages.
+enum FieldValue<'a> {
+    Bytes(&'a [u8]),
+    Other,
+}
+
+/// Takes the next field off `message`: its number and value. [`None`] when the bytes are not
+/// valid protobuf.
+fn next_field<'a>(message: &mut &'a [u8]) -> Option<(u64, FieldValue<'a>)> {
+    let key = next_varint(message)?;
+    let field = key >> 3;
+    let value = match key & 0b111 {
+        // varint
+        0 => {
+            next_varint(message)?;
+            FieldValue::Other
+        }
+        // 64-bit
+        1 => {
+            *message = message.get(8..)?;
+            FieldValue::Other
+        }
+        // length-delimited
+        2 => {
+            let len = usize::try_from(next_varint(message)?).ok()?;
+            let (bytes, rest) = message.split_at_checked(len)?;
+            *message = rest;
+            FieldValue::Bytes(bytes)
+        }
+        // 32-bit
+        5 => {
+            *message = message.get(4..)?;
+            FieldValue::Other
+        }
+        // groups, deprecated and unused by Restate
+        _ => return None,
+    };
+    Some((field, value))
+}
+
+/// Takes a varint off `bytes`, [`None`] when it doesn't end within 10 bytes, the most a `u64`
+/// needs.
+fn next_varint(bytes: &mut &[u8]) -> Option<u64> {
+    let mut value = 0_u64;
+    for (index, byte) in bytes.iter().take(10).enumerate() {
+        value |= u64::from(byte & 0x7f) << (7 * index);
+        if byte & 0x80 == 0 {
+            *bytes = bytes.get(index + 1..)?;
+            return Some(value);
+        }
+    }
+    None
+}

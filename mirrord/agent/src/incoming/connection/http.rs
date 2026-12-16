@@ -30,7 +30,12 @@ use tracing::instrument;
 
 use super::{ConnectionInfo, IncomingStream, body_utils::FramesReader};
 use crate::{
-    http::{BoxResponse, body::RolledBackBody, extract_requests::ExtractedRequest},
+    http::{
+        BoxResponse,
+        body::RolledBackBody,
+        extract_requests::ExtractedRequest,
+        restate::{self, InvocationPrefix},
+    },
     incoming::{
         ConnError, IncomingStreamItem, RedirectorTaskConfig,
         connection::{
@@ -203,11 +208,12 @@ impl RedirectedHttp {
         )
     }
 
+    /// Buffers the whole body, so that [`Self::parts_and_body`] returns it.
     #[instrument(level = "trace", ret)]
     pub async fn buffer_body(&mut self) -> Result<(), BufferBodyError> {
-        let Some(tail) = self.request.body_tail.as_mut() else {
+        if self.request.body_tail.is_none() {
             return Ok(());
-        };
+        }
 
         let content_length = self
             .request
@@ -221,6 +227,41 @@ impl RedirectedHttp {
             return Err(BufferBodyError::BodyTooBig);
         }
 
+        self.buffer_until(|_| false).await
+    }
+
+    /// Buffers the body of a Restate invocation up to the end of the first journal entry, which
+    /// holds the client's headers ([`Self::invocation_headers`]). The rest of the body stays
+    /// unread, since in bidirectional mode it only ends with the invocation.
+    #[instrument(level = "trace", ret)]
+    pub async fn buffer_invocation_prefix(&mut self) -> Result<(), BufferBodyError> {
+        self.buffer_until(|head| InvocationPrefix::read(head).is_complete())
+            .await
+    }
+
+    /// The client headers of a Restate invocation, read from the buffered start of its body
+    /// ([`Self::buffer_invocation_prefix`]). [`None`] for a request that is not an invocation, and
+    /// when that start holds no complete `InputCommandMessage`.
+    pub fn invocation_headers(&self) -> Option<Vec<String>> {
+        if !restate::is_invocation(&self.request.parts) {
+            return None;
+        }
+        match InvocationPrefix::read(FramesReader::from(&*self.request.body_head)) {
+            InvocationPrefix::Headers(headers) => Some(headers),
+            InvocationPrefix::Incomplete | InvocationPrefix::Malformed => None,
+        }
+    }
+
+    /// Buffers body frames until `enough` says the buffered ones are enough or the body ends,
+    /// within [`MAX_BODY_BUFFER_SIZE`] and [`MAX_BODY_BUFFER_TIMEOUT`].
+    async fn buffer_until(
+        &mut self,
+        enough: fn(FramesReader<'_, Frame<Bytes>>) -> bool,
+    ) -> Result<(), BufferBodyError> {
+        let Some(tail) = self.request.body_tail.as_mut() else {
+            return Ok(());
+        };
+
         let mut rxd: usize = self
             .request
             .body_head
@@ -228,18 +269,25 @@ impl RedirectedHttp {
             .map(|f| f.data_ref().map(Bytes::len).unwrap_or(0))
             .sum();
 
+        let mut mirror = OptionalBroadcast::from(self.mirror_tx.clone());
+        let body_head = &mut self.request.body_head;
         let result = tokio::time::timeout(*MAX_BODY_BUFFER_TIMEOUT, async {
-            let mut mirror = OptionalBroadcast::from(self.mirror_tx.clone());
-            while rxd < *MAX_BODY_BUFFER_SIZE {
+            loop {
+                if enough(FramesReader::from(&**body_head)) {
+                    return Ok(BodyRead::Partly);
+                }
+                if rxd >= *MAX_BODY_BUFFER_SIZE {
+                    return Err(BufferBodyError::BodyTooBig);
+                }
                 match tail.frame().await {
                     None => {
                         mirror.send_item(IncomingStreamItem::NoMoreFrames);
-                        return Ok(());
+                        return Ok(BodyRead::Whole);
                     }
                     Some(Ok(frame)) => {
                         rxd += frame.data_ref().map(|f| f.len()).unwrap_or(0);
                         mirror.send_frame(&frame);
-                        self.request.body_head.push(frame);
+                        body_head.push(frame);
                     }
                     Some(Err(error)) => {
                         let error = ConnError::IncomingHttpError(Arc::new(error));
@@ -248,13 +296,24 @@ impl RedirectedHttp {
                     }
                 }
             }
-            Err(BufferBodyError::BodyTooBig)
         })
-        .await?;
+        .await??;
 
-        // Set body_tail to none since we've extracted everything from it
-        result.inspect(|_| self.request.body_tail = None)
+        // Set body_tail to none once we've extracted everything from it
+        if result == BodyRead::Whole {
+            self.request.body_tail = None;
+        }
+        Ok(())
     }
+}
+
+/// How much of a body [`RedirectedHttp::buffer_until`] or [`MirroredHttp::buffer_until`] read.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BodyRead {
+    /// To its end.
+    Whole,
+    /// Enough of it for the caller, with more to come.
+    Partly,
 }
 
 impl Debug for RedirectedHttp {
@@ -439,6 +498,7 @@ impl MirroredHttp {
         )
     }
 
+    /// Buffers the whole body, so that [`Self::parts_and_body`] returns it.
     #[instrument(level = "trace", ret)]
     pub async fn buffer_body(&mut self) -> Result<(), BufferBodyError> {
         if self.request_head.body_finished {
@@ -457,6 +517,36 @@ impl MirroredHttp {
             return Err(BufferBodyError::BodyTooBig);
         }
 
+        self.buffer_until(|_| false).await
+    }
+
+    /// [`RedirectedHttp::buffer_invocation_prefix`], for a mirrored request.
+    #[instrument(level = "trace", ret)]
+    pub async fn buffer_invocation_prefix(&mut self) -> Result<(), BufferBodyError> {
+        self.buffer_until(|head| InvocationPrefix::read(head).is_complete())
+            .await
+    }
+
+    /// [`RedirectedHttp::invocation_headers`], for a mirrored request.
+    pub fn invocation_headers(&self) -> Option<Vec<String>> {
+        if !restate::is_invocation(&self.request_head.parts) {
+            return None;
+        }
+        match InvocationPrefix::read(FramesReader::from(&*self.request_head.body_head)) {
+            InvocationPrefix::Headers(headers) => Some(headers),
+            InvocationPrefix::Incomplete | InvocationPrefix::Malformed => None,
+        }
+    }
+
+    /// [`RedirectedHttp::buffer_until`], for a mirrored request.
+    async fn buffer_until(
+        &mut self,
+        enough: fn(FramesReader<'_, InternalHttpBodyFrame>) -> bool,
+    ) -> Result<(), BufferBodyError> {
+        if self.request_head.body_finished {
+            return Ok(());
+        }
+
         let mut rxd: usize = self
             .request_head
             .body_head
@@ -467,16 +557,24 @@ impl MirroredHttp {
             })
             .sum();
 
+        let body_head = &mut self.request_head.body_head;
+        let stream = &mut self.stream;
         let result = tokio::time::timeout(*MAX_BODY_BUFFER_TIMEOUT, async {
-            while rxd < *MAX_BODY_BUFFER_SIZE {
-                match self.stream.next().await {
+            loop {
+                if enough(FramesReader::from(&**body_head)) {
+                    return Ok(BodyRead::Partly);
+                }
+                if rxd >= *MAX_BODY_BUFFER_SIZE {
+                    return Err(BufferBodyError::BodyTooBig);
+                }
+                match stream.next().await {
                     Some(IncomingStreamItem::Frame(f)) => {
                         if let InternalHttpBodyFrame::Data(data) = &f {
                             rxd += data.len();
                         }
-                        self.request_head.body_head.push(f);
+                        body_head.push(f);
                     }
-                    Some(IncomingStreamItem::NoMoreFrames) => return Ok(()),
+                    Some(IncomingStreamItem::NoMoreFrames) => return Ok(BodyRead::Whole),
                     Some(IncomingStreamItem::Finished(error @ Err(_))) => error?,
                     other =>
                         Err(ConnError::AgentBug(format!(
@@ -484,12 +582,13 @@ impl MirroredHttp {
                         )))?
                 }
             }
-            Err(BufferBodyError::BodyTooBig)
         })
-        .await?;
+        .await??;
 
-        // Set body_tail to none since we've extracted everything from it
-        result.inspect(|_| self.request_head.body_finished = true)
+        if result == BodyRead::Whole {
+            self.request_head.body_finished = true;
+        }
+        Ok(())
     }
 }
 
