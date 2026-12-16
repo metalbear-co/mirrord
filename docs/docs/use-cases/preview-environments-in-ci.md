@@ -29,13 +29,16 @@ This feature is available to users on the **Enterprise** pricing plan.
 
 ## Cluster Access for CI
 
-Your CI job needs a kubeconfig to run `mirrord preview` commands, but it doesn't need (and shouldn't get) cluster-admin credentials. The mirrord operator Helm chart ships a `mirrord-operator-ci` ClusterRole with the operator permissions CI needs: creating and deleting preview sessions, plus the operator APIs the CLI talks to. It grants no reads of cluster objects, such as the target, its ConfigMaps and Secrets, or its pod logs. From operator `3.245.0`, on a multi-cluster Primary that is not the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster), which is always the case with `managementOnly: true`, the chart default, reading the preview's pod output needs `get` on `pods/log` in the target's namespace on every workload cluster. Step 1 grants it.
+Your CI job needs a kubeconfig to run `mirrord preview` commands, but it doesn't need (and shouldn't get) cluster-admin credentials. The mirrord operator Helm chart ships a `mirrord-operator-ci` ClusterRole with the operator permissions CI needs: creating and deleting preview sessions, plus the operator APIs the CLI talks to. It grants no reads of cluster objects, and from operator `3.245.0` a preview needs two kinds of them, so step 1 adds a Role for each:
+
+* Whoever creates a preview must be able to read what the preview copies: the target workload, and every ConfigMap and Secret its pods use.
+* On a multi-cluster Primary that is not the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster), which is always the case with `managementOnly: true`, the chart default, reading the preview's pod output needs `get` on `pods/log` in the target's namespace on every workload cluster.
 
 Setting this up takes three steps: create an identity for CI, grant it the role, and package its credentials as a kubeconfig your CI can use.
 
 ### 1. Create a ServiceAccount, bind the role, mint a token
 
-Kubernetes RBAC separates identity from permissions, so this needs three objects: the **ServiceAccount** is the identity CI authenticates as, the **ClusterRoleBinding** attaches the chart's `mirrord-operator-ci` ClusterRole to it, and the **Secret** asks Kubernetes to issue a long-lived token for it:
+Kubernetes RBAC separates identity from permissions, so this needs these objects: the **ServiceAccount** is the identity CI authenticates as, the **ClusterRoleBinding** attaches the chart's `mirrord-operator-ci` ClusterRole to it, the **Role** and its **RoleBinding** let it read what a preview copies, and the **Secret** asks Kubernetes to issue a long-lived token for it:
 
 ```yaml
 # The identity CI authenticates as.
@@ -57,6 +60,55 @@ subjects:
 roleRef:
   kind: ClusterRole
   name: mirrord-operator-ci
+  apiGroup: rbac.authorization.k8s.io
+---
+# Reads of what a preview copies: the target workloads of every kind mirrord can preview, and
+# the ConfigMaps and Secrets their pods use. Keep the kinds you preview, and narrow
+# `resourceNames` to your targets and their objects if you prefer. A label target needs
+# `list` on pods instead of a workload `get`, a Service target needs both, a Rollout with
+# `workloadRef` also needs `get` on the workload it names, and a preview without a target
+# needs `get` on this namespace, which the `namespaces` rule grants.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: preview-ci-target-reader
+  namespace: staging
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "replicasets"]
+    verbs: ["get"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["rollouts"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods", "services"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["podtemplates"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["configmaps", "secrets"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["staging"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: preview-ci-target-reader
+  namespace: staging
+subjects:
+  - kind: ServiceAccount
+    name: preview-ci
+    namespace: staging
+roleRef:
+  kind: Role
+  name: preview-ci-target-reader
   apiGroup: rbac.authorization.k8s.io
 ---
 # A long-lived token for the ServiceAccount, consumed in step 2.
@@ -142,7 +194,7 @@ Base64-encode the file (`base64 -w0 preview-ci.kubeconfig`) and save it as a CI 
     echo "KUBECONFIG=$PWD/kubeconfig" >> "$GITHUB_ENV"
 ```
 
-A token with only this ClusterRole can manage preview environments but can't read or modify other cluster resources.
+A token with only these roles can manage preview environments and read the workloads, ConfigMaps and Secrets in its namespace, but can't modify other cluster resources.
 
 ## Choosing the Preview Key
 
