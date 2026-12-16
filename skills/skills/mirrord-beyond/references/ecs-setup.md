@@ -247,7 +247,7 @@ The app.metalbear.com onboarding wizard marks the step "Task connected" once a t
 
 ## Rotating the key
 
-1. An organization admin rotates the key in Settings at app.metalbear.com and picks a grace window (revoke now, in 1 hour, in 1 day or in 7 days). The old key keeps working until the window ends.
+1. An organization admin rotates the key in Settings at app.metalbear.com and picks an overlap of 1 hour, 1 day or 7 days in **Rotate…**. The old key keeps working until the overlap ends.
 2. The user exports the new key as `MIRRORD_API_KEY` (as in [Store the API key](#store-the-api-key)), and you update the secret:
 
    ```bash
@@ -256,13 +256,13 @@ The app.metalbear.com onboarding wizard marks the step "Task connected" once a t
      --secret-string file:///dev/stdin
    ```
 
-3. Redeploy every service that uses the secret before the window ends, after the user's go-ahead. Tasks read the secret only when they start:
+3. Redeploy every service that uses the secret before the overlap ends, after the user's go-ahead. Tasks read the secret only when they start:
 
    ```bash
    aws ecs update-service --cluster <CLUSTER> --service <SERVICE> --force-new-deployment
    ```
 
-Once the old key is revoked, new registrations with it are refused; sessions already open continue until they end.
+When the overlap ends, the old key is revoked: tasks still using it are disconnected within a minute, and their sessions end unless a task on the new key takes them over. New registrations with it are refused. To cut a leaked key off at once, revoke it in Settings instead of rotating it.
 
 ## Variants
 
