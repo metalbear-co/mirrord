@@ -228,7 +228,7 @@ impl RedirectedHttp {
     /// Buffers the body of a Restate invocation up to the end of the first journal entry, which
     /// holds the client's headers ([`Self::invocation_headers`]). The rest of the body stays
     /// unread, since in bidirectional mode it only ends with the invocation.
-    #[instrument(level = "trace", ret)]
+    #[instrument(level = "trace", skip(self), ret)]
     pub async fn buffer_invocation_prefix(&mut self) -> Result<(), BufferBodyError> {
         self.buffer_until(Some(|head| restate::prefix_len(head)))
             .await
@@ -529,7 +529,7 @@ impl MirroredHttp {
     }
 
     /// [`RedirectedHttp::buffer_invocation_prefix`], for a mirrored request.
-    #[instrument(level = "trace", ret)]
+    #[instrument(level = "trace", skip(self), ret)]
     pub async fn buffer_invocation_prefix(&mut self) -> Result<(), BufferBodyError> {
         self.buffer_until(Some(|head| restate::prefix_len(head)))
             .await

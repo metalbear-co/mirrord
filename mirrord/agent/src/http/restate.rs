@@ -267,3 +267,193 @@ fn next_varint(bytes: &mut &[u8]) -> Option<u64> {
     }
     None
 }
+
+#[cfg(test)]
+mod test {
+    use http::Request;
+
+    use super::*;
+
+    /// A protobuf varint.
+    fn varint(mut value: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        while value >= 0x80 {
+            out.push((value as u8) | 0x80);
+            value >>= 7;
+        }
+        out.push(value as u8);
+        out
+    }
+
+    /// A length-delimited protobuf field.
+    fn field(number: u64, bytes: &[u8]) -> Vec<u8> {
+        [
+            varint(number << 3 | 2),
+            varint(bytes.len() as u64),
+            bytes.to_vec(),
+        ]
+        .concat()
+    }
+
+    /// A message with its 8-byte header.
+    fn message(message_type: u16, body: &[u8]) -> Vec<u8> {
+        let len = u32::try_from(body.len()).expect("test messages are small");
+        [
+            message_type.to_be_bytes().as_slice(),
+            &[0, 0],
+            &len.to_be_bytes(),
+            body,
+        ]
+        .concat()
+    }
+
+    /// The start of an invocation's body: a `StartMessage`, then an `InputCommandMessage` with
+    /// `headers` and an input value, as restate-server 1.8.1 lays them out.
+    fn prefix(headers: &[(&str, &str)]) -> Vec<u8> {
+        let mut input: Vec<u8> = headers
+            .iter()
+            .flat_map(|(key, value)| {
+                let header = [
+                    field(HEADER_KEY_FIELD, key.as_bytes()),
+                    field(HEADER_VALUE_FIELD, value.as_bytes()),
+                ]
+                .concat();
+                field(INPUT_HEADERS_FIELD, &header)
+            })
+            .collect();
+        input.extend(field(14, br#""input""#));
+        [
+            message(START_MESSAGE_TYPE, &field(1, b"invocation-id")),
+            message(INPUT_COMMAND_TYPE, &input),
+        ]
+        .concat()
+    }
+
+    fn invocation_parts() -> Parts {
+        Request::post("/invoke/Greeter/greet")
+            .header(CONTENT_TYPE, format!("{INVOCATION_CONTENT_TYPE_PREFIX}v6"))
+            .body(())
+            .expect("the request is valid")
+            .into_parts()
+            .0
+    }
+
+    const NO_LIMIT: u64 = u64::MAX;
+
+    #[test]
+    fn whole_start_gives_the_client_headers() {
+        let body = prefix(&[("Baggage", "mirrord-session=alice"), ("x-other", "1")]);
+
+        assert_eq!(
+            invocation_headers(&invocation_parts(), body.as_slice(), NO_LIMIT),
+            Some(vec![
+                "baggage: mirrord-session=alice".to_owned(),
+                "x-other: 1".to_owned()
+            ])
+        );
+        assert_eq!(prefix_len(body.as_slice()), body.len() as u64);
+    }
+
+    #[test]
+    fn every_shorter_cut_asks_for_more() {
+        let body = prefix(&[("baggage", "mirrord-session=alice")]);
+
+        for cut in 0..body.len() {
+            let head = body.get(..cut).expect("cut is shorter than the body");
+            assert_eq!(
+                invocation_headers(&invocation_parts(), head, NO_LIMIT),
+                None,
+                "cut at {cut}"
+            );
+            assert!(prefix_len(head) > cut as u64, "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn rest_of_an_open_body_is_left_alone() {
+        let start = prefix(&[("baggage", "mirrord-session=bob")]);
+        // A bidirectional body goes on with more messages after the start.
+        let body = [start.as_slice(), &message(0x0C00, b"more"), &[0, 0]].concat();
+
+        assert_eq!(
+            invocation_headers(&invocation_parts(), body.as_slice(), NO_LIMIT),
+            Some(vec!["baggage: mirrord-session=bob".to_owned()])
+        );
+        assert_eq!(prefix_len(body.as_slice()), start.len() as u64);
+    }
+
+    #[test]
+    fn wrong_message_type_is_malformed_at_its_header() {
+        let start = message(0x0001, &[0; 32]);
+        let body = [start.as_slice(), &prefix(&[("baggage", "x")])].concat();
+
+        assert_eq!(
+            InvocationPrefix::read(body.as_slice()),
+            InvocationPrefix::Malformed
+        );
+        assert_eq!(prefix_len(body.as_slice()), MESSAGE_HEADER_LEN as u64);
+
+        let first = message(START_MESSAGE_TYPE, &[]);
+        let wrong_second = [first.as_slice(), &message(0x0001, &[0; 4])].concat();
+        assert_eq!(
+            InvocationPrefix::read(wrong_second.as_slice()),
+            InvocationPrefix::Malformed
+        );
+        assert_eq!(
+            prefix_len(wrong_second.as_slice()),
+            2 * MESSAGE_HEADER_LEN as u64
+        );
+    }
+
+    #[test]
+    fn unreadable_headers_are_malformed() {
+        // A header value that is not UTF-8.
+        let header = [
+            field(HEADER_KEY_FIELD, b"baggage"),
+            field(HEADER_VALUE_FIELD, &[0xFF]),
+        ]
+        .concat();
+        let body = [
+            message(START_MESSAGE_TYPE, &[]),
+            message(INPUT_COMMAND_TYPE, &field(INPUT_HEADERS_FIELD, &header)),
+        ]
+        .concat();
+
+        assert_eq!(
+            InvocationPrefix::read(body.as_slice()),
+            InvocationPrefix::Malformed
+        );
+    }
+
+    #[test]
+    fn start_over_the_limit_gives_no_headers() {
+        let body = prefix(&[("baggage", "mirrord-session=alice")]);
+        let len = body.len() as u64;
+
+        assert_eq!(
+            invocation_headers(&invocation_parts(), body.as_slice(), len - 1),
+            None
+        );
+        assert!(invocation_headers(&invocation_parts(), body.as_slice(), len).is_some());
+    }
+
+    #[test]
+    fn other_requests_are_not_invocations() {
+        let body = prefix(&[("baggage", "mirrord-session=alice")]);
+        let json = Request::post("/invoke/Greeter/greet")
+            .header(CONTENT_TYPE, "application/json")
+            .body(())
+            .expect("the request is valid")
+            .into_parts()
+            .0;
+        let get = Request::get("/invoke/Greeter/greet")
+            .header(CONTENT_TYPE, format!("{INVOCATION_CONTENT_TYPE_PREFIX}v6"))
+            .body(())
+            .expect("the request is valid")
+            .into_parts()
+            .0;
+
+        assert_eq!(invocation_headers(&json, body.as_slice(), NO_LIMIT), None);
+        assert_eq!(invocation_headers(&get, body.as_slice(), NO_LIMIT), None);
+    }
+}
