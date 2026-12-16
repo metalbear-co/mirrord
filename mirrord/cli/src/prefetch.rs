@@ -206,10 +206,15 @@ impl Downloader<'_> {
     /// Closes a remote file or directory the download opened.
     ///
     /// Prefetch only reads, so a failed close says nothing about what was copied, and must not
-    /// fail the copy or skip its cleanup: the error is only logged. The close always finishes,
-    /// since the client fails every waiting request when it loses the connection.
-    async fn close_remote<R: SimpleRequest + Clone + Debug>(&self, request: R) {
-        if let Err(error) = self.client.make_request(request.clone()).await {
+    /// fail the copy or skip its cleanup: the error is only logged, and so is a close the agent
+    /// doesn't answer within the request timeout. A close refers to a remote descriptor, so it's
+    /// sent once and never retried.
+    async fn close_remote<R: SimpleRequest + Clone + Debug + Sync>(&self, request: R) {
+        if let Err(error) = self
+            .client
+            .make_request_retry(request.clone(), self.timeout)
+            .await
+        {
             tracing::warn!(?request, %error, "Failed to close a prefetched remote file");
         }
     }
