@@ -68,7 +68,7 @@ File-based licenses (`.pem` certificates) are not supported for Team subscriptio
 
 ### When the license backend is unreachable
 
-The Operator checks its license with MetalBear's servers, or with your [License Server](license-server.md), every hour. A check gets no answer when the connection fails, breaks off or times out, or when the server answers with a 5xx, 408 or 429 status. From Operator `3.246.0`, the Operator then keeps its license, checks again every minute, and keeps accepting sessions for:
+The Operator checks its license with MetalBear's servers, or with your [License Server](license-server.md), every hour. A check gets no answer when the connection fails, breaks off or times out, or when the server answers with a 5xx, 408 or 429 status. From Operator `3.245.0`, the Operator then keeps its license, checks again every minute, and keeps accepting sessions for:
 
 | License | Time without an answer |
 |---|---|
