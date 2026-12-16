@@ -241,15 +241,12 @@ impl RedirectedHttp {
 
     /// The client headers of a Restate invocation, read from the buffered start of its body
     /// ([`Self::buffer_invocation_prefix`]). [`None`] for a request that is not an invocation, and
-    /// when that start holds no complete `InputCommandMessage`.
+    /// when that start holds no complete, readable `InputCommandMessage`.
     pub fn invocation_headers(&self) -> Option<Vec<String>> {
-        if !restate::is_invocation(&self.request.parts) {
-            return None;
-        }
-        match InvocationPrefix::read(FramesReader::from(&*self.request.body_head)) {
-            InvocationPrefix::Headers(headers) => Some(headers),
-            InvocationPrefix::Incomplete | InvocationPrefix::Malformed => None,
-        }
+        restate::invocation_headers(
+            &self.request.parts,
+            FramesReader::from(&*self.request.body_head),
+        )
     }
 
     /// Buffers body frames until `enough` says the buffered ones are enough or the body ends,
@@ -299,7 +296,7 @@ impl RedirectedHttp {
         })
         .await??;
 
-        // Set body_tail to none once we've extracted everything from it
+        // Set body_tail to none once the whole body is read from it
         if result == BodyRead::Whole {
             self.request.body_tail = None;
         }
@@ -529,13 +526,10 @@ impl MirroredHttp {
 
     /// [`RedirectedHttp::invocation_headers`], for a mirrored request.
     pub fn invocation_headers(&self) -> Option<Vec<String>> {
-        if !restate::is_invocation(&self.request_head.parts) {
-            return None;
-        }
-        match InvocationPrefix::read(FramesReader::from(&*self.request_head.body_head)) {
-            InvocationPrefix::Headers(headers) => Some(headers),
-            InvocationPrefix::Incomplete | InvocationPrefix::Malformed => None,
-        }
+        restate::invocation_headers(
+            &self.request_head.parts,
+            FramesReader::from(&*self.request_head.body_head),
+        )
     }
 
     /// [`RedirectedHttp::buffer_until`], for a mirrored request.

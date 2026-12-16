@@ -31,7 +31,7 @@ const MESSAGE_HEADER_LEN: usize = 8;
 const START_MESSAGE_TYPE: u16 = 0x0000;
 
 /// Type of the `InputCommandMessage`, the first entry of the journal, which follows the
-/// `StartMessage`. Protocol versions 1 to 4 call it `InputEntryMessage`, with the same type and
+/// `StartMessage`. Older protocol versions call it `InputEntryMessage`, with the same type and
 /// the same field for the headers.
 const INPUT_COMMAND_TYPE: u16 = 0x0400;
 
@@ -53,6 +53,19 @@ pub fn is_invocation(parts: &Parts) -> bool {
             .is_some_and(|value| value.starts_with(INVOCATION_CONTENT_TYPE_PREFIX))
 }
 
+/// The client headers of a Restate invocation, read from `body_head`, the buffered start of its
+/// body. [`None`] for a request that is not an invocation, and when that start holds no complete,
+/// readable `InputCommandMessage`.
+pub fn invocation_headers(parts: &Parts, body_head: impl Read) -> Option<Vec<String>> {
+    if !is_invocation(parts) {
+        return None;
+    }
+    match InvocationPrefix::read(body_head) {
+        InvocationPrefix::Headers(headers) => Some(headers),
+        InvocationPrefix::Incomplete | InvocationPrefix::Malformed => None,
+    }
+}
+
 /// What the start of an invocation's body says about the client's headers.
 #[derive(Debug, PartialEq, Eq)]
 pub enum InvocationPrefix {
@@ -61,7 +74,8 @@ pub enum InvocationPrefix {
     /// The `InputCommandMessage` is complete, with these headers, formatted `name: value` like
     /// the request's own headers for the header filters.
     Headers(Vec<String>),
-    /// The body doesn't start like an invocation, so it has no client headers.
+    /// The body doesn't start like an invocation, or its `InputCommandMessage` can't be read, so
+    /// it has no client headers to give.
     Malformed,
 }
 
@@ -105,8 +119,8 @@ fn read_message(body: &mut impl Read) -> Option<io::Result<(u16, Vec<u8>)>> {
     let message_type = u16::from_be_bytes([type_high, type_low]);
     let len = u64::from(u32::from_be_bytes(len));
 
-    // `take` reads at most what the body has, so a length the body doesn't back allocates
-    // nothing more than the body read so far.
+    // `take` stops where the body ends, so a length the body doesn't back reads only what the
+    // body has.
     let mut message = Vec::new();
     if let Err(error) = body.take(len).read_to_end(&mut message) {
         return Some(Err(error));
@@ -117,7 +131,8 @@ fn read_message(body: &mut impl Read) -> Option<io::Result<(u16, Vec<u8>)>> {
     Some(Ok((message_type, message)))
 }
 
-/// The `headers` of an `InputCommandMessage`, [`None`] when the message is not valid protobuf.
+/// The `headers` of an `InputCommandMessage`, [`None`] when this reader can't parse the message
+/// or a header is not UTF-8.
 fn input_headers(mut message: &[u8]) -> Option<Vec<String>> {
     let mut headers = Vec::new();
     while !message.is_empty() {
@@ -129,7 +144,8 @@ fn input_headers(mut message: &[u8]) -> Option<Vec<String>> {
     Some(headers)
 }
 
-/// A `Header` formatted `name: value`, the way the header filters see the request's own headers.
+/// A `Header` formatted `name: value` with the name in lowercase, the way the header filters see
+/// the request's own headers.
 fn header_line(mut header: &[u8]) -> Option<String> {
     let mut name = "";
     let mut value = "";
@@ -140,7 +156,7 @@ fn header_line(mut header: &[u8]) -> Option<String> {
             _ => {}
         }
     }
-    Some(format!("{name}: {value}"))
+    Some(format!("{}: {value}", name.to_ascii_lowercase()))
 }
 
 /// The value of a protobuf field. Only length-delimited values are kept, since the fields read
@@ -150,8 +166,8 @@ enum FieldValue<'a> {
     Other,
 }
 
-/// Takes the next field off `message`: its number and value. [`None`] when the bytes are not
-/// valid protobuf.
+/// Takes the next field off `message`: its number and value. [`None`] when the bytes end within
+/// the field, or for a group or an invalid wire type.
 fn next_field<'a>(message: &mut &'a [u8]) -> Option<(u64, FieldValue<'a>)> {
     let key = next_varint(message)?;
     let field = key >> 3;
@@ -178,7 +194,7 @@ fn next_field<'a>(message: &mut &'a [u8]) -> Option<(u64, FieldValue<'a>)> {
             *message = message.get(4..)?;
             FieldValue::Other
         }
-        // groups, deprecated and unused by Restate
+        // groups, which Restate's messages don't use, and invalid wire types
         _ => return None,
     };
     Some((field, value))

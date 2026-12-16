@@ -335,7 +335,7 @@ pub fn add_invocation_headers(parts: &mut Parts, headers: Vec<String>) {
 /// [`HeaderMap`] entries formatted like `k: v` (format expected by
 /// [`HttpFilter::Header`]), and the client headers of a Restate invocation
 /// ([`add_invocation_headers`]). Computed and cached in [`Parts::extensions`] the first time
-/// [`HttpFilter::matches`] is called on [`Parts`].
+/// [`HttpFilter::matches`] or [`add_invocation_headers`] is called on [`Parts`].
 #[derive(Clone, Debug)]
 struct NormalizedHeaders(Vec<String>);
 
