@@ -1,7 +1,7 @@
 ---
 title: Configuration Options
 date: 2023-05-17T12:59:39.000Z
-lastmod: 2026-12-09T00:00:00.000Z
+lastmod: 2026-12-16T00:00:00.000Z
 draft: false
 images: []
 menu:
@@ -4584,9 +4584,11 @@ themselves are unit-agnostic.
 
 Define filters to split queues by, and make your local application consume only messages
 that match those filters.
-If you don't specify any filter for a queue that is however declared in the
-`MirrordWorkloadQueueRegistry` of the target you're using, a match-nothing filter
-will be used, and your local application will not receive any messages from that queue.
+An entry without a filter of its own receives the messages carrying the session's `key`,
+found with the `keyJqFilter` of its `MirrordSplitConfig` queue entry. When there is no
+`keyJqFilter`, as with the legacy `MirrordWorkloadQueueRegistry` and
+`MirrordKafkaTopicsConsumer`, your local application receives nothing from that queue, and
+with mirrord operator 3.246.0 or later, mirrord warns about it at session start.
 
 The queue splitting configuration. Each entry pairs a queue id with a filter that decides which
 messages from the original queue are delivered to the local application, based on message
@@ -4597,10 +4599,13 @@ The queue ids have to match those defined in the target's `MirrordSplitConfig` (
 
 An entry that sets neither `filter`, `message_filter` nor `jq_filter` receives the messages
 carrying the session's `key`, found with the `keyJqFilter` of the `MirrordSplitConfig` queue
-entry. A filter set here takes precedence over it, unless the queue entry has `enforceFilter`,
-which rejects the session instead. An empty `message_filter` map is not rejected: it keeps
-meaning "split the queue, deliver nothing". A queue missing from `split_queues` altogether
-delivers nothing to the local application, whatever the split config says.
+entry. Without a `keyJqFilter` there, or with a legacy `MirrordWorkloadQueueRegistry` or
+`MirrordKafkaTopicsConsumer`, which have none, the entry receives nothing, and with mirrord
+operator 3.246.0 or later, mirrord warns about it at session start. A filter set here takes
+precedence over the `keyJqFilter`, unless the queue entry has `enforceFilter`, which rejects
+the session instead. An empty `message_filter` map is not rejected: it keeps meaning "split the
+queue, deliver nothing". A queue missing from `split_queues` altogether delivers nothing to
+the local application, whatever the split config says.
 
 Two shapes are accepted. The classic map form keys each entry by its queue id, which means a
 given id can appear only once:
