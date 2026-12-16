@@ -236,8 +236,8 @@ impl RedirectedHttp {
 
     /// The client headers of a Restate invocation, read from the buffered start of its body
     /// ([`Self::buffer_invocation_prefix`]). [`None`] for a request that is not an invocation, and
-    /// when the first `MAX_BODY_BUFFER_SIZE` bytes hold no complete, readable
-    /// `InputCommandMessage`, whichever buffering step read them.
+    /// when the first `MAX_BODY_BUFFER_SIZE` buffered bytes, whichever buffering step read them,
+    /// hold no complete, readable `InputCommandMessage`.
     pub fn invocation_headers(&self) -> Option<Vec<String>> {
         restate::invocation_headers(
             &self.request.parts,

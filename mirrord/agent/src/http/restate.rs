@@ -59,7 +59,7 @@ pub fn is_invocation(parts: &Parts) -> bool {
 
 /// The client headers of a Restate invocation, read from `body_head`, the buffered start of its
 /// body. [`None`] for a request that is not an invocation, and when the first `max_len` bytes of
-/// the body hold no complete, readable `InputCommandMessage`.
+/// `body_head` hold no complete, readable `InputCommandMessage`.
 pub fn invocation_headers(
     parts: &Parts,
     body_head: impl Read,
