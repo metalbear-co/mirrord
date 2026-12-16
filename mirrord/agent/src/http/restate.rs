@@ -307,8 +307,9 @@ mod test {
         .concat()
     }
 
-    /// The start of an invocation's body: a `StartMessage`, then an `InputCommandMessage` with
-    /// `headers` and an input value, as restate-server 1.8.1 lays them out.
+    /// The start of an invocation's body: a `StartMessage` with an id, then an
+    /// `InputCommandMessage` with `headers` and an input value, in the order restate-server 1.8.1
+    /// sends them. The input value is raw bytes, since the decoder skips that field.
     fn prefix(headers: &[(&str, &str)]) -> Vec<u8> {
         let mut input: Vec<u8> = headers
             .iter()
