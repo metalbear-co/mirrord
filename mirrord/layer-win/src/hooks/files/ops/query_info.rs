@@ -204,10 +204,6 @@ pub(in crate::hooks::files) unsafe fn info(
                     // NOTE(gabriela): tracking @ https://github.com/delulu-hq/phnt-rs/issues/7
                     // let's remove once the bindgen of above supports it
                     // i just quickly did it myself by hand for now
-                    #[expect(
-                        non_camel_case_types,
-                        reason = "matches Windows NT FILE_STAT_INFORMATION struct name"
-                    )]
                     #[repr(C)]
                     struct FILE_STAT_INFORMATION {
                         FileId: _LARGE_INTEGER,
