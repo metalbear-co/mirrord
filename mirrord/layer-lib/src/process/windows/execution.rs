@@ -1780,10 +1780,6 @@ mod tests {
     /// # Returns
     ///
     /// The hold line, or `None` when the launcher closed its end without announcing one.
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "test helper indexes parsed JSON announcement fields"
-    )]
     fn fake_ide(
         ide: Ide,
         announcements: PipeReader,
@@ -2293,10 +2289,6 @@ mod tests {
     /// A program held for a debugger stays at its entry point, past any launcher timeout, until
     /// the IDE sets its release event, and then runs once.
     #[test]
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "test indexes parsed JSON announcement fields"
-    )]
     fn a_held_program_runs_once_after_its_release() {
         let launched = Launch {
             hold: Some(Ide::Releases),

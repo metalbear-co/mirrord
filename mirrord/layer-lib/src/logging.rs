@@ -501,10 +501,6 @@ mod windows_support {
             self.kept(|inner| inner.try_close(id))
         }
 
-        #[expect(
-            deprecated,
-            reason = "forwarding deprecated tracing::Subscriber::drop_span"
-        )]
         fn drop_span(&self, id: span::Id) {
             self.try_close(id);
         }
