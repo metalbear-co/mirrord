@@ -8,6 +8,21 @@ This project uses [*towncrier*](https://towncrier.readthedocs.io/) and the chang
 
 <!-- towncrier release notes start -->
 
+## [3.298.0](https://github.com/metalbear-co/mirrord/tree/3.298.0) - 2026-12-16
+
+
+### Added
+
+- Warn at session start about a `split_queues` entry that receives nothing
+  because neither it nor the target's split config gives it a filter, and list
+  such queues in the detail view of `mirrord queues status <NAME>` and in the
+  TUI (requires operator 3.246.0).
+- When the operator can't start or connect to a session's agent, for example
+  because an admission policy denies the agent pod or the agent image can't be
+  pulled, the CLI now shows the operator's reason while it waits, and fails
+  with that reason instead of only timing out. This needs an operator that
+  reports agent start-up errors.
+
 ## [3.297.0](https://github.com/metalbear-co/mirrord/tree/3.297.0) - 2026-12-14
 
 
