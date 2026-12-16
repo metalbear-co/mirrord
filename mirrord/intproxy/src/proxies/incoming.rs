@@ -349,18 +349,31 @@ impl IncomingProxy {
                         listeners = ?self.subscriptions.listeners().collect::<Vec<_>>(),
                         "Answering a request for a port the application doesn't listen on",
                     );
-                    // A shared session's steal channel also carries the stolen requests of a
-                    // `steal` session, so the wording fits a cluster client as well as a visitor.
-                    let ports = self
+                    // Sorted, since the order of the subscriptions' `HashMap` differs from one
+                    // session to the next and can change when the application subscribes to
+                    // another port.
+                    let mut listening_ports = self
                         .subscriptions
                         .listeners()
-                        .map(|(port, _)| port.to_string())
+                        .map(|(port, _)| port)
+                        .collect::<Vec<_>>();
+                    listening_ports.sort_unstable();
+                    let listening_ports_text = listening_ports
+                        .iter()
+                        .map(ToString::to_string)
                         .collect::<Vec<_>>()
                         .join(", ");
+
+                    // A shared session's steal channel also carries the stolen requests of a
+                    // `steal` session, so the wording fits a cluster client as well as a visitor.
                     format!(
                         "the application isn't listening on port {}; it listens on {}",
                         request.port,
-                        if ports.is_empty() { "no port" } else { &ports },
+                        if listening_ports_text.is_empty() {
+                            "no port"
+                        } else {
+                            &listening_ports_text
+                        },
                     )
                 } else {
                     "port no longer subscribed with an HTTP filter".to_owned()
