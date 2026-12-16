@@ -100,7 +100,7 @@ Responses from all clusters are merged into the single connection back to your l
 
 In multi-cluster mode, users only need access to the operator API on the **Primary cluster**. The Primary operator connects to downstream clusters using its own credentials, so users don't need any RBAC on downstream clusters. The per-target permission check does not apply in multi-cluster — if a user can reach the Primary operator, they can target workloads on any connected cluster.
 
-Reading the pod output of a [preview environment](../managing-mirrord/sso.md#preview-environments) is an exception. `mirrord preview logs` checks `get` on `pods/log` in the target's namespace on every workload cluster that holds a copy of the preview. It checks users logged in through SSO on any Primary, and from Operator `3.245.0` also users with a kubeconfig and CI jobs on a Primary that is not the [Default cluster](#default-cluster).
+Preview environments are the exception. Each workload cluster checks a preview's creator against its own RBAC, as [Preview environments](../managing-mirrord/sso.md#preview-environments) describes. To read a preview's pod output, `mirrord preview logs` also checks `get` on `pods/log` in the target's namespace on every workload cluster that holds a copy of the preview. That check covers users logged in through SSO on any Primary, and from Operator `3.245.0` also users with a kubeconfig and CI jobs on a Primary that is not the [Default cluster](#default-cluster).
 
 To restrict what users can do per target, use [MirrordPolicy](../sharing-the-cluster/policies.md) resources on each cluster.
 
