@@ -29,7 +29,7 @@ This feature is available to users on the **Enterprise** pricing plan.
 
 ## Cluster Access for CI
 
-Your CI job needs a kubeconfig to run `mirrord preview` commands, but it doesn't need (and shouldn't get) cluster-admin credentials. The mirrord operator Helm chart ships a `mirrord-operator-ci` ClusterRole with the operator permissions CI needs: creating and deleting preview sessions, plus the operator APIs the CLI talks to. It grants no reads of cluster objects, such as the target, its ConfigMaps and Secrets, or its pod logs. From operator `3.245.0`, reading the preview's pod output needs `get` on `pods/log` in the target's namespace on every workload cluster, which step 1 grants. That applies on a multi-cluster Primary that is not the Default cluster, which is always the case with `managementOnly: true`, the chart default.
+Your CI job needs a kubeconfig to run `mirrord preview` commands, but it doesn't need (and shouldn't get) cluster-admin credentials. The mirrord operator Helm chart ships a `mirrord-operator-ci` ClusterRole with the operator permissions CI needs: creating and deleting preview sessions, plus the operator APIs the CLI talks to. It grants no reads of cluster objects, such as the target, its ConfigMaps and Secrets, or its pod logs. From operator `3.245.0`, on a multi-cluster Primary that is not the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster), which is always the case with `managementOnly: true`, the chart default, reading the preview's pod output needs `get` on `pods/log` in the target's namespace on every workload cluster. Step 1 grants it.
 
 Setting this up takes three steps: create an identity for CI, grant it the role, and package its credentials as a kubeconfig your CI can use.
 

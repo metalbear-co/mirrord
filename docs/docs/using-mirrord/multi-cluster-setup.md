@@ -647,7 +647,7 @@ Each connected cluster should show `license_fingerprint` and `operator_version`.
 ## FAQ
 
 **Q: Do developers need to know about multi-cluster?**
-A: Mostly no. The developer experience is the same as single-cluster, except for preview environments: their creators and readers need permissions on each workload cluster, see [Access Control](multi-cluster.md#access-control). Developers run `mirrord exec` as usual and the operator handles everything. Note that multi-cluster sessions only work when the developer connects to the Primary cluster — connecting directly to a downstream cluster will start a regular single-cluster session on that cluster.
+A: Mostly no. The developer experience is the same as single-cluster, except for preview environments: their creators and readers may need permissions on each workload cluster, see [Access Control](multi-cluster.md#access-control). Developers run `mirrord exec` as usual and the operator handles everything. Note that multi-cluster sessions only work when the developer connects to the Primary cluster — connecting directly to a downstream cluster will start a regular single-cluster session on that cluster.
 
 **Q: Can the Primary cluster also run workloads?**
 A: Yes. Set `managementOnly: false` (the Helm chart default is `true`) so the Primary participates as a workload cluster, and set `managementOnly: true` only if the Primary has no application pods. See [Management-Only Mode](multi-cluster.md#management-only-mode) for what the setting changes.
