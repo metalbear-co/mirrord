@@ -20,7 +20,7 @@ description: "Steal only the Restate invocations whose client sent the header yo
 mirrord can steal the [Restate](https://restate.dev) invocations meant for you from a Restate deployment that runs in the cluster, and leave the rest to the deployment. Target the deployment's workload and filter on a header that your client sends to the Restate ingress, such as `baggage`.
 
 {% hint style="info" %}
-This feature is available in mirrord version 3.300.0 and onwards. With the mirrord Operator, the operator picks the agent version: use an operator release that updates mirrord to 3.300.0 or later.
+This feature is available in mirrord version `3.300.0` and onwards. With the mirrord Operator, the agent comes with the operator: use an operator release whose changelog updates mirrord to `3.300.0` or later.
 {% endhint %}
 
 ```json
@@ -47,7 +47,7 @@ curl http://restate:8080/Greeter/greet \
   -d '"world"'
 ```
 
-This works for Services, Virtual Objects, and Workflows.
+This works for Services, Virtual Objects, and Workflows, in `steal` and `mirror` mode.
 
 ## Overview
 
@@ -56,19 +56,19 @@ This works for Services, Virtual Objects, and Workflows.
     Restate keeps the headers of the client's request with the invocation.
 2. **restate-server calls the deployment**
 
-    The request to the deployment carries only Restate's own headers. The client's headers are in the request body, at its start.
+    The request to the deployment is `POST /invoke/<service>/<handler>`, so a filter on the path sees that path, not the ingress path. It carries only Restate's own headers. The client's headers are in the first messages of the request body.
 3. **mirrord reads the client's headers**
 
-    When a request is a Restate invocation and the filter matches on headers, mirrord reads the start of the body and matches `header_filter` (and `header_filter_jq`) on the client's headers too.
+    When a request is a Restate invocation and the filter matches on headers, mirrord reads the start of the body. `header_filter`, `header_filter_jq`, and header conditions in `all_of` and `any_of` then match on the client's headers too.
 4. **Final decision**
 
     If the filter matches, your local process runs the invocation. Otherwise the deployment in the cluster runs it.
 
-Every retry of an invocation carries the same client headers, so it goes to the same place. If your session ends before an invocation finishes, Restate retries it, and the deployment in the cluster runs the retry.
+Every retry of an invocation carries the same client headers, so it goes to the same place. If your session ends before an invocation finishes, Restate retries it, and the deployment in the cluster runs the retry. The retry replays the journal your local code wrote, so it fails if your local code took steps that the deployed code doesn't take.
 
 ### Processing Limits
 
-mirrord reads the start of the body within the limits of [JSON body filtering](filtering-by-json-body.md#processing-limits): `agent.max_body_buffer_size` and `agent.max_body_buffer_timeout`. If the client's headers don't fit in them, mirrord matches the filter on the request's own headers only, and the deployment in the cluster runs the invocation.
+mirrord reads the start of the body within the limits of [JSON body filtering](filtering-by-json-body.md#processing-limits): `agent.max_body_buffer_size` and `agent.max_body_buffer_timeout`. That start holds the invocation's input and, for a Virtual Object or a Workflow, the state Restate sends with it. If it doesn't fit, the filter doesn't see the client's headers, and only the deployment in the cluster gets the invocation.
 
 ## Calls Between Handlers
 
