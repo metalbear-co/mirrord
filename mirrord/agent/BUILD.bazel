@@ -8,9 +8,9 @@ load("//bazel:rust.bzl", "crate_package")
 crate = crate_package(crate_data = crate_data())
 
 crate.binary(
-    compile_data = ["src/http/session_ended.html"],
     # For the jq sandbox, which finds it in the runfiles under `bazel run`.
     data = ["//mirrord/jaq:mirrord-jq-worker"],
+    compile_data = ["src/http/session_ended.html"],
     target_compatible_with = LINUX_ONLY,
     # Public for the modules that depend on mirrord and ship the agent themselves.
     visibility = ["//visibility:public"],
