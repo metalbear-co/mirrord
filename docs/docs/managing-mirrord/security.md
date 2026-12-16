@@ -172,7 +172,7 @@ On the Enterprise plan, Operators connected to a self-hosted [License Server](li
 
 On the Team and Enterprise plans without a License Server, organizations with identity sharing enabled have the same audit log kept at app.metalbear.com, for 30 days on the Team plan and for one year on the Enterprise plan. On the Enterprise plan, turning off telemetry also turns it off. Without identity sharing, the Operator keeps no audit log and sends none of it to MetalBear.
 
-Only the organization's admins can read the audit log kept at app.metalbear.com. The dashboard has no view of it yet: an admin signed in to app.metalbear.com reads it from `https://app.metalbear.com/dashboard/api/v1/reports/audit`, and the messages from `https://app.metalbear.com/dashboard/api/v1/reports/audit/messages`, which take the same query parameters as the [License Server's](license-server.md#getting-the-audit-log-from-the-license-server).
+The dashboard at app.metalbear.com will show this audit log to the organization's admins; it can't be read there yet.
 
 ## Can mirrord run air-gapped?
 
@@ -288,7 +288,7 @@ With `operator.sessionsManager` enabled, the built-in `mirrord-operator-user`, `
 
 In addition, the Operator verifies each caller's permissions with a Kubernetes `SubjectAccessReview` for the calling user's identity (user, groups and extra fields), and thus only operates on pods or deployments for which the user has `get` permissions. The Operator does not impersonate the user when making this check or when acting on their behalf.
 
-From Operator `3.244.0`, the Operator also serves `branchdatabases` in the `operator.metalbear.co` apiGroup, so developers logged in through [SSO](sso.md) can manage database branches. It serves a request only when RBAC allows the verb on `branchdatabases` in both `operator.metalbear.co` and `dbs.mirrord.metalbear.co`, then acts on the branch with its own account. A custom role needs both rules, as shown in [SSO](sso.md); a role that grants every resource in `operator.metalbear.co` gives no access to branches on its own.
+From Operator `3.244.0`, the Operator also serves `branchdatabases` in the `operator.metalbear.co` apiGroup, which developers logged in through [SSO](sso.md) use to manage database branches. From mirrord CLI `3.299.0` with Operator `3.246.0`, every developer's CLI creates and manages its branches there, with a kubeconfig too, so that the Operator records who created each branch; there is no fallback to the direct path when the Operator refuses. The Operator serves a request only when RBAC allows the verb on `branchdatabases` in both `operator.metalbear.co` and `dbs.mirrord.metalbear.co`, then acts on the branch with its own account. The chart's user roles grant both; a custom role for anyone who uses database branches needs both rules, as shown in [SSO](sso.md#granting-a-group-access-to-a-namespace), and a role that grants every resource in `operator.metalbear.co` gives no access to branches on its own.
 
 To see the latest definition, we recommend checking our [Helm chart](https://github.com/metalbear-co/charts/blob/main/mirrord-operator/templates/cluster-role.yaml).
 

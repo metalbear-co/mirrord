@@ -14,12 +14,15 @@ use std::{
     task::{Context, Poll},
 };
 
-use http::{Request, Response, Uri, uri::PathAndQuery};
+use http::{Request, Response};
 use kube::{Client, client::Body};
 use tower::Service;
 
 use crate::{
-    client::error::{OperatorApiError, OperatorApiResult},
+    client::{
+        error::{OperatorApiError, OperatorApiResult},
+        login_routes::rerouted_uri,
+    },
     crd::{MirrordOperatorSpec, NewOperatorFeature, preview::preview_sessions_route_path},
 };
 
@@ -96,30 +99,13 @@ impl Service<Request<Body>> for RouteRewrite {
     }
 }
 
-/// `request` with its path moved to the one `route_path` maps it to, if any.
+/// `request` with its path moved to the one `route_path` maps it to, if any, see
+/// [`rerouted_uri`].
 fn with_route_path(
     mut request: Request<Body>,
     route_path: fn(&str) -> Option<String>,
 ) -> Request<Body> {
-    let Some(path) = route_path(request.uri().path()) else {
-        return request;
-    };
-    let path_and_query = match request.uri().query() {
-        Some(query) => format!("{path}?{query}"),
-        None => path,
-    };
-    // A path built from a valid one with a fixed prefix swapped is valid too, so this only
-    // falls back to the original request if that ever stops holding.
-    let Ok(path_and_query) = path_and_query.parse::<PathAndQuery>() else {
-        tracing::warn!(
-            uri = %request.uri(),
-            "could not move a request to the operator's route"
-        );
-        return request;
-    };
-    let mut parts = request.uri().clone().into_parts();
-    parts.path_and_query = Some(path_and_query);
-    if let Ok(uri) = Uri::from_parts(parts) {
+    if let Some(uri) = rerouted_uri(request.uri(), route_path) {
         *request.uri_mut() = uri;
     }
     request

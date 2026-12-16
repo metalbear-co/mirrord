@@ -126,11 +126,11 @@ pub struct BranchDatabaseSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dedicated_namespace_key: Option<String>,
     /// Who created the branch, as the operator authenticated them, which the operator's audit
-    /// log names on the branch's entries. An operator that advertises
-    /// [`crate::crd::NewOperatorFeature::DbBranchOwner`] records it on a create through its
-    /// `branchdatabases` route ([`branch_databases_api_path`]), replacing whatever owner the
-    /// request carried. A branch created straight through the Kubernetes API keeps whatever its
-    /// creator wrote here, which is nothing for the mirrord CLI.
+    /// log names on the branch's entries. An operator that advertises the `DbBranchOwner`
+    /// feature records it when a branch is created through its `branchdatabases` route in the
+    /// `operator.metalbear.co` group, replacing whatever owner the request carried, and refuses
+    /// an owner set any other way: on a create straight through the Kubernetes API, or on an
+    /// update. Unset on branches that older operators or CLIs created.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<BranchOwner>,
 }

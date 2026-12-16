@@ -1,8 +1,12 @@
-//! Sends a logged-in client's branch database requests to the operator's route for them.
+//! Sends a client's branch database requests to the operator's route for them.
 //!
 //! Under an SSO login the client reaches the operator at its public URL, which forwards only
 //! `/apis/operator.metalbear.co/`. Branch databases are stored in `dbs.mirrord.metalbear.co`, so
-//! requests for them would never arrive. The operator serves the same objects at
+//! requests for them would never arrive. With a kubeconfig, the CLI sends a session's branch
+//! requests to the route too when the operator records the branch's owner there
+//! (`NewOperatorFeature::DbBranchOwner`), with a client that
+//! [`crate::client::preview_sessions::rerouted`] wraps around its own, using the same
+//! [`rerouted_uri`]. The operator serves the same objects at
 //! [`branch_databases_api_path`] and reads and writes them with its own account once the login's
 //! RBAC check passed, so [`LoginRoutes`] only rewrites the path: the method, the query (`watch`,
 //! `resourceVersion`, selectors) and the body stay as the branch code built them.
@@ -72,7 +76,7 @@ where
 
     fn call(&mut self, mut request: Request<B>) -> Self::Future {
         if self.through_login
-            && let Some(uri) = operator_route_uri(request.uri())
+            && let Some(uri) = rerouted_uri(request.uri(), operator_route_path)
         {
             *request.uri_mut() = uri;
         }
@@ -80,10 +84,12 @@ where
     }
 }
 
-/// `uri` with its path replaced by [`operator_route_path`], the query kept, or `None` when the
-/// path is not a branch database path.
-fn operator_route_uri(uri: &Uri) -> Option<Uri> {
-    let path = operator_route_path(uri.path())?;
+/// `uri` with its path replaced by the one `route_path` maps it to, the query kept, or `None`
+/// when `route_path` maps it to none. The one rewrite of the operator's routes: [`LoginRoutes`]
+/// uses it with [`operator_route_path`], and [`crate::client::preview_sessions::rerouted`] with
+/// whichever route a client is moved to.
+pub(crate) fn rerouted_uri(uri: &Uri, route_path: fn(&str) -> Option<String>) -> Option<Uri> {
+    let path = route_path(uri.path())?;
     let path_and_query = match uri.query() {
         Some(query) => format!("{path}?{query}"),
         None => path,

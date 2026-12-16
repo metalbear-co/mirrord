@@ -294,7 +294,7 @@ The audit log records these actions:
 * `db_branch_create`, `db_branch_expire`, `db_branch_fail`: a database branch was created, expired, or failed. Kafka branches have `db_branch_create` and `db_branch_fail` only
 * `preview_create`, `preview_destroy`, `preview_fail`: a preview environment was created, destroyed, or failed
 * `policy_denial`: a mirrord policy blocked something a user asked for. A session's denials of opening the same file, or of connecting to the same outgoing address, have one entry, and then at most one every five minutes, which counts the denials in between
-* `conflict_detected`: a session tried to steal a port another session holds, or lost a port it held to another user's session
+* `conflict_detected`: a session tried to steal a port another session holds, or lost a port it held to another session, of the same user or another
 
 Each entry has:
 
@@ -302,18 +302,18 @@ Each entry has:
 * `action`
 * `kubernetes_username`, `client_username` (the user's account on their machine), and `user_id` (the hash mirrord identifies the user by in usage reports)
 * `machine_id`: the ID the mirrord CLI keeps for the user's machine
-
-The Operator authenticates `kubernetes_username` and derives `user_id` from the user's credentials, but `client_username` and `machine_id` are what the mirrord CLI says about the user's machine, which the Operator can't verify.
 * `key`: the session key, when the session has one
 * `target` and `namespace`
-* `session`: the session ID, the preview environment's key, the session or preview environment that a queue split belongs to, or, for a database branch whose creator the Operator didn't record, one of the sessions that use it, which is not necessarily the one that created it. A queue message routed through a copy target's split names the session connected to the copy target, which can be a later session than the one that created it, and no session while several are connected
+* `session`: the session ID, the preview environment's key, the session or preview environment that a queue split belongs to, or, for a database branch whose creator the Operator didn't record, the first session registered with it, if any. A database branch with a recorded creator has no `session`: its `key` links it to the creator's sessions. A queue message routed through a copy target's split names the session connected to the copy target, which can be a later session than the one that created it, and no session while several are connected
 * `cluster_id`: the cluster whose Operator recorded the entry
 * `details`: what else the action has, such as the `port`, the preview environment's `image`, the `reason` for a failure or a policy denial, the `resource` the action is about (a database branch, a queue split, or a copied target's pod), or, for `conflict_detected`, the `conflicting_session` holding the port or taking it over. A queue split's or a database branch's `kinds` name its brokers or its database the way the Operator's resources do: a broker as a split session's `spec.queues[].kind` does (`sqs`, `kafka`, `rmq`, `googlePubSub`, `azureServiceBus`, `redisPubSub`, `temporal`, `bullMq`, `nats`, `natsPubSub`), and a database by the prefix of its `BranchDatabase` options field (`postgres`, `mysql`, `mariadb`, `dynamodb`, `mongodb`, `mssql`, `redis`, `spanner`, `clickhouse`, `cockroachdb`, `s3`, `turbopuffer`, `generic`). A policy denial of opening a file has its `path`, and one of an outgoing connection its `destination` (`tcp://<address>` or `udp://<address>`), with `repeats`, the denials of that path or destination since its previous entry. `session_stop` and `preview_destroy` have `messages`, the number of `http_requests`, `tcp_connections` (new TCP connections) and `queue_messages` routed to the session, and `path_denials` and `destination_denials`, the denials of each path and destination that no entry counted yet, with `other_path_denials` and `other_destination_denials` for the paths and destinations past the 64 of each that a session counts apart
+
+The Operator authenticates `kubernetes_username` and derives `user_id` from the user's credentials, but `client_username` and `machine_id` are what the mirrord CLI says about the user's machine, which the Operator can't verify.
 
 Not every entry names everything:
 
 * A preview environment's entries name the user by Kubernetes username only, with its key.
-* A database branch's entries name who created it, as the Operator authenticated them: their Kubernetes username and user ID, their username on their machine, its machine ID, and the session key. The Operator records this when the mirrord CLI creates the branch through it, which mirrord CLI **3.299.0** and later do with mirrord-operator Helm chart version **3.246.0** and later. Branches created by older CLIs or Operators carry no creator: their entries name the target and namespace, and the sessions using the branch at the time, which are usually none when a branch is created, fails, expires or is denied. A Kafka branch's entries name the user of the queue split that created it.
+* A database branch's entries name who created it, as the Operator authenticated them: their Kubernetes username and user ID, their username on their machine, its machine ID, and the session key, with no `session`. The Operator records this when the mirrord CLI creates the branch through it, which mirrord CLI **3.299.0** and later do with mirrord-operator Helm chart version **3.246.0** and later. Branches created by older CLIs or Operators carry no creator: their entries name the target and namespace, and, when a session is registered with the branch, the first one's Kubernetes username, client username and user ID with that session. A branch usually has no session registered when it is created, fails, expires or is denied, so those entries usually name only the target and namespace. A Kafka branch's entries name the user of the queue split that created it.
 
 **Messages**
 

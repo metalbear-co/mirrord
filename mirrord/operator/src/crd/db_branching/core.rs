@@ -517,12 +517,6 @@ pub struct BranchDatabaseStatus {
     /// policies match them. Empty until the operator has learned them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_names: Vec<String>,
-    /// Id of the session that first connected with this branch, which the operator's audit log
-    /// names as the session that created it. Unlike `session_info`, it stays after that session
-    /// ends. `None` until a session connects with the branch, or when an older operator manages
-    /// the branch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_by_session: Option<String>,
 }
 
 /// Reason the operator gives on the `Ready` condition of a branch that waits for the
