@@ -68,7 +68,7 @@ Every retry of an invocation carries the same client headers, so it goes to the 
 
 ### Processing Limits
 
-mirrord reads the start of the body within the limits of [JSON body filtering](filtering-by-json-body.md#processing-limits): `agent.max_body_buffer_size` and `agent.max_body_buffer_timeout`. That start holds the invocation's input and, for a Virtual Object or a Workflow, the state Restate sends with it. If it doesn't fit, the filter doesn't see the client's headers, and only the deployment in the cluster gets the invocation.
+mirrord reads the start of the body within the limits of [JSON body filtering](filtering-by-json-body.md#processing-limits): `agent.max_body_buffer_size` and `agent.max_body_buffer_timeout`. That start holds the invocation's input and, for a Virtual Object or a Workflow, the state Restate sends with it. If it doesn't fit, the filter doesn't see the client's headers, so the deployment in the cluster gets the invocation.
 
 ## Calls Between Handlers
 
