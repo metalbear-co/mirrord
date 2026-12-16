@@ -83,7 +83,7 @@
   <text x="776" y="55" font-size="12.5" fill="#333344" text-anchor="middle">completions, heartbeats, starts</text>
 
   <!-- Local worker on a laptop -->
-  <line x1="220" y1="610" x2="220" y2="728" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <line x1="220" y1="610" x2="220" y2="688" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
   <text x="232" y="654" font-size="12.5" fill="#4a44b8">serve polls</text>
   <rect x="80" y="690" width="280" height="160" rx="10" fill="#232141"/><rect x="88" y="698" width="264" height="144" rx="4" fill="#756DF3"/>
   <path d="M80 850 H360 L376 864 H64 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="90" y1="855" x2="350" y2="855" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="204" y="858.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="60" y="864" width="320" height="5" rx="2.5" fill="#232141"/>
