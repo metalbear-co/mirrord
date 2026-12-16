@@ -567,7 +567,6 @@ The same rule applies: `WRITE_SERVER` (the first entry) is used to extract the s
 `exclude` still drops a branch value that mirrord builds from the target's own value:
 
 * a [`value_pattern`](#composite-environment-variables) source, which replaces one part of the target's value;
-* the name of an S3 bucket or turbopuffer namespace branch, which holds the source's name;
 * a `url` that mirrord rewrites from your app's URL, which happens when the operator can read that URL (a plain env var, a ConfigMap or a literal `value`). The rewritten URL keeps the query string of your app's URL, and its user and password when the branch accepts your app's own credentials.
 
 An `exclude` in an [env policy](../policies.md#env-policy) drops every variable it matches, branch values included. With `feature.env` set to `false`, your process gets no branch values either.
