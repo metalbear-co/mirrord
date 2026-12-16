@@ -153,12 +153,7 @@ fn bind_similar_address(
 
 /// Checks if given TCP port needs to be ignored based on ports logic
 fn is_ignored_tcp_port(addr: &SocketAddr, config: &IncomingConfig) -> bool {
-    let mapped_port = crate::setup()
-        .incoming_config()
-        .port_mapping
-        .get_by_left(&addr.port())
-        .copied()
-        .unwrap_or_else(|| addr.port());
+    let mapped_port = crate::setup().remote_incoming_port(addr.port());
 
     let have_whitelist_and_port_is_not_whitelisted = config
         .ports
@@ -355,12 +350,7 @@ pub(super) fn listen(sockfd: RawFd, backlog: c_int) -> Detour<i32> {
                 Err(error)?
             }
 
-            let mapped_port = setup
-                .incoming_config()
-                .port_mapping
-                .get_by_left(&requested_address.port())
-                .copied()
-                .unwrap_or_else(|| requested_address.port());
+            let mapped_port = setup.remote_incoming_port(requested_address.port());
 
             // A close on another thread can still be sending the `PortUnsubscribe` of an earlier
             // listener on the same address. The intproxy must get that request first, or it loses
