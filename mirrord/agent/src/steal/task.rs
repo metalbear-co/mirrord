@@ -275,11 +275,7 @@ impl TcpStealerTask {
             ongoing.spawn(async move {
                 if needs_invocation_prefix && let Err(error) = http.buffer_invocation_prefix().await
                 {
-                    tracing::warn!(
-                        %error,
-                        "failed to read the client headers of a Restate invocation, so the \
-                         filters see only the request's own headers"
-                    );
+                    restate::warn_client_headers_unread(&error);
                 }
                 if needs_body && let Err(error) = http.buffer_body().await {
                     tracing::debug!(?error, "failed to buffer request body");

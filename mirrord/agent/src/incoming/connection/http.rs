@@ -30,12 +30,7 @@ use tracing::instrument;
 
 use super::{ConnectionInfo, IncomingStream, body_utils::FramesReader};
 use crate::{
-    http::{
-        BoxResponse,
-        body::RolledBackBody,
-        extract_requests::ExtractedRequest,
-        restate::{self, InvocationPrefix},
-    },
+    http::{BoxResponse, body::RolledBackBody, extract_requests::ExtractedRequest, restate},
     incoming::{
         ConnError, IncomingStreamItem, RedirectorTaskConfig,
         connection::{
@@ -227,7 +222,7 @@ impl RedirectedHttp {
             return Err(BufferBodyError::BodyTooBig);
         }
 
-        self.buffer_until(|_| false).await
+        self.buffer_until(None).await
     }
 
     /// Buffers the body of a Restate invocation up to the end of the first journal entry, which
@@ -235,7 +230,7 @@ impl RedirectedHttp {
     /// unread, since in bidirectional mode it only ends with the invocation.
     #[instrument(level = "trace", ret)]
     pub async fn buffer_invocation_prefix(&mut self) -> Result<(), BufferBodyError> {
-        self.buffer_until(|head| InvocationPrefix::read(head).is_complete())
+        self.buffer_until(Some(|head| restate::prefix_len(head)))
             .await
     }
 
@@ -249,11 +244,12 @@ impl RedirectedHttp {
         )
     }
 
-    /// Buffers body frames until `enough` says the buffered ones are enough or the body ends,
-    /// within `MAX_BODY_BUFFER_SIZE` and `MAX_BODY_BUFFER_TIMEOUT`.
+    /// Buffers body frames within `MAX_BODY_BUFFER_SIZE` and `MAX_BODY_BUFFER_TIMEOUT`: the whole
+    /// body, or with `prefix_len`, as many bytes as it says the buffered frames call for. It is
+    /// asked again only once that many have arrived, so each frame costs a length check.
     async fn buffer_until(
         &mut self,
-        enough: fn(FramesReader<'_, Frame<Bytes>>) -> bool,
+        prefix_len: Option<PrefixLen<Frame<Bytes>>>,
     ) -> Result<(), BufferBodyError> {
         let Some(tail) = self.request.body_tail.as_mut() else {
             return Ok(());
@@ -269,11 +265,17 @@ impl RedirectedHttp {
         let mut mirror = OptionalBroadcast::from(self.mirror_tx.clone());
         let body_head = &mut self.request.body_head;
         let result = tokio::time::timeout(*MAX_BODY_BUFFER_TIMEOUT, async {
+            let mut needed = 0;
             loop {
-                if enough(FramesReader::from(&**body_head)) {
-                    return Ok(BodyRead::Partly);
+                if let Some(prefix_len) = prefix_len
+                    && rxd as u64 >= needed
+                {
+                    needed = prefix_len(FramesReader::from(&**body_head));
+                    if rxd as u64 >= needed {
+                        return Ok(BodyRead::Partly);
+                    }
                 }
-                if rxd >= *MAX_BODY_BUFFER_SIZE {
+                if rxd >= *MAX_BODY_BUFFER_SIZE || needed > *MAX_BODY_BUFFER_SIZE as u64 {
                     return Err(BufferBodyError::BodyTooBig);
                 }
                 match tail.frame().await {
@@ -303,6 +305,9 @@ impl RedirectedHttp {
         Ok(())
     }
 }
+
+/// How many bytes of a body a caller of `buffer_until` needs, from the frames buffered so far.
+type PrefixLen<F> = fn(FramesReader<'_, F>) -> u64;
 
 /// How much of a body `RedirectedHttp::buffer_until` or `MirroredHttp::buffer_until` read.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -514,13 +519,13 @@ impl MirroredHttp {
             return Err(BufferBodyError::BodyTooBig);
         }
 
-        self.buffer_until(|_| false).await
+        self.buffer_until(None).await
     }
 
     /// [`RedirectedHttp::buffer_invocation_prefix`], for a mirrored request.
     #[instrument(level = "trace", ret)]
     pub async fn buffer_invocation_prefix(&mut self) -> Result<(), BufferBodyError> {
-        self.buffer_until(|head| InvocationPrefix::read(head).is_complete())
+        self.buffer_until(Some(|head| restate::prefix_len(head)))
             .await
     }
 
@@ -535,7 +540,7 @@ impl MirroredHttp {
     /// `RedirectedHttp::buffer_until`, for a mirrored request.
     async fn buffer_until(
         &mut self,
-        enough: fn(FramesReader<'_, InternalHttpBodyFrame>) -> bool,
+        prefix_len: Option<PrefixLen<InternalHttpBodyFrame>>,
     ) -> Result<(), BufferBodyError> {
         if self.request_head.body_finished {
             return Ok(());
@@ -554,11 +559,17 @@ impl MirroredHttp {
         let body_head = &mut self.request_head.body_head;
         let stream = &mut self.stream;
         let result = tokio::time::timeout(*MAX_BODY_BUFFER_TIMEOUT, async {
+            let mut needed = 0;
             loop {
-                if enough(FramesReader::from(&**body_head)) {
-                    return Ok(BodyRead::Partly);
+                if let Some(prefix_len) = prefix_len
+                    && rxd as u64 >= needed
+                {
+                    needed = prefix_len(FramesReader::from(&**body_head));
+                    if rxd as u64 >= needed {
+                        return Ok(BodyRead::Partly);
+                    }
                 }
-                if rxd >= *MAX_BODY_BUFFER_SIZE {
+                if rxd >= *MAX_BODY_BUFFER_SIZE || needed > *MAX_BODY_BUFFER_SIZE as u64 {
                     return Err(BufferBodyError::BodyTooBig);
                 }
                 match stream.next().await {

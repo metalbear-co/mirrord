@@ -26,8 +26,8 @@ use crate::{
         restate,
     },
     incoming::{
-        IncomingStream, IncomingStreamItem, MirrorHandle, MirroredHttp, MirroredTraffic,
-        RedirectorTaskError,
+        BufferBodyError, IncomingStream, IncomingStreamItem, MirrorHandle, MirroredHttp,
+        MirroredTraffic, RedirectorTaskError,
     },
     util::protocol_version::ClientProtocolVersion,
 };
@@ -361,15 +361,18 @@ fn reads_invocation_headers(filter: &HttpFilter, http: &MirroredHttp) -> bool {
 async fn match_with_body(filter: HttpFilter, mut http: MirroredHttp) -> Option<MirroredHttp> {
     let invocation = reads_invocation_headers(&filter, &http);
     if invocation {
-        if let Err(error) = http.buffer_invocation_prefix().await {
-            tracing::warn!(
-                %error,
-                "failed to read the client headers of a Restate invocation, so the filter sees \
-                 only the request's own headers"
-            );
-        }
-        if let Some(headers) = http.invocation_headers() {
-            add_invocation_headers(&mut http.request_head.parts, headers);
+        match http.buffer_invocation_prefix().await {
+            Ok(()) => {
+                if let Some(headers) = http.invocation_headers() {
+                    add_invocation_headers(&mut http.request_head.parts, headers);
+                }
+            }
+            // The request failed and its stream has ended, so there is nothing to mirror.
+            Err(BufferBodyError::Conn(error)) => {
+                tracing::debug!(%error, "a Restate invocation failed before its client headers");
+                return None;
+            }
+            Err(error) => restate::warn_client_headers_unread(&error),
         }
     }
     if filter.needs_body()
@@ -377,8 +380,8 @@ async fn match_with_body(filter: HttpFilter, mut http: MirroredHttp) -> Option<M
     {
         tracing::debug!(?error, "failed to buffer request body");
         // Without a body, only the headers can match, and those of any other request already
-        // failed to match on its head.
-        if !invocation {
+        // failed to match on its head. A failed request has nothing left to mirror.
+        if !invocation || matches!(error, BufferBodyError::Conn(_)) {
             return None;
         }
     }

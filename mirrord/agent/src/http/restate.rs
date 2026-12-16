@@ -17,7 +17,10 @@
 //! <https://github.com/restatedev/service-protocol>, and the messages in
 //! `dev/restate/service/protocol.proto` of the same repository.
 
-use std::io::{self, Read};
+use std::{
+    fmt::Display,
+    io::{self, Read},
+};
 
 use http::{Method, header::CONTENT_TYPE, request::Parts};
 
@@ -67,9 +70,43 @@ pub fn invocation_headers(parts: &Parts, body_head: impl Read) -> Option<Vec<Str
     }
 }
 
+/// How many bytes of an invocation's body hold its client headers, as far as `body`, the
+/// buffered start of the body, tells. Each message header gives its message's length, so the
+/// answer grows as the two headers arrive: the first header's end, then the second header's end,
+/// then the end of the `InputCommandMessage`. A first message of another type ends the count
+/// there, since that much shows the body is malformed. Skips the messages without copying them.
+pub fn prefix_len(mut body: impl Read) -> u64 {
+    let mut needed = 0;
+    for expected in [START_MESSAGE_TYPE, INPUT_COMMAND_TYPE] {
+        needed += MESSAGE_HEADER_LEN as u64;
+        let mut header = [0; MESSAGE_HEADER_LEN];
+        if body.read_exact(&mut header).is_err() {
+            break;
+        }
+        let (message_type, len) = parse_header(header);
+        needed += len;
+        if message_type != expected
+            || io::copy(&mut (&mut body).take(len), &mut io::sink()).is_err()
+        {
+            break;
+        }
+    }
+    needed
+}
+
+/// Logs that the start of an invocation couldn't be read, so its client headers don't reach the
+/// filters.
+pub fn warn_client_headers_unread(error: &impl Display) {
+    tracing::warn!(
+        %error,
+        "failed to read the client headers of a Restate invocation, so the filters see only the \
+         request's own headers"
+    );
+}
+
 /// What the start of an invocation's body says about the client's headers.
 #[derive(Debug, PartialEq, Eq)]
-pub enum InvocationPrefix {
+enum InvocationPrefix {
     /// The body read so far ends before the end of the `InputCommandMessage`.
     Incomplete,
     /// The `InputCommandMessage` is complete, with these headers, formatted `name: value` like
@@ -83,7 +120,7 @@ pub enum InvocationPrefix {
 impl InvocationPrefix {
     /// Reads the start of an invocation's body. A reader that ends early gives
     /// [`InvocationPrefix::Incomplete`].
-    pub fn read(mut body: impl Read) -> Self {
+    fn read(mut body: impl Read) -> Self {
         let Some(start) = read_message(&mut body) else {
             return Self::Incomplete;
         };
@@ -99,11 +136,6 @@ impl InvocationPrefix {
 
         input_headers(&message).map_or(Self::Malformed, Self::Headers)
     }
-
-    /// Whether the agent has read enough of the body to tell.
-    pub fn is_complete(&self) -> bool {
-        !matches!(self, Self::Incomplete)
-    }
 }
 
 /// Reads one message with its header: [`None`] when the reader ends first, and the type
@@ -116,9 +148,7 @@ fn read_message(body: &mut impl Read) -> Option<io::Result<(u16, Vec<u8>)>> {
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return None,
         Err(error) => return Some(Err(error)),
     }
-    let [type_high, type_low, _, _, len @ ..] = header;
-    let message_type = u16::from_be_bytes([type_high, type_low]);
-    let len = u64::from(u32::from_be_bytes(len));
+    let (message_type, len) = parse_header(header);
 
     // `take` stops where the body ends, so a length the body doesn't back reads only what the
     // body has.
@@ -130,6 +160,15 @@ fn read_message(body: &mut impl Read) -> Option<io::Result<(u16, Vec<u8>)>> {
         return None;
     }
     Some(Ok((message_type, message)))
+}
+
+/// The type and the length of the message that a message header starts.
+fn parse_header(header: [u8; MESSAGE_HEADER_LEN]) -> (u16, u64) {
+    let [type_high, type_low, _, _, len @ ..] = header;
+    (
+        u16::from_be_bytes([type_high, type_low]),
+        u64::from(u32::from_be_bytes(len)),
+    )
 }
 
 /// The `headers` of an `InputCommandMessage`, [`None`] when this reader can't parse the message
