@@ -101,6 +101,8 @@ A preview's pods read every ConfigMap and Secret that the workload reads. From O
 
 With an older Operator, `targets` doesn't limit previews: a developer who can create `previewsessions` in a namespace can preview any workload in it, including the Secrets it reads. The Operator checks `get` on the workload and on its ConfigMaps and Secrets only for a developer logged in through single sign-on. Grant `previewsessions` only to users who may read those Secrets, or upgrade.
 
+On a multi-cluster Primary that is not the Default cluster, before Operator `3.246.0`, a developer who can create `previewsessions` in the operator's namespace can name any namespace for the preview, and the Operator creates, wakes and reads the logs of its copies there. See [Access Control](../using-mirrord/multi-cluster.md#access-control) for the grant `3.246.0` asks for.
+
 ### Incoming traffic
 
 Developers can mirror requests to the target, or steal them with or without an HTTP filter.
