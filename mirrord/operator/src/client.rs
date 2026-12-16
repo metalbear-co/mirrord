@@ -10,7 +10,7 @@ use base64::{Engine, engine::general_purpose};
 use chrono::{DateTime, Utc};
 use connect_params::{BranchDbNames, ConnectParams};
 use error::{OperatorApiError, OperatorApiResult, OperatorOperation};
-use http::{HeaderName, HeaderValue, StatusCode, request::Request};
+use http::{HeaderName, HeaderValue, StatusCode, Uri, request::Request, uri::PathAndQuery};
 use k8s_openapi::{
     ByteString, api::apps::v1::Deployment, apimachinery::pkg::apis::meta::v1::OwnerReference,
 };
@@ -179,6 +179,40 @@ pub fn add_baggage_header(config: &mut Config, baggage: Option<&str>) -> Operato
     }
 
     Ok(())
+}
+
+/// `uri` with its path replaced by the one `route_path` maps it to, the query kept, or `None`
+/// when `route_path` maps it to none. The one rewrite of the operator's routes:
+/// [`login_routes::LoginRoutes`] uses it with [`login_routes::operator_route_path`], and
+/// [`preview_sessions::rerouted`] with whichever route a client is moved to.
+///
+/// A mapped path that makes no valid URI, which a fixed prefix swapped in a valid path never
+/// does, leaves `uri` as it was and is logged as a warning, since the request then goes to the
+/// path it was built for rather than to the operator's route.
+pub(crate) fn rerouted_uri(uri: &Uri, route_path: fn(&str) -> Option<String>) -> Option<Uri> {
+    let path = route_path(uri.path())?;
+    let path_and_query = match uri.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path,
+    };
+    let mut parts = uri.clone().into_parts();
+    let rerouted = PathAndQuery::try_from(path_and_query)
+        .map_err(http::Error::from)
+        .and_then(|path_and_query| {
+            parts.path_and_query = Some(path_and_query);
+            Uri::from_parts(parts).map_err(http::Error::from)
+        });
+    match rerouted {
+        Ok(rerouted) => Some(rerouted),
+        Err(error) => {
+            tracing::warn!(
+                %uri,
+                error = %error,
+                "Could not move a request to the operator's route, sending it unchanged"
+            );
+            None
+        }
+    }
 }
 
 /// Adds the [`MIRRORD_MACHINE_ID_HEADER`] every request in `config` will carry, once

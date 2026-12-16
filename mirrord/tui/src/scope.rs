@@ -3,6 +3,7 @@ use std::time::Duration;
 use kube::Client;
 use mirrord_config::{LayerConfig, config::ConfigContext};
 use mirrord_kube::api::kubernetes::create_kube_config;
+use mirrord_operator::client::add_machine_id_header;
 
 /// The active context and namespace.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -32,6 +33,8 @@ impl Scope {
         kube_config.write_timeout = Some(Duration::from_secs(30));
 
         kube_config.default_retry = false;
+        // The TUI reads and deletes the operator's sessions and previews with this client.
+        add_machine_id_header(&mut kube_config);
 
         Ok(Client::try_from(kube_config)?)
     }

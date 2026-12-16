@@ -24,11 +24,14 @@
 
 use std::task::{Context, Poll};
 
-use http::{Request, Uri, uri::PathAndQuery};
+use http::Request;
 use kube::Resource;
 use tower::{Layer, Service};
 
-use crate::crd::db_branching::branch_database::{BranchDatabase, branch_databases_api_path};
+use crate::{
+    client::rerouted_uri,
+    crd::db_branching::branch_database::{BranchDatabase, branch_databases_api_path},
+};
 
 /// Adds [`LoginRoutes`] to a client. A client that reaches the operator through a kubeconfig gets
 /// the layer too, switched off, so both kinds of client have one type.
@@ -84,21 +87,6 @@ where
     }
 }
 
-/// `uri` with its path replaced by the one `route_path` maps it to, the query kept, or `None`
-/// when `route_path` maps it to none. The one rewrite of the operator's routes: [`LoginRoutes`]
-/// uses it with [`operator_route_path`], and [`crate::client::preview_sessions::rerouted`] with
-/// whichever route a client is moved to.
-pub(crate) fn rerouted_uri(uri: &Uri, route_path: fn(&str) -> Option<String>) -> Option<Uri> {
-    let path = route_path(uri.path())?;
-    let path_and_query = match uri.query() {
-        Some(query) => format!("{path}?{query}"),
-        None => path,
-    };
-    let mut parts = uri.clone().into_parts();
-    parts.path_and_query = Some(PathAndQuery::try_from(path_and_query).ok()?);
-    Uri::from_parts(parts).ok()
-}
-
 /// The operator route for a path of the stored [`BranchDatabase`] kind (the collection or one
 /// object, in a namespace or across every namespace), `None` for any other path. The operator
 /// serves no subresource there, so a subresource path is left alone.
@@ -134,6 +122,8 @@ pub fn operator_route_path(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::{convert::Infallible, future::Ready};
+
+    use http::Uri;
 
     use super::*;
 

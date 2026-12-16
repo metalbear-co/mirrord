@@ -21,7 +21,7 @@ use tower::Service;
 use crate::{
     client::{
         error::{OperatorApiError, OperatorApiResult},
-        login_routes::rerouted_uri,
+        rerouted_uri,
     },
     crd::{MirrordOperatorSpec, NewOperatorFeature, preview::preview_sessions_route_path},
 };
@@ -92,23 +92,13 @@ impl Service<Request<Body>> for RouteRewrite {
         Poll::Ready(Ok(()))
     }
 
-    fn call(&mut self, request: Request<Body>) -> Self::Future {
+    fn call(&mut self, mut request: Request<Body>) -> Self::Future {
         let inner = self.inner.clone();
-        let request = with_route_path(request, self.route_path);
+        if let Some(uri) = rerouted_uri(request.uri(), self.route_path) {
+            *request.uri_mut() = uri;
+        }
         Box::pin(async move { inner.send(request).await })
     }
-}
-
-/// `request` with its path moved to the one `route_path` maps it to, if any, see
-/// [`rerouted_uri`].
-fn with_route_path(
-    mut request: Request<Body>,
-    route_path: fn(&str) -> Option<String>,
-) -> Request<Body> {
-    if let Some(uri) = rerouted_uri(request.uri(), route_path) {
-        *request.uri_mut() = uri;
-    }
-    request
 }
 
 #[cfg(test)]
@@ -127,12 +117,9 @@ mod tests {
     }
 
     fn rewritten(uri: &str) -> String {
-        let request = Request::builder()
-            .uri(uri)
-            .body(Body::empty())
-            .expect("a test request builds");
-        with_route_path(request, preview_sessions_route_path)
-            .uri()
+        let uri = uri.parse().expect("a test URI parses");
+        rerouted_uri(&uri, preview_sessions_route_path)
+            .unwrap_or(uri)
             .to_string()
     }
 
