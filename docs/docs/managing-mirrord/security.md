@@ -236,7 +236,7 @@ Identity sharing is an organization-level setting. An organization admin chooses
 
 These are what the usage dashboard at app.metalbear.com uses to show usernames and service names instead of hashes. Anonymized metrics go to `analytics.metalbear.com`; events that carry identity go to `app.metalbear.com`.
 
-On the Team and Enterprise plans, the Operator also sends its [audit log](#audit-log) to `app.metalbear.com`, never to `analytics.metalbear.com`. Each entry carries the Kubernetes username, the username on the client machine, the user ID, the machine ID the mirrord CLI keeps, the session key, the target and its namespace, and the session ID. With `operator.auditMessages` set to `true` in the Operator's Helm values, it also sends an entry for each message it routes to a session: the method and path of each HTTP request, the port of each TCP connection, and the queue of each queue message, with the same fields naming the user.
+On the Team and Enterprise plans, the Operator also sends its [audit log](#audit-log) to `app.metalbear.com`, never to `analytics.metalbear.com`. Each entry carries the Kubernetes username, the username on the client machine, the user ID, the machine ID the mirrord CLI keeps, the session key, the target and its namespace, and the session ID. The username on the client machine and the machine ID are what the mirrord CLI reports, which the Operator can't verify. With `operator.auditMessages` set to `true` in the Operator's Helm values, it also sends an entry for each message it routes to a session: the method and path of each HTTP request, the port of each TCP connection, and the queue of each queue message, with the same fields naming the user.
 
 Identity is not sent when:
 
