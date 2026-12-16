@@ -573,4 +573,4 @@ A `url` the operator can't read is built from the branch alone, so `exclude` kee
 
 An `exclude` in an [env policy](../policies.md#env-policy) drops every variable it matches, branch values included. With `feature.env` set to `false`, or an `exclude` of `*`, your process gets no branch values either: both reach the operator as one `*` pattern.
 
-This needs operator `3.246.0` or later. An older operator drops every branch value that an `exclude` pattern matches.
+This needs operator `3.247.0` or later. An older operator drops every branch value that an `exclude` pattern matches.
