@@ -73,8 +73,6 @@ Changes how environment variables may be retrieved from the target, overriding w
 
 * `exclude` - the environment variables in this list **WON'T** be retrieved from the target, instead mirrord will either use the locally available env vars (if they exist in the user's machine), or these env vars will be missing completely;
 
-Unlike a user's `exclude`, the policy's `exclude` also drops the connection values that [database branching](db-branching/connection.md#branch-values-and-excluded-variables) sets for a branch.
-
 The policy takes priority over a user's mirrord config, which means that if the user has a config:
 
 ```json
@@ -88,6 +86,8 @@ The policy takes priority over a user's mirrord config, which means that if the 
 ```
 
 If the policy is set with `exclude: ["*_URL"]`, then mirror will **NOT** retrieve env vars that match `*_URL`, even though the user explicitly wanted that in their config.
+
+With operator `3.246.0` or later, the policy's `exclude` also drops the connection values that [database branching](db-branching/connection.md#branch-values-and-excluded-variables) sets for a branch, while a user's `exclude` keeps them.
 
 If you are not using the latest operator version, the env policy options might be different. In order to see the latest options, use the following `kubectl` command:
 
