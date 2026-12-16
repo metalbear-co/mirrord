@@ -174,6 +174,12 @@ pub(crate) struct ShutdownLayers {
 }
 
 impl ShutdownLayers {
+    /// Keeps the connection of `layer` open until its process is terminated.
+    fn add(&mut self, layer: NewLayer) {
+        self.layer_pids.insert(layer.id, layer.process_info.pid);
+        self._accepted_layers.push(layer);
+    }
+
     pub(crate) fn pids(&self) -> HashSet<i32> {
         self.layer_pids.values().copied().collect()
     }
@@ -185,10 +191,7 @@ fn collect_shutdown_update(
 ) -> bool {
     match update {
         (_, TaskUpdate::Message(ProxyMessage::NewLayer(layer))) => {
-            shutdown_layers
-                .layer_pids
-                .insert(layer.id, layer.process_info.pid);
-            shutdown_layers._accepted_layers.push(layer);
+            shutdown_layers.add(layer);
             false
         }
         (MainTaskId::LayerConnection(layer_id), TaskUpdate::Finished(_)) => {
@@ -582,6 +585,13 @@ impl IntProxy {
             &proxy.connected_layers,
         )
         .await;
+        // The layer initializer acknowledged these registrations, so their processes run with
+        // mirrord even though the proxy held them back for a reconnect.
+        for message in proxy.reconnect_task_queue.take().into_iter().flatten() {
+            if let ProxyMessage::NewLayer(layer) = message {
+                shutdown_layers.add(layer);
+            }
+        }
         tracing::info!(
             pids = ?shutdown_layers.pids(),
             "Proxy exiting. Terminating registered processes before closing their layer connections.",

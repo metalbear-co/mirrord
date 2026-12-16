@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     future::Future,
     time::Duration,
 };
@@ -102,6 +102,13 @@ pub(super) struct FailoverStrategy {
     /// shutdown path tear them down instead of leaving silent processes that keep holding their
     /// ports.
     connected_layers: HashMap<LayerId, ProcessInfo>,
+    /// Layer registrations and requests the failed proxy held back while it reconnected to the
+    /// agent.
+    ///
+    /// The layer initializer acknowledges a registration before the proxy gets it, so a queued
+    /// layer already runs as a mirrord process and must be registered here to be terminated, and
+    /// a queued request must be answered like any other.
+    reconnect_task_queue: VecDeque<ProxyMessage>,
 }
 
 impl FailoverStrategy {
@@ -118,6 +125,7 @@ impl FailoverStrategy {
             any_connection_accepted: failed_proxy.any_connection_accepted,
             fail_cause: error,
             connected_layers: failed_proxy.connected_layers,
+            reconnect_task_queue: failed_proxy.reconnect_task_queue.unwrap_or_default(),
         }
     }
 
@@ -193,6 +201,10 @@ impl FailoverStrategy {
 
         while let Some((layer_id, message_id)) = failover.pending_layers.pop() {
             failover.send_error_to_layer(layer_id, message_id).await;
+        }
+
+        for message in std::mem::take(&mut failover.reconnect_task_queue) {
+            failover.handle(message).await;
         }
 
         // The inherited registrations are already handled on entry. A later registration can
