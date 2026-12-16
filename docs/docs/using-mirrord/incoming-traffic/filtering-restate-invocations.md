@@ -30,7 +30,7 @@ This feature is available in mirrord version `3.300.0` and onwards. With the mir
       "incoming": {
         "mode": "steal",
         "http_filter": {
-          "header_filter": "^baggage: (.*,)?mirrord-session=alice(,|$)"
+          "header_filter": "^baggage: (?:.*,[ ]*)?mirrord-session=alice(?:[,; ]|$)"
         }
       }
     }
