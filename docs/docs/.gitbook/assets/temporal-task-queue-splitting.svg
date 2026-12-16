@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 810" width="960" height="810" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 890" width="960" height="890" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">Temporal task queue splitting with one session</title>
   <desc id="d">The starter script starts workflows on the orders task queue of the Temporal frontend. The mirrord operator polls the real orders task queue, keeps the tasks in memory, and applies the filter of each session. A task whose workflow ID matches the regex ^alice- goes to the session virtual task queue, mirrord-session-random-orders. All other tasks go to the main virtual task queue, mirrord-main-random-orders. The operator Temporal proxy serves polls for the virtual task queues from the buffered tasks. Alice's local worker, which runs on a laptop with mirrord up --key alice, polls the session virtual task queue through the proxy. The deployed orders-worker polls the main virtual task queue through the proxy. The proxy sends task completions, heartbeats, and workflow starts to the real Temporal frontend.</desc>
   <defs>
@@ -37,7 +37,7 @@
 <path d="M243.9,427.5c11.1-4.4,16-21.4,12-40.5c-0.3-0.3-0.6-0.6-0.9-0.9c2,15.9-1.2,29.1-7.6,30.2c-7.3,1.5-15.8-12-19-29.7 c-0.3-1.2-0.3-2.3-0.6-3.5h0.9l12.5-1.5l-11.1-6.5l-3.2-1.8c0-10,2.3-17.6,6.4-20.3c-1.2-2.1-2.3-4.1-3.8-6.2 c-7-4.1-13.7-5-19.3-2.6c-6.4,2.6-11.1,9.4-12.8,18.8c-1.8,10-0.3,22,4.4,33.5c3.5,8.8,8.5,16.4,14,22c0,0,0.3,0,0.3,0.3 c0.6,0.3,1.2,0.9,1.5,1.2C225.9,427.2,235.8,430.7,243.9,427.5z M204.9,319.1c11.1,2.1,19.3,9.7,24.2,15.6c2,2.3,3.8,5,5.5,7.3 c0,0,0,0,0,0.3c2,2.9,3.5,5.6,5,8.2c1.2,1.8,2,3.5,3.2,5.6l1.5,2.3c3.8,6.5,7.6,12.9,12.3,19.1c5.8,7.3,11.7,12.9,18.4,16.7 c-0.6-5-2-9.7-4.4-14.1c-0.9-1.8-0.3-3.8,1.5-4.7c1.8-0.9,3.8-0.3,4.7,1.5c2.9,5.6,4.7,11.5,5,17.9c0,0.9,0.3,3.5-1.5,5.6 c-1.2,1.2-2.6,1.8-4.1,1.8c-1.5,0-2.9-0.6-4.4-1.2c-2.6-1.5-5.3-3.2-7.9-5.3c1.7,18.5-5,34.1-17.5,39.3c-2.9,1.2-5.8,1.8-8.8,1.8 c-8.5,0-17.5-4.4-25.7-11.7c-11.4-6.2-21.6-14.7-29.5-24.7c-1.2-1.5-0.9-3.8,0.6-5c1.5-1.2,3.8-0.9,5,0.6c3.2,4.1,7,7.9,11.1,11.5 c-1.2-2.3-2.6-5-3.5-7.6c-5-12.6-6.7-25.8-4.7-37.3c2-12,8.2-20.6,16.9-24.1c4.1-1.8,8.8-2.1,13.7-1.2c-4.4-4.4-10.2-8.8-17.5-10 c-8.2-1.5-16.6,1.5-20.4,7.3c-1.2,1.5-3.2,2.1-4.7,0.9c-1.5-1.2-2-3.2-0.9-4.7C183,320.9,194.1,317.1,204.9,319.1z"/>
     </symbol>
   </defs>
-  <rect x="0" y="0" width="960" height="810" fill="#ffffff"/>
+  <rect x="0" y="0" width="960" height="890" fill="#ffffff"/>
 
   <!-- Starter and Temporal frontend -->
   <rect x="20" y="30" width="170" height="70" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
@@ -85,21 +85,21 @@
   <!-- Local worker on a laptop -->
   <line x1="220" y1="610" x2="220" y2="688" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
   <text x="232" y="654" font-size="12.5" fill="#4a44b8">serve polls</text>
-  <rect x="80" y="690" width="280" height="80" rx="10" fill="#232141"/><rect x="88" y="698" width="264" height="64" rx="4" fill="#756DF3"/>
-  <path d="M80 770 H360 L376 784 H64 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="90" y1="775" x2="350" y2="775" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="204" y="778.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="60" y="784" width="320" height="5" rx="2.5" fill="#232141"/>
-  <use href="#mirrord" x="100" y="710" width="22" height="40"/>
-  <text x="232" y="725" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Local worker: alice</text>
-  <text x="232" y="746" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#ffffff" text-anchor="middle">mirrord up --key alice</text>
+  <rect x="80" y="690" width="280" height="160" rx="10" fill="#232141"/><rect x="88" y="698" width="264" height="144" rx="4" fill="#756DF3"/>
+  <path d="M80 850 H360 L376 864 H64 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="90" y1="855" x2="350" y2="855" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="204" y="858.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="60" y="864" width="320" height="5" rx="2.5" fill="#232141"/>
+  <use href="#mirrord" x="96" y="741.5" width="32" height="57"/>
+  <text x="232" y="765" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Local worker: alice</text>
+  <text x="232" y="786" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#ffffff" text-anchor="middle">mirrord up --key alice</text>
 
   <!-- Deployed worker -->
-  <line x1="720" y1="610" x2="720" y2="688" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <line x1="720" y1="610" x2="720" y2="728" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
   <text x="732" y="654" font-size="12.5" fill="#333344">serve polls</text>
-  <rect x="580" y="690" width="280" height="80" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
-  <text x="720" y="725" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Deployed worker</text>
-  <text x="720" y="747" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">orders-worker</text>
+  <rect x="580" y="730" width="280" height="80" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
+  <text x="720" y="765" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Deployed worker</text>
+  <text x="720" y="787" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">orders-worker</text>
 
   <!-- Kubernetes logos: what runs in the cluster -->
   <use href="#k8s" x="602" y="272" width="36" height="36"/>
   <use href="#k8s" x="882" y="592" width="36" height="36"/>
-  <use href="#k8s" x="842" y="752" width="36" height="36"/>
+  <use href="#k8s" x="842" y="792" width="36" height="36"/>
 </svg>
