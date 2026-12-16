@@ -121,7 +121,7 @@ output at the moment it gives up, when the caller may read it.
 `mirrord preview logs` requires mirrord `3.255.0` or later, and mirrord operator `3.205.0` or
 later with operator Helm chart `3.205.0` or later. The operator serves the output, so an earlier
 one cannot answer the command.
-From operator `3.246.0`, on a multi-cluster Primary that is not the Default cluster (always the
+From operator `3.245.0`, on a multi-cluster Primary that is not the Default cluster (always the
 case with `managementOnly: true`, the chart default), `mirrord preview logs` needs `get` on
 `pods/log` in the target's namespace on every workload cluster that holds a copy of the preview;
 without it, `mirrord preview start` prints no pod output when it gives up. See
