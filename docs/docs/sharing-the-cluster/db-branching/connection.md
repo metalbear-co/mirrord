@@ -559,3 +559,17 @@ For example, when both `WRITE_SERVER` and `READ_SERVER ` hold a `host:port` pair
 ```
 
 The same rule applies: `WRITE_SERVER` (the first entry) is used to extract the source connection. During the session, all entries - `WRITE_SERVER`, `READ_SERVER`, both user vars, and both password vars - are rewritten to point at the branch.
+
+## Branch Values and Excluded Variables
+
+[`feature.env.exclude`](../../using-mirrord/environment-variables.md#excluding-specific-variables) leaves out the variables your local process would copy from the target, not the values mirrord sets for a branch. With `"exclude": ["*PASSWORD*"]`, the variable of a `password` param still reaches your process, set to the branch's password, while the target's own passwords stay out. A branch that accepts your app's own credentials gets no password from mirrord, so there the target's password stays out too.
+
+`exclude` still drops a branch value that mirrord builds from the target's own value:
+
+* a [`value_pattern`](#composite-environment-variables) source, which replaces one part of the target's value;
+* the name of an S3 bucket or turbopuffer namespace branch, which holds the source's name;
+* a `url` that mirrord rewrites from your app's URL, which happens when the operator can read that URL (a plain env var, a ConfigMap or a literal `value`). The rewritten URL keeps the query string of your app's URL, and its user and password when the branch accepts your app's own credentials.
+
+An `exclude` in an [env policy](../policies.md#env-policy) drops every variable it matches, branch values included.
+
+This needs operator `3.246.0` or later. An older operator drops every branch value that an `exclude` pattern matches.

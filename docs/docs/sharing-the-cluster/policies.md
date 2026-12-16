@@ -73,6 +73,8 @@ Changes how environment variables may be retrieved from the target, overriding w
 
 * `exclude` - the environment variables in this list **WON'T** be retrieved from the target, instead mirrord will either use the locally available env vars (if they exist in the user's machine), or these env vars will be missing completely;
 
+Unlike a user's `exclude`, the policy's `exclude` also drops the connection values that [database branching](db-branching/connection.md#branch-values-and-excluded-variables) sets for a branch.
+
 The policy takes priority over a user's mirrord config, which means that if the user has a config:
 
 ```json
