@@ -30,7 +30,7 @@ If two users' filters both match the same task, only one of them gets it: the ta
 
 An app whose Temporal client reads the same address and task queue settings as its worker sends its workflow starts, schedules, standalone activities and activity option updates through the proxy, with its virtual queue in them. With mirrord operator `3.242.0` or later, the proxy puts the real task queue in place of a running split's virtual queue in those requests, so the work runs on the real task queue and the filters route it like any other task. Such a workflow start does not use eager start: its first task goes through the filters too. With an earlier operator, have your client name the real task queue in those requests.
 
-Schedules, workflows and activities that were put on a virtual task queue (a `mirrord-` name, or one rendered from `tmpNameTemplate`) stay on it. An earlier operator leaves them there, and so can an update sent right after the operator restarts, before the split is back, or from a pod that outlives its split. Update those schedules and activity options to the real task queue by hand, and terminate those workflows and start them again.
+Schedules, workflows and activities that were put on a virtual task queue (a `mirrord-` name, or one rendered from `tmpNameTemplate`) stay on it. An earlier operator leaves them there. So can an update sent right after the operator restarts, before the split is back. So can an update from a pod that outlives its split, once the operator stops relaying for it (see [Keeping the split after the last session](#keeping-the-split-after-the-last-session)). Update those schedules and activity options to the real task queue by hand, and terminate those workflows and start them again.
 
 The operator applies the filter to each task, not to each workflow. A `workflow_id` filter matches the workflow tasks and the activity tasks of a workflow, because both carry the workflow ID. An `activity_type` filter matches activity tasks only, so the workflow tasks of the same workflow go to the deployed worker.
 
@@ -262,9 +262,9 @@ The drain also waits for the operator's polls in flight on the task queue to end
 
 The restart can take minutes. The operator waits for it for up to 10 minutes, so a patched pod can also outlive the split. With mirrord operator `3.245.0` or later, a patched pod keeps getting tasks from the real task queue until it is replaced:
 
-* **During the restart**, the proxy answers its polls of the main virtual task queue from the real task queue whenever the split holds no task of that kind.
-* **After the split is removed**, the proxy keeps doing so. It stops after 10 minutes with no poll from the pod and no reply or heartbeat from any worker in its Temporal namespace. That can happen when long activities that send no heartbeat hold all of the worker's slots. The pod then gets no tasks until it is replaced.
-* **After an operator restart**, the pod gets no tasks until the restarted operator finishes removing the split, which takes up to 10 minutes. When the split was already removed before the operator restart, the pod gets no tasks until it is replaced, so delete it.
+* **During the worker restart**, the proxy answers its polls of the main virtual task queue from the real task queue whenever the split holds no task of that kind.
+* **After the split is removed**, the proxy keeps doing so. It stops after 10 minutes with no poll from the pod and no reply or heartbeat sent through the operator in its Temporal namespace. That can happen when long activities that send no heartbeat hold all of the worker's slots. The pod then gets no tasks until it is replaced.
+* **After an operator restart**, the pod gets no tasks until the restarted operator finishes removing the split, which takes up to 10 minutes. The relay then comes back only if the restarted operator could rebuild the split. It can't when the split's `MirrordSplitConfig` changed while the operator was down, or when the split was already removed before the operator restart. In those cases the pod gets no tasks until it is replaced, so delete it.
 
 Earlier operators give a patched pod no tasks from the start of the restart until the pod is replaced. Delete the pod to get its replacement onto the real task queue.
 

@@ -64,6 +64,8 @@ The operator can only read env vars that are either defined directly in the pod 
 
 After the last session against a target ends (and after `spec.ttl`), the operator drains the split: it stops polling the real task queue and waits for the deployed worker to take the tasks held in the main virtual task queue, then tears the split down. The deployed worker gets no new tasks from the task queue during the drain. A session that starts during the drain reuses the split. Requires operator **3.243.0+**; earlier operators tear down without a drain and ignore `drainTimeout` on a Temporal split.
 
+The teardown restarts the worker to remove the patch and waits up to 10 minutes for it, so a patched pod can outlive the split. Operator **3.245.0+** relays such a pod's polls to the real task queue until it is replaced; see the "deployed worker stopped getting tasks" scenario in `SKILL.md` for when that stops.
+
 | `drainTimeout` (seconds) | Behavior |
 | --- | --- |
 | unset | Wait up to 60 seconds (a cap, unlike the other queue types, where unset means no cap). |
