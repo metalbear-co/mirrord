@@ -1,6 +1,6 @@
 #[cfg(target_os = "macos")]
 use std::env;
-use std::{io, net::SocketAddr};
+use std::{borrow::Cow, io, net::SocketAddr};
 
 #[cfg(not(target_os = "windows"))]
 use io::Write;
@@ -293,6 +293,46 @@ pub fn intproxy_container_mode() -> bool {
         .ok()
         .and_then(|value| value.parse::<bool>().ok())
         .unwrap_or_default()
+}
+
+/// Escapes control and direction-changing characters in captured traffic.
+///
+/// Keep line breaks and tabs so multiline bodies remain readable.
+pub(super) fn printable(text: &str) -> Cow<'_, str> {
+    let mut escaped: Option<String> = None;
+    let mut chars = text.char_indices().peekable();
+
+    while let Some((index, character)) = chars.next() {
+        let keep = match character {
+            '\n' | '\t' => true,
+            // A carriage return without a newline moves the cursor over existing text.
+            '\r' => chars.peek().is_some_and(|&(_, next)| next == '\n'),
+            _ => !character.is_control() && !is_direction_change(character),
+        };
+
+        if keep {
+            if let Some(escaped) = &mut escaped {
+                escaped.push(character);
+            }
+        } else {
+            let escaped = escaped.get_or_insert_with(|| {
+                let mut escaped = String::with_capacity(text.len());
+                escaped.push_str(text.split_at(index).0);
+                escaped
+            });
+            escaped.extend(character.escape_default());
+        }
+    }
+
+    escaped.map_or(Cow::Borrowed(text), Cow::Owned)
+}
+
+/// Returns whether `character` changes text direction under the Unicode bidirectional algorithm.
+pub(super) fn is_direction_change(character: char) -> bool {
+    matches!(
+        character,
+        '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 pub(crate) mod mirrord_dir {
