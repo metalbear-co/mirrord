@@ -13,8 +13,9 @@
 //! goes. The rest of the body is still on its way then: in bidirectional mode it stays open while
 //! the handler runs.
 //!
-//! The protocol: <https://github.com/restatedev/service-protocol/blob/main/service-invocation-protocol.md>,
-//! and the messages in `dev/restate/service/protocol.proto` of the same repository.
+//! The protocol is described in `service-invocation-protocol.md` of
+//! <https://github.com/restatedev/service-protocol>, and the messages in
+//! `dev/restate/service/protocol.proto` of the same repository.
 
 use std::io::{self, Read};
 

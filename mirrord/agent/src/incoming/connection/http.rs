@@ -250,7 +250,7 @@ impl RedirectedHttp {
     }
 
     /// Buffers body frames until `enough` says the buffered ones are enough or the body ends,
-    /// within [`MAX_BODY_BUFFER_SIZE`] and [`MAX_BODY_BUFFER_TIMEOUT`].
+    /// within `MAX_BODY_BUFFER_SIZE` and `MAX_BODY_BUFFER_TIMEOUT`.
     async fn buffer_until(
         &mut self,
         enough: fn(FramesReader<'_, Frame<Bytes>>) -> bool,
@@ -304,7 +304,7 @@ impl RedirectedHttp {
     }
 }
 
-/// How much of a body [`RedirectedHttp::buffer_until`] or [`MirroredHttp::buffer_until`] read.
+/// How much of a body `RedirectedHttp::buffer_until` or `MirroredHttp::buffer_until` read.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum BodyRead {
     /// To its end.
@@ -532,7 +532,7 @@ impl MirroredHttp {
         )
     }
 
-    /// [`RedirectedHttp::buffer_until`], for a mirrored request.
+    /// `RedirectedHttp::buffer_until`, for a mirrored request.
     async fn buffer_until(
         &mut self,
         enough: fn(FramesReader<'_, InternalHttpBodyFrame>) -> bool,
