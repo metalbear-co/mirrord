@@ -567,8 +567,10 @@ The same rule applies: `WRITE_SERVER` (the first entry) is used to extract the s
 `exclude` still drops a branch value that mirrord builds from the target's own value:
 
 * a [`value_pattern`](#composite-environment-variables) source, which replaces one part of the target's value;
-* a `url` that mirrord rewrites from your app's URL, which happens when the operator can read that URL (a plain env var, a ConfigMap or a literal `value`). The rewritten URL keeps the query string of your app's URL, and its user and password when the branch accepts your app's own credentials.
+* a `url` that mirrord rewrites from your app's URL, which happens when the operator can read that URL: an env var whose value is written directly in the pod spec, or a [`configmap`](#configmap-source) source. The rewritten URL keeps the query string of your app's URL. A `url` under `params` also keeps its user and password when the branch accepts your app's own credentials.
+
+A `url` the operator can't read is built from the branch alone, so `exclude` keeps it. That covers a Secret, a literal `value` (which the CLI stores in a Secret), and an env var set through `secretKeyRef`, `configMapKeyRef` or `envFrom`.
 
 An `exclude` in an [env policy](../policies.md#env-policy) drops every variable it matches, branch values included. With `feature.env` set to `false`, or an `exclude` of `*`, your process gets no branch values either: both reach the operator as one `*` pattern.
 
-This needs operator `3.246.0` or later. An older operator drops every branch value that an `exclude` pattern matches.
+This needs operator `3.247.0` or later. An older operator drops every branch value that an `exclude` pattern matches.
