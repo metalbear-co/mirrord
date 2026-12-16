@@ -337,9 +337,7 @@ fn symbolize(frames: &[Frame]) -> Vec<String> {
         );
         SymInitializeW(
             process,
-            search_path
-                .as_ref()
-                .map_or(std::ptr::null(), Vec::as_ptr),
+            search_path.as_ref().map_or(std::ptr::null(), Vec::as_ptr),
             TRUE,
         ) != 0
     };
@@ -519,11 +517,7 @@ mod tests {
     /// which the unwind data then names as the frame register.
     #[repr(align(64))]
     struct Aligned(
-        #[expect(
-            dead_code,
-            reason = "padding field forces 64-byte stack alignment"
-        )]
-        [u8; 64],
+        #[expect(dead_code, reason = "padding field forces 64-byte stack alignment")] [u8; 64],
     );
 
     /// `RtlCaptureContext` saves with `fxsave`, which needs the 16-byte alignment that Windows

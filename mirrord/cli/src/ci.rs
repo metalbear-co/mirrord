@@ -1,4 +1,7 @@
-#![cfg_attr(windows, allow(unused, reason = "mirrord ci is not supported on Windows"))]
+#![cfg_attr(
+    windows,
+    allow(unused, reason = "mirrord ci is not supported on Windows")
+)]
 use std::{
     collections::{HashMap, HashSet},
     env::{self, temp_dir},

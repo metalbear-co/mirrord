@@ -167,10 +167,7 @@ fn report_for_each_handle_with_path(
 }
 
 /// Body of `nt_write_file_hook`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors NtWriteFile signature"
-)]
+#[expect(clippy::too_many_arguments, reason = "mirrors NtWriteFile signature")]
 pub(in crate::hooks::files) unsafe fn write(
     file: HANDLE,
     event: HANDLE,
@@ -355,10 +352,7 @@ pub(in crate::hooks::files) unsafe fn device_io_control(
 }
 
 /// Body of `nt_lock_file_hook`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors NtLockFile signature"
-)]
+#[expect(clippy::too_many_arguments, reason = "mirrors NtLockFile signature")]
 pub(in crate::hooks::files) unsafe fn lock_file(
     file: HANDLE,
     event: HANDLE,

@@ -217,10 +217,7 @@ unsafe fn classify_read(
 }
 
 /// Body of `nt_read_file_hook`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors NtReadFile signature"
-)]
+#[expect(clippy::too_many_arguments, reason = "mirrors NtReadFile signature")]
 pub(in crate::hooks::files) unsafe fn handle(
     file: HANDLE,
     event: HANDLE,

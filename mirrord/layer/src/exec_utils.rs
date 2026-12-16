@@ -155,10 +155,6 @@ fn intercept_tmp_dir(argv_arr: &Nul<*const c_char>) -> Detour<Argv> {
 
         // SAFETY: We only slice after we find the string in the path
         // so it must be valid
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "index comes from `str::find` on the same string"
-        )]
         let stripped = arg_str
             .find(MIRRORD_PATCH_DIR)
             .map(|index| &arg_str[(MIRRORD_PATCH_DIR.len() + index)..])

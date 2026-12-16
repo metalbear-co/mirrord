@@ -786,9 +786,7 @@ fn build_session_archive(archive: &SessionArchive) -> io::Result<Option<PathBuf>
     let path = directory.join(format!("mirrord-crash-session_{session_id}.zip"));
 
     // One writer at a time: the archive is a single file rebuilt from several watcher threads.
-    let _guard = ARCHIVE_BUILD
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let _guard = ARCHIVE_BUILD.lock().unwrap_or_else(PoisonError::into_inner);
 
     // Once finalized (loose dumps removed) a rebuild would only truncate the archive and drop those
     // dumps; and since the incident list only grows, an older, smaller snapshot must never

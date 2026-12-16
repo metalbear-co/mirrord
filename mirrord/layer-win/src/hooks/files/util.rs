@@ -94,10 +94,7 @@ impl WindowsTime {
     }
 
     /// Get current Windows time as [`SYSTEMTIME`].
-    #[expect(
-        dead_code,
-        reason = "helper kept alongside as_file_time conversions"
-    )]
+    #[expect(dead_code, reason = "helper kept alongside as_file_time conversions")]
     pub fn as_system_time(&self) -> SYSTEMTIME {
         self.time
     }

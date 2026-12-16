@@ -101,10 +101,7 @@ fn synchronize_present_when_required(create_options: ULONG, desired_access: ACCE
 }
 
 /// Body of `nt_create_file_hook`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors NtCreateFile signature"
-)]
+#[expect(clippy::too_many_arguments, reason = "mirrors NtCreateFile signature")]
 pub(in crate::hooks::files) unsafe fn handle(
     file_handle: PHANDLE,
     desired_access: ACCESS_MASK,

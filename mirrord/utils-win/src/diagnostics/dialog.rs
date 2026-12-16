@@ -595,7 +595,6 @@ const CFE_LINK: u32 = 0x0000_0020;
 
 /// The `NMHDR` prefix shared by every `WM_NOTIFY` payload; mapped from the notification pointer.
 #[repr(C)]
-#[expect(dead_code, reason = "FFI layout must match Win32 NMHDR")]
 struct Nmhdr {
     hwnd_from: HWND,
     id_from: usize,
@@ -612,7 +611,6 @@ struct CharRange {
 
 /// The `ENLINK` payload of an `EN_LINK` notification.
 #[repr(C)]
-#[expect(dead_code, reason = "FFI layout must match Win32 ENLINK")]
 struct EnLink {
     nmhdr: Nmhdr,
     msg: u32,
@@ -625,7 +623,6 @@ struct EnLink {
 /// `cbSize` must match the C struct exactly, so the full struct is declared even though only the
 /// mask and effect bits are set.
 #[repr(C)]
-#[expect(dead_code, reason = "FFI layout must match Win32 CHARFORMAT2W")]
 struct CharFormat2W {
     cb_size: u32,
     dw_mask: u32,

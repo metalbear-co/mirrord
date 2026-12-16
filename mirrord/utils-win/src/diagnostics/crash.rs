@@ -726,9 +726,7 @@ mod tests {
     /// has to stay in the chain.
     #[test]
     fn the_filter_reaches_the_os_and_chains_to_the_targets_filters() {
-        let _slot = FILTER_SLOT
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _slot = FILTER_SLOT.lock().unwrap_or_else(PoisonError::into_inner);
         let original = unsafe { SetUnhandledExceptionFilter(Some(early_filter)) };
         let early_calls = EARLY_CALLS.load(Ordering::SeqCst);
         let late_calls = LATE_CALLS.load(Ordering::SeqCst);
@@ -782,9 +780,7 @@ mod tests {
     /// chained filter may still recover from, must not use up the one record the process gets.
     #[test]
     fn a_fault_before_registration_does_not_use_up_the_record() {
-        let _slot = FILTER_SLOT
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _slot = FILTER_SLOT.lock().unwrap_or_else(PoisonError::into_inner);
         let original = unsafe { SetUnhandledExceptionFilter(None) };
         install_filter();
         let displaced = adopt_previous_filter(Some(early_filter));
