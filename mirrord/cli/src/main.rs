@@ -361,6 +361,7 @@ mod internal_proxy;
 #[cfg(target_os = "linux")]
 mod is_static;
 mod kube;
+mod lambda;
 mod list;
 mod local_redis;
 mod logging;
@@ -517,16 +518,45 @@ async fn exec_process(
     // connection resets, and in the operator you'll get a websocket error.
     tokio::time::sleep(Duration::from_micros(1)).await;
 
+    // Put original executable in argv[0] even if actually running patched version.
+    let user_command = std::iter::once(&args.binary)
+        .chain(args.binary_args.iter())
+        .map(Clone::clone)
+        .collect::<Vec<_>>();
+
+    // A Lambda target's invocations arrive as requests the user's runtime interface client can't
+    // take, so the local runtime adapter runs it instead.
+    #[cfg(not(target_os = "windows"))]
+    let (launched, command) = match execution_info.lambda_invocation_port {
+        Some(invocation_port) => {
+            sub_progress.info(
+                "the target is an AWS Lambda function, running the command under the local Lambda \
+                 runtime",
+            );
+            lambda::wrap_command(invocation_port, user_command.clone())?
+        }
+        None => (args.binary.clone(), user_command.clone()),
+    };
+    #[cfg(target_os = "windows")]
+    let command = user_command.clone();
+    #[cfg(target_os = "windows")]
+    if execution_info.lambda_invocation_port.is_some() {
+        sub_progress.warning(
+            "the target is an AWS Lambda function, run the command under `mirrord lambda runtime \
+             --` to receive its invocations",
+        );
+    }
+
     #[cfg(target_os = "macos")]
     let (_did_sip_patch, binary) = match execution_info.patched_path {
-        None => (false, args.binary.clone()),
+        None => (false, launched.clone()),
         Some(ref sip_result) => (true, sip_result.to_owned()),
     };
 
     // Known only now: `skip_sip` may have left a SIP-protected binary unpatched.
     #[cfg(target_os = "macos")]
     let no_layer = no_layer.or_else(|| {
-        (!_did_sip_patch && mirrord_sip::is_sip_protected(&args.binary))
+        (!_did_sip_patch && mirrord_sip::is_sip_protected(&launched))
             .then_some(NoLayer::UnpatchedSip)
     });
     #[cfg(target_os = "macos")]
@@ -539,7 +569,9 @@ async fn exec_process(
         });
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    let (_did_sip_patch, binary) = (false, launched);
+    #[cfg(target_os = "windows")]
     let (_did_sip_patch, binary) = (false, args.binary.clone());
 
     let mut env_vars = compose_exec_environment(
@@ -558,18 +590,12 @@ async fn exec_process(
         println!("{plan}");
     }
 
-    // Put original executable in argv[0] even if actually running patched version.
-    let user_command = std::iter::once(&args.binary)
-        .chain(args.binary_args.iter())
-        .map(Clone::clone)
-        .collect::<Vec<_>>();
     // The target task's arguments can carry secrets, so they are counted in messages, never
     // shown.
     let appended_args = execution_info.remote_args.0.len();
-    let binary_args = user_command
-        .iter()
-        .chain(execution_info.remote_args.0.iter())
-        .map(Clone::clone)
+    let binary_args = command
+        .into_iter()
+        .chain(execution_info.remote_args.0.iter().cloned())
         .collect::<Vec<_>>();
 
     sub_progress.success(Some("ready to launch process"));
@@ -1433,6 +1459,9 @@ fn main() -> miette::Result<()> {
             Commands::Preview(args) => preview::preview_command(*args, watch, &user_data).await?,
             Commands::Subscribe(args) => subscribe::subscribe_command(*args).await?,
             Commands::Up(args) => up::up_command(*args, watch, &user_data).await?,
+            Commands::Lambda(args) => match args.command {
+                LambdaCommand::Runtime(args) => lambda::runtime_command(args).await?,
+            },
             Commands::DbBranches(args) => db_branches_command(*args).await?,
             Commands::Queues(args) => queues::queues_command(*args).await?,
             Commands::Fix(args) => fix::fix_command(args).await?,
