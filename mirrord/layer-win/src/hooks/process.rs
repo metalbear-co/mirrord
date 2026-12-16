@@ -172,7 +172,9 @@ unsafe extern "system" fn create_process_internal_w_hook(
     restricted_user_token: PHANDLE,
 ) -> BOOL {
     // Get the original function pointer
-    let original = CREATE_PROCESS_INTERNAL_W_ORIGINAL.get().unwrap();
+    let original = CREATE_PROCESS_INTERNAL_W_ORIGINAL
+        .get()
+        .expect("CREATE_PROCESS_INTERNAL_W_ORIGINAL initialized during hook setup");
 
     // Parse environment from Windows API call - check creation flags for format
     let env_vars = unsafe { parse_caller_environment(environment as *mut _, creation_flags) };
@@ -191,7 +193,7 @@ unsafe extern "system" fn create_process_internal_w_hook(
     // only when something is listening, and nothing listens at debug in a default run.
     tracing::debug!(
         parent_pid = std::process::id(),
-        env_count = ?env_vars.as_ref().map(|environment| environment.len()),
+        env_count = ?env_vars.as_ref().map(WindowsEnv::len),
         program = ?program_name(
             unsafe { wide_argument(application_name) },
             unsafe { wide_argument(command_line) }.as_deref(),
@@ -346,7 +348,9 @@ fn answer_create_process(
 /// complex injection scenarios and understanding the full API landscape.
 unsafe extern "system" fn loadlibrary_w_detour(lpLibFileName: *const u16) -> HMODULE {
     // Call the original LoadLibraryW first
-    let original = LOAD_LIBRARY_W_ORIGINAL.get().unwrap();
+    let original = LOAD_LIBRARY_W_ORIGINAL
+        .get()
+        .expect("LOAD_LIBRARY_W_ORIGINAL initialized during hook setup");
     let result = unsafe { original(lpLibFileName) };
 
     // Log LoadLibrary calls for debugging
@@ -372,7 +376,9 @@ unsafe extern "system" fn getprocaddress_detour(
     hModule: HMODULE,
     lpProcName: *const i8,
 ) -> *mut c_void {
-    let original = GET_PROC_ADDRESS_ORIGINAL.get().unwrap();
+    let original = GET_PROC_ADDRESS_ORIGINAL
+        .get()
+        .expect("GET_PROC_ADDRESS_ORIGINAL initialized during hook setup");
 
     // Always call original first to get the function address
     let original_result = unsafe { original(hModule, lpProcName) };
@@ -553,7 +559,7 @@ mod tests {
             calls.push(CreateCall {
                 environment,
                 injection_method,
-            })
+            });
         });
         unsafe { SetLastError(ERROR_ACCESS_DENIED) };
         FALSE

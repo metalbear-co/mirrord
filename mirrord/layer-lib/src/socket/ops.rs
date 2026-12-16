@@ -160,7 +160,7 @@ fn set_last_error(error: i32) {
 
     #[cfg(windows)]
     unsafe {
-        winapi::um::winsock2::WSASetLastError(error)
+        winapi::um::winsock2::WSASetLastError(error);
     };
 }
 

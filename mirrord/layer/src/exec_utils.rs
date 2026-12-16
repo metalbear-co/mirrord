@@ -116,12 +116,9 @@ pub(super) fn patch_if_sip(path: &str) -> Detour<(String, Option<PathBuf>)> {
             );
             Err(DetourError::Bypass(ExecOnNonExistingFile(non_existing_bin)))
         }
-        ref sip_error @ Err(SipError::TooManyFilesOpen(..)) => {
+        Err(sip_error @ SipError::TooManyFilesOpen(..)) => {
             // we can't recover from hitting the fd limit, so we have to exit fully
-            graceful_exit!(
-                "mirrord failed to patch SIP with: {:?}",
-                sip_error.as_ref().unwrap_err()
-            )
+            graceful_exit!("mirrord failed to patch SIP with: {:?}", sip_error)
         }
         Err(sip_error) => {
             warn!(
@@ -158,7 +155,10 @@ fn intercept_tmp_dir(argv_arr: &Nul<*const c_char>) -> Detour<Argv> {
 
         // SAFETY: We only slice after we find the string in the path
         // so it must be valid
-        #[allow(clippy::indexing_slicing)]
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "index comes from `str::find` on the same string"
+        )]
         let stripped = arg_str
             .find(MIRRORD_PATCH_DIR)
             .map(|index| &arg_str[(MIRRORD_PATCH_DIR.len() + index)..])
@@ -174,7 +174,7 @@ fn intercept_tmp_dir(argv_arr: &Nul<*const c_char>) -> Detour<Argv> {
             // without consuming the original data.
             .to_owned();
 
-        c_string_vec.push(CString::new(stripped)?)
+        c_string_vec.push(CString::new(stripped)?);
     }
     Ok(c_string_vec)
 }
@@ -184,7 +184,7 @@ fn intercept_environment(envp_arr: &Nul<*const c_char>) -> Detour<Argv> {
     let mut c_string_vec = Argv::default();
 
     let mut found_dyld = false;
-    for arg in envp_arr.iter() {
+    for arg in envp_arr {
         let Ok(arg_str): Detour<&str> = arg.checked_into() else {
             tracing::debug!("Failed to convert envp argument to string. Skipping.");
             c_string_vec.push(unsafe { CStr::from_ptr(*arg).to_owned() });
@@ -195,7 +195,7 @@ fn intercept_environment(envp_arr: &Nul<*const c_char>) -> Detour<Argv> {
             found_dyld = true;
         }
 
-        c_string_vec.push(CString::new(arg_str)?)
+        c_string_vec.push(CString::new(arg_str)?);
     }
 
     if !found_dyld {
@@ -217,9 +217,8 @@ pub(crate) unsafe fn patch_sip_for_new_process(
     envp: *const *const c_char,
 ) -> Detour<(CString, Argv, Argv)> {
     unsafe {
-        let calling_exe = env::current_exe()
-            .map(|path| path.to_string_lossy().to_string())
-            .unwrap_or_default();
+        let calling_exe =
+            env::current_exe().map_or_default(|path| path.to_string_lossy().to_string());
         trace!("Executable {} called execve/posix_spawn", calling_exe);
 
         let path_str = path.checked_into()?;
@@ -400,16 +399,13 @@ mod test {
     fn test_extract_applev() {
         unsafe {
             let applev = super::extract_applev();
-            if applev.is_null() {
-                panic!("applev is null");
-            } else {
-                // first value in applev is exec path
-                assert!(
-                    CStr::from_ptr(*applev)
-                        .to_string_lossy()
-                        .contains("executable_path=")
-                );
-            }
+            assert!(!applev.is_null(), "applev is null");
+            // first value in applev is exec path
+            assert!(
+                CStr::from_ptr(*applev)
+                    .to_string_lossy()
+                    .contains("executable_path=")
+            );
         }
     }
 }

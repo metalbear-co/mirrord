@@ -145,7 +145,10 @@ pub(crate) struct MirrordExecution {
     /// outlive the session until the user dismisses it. The field is never read directly.
     #[cfg(windows)]
     #[serde(skip)]
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "held to keep the monitor handle alive; never read directly"
+    )]
     crash_monitor: Option<Child>,
 
     /// The path to the patched binary, if patched for SIP sidestepping.
@@ -1353,8 +1356,7 @@ fn session_log_directory(configured: Option<&OsStr>) -> Option<(String, bool)> {
 
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_nanos())
-        .unwrap_or(0);
+        .map_or(0, |elapsed| elapsed.as_nanos());
     let dir = std::env::temp_dir()
         .join("mirrord")
         .join(format!("session-{}-{nanos}", std::process::id()));

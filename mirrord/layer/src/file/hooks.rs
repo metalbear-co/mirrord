@@ -49,7 +49,7 @@ use crate::{
 };
 
 #[cfg(target_os = "macos")]
-#[allow(non_camel_case_types)]
+#[expect(non_camel_case_types, reason = "matches libc::stat64 alias on Linux")]
 type stat64 = stat;
 
 /// Take the original raw c_char pointer and a resulting bypass, and return either the original

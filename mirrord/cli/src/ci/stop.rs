@@ -1,4 +1,7 @@
-#![cfg_attr(windows, allow(unused))]
+#![cfg_attr(
+    windows,
+    allow(unused, reason = "mirrord ci stop is not supported on Windows")
+)]
 #[cfg(not(target_os = "windows"))]
 use std::future::Future;
 use std::{
@@ -463,8 +466,11 @@ impl CiStopCommandHandler {
         Ok(SessionStop::Visited { had_targets })
     }
 
-    #[cfg_attr(windows, allow(unused))]
     #[cfg(target_os = "windows")]
+    #[expect(
+        clippy::unimplemented,
+        reason = "mirrord ci stop is not supported on Windows"
+    )]
     pub(super) async fn handle(self) -> CiResult<()> {
         unimplemented!("Command not supported on windows.");
     }

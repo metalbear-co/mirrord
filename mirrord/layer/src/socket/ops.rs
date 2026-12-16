@@ -425,7 +425,10 @@ pub(super) fn listen(sockfd: RawFd, backlog: c_int) -> Detour<i32> {
 /// * `sae_srcif`, source interface index, is an optional field of `sa_endpoints_t`. When specified,
 ///   `connectx` chooses a source address on the interface. This is not supported by this detour.
 #[cfg(target_os = "macos")]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches macOS connectx(2) signature"
+)]
 #[mirrord_layer_macro::instrument(level = Level::TRACE, fields(pid = std::process::id()), ret)]
 pub(super) fn connectx(
     socket: RawFd,
@@ -947,7 +950,7 @@ pub(super) fn read_remote_resolv_conf() -> Detour<Vec<u8>> {
     let ReadFileResponse { bytes, .. } = file::ops::RemoteFile::remote_read(fd, 4096)?;
 
     let _ = file::ops::RemoteFile::remote_close(fd).inspect_err(|fail| {
-        trace!("Leaking remote file fd (should be harmless) due to {fail:#?}!")
+        trace!("Leaking remote file fd (should be harmless) due to {fail:#?}!");
     });
 
     Ok(bytes.0.into())
@@ -1372,15 +1375,12 @@ pub(super) fn remote_dns_configuration_copy() -> Detour<*mut dns_config_t> {
     ))
     .unwrap_or_default();
 
-    let search: Vec<_> = resolv_conf
-        .get_search()
-        .map(|search| {
-            search
-                .iter()
-                .filter_map(|search| CString::new(search.as_str()).ok())
-                .collect()
-        })
-        .unwrap_or_default();
+    let search: Vec<_> = resolv_conf.get_search().map_or_default(|search| {
+        search
+            .iter()
+            .filter_map(|search| CString::new(search.as_str()).ok())
+            .collect()
+    });
 
     let nameservers = resolv_conf.nameservers.into_iter().map(|nameserver| {
         socket2::SockAddr::from(match nameserver {

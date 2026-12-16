@@ -369,7 +369,7 @@ mod tests {
             std::env::set_var(
                 "MIRRORD_TEST_PATH_PATTERN_DIR",
                 r"C:\Users\Jo.Doe\AppData\Local\Temp",
-            )
+            );
         };
         let file = tempfile::Builder::new()
             .suffix(&format!(".{extension}"))

@@ -246,11 +246,7 @@ fn layer_pre_initialization() -> Result<(), LayerError> {
     }
 
     #[cfg(target_os = "macos")]
-    let patch_binaries = config
-        .sip_binaries
-        .clone()
-        .map(|x| x.to_vec())
-        .unwrap_or_default();
+    let patch_binaries = config.sip_binaries.clone().map_or_default(|x| x.to_vec());
 
     #[cfg(target_os = "macos")]
     let skip_patch_binaries = config.skip_sip.to_vec();
@@ -301,8 +297,8 @@ fn layer_pre_initialization() -> Result<(), LayerError> {
                     std::env::set_var(
                         mirrord_sip::MIRRORD_SIP_X64_FALLBACK_ENV,
                         fallback.as_os_str(),
-                    )
-                };
+                    );
+                }
             }
             let err = exec::execvp(result.path, args);
             tracing::error!("Couldn't execute {:?}", err);
@@ -627,8 +623,8 @@ fn sip_only_layer_start(
     let mut hook_manager = HookManager::default();
 
     unsafe {
-        exec_utils::enable_macos_hooks(&mut hook_manager, patch_binaries, skip_patch_binaries)
-    };
+        exec_utils::enable_macos_hooks(&mut hook_manager, patch_binaries, skip_patch_binaries);
+    }
     unsafe { exec_hooks::hooks::enable_exec_hooks(&mut hook_manager) };
     unsafe { replace!(&mut hook_manager, "vfork", vfork_detour, FnVfork, FN_VFORK) };
 

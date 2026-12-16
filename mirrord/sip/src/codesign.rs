@@ -76,8 +76,7 @@ fn adhoc_signing_settings(original: &Path) -> SigningSettings {
         "{}-{}",
         original
             .file_name()
-            .map(OsStr::to_string_lossy)
-            .unwrap_or_else(|| "mirrord-patched-bin".into()),
+            .map_or_else(|| "mirrord-patched-bin".into(), OsStr::to_string_lossy),
         generate_hex_string()
     ));
 

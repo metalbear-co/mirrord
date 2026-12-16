@@ -3,7 +3,6 @@
 //!    (socket **could** later be used for port subscription)
 //! 2. Socket is first bound to an address `0.0.0.0:80`, that goes through `bind` detour completely
 //!    (socket **could not** later be used for port subscription)
-#![expect(clippy::unwrap_used, reason = "test app")]
 
 #[cfg(target_family = "unix")]
 use std::{
@@ -16,6 +15,7 @@ use std::{
 use nix::sys::socket::{self, AddressFamily, SockFlag, SockType, SockaddrStorage};
 
 #[cfg(target_family = "unix")]
+#[expect(clippy::unwrap_used, reason = "test app")]
 fn main() {
     let bind_addresses: [SocketAddr; 2] =
         ["0.0.0.0:0".parse().unwrap(), "0.0.0.0:80".parse().unwrap()];

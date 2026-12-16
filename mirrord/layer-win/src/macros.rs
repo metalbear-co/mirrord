@@ -12,7 +12,6 @@
 macro_rules! entry_point {
     ($f: expr) => {
         #[unsafe(no_mangle)]
-        #[allow(non_snake_case)]
         unsafe extern "system" fn DllMain(
             module: winapi::shared::minwindef::HMODULE,
             reason_for_call: winapi::shared::minwindef::DWORD,

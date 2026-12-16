@@ -65,7 +65,6 @@ use self::types::*;
 // `ops/` so this file stays a dispatch table.
 // ---------------------------------------------------------------------------
 
-#[allow(clippy::too_many_arguments)]
 #[mirrord_layer_macro::internal_bypass(NT_CREATE_FILE_ORIGINAL)]
 unsafe extern "system" fn nt_create_file_hook(
     file_handle: PHANDLE,
@@ -97,7 +96,6 @@ unsafe extern "system" fn nt_create_file_hook(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[mirrord_layer_macro::internal_bypass(
     NT_READ_FILE_ORIGINAL,
     managed = managed_handle::is_managed_handle(file)
@@ -128,7 +126,6 @@ unsafe extern "system" fn nt_read_file_hook(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[mirrord_layer_macro::internal_bypass(NT_WRITE_FILE_ORIGINAL)]
 unsafe extern "system" fn nt_write_file_hook(
     file: HANDLE,
@@ -259,7 +256,6 @@ unsafe extern "system" fn nt_query_volume_information_file_hook(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[mirrord_layer_macro::internal_bypass(NT_QUERY_QUOTA_INFORMATION_FILE_ORIGINAL)]
 unsafe extern "system" fn nt_query_quota_information_file_hook(
     file: HANDLE,
@@ -292,7 +288,6 @@ unsafe extern "system" fn nt_delete_file_hook(object_attributes: POBJECT_ATTRIBU
     unsafe { ops::stubs::delete_file(object_attributes) }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[mirrord_layer_macro::internal_bypass(NT_DEVICE_IO_CONTROL_FILE_ORIGINAL)]
 unsafe extern "system" fn nt_device_io_control_file_hook(
     file: HANDLE,
@@ -322,7 +317,6 @@ unsafe extern "system" fn nt_device_io_control_file_hook(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[mirrord_layer_macro::internal_bypass(NT_LOCK_FILE_ORIGINAL)]
 unsafe extern "system" fn nt_lock_file_hook(
     file: HANDLE,

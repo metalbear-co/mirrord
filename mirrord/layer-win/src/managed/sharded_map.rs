@@ -26,7 +26,7 @@ use std::{
     borrow::Borrow,
     collections::{HashMap, hash_map::RandomState},
     hash::{BuildHasher, Hash},
-    sync::{RwLock, TryLockError},
+    sync::{PoisonError, RwLock, TryLockError},
 };
 
 /// Number of independent lock shards. Power of two so `& (N - 1)` selects a shard. Sized well above
@@ -184,7 +184,7 @@ impl<K: Hash + Eq, V: Clone> ShardedMap<K, V> {
         );
         shard
             .write()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(key, value);
     }
 

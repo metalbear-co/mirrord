@@ -64,7 +64,9 @@ pub(in crate::hooks::files) unsafe fn handle(handle: HANDLE) -> NTSTATUS {
             return STATUS_SUCCESS;
         }
 
-        let original = NT_CLOSE_ORIGINAL.get().unwrap();
+        let original = NT_CLOSE_ORIGINAL
+            .get()
+            .expect("NT_CLOSE_ORIGINAL initialized during hook setup");
         original(handle)
     }
 }

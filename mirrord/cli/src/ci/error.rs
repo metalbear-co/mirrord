@@ -41,7 +41,7 @@ pub(crate) enum CiError {
     ))]
     EnvVar(&'static str, std::env::VarError),
 
-    #[cfg_attr(windows, allow(unused))]
+    #[cfg_attr(windows, expect(unused, reason = "only constructed on Unix"))]
     #[error("Failed to execute binary `{0}` with args {1:?}")]
     BinaryExecuteFailed(String, Vec<String>),
 

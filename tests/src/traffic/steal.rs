@@ -243,6 +243,8 @@ mod steal_tests {
         #[future] kube_client: KubeClient,
         #[values(AgentMode::Job, AgentMode::Ephemeral)] agent_mode: AgentMode,
     ) {
+        const DATA: &[u8; 16] = b"upper me please\n";
+
         let application = Application::PythonCloseSocketKeepConnection;
         // Start the test app with mirrord
         let service = basic_service.await;
@@ -284,8 +286,6 @@ mod steal_tests {
         process
             .wait_for_line(Duration::from_secs(40), "Closed socket.")
             .await;
-
-        const DATA: &[u8; 16] = b"upper me please\n";
 
         tcp_stream.write_all(DATA).await.unwrap();
 

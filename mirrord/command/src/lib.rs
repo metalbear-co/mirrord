@@ -98,7 +98,7 @@ mod windows {
         }
 
         #[test]
-        #[allow(
+        #[expect(
             clippy::disallowed_methods,
             reason = "demonstrates why the raw constructor is banned"
         )]

@@ -817,6 +817,7 @@ async fn run_process_with_mirrord<P: Progress>(
     clippy::too_many_arguments,
     reason = "launching the target process threads execution state from exec_process"
 )]
+#[expect(clippy::unused_async, reason = "matches async signature on Unix")]
 #[cfg(target_os = "windows")]
 async fn run_process_with_mirrord<P>(
     binary: String,
@@ -868,7 +869,7 @@ where
         debug_trigger == Some(Trigger::Process),
         Some(progress),
     )
-    .and_then(|managed_process| managed_process.wait_until_exit())
+    .and_then(LayerManagedProcess::wait_until_exit)
     .map_err(|e| {
         error!("Failed to create process: {:?}", e);
         analytics.set_error(AnalyticsError::BinaryExecuteFailed);

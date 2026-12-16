@@ -199,7 +199,10 @@ const PROXY_CONNECTION_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 ///
 /// When a connection is already installed.
 #[cfg(target_os = "windows")]
-#[allow(static_mut_refs)]
+#[expect(
+    static_mut_refs,
+    reason = "PROXY_CONNECTION is a static mut OnceLock initialized once by the startup worker"
+)]
 pub fn install_proxy_connection(connection: ProxyConnection) -> crate::error::LayerResult<()> {
     // SAFETY: only the startup worker sets the connection; readers go through `OnceLock::get`.
     unsafe { PROXY_CONNECTION.set(connection) }

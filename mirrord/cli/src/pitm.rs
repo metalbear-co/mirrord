@@ -104,13 +104,10 @@ pub(crate) fn run_as_java_launcher() -> Option<miette::Result<()>> {
         return None;
     }
 
-    let real_java = match std::env::var(MIRRORD_PITM_REAL_JAVA) {
-        Ok(v) => v,
-        Err(_) => {
-            return Some(Err(miette::miette!(
-                "mirrord was invoked as java.exe but {MIRRORD_PITM_REAL_JAVA} is not set"
-            )));
-        }
+    let Ok(real_java) = std::env::var(MIRRORD_PITM_REAL_JAVA) else {
+        return Some(Err(miette::miette!(
+            "mirrord was invoked as java.exe but {MIRRORD_PITM_REAL_JAVA} is not set"
+        )));
     };
 
     // Forward everything after argv[0] verbatim to the real java process.

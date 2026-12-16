@@ -23,7 +23,7 @@ async fn exec_with_environment_freed_by_sip_patching() {
     fs::copy("apps/exec-freed-env/exec-freed-env", &binary).unwrap();
 
     // The hardened runtime makes the layer patch the copy for SIP.
-    #[allow(
+    #[expect(
         clippy::disallowed_methods,
         reason = "`codesign` is a macOS executable, which the Windows workaround does not apply to"
     )]

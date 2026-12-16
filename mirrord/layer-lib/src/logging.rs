@@ -292,30 +292,30 @@ mod windows_support {
             id: &span::Id,
             context: Context<'_, S>,
         ) {
-            self.0.on_new_span(attrs, id, context)
+            self.0.on_new_span(attrs, id, context);
         }
 
         fn on_record(&self, id: &span::Id, values: &span::Record<'_>, context: Context<'_, S>) {
-            self.0.on_record(id, values, context)
+            self.0.on_record(id, values, context);
         }
 
         /// Forwarded only while the thread's storage is usable: `EnvFilter` keeps the entered
         /// spans in a thread-local stack.
         fn on_enter(&self, id: &span::Id, context: Context<'_, S>) {
             if thread_storage_usable() {
-                self.0.on_enter(id, context)
+                self.0.on_enter(id, context);
             }
         }
 
         /// Forwarded only while the thread's storage is usable, like [`Self::on_enter`].
         fn on_exit(&self, id: &span::Id, context: Context<'_, S>) {
             if thread_storage_usable() {
-                self.0.on_exit(id, context)
+                self.0.on_exit(id, context);
             }
         }
 
         fn on_close(&self, id: span::Id, context: Context<'_, S>) {
-            self.0.on_close(id, context)
+            self.0.on_close(id, context);
         }
     }
 
@@ -349,12 +349,12 @@ mod windows_support {
         L: Layer<S>,
     {
         fn on_register_dispatch(&self, subscriber: &Dispatch) {
-            contained(|| self.0.on_register_dispatch(subscriber), ())
+            contained(|| self.0.on_register_dispatch(subscriber), ());
         }
 
         /// Not contained: it runs once, while the subscriber is built, and never from a detour.
         fn on_layer(&mut self, subscriber: &mut S) {
-            self.0.on_layer(subscriber)
+            self.0.on_layer(subscriber);
         }
 
         /// A callsite whose registration panicked is asked again on every use rather than turned
@@ -373,7 +373,7 @@ mod windows_support {
             id: &span::Id,
             context: Context<'_, S>,
         ) {
-            contained(|| self.0.on_new_span(attributes, id, context), ())
+            contained(|| self.0.on_new_span(attributes, id, context), ());
         }
 
         fn max_level_hint(&self) -> Option<LevelFilter> {
@@ -381,11 +381,11 @@ mod windows_support {
         }
 
         fn on_record(&self, id: &span::Id, values: &span::Record<'_>, context: Context<'_, S>) {
-            contained(|| self.0.on_record(id, values, context), ())
+            contained(|| self.0.on_record(id, values, context), ());
         }
 
         fn on_follows_from(&self, id: &span::Id, follows: &span::Id, context: Context<'_, S>) {
-            contained(|| self.0.on_follows_from(id, follows, context), ())
+            contained(|| self.0.on_follows_from(id, follows, context), ());
         }
 
         fn event_enabled(&self, event: &Event<'_>, context: Context<'_, S>) -> bool {
@@ -393,23 +393,23 @@ mod windows_support {
         }
 
         fn on_event(&self, event: &Event<'_>, context: Context<'_, S>) {
-            contained(|| self.0.on_event(event, context), ())
+            contained(|| self.0.on_event(event, context), ());
         }
 
         fn on_enter(&self, id: &span::Id, context: Context<'_, S>) {
-            contained(|| self.0.on_enter(id, context), ())
+            contained(|| self.0.on_enter(id, context), ());
         }
 
         fn on_exit(&self, id: &span::Id, context: Context<'_, S>) {
-            contained(|| self.0.on_exit(id, context), ())
+            contained(|| self.0.on_exit(id, context), ());
         }
 
         fn on_close(&self, id: span::Id, context: Context<'_, S>) {
-            contained(|| self.0.on_close(id, context), ())
+            contained(|| self.0.on_close(id, context), ());
         }
 
         fn on_id_change(&self, old: &span::Id, new: &span::Id, context: Context<'_, S>) {
-            contained(|| self.0.on_id_change(old, new, context), ())
+            contained(|| self.0.on_id_change(old, new, context), ());
         }
 
         /// Forwarded, so the registry still finds the per-layer filter of the layer inside.
@@ -450,7 +450,7 @@ mod windows_support {
 
     impl<S: Subscriber> Subscriber for KeepLastError<S> {
         fn on_register_dispatch(&self, subscriber: &Dispatch) {
-            self.kept(|inner| inner.on_register_dispatch(subscriber))
+            self.kept(|inner| inner.on_register_dispatch(subscriber));
         }
 
         fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
@@ -462,7 +462,7 @@ mod windows_support {
         }
 
         fn max_level_hint(&self) -> Option<LevelFilter> {
-            self.kept(|inner| inner.max_level_hint())
+            self.kept(Subscriber::max_level_hint)
         }
 
         fn new_span(&self, span: &span::Attributes<'_>) -> span::Id {
@@ -470,11 +470,11 @@ mod windows_support {
         }
 
         fn record(&self, span: &span::Id, values: &span::Record<'_>) {
-            self.kept(|inner| inner.record(span, values))
+            self.kept(|inner| inner.record(span, values));
         }
 
         fn record_follows_from(&self, span: &span::Id, follows: &span::Id) {
-            self.kept(|inner| inner.record_follows_from(span, follows))
+            self.kept(|inner| inner.record_follows_from(span, follows));
         }
 
         fn event_enabled(&self, event: &Event<'_>) -> bool {
@@ -482,15 +482,15 @@ mod windows_support {
         }
 
         fn event(&self, event: &Event<'_>) {
-            self.kept(|inner| inner.event(event))
+            self.kept(|inner| inner.event(event));
         }
 
         fn enter(&self, span: &span::Id) {
-            self.kept(|inner| inner.enter(span))
+            self.kept(|inner| inner.enter(span));
         }
 
         fn exit(&self, span: &span::Id) {
-            self.kept(|inner| inner.exit(span))
+            self.kept(|inner| inner.exit(span));
         }
 
         fn clone_span(&self, id: &span::Id) -> span::Id {
@@ -501,7 +501,10 @@ mod windows_support {
             self.kept(|inner| inner.try_close(id))
         }
 
-        #[allow(deprecated)]
+        #[expect(
+            deprecated,
+            reason = "forwarding deprecated tracing::Subscriber::drop_span"
+        )]
         fn drop_span(&self, id: span::Id) {
             self.try_close(id);
         }
@@ -832,6 +835,7 @@ mod tests {
     #[cfg(windows)]
     use {
         tracing::span::{Attributes, Id, Record},
+        tracing_subscriber::registry::SpanRef,
         winapi::{
             shared::winerror::WSAEADDRINUSE,
             um::errhandlingapi::{GetLastError, SetLastError},
@@ -1173,7 +1177,7 @@ mod tests {
 
         fn on_event(&self, _: &Event<'_>, context: Context<'_, S>) {
             let current = context.lookup_current();
-            let parent = current.as_ref().and_then(|span| span.parent());
+            let parent = current.as_ref().and_then(SpanRef::parent);
             self.saw(format!(
                 "event in {:?} under {:?}",
                 current.map(|span| span.name()),

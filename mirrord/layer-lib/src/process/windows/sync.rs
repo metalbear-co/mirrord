@@ -407,7 +407,7 @@ fn parent_liveness(role: &SessionRole) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{Mutex, PoisonError};
 
     use mirrord_str_win::string_to_u16_buffer;
     use winapi::{
@@ -442,7 +442,7 @@ mod tests {
     fn a_child_tells_its_parent_that_the_layer_failed() {
         let _names = EVENT_NAMES
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(PoisonError::into_inner);
 
         // No parent yet. A process mirrord did not create must get through this quietly.
         signal_init_failure_to_parent();
@@ -490,7 +490,7 @@ mod tests {
     fn a_claimed_event_reaches_the_worker_after_the_parent_lets_go() {
         let _names = EVENT_NAMES
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(PoisonError::into_inner);
         let pid = std::process::id();
 
         let parent = ParentInitEvents::create(pid).expect("create the event pair");
@@ -529,7 +529,7 @@ mod tests {
     fn an_existing_event_is_rejected() {
         let _names = EVENT_NAMES
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(PoisonError::into_inner);
         let pid = std::process::id();
 
         let first = ParentInitEvents::create(pid).expect("create the event pair");
@@ -552,7 +552,7 @@ mod tests {
     fn a_low_integrity_child_can_signal_both_events() {
         let _names = EVENT_NAMES
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(PoisonError::into_inner);
         let pid = std::process::id();
 
         let parent = ParentInitEvents::create(pid).expect("create the event pair");

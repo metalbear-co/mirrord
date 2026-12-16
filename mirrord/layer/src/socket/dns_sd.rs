@@ -66,7 +66,7 @@ use std::{
     collections::HashMap,
     ffi::{CStr, CString},
     net::IpAddr,
-    sync::{Arc, LazyLock, OnceLock, Weak},
+    sync::{Arc, LazyLock, OnceLock, PoisonError, Weak},
 };
 
 use libc::{c_char, c_void, sockaddr, sockaddr_in, sockaddr_in6};
@@ -218,9 +218,7 @@ struct Registry {
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
 
 fn registry() -> std::sync::MutexGuard<'static, Registry> {
-    REGISTRY
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    REGISTRY.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Resolution {
@@ -482,7 +480,7 @@ impl RemoteQuery {
                         storage.as_ptr(),
                         if reply.address.is_some() { TTL } else { 0 },
                         self.context,
-                    )
+                    );
                 }
             }
             Query::QueryRecord { callback, .. } => {
@@ -508,7 +506,7 @@ impl RemoteQuery {
                         },
                         if reply.address.is_some() { TTL } else { 0 },
                         self.context,
-                    )
+                    );
                 }
             }
         }
@@ -606,8 +604,8 @@ unsafe extern "C" fn query_record_decoy_reply(
 
 /// Hook for `DNSServiceGetAddrInfo`, the public DNS-SD address lookup. Clients that use it never
 /// reach our `getaddrinfo` hook.
-#[allow(non_snake_case)]
 #[hook_guard_fn]
+#[expect(non_snake_case, reason = "matches Apple's DNS-SD symbol name")]
 unsafe extern "C" fn DNSServiceGetAddrInfo_detour(
     sd_ref: *mut DNSServiceRef,
     flags: u32,
@@ -656,8 +654,8 @@ unsafe extern "C" fn DNSServiceGetAddrInfo_detour(
 
 /// Hook for the private `DNSServiceGetAddrInfoEx` (`DNSServiceGetAddrInfo` with a
 /// `DNSServiceAttribute`), which Bun 1.4.2 uses.
-#[allow(non_snake_case)]
 #[hook_guard_fn]
+#[expect(non_snake_case, reason = "matches Apple's DNS-SD symbol name")]
 unsafe extern "C" fn DNSServiceGetAddrInfoEx_detour(
     sd_ref: *mut DNSServiceRef,
     flags: u32,
@@ -709,8 +707,8 @@ unsafe extern "C" fn DNSServiceGetAddrInfoEx_detour(
 
 /// Hook for `DNSServiceQueryRecord`, which Bun falls back to where
 /// `DNSServiceQueryRecordWithAttribute` is missing (macOS 12).
-#[allow(non_snake_case)]
 #[hook_guard_fn]
+#[expect(non_snake_case, reason = "matches Apple's DNS-SD symbol name")]
 unsafe extern "C" fn DNSServiceQueryRecord_detour(
     sd_ref: *mut DNSServiceRef,
     flags: u32,
@@ -764,8 +762,8 @@ unsafe extern "C" fn DNSServiceQueryRecord_detour(
 
 /// Hook for `DNSServiceQueryRecordWithAttribute` (`DNSServiceQueryRecord` with a
 /// `DNSServiceAttribute`, absent on macOS 12), which Bun and libc's own resolver use.
-#[allow(non_snake_case)]
 #[hook_guard_fn]
+#[expect(non_snake_case, reason = "matches Apple's DNS-SD symbol name")]
 unsafe extern "C" fn DNSServiceQueryRecordWithAttribute_detour(
     sd_ref: *mut DNSServiceRef,
     flags: u32,
@@ -822,8 +820,8 @@ unsafe extern "C" fn DNSServiceQueryRecordWithAttribute_detour(
 
 /// Hook for `DNSServiceRefDeallocate`: frees the [`RemoteQuery`] of a query we took over.
 /// Deallocating a shared connection also ends the queries started on it.
-#[allow(non_snake_case)]
 #[hook_guard_fn]
+#[expect(non_snake_case, reason = "matches Apple's DNS-SD symbol name")]
 unsafe extern "C" fn DNSServiceRefDeallocate_detour(sd_ref: DNSServiceRef) {
     unsafe {
         // Clean up before the original frees `sd_ref`.

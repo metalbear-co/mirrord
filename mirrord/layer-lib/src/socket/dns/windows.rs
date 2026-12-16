@@ -65,9 +65,8 @@ pub fn getaddrinfo<T: WindowsAddrInfo>(
     // Check DNS selector to determine if this should be resolved remotely
     setup().dns_selector().check_query(&node, port)?;
 
-    let (ai_family, ai_socktype, ai_protocol) = raw_hints
-        .map(|hints| hints.get_family_socktype_protocol())
-        .unwrap_or((0, 0, 0));
+    let (ai_family, ai_socktype, ai_protocol) =
+        raw_hints.map_or((0, 0, 0), WindowsAddrInfo::get_family_socktype_protocol);
 
     resolve_to_managed::<T>(node, port, ai_family, ai_socktype, ai_protocol)
 }

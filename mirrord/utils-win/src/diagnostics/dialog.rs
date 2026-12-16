@@ -379,9 +379,7 @@ unsafe fn paint_background(window: HWND, hdc: HDC) {
     };
     unsafe { GetClientRect(window, &mut client) };
 
-    let accent = unsafe { state_ref(window) }
-        .map(|state| state.accent)
-        .unwrap_or(ACCENT_FALLBACK);
+    let accent = unsafe { state_ref(window) }.map_or(ACCENT_FALLBACK, |state| state.accent);
     let footer_top = client.bottom - FOOTER_HEIGHT;
     unsafe {
         fill(hdc, 0, 0, client.right, client.bottom, WHITE);
@@ -426,9 +424,10 @@ unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
     let primary = item.CtlID as usize == ID_REPORT;
 
     let parent = unsafe { GetParent(item.hwndItem) };
-    let (accent, accent_pressed) = unsafe { state_ref(parent) }
-        .map(|state| (state.accent, state.accent_pressed))
-        .unwrap_or((ACCENT_FALLBACK, scale(ACCENT_FALLBACK, PRESSED_SCALE)));
+    let (accent, accent_pressed) = unsafe { state_ref(parent) }.map_or(
+        (ACCENT_FALLBACK, scale(ACCENT_FALLBACK, PRESSED_SCALE)),
+        |state| (state.accent, state.accent_pressed),
+    );
 
     let (fill_color, text_color, border) = if primary {
         let fill = if pressed { accent_pressed } else { accent };
@@ -596,7 +595,7 @@ const CFE_LINK: u32 = 0x0000_0020;
 
 /// The `NMHDR` prefix shared by every `WM_NOTIFY` payload; mapped from the notification pointer.
 #[repr(C)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "FFI layout must match Win32 NMHDR")]
 struct Nmhdr {
     hwnd_from: HWND,
     id_from: usize,
@@ -613,7 +612,7 @@ struct CharRange {
 
 /// The `ENLINK` payload of an `EN_LINK` notification.
 #[repr(C)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "FFI layout must match Win32 ENLINK")]
 struct EnLink {
     nmhdr: Nmhdr,
     msg: u32,
@@ -626,7 +625,7 @@ struct EnLink {
 /// `cbSize` must match the C struct exactly, so the full struct is declared even though only the
 /// mask and effect bits are set.
 #[repr(C)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "FFI layout must match Win32 CHARFORMAT2W")]
 struct CharFormat2W {
     cb_size: u32,
     dw_mask: u32,

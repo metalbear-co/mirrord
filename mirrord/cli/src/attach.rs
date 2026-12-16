@@ -81,7 +81,7 @@ where
     let target = process.borrowed().with_loader_state(loader_state);
     let result = unsafe { args.injection_method.injector().inject(&target, &lib_path) };
     if let Some(events) = remote_events
-        && (result.is_ok() || result.as_ref().is_err_and(|e| e.is_pending()))
+        && (result.is_ok() || result.as_ref().is_err_and(stork::Error::is_pending))
     {
         events.retain();
     }

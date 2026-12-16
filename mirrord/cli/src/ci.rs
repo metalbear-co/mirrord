@@ -1,4 +1,4 @@
-#![cfg_attr(windows, allow(unused))]
+#![cfg_attr(windows, allow(unused, reason = "mirrord ci is not supported on Windows"))]
 use std::{
     collections::{HashMap, HashSet},
     env::{self, temp_dir},
@@ -288,6 +288,7 @@ impl MirrordCiStore {
 
     /// `mirrord ci` doesn't run on Windows, so nothing deletes the lock file there.
     #[cfg(target_os = "windows")]
+    #[expect(clippy::unused_async, reason = "matches async signature on Unix")]
     async fn holds_current_lock_file(
         _session_dir: &Path,
         _lock_file: &fs::File,
@@ -884,6 +885,10 @@ impl MirrordCi {
     }
 
     #[cfg(target_os = "windows")]
+    #[expect(
+        clippy::unimplemented,
+        reason = "mirrord ci is not supported on Windows"
+    )]
     pub(super) async fn prepare_command<P: Progress>(
         self,
         progress: &mut P,

@@ -35,7 +35,7 @@ use std::{
     borrow::Borrow,
     ptr,
     sync::{
-        Arc, RwLock,
+        Arc, PoisonError, RwLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -250,7 +250,7 @@ fn publish_chain(managed: ManagedAddrInfo<ADDRINFOEXW>) -> PADDRINFOEXW {
     let head = managed.as_ptr();
     let mut map = MANAGED_ADDRINFO
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(PoisonError::into_inner);
     map.insert(head as usize, ManagedAddrInfoAny::Ex(managed));
     head
 }
@@ -264,7 +264,7 @@ impl CompletionGuard {
         // We only ever read-lock the per-entry RwLock (AsyncQuery is interior-
         // atomic), so this never contends a writer and is safe to hold across
         // the re-entrant deliver() below.
-        let query = self.query.read().unwrap_or_else(|p| p.into_inner());
+        let query = self.query.read().unwrap_or_else(PoisonError::into_inner);
         if query.claim() {
             // `publish_chain` confines the MANAGED_ADDRINFO lock; it is released
             // before `deliver()` runs (see the warning on `publish_chain` —
@@ -288,7 +288,7 @@ impl CompletionGuard {
             return;
         }
         self.fired = true;
-        let query = self.query.read().unwrap_or_else(|p| p.into_inner());
+        let query = self.query.read().unwrap_or_else(PoisonError::into_inner);
         if query.claim() {
             // SAFETY: we won the claim; null head is valid for an error completion.
             unsafe { query.deliver(error, ptr::null_mut()) };
@@ -317,7 +317,10 @@ impl Drop for CompletionGuard {
 /// # Safety
 /// `pp_result`, `overlapped`, and `out_handle` must be the pointers the caller
 /// passed to `GetAddrInfoExW`, valid until completion.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "forwards GetAddrInfoExW parameters into the async query"
+)]
 pub(crate) unsafe fn begin(
     node: String,
     port: u16,
@@ -408,7 +411,7 @@ pub(crate) unsafe fn begin(
 /// <https://learn.microsoft.com/en-us/windows/win32/api/ws2tcpip/nf-ws2tcpip-getaddrinfoexcancel>
 pub(crate) unsafe fn cancel(handle_value: usize) -> Option<i32> {
     let query_arc = lookup(handle_value as HANDLE)?;
-    let query = query_arc.read().unwrap_or_else(|p| p.into_inner());
+    let query = query_arc.read().unwrap_or_else(PoisonError::into_inner);
     if query.claim() {
         // SAFETY: we won the claim; this is the only deliver for this query.
         unsafe { query.deliver(WSA_E_CANCELLED as DWORD, ptr::null_mut()) };

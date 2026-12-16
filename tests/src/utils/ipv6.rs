@@ -32,7 +32,7 @@ pub async fn ipv6_service(
     #[default(true)] randomize_name: bool,
     #[future] kube_client: KubeClient,
 ) -> KubeService {
-    internal_service(
+    Box::pin(internal_service(
         namespace,
         service_type,
         image,
@@ -49,7 +49,7 @@ pub async fn ipv6_service(
         None,
         true,
         TestWorkloadType::Deployment,
-    )
+    ))
     .await
 }
 

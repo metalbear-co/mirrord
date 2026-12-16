@@ -54,10 +54,7 @@ pub(crate) static ORIGINAL_NT_SET_IO_COMPLETION: OnceLock<NtSetIoCompletionFn> =
 /// happens if something tries to enqueue before hook init (a bug
 /// worth flagging but not panicking over).
 ///
-/// `port` is a raw `HANDLE` (`*mut c_void`) but we never dereference
-/// it, the OS does. Clippy can't tell, so we do some practical
-/// brainwashing so that it approves.
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
+/// `port` is a raw `HANDLE` (`*mut c_void`) passed straight to the OS and never dereferenced here.
 pub(crate) fn enqueue_packet(port: HANDLE, packet: IocpPacket) {
     let Some(&original) = ORIGINAL_NT_SET_IO_COMPLETION.get() else {
         tracing::error!(

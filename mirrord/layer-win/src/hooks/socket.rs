@@ -1,8 +1,17 @@
 //! Module responsible for registering hooks targeting socket operation syscalls.
 
-#![allow(non_snake_case)]
-#![allow(non_upper_case_globals)]
-#![allow(clippy::too_many_arguments)]
+#![allow(
+    non_snake_case,
+    reason = "Win32 and WinSock hooks mirror Windows parameter and function naming"
+)]
+#![allow(
+    non_upper_case_globals,
+    reason = "Win32 and WinSock constants use Windows naming conventions"
+)]
+#![allow(
+    clippy::too_many_arguments,
+    reason = "Win32 and WinSock hook signatures are fixed by Windows"
+)]
 
 pub(crate) mod addrinfo_ex;
 pub(crate) mod hostname;
@@ -275,7 +284,9 @@ static CLOSE_SOCKET_ORIGINAL: OnceLock<&CloseSocketType> = OnceLock::new();
 #[mirrord_layer_macro::instrument(level = "trace", ret)]
 unsafe extern "system" fn socket_detour(af: INT, type_: INT, protocol: INT) -> SOCKET {
     // Call the original function to create the socket
-    let original = SOCKET_ORIGINAL.get().unwrap();
+    let original = SOCKET_ORIGINAL
+        .get()
+        .expect("SOCKET_ORIGINAL initialized during hook setup");
     let call_original = || -> Detour<SocketDescriptor> {
         let socket_result = unsafe { original(af, type_, protocol) };
         if socket_result == INVALID_SOCKET {
@@ -301,7 +312,9 @@ unsafe extern "system" fn wsa_socket_detour(
     g: u32,
     dwFlags: u32,
 ) -> SOCKET {
-    let original = WSA_SOCKET_ORIGINAL.get().unwrap();
+    let original = WSA_SOCKET_ORIGINAL
+        .get()
+        .expect("WSA_SOCKET_ORIGINAL initialized during hook setup");
     let call_original = || -> Detour<SocketDescriptor> {
         let socket_result =
             unsafe { original(af, socket_type, protocol, lpProtocolInfo, g, dwFlags) };
@@ -328,7 +341,9 @@ unsafe extern "system" fn wsa_socket_w_detour(
     g: u32,
     dwFlags: u32,
 ) -> SOCKET {
-    let original = WSA_SOCKET_W_ORIGINAL.get().unwrap();
+    let original = WSA_SOCKET_W_ORIGINAL
+        .get()
+        .expect("WSA_SOCKET_W_ORIGINAL initialized during hook setup");
     let call_original = || -> Detour<SOCKET> {
         let socket_result =
             unsafe { original(af, socket_type, protocol, lpProtocolInfo, g, dwFlags) };
@@ -351,7 +366,9 @@ unsafe extern "system" fn wsa_socket_w_detour(
 unsafe extern "system" fn bind_detour(s: SOCKET, name: *const SOCKADDR, namelen: INT) -> INT {
     tracing::trace!("bind_detour -> socket: {}, namelen: {}", s, namelen);
 
-    let original = BIND_ORIGINAL.get().unwrap();
+    let original = BIND_ORIGINAL
+        .get()
+        .expect("BIND_ORIGINAL initialized during hook setup");
 
     // Define bind function before early returns so it can be reused
     let bind_fn =
@@ -380,12 +397,9 @@ unsafe extern "system" fn bind_detour(s: SOCKET, name: *const SOCKADDR, namelen:
 
             res
         };
-    let requested_addr = match unsafe { SocketAddr::try_from_raw(name, namelen) } {
-        Some(addr) => addr,
-        None => {
-            tracing::error!("bind_detour -> failed to convert address");
-            return bind_fn(name, namelen, "address parse error", true);
-        }
+    let Some(requested_addr) = (unsafe { SocketAddr::try_from_raw(name, namelen) }) else {
+        tracing::error!("bind_detour -> failed to convert address");
+        return bind_fn(name, namelen, "address parse error", true);
     };
 
     tracing::debug!(
@@ -510,7 +524,9 @@ unsafe extern "system" fn bind_detour(s: SOCKET, name: *const SOCKADDR, namelen:
 
     // Get the actual bound address and update socket state
     let actual_bound_addr = unsafe { get_actual_bound_address(s, requested_addr) };
-    Arc::get_mut(&mut socket).unwrap().state = SocketState::Bound {
+    Arc::get_mut(&mut socket)
+        .expect("socket removed from SOCKETS is uniquely owned")
+        .state = SocketState::Bound {
         bound: Bound {
             requested_address: requested_addr,
             address: actual_bound_addr,
@@ -557,7 +573,9 @@ unsafe extern "system" fn listen_detour(s: SOCKET, backlog: INT) -> INT {
     tracing::trace!("listen_detour -> socket: {}, backlog: {}", s, backlog);
 
     // Start listening on the local socket first (like Unix layer)
-    let original = LISTEN_ORIGINAL.get().unwrap();
+    let original = LISTEN_ORIGINAL
+        .get()
+        .expect("LISTEN_ORIGINAL initialized during hook setup");
     let listen_fn = |reason: &str| -> INT {
         let res = unsafe { original(s, backlog) };
 
@@ -614,7 +632,9 @@ unsafe extern "system" fn listen_detour(s: SOCKET, backlog: INT) -> INT {
         );
         // Reinsert the socket so later hooks (e.g., connect_to_local_address/getsockname)
         // can find the listener and keep socketpair connections local.
-        Arc::get_mut(&mut socket).unwrap().state = SocketState::Listening(bound_state);
+        Arc::get_mut(&mut socket)
+            .expect("socket removed from SOCKETS is uniquely owned")
+            .state = SocketState::Listening(bound_state);
         SOCKETS
             .lock()
             .expect("listen_detour -> failed to lock sockets for state update")
@@ -658,7 +678,9 @@ unsafe extern "system" fn listen_detour(s: SOCKET, backlog: INT) -> INT {
 
             setup().warn_if_port_not_in_target(bound_state.requested_address.port(), mapped_port);
 
-            Arc::get_mut(&mut socket).unwrap().state = SocketState::Listening(bound_state);
+            Arc::get_mut(&mut socket)
+                .expect("socket removed from SOCKETS is uniquely owned")
+                .state = SocketState::Listening(bound_state);
             SOCKETS
                 .lock()
                 .expect("listen_detour -> failed to lock sockets for state update")
@@ -689,7 +711,9 @@ unsafe extern "system" fn connect_detour(s: SOCKET, name: *const SOCKADDR, namel
     tracing::trace!("connect_detour -> socket: {}, namelen: {}", s, namelen);
 
     let connect_fn = |addr: SockAddr| {
-        let original = CONNECT_ORIGINAL.get().unwrap();
+        let original = CONNECT_ORIGINAL
+            .get()
+            .expect("CONNECT_ORIGINAL initialized during hook setup");
         let result = unsafe { original(s, addr.as_ptr() as *const _, addr.len()) };
         let last_error = if result == SOCKET_ERROR {
             Some(get_last_error())
@@ -722,7 +746,9 @@ unsafe extern "system" fn connect_detour(s: SOCKET, name: *const SOCKADDR, namel
     }
 
     // fallback to original
-    let original = CONNECT_ORIGINAL.get().unwrap();
+    let original = CONNECT_ORIGINAL
+        .get()
+        .expect("CONNECT_ORIGINAL initialized during hook setup");
     unsafe { original(s, name, namelen) }
 }
 
@@ -737,7 +763,9 @@ unsafe extern "system" fn accept_detour(
     tracing::trace!("accept_detour -> socket: {}", s);
 
     // Call original accept first
-    let original = ACCEPT_ORIGINAL.get().unwrap();
+    let original = ACCEPT_ORIGINAL
+        .get()
+        .expect("ACCEPT_ORIGINAL initialized during hook setup");
     let accepted_socket = unsafe { original(s, addr, addrlen) };
     if accepted_socket == INVALID_SOCKET {
         log_original_failure("accept_detour", "original accept");
@@ -876,7 +904,9 @@ unsafe extern "system" fn getsockname_detour(
 ) -> INT {
     tracing::trace!("getsockname_detour -> socket: {}", s);
     let getsockname_fn = || {
-        let original = GET_SOCK_NAME_ORIGINAL.get().unwrap();
+        let original = GET_SOCK_NAME_ORIGINAL
+            .get()
+            .expect("GET_SOCK_NAME_ORIGINAL initialized during hook setup");
         unsafe { original(s, name, namelen) }
     };
 
@@ -888,19 +918,20 @@ unsafe extern "system" fn getsockname_detour(
         .expect("getsockname_detour -> failed to lock sockets for socket retrieval")
         .get(&s)
         .cloned();
-    let socket = match managed {
-        Some(sock) => sock,
-        None => {
-            tracing::debug!("getsockname_detour -> socket not managed: {}", s);
-            return getsockname_fn();
-        }
+    let Some(socket) = managed else {
+        tracing::debug!("getsockname_detour -> socket not managed: {}", s);
+        return getsockname_fn();
     };
 
     let local_address: Option<SocketAddr> = match &socket.state {
         SocketState::Connected(Connected {
             local_address: Some(addr),
             ..
-        }) => Some(addr.clone().try_into().unwrap()),
+        }) => Some(
+            addr.clone()
+                .try_into()
+                .expect("connected local address is a valid SocketAddr"),
+        ),
         SocketState::Connected(Connected {
             connection_id: Some(id),
             ..
@@ -1029,7 +1060,9 @@ unsafe extern "system" fn getpeername_detour(
     }
 
     // Fall back to original function for non-managed sockets or errors
-    let original = GET_PEER_NAME_ORIGINAL.get().unwrap();
+    let original = GET_PEER_NAME_ORIGINAL
+        .get()
+        .expect("GET_PEER_NAME_ORIGINAL initialized during hook setup");
     unsafe { original(s, name, namelen) }
 }
 
@@ -1047,7 +1080,9 @@ unsafe extern "system" fn wsa_ioctl_detour(
     lpOverlapped: *mut WSAOVERLAPPED,
     lpCompletionRoutine: LPWSAOVERLAPPED_COMPLETION_ROUTINE,
 ) -> INT {
-    let original = WSA_IOCTL_ORIGINAL.get().unwrap();
+    let original = WSA_IOCTL_ORIGINAL
+        .get()
+        .expect("WSA_IOCTL_ORIGINAL initialized during hook setup");
     let result = unsafe {
         original(
             s,
@@ -1101,25 +1136,19 @@ unsafe extern "system" fn connectex_detour(
         lpOverlapped
     );
 
-    let original_connectex = match get_connectex_original() {
-        Some(ptr) => ptr,
-        None => {
-            tracing::error!("connectex_detour -> original ConnectEx pointer not initialized");
-            unsafe { WSASetLastError(WSAEFAULT) };
-            return FALSE;
-        }
+    let Some(original_connectex) = get_connectex_original() else {
+        tracing::error!("connectex_detour -> original ConnectEx pointer not initialized");
+        unsafe { WSASetLastError(WSAEFAULT) };
+        return FALSE;
     };
 
-    let socket_addr = match unsafe { SocketAddr::try_from_raw(name, namelen) } {
-        Some(addr) => addr,
-        None => {
-            tracing::error!(
-                "connectex_detour -> failed to convert raw sockaddr for socket {}",
-                s
-            );
-            unsafe { WSASetLastError(WSAEFAULT) };
-            return FALSE;
-        }
+    let Some(socket_addr) = (unsafe { SocketAddr::try_from_raw(name, namelen) }) else {
+        tracing::error!(
+            "connectex_detour -> failed to convert raw sockaddr for socket {}",
+            s
+        );
+        unsafe { WSASetLastError(WSAEFAULT) };
+        return FALSE;
     };
     let raw_addr = SockAddr::from(socket_addr);
 
@@ -1190,7 +1219,8 @@ unsafe extern "system" fn connectex_detour(
 
                 if result_code == ERROR_SUCCESS_I32 {
                     return TRUE;
-                } else if error_opt == Some(WSA_IO_PENDING) {
+                }
+                if error_opt == Some(WSA_IO_PENDING) {
                     tracing::debug!(
                         "connectex_detour -> socket {} ConnectEx to proxy returned WSA_IO_PENDING, attempting immediate completion check",
                         s
@@ -1199,19 +1229,18 @@ unsafe extern "system" fn connectex_detour(
                         WSASetLastError(WSA_IO_PENDING);
                     }
                     return FALSE;
-                } else {
-                    // For async operations, set the last error and return FALSE
-                    if let Some(error) = error_opt {
-                        unsafe {
-                            WSASetLastError(error);
-                        }
-                        tracing::debug!(
-                            "connectex_detour -> set last error to {} for async operation",
-                            error
-                        );
-                    }
-                    return FALSE;
                 }
+                // For async operations, set the last error and return FALSE
+                if let Some(error) = error_opt {
+                    unsafe {
+                        WSASetLastError(error);
+                    }
+                    tracing::debug!(
+                        "connectex_detour -> set last error to {} for async operation",
+                        error
+                    );
+                }
+                return FALSE;
             }
             Err(HookError::ConnectError(ConnectError::AddressUnreachable(e))) => {
                 tracing::error!(

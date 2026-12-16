@@ -300,8 +300,7 @@ impl LayerSetup {
         self.config
             .sip_binaries
             .as_deref()
-            .map(<[_]>::to_vec)
-            .unwrap_or_default()
+            .map_or_default(<[_]>::to_vec)
     }
 
     #[cfg(target_os = "macos")]

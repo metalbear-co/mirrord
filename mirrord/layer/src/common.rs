@@ -60,7 +60,10 @@ pub fn strip_mirrord_path(path_str: &str) -> Option<&str> {
 
     // SAFETY: We only slice after we find the string in the path
     // so it must be valid
-    #[allow(clippy::indexing_slicing)]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "index comes from `str::find` on the same string"
+    )]
     path_str
         .find(MIRRORD_PATCH_DIR)
         .map(|index| {

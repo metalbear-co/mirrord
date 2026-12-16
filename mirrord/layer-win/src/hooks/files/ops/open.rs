@@ -101,7 +101,10 @@ fn synchronize_present_when_required(create_options: ULONG, desired_access: ACCE
 }
 
 /// Body of `nt_create_file_hook`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors NtCreateFile signature"
+)]
 pub(in crate::hooks::files) unsafe fn handle(
     file_handle: PHANDLE,
     desired_access: ACCESS_MASK,
@@ -117,7 +120,9 @@ pub(in crate::hooks::files) unsafe fn handle(
 ) -> NTSTATUS {
     unsafe {
         let run_original = || -> NTSTATUS {
-            let original = NT_CREATE_FILE_ORIGINAL.get().unwrap();
+            let original = NT_CREATE_FILE_ORIGINAL
+                .get()
+                .expect("NT_CREATE_FILE_ORIGINAL initialized during hook setup");
             original(
                 file_handle,
                 desired_access,
@@ -214,7 +219,7 @@ pub(in crate::hooks::files) unsafe fn handle(
                 return STATUS_OBJECT_PATH_NOT_FOUND;
             }
             // TODO(gabriela): edit when supported!
-            Some(FileMode::ReadOnly(_)) | Some(FileMode::ReadWrite(_)) | None => {
+            Some(FileMode::ReadOnly(_) | FileMode::ReadWrite(_)) | None => {
                 // 5. Write support
                 //
                 // Write-capable accesses fall through to the original

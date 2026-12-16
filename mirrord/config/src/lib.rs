@@ -3701,7 +3701,9 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     fn with_env<R>(home: Option<&str>, user_profile: Option<&str>, f: impl FnOnce() -> R) -> R {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+        use std::sync::PoisonError;
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let prev_home = std::env::var_os("HOME");
         let prev_user = std::env::var_os("USERPROFILE");
         // SAFETY: `ENV_LOCK` serializes every mutator within this test binary,

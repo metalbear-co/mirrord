@@ -521,38 +521,32 @@ pub(crate) fn get_platform_errno(fail: HookError) -> u32 {
         HookError::ProxyError(_) => WSAEINVAL,
         HookError::IO(io_fail) => io_fail
             .raw_os_error()
-            .unwrap_or(ERROR_IO_DEVICE.try_into().unwrap())
-            .try_into()
-            .unwrap(),
+            .and_then(|err| u32::try_from(err).ok())
+            .unwrap_or(ERROR_IO_DEVICE),
         HookError::LockError => WSAEINVAL,
         HookError::BincodeEncode(_) => WSAEINVAL,
         HookError::ResponseError(response_fail) => match response_fail {
             ResponseError::IdsExhausted(_) => WSAENOBUFS,
-            ResponseError::OpenLocal => ERROR_FILE_NOT_FOUND,
-            ResponseError::NotFound(_) => ERROR_FILE_NOT_FOUND,
-            ResponseError::NotDirectory(_) => ERROR_DIRECTORY,
-            ResponseError::NotFile(_) => ERROR_DIRECTORY,
+            ResponseError::OpenLocal | ResponseError::NotFound(_) => ERROR_FILE_NOT_FOUND,
+            ResponseError::NotDirectory(_) | ResponseError::NotFile(_) => ERROR_DIRECTORY,
             ResponseError::RemoteIO(io_fail) => io_fail
                 .raw_os_error
-                .unwrap_or(ERROR_IO_DEVICE.try_into().unwrap())
-                .try_into()
-                .unwrap(),
+                .and_then(|err| u32::try_from(err).ok())
+                .unwrap_or(ERROR_IO_DEVICE),
             ResponseError::Remote(remote) => match remote {
                 // So far only encountered when trying to make requests from golang.
                 mirrord_protocol::RemoteError::ConnectTimedOut(_) => WSAENETUNREACH,
                 _ => WSAEINVAL,
             },
-            ResponseError::DnsLookup(dns_fail) => {
-                // try_into must work as WSAE* errors returned are actually u32
-                translate_dns_fail(dns_fail).try_into().unwrap()
-            }
+            ResponseError::DnsLookup(dns_fail) => translate_dns_fail(dns_fail)
+                .try_into()
+                .expect("WSA DNS error codes are non-negative"),
             // for listen, EINVAL means "socket is already connected."
             // Will not happen, because this ResponseError is not return from any hook, so it
             // never appears as HookError::ResponseError(PortAlreadyStolen(_)).
             // this could be changed by waiting for the Subscribed response from agent.
             ResponseError::PortAlreadyStolen(_port) => WSAEINVAL,
-            ResponseError::NotImplemented => WSAEINVAL,
-            ResponseError::StripPrefix(_) => WSAEINVAL,
+            ResponseError::NotImplemented | ResponseError::StripPrefix(_) => WSAEINVAL,
             ResponseError::SystemFailure { .. } => ERROR_IO_DEVICE,
             err @ (ResponseError::Forbidden { .. } | ResponseError::ForbiddenWithReason { .. }) => {
                 graceful_exit!(
@@ -563,7 +557,7 @@ pub(crate) fn get_platform_errno(fail: HookError) -> u32 {
         HookError::DNSNoName => WSAEFAULT,
         HookError::Utf8(_) => WSAEINVAL,
         HookError::NullPointer => WSAEINVAL,
-        HookError::LocalFileCreation(_, err) => err.try_into().unwrap(),
+        HookError::LocalFileCreation(_, err) => u32::try_from(err).unwrap_or(ERROR_IO_DEVICE),
         #[cfg(target_os = "macos")]
         HookError::FailedSipPatch(_) => WSAEACCES,
         HookError::SocketUnsuportedIpv6 => WSAEAFNOSUPPORT,

@@ -3,9 +3,18 @@
 //! This module contains all the hostname manipulation, DNS resolution, and caching
 //! logic used by the Windows socket hooks, separated from the actual hook implementations.
 
-#![allow(non_snake_case)]
-#![allow(non_upper_case_globals)]
-#![allow(clippy::result_large_err)]
+#![allow(
+    non_snake_case,
+    reason = "Win32 hostname hooks mirror Windows parameter naming"
+)]
+#![allow(
+    non_upper_case_globals,
+    reason = "Win32 constants use Windows naming conventions"
+)]
+#![allow(
+    clippy::result_large_err,
+    reason = "HookResult carries the shared layer-lib HookError type"
+)]
 
 use mirrord_layer_lib::{
     error::HookResult,
@@ -184,21 +193,18 @@ where
     if nSize.is_null() {
         unsafe {
             SetLastError(ERROR_INVALID_PARAMETER);
-            WSASetLastError(WSAEFAULT.try_into().unwrap());
+            WSASetLastError(WSAEFAULT.try_into().expect("WSAEFAULT fits in i32"));
         }
         return ret_err;
     }
 
     // No remote hostname (feature disabled, etc.) -> defer to the real OS function.
-    let hostname = match get_hostname_fn() {
-        Ok(Some(name)) => name,
-        _ => {
-            tracing::debug!(
-                "{}: using original function (hostname feature disabled or no remote hostname)",
-                function_name
-            );
-            return original_fn();
-        }
+    let Ok(Some(hostname)) = get_hostname_fn() else {
+        tracing::debug!(
+            "{}: using original function (hostname feature disabled or no remote hostname)",
+            function_name
+        );
+        return original_fn();
     };
 
     let bytes = hostname.as_bytes();
@@ -207,7 +213,7 @@ where
         ret_ok
     } else {
         // gethostname-style callers read the WinSock error in addition to GetLastError.
-        unsafe { WSASetLastError(WSAEFAULT.try_into().unwrap()) };
+        unsafe { WSASetLastError(WSAEFAULT.try_into().expect("WSAEFAULT fits in i32")) };
         ret_err
     }
 }
@@ -238,15 +244,12 @@ where
     }
 
     // No remote hostname (feature disabled, etc.) -> defer to the real OS function.
-    let hostname = match get_hostname_fn() {
-        Ok(Some(name)) => name,
-        _ => {
-            tracing::debug!(
-                "{}: using original function (hostname feature disabled or remote resolution failed)",
-                function_name
-            );
-            return original_fn();
-        }
+    let Ok(Some(hostname)) = get_hostname_fn() else {
+        tracing::debug!(
+            "{}: using original function (hostname feature disabled or remote resolution failed)",
+            function_name
+        );
+        return original_fn();
     };
 
     let name: Vec<u16> = hostname.encode_utf16().collect();

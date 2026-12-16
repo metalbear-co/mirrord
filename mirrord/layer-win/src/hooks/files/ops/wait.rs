@@ -45,7 +45,9 @@ pub(in crate::hooks::files) unsafe fn handle(
             );
             return STATUS_WAIT_0 as NTSTATUS;
         }
-        let original = NT_WAIT_FOR_SINGLE_OBJECT_ORIGINAL.get().unwrap();
+        let original = NT_WAIT_FOR_SINGLE_OBJECT_ORIGINAL
+            .get()
+            .expect("NT_WAIT_FOR_SINGLE_OBJECT_ORIGINAL initialized during hook setup");
         original(handle, alertable, timeout)
     }
 }

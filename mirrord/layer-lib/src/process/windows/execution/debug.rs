@@ -149,9 +149,7 @@ pub use mirrord_utils_win::process::get_current_process_name;
 /// let enabled = is_debugger_wait_enabled(); // Returns false
 /// ```
 pub fn is_debugger_wait_enabled() -> bool {
-    env::var(MIRRORD_LAYER_WAIT_FOR_DEBUGGER)
-        .map(|value| !value.is_empty())
-        .unwrap_or(false)
+    env::var(MIRRORD_LAYER_WAIT_FOR_DEBUGGER).is_ok_and(|value| !value.is_empty())
 }
 
 /// Formats the debugger wait configuration for display purposes.

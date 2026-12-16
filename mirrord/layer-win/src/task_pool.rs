@@ -141,11 +141,13 @@ fn worker_loop(rx: Arc<Mutex<Receiver<Job>>>) {
     //
     // Safe here, unlike in a hook: this is a Rust-spawned thread. See the warning in
     // `layer-lib::logging`.
-    #[allow(clippy::disallowed_methods)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "runs on a Rust-spawned worker thread, not inside a hook"
+    )]
     let tid = std::thread::current()
         .name()
-        .map(str::to_owned)
-        .unwrap_or_else(|| "<unnamed>".to_owned());
+        .map_or_else(|| "<unnamed>".to_owned(), str::to_owned);
 
     loop {
         // Lock the receiver only long enough to grab the next job; the mutex
