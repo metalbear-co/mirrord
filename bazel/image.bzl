@@ -46,6 +46,7 @@ def image_targets(
         platforms = IMAGE_PLATFORMS,
         manual = False,
         load_visibility = None,
+        index_manifests = None,
         **kwargs):
     """Defines the image `name`, and the targets that load it into Docker and push it.
 
@@ -76,6 +77,9 @@ def image_targets(
         doesn't build.
       load_visibility: The visibility of `<name>_load`, for an image that the end-to-end suites of
         other packages load into their clusters.
+      index_manifests: The `manifests` attribute of `<name>_index`, `[":" + name]` by default.
+        Accepts a `select()` so `<name>_index` and `<name>_push` can require a build flag without
+        affecting `<name>` or `<name>_load`.
       **kwargs: The attributes of rules_img's `image_manifest`, like `layers`. Images run on Linux,
         so `target_compatible_with` is Linux by default.
     """
@@ -114,7 +118,7 @@ def image_targets(
 
     image_index(
         name = name + "_index",
-        manifests = [":" + name],
+        manifests = index_manifests if index_manifests != None else [":" + name],
         platforms = platforms,
         tags = ["manual"],
     )
