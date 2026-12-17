@@ -574,3 +574,210 @@ fn describe_response(result: Value) -> Result<DescribedResponse, String> {
     };
     Ok((status, described.headers, described.cookies, body))
 }
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing)] // Tests read headers and JSON with `[key]`; a panic just fails the test.
+mod tests {
+    use axum::{Router, body::Body};
+    use tower::ServiceExt;
+
+    use super::{super::runtime_api, *};
+
+    fn function_error() -> FunctionError {
+        FunctionError {
+            error_type: "Handled".to_owned(),
+            body: Bytes::from_static(br#"{"errorMessage":"boom"}"#),
+        }
+    }
+
+    fn outcome_header(response: &Response) -> &str {
+        response.headers()[MIRRORD_LAMBDA].to_str().unwrap()
+    }
+
+    async fn body(response: Response) -> Bytes {
+        to_bytes(response.into_body(), MAX_PAYLOAD).await.unwrap()
+    }
+
+    #[test]
+    fn parses_the_invocation_metadata() {
+        let parsed = MirrordLambda::parse(
+            "v=1; kind=invoke; request-id=abc; remaining-ms=1500; function-arn=arn:x",
+        )
+        .unwrap();
+        assert_eq!(parsed.kind.as_deref(), Some("invoke"));
+        assert_eq!(parsed.request_id.as_deref(), Some("abc"));
+        assert_eq!(parsed.remaining, Some(Duration::from_millis(1500)));
+        assert_eq!(parsed.function_arn.as_deref(), Some("arn:x"));
+
+        assert!(MirrordLambda::parse("v=2; kind=invoke").is_err());
+        assert!(MirrordLambda::parse("kind=invoke").is_err());
+        assert!(MirrordLambda::parse("v=1; remaining-ms=soon").is_err());
+    }
+
+    #[tokio::test]
+    async fn marks_an_invoke_result() {
+        let response = invoke_response(Outcome::Response(Bytes::from_static(b"42")));
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(outcome_header(&response), "v=1; outcome=result");
+        assert!(response.headers().get(FUNCTION_ERROR).is_none());
+        assert_eq!(body(response).await, Bytes::from_static(b"42"));
+    }
+
+    #[test]
+    fn marks_an_invoke_error() {
+        let response = invoke_response(Outcome::Error(function_error()));
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(outcome_header(&response), "v=1; outcome=error");
+        assert_eq!(response.headers()[FUNCTION_ERROR], "Handled");
+    }
+
+    #[tokio::test]
+    async fn turns_a_described_function_url_result_into_its_response() {
+        let result = json!({
+            "statusCode": 201,
+            "headers": {"x-handler": "yes", "x-mirrord-lambda": "v=1; outcome=refused"},
+            "cookies": ["a=1", "b=2"],
+            "body": BASE64_STANDARD.encode("created"),
+            "isBase64Encoded": true,
+        });
+        let response = function_url_response(Outcome::Response(result.to_string().into()));
+
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(response.headers()["x-handler"], "yes");
+        // The handler's own header never decides how the layer reads the answer.
+        assert_eq!(outcome_header(&response), "v=1; outcome=result");
+        let cookies = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .collect::<Vec<_>>();
+        assert_eq!(cookies, ["a=1", "b=2"]);
+        assert_eq!(body(response).await, Bytes::from_static(b"created"));
+    }
+
+    #[tokio::test]
+    async fn returns_a_plain_function_url_result_as_json() {
+        let response = function_url_response(Outcome::Response(Bytes::from_static(b"[1,2]")));
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(outcome_header(&response), "v=1; outcome=result");
+        assert_eq!(body(response).await, Bytes::from_static(b"[1,2]"));
+    }
+
+    #[test]
+    fn fails_a_function_url_result_that_is_not_json() {
+        let response = function_url_response(Outcome::Response(Bytes::from_static(b"oops")));
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(outcome_header(&response), "v=1; outcome=error");
+        assert_eq!(
+            response.headers()[FUNCTION_ERROR],
+            "Runtime.InvalidResponse"
+        );
+    }
+
+    #[test]
+    fn fails_a_function_url_error() {
+        let response = function_url_response(Outcome::Error(function_error()));
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(outcome_header(&response), "v=1; outcome=error");
+    }
+
+    #[test]
+    fn rebuilds_the_function_url_event() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("example.com"));
+        headers.insert(header::COOKIE, HeaderValue::from_static("a=1; b=2"));
+        headers.insert(MIRRORD_LAMBDA, HeaderValue::from_static("v=1"));
+        let uri = "/orders?id=1&id=2".parse::<Uri>().unwrap();
+
+        let event = function_url_event(
+            &Method::POST,
+            &uri,
+            &headers,
+            "abc",
+            &FunctionUrlContext::default(),
+            &Bytes::from_static(&[0xff, 0x00]),
+        );
+
+        assert_eq!(event["rawPath"], "/orders");
+        assert_eq!(event["rawQueryString"], "id=1&id=2");
+        assert_eq!(event["queryStringParameters"]["id"], "1,2");
+        assert_eq!(event["cookies"], json!(["a=1", "b=2"]));
+        assert_eq!(event["headers"], json!({"host": "example.com"}));
+        assert_eq!(event["requestContext"]["http"]["method"], "POST");
+        assert_eq!(event["requestContext"]["requestId"], "abc");
+        assert_eq!(event["isBase64Encoded"], true);
+        assert_eq!(event["body"], BASE64_STANDARD.encode([0xff, 0x00]));
+    }
+
+    #[tokio::test]
+    async fn refuses_an_invocation_it_cannot_read() {
+        let router = Router::new()
+            .fallback(handle)
+            .with_state(Arc::new(Invocations::default()));
+        let request = Request::builder()
+            .uri("/")
+            .header(MIRRORD_LAMBDA, "v=1; kind=batch")
+            .body(Body::empty())
+            .unwrap();
+
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(outcome_header(&response), "v=1; outcome=refused");
+    }
+
+    /// An invoke request reaches the runtime with its metadata, and the runtime's answer comes back
+    /// as the response.
+    #[tokio::test]
+    async fn serves_an_invocation_through_the_runtime() {
+        let invocations = Arc::new(Invocations::default());
+        let router = Router::new()
+            .fallback(handle)
+            .with_state(invocations.clone());
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/2015-03-31/functions/test/invocations")
+            .header(
+                MIRRORD_LAMBDA,
+                "v=1; kind=invoke; request-id=abc; remaining-ms=60000",
+            )
+            .header(
+                "x-amz-client-context",
+                BASE64_STANDARD.encode(r#"{"custom":{}}"#),
+            )
+            .body(Body::from(r#"{"n":1}"#))
+            .unwrap();
+        let response = tokio::spawn(router.oneshot(request));
+
+        let runtime_api = runtime_api::router(invocations);
+        let next = runtime_api
+            .clone()
+            .oneshot(
+                Request::get("/2018-06-01/runtime/invocation/next")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(next.headers()["lambda-runtime-aws-request-id"], "abc");
+        assert_eq!(
+            next.headers()["lambda-runtime-client-context"],
+            r#"{"custom":{}}"#
+        );
+        assert_eq!(body(next).await, Bytes::from_static(br#"{"n":1}"#));
+
+        let answered = runtime_api
+            .oneshot(
+                Request::post("/2018-06-01/runtime/invocation/abc/response")
+                    .body(Body::from("2"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(answered.status(), StatusCode::ACCEPTED);
+
+        let response = response.await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(outcome_header(&response), "v=1; outcome=result");
+        assert_eq!(body(response).await, Bytes::from_static(b"2"));
+    }
+}

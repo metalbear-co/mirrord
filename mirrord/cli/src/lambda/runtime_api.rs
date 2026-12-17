@@ -72,6 +72,8 @@ impl FunctionError {
 
 struct Pending {
     invocation: Invocation,
+    /// Runtime API (`/response`, `/error`, `/init/error`) --the invocation's [`Outcome`]--> the
+    /// invocation request waiting in `invocation::handle`.
     reply_tx: oneshot::Sender<Outcome>,
 }
 
@@ -320,4 +322,112 @@ pub(super) fn deadline(remaining: Duration) -> (Instant, u128) {
         .saturating_add(remaining)
         .as_millis();
     (Instant::now() + remaining, epoch_ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn invocation(request_id: &str, remaining: Duration) -> Invocation {
+        let (deadline, deadline_epoch_ms) = deadline(remaining);
+        Invocation {
+            request_id: request_id.to_owned(),
+            deadline,
+            deadline_epoch_ms,
+            function_arn: "arn:aws:lambda:us-east-1:000000000000:function:test".to_owned(),
+            trace_id: None,
+            client_context: None,
+            cognito_identity: None,
+            event: Bytes::from_static(b"{}"),
+        }
+    }
+
+    fn init_error() -> FunctionError {
+        FunctionError {
+            error_type: "Runtime.ImportModuleError".to_owned(),
+            body: Bytes::from_static(b"{}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn answers_the_invocation_it_delivered() {
+        let invocations = Invocations::default();
+        let reply_rx = invocations
+            .enqueue(invocation("a", Duration::from_secs(60)))
+            .unwrap();
+
+        let next = invocations.next().await;
+        assert_eq!(next.request_id, "a");
+        assert!(invocations.complete("a", Outcome::Response(Bytes::from_static(b"42"))));
+
+        let Outcome::Response(result) = reply_rx.await.unwrap() else {
+            panic!("expected a result");
+        };
+        assert_eq!(result, Bytes::from_static(b"42"));
+    }
+
+    #[tokio::test]
+    async fn rejects_an_answer_for_an_invocation_it_did_not_deliver() {
+        let invocations = Invocations::default();
+        assert!(!invocations.complete("unknown", Outcome::Response(Bytes::new())));
+    }
+
+    /// An invocation whose time ran out while it waited is answered with the local timeout, not
+    /// delivered, even while its request still waits.
+    #[tokio::test]
+    async fn skips_an_expired_invocation() {
+        let invocations = Invocations::default();
+        let expired_rx = invocations
+            .enqueue(invocation("expired", Duration::ZERO))
+            .unwrap();
+        let _live_rx = invocations
+            .enqueue(invocation("live", Duration::from_secs(60)))
+            .unwrap();
+
+        assert_eq!(invocations.next().await.request_id, "live");
+        let Outcome::Error(error) = expired_rx.await.unwrap() else {
+            panic!("expected the local timeout");
+        };
+        assert_eq!(error.error_type, "Mirrord.LocalTimeout");
+    }
+
+    /// An invocation whose request gave up is neither delivered nor kept with its payload.
+    #[tokio::test]
+    async fn drops_an_invocation_nobody_waits_for() {
+        let invocations = Invocations::default();
+        drop(
+            invocations
+                .enqueue(invocation("abandoned", Duration::from_secs(60)))
+                .unwrap(),
+        );
+        let _live_rx = invocations
+            .enqueue(invocation("live", Duration::from_secs(60)))
+            .unwrap();
+
+        assert_eq!(invocations.lock().queue.len(), 1);
+        assert_eq!(invocations.next().await.request_id, "live");
+    }
+
+    #[tokio::test]
+    async fn fails_every_invocation_after_a_failed_init() {
+        let invocations = Invocations::default();
+        let in_flight_rx = invocations
+            .enqueue(invocation("in-flight", Duration::from_secs(60)))
+            .unwrap();
+        invocations.next().await;
+        let queued_rx = invocations
+            .enqueue(invocation("queued", Duration::from_secs(60)))
+            .unwrap();
+
+        invocations.fail_init(init_error());
+
+        for reply_rx in [in_flight_rx, queued_rx] {
+            let Outcome::Error(error) = reply_rx.await.unwrap() else {
+                panic!("expected the init error");
+            };
+            assert_eq!(error.error_type, "Runtime.ImportModuleError");
+        }
+        let later = invocations.enqueue(invocation("later", Duration::from_secs(60)));
+        assert!(matches!(later, Err(error) if error.error_type == "Runtime.ImportModuleError"));
+    }
 }
