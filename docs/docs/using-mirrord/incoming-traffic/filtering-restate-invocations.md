@@ -61,7 +61,7 @@ This uses the HTTP filter for incoming traffic, not [queue splitting](../../shar
     The request to the deployment is `POST /invoke/<service>/<handler>`, so a filter on the path sees that path, not the ingress path. It carries only Restate's own headers. The client's headers are in the first messages of the request body.
 3. **mirrord reads the client's headers**
 
-    mirrord treats a request as a Restate invocation when it's a `POST` whose `content-type` starts with `application/vnd.restate.invocation`. For such a request, when the filter matches on headers, mirrord reads the start of the body. `header_filter`, `header_filter_jq`, and header conditions in `all_of` and `any_of` then match on the client's headers too. mirrord filters every other request on its HTTP headers, as before.
+    mirrord treats a request as a Restate invocation when it's a `POST` whose `content-type` is `application/vnd.restate.invocation.` followed by the protocol version, such as `v6`. For such a request, when the filter matches on headers, mirrord reads the start of the body. `header_filter`, `header_filter_jq`, and header conditions in `all_of` and `any_of` then match on the client's headers too. For every other request, header filters match only the request's own headers.
 4. **Final decision**
 
     If the filter matches, your local process runs the invocation. Otherwise the deployment in the cluster runs it.
