@@ -7,8 +7,10 @@ DNS for the zone, the operator's key exchange, license fetch and
 telemetry fail on the lookup and never reach production.
 
 `cluster_test` runs this program with the cluster's `KUBECONFIG` every time the target runs, also on
-a cluster that it already set up, so the program changes CoreDNS only when its zone is missing. The
-tests check from inside the cluster that the zone is blocked before they install anything.
+a cluster that it already set up, so the program adds the block only when it is missing. It restarts
+CoreDNS on every run, so a run that patched the ConfigMap and failed before the restart doesn't leave
+the next run with pods that never loaded the block. The tests check from inside the cluster that the
+zone is blocked before they install anything.
 """
 
 import json
@@ -49,14 +51,18 @@ def main():
     )
     if corefile.returncode != 0:
         sys.exit(f"Failed to read the CoreDNS ConfigMap: {corefile.stderr}")
-    if ZONE in corefile.stdout:
-        return
-
-    patch = {"data": {"Corefile": BLOCK + corefile.stdout}}
-    kubectl("patch", "configmap", "coredns", "--type", "merge", "--patch", json.dumps(patch))
+    if BLOCK not in corefile.stdout:
+        if ZONE in corefile.stdout:
+            sys.exit(
+                f"The CoreDNS Corefile already has a `{ZONE}` block, and it isn't this one:\n{BLOCK}"
+                "Remove that block from the `coredns` ConfigMap in `kube-system`, or delete the cluster."
+            )
+        patch = {"data": {"Corefile": BLOCK + corefile.stdout}}
+        kubectl("patch", "configmap", "coredns", "--type", "merge", "--patch", json.dumps(patch))
     # The running pods would see the change only once the kubelet syncs the ConfigMap into them and
-    # CoreDNS's `reload` plugin checks it again, which can take a while. New pods read it
-    # when they start, so the block holds before the tests start.
+    # CoreDNS's `reload` plugin checks it again, which can take a while. New pods read it when they
+    # start, so the block holds before the tests start, also after an earlier run that patched the
+    # ConfigMap and failed before this restart.
     kubectl("rollout", "restart", "deployment", "coredns")
     kubectl("rollout", "status", "deployment", "coredns", f"--timeout={ROLLOUT_TIMEOUT}")
 
