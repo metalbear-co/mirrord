@@ -11,9 +11,9 @@
 //!   and restarts the service. It reads the whole state of its environment
 //!   ([`EnvironmentSnapshot`]) and answers with everything it decided ([`EnvironmentAnswers`]).
 //!
-//! Every message carries the sender's full state and replaces the one before it, so a peer that
-//! connects again only has to send its state again. All three are JSON text messages on a
-//! WebSocket.
+//! Every message but [`SplitClientMessage::End`] carries the sender's full state and replaces the
+//! one before it, so a peer that connects again only has to send its state again. All of them are
+//! JSON text messages on a WebSocket.
 
 use std::{collections::BTreeMap, fmt, time::Duration};
 
@@ -39,7 +39,7 @@ pub const QUEUE_SPLITS_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a session whose WebSocket closed without [`SplitClientMessage::End`] stays in the
 /// [`EnvironmentSnapshot`]. It covers a network blip, and the moment between the CLI's connection
-/// and that of the intproxy, which takes the session over. A session that comes back later is a new
+/// and that of the proxy, which takes the session over. A session that comes back later is a new
 /// one to the resource manager, with another queue.
 pub const SPLIT_SESSION_GRACE: Duration = Duration::from_secs(30);
 
@@ -170,6 +170,9 @@ pub enum SplitClientMessage {
     /// The session is over, so the sessions-manager doesn't wait [`SPLIT_SESSION_GRACE`] for it to
     /// come back.
     End,
+    /// A message this build doesn't know, which changes nothing.
+    #[serde(other)]
+    Unknown,
 }
 
 /// How far a session's split is.
@@ -331,7 +334,7 @@ mod tests {
         );
     }
 
-    /// A newer resource manager can send a status or name a platform that this build predates.
+    /// A newer peer can send a message, a status, a state or a platform that this build predates.
     #[test]
     fn unknown_variants_are_read() {
         assert_eq!(
@@ -347,6 +350,11 @@ mod tests {
             serde_json::from_value::<ReplicaState>(json!({ "type": "draining", "since": 1 }))
                 .unwrap(),
             ReplicaState::Unknown,
+        );
+        assert_eq!(
+            serde_json::from_value::<SplitClientMessage>(json!({ "type": "pause", "for": 3 }))
+                .unwrap(),
+            SplitClientMessage::Unknown,
         );
     }
 
@@ -382,18 +390,32 @@ mod tests {
             json!({ "type": "waiting" }),
         );
         assert_eq!(
-            serde_json::to_value(ReplicaAnswer {
-                service: "payments".to_owned(),
-                replica_id: ReplicaId::new("task-a"),
-                addresses: AppAddresses {
-                    addresses: [("orders".to_owned(), "https://sqs/tmp".to_owned())].into(),
-                },
+            serde_json::to_value(EnvironmentAnswers {
+                replicas: vec![ReplicaAnswer {
+                    service: "payments".to_owned(),
+                    replica_id: ReplicaId::new("task-a"),
+                    addresses: AppAddresses {
+                        addresses: [("orders".to_owned(), "https://sqs/tmp".to_owned())].into(),
+                    },
+                }],
+                sessions: vec![SplitSessionAnswer {
+                    service: "payments".to_owned(),
+                    session_id: "a".to_owned(),
+                    status: SplitStatus::NoResourceManager,
+                }],
             })
             .unwrap(),
             json!({
-                "service": "payments",
-                "replica_id": "task-a",
-                "addresses": { "orders": "https://sqs/tmp" },
+                "replicas": [{
+                    "service": "payments",
+                    "replica_id": "task-a",
+                    "addresses": { "orders": "https://sqs/tmp" },
+                }],
+                "sessions": [{
+                    "service": "payments",
+                    "session_id": "a",
+                    "status": { "type": "no_resource_manager" },
+                }],
             }),
         );
     }

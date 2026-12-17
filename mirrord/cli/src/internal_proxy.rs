@@ -373,7 +373,6 @@ pub(crate) async fn proxy(
     let is_operator = agent_connect_info.is_operator();
     let mut agent_conn =
         connect_and_ping(&config, agent_connect_info.clone(), &mut analytics).await?;
-    let held_split = HeldSplit::from_env(&config);
     let local_session_id =
         env::var("MIRRORD_SESSION_ID").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
     let needs_db_portforwards = config.feature.db_branches.is_empty().not();
@@ -418,6 +417,9 @@ pub(crate) async fn proxy(
     if container_mode.not() {
         unsafe { detach_io() }.map_err(InternalProxyError::SetSid)?;
     }
+
+    // After the last step that can fail, so that a failed start leaves nothing holding the split.
+    let held_split = HeldSplit::from_env(&config);
 
     let first_connection_timeout = Duration::from_secs(
         config

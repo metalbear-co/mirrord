@@ -12,8 +12,8 @@
 //! The last part is how the resource manager knows which tasks still read a temporary queue.
 //!
 //! An application that gets no answer in time starts with the queues of its task definition. It
-//! then takes messages a developer's filter would have matched, which the resource manager sees
-//! from what the companion says, and answers with a restart of the service.
+//! then takes messages a developer's filter would have matched. The resource manager sees that from
+//! what the companion says, and restarts the service, up to a limit.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -318,6 +318,9 @@ impl QueueCompanion {
     /// as that connection lasts.
     async fn report(mut self, answered: Option<AppQueuesSocket>) {
         let mut open = match answered {
+            // Without the platform the service can't be split, and a new connection looks it up
+            // again.
+            Some(_) if self.replica.platform == AppPlatform::Unknown => None,
             Some(mut socket) => socket.send(&self.replica).await.ok().map(|()| socket),
             None => None,
         };

@@ -206,8 +206,8 @@ struct State {
     /// Set in a workload companion whose task waits for admission, so that its client
     /// connections can own and end a replaced task.
     admission: Option<AdmissionHandle>,
-    /// Filled in a workload companion whose application was given other queue addresses than
-    /// [`Self::env`] has.
+    /// The queue addresses that a workload companion gave its application in place of those in
+    /// [`Self::env`].
     queues_started_with: StartedWith,
 }
 

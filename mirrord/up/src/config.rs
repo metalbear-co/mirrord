@@ -1425,8 +1425,8 @@ impl ServiceConfig {
     }
 }
 
-/// Refuses a serverless service whose `config_patch` splits queues. `mirrord exec` takes such a
-/// config, but `mirrord up` can't tell yet which queue each of its services should read.
+/// Refuses a serverless service whose final config splits queues. `mirrord exec` can split them,
+/// but `mirrord up` can't tell yet which queue each of its services should read.
 fn verify_serverless_patch(config: &LayerConfig) -> Result<(), ConfigError> {
     if matches!(config.target.path, Some(Target::Serverless(_)))
         && config.feature.split_queues.is_set()

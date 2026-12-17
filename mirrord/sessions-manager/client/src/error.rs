@@ -5,7 +5,7 @@ use url::Url;
 
 #[derive(thiserror::Error, Debug)]
 pub enum SessionsManagerClientError {
-    #[error("WebSocket data plane upgrade error: {0}")]
+    #[error("WebSocket error: {0}")]
     WebSocket(#[from] Box<tokio_tungstenite::tungstenite::Error>),
     #[error("HTTP control plane request failed: {0}")]
     Http(#[from] reqwest::Error),

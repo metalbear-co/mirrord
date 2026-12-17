@@ -6,8 +6,8 @@
 //! at the session's queue ([`start`]).
 //!
 //! The split lasts as long as somebody holds the connection: first the CLI ([`StartedSplit`]),
-//! then the proxy that outlives it ([`HeldSplit`]). The proxy connects after the CLI let go, which
-//! the grace period of the sessions-manager covers.
+//! then the proxy that outlives it ([`HeldSplit`]). The grace period of the sessions-manager covers
+//! the moment between them.
 
 use std::{
     collections::BTreeMap,
@@ -55,8 +55,16 @@ const READY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// sessions-manager, the resource manager takes a moment to connect again.
 const RESOURCE_MANAGER_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long to try to reach a sessions-manager that hasn't answered yet, which covers its restart.
+/// Past it, its address is probably wrong.
+const FIRST_CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How long to wait before connecting again after the connection was lost.
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
+
+/// Longest wait before another attempt while the proxy can't connect. It stays well under the
+/// sessions-manager's grace period, so that a short outage doesn't end the split.
+const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(5);
 
 /// How long the end of the session waits for the sessions-manager to hear about it. Past it, the
 /// split ends with the sessions-manager's grace period.
@@ -212,7 +220,7 @@ pub(crate) async fn start<P: Progress>(
     Ok(Some(StartedSplit { ready, _held: held }))
 }
 
-/// Points the local application at the session's queues, unless the config says otherwise for one
+/// Points the local application at the session's queues. Fails when the config sets or unsets one
 /// of their variables: the application would then read another queue, and nobody this one.
 fn override_env(
     config: &mut LayerConfig,
@@ -265,16 +273,27 @@ async fn wait_until_ready<P: Progress>(
     config: &LayerConfig,
     progress: &P,
 ) -> Result<BTreeMap<String, String>, ServerlessSplitError> {
+    let started_at = Instant::now();
     let mut last_status = None;
+    let mut connection_error = None;
     let ready = timeout(READY_TIMEOUT, async {
         loop {
-            match watch_until_ready(session, config, progress, &mut last_status).await {
-                // Before the first status, the sessions-manager may not be there at all, which
-                // the developer should hear at once.
+            match watch_until_ready(
+                session,
+                config,
+                progress,
+                &mut last_status,
+                &mut connection_error,
+            )
+            .await
+            {
                 Err(ServerlessSplitError::Connection(error))
-                    if error.is_retryable() && last_status.is_some() =>
+                    if error.is_retryable()
+                        && (last_status.is_some()
+                            || started_at.elapsed() < FIRST_CONNECTION_TIMEOUT) =>
                 {
                     tracing::warn!(%error, "Lost the queue splitting connection, reconnecting");
+                    connection_error = Some(error);
                     sleep(RECONNECT_DELAY).await;
                 }
                 result => break result,
@@ -286,12 +305,18 @@ async fn wait_until_ready<P: Progress>(
     ready.unwrap_or_else(|_| {
         Err(ServerlessSplitError::Timeout {
             service: session.scope.service.clone(),
-            reason: match last_status {
-                Some(SplitStatus::Moving {
-                    blocked: Some(reason),
-                    ..
-                }) => reason,
-                Some(SplitStatus::NoResourceManager) => {
+            reason: match (connection_error, last_status) {
+                (Some(error), _) => {
+                    format!("the connection to the sessions-manager was lost: {error}")
+                }
+                (
+                    None,
+                    Some(SplitStatus::Moving {
+                        blocked: Some(reason),
+                        ..
+                    }),
+                ) => reason,
+                (None, Some(SplitStatus::NoResourceManager)) => {
                     "the queue splitter stopped and didn't come back.".to_owned()
                 }
                 _ => "none of its new tasks started in time. Check its deployment.".to_owned(),
@@ -305,6 +330,7 @@ async fn watch_until_ready<P: Progress>(
     config: &LayerConfig,
     progress: &P,
     last_status: &mut Option<SplitStatus>,
+    connection_error: &mut Option<SessionsManagerClientError>,
 ) -> Result<BTreeMap<String, String>, ServerlessSplitError> {
     let service = &session.scope.service;
     let mut socket = session.connect(config).await?;
@@ -318,6 +344,7 @@ async fn watch_until_ready<P: Progress>(
             })?,
             None => socket.recv().await,
         }?;
+        *connection_error = None;
         if last_status.as_ref() == Some(&status) {
             continue;
         }
@@ -369,8 +396,8 @@ pub(crate) struct HeldSplit {
 impl HeldSplit {
     /// Takes over the split the CLI started, if there is one.
     pub(crate) fn from_env(config: &LayerConfig) -> Option<Self> {
-        let ready = std::env::var(SPLIT_SESSION_ENV).ok()?;
-        match serde_json::from_str(&ready) {
+        let value = std::env::var(SPLIT_SESSION_ENV).ok()?;
+        match serde_json::from_str(&value) {
             Ok(ready) => {
                 let stop = CancellationToken::new();
                 let task = tokio::spawn(hold(ready, config.clone(), stop.clone()));
@@ -396,6 +423,7 @@ impl HeldSplit {
 /// Holds the split until `stop`, or until the local application can't get its messages any more.
 /// It doesn't hold it then, so that the messages go to the deployed application.
 async fn hold(ready: ReadySplit, config: LayerConfig, stop: CancellationToken) {
+    let mut delay = RECONNECT_DELAY;
     while stop.is_cancelled().not() {
         let mut socket = match stop
             .run_until_cancelled(ready.session.connect(&config))
@@ -404,7 +432,8 @@ async fn hold(ready: ReadySplit, config: LayerConfig, stop: CancellationToken) {
             Some(Ok(socket)) => socket,
             Some(Err(error)) if error.is_retryable() => {
                 tracing::warn!(%error, "Failed to hold the queue split, trying again");
-                stop.run_until_cancelled(sleep(RECONNECT_DELAY)).await;
+                stop.run_until_cancelled(sleep(delay)).await;
+                delay = (delay * 2).min(MAX_RECONNECT_DELAY);
                 continue;
             }
             Some(Err(error)) => {
@@ -417,6 +446,7 @@ async fn hold(ready: ReadySplit, config: LayerConfig, stop: CancellationToken) {
             }
             None => return,
         };
+        delay = RECONNECT_DELAY;
 
         let over = loop {
             match stop.run_until_cancelled(socket.recv()).await {
@@ -442,7 +472,7 @@ async fn hold(ready: ReadySplit, config: LayerConfig, stop: CancellationToken) {
             }
             return;
         }
-        stop.run_until_cancelled(sleep(RECONNECT_DELAY)).await;
+        stop.run_until_cancelled(sleep(delay)).await;
     }
 }
 

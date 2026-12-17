@@ -132,7 +132,6 @@ pub async fn proxy(
     // This connection is just to keep the agent alive as long as the client side is running.
     let mut own_agent_conn =
         connect_and_ping(&config, agent_connect_info.clone(), &mut analytics).await?;
-    let held_split = HeldSplit::from_env(&config);
 
     let tls_acceptor = match std::env::var_os(MIRRORD_EXTPROXY_TLS_SETUP_PEM) {
         Some(path) => mirrord_tls_util::SecureChannelSetup::create_acceptor(Path::new(&path))
@@ -156,6 +155,8 @@ pub async fn proxy(
     if let Err(error) = unsafe { detach_io() }.map_err(ExternalProxyError::SetSid) {
         tracing::warn!(%error, "unable to detach io");
     }
+
+    let held_split = HeldSplit::from_env(&config);
 
     let cancellation_token = CancellationToken::new();
     let connections = Arc::new(AtomicUsize::new(0));
