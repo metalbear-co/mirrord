@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     net::SocketAddr,
+    num::NonZeroU16,
     ops::Not,
     time::Duration,
 };
@@ -73,6 +74,7 @@ use crate::{
     connector::AgentConnector,
     error::{CliError, LocalShareError},
     extract::extract_library,
+    lambda,
     up::MirrordUp,
     util::remove_proxy_env,
 };
@@ -156,6 +158,11 @@ pub(crate) struct MirrordExecution {
 
     /// Whether this run uses mirrord operator.
     pub uses_operator: bool,
+
+    /// Set when the target is an AWS Lambda function, whose invocations come on this port. The
+    /// user's process then runs under the local runtime adapter.
+    #[serde(skip)]
+    pub lambda_invocation_port: Option<NonZeroU16>,
 
     /// The link that the operator created for this run, when it started with `share`.
     ///
@@ -421,6 +428,8 @@ struct SpawnedIntproxy {
     share_link: Option<LocalShareLink>,
     /// See [`MirrordExecution::remote_args`].
     remote_args: RemoteArgs,
+    /// See [`MirrordExecution::lambda_invocation_port`].
+    lambda_invocation_port: Option<NonZeroU16>,
 }
 
 /// Struct that when dropped will cancel the token and wait on the join handle
@@ -559,6 +568,7 @@ impl MirrordExecution {
             uses_operator,
             share_link,
             remote_args,
+            lambda_invocation_port,
         } = match std::env::var(MIRRORD_TEST_INTPROXY_ADDR) {
             Ok(addr) => Self::setup_existing_intproxy(addr, config)?,
             _ => {
@@ -638,6 +648,18 @@ impl MirrordExecution {
                     )?;
                 }
 
+                // A Lambda target runs this binary as the local runtime adapter in front of the
+                // user's command, so this binary is the one that has to load the layer. The
+                // adapter's own spawn of the user's command is patched by the layer's exec hooks.
+                let lambda_runtime = lambda_invocation_port
+                    .map(|_| std::env::current_exe())
+                    .transpose()
+                    .map_err(CliError::CliPathError)?;
+                let executable = lambda_runtime
+                    .as_deref()
+                    .map(|path| path.to_str())
+                    .unwrap_or(executable);
+
                 let result = executable
                     .and_then(|exe| {
                         sip_patch(
@@ -701,6 +723,7 @@ impl MirrordExecution {
             uses_operator,
             share_link,
             remote_args,
+            lambda_invocation_port,
         })
     }
 
@@ -892,6 +915,7 @@ impl MirrordExecution {
             uses_operator: connect_info.is_operator(),
             share_link: None,
             remote_args: RemoteArgs::default(),
+            lambda_invocation_port: None,
         };
 
         Ok((execution, proxy_addr))
@@ -926,6 +950,7 @@ impl MirrordExecution {
             uses_operator: false,
             share_link: None,
             remote_args: RemoteArgs::default(),
+            lambda_invocation_port: None,
         })
     }
 
@@ -967,6 +992,9 @@ impl MirrordExecution {
             _ => None,
         };
 
+        // Only a serverless target's agent runs inside the target, where the Lambda layer sets
+        // the variable.
+        let may_be_lambda = matches!(connector, AgentConnector::SessionsManager(_));
         let mut client = connect_client(config, connector, progress).await?;
 
         config
@@ -985,6 +1013,13 @@ impl MirrordExecution {
         let remote_args = Self::remote_args(config, &mut client, progress)
             .await
             .inspect_err(|_| analytics.set_error(AnalyticsError::EnvFetch))?;
+        let lambda_invocation_port = if may_be_lambda {
+            Self::lambda_invocation_port(config, &mut client)
+                .await
+                .inspect_err(|_| analytics.set_error(AnalyticsError::EnvFetch))?
+        } else {
+            None
+        };
         env_vars.insert(
             MIRRORD_LAYER_TARGET_CONTAINER_PORTS.to_owned(),
             target_container_ports.iter().join(","),
@@ -1126,6 +1161,7 @@ impl MirrordExecution {
             uses_operator: connect_info.is_operator(),
             share_link,
             remote_args,
+            lambda_invocation_port,
         })
     }
 
@@ -1182,6 +1218,35 @@ impl MirrordExecution {
                 Ok(RemoteArgs::default())
             }
         }
+    }
+
+    /// The port an AWS Lambda target's invocations come on, or [`None`] for any other target.
+    ///
+    /// The agent of a Lambda function runs inside it, started by the mirrord layer, which sets
+    /// [`lambda::INVOCATION_PORT_ENV`] on it. The variable is asked for on its own, because the
+    /// `feature.env` settings may keep it out of the application's environment.
+    async fn lambda_invocation_port(
+        config: &LayerConfig,
+        connection: &mut MirrordClient,
+    ) -> CliResult<Option<NonZeroU16>> {
+        let communication_timeout =
+            Duration::from_secs(config.agent.communication_timeout.unwrap_or(30).into());
+        let port = Self::get_remote_env(
+            connection,
+            HashSet::new(),
+            HashSet::from([lambda::INVOCATION_PORT_ENV.to_owned()]),
+            communication_timeout,
+        )
+        .await?
+        .remove(lambda::INVOCATION_PORT_ENV);
+
+        Ok(port.and_then(|port| {
+            port.parse()
+                .inspect_err(
+                    |error| tracing::warn!(%error, port, "Ignoring an invalid Lambda invocation port"),
+                )
+                .ok()
+        }))
     }
 
     /// Construct filter and retrieve remote environment from the connected agent using
