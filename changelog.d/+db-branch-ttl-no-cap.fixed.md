@@ -1,1 +1,1 @@
-The config docs of `ttl_secs` no longer say a database branch TTL is capped at 15 minutes: neither the CLI nor the operator caps it.
+The config docs of `ttl_secs` now say that only operators before 3.156.0 cap a database branch TTL at 15 minutes.
