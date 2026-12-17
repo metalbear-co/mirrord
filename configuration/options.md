@@ -1,7 +1,7 @@
 ---
 title: Configuration Options
 date: 2023-05-17T12:59:39.000Z
-lastmod: 2026-12-16T00:00:00.000Z
+lastmod: 2026-12-17T00:00:00.000Z
 draft: false
 images: []
 menu:
@@ -280,7 +280,12 @@ Possible values for the header:
 
 ### agent.jaq_time_limit {#agent-jaq_time_limit}
 
-Time limit for running jaq queries, in milliseconds. Defaults to 500ms.
+How long, in seconds, the agent spends on a `header_jq` HTTP filter for one request, all
+its headers together, before it stops the filter and treats the request as not matching.
+Defaults to 1.
+
+Regardless of this limit, a filter is stopped once it has used 250 milliseconds of CPU
+time on one header.
 
 ### agent.json_log {#agent-json_log}
 
@@ -3517,6 +3522,9 @@ Supports jq expressions, matches when the expression returns
 `true`. The expression is evaluated on each present header in
 the request, in `HeaderKey: HeaderValue` format.
 
+From mirrord 3.299.0, an expression can be at most 4 KiB. The agent refuses a longer one
+when the application listens on the port, and ends the session with an error.
+
 ##### feature.network.incoming.http_filter.method_filter {#feature-network-incoming-http-method-filter}
 
 
@@ -5372,8 +5380,8 @@ Remote outgoing traffic and DNS will be done from the `bear-namespace` namespace
 
 ### target.jq_filter {#target-jq_filter}
 
-Selects the task a [serverless](#target-path) session attaches to with a jq program, run
-on the tags of the task's AWS Batch job, as `{"tags": {"<name>": "<value>", ...}}`. A task
+Selects the tasks a [serverless](#target-path) session attaches to with a jq program, run
+on the tags of each task's AWS Batch job, as `{"tags": {"<name>": "<value>", ...}}`. A task
 matches when the program outputs `true`.
 
 ```json
@@ -5427,14 +5435,19 @@ Supports:
 
 ### target.tag_filter {#target-tag_filter}
 
-Selects the task a [serverless](#target-path) session attaches to by the tags of its AWS
-Batch job: a mapping of tag names to regexes. A task matches when its job has every named
+Selects the tasks a [serverless](#target-path) session attaches to by the tags of their AWS
+Batch jobs: a mapping of tag names to regexes. A task matches when its job has every named
 tag, each with a value its regex matches.
 
-mirrord waits for a matching task when none runs yet. Among several matching tasks, it
-attaches to the one with the lowest replica id. The whole session stays on that task,
-reconnects included: when the task ends, the session ends with it. A task whose tags the
-operator could not read never matches.
+mirrord waits for a matching task when none runs yet. The session then attaches to every
+matching task, including tasks that start later, and ends when no matching task has been
+connected to it for 60 seconds (the default). A task whose tags the operator could not
+read never matches.
+
+With an operator before 3.244.0, or with the operator's Helm value
+`operator.sessionsManagerMultiReplicaRouting: false`, the session attaches only to the
+matching task with the lowest replica id and stays on it, reconnects included: when that
+task ends, the session ends with it.
 
 ```json
 {
