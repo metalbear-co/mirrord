@@ -515,10 +515,13 @@ Keep in mind:
 * The operator reads `externalListener` when it starts, so restart the operator after changing it. Changed `service` settings reach the Services of running brokers too.
 * A changed `port` or `advertisedHost` reaches only brokers started after the restart. A broker started before the operator had `externalListener` keeps only its in-cluster listener.
 * Removing `externalListener` and restarting the operator removes every branch's external Service.
-* An `externalListener` the operator can't use stops the operator once it becomes the leader, and its log names the setting to fix. It refuses a port below 1024 or one the broker already uses (9092, 9093), and a host without `{name}` or one that isn't a DNS name once `{name}` is replaced.
-* The operator also refuses a range that isn't a CIDR range, a `LoadBalancer` without `loadBalancerSourceRanges`, and ranges on a `ClusterIP` Service.
-* When the API server refuses the external Service, for example because a quota or a policy forbids load balancers in the operator's namespace, the operator removes that Service. The branch still serves sessions in its cluster and shows no external address.
-* The ready branch's `status.message` quotes the refusal, and the operator logs it once as a warning.
+* An `externalListener` the operator can't use stops the operator once it becomes the leader, and its log names the setting to fix. That covers:
+  * a port outside 1024 to 65535, or one the broker already uses (9092, 9093);
+  * a host without `{name}`, or one that isn't a DNS name once `{name}` is replaced;
+  * a range that isn't a CIDR range, a `LoadBalancer` without `loadBalancerSourceRanges`, and ranges on a `ClusterIP` Service.
+* When the API server refuses the external Service, for example because a quota or a policy forbids load balancers in the operator's namespace, the operator removes that Service. Clients outside the cluster lose the broker, while sessions in its cluster keep it.
+* The ready branch then shows no external address, and its `status.message` quotes the refusal. The operator tries again every 30 seconds, so the Service comes back once the quota or policy allows it.
+* A refused `externalListener` setting, such as an annotation the API server refuses, needs a fix and an operator restart.
 
 {% hint style="info" %}
 `externalListener` requires operator and Helm chart `3.247.0` or later.
