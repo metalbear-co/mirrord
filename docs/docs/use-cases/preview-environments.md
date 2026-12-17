@@ -854,7 +854,13 @@ Preview pods count against the namespace's ResourceQuota like any other pod. Wit
 
 A quota created moments before the preview starts may first answer that its usage is not counted yet. The preview keeps that answer and waits as for a full quota, even if the quota can never admit the pod.
 
-In a multi-cluster setup, the operator of each cluster that runs preview pods needs `3.247.0` or newer. A quota that can never admit the pod on one cluster fails the preview on every cluster. A CronJob preview does not wait for its Jobs' pods, so a refused Job pod does not fail it. Older operators wait until `feature.preview.creation_timeout_secs` runs out and fail with a timeout.
+In a multi-cluster setup, the operator of each cluster that runs preview pods needs `3.247.0` or newer. A quota that can never admit the pod on one cluster fails the preview on every cluster.
+
+A full quota on a cluster other than the default one never shows: `mirrord preview start` stops waiting for those clusters after about a minute, warns that they are not ready, and succeeds. Their preview pods start once the quota there has room.
+
+A CronJob preview does not wait for its Jobs' pods, so a refused Job pod does not fail it.
+
+Operators older than `3.247.0` wait until `feature.preview.creation_timeout_secs` runs out and fail with a timeout.
 
 ### Interaction with `mirrord exec`
 

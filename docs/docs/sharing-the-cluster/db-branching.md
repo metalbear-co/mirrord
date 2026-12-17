@@ -335,6 +335,8 @@ Branch pods and claims count against the namespace's ResourceQuota like any othe
 
 If `creation_timeout_secs` runs out while a new branch waits, mirrord `3.295.0` or newer prints the quota's refusal with the timeout. Claims free up only when they are deleted, so a full claims quota fails the branch rather than waits. The clone claim of a [copy-on-write](#copy-on-write-branches) branch fails on any refusal.
 
+The table does not cover the pod of a [migration](db-branching/migrations.md) Job. When the quota refuses it, the branch stays `Pending` with no reason given, and the CLI times out without one.
+
 ### Upgrading from older versions
 
 {% hint style="warning" %}
