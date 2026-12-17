@@ -299,8 +299,8 @@ With `mirrord exec` or an IDE extension, set the filter in `mirrord.json`:
 ```
 
 * If no matching job runs yet, mirrord waits up to 10 minutes for one. Then it fails with `timed out connecting to the serverless target's agent through sessions-manager`.
-* If several jobs match, mirrord attaches to one of them. The whole session stays on that job, reconnects included.
-* When the job ends, your session ends too, within about 30 seconds, as a session ends when its target pod is gone.
+* With Operator **3.244.0** or later, mirrord attaches to every matching job, including jobs that start later. Environment variables and files come from one of them. Your session ends once no matching job has been connected to it for 60 seconds (the default).
+* With an older Operator, or with `operator.sessionsManagerMultiReplicaRouting: false`, mirrord attaches to one matching job, and the whole session stays on that job, reconnects included. When the job ends, your session ends too, within about 30 seconds, as a session ends when its target pod is gone.
 * The job runs its own code. To run your code in its place, see [Replacing jobs](#replacing-jobs).
 
 ### A local process for every matching job

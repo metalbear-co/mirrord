@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1350 410" width="1200" height="364" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1350 530" width="1200" height="484" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">Redis Pub/Sub splitting with two sessions</title>
   <desc id="d">A producer publishes to the original channel, notifications. The mirrord operator subscribes to the original channel, checks the JSON payload of each message against the session filters, and re-publishes each message to a temporary channel. Messages whose payload contains mirrord-session=alice go to alice's session channel, which alice's local consumer reads. It runs on a laptop with mirrord up --key alice. Messages whose payload contains mirrord-session=bob go to bob's session channel, which bob's local consumer reads with mirrord up --key bob. All other messages go to the main temporary channel, which the deployed redis-consumer reads through its patched environment variable.</desc>
   <defs>
@@ -37,26 +37,26 @@
 <path d="M243.9,427.5c11.1-4.4,16-21.4,12-40.5c-0.3-0.3-0.6-0.6-0.9-0.9c2,15.9-1.2,29.1-7.6,30.2c-7.3,1.5-15.8-12-19-29.7 c-0.3-1.2-0.3-2.3-0.6-3.5h0.9l12.5-1.5l-11.1-6.5l-3.2-1.8c0-10,2.3-17.6,6.4-20.3c-1.2-2.1-2.3-4.1-3.8-6.2 c-7-4.1-13.7-5-19.3-2.6c-6.4,2.6-11.1,9.4-12.8,18.8c-1.8,10-0.3,22,4.4,33.5c3.5,8.8,8.5,16.4,14,22c0,0,0.3,0,0.3,0.3 c0.6,0.3,1.2,0.9,1.5,1.2C225.9,427.2,235.8,430.7,243.9,427.5z M204.9,319.1c11.1,2.1,19.3,9.7,24.2,15.6c2,2.3,3.8,5,5.5,7.3 c0,0,0,0,0,0.3c2,2.9,3.5,5.6,5,8.2c1.2,1.8,2,3.5,3.2,5.6l1.5,2.3c3.8,6.5,7.6,12.9,12.3,19.1c5.8,7.3,11.7,12.9,18.4,16.7 c-0.6-5-2-9.7-4.4-14.1c-0.9-1.8-0.3-3.8,1.5-4.7c1.8-0.9,3.8-0.3,4.7,1.5c2.9,5.6,4.7,11.5,5,17.9c0,0.9,0.3,3.5-1.5,5.6 c-1.2,1.2-2.6,1.8-4.1,1.8c-1.5,0-2.9-0.6-4.4-1.2c-2.6-1.5-5.3-3.2-7.9-5.3c1.7,18.5-5,34.1-17.5,39.3c-2.9,1.2-5.8,1.8-8.8,1.8 c-8.5,0-17.5-4.4-25.7-11.7c-11.4-6.2-21.6-14.7-29.5-24.7c-1.2-1.5-0.9-3.8,0.6-5c1.5-1.2,3.8-0.9,5,0.6c3.2,4.1,7,7.9,11.1,11.5 c-1.2-2.3-2.6-5-3.5-7.6c-5-12.6-6.7-25.8-4.7-37.3c2-12,8.2-20.6,16.9-24.1c4.1-1.8,8.8-2.1,13.7-1.2c-4.4-4.4-10.2-8.8-17.5-10 c-8.2-1.5-16.6,1.5-20.4,7.3c-1.2,1.5-3.2,2.1-4.7,0.9c-1.5-1.2-2-3.2-0.9-4.7C183,320.9,194.1,317.1,204.9,319.1z"/>
     </symbol>
   </defs>
-  <rect x="0" y="0" width="1350" height="410" fill="#ffffff"/>
+  <rect x="0" y="0" width="1350" height="530" fill="#ffffff"/>
 
   <!-- Producer publishes to the original channel -->
-  <rect x="20" y="176" width="110" height="64" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="75" y="213" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Producer</text>
-  <line x1="130" y1="208" x2="198" y2="208" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="166" y="190" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">PUBLISH</text>
-  <rect x="202" y="176" width="140" height="64" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="272" y="204" font-size="14" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">notifications</text>
-  <text x="272" y="224" font-size="12.5" fill="#333344" text-anchor="middle">original channel</text>
+  <rect x="20" y="206" width="110" height="64" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="75" y="243" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Producer</text>
+  <line x1="130" y1="238" x2="198" y2="238" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="166" y="220" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">PUBLISH</text>
+  <rect x="202" y="206" width="140" height="64" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="272" y="234" font-size="14" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">notifications</text>
+  <text x="272" y="254" font-size="12.5" fill="#333344" text-anchor="middle">original channel</text>
 
   <!-- The operator subscribes, filters, and re-publishes -->
-  <line x1="342" y1="208" x2="428" y2="208" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="387" y="196" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">SUBSCRIBE</text>
-  <rect x="432" y="40" width="210" height="336" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
-  <use href="#mirrord" x="526" y="130" width="22" height="40"/>
-  <text x="537" y="192" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord operator</text>
-  <text x="537" y="214" font-size="12.5" fill="#ffffff" text-anchor="middle">subscribes to notifications</text>
-  <text x="537" y="232" font-size="12.5" fill="#ffffff" text-anchor="middle">checks the JSON payload</text>
-  <text x="537" y="250" font-size="12.5" fill="#ffffff" text-anchor="middle">re-publishes to temp channels</text>
+  <line x1="342" y1="238" x2="428" y2="238" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="387" y="226" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">SUBSCRIBE</text>
+  <rect x="432" y="40" width="210" height="426" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <use href="#mirrord" x="526" y="175" width="22" height="40"/>
+  <text x="537" y="237" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord operator</text>
+  <text x="537" y="259" font-size="12.5" fill="#ffffff" text-anchor="middle">subscribes to notifications</text>
+  <text x="537" y="277" font-size="12.5" fill="#ffffff" text-anchor="middle">checks the JSON payload</text>
+  <text x="537" y="295" font-size="12.5" fill="#ffffff" text-anchor="middle">re-publishes to temp channels</text>
 
   <!-- Non-matching messages: main temporary channel, read by the deployed consumer -->
   <line x1="642" y1="80" x2="818" y2="80" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
@@ -72,35 +72,35 @@
   <text x="1197" y="105" font-size="12.5" fill="#333344" text-anchor="middle">(patched env var)</text>
 
   <!-- Session alice: session channel, read by alice's local consumer -->
-  <line x1="642" y1="208" x2="818" y2="208" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <text x="732" y="196" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#4a44b8" text-anchor="middle">mirrord-session=alice</text>
-  <rect x="822" y="168" width="210" height="80" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
-  <text x="927" y="194" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Channel: alice</text>
-  <text x="927" y="216" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">mirrord-tmp-&lt;random&gt;</text>
-  <text x="927" y="234" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">-notifications</text>
-  <line x1="1032" y1="208" x2="1068" y2="208" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <rect x="1072" y="168" width="250" height="80" rx="10" fill="#232141"/><rect x="1080" y="176" width="234" height="64" rx="4" fill="#756DF3"/>
-  <path d="M1072 248 H1322 L1338 262 H1056 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="1082" y1="253" x2="1312" y2="253" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="1181" y="256.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="1052" y="262" width="290" height="5" rx="2.5" fill="#232141"/>
-  <use href="#mirrord" x="1088" y="188" width="22" height="40"/>
-  <text x="1214" y="204" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Local consumer: alice</text>
-  <text x="1214" y="224" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#ffffff" text-anchor="middle">mirrord up --key alice</text>
+  <line x1="642" y1="238" x2="818" y2="238" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <text x="732" y="226" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#4a44b8" text-anchor="middle">mirrord-session=alice</text>
+  <rect x="822" y="198" width="210" height="80" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="927" y="224" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Channel: alice</text>
+  <text x="927" y="246" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">mirrord-tmp-&lt;random&gt;</text>
+  <text x="927" y="264" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">-notifications</text>
+  <line x1="1032" y1="238" x2="1068" y2="238" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <rect x="1072" y="168" width="250" height="140" rx="10" fill="#232141"/><rect x="1080" y="176" width="234" height="124" rx="4" fill="#756DF3"/>
+  <path d="M1072 308 H1322 L1338 322 H1056 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="1082" y1="313" x2="1312" y2="313" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="1181" y="316.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="1052" y="322" width="290" height="5" rx="2.5" fill="#232141"/>
+  <use href="#mirrord" x="1088" y="209.5" width="32" height="57"/>
+  <text x="1214" y="234" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Local consumer: alice</text>
+  <text x="1214" y="254" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#ffffff" text-anchor="middle">mirrord up --key alice</text>
 
   <!-- Session bob: session channel, read by bob's local consumer -->
-  <line x1="642" y1="336" x2="818" y2="336" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <text x="732" y="324" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#4a44b8" text-anchor="middle">mirrord-session=bob</text>
-  <rect x="822" y="296" width="210" height="80" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
-  <text x="927" y="322" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Channel: bob</text>
-  <text x="927" y="344" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">mirrord-tmp-&lt;random&gt;</text>
-  <text x="927" y="362" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">-notifications</text>
-  <line x1="1032" y1="336" x2="1068" y2="336" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <rect x="1072" y="296" width="250" height="80" rx="10" fill="#232141"/><rect x="1080" y="304" width="234" height="64" rx="4" fill="#756DF3"/>
-  <path d="M1072 376 H1322 L1338 390 H1056 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="1082" y1="381" x2="1312" y2="381" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="1181" y="384.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="1052" y="390" width="290" height="5" rx="2.5" fill="#232141"/>
-  <use href="#mirrord" x="1088" y="316" width="22" height="40"/>
-  <text x="1214" y="332" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Local consumer: bob</text>
-  <text x="1214" y="352" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#ffffff" text-anchor="middle">mirrord up --key bob</text>
+  <line x1="642" y1="426" x2="818" y2="426" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <text x="732" y="414" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#4a44b8" text-anchor="middle">mirrord-session=bob</text>
+  <rect x="822" y="386" width="210" height="80" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="927" y="412" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Channel: bob</text>
+  <text x="927" y="434" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">mirrord-tmp-&lt;random&gt;</text>
+  <text x="927" y="452" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">-notifications</text>
+  <line x1="1032" y1="426" x2="1068" y2="426" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <rect x="1072" y="356" width="250" height="140" rx="10" fill="#232141"/><rect x="1080" y="364" width="234" height="124" rx="4" fill="#756DF3"/>
+  <path d="M1072 496 H1322 L1338 510 H1056 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="1082" y1="501" x2="1312" y2="501" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="1181" y="504.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="1052" y="510" width="290" height="5" rx="2.5" fill="#232141"/>
+  <use href="#mirrord" x="1088" y="397.5" width="32" height="57"/>
+  <text x="1214" y="422" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Local consumer: bob</text>
+  <text x="1214" y="442" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#ffffff" text-anchor="middle">mirrord up --key bob</text>
   <!-- Messages -->
-  <use href="#envelope" x="150" y="198" width="28" height="20"/>
+  <use href="#envelope" x="150" y="228" width="28" height="20"/>
   <!-- Kubernetes logos: what runs in the cluster -->
-  <use href="#k8s" x="624" y="358" width="36" height="36"/>
+  <use href="#k8s" x="624" y="448" width="36" height="36"/>
   <use href="#k8s" x="1304" y="102" width="36" height="36"/>
 </svg>
