@@ -479,7 +479,7 @@ operator:
   kafkaBranchConfig:
     externalListener:
       # Port of the listener on the broker, on the Service, and in the advertised address
-      # (default: 9094), from 1024 to 65535.
+      # (default: 9094), from 1024 to 65535, other than 9092 and 9093, which the broker uses.
       port: 9094
       # Required. Host the broker advertises on this listener, without a port: a DNS name that
       # resolves to the Service from where the clients run. It must hold `{name}`, which is
@@ -502,13 +502,13 @@ operator:
         loadBalancerSourceRanges: ["10.0.0.0/8"]
 ```
 
-On EKS, replace the two GKE annotations, or the load balancer faces the internet. With the built-in load balancer:
+On EKS, replace the two GKE annotations. The built-in load balancer faces the internet unless told otherwise:
 
 ```yaml
 service.beta.kubernetes.io/aws-load-balancer-internal: "true"
 ```
 
-With the AWS Load Balancer Controller:
+With the AWS Load Balancer Controller, set the scheme even where it defaults to internal:
 
 ```yaml
 service.beta.kubernetes.io/aws-load-balancer-type: "external"
@@ -517,14 +517,14 @@ service.beta.kubernetes.io/aws-load-balancer-scheme: "internal"
 
 The broker gets its advertised host when it starts, before the Service's load balancer has an address, so `advertisedHost` can't be that address. Use a name that points at it, such as the per-branch DNS name above, which external-dns publishes once the load balancer has its address.
 
-The operator doesn't hand this address to sessions. Point the client outside the cluster at it, for example with `feature.env.override` in the mirrord configuration of a session in the other cluster. Because the host holds the branch's name, you can work the address out from the session key, here `my-key`, without access to the broker's cluster:
+The operator doesn't hand this address to sessions. Point the client outside the cluster at it, for example with `feature.env.override` in the mirrord configuration of a session in the other cluster. Because the host holds the branch's name, you can work the address out from the session key, here `my-key`, without access to the broker's cluster. That works only when the sessions set the key themselves; a generated key can't be known in advance:
 
 ```bash
 # On macOS, use `shasum -a 256` instead of `sha256sum`.
 echo "mirrord-kafka-branch-$(printf %s my-key | sha256sum | cut -c1-16).kafka.example.internal:9094"
 ```
 
-The branch's `status.externalBootstrapServers` also holds it. Reading it takes access to the cluster-wide `mirrordclusterkafkabranches` resource, which none of the chart's user roles grant. An admin can grant it with a ClusterRole like this one:
+The branch's `status.externalBootstrapServers` also holds it. Reading it takes access to the cluster-wide `mirrordclusterkafkabranches` resource, which none of the chart's user roles grant. An admin can grant it on the broker's cluster with a ClusterRole and a binding to your developers' group:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -535,6 +535,19 @@ rules:
   - apiGroups: ["queues.mirrord.metalbear.co"]
     resources: ["mirrordclusterkafkabranches"]
     verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mirrord-kafka-branch-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mirrord-kafka-branch-reader
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: developers
 ```
 
 Then list the addresses on the broker's cluster:
@@ -543,7 +556,9 @@ Then list the addresses on the broker's cluster:
 kubectl get mirrordclusterkafkabranches -o custom-columns=NAME:.metadata.name,KEY:.spec.sessionKey,EXTERNAL:.status.externalBootstrapServers
 ```
 
-The address is there while the branch is ready and clients can reach it. It's empty while the broker starts or restarts, and while the load balancer has no address yet. Kubernetes deletes the branch and its broker once no mirrord session uses it, and a client outside the cluster doesn't keep it alive. A later session with the same key gets a new broker under the same name, so with `{name}` in `advertisedHost` the address stays the same.
+The address is there while the branch is ready and its Service is in place, which for a load balancer means it has an address. The DNS name and the network path are yours to provide. The address is empty while the broker starts or restarts, and whenever the branch's message says why its Service isn't in place.
+
+Kubernetes deletes the branch and its broker once no mirrord session uses it, and a client outside the cluster doesn't keep it alive. A later session with the same key gets a new broker under the same name, so with `{name}` in `advertisedHost` the address stays the same.
 
 Keep in mind:
 
@@ -555,6 +570,7 @@ Keep in mind:
 * Removing `externalListener` and restarting the operator removes every branch's external Service.
 * A setting the operator can't use stops the operator once it becomes the leader, and its log names the setting to fix.
 * When the API server refuses the external Service, for example because of a quota or a policy, the operator removes it and tries again every 30 seconds. Until then the ready branch shows no external address, and its `status.message` quotes the refusal.
+* A refused setting, such as an annotation the API server rejects, fails on every try, so fix it and restart the operator.
 
 {% hint style="info" %}
 `externalListener` requires operator and Helm chart `3.247.0` or later.
