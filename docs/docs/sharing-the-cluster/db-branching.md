@@ -335,13 +335,15 @@ Branch pods and claims count against the namespace's ResourceQuota like any othe
 
 If `creation_timeout_secs` runs out while a new branch waits, mirrord `3.295.0` or newer prints the quota's refusal with the timeout. Claims free up only when they are deleted, so a full claims quota fails the branch rather than waits. The clone claim of a [copy-on-write](#copy-on-write-branches) branch fails on any refusal.
 
-A quota created moments before the branch starts may first answer that its usage is not counted yet. The pod or claim refused that way is tried again and passes.
+A quota created moments before the branch starts may first answer that its usage is not counted yet. The pod or claim refused that way is tried again and passes, except the clone claim of a copy-on-write branch, which fails.
 
 The table does not cover the pods of Jobs that run in the branch's namespace. When the quota refuses one, nothing names the refusal on the branch:
 
-- A [migration](db-branching/migrations.md) Job on a new branch: the branch stays Pending until the Job runs or its TTL runs out. mirrord `3.295.0` or newer times out with ``branch database `<id>` is not ready: waiting for the branch database pod to become ready``, and older CLIs with no reason.
+- A [migration](db-branching/migrations.md) Job on a new branch: the branch stays Pending until the Job runs or its TTL runs out. mirrord `3.295.0` or newer times out with ``branch database `<name>` is not ready: waiting for the branch database pod to become ready``, and older CLIs with no reason.
 - A migration Job on a reused branch: the branch stays `Ready`, and the session that changed its migrations fails at its timeout.
 - The copy Job of a generic branch: the session fails at its `creation_timeout_secs`. The branch keeps its pod and its place in the quota until `copyDeadlineSecs` (an hour by default), then fails with "copy job did not finish".
+
+In the migration line, `<name>` is the BranchDatabase resource's name (such as `app-pg-branch-x7k2p`), not the id in your config.
 
 The Job's events hold the refusal: `kubectl describe job <job> -n <namespace>`.
 

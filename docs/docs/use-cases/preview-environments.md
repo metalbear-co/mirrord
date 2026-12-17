@@ -842,7 +842,7 @@ A preview of a [CronJob target](#targeting-cronjobs) consists of a CronJob and t
 
 Preview pods count against the namespace's ResourceQuota like any other pod. With operator `3.247.0` or newer, what happens when the quota refuses a preview pod depends on whether waiting can help:
 
-- **The quota can never admit the pod.** Either the pod asks for more than the quota allows the whole namespace, or a container lacks requests or limits that the quota asks for. A third case: the cluster admits a resource only under a quota, and no quota in the namespace covers it. The preview fails at once, and `mirrord preview start` prints the reason. A preview that wakes from idle or resumes from a pause fails the same way, and its status shows the reason. For example:
+- **The quota can never admit the pod.** Either the pod asks for more than the quota allows the whole namespace, or a container lacks requests or limits that the quota asks for. A third case: the cluster admits a resource only under a quota, and no quota in the namespace covers it. The preview fails at once, and `mirrord preview start` or `mirrord preview up` prints the reason. A preview that wakes from idle or resumes from a pause fails the same way, and its status shows the reason. For example:
 
   ```text
   Preview session failed: the ResourceQuota check of namespace `<namespace>` refuses the preview pod for good: <the API server's message>; the quota asks for requests or limits that a container of the pod does not set, so ask an admin to add a LimitRange that sets defaults for them
@@ -852,6 +852,8 @@ Preview pods count against the namespace's ResourceQuota like any other pod. Wit
 
 - **The quota is full.** The preview waits until other pods of the namespace end, and its Ready condition shows the refusal meanwhile. If `feature.preview.creation_timeout_secs` runs out first, mirrord `3.300.0` or newer prints the refusal with the timeout. `mirrord preview wake` gives up after its own timeout.
 
+The preview reads a refusal only while none of its pods runs. Once one pod is ready, the preview is ready, and a pod the quota refuses after that shows nowhere: another of several `feature.preview.replicas`, a scale-up, or a replacement.
+
 The preview reads the first refusal the namespace gives its pod and keeps it. Two cases make it wait as for a full quota, even when the pod can never fit:
 
 - A quota created moments before the preview starts first answers that its usage is not counted yet.
@@ -859,7 +861,7 @@ The preview reads the first refusal the namespace gives its pod and keeps it. Tw
 
 In a multi-cluster setup, the operator of each cluster that runs preview pods needs `3.247.0` or newer. A quota that can never admit the pod on one cluster fails the preview on every cluster.
 
-With [`replicas`](../using-mirrord/multi-cluster.md#preview-environments-in-multi-cluster), a full quota on a cluster other than the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster) does not fail the preview start. The CLI waits about a minute for that cluster, prints ``some clusters are not serving the preview yet: <cluster> (Waiting). The operator continues bringing them up; run `mirrord preview status` to re-check``, and succeeds without the reason. The refusal is on the Ready condition of the preview's copy on that cluster, and its pods start once the quota there has room.
+In the multi-cluster [`replicas`](../using-mirrord/multi-cluster.md#preview-environments-in-multi-cluster) preview mode, a full quota on a cluster other than the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster) does not fail the preview start. The CLI waits about a minute for that cluster, prints ``some clusters are not serving the preview yet: <cluster> (Waiting). The operator continues bringing them up; run `mirrord preview status` to re-check``, and succeeds without the reason. The refusal is on the Ready condition of the preview's copy on that cluster, and its pods start once the quota there has room.
 
 A CronJob preview does not wait for its Jobs' pods, so a refused Job pod does not fail it.
 
