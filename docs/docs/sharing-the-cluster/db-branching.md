@@ -223,7 +223,7 @@ Run these steps on the cluster where the branch pod runs. In a multi-cluster set
 
     On GKE, the annotation for an internal load balancer is `networking.gke.io/load-balancer-type: "Internal"`.
 
-4. Point the apps in the other cluster at the load balancer's address, for example with `feature.env.override` in their mirrord config, and leave this database out of their `db_branches`, or they get a branch of their own. They connect with the same credentials as a session on the branch: `mirrord exec -f mirrord.json -- env` with the branch's config runs a short session on the branch and prints the variables its app connects with.
+4. Point the apps in the other cluster at the load balancer's address, for example with `feature.env.override` in their mirrord config, and leave this database out of their `db_branches`, or they get a branch of their own. They connect with the same credentials as a session on the branch: `mirrord exec -f mirrord.json -- env` with the branch's config runs a short session on the branch and prints the variables its app connects with, when the branch's connection is set through environment variables.
 
 Keep in mind:
 
