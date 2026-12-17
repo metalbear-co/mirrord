@@ -472,7 +472,7 @@ The broker's default security context, `brokerPod.podSecurityContext` and `broke
 
 #### Reaching the broker from another cluster
 
-A client outside the cluster, for example an app in another cluster that reaches this one over a VPN, usually can't resolve the broker's in-cluster address. Set `externalListener` to give every new broker a second listener behind its own Service in the operator's namespace, advertised at a host you pick. A branch is named `mirrord-kafka-branch-` followed by 16 hex digits derived from the session key, and its Service adds `-external` to that name:
+A client outside the cluster, for example an app in another cluster that reaches this one over a VPN, usually can't resolve the broker's in-cluster address. Set `externalListener` to give every new broker a second listener behind its own Service in the operator's namespace, advertised at a host you pick. A branch is named `mirrord-kafka-branch-` followed by the first 16 hex digits of the SHA-256 hash of the session key, and its Service adds `-external` to that name:
 
 ```yaml
 operator:
@@ -489,39 +489,72 @@ operator:
       service:
         # `LoadBalancer` (default) or `ClusterIP`.
         type: LoadBalancer
-        # `{name}` in an annotation value is replaced with the branch's name too.
+        # In an annotation value, `{name}` is replaced with the branch's name, and `{host}` with
+        # the host the broker advertises, the one it started with.
         annotations:
+          external-dns.alpha.kubernetes.io/hostname: "{host}"
+          # GKE: an internal load balancer that clients in other regions, such as a VPN tunnel
+          # there, can reach.
           networking.gke.io/load-balancer-type: "Internal"
-          external-dns.alpha.kubernetes.io/hostname: "{name}.kafka.example.internal"
+          networking.gke.io/internal-load-balancer-allow-global-access: "true"
         # Client IP ranges the load balancer accepts, where your cloud supports it. Required for
         # `LoadBalancer`, refused for `ClusterIP`. `["0.0.0.0/0"]` accepts every IPv4 address.
         loadBalancerSourceRanges: ["10.0.0.0/8"]
 ```
 
+On EKS, replace the two GKE annotations, or the load balancer faces the internet. With the built-in load balancer:
+
+```yaml
+service.beta.kubernetes.io/aws-load-balancer-internal: "true"
+```
+
+With the AWS Load Balancer Controller:
+
+```yaml
+service.beta.kubernetes.io/aws-load-balancer-type: "external"
+service.beta.kubernetes.io/aws-load-balancer-scheme: "internal"
+```
+
 The broker gets its advertised host when it starts, before the Service's load balancer has an address, so `advertisedHost` can't be that address. Use a name that points at it, such as the per-branch DNS name above, which external-dns publishes once the load balancer has its address.
 
-The operator doesn't hand this address to sessions. Point the client outside the cluster at the address in the branch's `status.externalBootstrapServers`, for example with `feature.env.override` in the mirrord configuration of a session in the other cluster. List it on the broker's cluster, as a user who can list the cluster-wide `mirrordclusterkafkabranches` resource:
+The operator doesn't hand this address to sessions. Point the client outside the cluster at it, for example with `feature.env.override` in the mirrord configuration of a session in the other cluster. Because the host holds the branch's name, you can work the address out from the session key, here `my-key`, without access to the broker's cluster:
+
+```bash
+# On macOS, use `shasum -a 256` instead of `sha256sum`.
+echo "mirrord-kafka-branch-$(printf %s my-key | sha256sum | cut -c1-16).kafka.example.internal:9094"
+```
+
+The branch's `status.externalBootstrapServers` also holds it. Reading it takes access to the cluster-wide `mirrordclusterkafkabranches` resource, which none of the chart's user roles grant. An admin can grant it with a ClusterRole like this one:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mirrord-kafka-branch-reader
+rules:
+  - apiGroups: ["queues.mirrord.metalbear.co"]
+    resources: ["mirrordclusterkafkabranches"]
+    verbs: ["get", "list"]
+```
+
+Then list the addresses on the broker's cluster:
 
 ```bash
 kubectl get mirrordclusterkafkabranches -o custom-columns=NAME:.metadata.name,KEY:.spec.sessionKey,EXTERNAL:.status.externalBootstrapServers
 ```
 
-The address is there while the branch is ready, and is empty while its broker starts or restarts. Kubernetes deletes the branch and its broker once no mirrord session uses it, and a client outside the cluster doesn't keep it alive. A later session with the same key gets a new broker under the same name, so with `{name}` in `advertisedHost` the address stays the same.
+The address is there while the branch is ready and clients can reach it. It's empty while the broker starts or restarts, and while the load balancer has no address yet. Kubernetes deletes the branch and its broker once no mirrord session uses it, and a client outside the cluster doesn't keep it alive. A later session with the same key gets a new broker under the same name, so with `{name}` in `advertisedHost` the address stays the same.
 
 Keep in mind:
 
-* The listener accepts plaintext connections without authentication, like the in-cluster one, so keep the Service internal, for example with your cloud's annotations for an internal load balancer.
-* Sessions in the broker's own cluster keep using the in-cluster address.
-* The operator reads `externalListener` when it starts, so restart the operator after changing it. Changed `service` settings reach the Services of running brokers too.
-* A changed `port` or `advertisedHost` reaches only brokers started after the restart. A broker started before the operator had `externalListener` keeps only its in-cluster listener.
+* The listener accepts plaintext connections without authentication, like the in-cluster one, so keep the Service internal with your cloud's annotations. `loadBalancerSourceRanges` limit only the load balancer, not the node ports Kubernetes opens for the Service.
+* Sessions in the broker's own cluster keep using the in-cluster address, whatever happens to the external Service.
+* The operator reads `externalListener` when it starts, so restart the operator after changing it. Changed `service` settings reach running brokers too, while a changed port or host reaches only brokers started after the restart.
+* A broker started before the operator had `externalListener` keeps only its in-cluster listener.
+* Use `{host}` in a DNS name annotation, so a running broker keeps the DNS name it advertises when you change the domain in `advertisedHost`. With a domain written out in the annotation instead, change both only once the running brokers are gone, or their DNS name moves away from the host they advertise.
 * Removing `externalListener` and restarting the operator removes every branch's external Service.
-* An `externalListener` the operator can't use stops the operator once it becomes the leader, and its log names the setting to fix. That covers:
-  * a port outside 1024 to 65535, or one the broker already uses (9092, 9093);
-  * a host without `{name}`, or one that isn't a DNS name once `{name}` is replaced;
-  * a range that isn't a CIDR range, a `LoadBalancer` without `loadBalancerSourceRanges`, and ranges on a `ClusterIP` Service.
-* When the API server refuses the external Service, for example because a quota or a policy forbids load balancers in the operator's namespace, the operator removes that Service. Clients outside the cluster lose the broker, while sessions in its cluster keep it.
-* The ready branch then shows no external address, and its `status.message` quotes the refusal. The operator tries again every 30 seconds, so the Service comes back once the quota or policy allows it.
-* A refused `externalListener` setting, such as an annotation the API server refuses, needs a fix and an operator restart.
+* A setting the operator can't use stops the operator once it becomes the leader, and its log names the setting to fix.
+* When the API server refuses the external Service, for example because of a quota or a policy, the operator removes it and tries again every 30 seconds. Until then the ready branch shows no external address, and its `status.message` quotes the refusal.
 
 {% hint style="info" %}
 `externalListener` requires operator and Helm chart `3.247.0` or later.
