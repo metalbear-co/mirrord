@@ -195,10 +195,13 @@ Run these steps on the cluster where the branch pod runs. In a multi-cluster set
 2. Find the branch's name. The pod runs in the target's namespace:
 
     ```bash
-    kubectl get branchdatabases.dbs.mirrord.metalbear.co -n <target-namespace> -l mirrord-branch-id=<id>
+    kubectl get branchdatabases.dbs.mirrord.metalbear.co -n <target-namespace> -l mirrord-branch-id=<id> \
+      -o 'custom-columns=NAME:.metadata.name,DATABASES:.spec.postgresOptions.additionalDatabases[*].name'
     ```
 
-3. Create the Service in the target's namespace, on the engine's port. For example, an internal Network Load Balancer on EKS with the AWS Load Balancer Controller:
+    For PostgreSQL, sessions with the same `id` but different `additional_databases` get different branches, so the list can hold several. Pick the row whose `DATABASES` match your session's `additional_databases`. `<none>` is the branch without them.
+
+3. Create the Service in the target's namespace, with every port the apps use. Most engines serve one port. ClickHouse also serves HTTP on `8123`, and the Spanner emulator serves REST on `9020`. Write the Service yourself rather than with `kubectl expose pod`, which copies the pod's labels onto the Service. Operators before `3.247.0` then send sessions to that Service instead of the branch's own. For example, an internal Network Load Balancer on EKS with the AWS Load Balancer Controller:
 
     ```yaml
     apiVersion: v1
@@ -223,7 +226,7 @@ Run these steps on the cluster where the branch pod runs. In a multi-cluster set
 
     On GKE, the annotation for an internal load balancer is `networking.gke.io/load-balancer-type: "Internal"`.
 
-4. Point the apps in the other cluster at the load balancer's address, for example with `feature.env.override` in their mirrord config, and leave this database out of their `db_branches`, or they get a branch of their own. They connect with the same credentials as a session on the branch: `mirrord exec -f mirrord.json -- env` with the branch's config runs a short session on the branch and prints the variables its app connects with, when the branch's connection is set through environment variables.
+4. Point the apps in the other cluster at the load balancer's address, for example with `feature.env.override` in their mirrord config, and leave this database out of their `db_branches`, or they get a branch of their own. A [preview](../use-cases/preview-environments.md#how-each-preview-is-set-up) of a single workload gets the branches of its `MirrordSplitConfig` even without `db_branches`. So does a `mirrord up` service in `split` or `mirror` mode. Set `feature.db_branches` in their `config_patch` to `[]`, or to the ids of the other entries. They connect with the same credentials as a session on the branch: `mirrord exec -f mirrord.json -- env` with the branch's config runs a short session on the branch and prints the variables its app connects with, when the branch's connection is set through environment variables.
 
 Keep in mind:
 

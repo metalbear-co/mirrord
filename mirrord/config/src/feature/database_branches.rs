@@ -1892,7 +1892,7 @@ impl ConnectionParamsVars {
 /// The time-to-live (TTL) for the branch database is set to 300 seconds by default.
 /// Users can set `ttl_secs` to customize this value according to their need. Please note
 /// that longer TTL paired with frequent mirrord session turnover can result in increased
-/// resource usage. For this reason, branch database TTL caps out at 15 min.
+/// resource usage.
 ///
 /// Mutually exclusive with [`ttl_mins`](#feature-db_branches-sql-ttl_mins).
 ///
@@ -2142,7 +2142,7 @@ pub struct BranchBaseConfig {
     pub id: Option<String>,
 
     /// Branch TTL in seconds, counted from when the branch is last used. Mutually exclusive
-    /// with `ttl_mins`. Defaults to 300, capped at 15 minutes.
+    /// with `ttl_mins`. Defaults to 300.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_secs: Option<u64>,
 
