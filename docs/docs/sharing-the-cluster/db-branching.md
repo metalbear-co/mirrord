@@ -337,7 +337,9 @@ If `creation_timeout_secs` runs out while a new branch waits, mirrord `3.295.0` 
 
 A waiting branch keeps the first refusal for the whole wait. After an admin raises the quota it names, or raises it too little, the CLI still prints that quota and its old amounts.
 
-The clone claim of a [copy-on-write](#copy-on-write-branches) branch fails on any refusal.
+The clone claim of a [copy-on-write](#copy-on-write-branches) branch fails on a quota's refusal. A refusal for a scope no quota covers is the exception: the claim is tried again until the branch's TTL.
+
+While a replacement pod waits, the branch still reads `Ready`, and sessions that reuse it cannot connect. A branch with no session attached is deleted at its TTL, which ends the wait.
 
 A quota created moments before the branch starts may first answer that its usage is not counted yet. The pod or claim refused that way is tried again and passes, except the clone claim of a copy-on-write branch, which fails.
 
