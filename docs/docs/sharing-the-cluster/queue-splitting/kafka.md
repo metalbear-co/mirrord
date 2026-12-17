@@ -515,8 +515,9 @@ Keep in mind:
 * The operator reads `externalListener` when it starts, so restart the operator after changing it. Changed `service` settings reach the Services of running brokers too.
 * A changed `port` or `advertisedHost` reaches only brokers started after the restart. A broker started before the operator had `externalListener` keeps only its in-cluster listener.
 * Removing `externalListener` and restarting the operator removes every branch's external Service.
-* An `externalListener` the operator can't use stops the operator once it becomes the leader, and its log names the setting to fix. That covers a port below 1024 or one the broker already uses (9092, 9093), a host without `{name}` or with a port, a `LoadBalancer` without `loadBalancerSourceRanges`, and ranges on a `ClusterIP` Service.
-* When the API server refuses the external Service, for example a range without a mask, the branch still serves sessions in its cluster and shows no external address. A Service from before the restart keeps its earlier settings.
+* An `externalListener` the operator can't use stops the operator once it becomes the leader, and its log names the setting to fix. It refuses a port below 1024 or one the broker already uses (9092, 9093), and a host without `{name}` or one that isn't a DNS name once `{name}` is replaced.
+* The operator also refuses a range that isn't a CIDR range, a `LoadBalancer` without `loadBalancerSourceRanges`, and ranges on a `ClusterIP` Service.
+* When the API server refuses the external Service, for example because a quota or a policy forbids load balancers in the operator's namespace, the operator removes that Service. The branch still serves sessions in its cluster and shows no external address.
 * The ready branch's `status.message` quotes the refusal, and the operator logs it once as a warning.
 
 {% hint style="info" %}
