@@ -1253,7 +1253,7 @@ async fn wait_until_started(
                     CliError::PreviewSyncNotReady { reason, logs }
                 } else {
                     CliError::PreviewTimeout {
-                        not_ready: ready_reason,
+                        ready_reason,
                         logs,
                     }
                 };

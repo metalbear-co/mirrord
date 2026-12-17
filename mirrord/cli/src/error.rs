@@ -1195,7 +1195,7 @@ pub(crate) enum CliError {
 
     #[error(
         "Preview environment creation timed out{}{}",
-        not_ready
+        ready_reason
             .as_deref()
             .map(|reason| format!(": the preview is not ready: {reason}"))
             .unwrap_or_default(),
@@ -1213,7 +1213,7 @@ pub(crate) enum CliError {
     PreviewTimeout {
         /// What the operator last said the preview waits for: the message of the session's
         /// `Ready` condition while it is `False`, such as a ResourceQuota's refusal.
-        not_ready: Option<String>,
+        ready_reason: Option<String>,
         /// Output of the preview's pods as of the moment the CLI gave up.
         logs: Vec<PreviewPodLogs>,
     },
