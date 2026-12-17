@@ -854,7 +854,7 @@ Preview pods count against the namespace's ResourceQuota like any other pod. Wit
 
 The preview reads a refusal only while it has no pod at all. Once one pod exists, the preview is ready when every pod it has is ready.
 
-A pod the quota refuses after that shows nowhere: another of several `feature.preview.replicas`, even while the first still starts, a scale-up, or a replacement.
+A pod the quota refuses after that shows only on the preview's Deployment (`kubectl describe deployment <preview> -n <namespace>`): another of several `feature.preview.replicas`, even while the first still starts, a scale-up, or a replacement.
 
 The preview reads the first refusal the namespace gives its pod and keeps it. Two cases make it wait as for a full quota, even when the pod can never fit:
 
