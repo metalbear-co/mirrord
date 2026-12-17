@@ -5308,11 +5308,11 @@ mod test {
         assert_eq!(result.is_ok(), succeeds, "{result:?}");
     }
 
-    /// Where a kubeconfig client's branch requests go, starting with the lookup of the branch the
-    /// session would create: to the operator's `branchdatabases` route when the operator records
-    /// branch owners there, and straight to the stored kind otherwise.
-    /// A refusal from either comes back as the session's error, with no second request, so a
-    /// route that refuses never sends the branch on to the stored kind without an owner.
+    /// Where a kubeconfig client's branch requests go, the lookup of the branch the session would
+    /// create and then its create: to the operator's `branchdatabases` route when the operator
+    /// records branch owners there, and straight to the stored kind otherwise. A refused create
+    /// comes back as the session's error, with no further request, so a route that refuses never
+    /// sends the branch on to the stored kind without an owner.
     #[rstest]
     #[case::owner_route(
         true,
@@ -5366,41 +5366,50 @@ mod test {
         }]))
         .unwrap();
 
-        let mut paths = Vec::new();
+        let mut requests = Vec::new();
         let result = tokio::select! {
             result = api.prepare_branch_dbs(&mut layer_config, None, &NullProgress) => result,
             () = async {
                 while let Some((request, send)) = handle.next_request().await {
-                    paths.push(request.uri().path().to_owned());
-                    let status = serde_json::json!({
+                    requests.push((request.method().clone(), request.uri().path().to_owned()));
+                    // The lookup finds no branch, and the create is refused.
+                    let (status, reason) = if requests.len() == 1 {
+                        (StatusCode::NOT_FOUND, "NotFound")
+                    } else {
+                        (StatusCode::FORBIDDEN, "Forbidden")
+                    };
+                    let body = serde_json::json!({
                         "apiVersion": "v1",
                         "kind": "Status",
                         "status": "Failure",
-                        "message": "branchdatabases is forbidden",
-                        "reason": "Forbidden",
-                        "code": 403,
+                        "message": format!("branchdatabases is {}", reason.to_lowercase()),
+                        "reason": reason,
+                        "code": status.as_u16(),
                     });
                     send.send_response(
                         Response::builder()
-                            .status(StatusCode::FORBIDDEN)
-                            .body(Body::from(serde_json::to_vec(&status).unwrap()))
+                            .status(status)
+                            .body(Body::from(serde_json::to_vec(&body).unwrap()))
                             .unwrap(),
                     );
                 }
             } => unreachable!("the mock service lives as long as the client"),
         };
 
-        let [path] = paths.as_slice() else {
-            panic!("one request, and no other after the refusal: {paths:?}");
+        let [(lookup_method, lookup), (create_method, create)] = requests.as_slice() else {
+            panic!("a lookup and a create, and nothing after the refusal: {requests:?}");
         };
-        let branch = path
+        assert_eq!(*lookup_method, http::Method::GET);
+        let branch = lookup
             .strip_prefix(expected_path)
             .and_then(|rest| rest.strip_prefix('/'));
         assert!(
             branch.is_some_and(|name| !name.contains('/')),
-            "{path} is not a branch in {expected_path}"
+            "{lookup} is not a branch in {expected_path}"
         );
-        let error = result.expect_err("the refusal fails the session");
+        assert_eq!(*create_method, http::Method::POST);
+        assert_eq!(create, expected_path);
+        let error = result.expect_err("the refused create fails the session");
         assert!(error.to_string().contains("forbidden"), "{error}");
     }
 }
