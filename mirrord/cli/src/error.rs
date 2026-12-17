@@ -1203,7 +1203,10 @@ pub(crate) enum CliError {
     )]
     #[diagnostic(help(
         "The preview pod did not become ready within the configured timeout. \
-        You can increase the timeout with `feature.preview.creation_timeout_secs` in your config file. \
+        When a reason is printed above, it says what the preview waited for: a namespace \
+        ResourceQuota that refuses the pod needs other pods there to end, or an admin to raise \
+        the quota. Otherwise you can increase the timeout with \
+        `feature.preview.creation_timeout_secs` in your config file. \
         Check the operator logs for more details.{GENERAL_HELP}"
     ))]
     PreviewTimeout {
