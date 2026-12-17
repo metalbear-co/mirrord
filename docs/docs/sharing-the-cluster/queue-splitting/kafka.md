@@ -484,10 +484,12 @@ operator:
       # Required. Host the broker advertises on this listener, without a port: a DNS name that
       # resolves to the Service from where the clients run. It must hold `{name}`, which is
       # replaced with the branch's name, so each branch has a host of its own. The name stays
-      # the same for a session key.
+      # the same for a session key. Its first label can have at most 57 characters, which
+      # leaves room for the prefix external-dns adds to the record that marks the name as its own.
       advertisedHost: "{name}.kafka.example.internal"
       service:
-        # `LoadBalancer` (default) or `ClusterIP`.
+        # `LoadBalancer` (default) or `ClusterIP`. Use `ClusterIP` only where the clients'
+        # network routes this cluster's Service IPs, which a plain VPN to GKE or EKS does not.
         type: LoadBalancer
         # In an annotation value, `{name}` is replaced with the branch's name, and `{host}` with
         # the host the broker advertises, the one it started with.
@@ -557,7 +559,9 @@ Then list the addresses on the broker's cluster:
 kubectl get mirrordclusterkafkabranches -o custom-columns=NAME:.metadata.name,KEY:.spec.sessionKey,EXTERNAL:.status.externalBootstrapServers
 ```
 
-The address is there while the branch is ready and its Service is in place, which for a load balancer means it has an address. The DNS name and the network path are yours to provide. The address is empty while the broker starts, restarts or has failed, and whenever the branch's message says why its Service isn't in place.
+The address is there while the branch is ready and its Service is in place, which for a load balancer means it has an address. The DNS name and the network path are yours to provide.
+
+The address is empty while the broker starts, restarts or has failed. It's also empty whenever the branch's message says why, such as for a broker started before `externalListener` was set. A request that fails once keeps the address, and the message says so.
 
 Kubernetes deletes the branch and its broker once no mirrord session uses it, and a client outside the cluster doesn't keep it alive. A later session with the same key gets a new broker under the same name, so with `{name}` in `advertisedHost` the address stays the same.
 
