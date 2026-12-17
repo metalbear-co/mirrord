@@ -129,8 +129,12 @@ pub struct BranchDatabaseSpec {
     /// log names on the branch's entries. An operator that advertises the `DbBranchOwner`
     /// feature records it when a branch is created through its `branchdatabases` route in the
     /// `operator.metalbear.co` group, replacing whatever owner the request carried, and refuses
-    /// an owner set any other way: on a create straight through the Kubernetes API, or on an
-    /// update. Unset on branches that older operators or CLIs created.
+    /// an owner set any other way, on a create straight through the Kubernetes API or on an
+    /// update, except from a caller that may create `mirrordclustersessions` cluster-wide, and
+    /// except while its webhook is not registered. An older CLI logged in through SSO creates its
+    /// branches through that route too, so they get an owner without a session key. Unset on
+    /// branches created otherwise, such as by an older operator, by an older CLI with a
+    /// kubeconfig, or by the operator itself for a preview environment or a queue split.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<BranchOwner>,
 }
