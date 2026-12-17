@@ -6,11 +6,12 @@ cloud, with an API key that the cloud rejects. Each rejection logs a warning in 
 DNS for the zone, the operator's key exchange, license fetch and
 telemetry fail on the lookup and never reach production.
 
-`cluster_test` runs this program with the cluster's `KUBECONFIG` every time the target runs, also on
-a cluster that it already set up, so the program adds the block only when it is missing. It restarts
-CoreDNS on every run, so a run that patched the ConfigMap and failed before the restart doesn't leave
-the next run with pods that never loaded the block. The tests check from inside the cluster that the
-zone is blocked before they install anything.
+On kind and minikube, `cluster_test` runs this program with the cluster's `KUBECONFIG` every time the
+target runs, also on a cluster that it already set up. So the program adds the block only when it is
+missing, and stops when the Corefile already names the zone some other way. It restarts CoreDNS on
+every run, so a run that patched the ConfigMap and failed before the restart doesn't leave the next
+run with pods that haven't loaded the block yet. The tests check from inside the cluster that the zone
+is blocked before they install anything.
 """
 
 import json
@@ -54,7 +55,7 @@ def main():
     if BLOCK not in corefile.stdout:
         if ZONE in corefile.stdout:
             sys.exit(
-                f"The CoreDNS Corefile already has a `{ZONE}` block, and it isn't this one:\n{BLOCK}"
+                f"The CoreDNS Corefile already mentions `{ZONE}`, but not as this block:\n{BLOCK}"
                 "Remove that block from the `coredns` ConfigMap in `kube-system`, or delete the cluster."
             )
         patch = {"data": {"Corefile": BLOCK + corefile.stdout}}
