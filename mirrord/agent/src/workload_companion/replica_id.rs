@@ -1,7 +1,8 @@
 //! Resolution of the workload replica id the agent registers with sessions-manager.
 //!
 //! When the customer does not configure an id, the agent detects the cloud platform it runs on and
-//! asks that platform's instance metadata for a replica-unique identifier.
+//! asks that platform's instance metadata for a replica-unique identifier. The same metadata names
+//! the service that runs the replica, which a queue split has to restart.
 
 mod ecs;
 
@@ -12,6 +13,7 @@ use http_body_util::{BodyExt, Empty};
 use hyper::body::Bytes;
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use mirrord_agent_env::envs;
+use mirrord_sessions_manager_client::AppPlatform;
 use serde::de::DeserializeOwned;
 use tokio::time::timeout;
 
@@ -55,7 +57,24 @@ impl Platform {
     /// Queries the platform's metadata endpoint for the replica id.
     async fn replica_id(&self) -> Result<String, ReplicaIdError> {
         match self {
-            Self::Ecs(endpoint) => endpoint.task_arn().await,
+            // An ECS service scales out by running more tasks, so the task ARN is unique per
+            // replica.
+            Self::Ecs(endpoint) => Ok(endpoint.task().await?.task_arn),
+        }
+    }
+
+    /// Queries the platform's metadata endpoint for the service that runs the replica.
+    async fn app_platform(&self) -> Result<AppPlatform, ReplicaIdError> {
+        match self {
+            Self::Ecs(endpoint) => {
+                let task = endpoint.task().await?;
+                Ok(task
+                    .cluster
+                    .zip(task.service_name)
+                    .map_or(AppPlatform::Unknown, |(cluster, service)| {
+                        AppPlatform::Ecs { cluster, service }
+                    }))
+            }
         }
     }
 }
@@ -89,6 +108,25 @@ pub(crate) async fn resolve_replica_id() -> Option<String> {
     }
 
     std::env::var("HOSTNAME").ok()
+}
+
+/// The service that runs the replica this agent is beside, on the platform that can restart it.
+pub(crate) async fn resolve_app_platform() -> AppPlatform {
+    let Some(platform) = Platform::detect() else {
+        return AppPlatform::Unknown;
+    };
+    timeout(METADATA_TIMEOUT, platform.app_platform())
+        .await
+        .unwrap_or(Err(ReplicaIdError::Timeout))
+        .unwrap_or_else(|error| {
+            tracing::warn!(
+                ?platform,
+                %error,
+                "Failed to read the service of this task from platform metadata, so a queue \
+                 split can't restart it"
+            );
+            AppPlatform::Unknown
+        })
 }
 
 /// Sends a `GET` with the given headers to a plain-HTTP metadata endpoint and parses the JSON

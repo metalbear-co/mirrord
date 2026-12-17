@@ -1,4 +1,4 @@
-//! Replica id from the ECS task metadata endpoint (v4).
+//! What the ECS task metadata endpoint (v4) says about the agent's task.
 
 use serde::Deserialize;
 
@@ -10,9 +10,15 @@ const METADATA_URI_ENV: &str = "ECS_CONTAINER_METADATA_URI_V4";
 
 /// The part of the task metadata response that the agent uses.
 #[derive(Deserialize)]
-struct TaskMetadata {
+pub(super) struct TaskMetadata {
     #[serde(rename = "TaskARN")]
-    task_arn: String,
+    pub(super) task_arn: String,
+    /// The cluster's ARN, or its short name on some EC2 container agents. The ECS API takes both.
+    #[serde(rename = "Cluster", default)]
+    pub(super) cluster: Option<String>,
+    /// Set only for a task that an ECS service started.
+    #[serde(rename = "ServiceName", default)]
+    pub(super) service_name: Option<String>,
 }
 
 /// The container metadata endpoint of the ECS task the agent runs in.
@@ -24,10 +30,9 @@ impl Endpoint {
         std::env::var(METADATA_URI_ENV).ok().map(Self)
     }
 
-    /// An ECS service scales out by running more tasks, so the task ARN is unique per replica.
-    pub(super) async fn task_arn(&self) -> Result<String, ReplicaIdError> {
+    pub(super) async fn task(&self) -> Result<TaskMetadata, ReplicaIdError> {
         let uri = format!("{}/task", self.0.trim_end_matches('/'));
-        Ok(get_json::<TaskMetadata>(&uri, &[]).await?.task_arn)
+        get_json(&uri, &[]).await
     }
 }
 
@@ -41,13 +46,15 @@ mod test {
             r#"{"Cluster":"c","TaskARN":"arn:aws:ecs:eu-west-1:123:task/c/abc","Family":"f"}"#;
         let metadata: TaskMetadata = serde_json::from_str(body).unwrap();
         assert_eq!(metadata.task_arn, "arn:aws:ecs:eu-west-1:123:task/c/abc");
+        assert_eq!(metadata.cluster.as_deref(), Some("c"));
+        assert_eq!(metadata.service_name, None);
     }
 
     #[tokio::test]
     async fn rejects_non_http_uri() {
         let endpoint = Endpoint("https://169.254.170.2/v4/x".to_owned());
         assert!(matches!(
-            endpoint.task_arn().await,
+            endpoint.task().await,
             Err(ReplicaIdError::InvalidUri(_))
         ));
     }

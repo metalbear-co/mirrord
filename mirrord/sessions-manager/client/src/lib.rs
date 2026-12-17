@@ -16,6 +16,9 @@
 //! a [`SessionsManagerTransport`]: [`DirectTransport`] for a standalone
 //! sessions-manager, [`OperatorTransport`] for the one hosted by the mirrord
 //! operator.
+//!
+//! The queues of a serverless service are split over separate WebSockets
+//! ([`QueueSplitsSocket`]), which only a standalone sessions-manager serves.
 
 mod assignments;
 mod client;
@@ -24,13 +27,14 @@ mod credentials;
 mod error;
 #[cfg(test)]
 mod intproxy_credentials_tests;
+mod queue_splits;
 mod retry;
 mod tls;
 mod transport;
 
 pub use client::{
     AgentClient, AgentGate, AssignedConnection, IntproxyClient, SessionsManagerConnectInfo,
-    TaskEvent, TaskWatcher,
+    TaskEvent, TaskWatcher, login_tokens,
 };
 pub use credentials::{
     CloudTokenCredentials, CredentialProvider, LoginToken, LoginTokenCredentials, LoginTokenSource,
@@ -38,8 +42,15 @@ pub use credentials::{
 };
 pub use error::{Result, SessionsManagerClientError};
 pub use mirrord_sessions_manager_protocol::{
-    AdmissionVerdict, AgentSelector, AwsBatchJob, GateState, IntproxyIdentity, ReplicaId,
-    ServiceScope, SessionList, SessionOwner, SessionSummary, TaskEnded, TaskMatch,
+    AdmissionVerdict, AgentSelector, AppAddresses, AppPlatform, AppQueue, AppReplica, AwsBatchJob,
+    EnvironmentAnswers, EnvironmentSnapshot, GateState, IntproxyIdentity, QueueDeclaration,
+    ReplicaAnswer, ReplicaId, ReplicaSnapshot, ReplicaState, SPLIT_QUEUES_ENV, ServiceScope,
+    SessionList, SessionOwner, SessionSummary, SplitClientMessage, SplitQueueKind,
+    SplitQueueRequest, SplitRequest, SplitSessionAnswer, SplitSessionSnapshot, SplitStatus,
+    TaskEnded, TaskMatch,
+};
+pub use queue_splits::{
+    AppQueuesSocket, QueueSplitsSocket, ResourceManagerSocket, SplitSessionSocket,
 };
 pub use transport::{
     DirectTransport, EndpointSource, OperatorTransport, SESSIONS_MANAGER_URL_ENV,

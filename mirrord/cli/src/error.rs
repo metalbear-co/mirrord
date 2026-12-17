@@ -46,6 +46,7 @@ use crate::{
     operator::OperatorInstallError,
     port_forward::PortForwardError,
     profile::ProfileError,
+    serverless_split::ServerlessSplitError,
     tui::TuiCliError,
     ui::UiCliError,
     up::UpCliError,
@@ -313,6 +314,11 @@ pub(crate) enum CliError {
     #[error(transparent)]
     #[diagnostic(transparent)]
     LocalShare(#[from] LocalShareError),
+
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    ServerlessSplit(#[from] ServerlessSplitError),
+
     /// Do not construct this variant directly, use [`CliError::friendlier_error_or_else`] to allow
     /// for more granular error detection.
     #[error("Failed to create Kubernetes API client: {0}")]

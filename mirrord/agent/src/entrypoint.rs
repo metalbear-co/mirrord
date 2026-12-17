@@ -33,7 +33,7 @@ use mirrord_protocol_io::{Agent, Connection};
 use mirrord_remote_layer_protocol::{APP_ARGV_ENV, APP_ARGV_ERROR_ENV, OWNER_IDLE_TIMEOUT};
 use mirrord_sessions_manager_client::{
     AgentClient, AssignedConnection, AwsBatchJob, DirectTransport, EndpointSource, GateState,
-    OperatorTransport, ReplicaId, ServiceScope, SessionsManagerClientError,
+    OperatorTransport, ReplicaId, SPLIT_QUEUES_ENV, ServiceScope, SessionsManagerClientError,
     SessionsManagerEndpoint,
 };
 use socket2::SockRef;
@@ -78,7 +78,7 @@ use crate::{
     },
     workload_companion::{
         Admission, AdmissionHandle, WorkloadCompanionIngress, application_argv, aws_batch_job,
-        resolve_replica_id,
+        queue_splits, resolve_replica_id,
     },
 };
 
@@ -1322,9 +1322,19 @@ fn select_sessions_manager(
     }
 }
 
-/// Registers the workload companion with the sessions-manager [`select_sessions_manager`] picks
-/// from [`envs::OPERATOR_API_URL`] and [`envs::SESSIONS_MANAGER_URL`], and logs which one and
-/// why, so the workload's output shows where it connects.
+/// What [`select_sessions_manager`] picks from [`envs::OPERATOR_API_URL`] and
+/// [`envs::SESSIONS_MANAGER_URL`].
+fn sessions_manager_from_env() -> AgentResult<SessionsManagerSelection> {
+    let [operator_api_url, sessions_manager_url] =
+        [&envs::OPERATOR_API_URL, &envs::SESSIONS_MANAGER_URL].map(|env| {
+            env.try_from_env()
+                .expect("String environment variables are infallible")
+        });
+    select_sessions_manager(operator_api_url, sessions_manager_url)
+}
+
+/// Registers the workload companion with the sessions-manager that [`sessions_manager_from_env`]
+/// picks, and logs which one and why, so the workload's output shows where it connects.
 ///
 /// The operator is reached through the EKS API server, authenticated as the companion's AWS
 /// identity. The caller must poll the token-refresh future alongside the companion loop so a
@@ -1349,10 +1359,7 @@ async fn start_control_plane(
     let required =
         |env: &CheckedEnv<String>| optional(env).ok_or(AgentError::MissingOperatorConfig(env.name));
 
-    let api_url = match select_sessions_manager(
-        optional(&envs::OPERATOR_API_URL),
-        optional(&envs::SESSIONS_MANAGER_URL),
-    )? {
+    let api_url = match sessions_manager_from_env()? {
         SessionsManagerSelection::Operator { api_url } => {
             info!(
                 %api_url,
@@ -1485,21 +1492,39 @@ async fn start_agent_workload_companion(args: Args) -> AgentResult<()> {
     // Connected right before registering, since the deadline for a verdict runs from here.
     let admission = Admission::connect().await;
     state.admission = admission.as_ref().map(Admission::handle);
+    let scope = ServiceScope {
+        environment,
+        service,
+    };
+    let replica_id = ReplicaId::from(replica_id);
+
+    let mut join_set: JoinSet<()> = JoinSet::new();
+    // Before registering, since the application waits for its queue addresses.
+    if std::env::var_os(SPLIT_QUEUES_ENV).is_some() {
+        let transport = match sessions_manager_from_env()? {
+            SessionsManagerSelection::Standalone(endpoint) => {
+                Some(DirectTransport::from_env(endpoint)?)
+            }
+            SessionsManagerSelection::Operator { .. } => None,
+        };
+        join_set.spawn(queue_splits::run(
+            scope.clone(),
+            replica_id.clone(),
+            transport,
+        ));
+    }
+
     let (mut control_plane, mut token_refresh) = select! {
         _ = cancellation_token.cancelled() => return Ok(()),
         result = start_control_plane(
-            ServiceScope {
-                environment,
-                service,
-            },
-            replica_id.into(),
+            scope,
+            replica_id,
             aws_batch,
             admission.as_ref().map(|_| GateState::Pending),
             cancellation_token.clone(),
         ) => result?,
     };
 
-    let mut join_set: JoinSet<()> = JoinSet::new();
     if let Some(admission) = admission
         && let Some(gate) = control_plane.take_gate()
     {

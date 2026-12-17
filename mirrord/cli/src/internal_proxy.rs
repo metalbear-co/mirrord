@@ -63,6 +63,7 @@ use crate::{
     data::{StoredLogin, UserData},
     error::{CliResult, InternalProxyError},
     execution::MIRRORD_EXECUTION_KIND_ENV,
+    serverless_split::HeldSplit,
     util::create_listen_socket,
 };
 
@@ -369,6 +370,8 @@ pub(crate) async fn proxy(
     // **before** this happens to ensure that the agent does not prematurely exit.
     // We also perform initial ping pong round to ensure that k8s runtime actually made connection
     // with the agent (it's a must, because port forwarding may be done lazily).
+    // Taken over first, since the split ends when nobody holds it for a while after the CLI did.
+    let held_split = HeldSplit::from_env(&config);
     let is_operator = agent_connect_info.is_operator();
     let mut agent_conn =
         connect_and_ping(&config, agent_connect_info.clone(), &mut analytics).await?;
@@ -454,6 +457,10 @@ pub(crate) async fn proxy(
     )
     .await
     .map_err(From::from);
+
+    if let Some(held_split) = held_split {
+        held_split.end().await;
+    }
 
     if res.is_err()
         && tokio::time::timeout(Duration::from_secs(1), async {

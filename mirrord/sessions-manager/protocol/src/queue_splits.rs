@@ -1,0 +1,354 @@
+//! Splitting the queues of a serverless service between its replicas and developers.
+//!
+//! Outside Kubernetes nothing can patch a workload, so three parties cooperate, and the
+//! sessions-manager only carries their messages:
+//!
+//! - The agent beside each replica says which queues the service reads ([`AppReplica`]), and gives
+//!   the application the address it should read instead ([`AppAddresses`]) before its code starts.
+//! - A developer's session asks for the messages that match its filters ([`SplitClientMessage`]),
+//!   and hears how far the split is ([`SplitStatus`]).
+//! - The resource manager, one per environment, creates the temporary queues, forwards messages,
+//!   and restarts the service. It reads the whole state of its environment
+//!   ([`EnvironmentSnapshot`]) and answers with everything it decided ([`EnvironmentAnswers`]).
+//!
+//! Every message carries the sender's full state and replaces the one before it, so a message
+//! sent again after a reconnect changes nothing. All three are JSON text messages on a WebSocket.
+
+use std::{collections::BTreeMap, fmt, time::Duration};
+
+use serde::{Deserialize, Serialize};
+
+use crate::ReplicaId;
+
+/// Environment variable in which an admin declares the queues of a serverless service that
+/// developers may split, as a JSON array of [`QueueDeclaration`]s, e.g.
+/// `[{"id":"orders","kind":"SQS","env":"ORDERS_QUEUE_URL"}]`.
+///
+/// It is also the admin's consent to restart the service when a split starts and ends. Without it
+/// the application starts with no wait, and nothing restarts it.
+pub const SPLIT_QUEUES_ENV: &str = "MIRRORD_REMOTE_SPLIT_QUEUES";
+
+/// How often the sessions-manager pings the peer of a queue splitting WebSocket.
+pub const QUEUE_SPLITS_PING_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How long either side of a queue splitting WebSocket waits for any frame before it treats the
+/// connection as lost: three missed [`QUEUE_SPLITS_PING_INTERVAL`]s. A laptop that sleeps or loses
+/// its network closes nothing, so only this ends its split.
+pub const QUEUE_SPLITS_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a session whose WebSocket closed without [`SplitClientMessage::End`] stays in the
+/// [`EnvironmentSnapshot`]. It covers a network blip and the hand-over from the CLI, which waits
+/// for the split, to the intproxy, which holds it.
+pub const SPLIT_SESSION_GRACE: Duration = Duration::from_secs(30);
+
+/// The broker a declared queue lives on.
+///
+/// The names are the ones of `queue_type` in the mirrord config.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SplitQueueKind {
+    #[serde(rename = "SQS")]
+    Sqs,
+    /// A broker this build doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl fmt::Display for SplitQueueKind {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Sqs => "SQS",
+            Self::Unknown => "unknown",
+        })
+    }
+}
+
+/// One queue of [`SPLIT_QUEUES_ENV`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueDeclaration {
+    /// What developers call the queue in `feature.split_queues`.
+    pub id: String,
+    pub kind: SplitQueueKind,
+    /// The environment variable the application reads the queue's address from.
+    pub env: String,
+}
+
+/// A declared queue with the address the service's own configuration gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppQueue {
+    #[serde(flatten)]
+    pub declaration: QueueDeclaration,
+    /// The value of [`QueueDeclaration::env`] in the task definition, so never a temporary queue.
+    pub address: String,
+}
+
+/// Where a replica runs, with what it takes to restart its service there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AppPlatform {
+    /// A task of an Amazon ECS service.
+    Ecs { cluster: String, service: String },
+    /// A platform this build doesn't know, or a replica that no service restarts, such as a
+    /// standalone ECS task.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Which queue addresses a replica's application has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ReplicaState {
+    /// The application waits for [`AppAddresses`] before its code starts.
+    Waiting,
+    /// The application runs.
+    Started {
+        /// The addresses it was given, by queue id. A queue that is missing here is read at its
+        /// [`AppQueue::address`].
+        addresses: BTreeMap<String, String>,
+    },
+}
+
+/// What the agent beside a replica says about its application.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppReplica {
+    pub platform: AppPlatform,
+    pub queues: Vec<AppQueue>,
+    pub state: ReplicaState,
+}
+
+/// The answer to a replica in [`ReplicaState::Waiting`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppAddresses {
+    /// By queue id. A queue that is missing here keeps its own address.
+    pub addresses: BTreeMap<String, String>,
+}
+
+/// One queue a developer's session splits.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitQueueRequest {
+    /// The [`QueueDeclaration::id`].
+    pub id: String,
+    pub kind: SplitQueueKind,
+    /// Matched messages are copied to the developer, and the service gets them too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirror: bool,
+    /// The attribute filter, a `mirrord_operator::crd::queue_filter::MessageFilter` as JSON. This
+    /// crate and the sessions-manager only pass it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_filter: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jq_filter: Option<String>,
+}
+
+/// Leaves the filters out, since they describe the customer's messages.
+impl fmt::Debug for SplitQueueRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SplitQueueRequest")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("mirror", &self.mirror)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The queues a developer's session splits, each id at most once.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitRequest {
+    pub queues: Vec<SplitQueueRequest>,
+}
+
+/// What a developer's session sends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SplitClientMessage {
+    Start(SplitRequest),
+    /// The session is over, so the sessions-manager doesn't wait [`SPLIT_SESSION_GRACE`] for it to
+    /// come back.
+    End,
+}
+
+/// How far a session's split is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SplitStatus {
+    /// No resource manager is connected for the session's environment. One that restarts comes
+    /// back, so a session that already has its queues ignores it.
+    NoResourceManager,
+    /// The temporary queues are being created, and the service moves to them.
+    Moving {
+        /// Replicas that already read the temporary queue.
+        moved: usize,
+        total: usize,
+        /// What keeps the service from moving, in words for the developer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blocked: Option<String>,
+    },
+    /// At least one replica reads the temporary queue, so the local application can start.
+    Ready {
+        /// What the local application reads its queues from, by environment variable.
+        env: BTreeMap<String, String>,
+    },
+    /// The split can't work, and asking again won't change it.
+    Failed { message: String },
+    /// A status this build doesn't know. The session keeps waiting for one it does.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A connected replica, as the resource manager sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaSnapshot {
+    pub service: String,
+    pub replica_id: ReplicaId,
+    #[serde(flatten)]
+    pub replica: AppReplica,
+}
+
+/// A developer's session, as the resource manager sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitSessionSnapshot {
+    pub service: String,
+    pub session_id: String,
+    #[serde(flatten)]
+    pub request: SplitRequest,
+}
+
+/// Everything the sessions-manager knows about the queue splits of one environment.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvironmentSnapshot {
+    pub replicas: Vec<ReplicaSnapshot>,
+    pub sessions: Vec<SplitSessionSnapshot>,
+}
+
+/// What a replica in [`ReplicaState::Waiting`] starts with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaAnswer {
+    pub service: String,
+    pub replica_id: ReplicaId,
+    #[serde(flatten)]
+    pub addresses: AppAddresses,
+}
+
+/// The status of one developer's session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitSessionAnswer {
+    pub service: String,
+    pub session_id: String,
+    pub status: SplitStatus,
+}
+
+/// Everything the resource manager decided about the peers in the last [`EnvironmentSnapshot`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvironmentAnswers {
+    pub replicas: Vec<ReplicaAnswer>,
+    pub sessions: Vec<SplitSessionAnswer>,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// Admins write the declaration by hand, and a broker added later must not make the agent
+    /// drop the queues it does know.
+    #[test]
+    fn declaration_reads_unknown_brokers() {
+        let queues: Vec<QueueDeclaration> = serde_json::from_str(
+            r#"[{"id":"orders","kind":"SQS","env":"ORDERS_QUEUE_URL"},
+                {"id":"events","kind":"Other","env":"EVENTS"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            queues.iter().map(|queue| queue.kind).collect::<Vec<_>>(),
+            [SplitQueueKind::Sqs, SplitQueueKind::Unknown],
+        );
+    }
+
+    /// The agent, the CLI, the sessions-manager and the resource manager are released on their own
+    /// schedules, so the shapes they exchange can't change.
+    #[test]
+    fn wire_shapes_are_stable() {
+        let replica = ReplicaSnapshot {
+            service: "payments".to_owned(),
+            replica_id: ReplicaId::new("task-a"),
+            replica: AppReplica {
+                platform: AppPlatform::Ecs {
+                    cluster: "demo".to_owned(),
+                    service: "payments".to_owned(),
+                },
+                queues: vec![AppQueue {
+                    declaration: QueueDeclaration {
+                        id: "orders".to_owned(),
+                        kind: SplitQueueKind::Sqs,
+                        env: "ORDERS_QUEUE_URL".to_owned(),
+                    },
+                    address: "https://sqs/orders".to_owned(),
+                }],
+                state: ReplicaState::Started {
+                    addresses: [("orders".to_owned(), "https://sqs/tmp".to_owned())].into(),
+                },
+            },
+        };
+        let expected = json!({
+            "service": "payments",
+            "replica_id": "task-a",
+            "platform": { "type": "ecs", "cluster": "demo", "service": "payments" },
+            "queues": [{
+                "id": "orders",
+                "kind": "SQS",
+                "env": "ORDERS_QUEUE_URL",
+                "address": "https://sqs/orders",
+            }],
+            "state": { "type": "started", "addresses": { "orders": "https://sqs/tmp" } },
+        });
+        assert_eq!(serde_json::to_value(&replica).unwrap(), expected);
+        assert_eq!(
+            serde_json::from_value::<ReplicaSnapshot>(expected).unwrap(),
+            replica,
+        );
+
+        assert_eq!(
+            serde_json::to_value(SplitClientMessage::Start(SplitRequest {
+                queues: vec![SplitQueueRequest {
+                    id: "orders".to_owned(),
+                    kind: SplitQueueKind::Sqs,
+                    mirror: false,
+                    message_filter: None,
+                    jq_filter: Some(".x".to_owned()),
+                }],
+            }))
+            .unwrap(),
+            json!({
+                "type": "start",
+                "queues": [{ "id": "orders", "kind": "SQS", "jq_filter": ".x" }],
+            }),
+        );
+    }
+
+    /// A newer resource manager can send a status or name a platform that this build predates.
+    #[test]
+    fn unknown_variants_are_read() {
+        assert_eq!(
+            serde_json::from_value::<SplitStatus>(json!({ "type": "paused", "for": 3 })).unwrap(),
+            SplitStatus::Unknown,
+        );
+        assert_eq!(
+            serde_json::from_value::<AppPlatform>(json!({ "type": "cloud_run", "name": "x" }))
+                .unwrap(),
+            AppPlatform::Unknown,
+        );
+    }
+
+    #[test]
+    fn debug_leaves_filters_out() {
+        let request = SplitQueueRequest {
+            id: "orders".to_owned(),
+            kind: SplitQueueKind::Sqs,
+            mirror: false,
+            message_filter: Some(json!({ "type": "metadata", "pattern": "secret" })),
+            jq_filter: Some("secret".to_owned()),
+        };
+        assert!(!format!("{request:?}").contains("secret"));
+    }
+}

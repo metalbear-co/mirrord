@@ -56,6 +56,7 @@ use crate::{
     error::{CliResult, ExternalProxyError},
     execution::MIRRORD_EXECUTION_KIND_ENV,
     internal_proxy::connect_and_ping,
+    serverless_split::HeldSplit,
     util::create_listen_socket,
 };
 
@@ -127,6 +128,9 @@ pub async fn proxy(
         analytics.get_mut().add("kube_version_major", major);
         analytics.get_mut().add("kube_version_minor", minor);
     }
+
+    // Taken over first, since the split ends when nobody holds it for a while after the CLI did.
+    let held_split = HeldSplit::from_env(&config);
 
     // This connection is just to keep the agent alive as long as the client side is running.
     let mut own_agent_conn =
@@ -291,6 +295,10 @@ pub async fn proxy(
                 break;
             }
         }
+    }
+
+    if let Some(held_split) = held_split {
+        held_split.end().await;
     }
 
     Ok(())

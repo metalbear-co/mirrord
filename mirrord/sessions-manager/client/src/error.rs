@@ -153,6 +153,13 @@ pub enum SessionsManagerClientError {
     /// and no reconnect can reach it again.
     #[error("the serverless task this session is attached to is gone")]
     PinnedReplicaGone,
+    #[error(
+        "this sessions-manager is too old to split queues; upgrade it, or remove \
+         `feature.split_queues`"
+    )]
+    QueueSplitsNotServed,
+    #[error("the sessions-manager closed the queue splitting connection")]
+    QueueSplitsEnded,
     #[error("sessions-manager control-plane subscription is closed")]
     SubscriptionClosed,
     #[error("Missing required env var: {0}")]
@@ -170,7 +177,8 @@ pub enum SessionsManagerClientError {
 }
 
 impl SessionsManagerClientError {
-    pub(crate) fn is_retryable(&self) -> bool {
+    /// Whether the same request can succeed later without the user changing anything.
+    pub fn is_retryable(&self) -> bool {
         match self {
             Self::HttpStatus(status) | Self::TokenExchangeStatus(status) => {
                 is_retryable_status(*status)
@@ -184,6 +192,7 @@ impl SessionsManagerClientError {
             | Self::Http(_)
             | Self::SseEventStream(EventStreamError::Transport(_))
             | Self::SseStreamEnded(_)
+            | Self::QueueSplitsEnded
             | Self::OperationTimeout
             | Self::WebSocketUpgradeTimeout
             | Self::WebSocketUpgrade(_) => true,

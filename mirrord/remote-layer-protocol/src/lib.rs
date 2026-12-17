@@ -1,6 +1,11 @@
 use std::{ffi::OsStr, fmt, net::SocketAddr, str::FromStr, time::Duration};
 
 use bincode::{Decode, Encode};
+pub use queue_gate::{
+    QUEUE_GATE_MARGIN, QUEUE_GATE_SOCKET_ENV, QUEUE_GATE_TIMEOUT, QueueGateAck, QueueGateMessage,
+};
+
+mod queue_gate;
 
 /// Environment variable used by the remote layer and workload companion to exchange accepted
 /// sockets over the connection handoff socket.
