@@ -168,14 +168,6 @@ Logged events include `Session Start`, `Session End`, `Port Steal`, `Port Mirror
 
 Together with the session start and end times, these fields let you attribute mirrord sessions to individual Kubernetes users and targets, including when several engineers are working against the same service concurrently.
 
-### Audit log
-
-On the Enterprise plan, Operators connected to a self-hosted [License Server](license-server.md) also keep an audit log there, which you can query by user, machine, session key, target, namespace, session, action, and time. It records session starts and stops, copied targets, stolen, mirrored, and released ports, queue splits, database branches, preview environments, policy denials, and conflicts between sessions over a port. You can also have it record every HTTP request, TCP connection, and queue message routed to a session. See [Getting the Audit Log from the License Server](license-server.md#getting-the-audit-log-from-the-license-server).
-
-On the Team and Enterprise plans without a License Server, organizations with identity sharing enabled have the same audit log kept at app.metalbear.com, for 30 days on the Team plan and for one year on the Enterprise plan. On the Enterprise plan, turning off telemetry also turns it off. Without identity sharing, the Operator keeps no audit log and sends none of it to MetalBear.
-
-The dashboard at app.metalbear.com will show this audit log to the organization's admins; it can't be read there yet.
-
 ## Can mirrord run air-gapped?
 
 Yes, on the Enterprise plan. The Operator gets its license from a certificate file or from your own [License Server](license-server.md), and you can turn off usage telemetry. See [Air-gapped Clusters](air-gapped.md).
@@ -238,8 +230,6 @@ Identity sharing is an organization-level setting. An organization admin chooses
 
 These are what the usage dashboard at app.metalbear.com uses to show usernames and service names instead of hashes. Anonymized metrics go to `analytics.metalbear.com`; events that carry identity go to `app.metalbear.com`.
 
-On the Team and Enterprise plans without a License Server, the Operator also sends its [audit log](#audit-log) to `app.metalbear.com`, never to `analytics.metalbear.com`. Each entry carries the Kubernetes username, the username on the client machine, the user ID, the machine ID the mirrord CLI keeps, the session key, the target and its namespace, and the session ID. The username on the client machine and the machine ID are what the mirrord CLI reports, which the Operator can't verify. With `operator.auditMessages` set to `true` in the Operator's Helm values, it also sends an entry for each message it routes to a session: the method and path of each HTTP request, the port of each TCP connection, and the queue of each queue message, with the same fields naming the user.
-
 Identity is not sent when:
 
 * The cloud API key was generated with identity sharing unticked, or the organization's key predates the setting and it was never turned on.
@@ -290,7 +280,7 @@ With `operator.sessionsManager` enabled, the built-in `mirrord-operator-user`, `
 
 In addition, the Operator verifies each caller's permissions with a Kubernetes `SubjectAccessReview` for the calling user's identity (user, groups and extra fields), and thus only operates on pods or deployments for which the user has `get` permissions. The Operator does not impersonate the user when making this check or when acting on their behalf.
 
-From Operator `3.244.0`, the Operator also serves `branchdatabases` in the `operator.metalbear.co` apiGroup, which developers logged in through [SSO](sso.md) use to manage database branches. From mirrord CLI `3.300.0` with Operator `3.248.0`, every developer's CLI creates the branches of a session there, with a kubeconfig too, so that the Operator records who created each branch; there is no fallback to the direct path when the Operator refuses. The Operator serves a request only when RBAC allows the verb on `branchdatabases` in both `operator.metalbear.co` and `dbs.mirrord.metalbear.co`, then acts on the branch with its own account. With a kubeconfig, `mirrord db-branches status` and the TUI still list branches in `dbs.mirrord.metalbear.co` directly, and `mirrord db-branches destroy` still deletes them there. The chart's user roles grant both; a custom role for anyone who uses database branches needs both rules, as shown in [SSO](sso.md#granting-a-group-access-to-a-namespace), and a role that grants every resource in `operator.metalbear.co` gives no access to branches on its own.
+From Operator `3.244.0`, the Operator also serves `branchdatabases` in the `operator.metalbear.co` apiGroup, so developers logged in through [SSO](sso.md) can manage database branches. It serves a request only when RBAC allows the verb on `branchdatabases` in both `operator.metalbear.co` and `dbs.mirrord.metalbear.co`, then acts on the branch with its own account. A custom role needs both rules, as shown in [SSO](sso.md); a role that grants every resource in `operator.metalbear.co` gives no access to branches on its own.
 
 To see the latest definition, we recommend checking our [Helm chart](https://github.com/metalbear-co/charts/blob/main/mirrord-operator/templates/cluster-role.yaml).
 
