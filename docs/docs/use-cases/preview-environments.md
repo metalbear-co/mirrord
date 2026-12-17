@@ -840,7 +840,7 @@ Preview Environments consist of a Deployment, to manage and maintain the underly
 
 A preview of a [CronJob target](#targeting-cronjobs) consists of a CronJob and the Jobs it creates instead, with no Service.
 
-Preview pods count against the namespace's ResourceQuota like any other pod. With operator 3.247.0 or newer, a preview whose pod the quota refuses on its first start fails with the quota's message, which `mirrord preview start` prints. A preview that wakes from [idle](#auto-scaling-idle-mode) into a full quota keeps waiting until the quota has room. Older operators wait until `feature.preview.creation_timeout_secs` runs out and fail with a timeout.
+Preview pods count against the namespace's ResourceQuota like any other pod. With operator 3.247.0 or newer, a new preview whose pod the quota refuses fails with the quota's message, which `mirrord preview start` prints. A preview that wakes from [idle](#auto-scaling-idle-mode), resumes from a pause or restarts with the operator keeps waiting until the quota has room. Older operators wait until `feature.preview.creation_timeout_secs` runs out and fail with a timeout.
 
 ### Interaction with `mirrord exec`
 
