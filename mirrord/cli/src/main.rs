@@ -1292,8 +1292,9 @@ fn main() -> miette::Result<()> {
     let res: CliResult<(), CliError> = rt.block_on(async move {
         logging::init_tracing_registry(&cli.commands, watch.clone()).await?;
 
-        // The operator's audit log tells machines apart by the id kept in the data file. Without
-        // the file, the default's id is a new one each run, so no id is sent rather than that.
+        // The operator's audit log tells machines apart by the id kept in the data file, which
+        // is created, or replaced when invalid, with a lasting id. When it can't be read, locked
+        // or written, the default's id is a new one each run, so no id is sent rather than that.
         let mut user_data = match UserData::from_default_path().await {
             Ok(user_data) => {
                 mirrord_operator::client::set_machine_id(user_data.machine_id());
