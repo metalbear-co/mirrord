@@ -6,8 +6,10 @@
 //! earlier test could have left in the cluster, and a test that fails removes what it created (see
 //! [`ResetOnFailure`]).
 //!
-//! The operator gets an API key that the MetalBear cloud rejects, so that no test starts a trial.
-//! Without a license, the operator still serves its status.
+//! The operator gets an API key that the MetalBear cloud would reject, so that no test starts a
+//! trial. The cluster's DNS has no `metalbear.com`, so the operator never sends that key to the
+//! cloud, where each rejection is a WARN line that production alerts count (see
+//! [`assert_cloud_unreachable`]). Without a license, the operator still serves its status.
 #![cfg(test)]
 
 use std::{collections::HashMap, ops::Not, process::ExitStatus, time::Duration};
@@ -20,8 +22,9 @@ use k8s_openapi::api::{
 };
 use kube::{
     Api, Client, Config, ResourceExt,
-    api::{DeleteParams, DynamicObject, ListParams, PostParams},
+    api::{DeleteParams, DynamicObject, ListParams, LogParams, PostParams},
     discovery::{Discovery, verbs},
+    runtime::watcher,
 };
 use mirrord_command::resolve_tokio_command;
 use mirrord_operator::crd::{MirrordOperatorCrd, OPERATOR_STATUS_NAME};
@@ -30,7 +33,12 @@ use reqwest::StatusCode;
 use rstest::rstest;
 use tempfile::TempDir;
 
-use crate::utils::client::{KubeClient, kube_client};
+use crate::utils::{
+    client::{KubeClient, kube_client},
+    images::PYTEST_IMAGE,
+    random_string,
+    watch::Watcher,
+};
 
 const API_KEY: &str = "mirrord-e2e-tests-invalid-api-key";
 
@@ -55,6 +63,21 @@ const DENY_OPERATOR_PODS: &str = "mirrord-e2e-deny-operator-pods";
 
 /// The message of the admission policy when it denies a pod.
 const DENIED_MESSAGE: &str = "denied by the e2e tests";
+
+/// The MetalBear cloud that the released operator has compiled in.
+const CLOUD_HOST: &str = "app.metalbear.com";
+
+/// Looks up the host in its first argument, and exits with 0 when the DNS answers that the host
+/// doesn't exist, with 1 when the host resolves, and with 2 when the lookup fails another way, like
+/// a DNS server that doesn't answer.
+const CLOUD_LOOKUP: &str = r#"
+import socket, sys
+try:
+    socket.getaddrinfo(sys.argv[1], 443)
+except socket.gaierror as error:
+    sys.exit(0 if error.errno == socket.EAI_NONAME else 2)
+sys.exit(1)
+"#;
 
 /// Lets the install that cannot succeed fail after it checks the operator one time.
 const SHORT_READY_TIMEOUT: &str = "0s";
@@ -221,6 +244,7 @@ impl Drop for ResetOnFailure {
 async fn start_test(kube_client: KubeClient) -> (Client, ResetOnFailure) {
     let client = kube_client.get_client();
     assert_operators_from_tests(&client).await;
+    assert_cloud_unreachable(&client).await;
     reset(&client).await;
 
     (client, ResetOnFailure(kube_client.get_config()))
@@ -253,6 +277,78 @@ async fn assert_operators_from_tests(client: &Client) {
             deployment.namespace().unwrap_or_default(),
             deployment.name_any(),
         );
+    }
+}
+
+/// Panics, before anything is deleted or installed, unless a pod in the cluster gets "no such
+/// name" for [`CLOUD_HOST`].
+///
+/// The tests install the released operator, which exchanges its API key with the MetalBear cloud
+/// that it has compiled in. The cloud rejects the tests' key and logs a WARN line for it in
+/// production, where alerts count those lines. The setup of `//tests:e2e_operator_install` blocks
+/// the cloud's zone in the cluster's DNS (`tests/scripts/block_metalbear_cloud.py`), but no setup
+/// runs with the cluster runtime `none`, so this checks the effect in every cluster.
+async fn assert_cloud_unreachable(client: &Client) {
+    let name = format!("mirrord-e2e-cloud-lookup-{}", random_string());
+    let pod = serde_json::from_value::<Pod>(serde_json::json!({
+        "metadata": { "name": name },
+        "spec": {
+            "restartPolicy": "Never",
+            "containers": [{
+                "name": "main",
+                "image": PYTEST_IMAGE,
+                "command": ["python3", "-c", CLOUD_LOOKUP, CLOUD_HOST],
+            }],
+        },
+    }))
+    .unwrap();
+    let pods = Api::<Pod>::default_namespaced(client.clone());
+    pods.create(&PostParams::default(), &pod).await.unwrap();
+
+    let config = watcher::Config {
+        field_selector: Some(format!("metadata.name={name}")),
+        ..Default::default()
+    };
+    let mut finished = Watcher::new(pods.clone(), config, |pods| {
+        pods.values().any(|pod| {
+            let phase = pod
+                .status
+                .as_ref()
+                .and_then(|status| status.phase.as_deref());
+            matches!(phase, Some("Succeeded" | "Failed"))
+        })
+    });
+    tokio::time::timeout(Duration::from_secs(120), finished.run())
+        .await
+        .unwrap_or_else(|_| {
+            panic!("pod {name}, which looks up {CLOUD_HOST}, did not finish in time")
+        });
+
+    let exit_code = pods
+        .get(&name)
+        .await
+        .unwrap()
+        .status
+        .iter()
+        .flat_map(|status| status.container_statuses.iter().flatten())
+        .find_map(|container| container.state.as_ref()?.terminated.as_ref())
+        .map(|terminated| terminated.exit_code);
+    let logs = pods
+        .logs(&name, &LogParams::default())
+        .await
+        .unwrap_or_default();
+    pods.delete(&name, &DeleteParams::default()).await.unwrap();
+
+    match exit_code {
+        Some(0) => {}
+        Some(1) => panic!(
+            "The cluster resolves {CLOUD_HOST}, so the operator that these tests install would send \
+            its rejected API key to the MetalBear cloud, and production alerts would count it. Run \
+            the tests with `bazel test //tests:e2e_operator_install` on kind or minikube, whose setup \
+            blocks the zone, or make this cluster's DNS answer that no name under `metalbear.com` \
+            exists."
+        ),
+        other => panic!("The lookup of {CLOUD_HOST} failed in another way ({other:?}): {logs}"),
     }
 }
 

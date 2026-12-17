@@ -106,7 +106,10 @@ To run the tests on a cluster of your own, pass `--//tests:cluster_runtime=none`
 
 `tests/BUILD.bazel` lists the other E2E targets, like `:e2e_operator_install`, whose tests install the operator.
 They run on a cluster of their own, `mirrord-e2e-operator`, because once the operator is in a cluster, the other tests'
-sessions would go through it.
+sessions would go through it. The target's setup makes that cluster's DNS answer that no name under `metalbear.com`
+exists, so the released operator that the tests install doesn't send its rejected API key to the MetalBear cloud, where
+production alerts count each rejection. Each test checks this from a pod before it installs anything, so with
+`--//tests:cluster_runtime=none` the tests refuse a cluster whose DNS resolves `app.metalbear.com`.
 
 A test that should run with both kinds of agent, a job and an ephemeral container, takes
 `#[values(AgentMode::Job, AgentMode::Ephemeral)] agent_mode: AgentMode` and passes `agent_mode.flags()` to

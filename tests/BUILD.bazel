@@ -130,9 +130,17 @@ cluster_test(
     timeout = "eternal",
 )
 
+# Keeps the operator that the `operator_install` tests install from reaching the MetalBear cloud.
+py_binary(
+    name = "block_metalbear_cloud",
+    srcs = ["scripts/block_metalbear_cloud.py"],
+    deps = ["//scripts:tools"],
+)
+
 # The `operator_install` tests install the operator for the whole cluster, and the sessions of the
 # other tests would then go through it. So they run on a cluster of their own. They start no agent,
-# so the cluster doesn't get its image.
+# so the cluster doesn't get its image. The cluster's DNS has no `metalbear.com`, so the released
+# operator that they install doesn't send its rejected API key to production.
 cluster_test(
     name = "e2e_operator_install",
     tests = ":_e2e",
@@ -141,6 +149,7 @@ cluster_test(
         "operator-install",
     ],
     cluster = "mirrord-e2e-operator",
+    setup = ":block_metalbear_cloud",
     timeout = "eternal",
 )
 
