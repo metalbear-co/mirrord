@@ -856,7 +856,7 @@ A quota created moments before the preview starts may first answer that its usag
 
 In a multi-cluster setup, the operator of each cluster that runs preview pods needs `3.247.0` or newer. A quota that can never admit the pod on one cluster fails the preview on every cluster.
 
-A full quota on a cluster other than the default one never shows: `mirrord preview start` stops waiting for those clusters after about a minute, warns that they are not ready, and succeeds. Their preview pods start once the quota there has room.
+With [`replicas`](../using-mirrord/multi-cluster.md#preview-environments-in-multi-cluster), a full quota on a cluster other than the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster) does not fail the preview start. The CLI waits about a minute for that cluster, prints `some clusters are not serving the preview yet: <cluster> (Pending)`, and succeeds without the reason. The refusal is on the Ready condition of the preview's copy on that cluster, and its pods start once the quota there has room.
 
 A CronJob preview does not wait for its Jobs' pods, so a refused Job pod does not fail it.
 
