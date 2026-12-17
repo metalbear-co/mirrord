@@ -1521,8 +1521,9 @@ fn apply_config_patch(
     let mut config = file_config.generate_config(&mut context)?;
     config.key = key.clone();
 
-    config.verify(&mut context)?;
+    // First, since the general checks may ask for a fix to a split that is refused either way.
     verify_serverless_patch(&config)?;
+    config.verify(&mut context)?;
 
     Ok(config)
 }
