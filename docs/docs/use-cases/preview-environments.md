@@ -850,9 +850,11 @@ Preview pods count against the namespace's ResourceQuota like any other pod. Wit
 
   The sync containers of a [code sync](preview-environments-code-sync.md#operator-setup) preview take their requests and limits from `operator.preview.codeSync.sidecarResources` in the operator chart of each cluster that runs preview pods.
 
-- **The quota is full.** The preview waits until other pods of the namespace end, and its Ready condition shows the refusal meanwhile. If `feature.preview.creation_timeout_secs` runs out first, mirrord `3.300.0` or newer prints the refusal with the timeout. `mirrord preview wake` gives up after its own timeout.
+- **The quota is full.** The preview waits until other pods of the namespace end, and its Ready condition shows the refusal meanwhile. If `feature.preview.creation_timeout_secs` runs out first, mirrord `3.300.0` or newer prints the refusal with the timeout (`mirrord preview wake` gives up after its own).
 
-The preview reads a refusal only while none of its pods runs. Once one pod is ready, the preview is ready, and a pod the quota refuses after that shows nowhere: another of several `feature.preview.replicas`, a scale-up, or a replacement.
+The preview reads a refusal only while it has no pod at all. Once one pod exists, the preview is ready when every pod it has is ready.
+
+A pod the quota refuses after that shows nowhere: another of several `feature.preview.replicas`, even while the first still starts, a scale-up, or a replacement.
 
 The preview reads the first refusal the namespace gives its pod and keeps it. Two cases make it wait as for a full quota, even when the pod can never fit:
 
