@@ -9,7 +9,8 @@
 //!   `X-Amz-Function-Error` and the runtime's error document as the body.
 //! - `kind=function-url` (Function URL, API Gateway HTTP API) is the original HTTP request, so the
 //!   session's HTTP filters see what they'd see on any other target. The adapter rebuilds the
-//!   payload format 2.0 event from it and from `X-Mirrord-Lambda-Context`, and answers with the
+//!   payload format 2.0 event from it and from `X-Mirrord-Lambda-Context`, which carries the
+//!   event's `requestContext` and every field the request has no place for, and answers with the
 //!   HTTP response the handler's result describes. A handler error is a `502` with
 //!   `X-Amz-Function-Error`.
 //!
@@ -135,6 +136,10 @@ struct FunctionUrlContext {
     /// The Runtime API metadata headers of the original invocation, by name.
     #[serde(default)]
     headers: BTreeMap<String, String>,
+    /// The event's fields that the HTTP request has no place for, such as an API Gateway HTTP
+    /// API's `routeKey`, `pathParameters` and `stageVariables`, as the event had them.
+    #[serde(default)]
+    event_fields: Map<String, Value>,
 }
 
 impl FunctionUrlContext {
@@ -418,6 +423,7 @@ fn function_url_event(
         event.insert("body".to_owned(), json!(body));
     }
     event.insert("isBase64Encoded".to_owned(), json!(is_base64_encoded));
+    event.extend(context.event_fields.clone());
 
     Value::Object(event)
 }
@@ -707,6 +713,33 @@ mod tests {
         assert_eq!(event["requestContext"]["requestId"], "abc");
         assert_eq!(event["isBase64Encoded"], true);
         assert_eq!(event["body"], BASE64_STANDARD.encode([0xff, 0x00]));
+        assert_eq!(event["routeKey"], "$default");
+    }
+
+    #[test]
+    fn restores_the_event_fields_the_request_cannot_carry() {
+        let context = serde_json::from_value::<FunctionUrlContext>(json!({
+            "eventFields": {
+                "routeKey": "GET /orders/{id}",
+                "pathParameters": {"id": "1"},
+                "stageVariables": {"table": "orders-dev"},
+            },
+        }))
+        .unwrap();
+
+        let event = function_url_event(
+            &Method::GET,
+            &"/orders/1".parse::<Uri>().unwrap(),
+            &HeaderMap::new(),
+            "abc",
+            &context,
+            &Bytes::new(),
+        );
+
+        assert_eq!(event["routeKey"], "GET /orders/{id}");
+        assert_eq!(event["pathParameters"], json!({"id": "1"}));
+        assert_eq!(event["stageVariables"], json!({"table": "orders-dev"}));
+        assert_eq!(event["rawPath"], "/orders/1");
     }
 
     #[tokio::test]
