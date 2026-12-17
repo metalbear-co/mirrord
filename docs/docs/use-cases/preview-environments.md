@@ -852,11 +852,14 @@ Preview pods count against the namespace's ResourceQuota like any other pod. Wit
 
 - **The quota is full.** The preview waits until other pods of the namespace end, and its Ready condition shows the refusal meanwhile. If `feature.preview.creation_timeout_secs` runs out first, mirrord `3.299.0` or newer prints the refusal with the timeout. `mirrord preview wake` gives up after its own timeout.
 
-A quota created moments before the preview starts may first answer that its usage is not counted yet. The preview keeps that answer and waits as for a full quota, even if the quota can never admit the pod.
+The preview reads the first refusal the namespace gives its pod and keeps it. Two cases make it wait as for a full quota, even when the pod can never fit:
+
+- A quota created moments before the preview starts first answers that its usage is not counted yet.
+- Two quotas refuse the pod, one full and one it can never fit, and the API server names the full one first. Which one comes first varies.
 
 In a multi-cluster setup, the operator of each cluster that runs preview pods needs `3.247.0` or newer. A quota that can never admit the pod on one cluster fails the preview on every cluster.
 
-With [`replicas`](../using-mirrord/multi-cluster.md#preview-environments-in-multi-cluster), a full quota on a cluster other than the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster) does not fail the preview start. The CLI waits about a minute for that cluster, prints `some clusters are not serving the preview yet: <cluster> (Pending)`, and succeeds without the reason. The refusal is on the Ready condition of the preview's copy on that cluster, and its pods start once the quota there has room.
+With [`replicas`](../using-mirrord/multi-cluster.md#preview-environments-in-multi-cluster), a full quota on a cluster other than the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster) does not fail the preview start. The CLI waits about a minute for that cluster, prints `some clusters are not serving the preview yet: <cluster> (Waiting). The operator continues bringing them up; run mirrord preview status to re-check`, and succeeds without the reason. The refusal is on the Ready condition of the preview's copy on that cluster, and its pods start once the quota there has room.
 
 A CronJob preview does not wait for its Jobs' pods, so a refused Job pod does not fail it.
 

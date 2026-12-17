@@ -330,15 +330,18 @@ Branch pods and claims count against the namespace's ResourceQuota like any othe
 | The quota | A new branch | A running branch whose pod is replaced |
 | --- | --- | --- |
 | can never admit the pod: it asks for more than the quota allows, lacks requests or limits the quota asks for, or no quota covers a resource | fails at once with the quota's refusal and what to ask an admin | keeps trying, and the operator logs the refusal at `WARN` until an admin changes the quota |
-| is full of other pods | waits until some of them end, with the refusal on its `Ready` condition | keeps trying until there is room |
+| is full of other pods | waits until some of them end or its `ttl_secs` runs out, with the refusal on its `Ready` condition | keeps trying until there is room |
 | can never admit a claim, or is full of other claims | fails at once with the refusal | fails at once, when the claim has to be made again |
 
 If `creation_timeout_secs` runs out while a new branch waits, mirrord `3.295.0` or newer prints the quota's refusal with the timeout. Claims free up only when they are deleted, so a full claims quota fails the branch rather than waits. The clone claim of a [copy-on-write](#copy-on-write-branches) branch fails on any refusal.
 
-The table does not cover the pod of a [migration](db-branching/migrations.md) Job. When the quota refuses it, nothing names the refusal on the branch:
+A quota created moments before the branch starts may first answer that its usage is not counted yet. A pod refused that way is tried again and passes. A claim refused that way fails the branch, and later runs stop on that failure until the branch is destroyed or its `ttl_secs` runs out.
 
-- A new branch stays `Pending` until the quota lets the Job run, and the CLI times out without a reason.
-- A reused branch stays `Ready`, and the session that changed its migrations fails at its timeout.
+The table does not cover the pods of Jobs that run in the branch's namespace. When the quota refuses one, nothing names the refusal on the branch:
+
+- A [migration](db-branching/migrations.md) Job on a new branch: the branch stays `Pending` until the Job runs or its `ttl_secs` runs out. The CLI times out with "waiting for the branch database pod to become ready".
+- A migration Job on a reused branch: the branch stays `Ready`, and the session that changed its migrations fails at its timeout.
+- The copy Job of a generic branch: the branch waits until `copyDeadlineSecs` (an hour by default) and then fails with "copy job did not finish".
 
 The Job's events hold the refusal: `kubectl describe job <job> -n <namespace>`.
 
