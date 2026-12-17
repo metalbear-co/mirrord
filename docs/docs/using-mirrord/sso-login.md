@@ -1,6 +1,6 @@
 ---
 title: Logging in with SSO
-description: Log in to the mirrord Operator through your company's identity provider with mirrord login, run mirrord sessions, mirrord up and the IDE through that login, pick targets and namespaces without a kubeconfig, see your logins with mirrord whoami, and remove one with mirrord logout.
+description: Log in to the mirrord Operator through your company's identity provider, and run mirrord sessions, mirrord up and the IDE without a kubeconfig.
 tags:
   - enterprise
 ---
