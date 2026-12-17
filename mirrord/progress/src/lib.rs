@@ -1,11 +1,9 @@
 #![deny(unused_crate_dependencies)]
 
-#[cfg(feature = "implementations")]
 pub mod implementations;
 mod json;
 pub mod messages;
 
-#[cfg(feature = "implementations")]
 pub use implementations::*;
 
 use crate::json::ProgressMessage;
@@ -101,7 +99,7 @@ pub fn utm_medium() -> String {
 /// mix it (e.g. calling `progress.info`) with regular [`println!`], as the IDE may fail to parse
 /// the output (intellij will fail with `"failed to parse a message from mirrord
 /// binary"`), and we end up displaying an error instead.
-#[cfg_attr(feature = "implementations", enum_dispatch::enum_dispatch)]
+#[enum_dispatch::enum_dispatch]
 pub trait Progress: Sized + Send + Sync {
     /// Create a subtask report from this task.
     fn subtask(&self, text: &str) -> Self;
@@ -153,7 +151,6 @@ impl Progress for NullProgress {
 }
 
 /// [`ProgressTracker`] determines the way progress is reported.
-#[cfg(feature = "implementations")]
 #[derive(Debug)]
 #[enum_dispatch::enum_dispatch(Progress)]
 pub enum ProgressTracker {
@@ -173,7 +170,6 @@ pub enum ProgressTracker {
     PrefixedProgress(PrefixedProgress),
 }
 
-#[cfg(feature = "implementations")]
 impl ProgressTracker {
     /// Get the progress tracker from environment or return a default ([`SpinnerProgress`]).
     ///

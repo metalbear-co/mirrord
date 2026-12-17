@@ -17,7 +17,7 @@ The Configuration tab is generated from the doc comments in `mirrord/config/src`
 python3 .github/scripts/check_plan_tags.py
 ```
 
-CI runs it in the `content_check` job of the root `.github/workflows/ci.yaml`. There is no local build. Instead, a pull request into `main` from a branch of the mirrord repository gets a `GitBook (./docs) - metalbear.com/mirrord/docs/` status whose Details link opens a preview of the site. Only people with a GitBook account can view the preview. A pull request from a fork gets no preview: GitBook serves previews from the docs site's domain, so a fork's preview would put content that anyone can write under `metalbear.com`, and the spaces' Git Sync settings keep fork previews off for that reason.
+CI runs it as the `docs-plan-tags` check of the mirrord repository's `bazel run //:lint`. There is no local build. Instead, a pull request into `main` from a branch of the mirrord repository gets a `GitBook (./docs) - metalbear.com/mirrord/docs/` status whose Details link opens a preview of the site. Only people with a GitBook account can view the preview. A pull request from a fork gets no preview: GitBook serves previews from the docs site's domain, so a fork's preview would put content that anyone can write under `metalbear.com`, and the spaces' Git Sync settings keep fork previews off for that reason.
 
 ## Publishing
 

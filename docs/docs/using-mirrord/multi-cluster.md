@@ -98,7 +98,9 @@ Responses from all clusters are merged into the single connection back to your l
 
 ## Access Control
 
-In multi-cluster mode, users only need access to the operator API on the **Primary cluster**. The Primary operator connects to downstream clusters using its own credentials, so users don't need any RBAC on downstream clusters. The per-target permission check does not apply in multi-cluster — if a user can reach the Primary operator, they can target workloads on any connected cluster.
+In multi-cluster mode, users only need access to the operator API on the **Primary cluster** to start sessions. The Primary operator connects to downstream clusters using its own credentials, so users don't need any RBAC on downstream clusters for sessions. The per-target permission check of sessions does not apply in multi-cluster — if a user can reach the Primary operator, they can target workloads on any connected cluster.
+
+Preview environments are the exception: from Operator `3.245.0`, each workload cluster that runs a preview checks its creator against its own RBAC, so the creator's user name or group needs the permissions in [Preview environments](../managing-mirrord/sso.md#preview-environments) on every workload cluster. To read a preview's pod output, `mirrord preview logs` also checks `get` on `pods/log` in the target's namespace on every workload cluster that holds a copy of the preview. That check covers users logged in through SSO on any Primary, and from that version also users with a kubeconfig and CI jobs on a Primary that is not the [Default cluster](#default-cluster).
 
 To restrict what users can do per target, use [MirrordPolicy](../sharing-the-cluster/policies.md) resources on each cluster.
 
@@ -211,13 +213,25 @@ Most services behave identically everywhere, with small differences in where tem
 
 With `default-cluster`, a Temporal task matched on another cluster waits in that cluster's operator, and on operator `3.241.0` or later, once the preview's session queue there reaches the [task buffer cap](../sharing-the-cluster/queue-splitting/temporal.md#task-buffer-cap), that cluster's split stops polling the task queue for that task kind, its deployed worker included, until the preview ends. Everything else behaves the same in both modes. Previews do not read [`consumerCluster`](#splitting-from-one-cluster): they split on every cluster either way. With `replicas`, each cluster serves its own traffic and idles on it independently, and all replicas share one [branch database](../sharing-the-cluster/db-branching.md) - a write from any cluster is visible to all of them, and nothing reaches the source database.
 
-[Code sync](../use-cases/preview-environments-code-sync.md) doesn't run on a multi-cluster operator, in either mode.
-
 Replicas on other clusters reach the branch database through a tunnel between the operators, initiated by the Primary. Workload clusters need no route to the Default cluster, and no cluster credentials are ever placed in your namespaces.
 
 ![Preview replicas: every workload cluster serves its own traffic, and replicas reach the shared branch database through the operator tunnel](../.gitbook/assets/preview-h2.svg)
 
 Use `replicas` when preview traffic enters through a load balancer spanning your clusters, or when previews should survive a cluster outage. Stay on `default-cluster` when traffic enters one cluster anyway (share links, steered requests) or when queue splitting is the main feature and none of the split queues is Temporal - for other queues its coverage is identical in both modes. Setup: [Preview Environment Replicas](multi-cluster-setup.md#preview-environment-replicas).
+
+### Code Sync in Multi-Cluster
+
+A preview with [code sync](../use-cases/preview-environments-code-sync.md) gets its code on the Default cluster. With `replicas`, the preview's pods on the other workload clusters fetch the code from that pod, and start once the first sync has landed there.
+
+Code sync to replicas needs mirrord operator `3.244.0` or later, with operator Helm chart `3.244.0` or later, on the Primary and on every workload cluster. Every workload cluster also meets the code sync [Requirements](../use-cases/preview-environments-code-sync.md#requirements), such as Kubernetes `1.29`: one that doesn't fails its replica, and with it the preview. A value that you set under `operator.preview.codeSync` on the Default cluster, such as `storageClassName`, goes on every workload cluster's chart too.
+
+In some cases a preview with code sync runs its pods on the Default cluster only, in `replicas` mode too, so HTTP that enters another cluster doesn't reach it. The `operator.metalbear.co/preview-replicas-degraded` annotation of the preview's `PreviewSession` on the Primary names the reason:
+
+* before the first sync, the code hasn't reached the Default cluster yet
+* a workload cluster runs an operator that is too old
+* the target's pods use `hostNetwork` (see [Limitations](#limitations))
+
+If the annotation looks stale, the Primary operator's log names any workload cluster that it can't read.
 
 ***
 
@@ -227,7 +241,11 @@ Use `replicas` when preview traffic enters through a load balancer spanning your
 * Multi-cluster sessions only start when connecting to the Primary cluster. Connecting directly to a downstream cluster starts a regular single-cluster session there.
 * Every workload cluster must run the target. A multi-cluster session starts a child session on each workload cluster and fails if any of them cannot resolve the target, so clusters that run different services are not supported.
 * `multi_cluster: false` is not supported with `managementOnly: true`. See [Management-Only Mode](#management-only-mode).
-* The per-target RBAC check does not apply — see [Access Control](#access-control) and use [MirrordPolicy](../sharing-the-cluster/policies.md) to restrict operations per target.
+* The per-target RBAC check does not apply to sessions, only to preview environments — see [Access Control](#access-control) and use [MirrordPolicy](../sharing-the-cluster/policies.md) to restrict operations per target.
+* With `replicas` and code sync, a replica woken by traffic to its own cluster, while the Default cluster's pod is idle, keeps its old code until that pod wakes too. [`mirrord preview wake`](../use-cases/preview-environments.md#waking-idle-previews) wakes the preview on every cluster at once.
+* In replicas mode, a preview with code sync on a `hostNetwork` target runs its pods on the Default cluster only: such a pod can't serve the code to other clusters. To run it on every cluster, preview it without code sync, with `mirrord preview up`.
+* With `replicas` and code sync, a replica's synced directories match the Default cluster's pod, including files that the Default cluster's app wrote there. Files that the replica's own app wrote there are deleted, unless the sync [ignores](../use-cases/preview-environments-code-sync.md#what-gets-synced) them.
+* With `replicas` and code sync, a file in a synced directory that the Default cluster's app keeps rewriting stops the syncs to the replicas, and the preview's status doesn't say why. On the Default cluster, `kubectl logs <pod> -c mirrord-sync` names the file: add it to your `.gitignore` or to the entry's `ignore` list, and sync again.
 
 ***
 

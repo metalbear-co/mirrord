@@ -75,7 +75,9 @@ Generate the API key for your organization at [app.metalbear.com](https://app.me
 
 Only workloads use the key; developers don't need it. Store it in a secret store, such as AWS Secrets Manager, rather than in plain configuration or source control. Your platform's connection guide shows how to inject it into the workload, for example [Connecting ECS to MetalBear Cloud](ecs-metalbear-cloud.md#store-the-api-key).
 
-To rotate the key, generate a new one, update it wherever it's stored, and restart the workloads, then revoke the old one. Once a key is revoked, new registrations with it are refused; sessions that are already open continue until they end.
+To rotate the key, pick an overlap of 1 hour, 1 day or 7 days in **Rotate…**. Then store the new key where the old one is, and redeploy the workloads before the overlap ends. The old key keeps working during the overlap. When the overlap ends, the old key is revoked, as below.
+
+If the key leaks, **Revoke** it instead. Within a minute, the workloads registered with it are disconnected, and new registrations with it are refused. Workloads on another of the organization's keys, such as the new key of a rotation, keep running and keep serving their sessions. mirrord doesn't tell the developer that the key was revoked. Their session loses the workload as it does when the workload stops, and ends unless a workload of the service on a valid key takes it over. The disconnected workloads connect again once they are redeployed with a new key.
 
 ## Network access
 
@@ -129,8 +131,8 @@ The workload's messages appear in the application container's logs ([Collecting 
 | --- | --- |
 | `MIRRORD_SESSIONS_MANAGER_API_KEY must hold a MetalBear API key, which begins with metalbear_key_` | The variable holds something else, such as the secret's ARN instead of its value, or has extra whitespace or quotes. |
 | `the MetalBear API key was rejected` | The key is mistyped or revoked. |
-| ``Feature `target.path` requires a mirrord Enterprise plan.`` | mirrord connected through the Operator instead of MetalBear Cloud. Set `common.operator: false` in `mirrord-up.yaml` ([Developer setup](#developer-setup)). |
-| `HTTP control plane returned 401 Unauthorized` in the workload's logs | `MIRRORD_SESSIONS_MANAGER_API_KEY` isn't set, or the key isn't a serverless agent API key, for example an Operator license key. |
+| ``Feature `serverless sessions-manager` (`target.path`) isn't included in the operator's mirrord license. It needs a mirrord Enterprise plan.``, or ``Feature `target.path` requires a mirrord Enterprise plan.`` from older CLIs | mirrord connected through the Operator instead of MetalBear Cloud. Set `common.operator: false` in `mirrord-up.yaml` ([Developer setup](#developer-setup)). |
+| `HTTP control plane returned 401 Unauthorized` in the workload's logs | `MIRRORD_SESSIONS_MANAGER_API_KEY` isn't set, the key isn't a serverless agent API key, for example an Operator license key, or the key was revoked or its rotation's overlap ended ([API keys](#api-keys)). The workload stops retrying: redeploy it with a valid key. |
 | A connection timeout to sessions-manager or `app.metalbear.com` | Outbound HTTPS is blocked ([Network access](#network-access)). |
 | `the proxy in front of sessions-manager refused this session with 403 Forbidden` in mirrord's output | A proxy or firewall on the path refused the request ([Network access](#network-access)), or `sessions_manager.url` or `MIRRORD_SESSIONS_MANAGER_URL` points at something other than sessions-manager. Unset both to use MetalBear Cloud. |
 | The workload registers, but mirrord fails with `timed out connecting to the serverless target's agent through sessions-manager` | The workload's service and environment names don't match `target.path` and `target.namespace` in `mirrord-up.yaml`, or the developer's latest `mirrord login` is to a different organization than the workload's API key belongs to ([Developer setup](#developer-setup)). |

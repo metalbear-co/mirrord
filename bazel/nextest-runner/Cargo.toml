@@ -1,0 +1,23 @@
+[package]
+name = "bazel-nextest-runner"
+edition.workspace = true
+version = "0.1.0"
+publish = false
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+nextest-metadata.workspace = true
+runfiles.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+target-spec.workspace = true
+tempfile.workspace = true
+toml.workspace = true
+walkdir.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true

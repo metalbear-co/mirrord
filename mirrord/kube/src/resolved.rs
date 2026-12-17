@@ -274,7 +274,7 @@ impl ResolvedTarget<false> {
     /// Gets a target from k8s with the [`Client`] that is passed here.
     /// Currently this `client` comes set up with a mirrord-operator config.
     #[mirrord_macros::boxed_future]
-    #[tracing::instrument(level = Level::DEBUG, skip(client), ret, err)]
+    #[tracing::instrument(level = Level::DEBUG, skip(client), ret, err(level = Level::DEBUG))]
     pub async fn new(
         client: &Client,
         target: &Target,
@@ -416,7 +416,7 @@ impl ResolvedTarget<false> {
     /// 4. [`ResolvedTarget::Targetless`] - no check (not applicable)
     /// 5. [`ResolvedTarget::Service`] - the target container, if specified, is found in at least
     ///    one of the pods
-    #[tracing::instrument(level = Level::DEBUG, skip(client), ret, err)]
+    #[tracing::instrument(level = Level::DEBUG, skip(client), ret, err(level = Level::DEBUG))]
     pub async fn assert_valid_mirrord_target(
         self,
         client: &Client,
@@ -593,7 +593,7 @@ impl ResolvedTarget<false> {
     ///
     /// For Job and CronJob the only check is that the specified container, if any, exists in
     /// the pod template. Every other kind defers to `assert_valid_mirrord_target`.
-    #[tracing::instrument(level = Level::DEBUG, skip(client), ret, err)]
+    #[tracing::instrument(level = Level::DEBUG, skip(client), ret, err(level = Level::DEBUG))]
     pub async fn assert_valid_branch_target(
         self,
         client: &Client,

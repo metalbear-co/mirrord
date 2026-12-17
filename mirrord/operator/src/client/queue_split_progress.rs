@@ -36,11 +36,15 @@ pub(crate) struct QueueSplitProgress<'a, P: Progress> {
     message: Option<String>,
     waiting_since: Option<Instant>,
     warned: bool,
-    warnings: TemporalWarnings,
+    warnings: SplitWarnings,
     /// Temporal task queues already warned about, so each is named once.
     warned_temporal: BTreeSet<String>,
     /// Held queues already warned about, so a hold that lasts across polls is named once.
     warned_held: BTreeSet<HeldQueueKey>,
+    /// Queues without a filter already warned about, by queue id and broker type, so a queue
+    /// that every cluster of a multi-cluster session reports is named once. The list form of
+    /// `split_queues` can give one id to two brokers, and each is a queue of its own.
+    warned_no_filter: BTreeSet<(String, String)>,
     available: bool,
 }
 
@@ -50,10 +54,11 @@ pub(crate) struct QueueSplitProgress<'a, P: Progress> {
 /// part of the key.
 type HeldQueueKey = (String, String);
 
-/// Whether this stage prints the Temporal warnings: the mirror warning and the held queue
-/// warning. Each must reach the user once per session start, and a fresh copy's split is
-/// reported twice, by the copy wait and by the connect that follows, so one stage defers.
-pub(crate) enum TemporalWarnings {
+/// Whether this stage prints the warnings about the split's queues: the Temporal mirror
+/// warning, the held queue warning and the warning about a queue without a filter. Each must
+/// reach the user once per session start, and a fresh copy's split is reported twice, by the
+/// copy wait and by the connect that follows, so one stage defers.
+pub(crate) enum SplitWarnings {
     /// Left to the connect that follows, which sees the same split.
     Deferred,
     /// Printed by this stage.
@@ -63,20 +68,24 @@ pub(crate) enum TemporalWarnings {
         /// The config names a Temporal queue, so a mirror request or a hold can exist. Holds
         /// are Temporal only, so without one there is no Temporal warning to miss.
         temporal_configured: bool,
+        /// The config has an entry without a filter of its own, so a queue without any filter
+        /// can exist. Only such an entry can leave a queue without one.
+        entry_without_filter: bool,
     },
 }
 
-impl TemporalWarnings {
+impl SplitWarnings {
     /// Prints the warnings `config` can produce.
     pub(crate) fn printed(config: &SplitQueuesConfig) -> Self {
         Self::Printed {
             mirror_requested: mirror_requested(config),
             temporal_configured: config.of_kind(QueueKind::Temporal).next().is_some(),
+            entry_without_filter: config.uses_split_config_filters(),
         }
     }
 
     /// Whether a Temporal warning can be due in this stage.
-    fn may_warn(&self) -> bool {
+    fn may_warn_temporal(&self) -> bool {
         matches!(
             self,
             Self::Printed {
@@ -85,6 +94,22 @@ impl TemporalWarnings {
             }
         )
     }
+
+    /// Whether a warning about a queue without a filter can be due in this stage.
+    fn may_warn_no_filter(&self) -> bool {
+        matches!(
+            self,
+            Self::Printed {
+                entry_without_filter: true,
+                ..
+            }
+        )
+    }
+
+    /// Whether any warning can be due in this stage.
+    fn may_warn(&self) -> bool {
+        self.may_warn_temporal() || self.may_warn_no_filter()
+    }
 }
 
 impl<'a, P: Progress> QueueSplitProgress<'a, P> {
@@ -92,7 +117,7 @@ impl<'a, P: Progress> QueueSplitProgress<'a, P> {
         client: Client,
         namespace: &str,
         session: String,
-        warnings: TemporalWarnings,
+        warnings: SplitWarnings,
         progress: &'a P,
     ) -> Self {
         Self {
@@ -106,6 +131,7 @@ impl<'a, P: Progress> QueueSplitProgress<'a, P> {
             warnings,
             warned_temporal: BTreeSet::new(),
             warned_held: BTreeSet::new(),
+            warned_no_filter: BTreeSet::new(),
             available: true,
         }
     }
@@ -183,6 +209,7 @@ impl<'a, P: Progress> QueueSplitProgress<'a, P> {
             .collect::<Vec<_>>();
         self.warn_temporal_mirror(&own);
         self.warn_held_queues(&splits, &own);
+        self.warn_no_filter_queues(&own);
 
         let message = match SplitWait::of(own) {
             SplitWait::Pods(message) => message,
@@ -220,7 +247,7 @@ impl<'a, P: Progress> QueueSplitProgress<'a, P> {
     /// only, so the operator runs the queue as `steal` and the local worker takes tasks away from
     /// the deployed one; the user should hear that before the first task arrives.
     fn warn_temporal_mirror(&mut self, own: &[&QueueSplit]) {
-        let TemporalWarnings::Printed {
+        let SplitWarnings::Printed {
             mirror_requested, ..
         } = &self.warnings
         else {
@@ -243,7 +270,7 @@ impl<'a, P: Progress> QueueSplitProgress<'a, P> {
     /// on. Like every report here this runs only while the session starts; a hold that begins
     /// later shows in `mirrord queues status` on demand.
     fn warn_held_queues(&mut self, listed: &[QueueSplit], own: &[&QueueSplit]) {
-        if !self.warnings.may_warn() {
+        if !self.warnings.may_warn_temporal() {
             return;
         }
         for (key, warning) in held_queue_warnings(listed, own) {
@@ -253,15 +280,36 @@ impl<'a, P: Progress> QueueSplitProgress<'a, P> {
         }
     }
 
+    /// Warns once per queue of this session's `own` splits that has no filter. Nothing tells the
+    /// user otherwise that the local process will never get a message from it.
+    fn warn_no_filter_queues(&mut self, own: &[&QueueSplit]) {
+        if !self.warnings.may_warn_no_filter() {
+            return;
+        }
+        let queues = own
+            .iter()
+            .filter_map(|split| split.status.as_ref())
+            .flat_map(|status| &status.no_filter_queues);
+        for queue in queues {
+            if self
+                .warned_no_filter
+                .insert((queue.id.clone(), queue.queue_type.clone()))
+            {
+                self.progress
+                    .warning(&no_filter_queue_warning(&queue.id, &queue.queue_type));
+            }
+        }
+    }
+
     /// Completes the open task, if any, after one last read of the split, so a warning that is
     /// due is printed before the local process starts receiving queue messages.
     ///
     /// The caller finishes once the session is ready, which can happen before the first poll: a
     /// session joining a split that already runs is ready almost at once. Without this read it
-    /// would miss the Temporal mirror warning and a held queue that was there from the start.
-    /// Both warnings are Temporal only, so a stage that defers them, or a config without a
-    /// Temporal queue, has nothing to gain from the read and skips it rather than spend up to
-    /// [`POLL_INTERVAL`] more on a slow API server.
+    /// would miss the Temporal mirror warning, a held queue that was there from the start and a
+    /// queue without a filter. A stage that defers the warnings, or a config that can produce
+    /// none of them (no Temporal queue and no entry without a filter), has nothing to gain from
+    /// the read and skips it rather than spend up to [`POLL_INTERVAL`] more on a slow API server.
     pub(crate) async fn finish(mut self) {
         if self.warnings.may_warn() {
             self.poll().await;
@@ -387,6 +435,14 @@ pub fn temporal_mirror_warning(id: &str) -> String {
     )
 }
 
+/// Warning printed when a queue of the session has no filter: neither its `split_queues` entry
+/// nor the split config's queue entry selects any message for the session. `queue_type` is the
+/// broker type as the operator labels it, the label `mirrord queues status` shows (such as
+/// `GooglePubSub`), which can differ from the config's `queue_type` (`GCPPubSub`).
+fn no_filter_queue_warning(id: &str, queue_type: &str) -> String {
+    format!("queue `{id}` ({queue_type}) has no filter and will receive nothing")
+}
+
 /// Ids of the Temporal task queues `config` asks to mirror. `mirrord up` in mirror mode sends one
 /// `*` entry per broker, and the Temporal one covers every Temporal queue the operator resolves.
 /// A `*` entry for another broker says nothing about Temporal queues, so it does not count.
@@ -470,7 +526,7 @@ mod tests {
     };
 
     use super::{
-        HeldQueueKey, SplitWait, TemporalWarnings, held_queue_warnings, mirror_requested,
+        HeldQueueKey, SplitWait, SplitWarnings, held_queue_warnings, mirror_requested,
         temporal_mirror_requests,
     };
     use crate::crd::{
@@ -635,25 +691,40 @@ mod tests {
     }
 
     /// The last read at the end of session start, and the warnings it is for, are due only in
-    /// the stage that prints them and only when the config names a Temporal queue: a Kafka only
-    /// session has no hold and no mirror warning to miss, and `mirrord up` names every broker.
+    /// the stage that prints them and only when the config can produce one: a Kafka only
+    /// session whose entries all set a filter has no hold, no mirror warning and no queue
+    /// without a filter to miss, and `mirrord up` names every broker.
     #[test]
-    fn temporal_warnings_are_due_only_with_a_temporal_queue() {
-        assert!(!TemporalWarnings::Deferred.may_warn());
+    fn split_warnings_are_due_only_with_a_temporal_queue_or_an_entry_without_a_filter() {
+        assert!(!SplitWarnings::Deferred.may_warn());
 
-        let kafka_only =
+        let kafka_filtered = QueueSplitConfig {
+            jq_filter: Some("true".to_owned()),
+            ..QueueSplitConfig::new("orders", QueueKind::Kafka)
+        };
+        let kafka_only = SplitQueuesConfig::from_splits([kafka_filtered.clone()]);
+        assert!(!SplitWarnings::printed(&kafka_only).may_warn());
+
+        let kafka_without_filter =
             SplitQueuesConfig::from_splits([QueueSplitConfig::new("orders", QueueKind::Kafka)]);
-        assert!(!TemporalWarnings::printed(&kafka_only).may_warn());
+        let warnings = SplitWarnings::printed(&kafka_without_filter);
+        assert!(warnings.may_warn());
+        assert!(!warnings.may_warn_temporal());
 
         let with_temporal = SplitQueuesConfig::from_splits([
-            QueueSplitConfig::new("orders", QueueKind::Kafka),
-            QueueSplitConfig::new("tasks", QueueKind::Temporal),
+            kafka_filtered,
+            QueueSplitConfig {
+                jq_filter: Some("true".to_owned()),
+                ..QueueSplitConfig::new("tasks", QueueKind::Temporal)
+            },
         ]);
-        assert!(TemporalWarnings::printed(&with_temporal).may_warn());
+        let warnings = SplitWarnings::printed(&with_temporal);
+        assert!(warnings.may_warn());
+        assert!(!warnings.may_warn_no_filter());
 
         let key = EnvKey::Provided("session".to_owned());
         let up = SplitQueuesConfig::all_wildcard_with_mode(&key, QueueMode::Steal);
-        assert!(TemporalWarnings::printed(&up).may_warn());
+        assert!(SplitWarnings::printed(&up).may_warn());
     }
 
     /// A Temporal queue the user named with `queue_mode: mirror` is reported; a Temporal queue

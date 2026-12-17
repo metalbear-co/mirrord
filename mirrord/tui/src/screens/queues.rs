@@ -880,6 +880,28 @@ fn details_lines(split: &QueueSplit, width: usize) -> Vec<Line<'static>> {
         }
     }
 
+    // Few splits have a queue without a filter, so the section only appears when one does.
+    let no_filter_queues = status
+        .map(|status| status.no_filter_queues.as_slice())
+        .unwrap_or_default();
+    if !no_filter_queues.is_empty() {
+        lines.extend([
+            Line::default(),
+            section(format!("WITHOUT A FILTER ({})", no_filter_queues.len())),
+        ]);
+    }
+    for queue in no_filter_queues {
+        lines.extend([
+            entry(&queue.id, &queue.queue_type),
+            field(
+                4,
+                "Receives",
+                "nothing".to_owned(),
+                Style::default().fg(theme::AMBER),
+            ),
+        ]);
+    }
+
     let pods = status
         .map(|status| status.target_pods.as_slice())
         .unwrap_or_default();

@@ -63,6 +63,7 @@ mirrord resolves the label selector against pods in the target namespace and:
 {% hint style="info" %}
 This means label targeting fits best when every matching pod runs identical configuration and only differs in things like replica count or autoscaling policy. If your matching pods differ in environment variables or mounted files, pick a different targeting approach — or run one session per workload as before.
 Minimum versions required are mirrord operator v3.192.0 and mirrord CLI v3.246.0.
+Label targeting requires a mirrord Team or Enterprise plan, and isn't available on the Free plan.
 {% endhint %}
 
 ### Limitations

@@ -140,7 +140,7 @@ services:
       command: ["node", "app.js"]
 ```
 
-Precedence — `--context` (if passed) wins over every config-file setting, then the service's own `context`, then `common.context`, then the current kube context:
+Precedence: a `kube_context` in the service's `config_patch` wins over everything, then `--context` (if passed), then the service's own `context`, then `common.context`, then the current kube context:
 
 | common context | service context | `--context` | context used |
 |-----------------|-----------------|-------------|---------------------------|

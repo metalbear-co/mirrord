@@ -129,7 +129,6 @@ impl OperatorLogin {
     /// A client configuration that reaches the operator at its URL with the login token as the
     /// bearer token, in place of one read from a kubeconfig. The URL came from the developer, so
     /// an unparsable one is an error rather than a panic.
-    #[cfg(feature = "client")]
     pub fn kube_config(&self) -> Result<kube::Config, http::uri::InvalidUri> {
         let mut config = kube::Config::new(self.url.parse()?);
         config.auth_info.token = Some(self.token.expose_secret().to_owned().into());
@@ -226,7 +225,6 @@ impl OperatorLoginStore {
 
     /// The stored logins at `path`, empty when the file does not exist. Contents the store cannot
     /// represent read as empty, the way the CLI's store recovers them before its next write.
-    #[cfg(feature = "client")]
     pub async fn read(path: &std::path::Path) -> std::io::Result<Self> {
         let contents = match tokio::fs::read(path).await {
             Ok(contents) => contents,
@@ -352,7 +350,6 @@ mod tests {
 
     /// The reader shares its shape with the CLI's `~/.mirrord/auth.json`, whose Cloud logins it
     /// skips, and treats a missing or unreadable file as no login.
-    #[cfg(feature = "client")]
     #[tokio::test]
     async fn store_reads_the_cli_file_shape() {
         let dir = tempfile::tempdir().unwrap();
@@ -385,7 +382,6 @@ mod tests {
         assert!(error.to_string().contains("mirrord login"), "{error}");
     }
 
-    #[cfg(feature = "client")]
     #[test]
     fn kube_config_targets_the_operator_url_with_the_token() {
         let config = login("https://mirrord.corp.example.com")

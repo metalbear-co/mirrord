@@ -139,13 +139,24 @@ RBAC for SSO users is the same as for any Kubernetes user. See [How do I configu
 
 To grant a group every namespace instead, bind it to the `mirrord-operator-user` ClusterRole, as in the [RBAC examples](security.md#how-do-i-configure-role-based-access-control-for-mirrord-for-teams). Users still need `get` on the workloads they target, the same as without SSO.
 
-A logged-in CLI reaches database branches through the Operator's own API, as `branchdatabases` in the `operator.metalbear.co` group. The Operator checks RBAC on that resource and then acts on the branch with its own account.
+A logged-in CLI reaches database branches through the Operator's own API, as `branchdatabases` in the `operator.metalbear.co` group. The Operator serves a request only when RBAC allows its verb on `branchdatabases` in both groups, that one and `dbs.mirrord.metalbear.co`, and then acts on the branch with its own account.
 
-From Operator `3.241.0`, the chart grants this resource in the `mirrord-operator-user` and `mirrord-operator-ci` ClusterRoles and in every per-namespace Role that `roleNamespaces` creates, next to the same resource in `dbs.mirrord.metalbear.co`. `mirrord-operator-user-basic` carries neither rule. Like the `dbs.mirrord.metalbear.co` rule, it is granted only while database branching is on, that is when at least one `operator.<engine>Branching` value (for example `operator.pgBranching`) is `true`.
+From Operator `3.244.0`, the chart grants this resource in the `mirrord-operator-user` and `mirrord-operator-ci` ClusterRoles and in every per-namespace Role that `roleNamespaces` creates, next to the same resource in `dbs.mirrord.metalbear.co`. `mirrord-operator-user-basic` carries neither rule. Like the `dbs.mirrord.metalbear.co` rule, it is granted only while database branching is on, that is when at least one database engine's `operator.<engine>Branching` value (for example `operator.pgBranching`; `operator.kafkaBranching` does not count) is `true`.
 
-If you bind your own roles instead, give SSO users this rule in every namespace where they create, list or destroy branches:
+If you bind your own roles instead, give SSO users both rules in every namespace where they create, list or destroy branches:
 
 ```yaml
+- apiGroups:
+    - dbs.mirrord.metalbear.co
+  resources:
+    - branchdatabases
+  verbs:
+    - get
+    - list
+    - create
+    - watch
+    - delete
+    - patch
 - apiGroups:
     - operator.metalbear.co
   resources:
@@ -159,13 +170,19 @@ If you bind your own roles instead, give SSO users this rule in every namespace 
     - patch
 ```
 
-`mirrord db-branches status -A` lists branches across every namespace, which RBAC checks cluster-wide, so it needs `list` on this resource in a ClusterRole bound with a ClusterRoleBinding; a RoleBinding never satisfies a cluster-wide check. `mirrord db-branches destroy -A --all` and `destroy -A <names>` list the same way and then delete each branch in its own namespace, so they also need `delete` on this resource in every namespace that holds the branches.
+`mirrord db-branches status -A` lists branches across every namespace, which RBAC checks cluster-wide, so it needs `list` on both resources in a ClusterRole bound with a ClusterRoleBinding; a RoleBinding never satisfies a cluster-wide check. `mirrord db-branches destroy -A --all` and `destroy -A <names>` list the same way and then delete each branch in its own namespace, so they also need `delete` on both resources in every namespace that holds the branches.
 
-A role that grants every resource in `operator.metalbear.co` includes this one too; see the note on [wildcard roles](security.md#how-do-i-configure-role-based-access-control-for-mirrord-for-teams).
+A role that grants every resource in `operator.metalbear.co` covers only the second rule, so its users still need the `dbs.mirrord.metalbear.co` one.
+
+The Operator builds a branch with its own permissions, so before it creates one for an SSO user, it checks that the user may `get` the target workload. The same goes for each ConfigMap and Secret the target's pod template or the branch names. The chart's user roles grant none of these, so give them where SSO users branch. When a multi-cluster primary builds branches on a separate default cluster in another namespace than the request names, the user also needs `create` on `branchdatabases` in that namespace there.
+
+That primary reads the target on the default cluster with the role the member chart gives it. A Job or CronJob target needs the Operator chart `3.244.0` or later on that member, with a branching flag on there.
 
 ## Preview environments
 
-From Operator `3.241.0` and mirrord `3.295.0`, every `mirrord preview` command reaches preview sessions through the Operator's own API, whether the developer logs in through SSO or uses a kubeconfig. An older mirrord still writes the `PreviewSession` resource directly and records no creator, so none of the checks below runs for its previews. The chart's `mirrord-operator-user` roles grant it. A custom role that gives developers preview environments needs this rule next to its `previewsessions` rule in the `preview.mirrord.metalbear.co` group, because the Kubernetes API authorizes the Operator's API on its own:
+From Operator `3.241.0` and mirrord `3.295.0`, every `mirrord preview` command reaches preview sessions through the Operator's own API, whether the developer logs in through SSO or uses a kubeconfig. An older mirrord still writes the `PreviewSession` resource directly. From Operator `3.245.0`, the Operator's admission webhook records the user who created such a session, over any owner the request names, so the checks below run for its previews too. A caller who may `create` `mirrordclustersessions` cluster-wide (the Operator, a multi-cluster primary or a cluster admin) keeps the owner it names, and becomes the owner when it names none: that verb decides whose RBAC a preview is checked against. A user who edits a preview's spec becomes its owner. Anyone but those callers is refused a create that carries a label or annotation only the Operator writes for the multi-cluster sync, and an edit that adds one or changes its value. The sync generation stamp is the one exception to the value check. A workload with `.container.` in its name cannot be previewed, since no `targets` name can scope it alone.
+
+The chart's `mirrord-operator-user` roles grant the rule below on the Operator's API. A custom role that gives developers preview environments needs this rule next to its `previewsessions` rule in the `preview.mirrord.metalbear.co` group, because the Kubernetes API authorizes the Operator's API on its own:
 
 ```yaml
 - apiGroups:
@@ -180,9 +197,19 @@ From Operator `3.241.0` and mirrord `3.295.0`, every `mirrord preview` command r
   - watch
 ```
 
-The Operator builds a preview's pods with its own permissions, from the target's pod template. For a developer logged in through SSO, it first checks every ConfigMap and Secret the template names, in env variables, `envFrom`, volumes and image pull Secrets, against the developer's RBAC, and fails the preview with the first one they may not `get`. To let a group preview a workload that reads a Secret, grant the group `get` on that Secret in its namespace. The pods run as the target's ServiceAccount, as every preview does, so they reach what that account may reach. Through SSO, a developer also needs `get` on the target workload, and `get` on `pods/log` for `mirrord preview logs`, and cannot use database branches or `--resource` manifests in a preview. Developers with a kubeconfig, and the `mirrord-operator-ci` role, are not checked this way. The check runs when the Operator prepares the preview's pods, at the start and again after an Operator restart, not on a wake, so a binding revoked later keeps working for a running preview until then.
+The Operator builds a preview's pods with its own permissions, from the target's pod template. First it checks the developer who created the preview against their RBAC, and fails the preview with the first permission they lack:
 
-With multi-cluster previews, each workload cluster checks the target, ConfigMaps and Secrets against its own RBAC, and so does each cluster that only runs the preview's queue split, so bind the developer's group on every one of them. `mirrord preview logs` checks `pods/log` on every cluster that holds a copy of the preview, and refuses the request when one of them denies it. That check needs the Operator chart `3.241.0` or later on every member cluster.
+1. `get` and `proxy` on the target in the `targets` resource of the `operator.metalbear.co` group, the permissions any mirrord session on the target needs. A Role that scopes either verb to some targets by name, as in [How do I limit user access to a specific target?](security.md#how-do-i-limit-user-access-to-a-specific-target), scopes previews the same way.
+2. `get` on the target workload, which the Operator also asks before any mirrord session on it. For a label target that is `list` on pods, for a Service target `list` on pods as well, since the Operator reads the template from the pods it selects, and for a preview without a target `get` on its namespace, which a Role in that namespace can grant (`resources: ["namespaces"]`, `verbs: ["get"]`). An Argo Rollout that takes its template from another object through `workloadRef` also needs `get` on that Deployment, ReplicaSet, StatefulSet or PodTemplate.
+3. `get` on every ConfigMap and Secret the template names, in env variables, `envFrom`, volumes and image pull Secrets.
+
+From Operator `3.245.0` this holds for every creator: developers logged in through SSO, developers with a kubeconfig, and CI identities bound to the `mirrord-operator-ci` role. Before, only SSO developers were checked, on the workload and on ConfigMaps and Secrets, and a preview created directly was not checked at all. The chart's `mirrord-operator-user` and `mirrord-operator-ci` roles grant only the first. The workload `get` comes from your own roles, as it does for every mirrord session, and so does the third: to let a group or a CI identity preview a workload that reads a Secret, grant it `get` on that Secret in its namespace. The pods run as the target's ServiceAccount, as every preview does, so they reach what that account may reach. Through SSO, a developer also needs `get` on `pods/log` for `mirrord preview logs`, and cannot use database branches or `--resource` manifests in a preview. The check runs when the Operator prepares the preview's pods: at the start, after an Operator restart, and when a mirrord session that paused the preview ends. It does not run on a wake, so a binding revoked later keeps working for a running preview until one of those. On GKE, a creator whose reads come only from IAM, with no Kubernetes RoleBinding, passes the check when the preview starts and fails at the next of those reruns, because the sign-in details GKE checks an IAM grant with expire within minutes. So grant preview creators their reads through RoleBindings.
+
+With multi-cluster previews, each workload cluster checks the target, ConfigMaps and Secrets against its own RBAC, and so does each cluster that only runs the preview's queue split, so bind the developer's group on every one of them. A workload cluster checks the user name the primary's API server gave the creator, so when the clusters authenticate users differently, bind that name or one of its groups. `mirrord preview logs` checks `pods/log` on every cluster that holds a copy of the preview, and refuses the request when one of them denies it. That check needs the Operator chart `3.241.0` or later on every member cluster, and the creator check needs `3.245.0` or later on the primary and on every workload cluster: an older primary does not record the creator of a preview created directly, and an older workload cluster checks only creators logged in through SSO.
+
+From Operator `3.245.0`, on a multi-cluster Primary that is not the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster), which is always so with `managementOnly: true`, the chart default, the `pods/log` check of `mirrord preview logs` also covers developers with a kubeconfig and CI jobs with the `mirrord-operator-ci` role. There mirrord keeps previews in the Operator's namespace, and the pods run in the target's. Every cluster that holds a copy of the preview, a cluster that only runs its queue split included, checks that the caller may `get` `pods/log` in the target's namespace, and one refusal fails the whole command, so grant it on every workload cluster. The check uses the user name and groups the Primary knows the caller by, so a binding to a group on a workload cluster, such as `system:authenticated` or `system:serviceaccounts:staging`, grants it too. For a CI ServiceAccount, see the Role and RoleBinding in [Cluster Access for CI](../use-cases/preview-environments-in-ci.md#cluster-access-for-ci).
+
+The `pods/log` check runs on every `mirrord preview logs` read, not only when the preview starts. Without the grant, `mirrord preview logs` fails with `` ... may not get `pods/log` in namespace ... ``, and `mirrord preview start` prints no pod output when a preview fails. On a Primary that is its own Default cluster, previews stay in the target's namespace, and only SSO callers get the `pods/log` check.
 
 ## Sessions and seats
 

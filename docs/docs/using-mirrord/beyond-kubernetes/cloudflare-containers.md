@@ -133,7 +133,6 @@ The bootstrap's agent registers with sessions-manager while the container starts
 
 ## Limitations
 
-* **One replica per session.** A session is served by one container instance, the one whose `MIRRORD_REMOTE_SERVICE_REPLICA` it was paired with. If your Worker routes requests across several Durable Objects, only requests that reach that instance can be stolen or mirrored. For testing, route your test traffic to a single named instance, for example with `getByName`.
 * **MetalBear Cloud only.** This guide covers the [MetalBear Cloud](metalbear-cloud.md) deployment mode. The [Operator-hosted](operator-hosted.md) mode isn't covered for Cloudflare Containers.
 
 ## Troubleshooting
