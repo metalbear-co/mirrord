@@ -932,8 +932,8 @@ When a submission warns or fails:
 ### Publishing docs, guides and skills
 
 GitBook's Documentation and Guides spaces sync `docs/` and `guides/` on `main`, so every merge publishes them, including
-pages for changes that aren't released yet. [`docs/AGENTS.md`](/docs/AGENTS.md#publishing) says how to check that
-GitBook imported a merge, and what to do when an import fails.
+pages for changes that aren't released yet. [`docs/README.md`](/docs/README.md#publishing-and-previews) says how to
+check that GitBook imported a merge, and what to do when an import fails.
 
 The [Publish skills workflow](/.github/workflows/publish-skills.yaml) copies `skills/` to
 [metalbear-co/skills](https://github.com/metalbear-co/skills) on every merge to `main` that changes it, because the
