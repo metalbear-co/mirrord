@@ -280,7 +280,7 @@ mirrord exec -- curl "mirrord-operator-license-server.mirrord.svc.cluster.local/
 ## Getting the Audit Log from the License Server
 
 {% hint style="info" %}
-This feature requires an Enterprise license, at least mirrord-operator-license-server Helm chart version **3.247.0**, and at least mirrord-operator Helm chart version **3.247.0**. The machine ID is recorded for mirrord CLI **3.299.0** and later.
+This feature requires an Enterprise license, at least mirrord-operator-license-server Helm chart version **3.247.0**, and at least mirrord-operator Helm chart version **3.247.0**. The machine ID is recorded for mirrord CLI **3.300.0** and later.
 {% endhint %}
 
 Operators connected to the license server record what each user does in the cluster. Each cluster's Operator records its own actions. The license server has an endpoint that returns this audit log. It answers `403 Forbidden` when the license server's license is not on the Enterprise plan.
@@ -313,7 +313,7 @@ The Operator authenticates `kubernetes_username` and derives `user_id` from the 
 Not every entry names everything:
 
 * A preview environment's entries name the user by Kubernetes username only, with its key.
-* A database branch's entries name who created it: their Kubernetes username and user ID, as the Operator authenticated them, their username on their machine and its machine ID, as the mirrord CLI reports them, and the session key, with no `session`. The Operator records this when the mirrord CLI creates the branch through it, which mirrord CLI **3.299.0** and later do with mirrord-operator Helm chart version **3.247.0** and later. Branches created by older CLIs or Operators carry no creator: their entries name the target and namespace, and, when sessions are registered with the branch, one of them at the time, not necessarily the one that created it, with its Kubernetes username, client username and user ID. A branch usually has no session registered when it is created, fails, expires or is denied, so those entries usually name only the target and namespace. A Kafka branch's entries name the user of the queue split that created it.
+* A database branch's entries name the target and namespace, and, when sessions are registered with the branch, one of them at the time, not necessarily the one that created it, with its Kubernetes username, client username and user ID. A branch usually has no session registered when it is created, fails, expires or is denied, so those entries usually name only the target and namespace. Naming the user who created the branch comes with a later Operator release. A Kafka branch's entries name the user of the queue split that created it.
 
 **Messages**
 
