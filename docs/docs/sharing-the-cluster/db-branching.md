@@ -339,9 +339,9 @@ A quota created moments before the branch starts may first answer that its usage
 
 The table does not cover the pods of Jobs that run in the branch's namespace. When the quota refuses one, nothing names the refusal on the branch:
 
-- A [migration](db-branching/migrations.md) Job on a new branch: the branch stays `Pending` until the Job runs or its `ttl_secs` runs out. The CLI times out with "waiting for the branch database pod to become ready".
+- A [migration](db-branching/migrations.md) Job on a new branch: the branch stays Pending until the Job runs or its TTL runs out. mirrord `3.295.0` or newer times out with ``branch database `<id>` is not ready: waiting for the branch database pod to become ready``, and older CLIs with no reason.
 - A migration Job on a reused branch: the branch stays `Ready`, and the session that changed its migrations fails at its timeout.
-- The copy Job of a generic branch: the branch waits until `copyDeadlineSecs` (an hour by default) and then fails with "copy job did not finish".
+- The copy Job of a generic branch: the session fails at its `creation_timeout_secs`. The branch keeps its pod and its place in the quota until `copyDeadlineSecs` (an hour by default), then fails with "copy job did not finish".
 
 The Job's events hold the refusal: `kubectl describe job <job> -n <namespace>`.
 
