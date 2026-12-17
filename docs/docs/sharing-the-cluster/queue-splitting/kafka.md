@@ -557,7 +557,7 @@ Then list the addresses on the broker's cluster:
 kubectl get mirrordclusterkafkabranches -o custom-columns=NAME:.metadata.name,KEY:.spec.sessionKey,EXTERNAL:.status.externalBootstrapServers
 ```
 
-The address is there while the branch is ready and its Service is in place, which for a load balancer means it has an address. The DNS name and the network path are yours to provide. The address is empty while the broker starts or restarts, and whenever the branch's message says why its Service isn't in place.
+The address is there while the branch is ready and its Service is in place, which for a load balancer means it has an address. The DNS name and the network path are yours to provide. The address is empty while the broker starts, restarts or has failed, and whenever the branch's message says why its Service isn't in place.
 
 Kubernetes deletes the branch and its broker once no mirrord session uses it, and a client outside the cluster doesn't keep it alive. A later session with the same key gets a new broker under the same name, so with `{name}` in `advertisedHost` the address stays the same.
 
