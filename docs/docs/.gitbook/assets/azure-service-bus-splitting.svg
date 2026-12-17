@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" width="1200" height="600" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">Azure Service Bus topic splitting flow</title>
   <desc id="d">Pass 1, intake: the producer publishes messages with no routing marker to test-topic. The temporary ingest subscription mirrord-ingest-* has the rule route IS NULL, so it captures the raw messages. The mirrord forwarder in the operator reads them and applies the filter, a header regex plus jq over the body. It stamps mirrord_route on each message: matched messages get route = the session id, and unmatched messages get route = main. The forwarder re-publishes each message to the same topic. Pass 2, delivery: the session subscription mirrord-s-* has the rule route = the session id and delivers matched messages to the developer running mirrord exec. The app subscription test-sub has the rule route = main and delivers unmatched messages to the deployed app, which is unchanged and not restarted.</desc>
   <defs>
@@ -37,7 +37,7 @@
       <path d="M2 3 L14 11.5 L26 3" fill="none" stroke="#232141" stroke-width="2" stroke-linejoin="round"/>
     </symbol>
   </defs>
-  <rect x="0" y="0" width="1200" height="600" fill="#ffffff"/>
+  <rect x="0" y="0" width="1200" height="640" fill="#ffffff"/>
 
   <!-- Pass 1: intake -->
   <text x="20" y="32" font-size="15" font-weight="700" fill="#4a44b8" text-anchor="start">Pass 1: intake (capture raw messages)</text>
@@ -83,46 +83,46 @@
   <text x="1039" y="284" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">unmatched → route=main</text>
 
   <!-- Re-publish to the same topic -->
-  <polyline points="1039,300 1039,334 351,334 351,416" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <polyline points="1039,300 1039,334 351,334 351,436" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
   <text x="695" y="324" font-size="12.5" fill="#4a44b8" text-anchor="middle">re-publish to the same topic</text>
 
   <!-- Pass 2: delivery -->
-  <text x="20" y="392" font-size="15" font-weight="700" fill="#4a44b8" text-anchor="start">Pass 2: delivery (route tagged copies)</text>
-  <rect x="266" y="420" width="170" height="80" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="351" y="456" font-size="15" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">test-topic</text>
-  <text x="351" y="476" font-size="12.5" fill="#333344" text-anchor="middle">topic, pass 2: fan-out</text>
+  <text x="20" y="412" font-size="15" font-weight="700" fill="#4a44b8" text-anchor="start">Pass 2: delivery (route tagged copies)</text>
+  <rect x="266" y="440" width="170" height="100" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="351" y="476" font-size="15" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">test-topic</text>
+  <text x="351" y="516" font-size="12.5" fill="#333344" text-anchor="middle">topic, pass 2: fan-out</text>
 
   <!-- Matched copies: session subscription to the developer -->
-  <polyline points="436,445 470,445 470,410 596,410" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <text x="530" y="396" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#4a44b8" text-anchor="middle">route = &lt;id&gt;</text>
-  <rect x="600" y="370" width="230" height="80" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
-  <text x="715" y="397" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Session subscription</text>
-  <text x="715" y="417" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">mirrord-s-*</text>
-  <text x="715" y="435" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">rule: route = &lt;id&gt;</text>
-  <line x1="830" y1="410" x2="956" y2="410" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <text x="889" y="396" font-size="12.5" fill="#4a44b8" text-anchor="middle">matched messages</text>
-  <rect x="960" y="370" width="216" height="80" rx="10" fill="#232141"/><rect x="968" y="378" width="200" height="64" rx="4" fill="#756DF3"/>
-  <path d="M960 450 H1176 L1192 464 H944 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="970" y1="455" x2="1166" y2="455" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="1052" y="458.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="940" y="464" width="256" height="5" rx="2.5" fill="#232141"/>
-  <use href="#mirrord" x="976.0" y="384.0" width="29.2" height="52.0"/>
-  <text x="1081" y="406" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Developer</text>
-  <text x="1081" y="426" font-size="12.5" fill="#ffffff" text-anchor="middle">mirrord exec</text>
+  <polyline points="436,465 470,465 470,430 596,430" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <text x="530" y="416" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#4a44b8" text-anchor="middle">route = &lt;id&gt;</text>
+  <rect x="600" y="390" width="230" height="80" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="715" y="417" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Session subscription</text>
+  <text x="715" y="437" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">mirrord-s-*</text>
+  <text x="715" y="455" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">rule: route = &lt;id&gt;</text>
+  <line x1="830" y1="430" x2="956" y2="430" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <text x="889" y="416" font-size="12.5" fill="#4a44b8" text-anchor="middle">matched messages</text>
+  <rect x="960" y="370" width="216" height="120" rx="10" fill="#232141"/><rect x="968" y="378" width="200" height="104" rx="4" fill="#756DF3"/>
+  <path d="M960 490 H1176 L1192 504 H944 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="970" y1="495" x2="1166" y2="495" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="1052" y="498.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="940" y="504" width="256" height="5" rx="2.5" fill="#232141"/>
+  <use href="#mirrord" x="976" y="401.5" width="32" height="57"/>
+  <text x="1081" y="426" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Developer</text>
+  <text x="1081" y="446" font-size="12.5" fill="#ffffff" text-anchor="middle">mirrord exec</text>
 
   <!-- Unmatched copies: app subscription to the deployed app -->
-  <polyline points="436,475 470,475 470,530 596,530" fill="none" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="530" y="516" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">route = main</text>
-  <rect x="600" y="490" width="230" height="80" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="715" y="517" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">App subscription</text>
-  <text x="715" y="537" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">test-sub</text>
-  <text x="715" y="555" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">rule: route = 'main'</text>
-  <line x1="830" y1="530" x2="956" y2="530" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="889" y="502" font-size="12.5" fill="#333344" text-anchor="middle">unmatched</text>
-  <text x="889" y="516" font-size="12.5" fill="#333344" text-anchor="middle">(production)</text>
-  <rect x="960" y="490" width="216" height="80" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
-  <text x="1068" y="526" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Deployed app</text>
-  <text x="1068" y="546" font-size="12.5" fill="#333344" text-anchor="middle">unchanged, not restarted</text>
+  <polyline points="436,515 470,515 470,570 596,570" fill="none" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="530" y="556" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">route = main</text>
+  <rect x="600" y="530" width="230" height="80" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="715" y="557" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">App subscription</text>
+  <text x="715" y="577" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">test-sub</text>
+  <text x="715" y="595" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#333344" text-anchor="middle">rule: route = 'main'</text>
+  <line x1="830" y1="570" x2="956" y2="570" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="889" y="542" font-size="12.5" fill="#333344" text-anchor="middle">unmatched</text>
+  <text x="889" y="556" font-size="12.5" fill="#333344" text-anchor="middle">(production)</text>
+  <rect x="960" y="530" width="216" height="80" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
+  <text x="1068" y="566" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Deployed app</text>
+  <text x="1068" y="586" font-size="12.5" fill="#333344" text-anchor="middle">unchanged, not restarted</text>
   <!-- Messages -->
   <use href="#envelope" x="202" y="80" width="28" height="20"/>
   <!-- Kubernetes logos: what runs in the cluster -->
   <use href="#k8s" x="1158" y="112" width="36" height="36"/>
-  <use href="#k8s" x="1158" y="552" width="36" height="36"/>
+  <use href="#k8s" x="1158" y="592" width="36" height="36"/>
 </svg>

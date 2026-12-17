@@ -590,7 +590,7 @@
         },
         "jaq_time_limit": {
           "title": "agent.jaq_time_limit {#agent-jaq_time_limit}",
-          "description": "Time limit for running jaq queries, in milliseconds. Defaults to 500ms.",
+          "description": "How long, in seconds, the agent spends on a `header_jq` HTTP filter for one request, all\nits headers together, before it stops the filter and treats the request as not matching.\nDefaults to 1.\n\nRegardless of this limit, a filter is stopped once it has used 250 milliseconds of CPU\ntime on one header.",
           "type": [
             "integer",
             "null"
@@ -3586,7 +3586,7 @@
         },
         "split_queues": {
           "title": "feature.split_queues {#feature-split_queues}",
-          "description": "Define filters to split queues by, and make your local application consume only messages\nthat match those filters.\nIf you don't specify any filter for a queue that is however declared in the\n`MirrordWorkloadQueueRegistry` of the target you're using, a match-nothing filter\nwill be used, and your local application will not receive any messages from that queue.",
+          "description": "Define filters to split queues by, and make your local application consume only messages\nthat match those filters.\nAn entry without a filter of its own receives the messages carrying the session's `key`,\nfound with the `keyJqFilter` of its `MirrordSplitConfig` queue entry. When there is no\n`keyJqFilter`, as with the legacy `MirrordWorkloadQueueRegistry` and\n`MirrordKafkaTopicsConsumer`, your local application receives nothing from that queue, and\nwith mirrord operator 3.246.0 or later, mirrord warns about it at session start.",
           "anyOf": [
             {
               "$ref": "#/$defs/SplitQueuesConfig"
@@ -3820,7 +3820,7 @@
         },
         "header_filter_jq": {
           "title": "feature.network.incoming.http_filter.header_filter_jq {#feature-network-incoming-http-header-filter-jq}",
-          "description": "Supports jq expressions, matches when the expression returns\n`true`. The expression is evaluated on each present header in\nthe request, in `HeaderKey: HeaderValue` format.",
+          "description": "Supports jq expressions, matches when the expression returns\n`true`. The expression is evaluated on each present header in\nthe request, in `HeaderKey: HeaderValue` format.\n\nFrom mirrord 3.299.0, an expression can be at most 4 KiB. The agent refuses a longer one\nwhen the application listens on the port, and ends the session with an error.",
           "type": [
             "string",
             "null"
@@ -4209,7 +4209,7 @@
         },
         {
           "title": "feature.network.incoming.inner_filter.header_filter_jq",
-          "description": "##### {#feature-network-incoming-inner-header-filter-jq}\n\nSupports jq expressions, matches when the expression returns\n`true`. The expression is evaluated on each present header in\nthe request, in `HeaderKey: HeaderValue` format.",
+          "description": "##### {#feature-network-incoming-inner-header-filter-jq}\n\nSupports jq expressions, matches when the expression returns\n`true`. The expression is evaluated on each present header in\nthe request, in `HeaderKey: HeaderValue` format.\n\nFrom mirrord 3.299.0, an expression can be at most 4 KiB. The agent refuses a longer one\nwhen the application listens on the port, and ends the session with an error.",
           "type": "object",
           "properties": {
             "query": {
@@ -5976,7 +5976,7 @@
       ]
     },
     "ServerlessTarget": {
-      "description": "Targets a serverless remote workload, i.e. an application running outside Kubernetes with a\n`mirrord-agent` companion in each replica, reached through sessions-manager.\n\n- `serverless/{service-name}[/container/{replica-id}]`;\n\nThe environment part of the sessions-manager service scope is not part of the target; it is\ntaken from `target.namespace`, defaulting to `default`.\n\nThe `container` field:\n\nRestricts the session to the agent on this replica, as its `ReplicaId` (the agent's\n`MIRRORD_REMOTE_SERVICE_REPLICA`, which defaults to the hosting platform's replica id such as\nthe ECS task ARN, and then to the container hostname). When unset, sessions-manager offers the\neligible agent with the lowest replica id.",
+      "description": "Targets a serverless remote workload, i.e. an application running outside Kubernetes with a\n`mirrord-agent` companion in each replica, reached through sessions-manager.\n\n- `serverless/{service-name}[/container/{replica-id}]`;\n\nThe environment part of the sessions-manager service scope is not part of the target; it is\ntaken from `target.namespace`, defaulting to `default`.\n\nThe `container` field:\n\nRestricts the session to the agent on this replica, as its `ReplicaId` (the agent's\n`MIRRORD_REMOTE_SERVICE_REPLICA`, which defaults to the hosting platform's replica id such as\nthe ECS task ARN, and then to the container hostname). When unset, the session covers every\nreplica of the service, including replicas that register later. With an operator before\n3.244.0, or with the operator's Helm value `operator.sessionsManagerMultiReplicaRouting:\nfalse`, it is paired with the eligible agent with the lowest replica id instead.",
       "type": "object",
       "properties": {
         "container": {
@@ -6567,7 +6567,7 @@
           "type": "object",
           "properties": {
             "jq_filter": {
-              "description": "Selects the task of a serverless target with a jq program run on\n`{\"tags\": {\"<name>\": \"<value>\", ...}}`, the tags of its AWS Batch job. The task matches\nwhen the program outputs `true`. Needs `operator: true`.",
+              "description": "Selects the tasks of a serverless target with a jq program run on\n`{\"tags\": {\"<name>\": \"<value>\", ...}}`, the tags of each task's AWS Batch job. A task\nmatches when the program outputs `true`. Needs `operator: true`.",
               "type": [
                 "string",
                 "null"
@@ -6595,7 +6595,7 @@
               ]
             },
             "tag_filter": {
-              "description": "Selects the task of a serverless target by the tags of its AWS Batch job: a mapping of\ntag names to regexes, all of which the task's tags must match. Needs `operator: true`.",
+              "description": "Selects the tasks of a serverless target by the tags of their AWS Batch jobs: a mapping\nof tag names to regexes, all of which a task's tags must match. Needs `operator: true`.",
               "type": [
                 "object",
                 "null"
