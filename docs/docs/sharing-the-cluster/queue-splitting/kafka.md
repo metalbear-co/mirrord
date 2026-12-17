@@ -341,7 +341,7 @@ The operator forwards messages with an idempotent producer, which keeps each par
 ```
 
 {% hint style="info" %}
-The operator produces idempotently from operator `3.246.0`.
+With the default `librdkafka` client, the operator produces idempotently from mirrord operator `3.247.0` or later. The Java client (`mirrord.client_implementation: java`) already produced idempotently in earlier operators, as its Kafka client turns idempotence on by default.
 {% endhint %}
 
 ### Kafka Branching
