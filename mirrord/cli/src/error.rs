@@ -1193,13 +1193,23 @@ pub(crate) enum CliError {
     #[diagnostic(help("{GENERAL_BUG}"))]
     PreviewWatchFailed(String),
 
-    #[error("Preview environment creation timed out{}", format_preview_logs(logs))]
+    #[error(
+        "Preview environment creation timed out{}{}",
+        not_ready
+            .as_deref()
+            .map(|reason| format!(": the preview is not ready: {reason}"))
+            .unwrap_or_default(),
+        format_preview_logs(logs)
+    )]
     #[diagnostic(help(
         "The preview pod did not become ready within the configured timeout. \
         You can increase the timeout with `feature.preview.creation_timeout_secs` in your config file. \
         Check the operator logs for more details.{GENERAL_HELP}"
     ))]
     PreviewTimeout {
+        /// What the operator last said the preview waits for: the message of the session's
+        /// `Ready` condition while it is `False`, such as a ResourceQuota's refusal.
+        not_ready: Option<String>,
         /// Output of the preview's pods as of the moment the CLI gave up.
         logs: Vec<PreviewPodLogs>,
     },
