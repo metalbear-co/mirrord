@@ -470,6 +470,57 @@ operator:
 The broker's default security context, `brokerPod.podSecurityContext` and `brokerPod.securityContext` require operator and Helm chart `3.240.0` or later.
 {% endhint %}
 
+#### Reaching the broker from another cluster
+
+A client outside the cluster, for example an app in another cluster that reaches this one over a VPN, usually can't resolve the broker's in-cluster address. Set `externalListener` to give every new broker a second listener behind its own Service, `<branch name>-external`, in the operator's namespace, advertised at a host you pick:
+
+```yaml
+operator:
+  kafkaBranchConfig:
+    externalListener:
+      # Port of the listener on the broker, on the Service, and in the advertised address
+      # (default: 9094).
+      port: 9094
+      # Required. Host the broker advertises on this listener, without a port: a DNS name that
+      # resolves to the Service from where the clients run, or an IP address. `{name}` is
+      # replaced with the branch's name, which stays the same for a session key.
+      advertisedHost: "{name}.kafka.example.internal"
+      service:
+        # `LoadBalancer` (default) or `ClusterIP`.
+        type: LoadBalancer
+        # `{name}` in an annotation value is replaced with the branch's name too.
+        annotations:
+          networking.gke.io/load-balancer-type: "Internal"
+          external-dns.alpha.kubernetes.io/hostname: "{name}.kafka.example.internal"
+        # Client IP ranges the load balancer accepts, where your cloud supports it. Required for
+        # `LoadBalancer`, refused for `ClusterIP`. `["0.0.0.0/0"]` accepts every IPv4 address.
+        loadBalancerSourceRanges: ["10.0.0.0/8"]
+```
+
+The broker reads its listeners only when it starts, so a host that resolves to the Service from the start, such as the per-branch DNS name above, works best.
+
+The operator doesn't hand this address to sessions. Point the client outside the cluster at the address in the branch's `status.externalBootstrapServers`, for example with `feature.env.override` in the mirrord configuration of a session in the other cluster. List it on the broker's cluster, as a user who can list the cluster-wide `mirrordclusterkafkabranches` resource:
+
+```bash
+kubectl get mirrordclusterkafkabranches -o custom-columns=NAME:.metadata.name,KEY:.spec.sessionKey,EXTERNAL:.status.externalBootstrapServers
+```
+
+The address is there once the branch is ready, and lasts as long as the branch. The operator deletes the branch and its broker once no mirrord session uses it. A client outside the cluster doesn't keep it alive. A later session with the same key gets a new broker under the same name, so with `{name}` in `advertisedHost` the address stays the same.
+
+Keep in mind:
+
+* The listener accepts plaintext connections without authentication, like the in-cluster one, so keep the Service internal, for example with your cloud's annotations for an internal load balancer.
+* Sessions in the broker's own cluster keep using the in-cluster address.
+* The operator reads `externalListener` when it starts, so restart the operator after changing it. Changed `service` settings reach the Services of running brokers too.
+* A changed `port` or `advertisedHost` reaches only brokers started after the restart. A broker started before the operator had `externalListener` keeps only its in-cluster listener.
+* Removing `externalListener` and restarting the operator removes every branch's external Service.
+* An `externalListener` the operator can't use stops the operator once it becomes the leader, and its log names the setting to fix. Port 9092 or 9093 is one, and so is a `LoadBalancer` without `loadBalancerSourceRanges`.
+* When the API server refuses the external Service, for example a range without a mask, the branch fails with a message that quotes the refusal. Sessions that need the branch fail with that message once their wait for the broker ends.
+
+{% hint style="info" %}
+`externalListener` requires operator and Helm chart `3.247.0` or later.
+{% endhint %}
+
 ## Setting a filter
 
 For the full filter reference (`queue_type`, `message_filter`, `jq_filter`, `payload_protobuf`), see the [overview](../queue-splitting.md#setting-a-filter-for-a-mirrord-run). Kafka uses `queue_type: Kafka` and supports `message_filter` on Kafka headers, `jq_filter` on a JSON representation of the whole record, and `payload_protobuf` for decoding protobuf record values before the jq program runs.
