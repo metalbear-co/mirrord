@@ -172,7 +172,7 @@ pub enum SplitClientMessage {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SplitStatus {
     /// No resource manager is connected for the session's environment. One that restarts comes
-    /// back, so a session that already has its queues ignores it.
+    /// back, so a session that heard from it before keeps waiting.
     NoResourceManager,
     /// The temporary queues are being created, and the service moves to them.
     Moving {

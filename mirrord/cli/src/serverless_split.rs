@@ -242,7 +242,7 @@ async fn watch_until_ready<P: Progress>(
             SplitStatus::Failed { message } => {
                 return Err(ServerlessSplitError::Failed(message.clone()));
             }
-            SplitStatus::NoResourceManager => {
+            SplitStatus::NoResourceManager if last_status.is_none() => {
                 return Err(ServerlessSplitError::NoResourceManager {
                     environment: session.scope.environment.clone(),
                 });
@@ -259,6 +259,10 @@ async fn watch_until_ready<P: Progress>(
                 if let Some(blocked) = blocked {
                     progress.warning(blocked);
                 }
+            }
+            // It answered before, so it only restarts, and goes on with the split then.
+            SplitStatus::NoResourceManager => {
+                progress.info("The queue splitter is restarting. Waiting for it to come back.");
             }
             SplitStatus::Unknown => {}
         }

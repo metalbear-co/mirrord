@@ -180,7 +180,7 @@ The [VS Code](../../installing-mirrord/vscode.md) and [IntelliJ](../../installin
 }
 ```
 
-It's the same session `mirrord up` starts in `split` mode: only requests carrying `baggage: mirrord-session=<YOUR_SESSION_KEY>` reach your local process. For MetalBear Cloud, set `"operator": false`. The [limitations](#limitations) apply the same way: mirrord refuses to start a session that sets `feature.split_queues`, `feature.kafka_branch`, `feature.db_branches` or `feature.copy_target`.
+It's the same session `mirrord up` starts in `split` mode: only requests carrying `baggage: mirrord-session=<YOUR_SESSION_KEY>` reach your local process. For MetalBear Cloud, set `"operator": false`. The [limitations](#limitations) apply the same way: mirrord refuses to start a session that sets `feature.kafka_branch`, `feature.db_branches` or `feature.copy_target`, and can't split queues yet.
 
 ***
 
