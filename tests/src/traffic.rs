@@ -4,34 +4,31 @@ mod steal;
 
 #[cfg(test)]
 mod traffic_tests {
-    use std::{ops::Not, path::PathBuf, time::Duration};
+    use std::{ops::Not, time::Duration};
 
-    use futures::{stream, StreamExt};
-    use futures_util::{stream::TryStreamExt, AsyncBufReadExt};
+    use futures::{StreamExt, stream};
+    use futures_util::{AsyncBufReadExt, stream::TryStreamExt};
     use k8s_openapi::api::core::v1::Pod;
-    use kube::{api::LogParams, Api};
-    use mirrord_test_utils::run_command::run_exec_with_target;
+    use kube::{Api, api::LogParams};
+    use mirrord_test_utils::{node, python, run_command::run_exec_with_target};
     use rstest::*;
 
-    #[cfg(target_os = "windows")]
-    use crate::utils::windows::LegacyConsoleGuard;
     use crate::utils::{
+        CONTAINER_NAME, KubeClient,
         application::GoVersion,
         client::kube_client,
         images::UNIX_SOCKET_SERVER_IMAGE,
         kube_service::KubeService,
         services::{basic_service, hostname_service, udp_logger_service},
-        KubeClient, CONTAINER_NAME,
     };
 
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn remote_dns_enabled_works(#[future] basic_service: KubeService) {
         let service = basic_service.await;
         let node_command = [
-            "node",
-            "node-e2e/remote_dns/test_remote_dns_enabled_works.mjs",
+            node().as_str(),
+            "apps/node-e2e/remote-dns/test-remote-dns-enabled-works/main.mjs",
         ]
         .map(String::from)
         .to_vec();
@@ -48,14 +45,13 @@ mod traffic_tests {
         assert!(res.success());
     }
 
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn remote_dns_lookup_google(#[future] basic_service: KubeService) {
         let service = basic_service.await;
         let node_command = [
-            "node",
-            "node-e2e/remote_dns/test_remote_dns_lookup_google.mjs",
+            node().as_str(),
+            "apps/node-e2e/remote-dns/test-remote-dns-lookup-google/main.mjs",
         ]
         .map(String::from)
         .to_vec();
@@ -75,14 +71,13 @@ mod traffic_tests {
     // TODO: change outgoing TCP tests to use the same setup as in the outgoing UDP test so that
     //       they actually verify that the traffic is intercepted and forwarded (and isn't just
     //       directly sent out from the local application).
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn outgoing_traffic_single_request_enabled(#[future] basic_service: KubeService) {
         let service = basic_service.await;
         let node_command = [
-            "node",
-            "node-e2e/outgoing/test_outgoing_traffic_single_request.mjs",
+            node().as_str(),
+            "apps/node-e2e/outgoing/test-outgoing-traffic-single-request/main.mjs",
         ]
         .map(String::from)
         .to_vec();
@@ -101,7 +96,6 @@ mod traffic_tests {
 
     /// With `MIRRORD_ENABLE_IPV6=false`, opening an IPv6 socket fails with `EAFNOSUPPORT`,
     /// so the request never leaves the app and the process exits with an error.
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[tokio::test]
     #[should_panic]
@@ -110,8 +104,8 @@ mod traffic_tests {
     ) {
         let service = basic_service.await;
         let node_command = [
-            "node",
-            "node-e2e/outgoing/test_outgoing_traffic_single_request_ipv6.mjs",
+            node().as_str(),
+            "apps/node-e2e/outgoing/test-outgoing-traffic-single-request-ipv6/main.mjs",
         ]
         .map(String::from)
         .to_vec();
@@ -131,14 +125,13 @@ mod traffic_tests {
     /// With IPv6 enabled by default on a cluster without an IPv6 route, an app that tries
     /// IPv6 first must still be able to fall back to IPv4 and succeed. Runs on the regular
     /// (IPv4) CI cluster with default config.
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn outgoing_traffic_ipv6_fallback_to_ipv4(#[future] basic_service: KubeService) {
         let service = basic_service.await;
         let node_command = [
-            "node",
-            "node-e2e/outgoing/test_outgoing_traffic_ipv6_fallback_to_ipv4.mjs",
+            node().as_str(),
+            "apps/node-e2e/outgoing/test-outgoing-traffic-ipv6-fallback-to-ipv4/main.mjs",
         ]
         .map(String::from)
         .to_vec();
@@ -155,14 +148,13 @@ mod traffic_tests {
         assert!(res.success());
     }
 
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn outgoing_traffic_single_request_disabled(#[future] basic_service: KubeService) {
         let service = basic_service.await;
         let node_command = [
-            "node",
-            "node-e2e/outgoing/test_outgoing_traffic_single_request.mjs",
+            node().as_str(),
+            "apps/node-e2e/outgoing/test-outgoing-traffic-single-request/main.mjs",
         ]
         .map(String::from)
         .to_vec();
@@ -180,14 +172,13 @@ mod traffic_tests {
         assert!(res.success());
     }
 
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn outgoing_traffic_make_request_after_listen(#[future] basic_service: KubeService) {
         let service = basic_service.await;
         let node_command = [
-            "node",
-            "node-e2e/outgoing/test_outgoing_traffic_make_request_after_listen.mjs",
+            node().as_str(),
+            "apps/node-e2e/outgoing/test-outgoing-traffic-make-request-after-listen/main.mjs",
         ]
         .map(String::from)
         .to_vec();
@@ -206,7 +197,6 @@ mod traffic_tests {
     /// Currently, mirrord only intercepts and forwards outgoing udp traffic if the application
     /// binds a non-0 port and calls `connect`. This test runs with mirrord a node app that does
     /// that and verifies that mirrord intercepts and forwards the outgoing udp message.
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn outgoing_traffic_udp_with_connect(
@@ -232,8 +222,8 @@ mod traffic_tests {
         };
 
         let node_command = [
-            "node",
-            "node-e2e/outgoing/test_outgoing_traffic_udp_client_with_connect.mjs",
+            node().as_str(),
+            "apps/node-e2e/outgoing/test-outgoing-traffic-udp-client-with-connect/main.mjs",
             "31415",
             // Reaching service by only service name is only possible from within the cluster.
             &internal_service.name,
@@ -297,7 +287,6 @@ mod traffic_tests {
 
     /// Very similar to [`outgoing_traffic_udp_with_connect`], but it uses the outgoing traffic
     /// filter to resolve the remote host names.
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn outgoing_traffic_filter_udp_with_connect(
@@ -323,8 +312,8 @@ mod traffic_tests {
         };
 
         let node_command = [
-            "node",
-            "node-e2e/outgoing/test_outgoing_traffic_udp_client_with_connect.mjs",
+            node().as_str(),
+            "apps/node-e2e/outgoing/test-outgoing-traffic-udp-client-with-connect/main.mjs",
             "31415",
             // Reaching service by only service name is only possible from within the cluster.
             &internal_service.name,
@@ -428,7 +417,6 @@ mod traffic_tests {
 
     /// Test that the process does not crash and messages are sent out normally when the
     /// application calls `connect` on a UDP socket with outgoing traffic disabled on mirrord.
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn outgoing_disabled_udp(#[future] basic_service: KubeService) {
@@ -442,8 +430,8 @@ mod traffic_tests {
         let port = socket.local_addr().unwrap().port().to_string();
 
         let node_command = [
-            "node",
-            "node-e2e/outgoing/test_outgoing_traffic_udp_client_with_connect.mjs",
+            node().as_str(),
+            "apps/node-e2e/outgoing/test-outgoing-traffic-udp-client-with-connect/main.mjs",
             &port,
         ]
         .map(String::from)
@@ -459,9 +447,6 @@ mod traffic_tests {
         .await;
 
         // Listen for UDP message directly from application.
-        #[cfg(target_os = "windows")]
-        const BUF_SIZE: usize = 28;
-        #[cfg(not(target_os = "windows"))]
         const BUF_SIZE: usize = 27;
 
         let mut buf = [0; BUF_SIZE];
@@ -472,30 +457,20 @@ mod traffic_tests {
 
         assert_eq!(amt, BUF_SIZE);
 
-        let expected_str = {
-            #[cfg(target_os = "windows")]
-            {
-                "Can I pass the test please?\n"
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                "Can I pass the test please?"
-            }
-        };
+        let expected_str = "Can I pass the test please?";
         assert_eq!(buf.get(..amt).unwrap_or(&[]), expected_str.as_bytes()); // Sure you can.
 
         let res = process.wait().await;
         assert!(res.success());
     }
 
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn go_outgoing_traffic_single_request_enabled(
         #[values(GoVersion::GO_1_25, GoVersion::GO_1_26, GoVersion::GO_1_27)] go_version: GoVersion,
         #[future] basic_service: KubeService,
     ) {
-        let command = vec![format!("go-e2e-outgoing/{go_version}.go_test_app")];
+        let command = vec![format!("apps/go-e2e-outgoing/go-e2e-outgoing.{go_version}")];
         let service = basic_service.await;
         let mut process =
             run_exec_with_target(command, &service.pod_container_target(), None, None, None).await;
@@ -503,14 +478,13 @@ mod traffic_tests {
         assert!(res.success());
     }
 
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn go_dns_lookup(
         #[values(GoVersion::GO_1_25, GoVersion::GO_1_26, GoVersion::GO_1_27)] go_version: GoVersion,
         #[future] basic_service: KubeService,
     ) {
-        let command = vec![format!("go-e2e-dns/{go_version}.go_test_app")];
+        let command = vec![format!("apps/go-e2e-dns/go-e2e-dns.{go_version}")];
         let service = basic_service.await;
         let mut process =
             run_exec_with_target(command, &service.pod_container_target(), None, None, None).await;
@@ -518,14 +492,16 @@ mod traffic_tests {
         assert!(res.success());
     }
 
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn listen_localhost(#[future] basic_service: KubeService) {
         let service = basic_service.await;
-        let node_command = ["node", "node-e2e/listen/test_listen_localhost.mjs"]
-            .map(String::from)
-            .to_vec();
+        let node_command = [
+            node().as_str(),
+            "apps/node-e2e/listen/test-listen-localhost/main.mjs",
+        ]
+        .map(String::from)
+        .to_vec();
         let mut process = run_exec_with_target(
             node_command,
             &service.pod_container_target(),
@@ -538,12 +514,11 @@ mod traffic_tests {
         assert!(res.success());
     }
 
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn gethostname_remote_result(#[future] hostname_service: KubeService) {
         let service = hostname_service.await;
-        let command = ["python3", "-u", "python-e2e/hostname.py"]
+        let command = [python().as_str(), "-u", "apps/python-e2e/hostname/main.py"]
             .map(String::from)
             .to_vec();
         let mut process =
@@ -560,8 +535,6 @@ mod traffic_tests {
     /// 2. Run with mirrord a client application that connects to that socket, sends data, verifies
     /// its echo and panics if anything went wrong
     /// 3. Verify the client app did not panic.
-    #[cfg_attr(target_os = "windows", ignore)]
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn outgoing_unix_stream_pathname(
@@ -570,11 +543,7 @@ mod traffic_tests {
         basic_service: KubeService,
     ) {
         let service = basic_service.await;
-        let app_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../target/debug/rust-unix-socket-client")
-            .to_string_lossy()
-            .to_string();
-        let executable = vec![app_path];
+        let executable = vec!["apps/rust-unix-socket-client/rust-unix-socket-client".to_owned()];
 
         // Tell mirrord to connect remotely to the pathname the deployed app is listening on.
         let env = Some(vec![(
@@ -594,17 +563,12 @@ mod traffic_tests {
     /// Verify that mirrord does not interfere with ignored unix sockets and connecting to a unix
     /// socket that is NOT configured to happen remotely works fine locally (testing the Bypass
     /// case of connections to unix sockets).
-    #[cfg_attr(target_os = "windows", ignore)]
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[tokio::test]
     pub async fn outgoing_bypassed_unix_stream_pathname(#[future] basic_service: KubeService) {
         let service = basic_service.await;
-        let app_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../target/debug/rust-bypassed-unix-socket")
-            .to_string_lossy()
-            .to_string();
-        let executable = vec![app_path];
+        let executable =
+            vec!["apps/rust-bypassed-unix-socket/rust-bypassed-unix-socket".to_owned()];
 
         let mut process = run_exec_with_target(
             executable,
@@ -632,7 +596,6 @@ mod traffic_tests {
     ///
     /// We take the first 10 live servers and pass them to the app.
     /// If we don't have at least 10, we fail.
-    #[cfg_attr(not(any(feature = "ephemeral", feature = "job")), ignore)]
     #[rstest]
     #[case::outgoing_enabled(true)]
     #[case::outgoing_disabled(false)]
@@ -707,8 +670,8 @@ mod traffic_tests {
 
         let service = basic_service.await;
         let node_command = [
-            "node",
-            "node-e2e/outgoing/test_outgoing_traffic_many_requests.mjs",
+            node().as_str(),
+            "apps/node-e2e/outgoing/test-outgoing-traffic-many-requests/main.mjs",
         ]
         .map(String::from)
         .to_vec();
@@ -735,101 +698,5 @@ mod traffic_tests {
             )
         }
         process.assert_no_error_in_stderr().await;
-    }
-
-    /// Test that npm-based Node.js applications work with mirrord (tests Windows non-.exe
-    /// execution). This primarily tests outgoing traffic functionality with npm as a non-.exe
-    /// binary. Tests both regular Windows execution and legacy console scenarios (enforced via
-    /// ForceV2 registry toggle) for older Windows machines support.
-    #[cfg(target_os = "windows")]
-    #[rstest]
-    #[case::regular(false)]
-    #[case::legacy_console(true)]
-    #[tokio::test]
-    async fn outgoing_traffic_npm_node(
-        #[case] use_legacy_console: bool,
-        #[future] basic_service: KubeService,
-    ) {
-        let service = basic_service.await;
-
-        let _ = if use_legacy_console {
-            Some(
-                LegacyConsoleGuard::enable()
-                    .expect("failed to enable Windows legacy console mode for test"),
-            )
-        } else {
-            None
-        };
-
-        let npm_command = {
-            let mut args = vec![];
-            if use_legacy_console {
-                // Legacy console scenario for older machines support. Enabling legacy console
-                // mode (ForceV2=0) adjusts the console host to the legacy implementation.
-                args.extend(["cmd.exe", "/c"]);
-            }
-            args.extend(["npm", "--prefix", "node-e2e", "run", "test-outgoing"]);
-            args.into_iter().map(String::from).collect::<Vec<String>>()
-        };
-
-        let mut process = run_exec_with_target(
-            npm_command,
-            &service.pod_container_target(),
-            Some(&service.namespace),
-            None,
-            None,
-        )
-        .await;
-
-        let res = process.wait().await;
-        assert!(res.success(), "npm process should exit with success");
-
-        // Get the combined stdout for validation
-        let stdout = process.get_stdout().await;
-
-        // Verify npm package info is displayed
-        assert!(
-            stdout.contains("mirrord-node-e2e-test@"),
-            "Expected npm package info"
-        );
-        assert!(stdout.contains("test-outgoing"), "Expected npm script name");
-
-        // Verify that npm executed the script (not direct node execution)
-        assert!(
-            stdout.contains("> node test_outgoing_traffic_npm.mjs"),
-            "Expected npm to execute the script, showing npm's command output"
-        );
-
-        // Verify the test script started properly
-        assert!(
-            stdout.contains(">> npm-based outgoing traffic test"),
-            "Expected test script startup message"
-        );
-
-        // Verify successful HTTP connection
-        assert!(
-            stdout.contains(">> statusCode: 200"),
-            "Expected successful HTTP response from rust-lang.org"
-        );
-
-        // Verify data was received from the outgoing request
-        assert!(
-            stdout.contains(">> received data chunk of size"),
-            "Expected to receive HTTP response data chunks"
-        );
-
-        // Verify successful completion
-        assert!(
-            stdout.contains(">> npm outgoing test completed successfully"),
-            "Expected successful test completion message"
-        );
-
-        // Verify multiple data chunks were received (indicating a real HTTP response)
-        let chunk_count = stdout.matches(">> received data chunk of size").count();
-        assert!(
-            chunk_count >= 5,
-            "Expected multiple data chunks (got {}), indicating real HTTP traffic",
-            chunk_count
-        );
     }
 }

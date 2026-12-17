@@ -21,9 +21,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use strum_macros::{EnumDiscriminants, EnumIter};
 
-#[cfg(feature = "client")]
 use crate::client::error::OperatorApiError;
-#[cfg(feature = "client")]
 use crate::types::{PaidFeatureGate, RequiredPlan};
 use crate::{
     crd::{copy_target::CopyTargetCrd, kafka::MirrordKafkaEphemeralTopicSpec},
@@ -334,7 +332,6 @@ impl MirrordOperatorSpec {
     /// only a Free plan license withholds it, so `require_feature` reports it as unlicensed when
     /// it isn't advertised. Operators from 3.227.0 send a license gate for it instead, which
     /// `require_feature` checks first.
-    #[cfg(feature = "client")]
     const LABEL_TARGETING_MIN_OPERATOR_VERSION: Version = Version::new(3, 192, 0);
 
     /// Checks license gates before advertised support, so a license denial takes precedence over
@@ -346,7 +343,6 @@ impl MirrordOperatorSpec {
     /// Free plan, and operators before 3.227.0 send no gate that says so. When such an operator
     /// neither gates nor advertises label targeting, the user gets the license error with its
     /// billing link rather than advice to upgrade an operator that already supports it.
-    #[cfg(feature = "client")]
     pub fn require_feature(&self, feature: NewOperatorFeature) -> Result<(), OperatorApiError> {
         let required_plan = if let Some(gated) = self
             .gated_features
@@ -647,6 +643,17 @@ pub struct Session {
     /// view of the session, such as [`MirrordOperatorStatus::sessions`] and the `sessions` list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share: Option<SessionShare>,
+    /// Why the operator couldn't start this session's agents or connect to them: the latest
+    /// error since the last time an agent loaded for the session. Each failure replaces the one
+    /// before, because the latest failure is the one that still keeps the session from starting.
+    /// Absent once an agent loads.
+    ///
+    /// Only a `get` of one session by its owner carries it, because the error can name cluster
+    /// objects and policies. The operator leaves it out of every other view of the session, such
+    /// as [`MirrordOperatorStatus::sessions`] and the `sessions` list. Operators that advertise
+    /// [`NewOperatorFeature::SessionStartupError`] fill it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_error: Option<SessionStartupError>,
     /// How the developer who opened the session proved who they are. Absent from operators that
     /// predate the field and from sessions another operator opened on the developer's behalf.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -698,6 +705,23 @@ pub struct SessionShare {
     /// The port of the target that the link opens. The local application listens on it, or on
     /// the local port that `feature.network.incoming.port_mapping` maps it to.
     pub entry_port: u16,
+}
+
+/// Why the operator couldn't start or connect to an agent for a session, as it serves it to the
+/// session's owner in [`Session::startup_error`].
+///
+/// The operator retries a failed agent without telling the client, and the client's handshake
+/// waits for an agent without a reason, so the session's owner reads it from the session
+/// instead, while it waits.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStartupError {
+    /// The agent target the error is about, as the operator names it, for example
+    /// `pod/<namespace>/<pod>/<container>`.
+    pub target: String,
+    /// Why one start of that agent, or one connection to it, failed, such as the API server's
+    /// reason for denying the agent pod.
+    pub message: String,
 }
 
 /// Resource used to access the operator's session management routes.
@@ -936,6 +960,11 @@ pub enum NewOperatorFeature {
     /// multi-cluster primary can wait for this cluster to report a child session ready instead of
     /// assuming it is ready the moment it was created.
     SessionReadyCondition,
+
+    /// This operator fills [`Session::startup_error`] on a `get` of one session by its owner, so
+    /// the CLI reads it while its handshake waits for an agent. An older operator never fills it,
+    /// so the CLI doesn't read it there.
+    SessionStartupError,
 
     /// This operator can perform queue splitting on NATS JetStream consumers
     NatsQueueSplitting,
@@ -1265,6 +1294,7 @@ impl NewOperatorFeature {
             | Self::ConnectParamsInHeader
             | Self::DiagnosticPing
             | Self::SessionReadyCondition
+            | Self::SessionStartupError
             | Self::SubscribeEventOptions
             | Self::KeylessCi
             | Self::LicenseGateReporting
@@ -1340,6 +1370,7 @@ impl Display for NewOperatorFeature {
                 "generic db branch profile defaults"
             }
             NewOperatorFeature::SessionReadyCondition => "session readiness reporting",
+            NewOperatorFeature::SessionStartupError => "session start-up error reporting",
             NewOperatorFeature::NatsQueueSplitting => "NATS queue splitting",
             NewOperatorFeature::NatsPubSubQueueSplitting => "NATS pub/sub queue splitting",
             NewOperatorFeature::ProfileRoutes => "mirrord profiles served by the operator API",
@@ -1533,6 +1564,7 @@ impl NewOperatorFeature {
             | NewOperatorFeature::DbBranchProfiles
             | NewOperatorFeature::DiagnosticPing
             | NewOperatorFeature::SessionReadyCondition
+            | NewOperatorFeature::SessionStartupError
             | NewOperatorFeature::DbBranchConfigMapSource
             | NewOperatorFeature::DbBranchUrlParam
             | NewOperatorFeature::LiquibaseMigrations
@@ -2129,7 +2161,6 @@ mod tests {
     /// preview environments", sending users to upgrade an operator that only needed
     /// `operator.previewEnv=true`. The operator now lists what it switched off, and the client
     /// reports that as disabled; anything not advertised either way still means an upgrade.
-    #[cfg(feature = "client")]
     #[test]
     fn require_feature_tells_disabled_from_unsupported() {
         let spec = spec_without_disabled_features()
@@ -2153,7 +2184,6 @@ mod tests {
 
     /// Older operators never send `disabled_features`; the client must keep reading their spec
     /// and fall back to the unsupported-by-version error.
-    #[cfg(feature = "client")]
     #[test]
     fn missing_disabled_features_means_unsupported() {
         let spec = spec_without_disabled_features();

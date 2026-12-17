@@ -590,7 +590,7 @@
         },
         "jaq_time_limit": {
           "title": "agent.jaq_time_limit {#agent-jaq_time_limit}",
-          "description": "Time limit for running jaq queries, in milliseconds. Defaults to 500ms.",
+          "description": "How long, in seconds, the agent spends on a `header_jq` HTTP filter for one request, all\nits headers together, before it stops the filter and treats the request as not matching.\nDefaults to 1.\n\nRegardless of this limit, a filter is stopped once it has used 250 milliseconds of CPU\ntime on one header.",
           "type": [
             "integer",
             "null"
@@ -3586,7 +3586,7 @@
         },
         "split_queues": {
           "title": "feature.split_queues {#feature-split_queues}",
-          "description": "Define filters to split queues by, and make your local application consume only messages\nthat match those filters.\nIf you don't specify any filter for a queue that is however declared in the\n`MirrordWorkloadQueueRegistry` of the target you're using, a match-nothing filter\nwill be used, and your local application will not receive any messages from that queue.",
+          "description": "Define filters to split queues by, and make your local application consume only messages\nthat match those filters.\nAn entry without a filter of its own receives the messages carrying the session's `key`,\nfound with the `keyJqFilter` of its `MirrordSplitConfig` queue entry. When there is no\n`keyJqFilter`, as with the legacy `MirrordWorkloadQueueRegistry` and\n`MirrordKafkaTopicsConsumer`, your local application receives nothing from that queue, and\nwith mirrord operator 3.246.0 or later, mirrord warns about it at session start.",
           "anyOf": [
             {
               "$ref": "#/$defs/SplitQueuesConfig"
@@ -3820,7 +3820,7 @@
         },
         "header_filter_jq": {
           "title": "feature.network.incoming.http_filter.header_filter_jq {#feature-network-incoming-http-header-filter-jq}",
-          "description": "Supports jq expressions, matches when the expression returns\n`true`. The expression is evaluated on each present header in\nthe request, in `HeaderKey: HeaderValue` format.",
+          "description": "Supports jq expressions, matches when the expression returns\n`true`. The expression is evaluated on each present header in\nthe request, in `HeaderKey: HeaderValue` format.\n\nFrom mirrord 3.299.0, an expression can be at most 4 KiB. The agent refuses a longer one\nwhen the application listens on the port, and ends the session with an error.",
           "type": [
             "string",
             "null"
@@ -4209,7 +4209,7 @@
         },
         {
           "title": "feature.network.incoming.inner_filter.header_filter_jq",
-          "description": "##### {#feature-network-incoming-inner-header-filter-jq}\n\nSupports jq expressions, matches when the expression returns\n`true`. The expression is evaluated on each present header in\nthe request, in `HeaderKey: HeaderValue` format.",
+          "description": "##### {#feature-network-incoming-inner-header-filter-jq}\n\nSupports jq expressions, matches when the expression returns\n`true`. The expression is evaluated on each present header in\nthe request, in `HeaderKey: HeaderValue` format.\n\nFrom mirrord 3.299.0, an expression can be at most 4 KiB. The agent refuses a longer one\nwhen the application listens on the port, and ends the session with an error.",
           "type": "object",
           "properties": {
             "query": {

@@ -11,7 +11,6 @@ use bincode::{
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 pub use x509_certificate;
-#[cfg(feature = "client")]
 use x509_certificate::{
     InMemorySigningKeyPair, X509Certificate, X509CertificateBuilder, X509CertificateError, rfc2986,
 };
@@ -47,7 +46,6 @@ impl Credentials {
     }
 
     /// Creates [`rfc2986::CertificationRequest`] for [`Certificate`] generation in the operator.
-    #[cfg(feature = "client")]
     fn certificate_request(
         common_name: &str,
         key_pair: &InMemorySigningKeyPair,
@@ -271,7 +269,6 @@ impl DateValidityExt for rfc5280::Validity {
 }
 
 /// Extenstion of Credentials for functions that accesses Operator
-#[cfg(feature = "client")]
 pub mod client {
     use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
     use kube::{

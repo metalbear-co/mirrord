@@ -19,9 +19,9 @@ use k8s_openapi::api::{
     core::v1::Pod,
 };
 use kube::{
-    api::{DeleteParams, DynamicObject, ListParams, PostParams},
-    discovery::{verbs, Discovery},
     Api, Client, Config, ResourceExt,
+    api::{DeleteParams, DynamicObject, ListParams, PostParams},
+    discovery::{Discovery, verbs},
 };
 use mirrord_command::resolve_tokio_command;
 use mirrord_operator::crd::{MirrordOperatorCrd, OPERATOR_STATUS_NAME};
@@ -30,7 +30,7 @@ use reqwest::StatusCode;
 use rstest::rstest;
 use tempfile::TempDir;
 
-use crate::utils::client::{kube_client, KubeClient};
+use crate::utils::client::{KubeClient, kube_client};
 
 const API_KEY: &str = "mirrord-e2e-tests-invalid-api-key";
 
@@ -126,7 +126,7 @@ async fn release_objects(client: &Client) -> Vec<String> {
                 Ok(list) => list,
                 // Discovery can still list the resources of a CRD that was just deleted.
                 Err(kube::Error::Api(status)) if status.code == StatusCode::NOT_FOUND => {
-                    return Vec::new()
+                    return Vec::new();
                 }
                 Err(error) => panic!("failed to list {}: {error}", resource.plural),
             };

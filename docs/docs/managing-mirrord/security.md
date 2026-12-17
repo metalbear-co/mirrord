@@ -32,7 +32,7 @@ You can also visit our [Trust Center](https://trust.metalbear.com) for an overvi
 
 * mirrord for Teams is completely on-prem. The only data sent to our cloud is license verification and usage metrics (see [details below](#what-data-does-the-mirrord-operator-send-to-metalbear-cloud)), which can be customized or disabled upon request. Usage metrics include developer usernames and session targets when identity sharing is on. It's ticked by default when an admin creates a key at app.metalbear.com, and a key that `mirrord operator install` creates keeps the organization's earlier choice. Your organization can turn it off to keep the metrics anonymized.
 * mirrord does not require root permissions on the user's machine.
-* mirrord for Teams uses Kubernetes RBAC: a developer can only use mirrord on a target if you grant them access to it through the `targets` resource, on top of `get` on the workload. That grant gives them the target's environment variables, including secrets, its files and its traffic. See [What can a developer access through mirrord?](#what-can-a-developer-access-through-mirrord).
+* mirrord for Teams uses Kubernetes RBAC: a developer can only use mirrord on a target if you grant them access to it through the `targets` resource, on top of `get` on the workload. That grant gives them the target's environment variables, including secrets, its files and its traffic. See [What can a developer access through mirrord?](#what-can-a-developer-access-through-mirrord). With an Operator older than `3.245.0`, preview environments are the exception described in [Previews](#previews).
 * Communication between the mirrord client and the mirrord Operator takes place over your existing Kubernetes API. If you’ve configured your cluster to encrypt this communication (as is commonly done), then mirrord for Teams’ client-server communication is encrypted as well.
 * mirrord for Teams defines a new CRD that can be used to limit access and use of mirrord, with plans of more fine-grained permissions in the future.
 * The operator requires permissions to create a pod with the following capabilities in its Kubernetes namespace:
@@ -62,7 +62,7 @@ The Operator runs in the `mirrord` namespace with the `mirrord-operator` Cluster
 
 It has no wildcard rules, and it can't impersonate users or change RBAC. It reads Secrets and ConfigMaps only if you turn on queue splitting or database branching. Other features, such as preview environments, add the permissions they need when you turn them on. For the full list, see the chart's [Operator rules](https://github.com/metalbear-co/charts/blob/main/mirrord-operator/templates/_operator-rules.tpl).
 
-Developers can only use mirrord on targets their own RBAC lets them `get`. See [How do I configure Role Based Access Control for mirrord for Teams?](#how-do-i-configure-role-based-access-control-for-mirrord-for-teams). In [multi-cluster](../using-mirrord/multi-cluster.md#access-control) mode, this check doesn't apply: anyone who can reach the Primary cluster's Operator can target workloads on every connected cluster. Control who can reach it with RBAC on the Primary cluster, and use [policies](../sharing-the-cluster/policies.md) to block specific operations, such as stealing traffic, on particular targets.
+Developers can only use mirrord on targets their own RBAC lets them `get`. See [How do I configure Role Based Access Control for mirrord for Teams?](#how-do-i-configure-role-based-access-control-for-mirrord-for-teams). In [multi-cluster](../using-mirrord/multi-cluster.md#access-control) mode, this check doesn't apply to sessions: anyone who can reach the Primary cluster's Operator can target workloads on every connected cluster. Control who can reach it with RBAC on the Primary cluster, and use [policies](../sharing-the-cluster/policies.md) to block specific operations, such as stealing traffic, on particular targets. Previews are the exception: from Operator `3.245.0`, each workload cluster checks a preview's creator against its own RBAC (see [Previews](#previews)).
 
 ### Limiting the Operator to some namespaces
 
@@ -85,7 +85,7 @@ A developer who can use mirrord on a target gets what the target's process has: 
 
 Grant access through RBAC on the `targets` resource, per namespace or per target with `resourceNames` (see [How do I limit user access to a specific target?](#how-do-i-limit-user-access-to-a-specific-target)).
 
-* In [multi-cluster](../using-mirrord/multi-cluster.md#access-control) mode, the Operator doesn't check `get` on the workload: `targets` access on the Primary cluster decides, and it covers that target on every connected cluster. To block operations on a specific cluster, use policies on that cluster.
+* In [multi-cluster](../using-mirrord/multi-cluster.md#access-control) mode, the Operator doesn't check `get` on the workload for sessions: `targets` access on the Primary cluster decides, and it covers that target on every connected cluster. To block operations on a specific cluster, use policies on that cluster. Previews are the exception: each workload cluster checks a preview's creator against its own RBAC (see [Previews](#previews)).
 * Label targets check `list` on pods instead of `get` on a workload, and a `label` grant covers every label selector in the namespace.
 
 ### Targetless sessions
@@ -97,7 +97,9 @@ A targetless session needs access to the `targetless` target and `get` on the na
 
 ### Previews
 
-The `targets` resource doesn't limit previews: a developer who can create `previewsessions` in a namespace can preview any workload in it, and the per-target roles that the Helm chart creates grant `previewsessions` for the whole namespace. A preview's pods read every ConfigMap and Secret that the workload reads. For a developer logged in through single sign-on, the Operator checks `get` on the workload and on each of those ConfigMaps and Secrets before it creates the pods.
+A preview's pods read every ConfigMap and Secret that the workload reads. From Operator `3.245.0`, the Operator records who created each preview, including one created directly with `kubectl`, and builds it only when that user may start a mirrord session on the target and may `get` each of those ConfigMaps and Secrets. So `targets` limits previews the way it limits sessions, even though the per-target roles that the Helm chart creates grant `previewsessions` for the whole namespace. In multi-cluster mode, each workload cluster that runs the preview checks the creator against its own RBAC. See [Preview environments](sso.md#preview-environments) for the full list.
+
+With an older Operator, `targets` doesn't limit previews: a developer who can create `previewsessions` in a namespace can preview any workload in it, including the Secrets it reads. The Operator checks `get` on the workload and on its ConfigMaps and Secrets only for a developer logged in through single sign-on. Grant `previewsessions` only to users who may read those Secrets, or upgrade.
 
 ### Incoming traffic
 
@@ -278,7 +280,7 @@ With `operator.sessionsManager` enabled, the built-in `mirrord-operator-user`, `
 
 In addition, the Operator verifies each caller's permissions with a Kubernetes `SubjectAccessReview` for the calling user's identity (user, groups and extra fields), and thus only operates on pods or deployments for which the user has `get` permissions. The Operator does not impersonate the user when making this check or when acting on their behalf.
 
-From Operator `3.241.0`, the Operator also serves `branchdatabases` in the `operator.metalbear.co` apiGroup, so developers logged in through [SSO](sso.md) can manage database branches. The Operator checks RBAC on that resource and then acts on the branch with its own account. A role that grants every resource in `operator.metalbear.co` (`resources: ["*"]`) therefore lets its users create, patch and delete database branches without any grant in `dbs.mirrord.metalbear.co`; check custom roles that use `*` in that apiGroup.
+From Operator `3.244.0`, the Operator also serves `branchdatabases` in the `operator.metalbear.co` apiGroup, so developers logged in through [SSO](sso.md) can manage database branches. It serves a request only when RBAC allows the verb on `branchdatabases` in both `operator.metalbear.co` and `dbs.mirrord.metalbear.co`, then acts on the branch with its own account. A custom role needs both rules, as shown in [SSO](sso.md); a role that grants every resource in `operator.metalbear.co` gives no access to branches on its own.
 
 To see the latest definition, we recommend checking our [Helm chart](https://github.com/metalbear-co/charts/blob/main/mirrord-operator/templates/cluster-role.yaml).
 
@@ -331,7 +333,7 @@ When developers target a [workload outside Kubernetes](../using-mirrord/beyond-k
 * Every registration is scoped to the organization its token names, so workloads and developers are only paired within your organization.
 * Each data-plane connection is bound to its session by a single-use credential delivered with the session assignment, so a caller can't attach to another caller's session.
 * Both sides only make outbound HTTPS connections; nothing in your infrastructure accepts inbound connections.
-* The key authenticates your organization, not a specific workload: anyone holding it can register a workload under any of your services and environments. Store it in a secret store, such as AWS Secrets Manager, and rotate it if it leaks.
+* The key authenticates your organization, not a specific workload: anyone holding it can register a workload under any of your services and environments. Store it in a secret store, such as AWS Secrets Manager, and revoke it if it leaks.
 
 For the full setup, see [MetalBear Cloud Sessions-Manager](../using-mirrord/beyond-kubernetes/metalbear-cloud.md).
 

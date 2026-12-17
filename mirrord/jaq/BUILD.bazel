@@ -1,0 +1,21 @@
+load("@crates//mirrord-jaq:data.bzl", "crate_data")
+load("//bazel:compatibility.bzl", "LINUX_ONLY")
+load("//bazel:rust.bzl", "crate_package")
+
+crate = crate_package(crate_data = crate_data())
+
+crate.library()
+
+# The process that the sandbox starts for each worker. Public for the programs that ship it, which
+# have it next to them in their images and in their runfiles for `bazel run`.
+crate.binary(
+    name = "mirrord-jq-worker",
+    target_compatible_with = LINUX_ONLY,
+    visibility = ["//visibility:public"],
+)
+
+crate.unit_tests()
+
+# Each test has the worker binary in its runfiles, as `integration_tests` gives it the package's
+# binaries.
+crate.integration_tests()
