@@ -6,23 +6,30 @@
 //! 1. tells the sessions-manager which queues the application reads and that it waits;
 //! 2. relays the addresses that come back to the bootstrap, which sets them in the application's
 //!    environment;
-//! 3. stays connected for as long as the task runs, saying which addresses the application got.
+//! 3. says which addresses the application got, over a connection that it keeps open, and opens
+//!    again when it breaks, until the task ends.
 //!
-//! The last part is how the resource manager knows that a temporary queue still has a reader, so
-//! it never deletes a queue under a running application.
+//! The last part is how the resource manager knows which tasks still read a temporary queue.
 //!
 //! An application that gets no answer in time starts with the queues of its task definition. It
-//! then takes messages a developer's filter would have matched, until the resource manager sees
-//! what it reads and restarts the service.
+//! then takes messages a developer's filter would have matched, which the resource manager sees
+//! from what the companion says, and answers with a restart of the service.
 
-use std::{collections::BTreeMap, convert::Infallible, path::PathBuf, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    ffi::OsStr,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use mirrord_remote_layer_protocol::{
     QUEUE_GATE_MARGIN, QUEUE_GATE_SOCKET_ENV, QUEUE_GATE_TIMEOUT, QueueGateAck, QueueGateMessage,
 };
 use mirrord_sessions_manager_client::{
-    AppAddresses, AppQueue, AppQueuesSocket, AppReplica, DirectTransport, QueueDeclaration,
-    ReplicaId, ReplicaState, SPLIT_QUEUES_ENV, ServiceScope, SessionsManagerClientError,
+    AppAddresses, AppPlatform, AppQueue, AppQueuesSocket, AppReplica, DirectTransport,
+    QueueDeclaration, ReplicaId, ReplicaState, SPLIT_QUEUES_ENV, ServiceScope,
+    SessionsManagerClientError,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -34,19 +41,24 @@ use super::replica_id::resolve_app_platform;
 
 /// How long the companion waits before it connects again, the first time and at most.
 const RECONNECT_DELAY: Duration = Duration::from_millis(250);
-const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
+const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(5);
 
-/// The queues the application declares, with the addresses of its task definition. The companion
-/// inherits the application's environment, so it reads them from its own.
+/// How long the companion waits after a refusal that trying again soon won't change, such as from
+/// a sessions-manager that is too old. It may be upgraded while the task runs.
+const REFUSED_RECONNECT_DELAY: Duration = Duration::from_secs(5 * 60);
+
+/// The queue addresses the application was started with in place of those of its task definition,
+/// by environment variable. Empty until it started. A session reads its environment with these, so
+/// that a local application reads the queue that the deployed one does.
+pub(crate) type StartedWith = Arc<OnceLock<HashMap<String, String>>>;
+
+/// The queues of `declaration`, the value of [`SPLIT_QUEUES_ENV`], with the addresses of the task
+/// definition. The companion inherits the application's environment, so it reads them from its own.
 ///
-/// Empty when the variable is unset or can't be used, which is logged. The application then runs
-/// as it would without queue splitting.
-fn declared_queues() -> Vec<AppQueue> {
-    let Some(declarations) = std::env::var_os(SPLIT_QUEUES_ENV) else {
-        return Vec::new();
-    };
+/// Leaves out what can't be used, and logs why.
+fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
     let declarations =
-        match serde_json::from_str::<Vec<QueueDeclaration>>(&declarations.to_string_lossy()) {
+        match serde_json::from_str::<Vec<QueueDeclaration>>(&declaration.to_string_lossy()) {
             Ok(declarations) => declarations,
             Err(error) => {
                 tracing::error!(
@@ -58,22 +70,38 @@ fn declared_queues() -> Vec<AppQueue> {
             }
         };
 
+    let mut seen = HashSet::new();
+    let repeated = declarations
+        .iter()
+        .filter(|declaration| !seen.insert(&declaration.id))
+        .map(|declaration| declaration.id.clone())
+        .collect::<HashSet<_>>();
+
     declarations
         .into_iter()
-        .filter_map(|declaration| match std::env::var(&declaration.env) {
-            Ok(address) => Some(AppQueue {
-                declaration,
-                address,
-            }),
-            Err(error) => {
+        .filter_map(|declaration| {
+            if repeated.contains(&declaration.id) {
                 tracing::error!(
-                    %error,
                     queue = declaration.id,
                     variable = declaration.env,
-                    "{SPLIT_QUEUES_ENV} names a variable that this task doesn't have, so the \
-                     queue can't be split"
+                    "{SPLIT_QUEUES_ENV} names two queues with one id, so neither can be split"
                 );
-                None
+                return None;
+            }
+            match std::env::var(&declaration.env) {
+                Ok(address) if !address.is_empty() => Some(AppQueue {
+                    declaration,
+                    address,
+                }),
+                _ => {
+                    tracing::error!(
+                        queue = declaration.id,
+                        variable = declaration.env,
+                        "{SPLIT_QUEUES_ENV} names a variable that this task doesn't have, or that \
+                         is empty, so the queue can't be split"
+                    );
+                    None
+                }
             }
         })
         .collect()
@@ -153,8 +181,8 @@ impl QueueGate {
         }
     }
 
-    /// Writes `lines`, and waits until the bootstrap confirms them or closes the socket, which it
-    /// does before it starts the application without them.
+    /// Writes `lines`, and waits until the bootstrap confirms them. It closes the socket instead
+    /// when it starts the application without them.
     async fn exchange(&mut self, lines: &str) -> std::io::Result<bool> {
         self.socket.write_all(lines.as_bytes()).await?;
         let mut answers = BufReader::new(&mut self.socket).lines();
@@ -167,38 +195,37 @@ impl QueueGate {
     }
 }
 
-/// Reports the application's queues for as long as the task runs, and starts the application with
-/// the addresses the sessions-manager answers.
+/// Starts the application with the addresses the sessions-manager answers, and reports what it
+/// reads until the task ends.
 ///
-/// `transport` is [`None`] for the sessions-manager the operator hosts, which splits no queues of
-/// serverless services.
+/// `declaration` is the value of [`SPLIT_QUEUES_ENV`]. `transport` is [`None`] for the
+/// sessions-manager the operator hosts, which splits no queues of serverless services.
 pub(crate) async fn run(
     scope: ServiceScope,
     replica_id: ReplicaId,
+    declaration: &OsStr,
     transport: Option<DirectTransport>,
+    started_with: StartedWith,
 ) {
-    // Connected first, since the bootstrap waits for this connection and counts from it.
+    // Connected first, since the bootstrap waits for this connection.
     let gate = QueueGate::connect().await;
-    let queues = declared_queues();
-    let Some(transport) = transport.filter(|_| !queues.is_empty()) else {
+    let Some(transport) = transport else {
         tracing::warn!(
-            "This service's queues can't be split: {SPLIT_QUEUES_ENV} declares no usable queue, or \
-             the sessions-manager is the one the mirrord operator hosts"
+            "The sessions-manager that the mirrord operator hosts can't split the queues of a \
+             serverless service, so {SPLIT_QUEUES_ENV} has no effect"
         );
         if let Some(gate) = gate {
-            gate.start(&queues, BTreeMap::new()).await;
+            gate.start(&[], BTreeMap::new()).await;
         }
         return;
     };
     let mut companion = QueueCompanion {
         replica: AppReplica {
-            platform: resolve_app_platform().await,
-            queues,
-            state: match gate {
-                Some(_) => ReplicaState::Waiting,
-                None => ReplicaState::Started {
-                    addresses: BTreeMap::new(),
-                },
+            // Looked up with the first connection.
+            platform: AppPlatform::Unknown,
+            queues: declared_queues(declaration),
+            state: ReplicaState::Started {
+                addresses: BTreeMap::new(),
             },
         },
         scope,
@@ -206,19 +233,34 @@ pub(crate) async fn run(
         transport,
     };
 
-    let mut socket = None;
+    let mut answered = None;
     if let Some(gate) = gate {
-        let addresses = match timeout_at(gate.deadline, companion.ask()).await {
-            Ok((answered, answer)) => {
-                socket = Some(answered);
-                answer.addresses
-            }
-            Err(_) => {
-                tracing::warn!(
-                    "Nobody said which queues to read in time, so the application starts with the \
-                     queues of its task definition"
-                );
-                BTreeMap::new()
+        // Without a usable queue there is nothing to ask for. The connection then only tells a
+        // developer that this service has none.
+        let addresses = if companion.replica.queues.is_empty() {
+            BTreeMap::new()
+        } else {
+            companion.replica.state = ReplicaState::Waiting;
+            match timeout_at(gate.deadline, companion.ask()).await {
+                Ok(Ok((socket, answer))) => {
+                    answered = Some(socket);
+                    answer.addresses
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(
+                        %error,
+                        "Failed to ask which queues to read, so the application starts with the \
+                         queues of its task definition"
+                    );
+                    BTreeMap::new()
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        "Nobody said which queues to read in time, so the application starts with \
+                         the queues of its task definition"
+                    );
+                    BTreeMap::new()
+                }
             }
         };
         let addresses = gate.start(&companion.replica.queues, addresses).await;
@@ -226,10 +268,21 @@ pub(crate) async fn run(
             redirected_queues = ?addresses.keys().collect::<Vec<_>>(),
             "Started the application"
         );
+        started_with.get_or_init(|| {
+            companion
+                .replica
+                .queues
+                .iter()
+                .filter_map(|queue| {
+                    let address = addresses.get(&queue.declaration.id)?;
+                    Some((queue.declaration.env.clone(), address.clone()))
+                })
+                .collect()
+        });
         companion.replica.state = ReplicaState::Started { addresses };
     }
 
-    companion.report(socket).await;
+    companion.report(answered).await
 }
 
 struct QueueCompanion {
@@ -241,8 +294,8 @@ struct QueueCompanion {
 
 impl QueueCompanion {
     /// Asks for the addresses of the waiting application, connecting again until they come, so
-    /// the caller bounds the wait.
-    async fn ask(&self) -> (AppQueuesSocket, AppAddresses) {
+    /// the caller bounds the wait. Fails at once when trying again won't help.
+    async fn ask(&mut self) -> Result<(AppQueuesSocket, AppAddresses), SessionsManagerClientError> {
         let mut delay = RECONNECT_DELAY;
         loop {
             let answered = async {
@@ -251,55 +304,77 @@ impl QueueCompanion {
                 Ok::<_, SessionsManagerClientError>((socket, addresses))
             };
             match answered.await {
-                Ok(answered) => return answered,
-                Err(error) => tracing::debug!(%error, "Failed to ask for queue addresses"),
+                Err(error) if error.is_retryable() => {
+                    tracing::debug!(%error, "Failed to ask for queue addresses, trying again");
+                }
+                answered => return answered,
             }
             sleep(delay).await;
             delay = (delay * 2).min(MAX_RECONNECT_DELAY);
         }
     }
 
-    /// Keeps the sessions-manager informed about the started application until the task ends,
-    /// starting on `socket` when it is open.
-    async fn report(&self, mut socket: Option<AppQueuesSocket>) {
-        let mut delay = RECONNECT_DELAY;
-        loop {
-            let connected_at = Instant::now();
-            let Err(error) = self.hold(socket.take()).await;
-            if matches!(error, SessionsManagerClientError::QueueSplitsNotServed) {
-                tracing::warn!(%error, "This service's queues can't be split");
-                return;
-            }
-            if connected_at.elapsed() > MAX_RECONNECT_DELAY {
-                delay = RECONNECT_DELAY;
-            }
-            tracing::debug!(%error, ?delay, "Lost the queue splitting connection, reconnecting");
-            sleep(delay).await;
-            delay = (delay * 2).min(MAX_RECONNECT_DELAY);
-        }
-    }
-
-    /// Says what the started application reads, and stays connected until that fails.
-    async fn hold(
-        &self,
-        socket: Option<AppQueuesSocket>,
-    ) -> Result<Infallible, SessionsManagerClientError> {
-        let mut socket = match socket {
-            Some(mut socket) => {
-                socket.send(&self.replica).await?;
-                socket
-            }
-            None => self.connect().await?,
+    /// Keeps the sessions-manager informed about the started application, over `answered` as long
+    /// as that connection lasts.
+    async fn report(mut self, answered: Option<AppQueuesSocket>) {
+        let mut open = match answered {
+            Some(mut socket) => socket.send(&self.replica).await.ok().map(|()| socket),
+            None => None,
         };
+        let mut delay = RECONNECT_DELAY;
+        let mut failing = false;
         loop {
-            // An answer to the waiting application that crossed with its start changes nothing: a
-            // running application can't get other addresses.
-            socket.recv().await?;
+            let connected = match open.take() {
+                Some(socket) => Ok(socket),
+                None => self.connect().await,
+            };
+            let pause = match connected {
+                Ok(mut socket) => {
+                    failing = false;
+                    let connected_at = Instant::now();
+                    let error = loop {
+                        // An answer to the waiting application that crossed with its start changes
+                        // nothing: a running application can't get other addresses.
+                        if let Err(error) = socket.recv().await {
+                            break error;
+                        }
+                    };
+                    tracing::debug!(%error, "Lost the queue splitting connection, reconnecting");
+                    if connected_at.elapsed() > MAX_RECONNECT_DELAY {
+                        delay = RECONNECT_DELAY;
+                    }
+                    delay
+                }
+                Err(error) => {
+                    let pause = if error.is_retryable() {
+                        delay
+                    } else {
+                        REFUSED_RECONNECT_DELAY
+                    };
+                    // Once for every time the connection is lost, not for every attempt.
+                    if !failing {
+                        tracing::warn!(
+                            %error,
+                            retry_in = ?pause,
+                            "Failed to say which queues this service reads, so they can't be \
+                             split until it works"
+                        );
+                    }
+                    failing = true;
+                    pause
+                }
+            };
+            sleep(pause).await;
+            delay = (delay * 2).min(MAX_RECONNECT_DELAY);
         }
     }
 
     /// Opens a connection and says what the application does.
-    async fn connect(&self) -> Result<AppQueuesSocket, SessionsManagerClientError> {
+    async fn connect(&mut self) -> Result<AppQueuesSocket, SessionsManagerClientError> {
+        // A lookup that failed is tried again with each connection.
+        if self.replica.platform == AppPlatform::Unknown {
+            self.replica.platform = resolve_app_platform().await;
+        }
         let mut socket = self
             .transport
             .app_queues(&self.scope, &self.replica_id)

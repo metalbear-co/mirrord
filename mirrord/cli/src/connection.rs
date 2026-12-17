@@ -510,7 +510,7 @@ pub(crate) struct ConnectData {
 ///
 /// The session still starts, since a sessions-manager run for local development may not
 /// authenticate its callers.
-async fn warn_without_login_token<P: Progress>(
+pub(crate) async fn warn_without_login_token<P: Progress>(
     progress: &P,
     endpoint: &SessionsManagerEndpoint,
 ) -> CliResult<()> {

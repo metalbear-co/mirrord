@@ -129,12 +129,10 @@ pub async fn proxy(
         analytics.get_mut().add("kube_version_minor", minor);
     }
 
-    // Taken over first, since the split ends when nobody holds it for a while after the CLI did.
-    let held_split = HeldSplit::from_env(&config);
-
     // This connection is just to keep the agent alive as long as the client side is running.
     let mut own_agent_conn =
         connect_and_ping(&config, agent_connect_info.clone(), &mut analytics).await?;
+    let held_split = HeldSplit::from_env(&config);
 
     let tls_acceptor = match std::env::var_os(MIRRORD_EXTPROXY_TLS_SETUP_PEM) {
         Some(path) => mirrord_tls_util::SecureChannelSetup::create_acceptor(Path::new(&path))

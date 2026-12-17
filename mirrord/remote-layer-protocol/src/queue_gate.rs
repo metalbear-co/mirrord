@@ -19,8 +19,9 @@ use crate::UnknownGateLine;
 /// for the workload companion. Without it, nothing holds the application.
 pub const QUEUE_GATE_SOCKET_ENV: &str = "MIRRORD_REMOTE_QUEUE_GATE_SOCKET";
 
-/// How long the application waits for its queue addresses, counted by the bootstrap from the
-/// companion's connection. Past it, the application starts with those of its task definition.
+/// How long the application waits for its queue addresses, counted by the bootstrap from when it
+/// takes the companion's connection. Past it, the application starts with those of its task
+/// definition. Before, the bootstrap waits as long at most for the companion to connect.
 pub const QUEUE_GATE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How much earlier than the bootstrap the companion gives up, so that what it wrote always

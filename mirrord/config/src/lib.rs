@@ -1210,6 +1210,18 @@ impl LayerConfig {
             });
         }
 
+        if let Some(Target::Serverless(target)) = &self.target.path
+            && target.container.is_some()
+        {
+            return Err(ConfigError::ConflictAt {
+                setting: "target.path".into(),
+                message: "`feature.split_queues` restarts the service of a serverless target, \
+                          which ends the task that `/container/` names. Target the service \
+                          without it."
+                    .to_owned(),
+            });
+        }
+
         let mut ids = HashSet::with_capacity(splits.len());
         for split in splits {
             let id = &split.queue_id;
@@ -2740,6 +2752,27 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(&error, ConfigError::Conflict(message) if message == expected),
+            "{error}"
+        );
+    }
+
+    /// A split restarts the service, which ends the one task that the target names.
+    #[test]
+    fn verify_rejects_a_split_of_one_serverless_task() {
+        let config: LayerFileConfig = serde_json::from_value(json!({
+            "target": "serverless/service/container/task",
+            "feature": { "split_queues": {
+                "orders": { "queue_type": "SQS", "filter": { "metadata": "^a$" } }
+            } },
+        }))
+        .unwrap();
+        let mut context = ConfigContext::default().strict_env(true);
+        let error = config
+            .generate_config(&mut context)
+            .and_then(|config| config.verify(&mut context))
+            .unwrap_err();
+        assert!(
+            matches!(&error, ConfigError::ConflictAt { setting, .. } if setting == "target.path"),
             "{error}"
         );
     }

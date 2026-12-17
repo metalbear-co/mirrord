@@ -198,15 +198,15 @@ impl FromStr for GateMessage {
     }
 }
 
-/// A line of the admission gate that isn't a message this version knows, which includes an `exit`
-/// whose code isn't in `0..=255`. The reader skips such a line, as the line format allows newer
+/// A line of the admission gate or of the [queue gate](queue_gate) that isn't a message this
+/// version knows, which includes an `exit` whose code isn't in `0..=255`. The reader skips such a line, as the line format allows newer
 /// writers to add messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnknownGateLine;
 
 impl fmt::Display for UnknownGateLine {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("not an admission gate message this version knows")
+        formatter.write_str("not a gate message this version knows")
     }
 }
 

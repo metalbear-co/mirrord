@@ -782,7 +782,8 @@ impl MirrordExecution {
         let branch_name = GIT_BRANCH.clone();
 
         let mirrord_up = MirrordUp::from_env();
-        // Before connecting to a task, since the split can restart the service's tasks.
+        // Before connecting to a task, since the split can restart the service's tasks. Held until
+        // the proxy runs, which takes it over.
         let split_session = serverless_split::start(config, progress, mirrord_for_ci)
             .await
             .inspect_err(|error| analytics.set_error(error.connect_analytics_error()))?;
@@ -853,7 +854,7 @@ impl MirrordExecution {
             proxy_command.env(MIRRORD_EXTPROXY_TLS_SETUP_PEM, tls.server_pem());
         }
         if let Some(split_session) = &split_session {
-            proxy_command.env(SPLIT_SESSION_ENV, serde_json::to_string(split_session)?);
+            proxy_command.env(SPLIT_SESSION_ENV, split_session.for_proxy()?);
         }
 
         let mut proxy_process = proxy_command.spawn().map_err(|e| {
@@ -952,7 +953,8 @@ impl MirrordExecution {
     ) -> CliResult<SpawnedIntproxy> {
         let branch_name = GIT_BRANCH.clone();
         let mirrord_up = MirrordUp::from_env();
-        // Before connecting to a task, since the split can restart the service's tasks.
+        // Before connecting to a task, since the split can restart the service's tasks. Held until
+        // the proxy runs, which takes it over.
         let split_session = serverless_split::start(config, progress, mirrord_for_ci)
             .await
             .inspect_err(|error| analytics.set_error(error.connect_analytics_error()))?;
@@ -1061,7 +1063,7 @@ impl MirrordExecution {
         }
 
         if let Some(split_session) = &split_session {
-            proxy_command.env(SPLIT_SESSION_ENV, serde_json::to_string(split_session)?);
+            proxy_command.env(SPLIT_SESSION_ENV, split_session.for_proxy()?);
         }
 
         // Use the operator session ID when available, otherwise preserve the sessions-manager

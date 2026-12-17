@@ -234,7 +234,15 @@ impl DirectTransport {
         tokio::time::timeout(WEBSOCKET_UPGRADE_TIMEOUT, async {
             let mut headers = self.credentials.data_plane_headers().await?;
             headers.extend(authorization);
-            self.upgrade(&url, headers).await
+            let started_at = Instant::now();
+            let stream = self.upgrade(&url, headers).await?;
+            let elapsed = started_at.elapsed();
+            tracing::debug!(
+                ?url,
+                ?elapsed,
+                "WebSocket data-plane connection established"
+            );
+            Ok(stream)
         })
         .await
         .map_err(|_| SessionsManagerClientError::WebSocketUpgradeTimeout)?
@@ -267,7 +275,7 @@ impl DirectTransport {
             };
             self.check_refused(*status, sent_authorization)?;
             Err(match *status {
-                // Only a sessions-manager that predates the route doesn't find it.
+                // The scope was validated, so the route itself isn't there.
                 StatusCode::NOT_FOUND => SessionsManagerClientError::QueueSplitsNotServed,
                 status => SessionsManagerClientError::HttpStatus(status),
             })
@@ -282,27 +290,25 @@ impl DirectTransport {
         url: &Url,
         headers: HeaderMap,
     ) -> Result<WebSocketStream<TokioIo<Upgraded>>, SessionsManagerClientError> {
-        let started_at = Instant::now();
         let mut request = Request::builder().uri(url.as_str()).body(Vec::new())?;
         request.headers_mut().extend(headers);
 
         // The upgrade request never carries a body, so the (always-empty) `Vec<u8>` built above is
         // simply dropped in favor of the client's own `Empty<Bytes>` body type.
-        let stream = connect_ws_direct(request, UpgradeContract::Direct, |request| async {
-            let response = self
-                .websocket
-                .request(request.map(|_| Empty::<Bytes>::new()))
-                .await
-                .map_err(|error| Box::new(error) as BoxError)?;
-            Ok(response.map(|body| {
-                body.map_err(|error| Box::new(error) as BoxError)
-                    .boxed_unsync()
-            }))
-        })
-        .await?;
-
-        tracing::debug!(%url, elapsed = ?started_at.elapsed(), "WebSocket connection established");
-        Ok(stream)
+        Ok(
+            connect_ws_direct(request, UpgradeContract::Direct, |request| async {
+                let response = self
+                    .websocket
+                    .request(request.map(|_| Empty::<Bytes>::new()))
+                    .await
+                    .map_err(|error| Box::new(error) as BoxError)?;
+                Ok(response.map(|body| {
+                    body.map_err(|error| Box::new(error) as BoxError)
+                        .boxed_unsync()
+                }))
+            })
+            .await?,
+        )
     }
 }
 

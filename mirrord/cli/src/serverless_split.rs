@@ -1,13 +1,20 @@
 //! Queue splitting for serverless targets.
 //!
-//! No operator stands behind a serverless target, so the session asks the environment's resource
-//! manager for its split over a connection of its own, through the sessions-manager. The CLI opens
-//! it, waits until the service reads a temporary queue, and points the local application at the
-//! session's queue ([`start`]). The split lasts as long as somebody holds the connection, so the
-//! proxy that outlives the CLI takes it over ([`HeldSplit`]), within the grace period the
-//! sessions-manager gives a session whose connection closed.
+//! No operator splits the queues of a serverless service, so the session asks the environment's
+//! resource manager for its split over a connection of its own, through the sessions-manager. The
+//! CLI opens it, waits until the service reads a temporary queue, and points the local application
+//! at the session's queue ([`start`]).
+//!
+//! The split lasts as long as somebody holds the connection: first the CLI ([`StartedSplit`]),
+//! then the proxy that outlives it ([`HeldSplit`]). The proxy connects after the CLI let go, which
+//! the grace period of the sessions-manager covers.
 
-use std::{collections::HashMap, ops::Not, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    ops::{ControlFlow, Not},
+    sync::Arc,
+    time::Duration,
+};
 
 use mirrord_config::{
     LayerConfig,
@@ -26,23 +33,27 @@ use tokio::{
     task::JoinHandle,
     time::{Instant, sleep, timeout, timeout_at},
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 use uuid::Uuid;
 
 use crate::{
     CliResult, MirrordCi,
-    connection::{api_key_client, serverless_scope},
+    connection::{api_key_client, serverless_scope, warn_without_login_token},
     data::StoredLogin,
     error::CliError,
 };
 
-/// Environment variable that carries the [`SplitSession`] as JSON from the CLI to the proxy that
+/// Environment variable that carries the [`ReadySplit`] as JSON from the CLI to the proxy that
 /// holds it.
 pub(crate) const SPLIT_SESSION_ENV: &str = "MIRRORD_SERVERLESS_SPLIT_SESSION";
 
 /// How long the CLI waits until the service reads a temporary queue. Long enough for a platform
 /// that replaces the service's tasks one at a time.
 const READY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// How long a session that just connected waits for a resource manager. After a restart of the
+/// sessions-manager, the resource manager takes a moment to connect again.
+const RESOURCE_MANAGER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long to wait before connecting again after the connection was lost.
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
@@ -65,22 +76,27 @@ pub(crate) enum ServerlessSplitError {
     Failed(String),
 
     #[error(
-        "{service} didn't move to its split queue within {} minutes{}",
+        "{service} didn't move to its split queue within {} minutes: {reason}",
         READY_TIMEOUT.as_secs() / 60,
-        .blocked.as_ref().map(|reason| format!(": {reason}")).unwrap_or_default(),
+    )]
+    Timeout { service: String, reason: String },
+
+    #[error(
+        "`feature.env.{setting}` names {variable}, which the queue split sets for your local \
+         application."
     )]
     #[diagnostic(help(
-        "Check the deployment of {service} on its platform: its new tasks may fail to start."
+        "Remove {variable} from `feature.env.{setting}`, or remove `feature.split_queues`."
     ))]
-    Timeout {
-        service: String,
-        blocked: Option<String>,
+    EnvConflict {
+        setting: &'static str,
+        variable: String,
     },
 
-    #[error("failed to split the queues of the serverless target: {0}")]
+    #[error("failed to split the queues of the serverless target")]
     Connection(#[from] SessionsManagerClientError),
 
-    #[error("failed to read the queue filters: {0}")]
+    #[error("failed to read the queue filters")]
     Filter(#[from] serde_json::Error),
 }
 
@@ -114,6 +130,28 @@ impl SplitSession {
     }
 }
 
+/// A split that is ready, as the proxy needs it to take it over.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct ReadySplit {
+    session: SplitSession,
+    /// What the local application reads its queues from, by environment variable.
+    env: BTreeMap<String, String>,
+}
+
+/// A split that the CLI holds until the proxy runs. Dropping it closes the connection, and the
+/// split stays for the sessions-manager's grace period.
+pub(crate) struct StartedSplit {
+    ready: ReadySplit,
+    _held: AbortOnDropHandle<()>,
+}
+
+impl StartedSplit {
+    /// The value of [`SPLIT_SESSION_ENV`] for the proxy.
+    pub(crate) fn for_proxy(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(&self.ready)
+    }
+}
+
 /// Splits the queues of `feature.split_queues` when the target is serverless, and waits until the
 /// service reads a temporary queue. [`None`] when there is nothing to split.
 ///
@@ -124,7 +162,7 @@ pub(crate) async fn start<P: Progress>(
     config: &mut LayerConfig,
     progress: &P,
     mirrord_for_ci: Option<&MirrordCi>,
-) -> CliResult<Option<SplitSession>> {
+) -> CliResult<Option<StartedSplit>> {
     let Some(Target::Serverless(target)) = &config.target.path else {
         return Ok(None);
     };
@@ -133,6 +171,13 @@ pub(crate) async fn start<P: Progress>(
         return Ok(None);
     }
 
+    let api_key_client =
+        api_key_client(mirrord_for_ci).map_err(CliError::SessionsManagerConnect)?;
+    if api_key_client.not() {
+        let endpoint = SessionsManagerEndpoint::resolve(config.sessions_manager.url.as_deref())
+            .map_err(ServerlessSplitError::Connection)?;
+        warn_without_login_token(progress, &endpoint).await?;
+    }
     let session = SplitSession {
         scope: serverless_scope(config, target)?,
         session_id: Uuid::new_v4().to_string(),
@@ -146,7 +191,7 @@ pub(crate) async fn start<P: Progress>(
                 .collect::<Result<_, _>>()
                 .map_err(ServerlessSplitError::Filter)?,
         },
-        api_key_client: api_key_client(mirrord_for_ci).map_err(CliError::SessionsManagerConnect)?,
+        api_key_client,
     };
 
     let mut subtask = progress.subtask(&format!(
@@ -154,18 +199,42 @@ pub(crate) async fn start<P: Progress>(
         session.scope.service
     ));
     let env = wait_until_ready(&session, config, &subtask).await?;
-    config
-        .feature
-        .env
-        .r#override
-        .get_or_insert_with(HashMap::new)
-        .extend(env);
-    subtask.success(Some(&format!(
-        "{} reads its split queue",
-        session.scope.service
+    let service = session.scope.service.clone();
+    let ready = ReadySplit { session, env };
+    let held = AbortOnDropHandle::new(tokio::spawn(hold(
+        ready.clone(),
+        config.clone(),
+        CancellationToken::new(),
     )));
+    override_env(config, &ready.env)?;
+    subtask.success(Some(&format!("{service} reads its split queue")));
 
-    Ok(Some(session))
+    Ok(Some(StartedSplit { ready, _held: held }))
+}
+
+/// Points the local application at the session's queues, unless the config says otherwise for one
+/// of their variables: the application would then read another queue, and nobody this one.
+fn override_env(
+    config: &mut LayerConfig,
+    env: &BTreeMap<String, String>,
+) -> Result<(), ServerlessSplitError> {
+    let unset = config.feature.env.unset.as_deref().unwrap_or_default();
+    let overrides = config.feature.env.r#override.get_or_insert_default();
+    for variable in env.keys() {
+        let setting = if overrides.contains_key(variable) {
+            "override"
+        } else if unset.contains(variable) {
+            "unset"
+        } else {
+            continue;
+        };
+        return Err(ServerlessSplitError::EnvConflict {
+            setting,
+            variable: variable.clone(),
+        });
+    }
+    overrides.extend(env.clone());
+    Ok(())
 }
 
 fn queue_request(split: &QueueSplit) -> Result<SplitQueueRequest, serde_json::Error> {
@@ -195,15 +264,16 @@ async fn wait_until_ready<P: Progress>(
     session: &SplitSession,
     config: &LayerConfig,
     progress: &P,
-) -> Result<HashMap<String, String>, ServerlessSplitError> {
-    let service = &session.scope.service;
-    let deadline = Instant::now() + READY_TIMEOUT;
+) -> Result<BTreeMap<String, String>, ServerlessSplitError> {
     let mut last_status = None;
-
-    let ready = timeout_at(deadline, async {
+    let ready = timeout(READY_TIMEOUT, async {
         loop {
             match watch_until_ready(session, config, progress, &mut last_status).await {
-                Err(ServerlessSplitError::Connection(error)) if error.is_retryable() => {
+                // Before the first status, the sessions-manager may not be there at all, which
+                // the developer should hear at once.
+                Err(ServerlessSplitError::Connection(error))
+                    if error.is_retryable() && last_status.is_some() =>
+                {
                     tracing::warn!(%error, "Lost the queue splitting connection, reconnecting");
                     sleep(RECONNECT_DELAY).await;
                 }
@@ -215,10 +285,16 @@ async fn wait_until_ready<P: Progress>(
 
     ready.unwrap_or_else(|_| {
         Err(ServerlessSplitError::Timeout {
-            service: service.clone(),
-            blocked: match last_status {
-                Some(SplitStatus::Moving { blocked, .. }) => blocked,
-                _ => None,
+            service: session.scope.service.clone(),
+            reason: match last_status {
+                Some(SplitStatus::Moving {
+                    blocked: Some(reason),
+                    ..
+                }) => reason,
+                Some(SplitStatus::NoResourceManager) => {
+                    "the queue splitter stopped and didn't come back.".to_owned()
+                }
+                _ => "none of its new tasks started in time. Check its deployment.".to_owned(),
             },
         })
     })
@@ -229,23 +305,34 @@ async fn watch_until_ready<P: Progress>(
     config: &LayerConfig,
     progress: &P,
     last_status: &mut Option<SplitStatus>,
-) -> Result<HashMap<String, String>, ServerlessSplitError> {
+) -> Result<BTreeMap<String, String>, ServerlessSplitError> {
     let service = &session.scope.service;
     let mut socket = session.connect(config).await?;
+    let mut resource_manager_deadline = None;
     loop {
-        let status = socket.recv().await?;
+        let status = match resource_manager_deadline {
+            Some(deadline) => timeout_at(deadline, socket.recv()).await.map_err(|_| {
+                ServerlessSplitError::NoResourceManager {
+                    environment: session.scope.environment.clone(),
+                }
+            })?,
+            None => socket.recv().await,
+        }?;
         if last_status.as_ref() == Some(&status) {
             continue;
         }
         match &status {
-            SplitStatus::Ready { env } => return Ok(env.clone().into_iter().collect()),
+            SplitStatus::Ready { env } => return Ok(env.clone()),
             SplitStatus::Failed { message } => {
                 return Err(ServerlessSplitError::Failed(message.clone()));
             }
             SplitStatus::NoResourceManager if last_status.is_none() => {
-                return Err(ServerlessSplitError::NoResourceManager {
-                    environment: session.scope.environment.clone(),
-                });
+                resource_manager_deadline = Some(Instant::now() + RESOURCE_MANAGER_TIMEOUT);
+                continue;
+            }
+            // It answered before, so it only restarts, and goes on with the split then.
+            SplitStatus::NoResourceManager => {
+                progress.info("The queue splitter is restarting. Waiting for it to come back.");
             }
             SplitStatus::Moving {
                 moved,
@@ -256,21 +343,24 @@ async fn watch_until_ready<P: Progress>(
                     "Moving {service} to its split queue: {moved} of {total} tasks restarted. \
                      Your app starts when the first one is ready."
                 ));
-                if let Some(blocked) = blocked {
+                let told = match last_status {
+                    Some(SplitStatus::Moving { blocked, .. }) => blocked.as_ref(),
+                    _ => None,
+                };
+                if let Some(blocked) = blocked
+                    && told != Some(blocked)
+                {
                     progress.warning(blocked);
                 }
             }
-            // It answered before, so it only restarts, and goes on with the split then.
-            SplitStatus::NoResourceManager => {
-                progress.info("The queue splitter is restarting. Waiting for it to come back.");
-            }
             SplitStatus::Unknown => {}
         }
+        resource_manager_deadline = None;
         *last_status = Some(status);
     }
 }
 
-/// A split that this proxy keeps alive for as long as the local application runs.
+/// A split that this proxy holds while the local application runs.
 pub(crate) struct HeldSplit {
     stop: CancellationToken,
     task: JoinHandle<()>,
@@ -279,20 +369,22 @@ pub(crate) struct HeldSplit {
 impl HeldSplit {
     /// Takes over the split the CLI started, if there is one.
     pub(crate) fn from_env(config: &LayerConfig) -> Option<Self> {
-        let session = std::env::var(SPLIT_SESSION_ENV).ok()?;
-        let session = match serde_json::from_str::<SplitSession>(&session) {
-            Ok(session) => session,
+        let ready = std::env::var(SPLIT_SESSION_ENV).ok()?;
+        match serde_json::from_str(&ready) {
+            Ok(ready) => {
+                let stop = CancellationToken::new();
+                let task = tokio::spawn(hold(ready, config.clone(), stop.clone()));
+                Some(Self { stop, task })
+            }
             Err(error) => {
                 tracing::error!(%error, "Failed to read the session's queue split");
-                return None;
+                None
             }
-        };
-        let stop = CancellationToken::new();
-        let task = tokio::spawn(hold(session, config.clone(), stop.clone()));
-        Some(Self { stop, task })
+        }
     }
 
-    /// Ends the split now rather than after the sessions-manager's grace period.
+    /// Ends the split now. Without a connection at this moment, it ends with the
+    /// sessions-manager's grace period.
     pub(crate) async fn end(self) {
         self.stop.cancel();
         if timeout(END_TIMEOUT, self.task).await.is_err() {
@@ -301,40 +393,80 @@ impl HeldSplit {
     }
 }
 
-async fn hold(session: SplitSession, config: LayerConfig, stop: CancellationToken) {
+/// Holds the split until `stop`, or until the local application can't get its messages any more.
+/// It doesn't hold it then, so that the messages go to the deployed application.
+async fn hold(ready: ReadySplit, config: LayerConfig, stop: CancellationToken) {
     while stop.is_cancelled().not() {
-        let mut socket = match stop.run_until_cancelled(session.connect(&config)).await {
+        let mut socket = match stop
+            .run_until_cancelled(ready.session.connect(&config))
+            .await
+        {
             Some(Ok(socket)) => socket,
-            Some(Err(error)) => {
+            Some(Err(error)) if error.is_retryable() => {
                 tracing::warn!(%error, "Failed to hold the queue split, trying again");
                 stop.run_until_cancelled(sleep(RECONNECT_DELAY)).await;
                 continue;
             }
-            None => break,
+            Some(Err(error)) => {
+                tracing::error!(
+                    %error,
+                    "Can't hold the queue split any more, so the local application gets no more \
+                     messages. Start the session again"
+                );
+                return;
+            }
+            None => return,
         };
 
-        loop {
+        let over = loop {
             match stop.run_until_cancelled(socket.recv()).await {
-                Some(Ok(SplitStatus::Failed { message })) => {
-                    tracing::error!(message, "The queue split failed");
+                Some(Ok(status)) => {
+                    if ready.check(&status).is_break() {
+                        break true;
+                    }
                 }
-                Some(Ok(status)) => tracing::debug!(?status, "The queue split changed"),
                 Some(Err(error)) => {
                     tracing::warn!(%error, "Lost the queue splitting connection, reconnecting");
-                    stop.run_until_cancelled(sleep(RECONNECT_DELAY)).await;
-                    break;
+                    break false;
                 }
-                None => {
-                    let ended = async {
-                        socket.send(&SplitClientMessage::End).await?;
-                        socket.close().await
-                    };
-                    if let Err(error) = ended.await {
-                        tracing::warn!(%error, "Failed to end the queue split, so it ends by itself");
-                    }
-                    return;
-                }
+                None => break true,
             }
+        };
+        if over {
+            let ended = async {
+                socket.send(&SplitClientMessage::End).await?;
+                socket.close().await
+            };
+            if let Err(error) = ended.await {
+                tracing::warn!(%error, "Failed to end the queue split, so it ends by itself");
+            }
+            return;
+        }
+        stop.run_until_cancelled(sleep(RECONNECT_DELAY)).await;
+    }
+}
+
+impl ReadySplit {
+    /// Breaks when the split no longer serves the local application.
+    fn check(&self, status: &SplitStatus) -> ControlFlow<()> {
+        match status {
+            SplitStatus::Failed { message } => {
+                tracing::error!(
+                    message,
+                    "The queue split failed, so the local application gets no more messages"
+                );
+                ControlFlow::Break(())
+            }
+            // After an outage longer than the grace period, the split started over with another
+            // queue, and a running application can't be told about it.
+            SplitStatus::Ready { env } if *env != self.env => {
+                tracing::error!(
+                    "The queue split ended while this machine was offline, so the local \
+                     application gets no more messages. Start the session again"
+                );
+                ControlFlow::Break(())
+            }
+            _ => ControlFlow::Continue(()),
         }
     }
 }

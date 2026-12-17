@@ -68,12 +68,15 @@ impl Platform {
         match self {
             Self::Ecs(endpoint) => {
                 let task = endpoint.task().await?;
-                Ok(task
-                    .cluster
-                    .zip(task.service_name)
-                    .map_or(AppPlatform::Unknown, |(cluster, service)| {
-                        AppPlatform::Ecs { cluster, service }
-                    }))
+                let Some((cluster, service)) = task.cluster.zip(task.service_name) else {
+                    tracing::warn!(
+                        "The metadata of this ECS task names no service, so a queue split can't \
+                         restart it. Only a service's tasks have one, and on EC2 only with ECS \
+                         container agent 1.63.1 or later"
+                    );
+                    return Ok(AppPlatform::Unknown);
+                };
+                Ok(AppPlatform::Ecs { cluster, service })
             }
         }
     }

@@ -11,7 +11,7 @@ pub enum SessionsManagerClientError {
     Http(#[from] reqwest::Error),
     #[error("failed to set up TLS for sessions-manager connections: {0}")]
     Tls(#[from] rustls::Error),
-    #[error("WebSocket data-plane upgrade failed: {0}")]
+    #[error("WebSocket upgrade failed: {0}")]
     WebSocketUpgrade(#[from] ConnectError),
     #[error("Kubernetes request to the operator-hosted sessions-manager failed: {0}")]
     Kube(Box<kube::Error>),
@@ -145,7 +145,7 @@ pub enum SessionsManagerClientError {
     Serialization(#[from] serde_json::Error),
     #[error("sessions-manager operation timed out")]
     OperationTimeout,
-    #[error("WebSocket data-plane upgrade timed out")]
+    #[error("WebSocket upgrade timed out")]
     WebSocketUpgradeTimeout,
     #[error("sessions-manager control-plane subscription was superseded")]
     Superseded,
@@ -154,8 +154,8 @@ pub enum SessionsManagerClientError {
     #[error("the serverless task this session is attached to is gone")]
     PinnedReplicaGone,
     #[error(
-        "this sessions-manager is too old to split queues; upgrade it, or remove \
-         `feature.split_queues`"
+        "the sessions-manager at this URL doesn't serve queue splitting: it is an older version, \
+         or `sessions_manager.url` misses a part of its path"
     )]
     QueueSplitsNotServed,
     #[error("the sessions-manager closed the queue splitting connection")]

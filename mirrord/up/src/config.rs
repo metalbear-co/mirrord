@@ -1231,7 +1231,8 @@ impl ServiceConfig {
             cfg.feature.network.incoming.mode = IncomingMode::default();
         }
 
-        // `incoming: replace` splits no queues, and serverless sessions can't split any.
+        // `incoming: replace` splits no queues, and `mirrord up` splits none of a serverless
+        // service.
         let splits_queues = matches!(mode.incoming(), ServiceMode::Split | ServiceMode::Mirror)
             && patch_sets_split_queues.not()
             && matches!(
@@ -1422,6 +1423,19 @@ impl ServiceConfig {
         self.target
             .as_resolved(name, up_context.get_context(self.context.clone()))
     }
+}
+
+/// Refuses a serverless service whose `config_patch` splits queues. `mirrord exec` takes such a
+/// config, but `mirrord up` can't tell yet which queue each of its services should read.
+fn verify_serverless_patch(config: &LayerConfig) -> Result<(), ConfigError> {
+    if matches!(config.target.path, Some(Target::Serverless(_)))
+        && config.feature.split_queues.is_set()
+    {
+        return Err(ConfigError::Conflict(
+            "`feature.split_queues` is not supported with serverless targets.".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Error produced when a service's `config_patch` cannot produce a valid mirrord config.
@@ -1890,7 +1904,9 @@ impl UpConfig {
             // As in the service's `mirrord exec` session, which doesn't take a missing target for
             // targetless when verifying; `validate_targets` checks the mode against it below.
             let mut context = ConfigContext::default().strict_env(true);
-            if let Err(source) = subprocess.config.verify(&mut context) {
+            if let Err(source) = verify_serverless_patch(&subprocess.config)
+                .and_then(|()| subprocess.config.verify(&mut context))
+            {
                 errors.push(ServiceError::Validation {
                     service: service_name.clone(),
                     source,

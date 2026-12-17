@@ -17,7 +17,9 @@ use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
 use crate::{
-    control_plane::api::ControlPlaneEndpoint, error::SessionsManagerClientError,
+    client::{validate_environment, validate_scope},
+    control_plane::api::ControlPlaneEndpoint,
+    error::SessionsManagerClientError,
     transport::DirectTransport,
 };
 
@@ -92,6 +94,7 @@ impl DirectTransport {
         scope: &ServiceScope,
         replica_id: &ReplicaId,
     ) -> Result<AppQueuesSocket, SessionsManagerClientError> {
+        let scope = &validate_scope(scope.clone())?;
         self.queue_splits_socket(
             ControlPlaneEndpoint::AppQueues { scope },
             Some(("replica_id", replica_id.as_str())),
@@ -106,6 +109,7 @@ impl DirectTransport {
         scope: &ServiceScope,
         session_id: &str,
     ) -> Result<SplitSessionSocket, SessionsManagerClientError> {
+        let scope = &validate_scope(scope.clone())?;
         self.queue_splits_socket(
             ControlPlaneEndpoint::SplitSessions { scope },
             Some(("session_id", session_id)),
@@ -119,6 +123,7 @@ impl DirectTransport {
         &self,
         environment: &str,
     ) -> Result<ResourceManagerSocket, SessionsManagerClientError> {
+        validate_environment(environment)?;
         self.queue_splits_socket(ControlPlaneEndpoint::ResourceManager { environment }, None)
             .await
     }

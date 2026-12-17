@@ -1444,9 +1444,9 @@ impl CliError {
             Self::SessionsManagerConnect(
                 mirrord_sessions_manager_client::SessionsManagerClientError::ServerlessSessionsManagerNotServed(..),
             ) => AnalyticsError::ServerlessSessionsManagerNotServed,
-            Self::SessionsManagerConnect(..) | Self::TaskSelectorRefused(..) => {
-                AnalyticsError::SessionsManagerConnect
-            }
+            Self::SessionsManagerConnect(..)
+            | Self::TaskSelectorRefused(..)
+            | Self::ServerlessSplit(..) => AnalyticsError::SessionsManagerConnect,
             Self::SessionsManagerUrl(..) => AnalyticsError::SessionsManagerUrl,
             Self::ServerlessSessionsManagerNotServed => {
                 AnalyticsError::ServerlessSessionsManagerNotServed

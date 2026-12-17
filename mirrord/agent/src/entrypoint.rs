@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::HashMap,
     mem,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -78,7 +79,8 @@ use crate::{
     },
     workload_companion::{
         Admission, AdmissionHandle, WorkloadCompanionIngress, application_argv, aws_batch_job,
-        queue_splits, resolve_replica_id,
+        queue_splits::{self, StartedWith},
+        resolve_replica_id,
     },
 };
 
@@ -204,6 +206,9 @@ struct State {
     /// Set in a workload companion whose task waits for admission, so that its client
     /// connections can own and end a replaced task.
     admission: Option<AdmissionHandle>,
+    /// Filled in a workload companion whose application was given other queue addresses than
+    /// [`Self::env`] has.
+    queues_started_with: StartedWith,
 }
 
 impl State {
@@ -322,7 +327,20 @@ impl State {
             target_root,
             share_links: Default::default(),
             admission: None,
+            queues_started_with: Default::default(),
         })
+    }
+
+    /// The target's environment, as its application was started with it.
+    fn target_env(&self) -> Cow<'_, HashMap<String, String>> {
+        match self.queues_started_with.get() {
+            Some(addresses) if !addresses.is_empty() => {
+                let mut env = HashMap::clone(&self.env);
+                env.extend(addresses.clone());
+                Cow::Owned(env)
+            }
+            _ => Cow::Borrowed(&self.env),
+        }
     }
 
     /// Return the process ID of the target container if there is one.
@@ -749,8 +767,11 @@ impl ClientConnectionHandler {
                     self.id, env_vars_filter, env_vars_select
                 );
 
-                let env_vars_result =
-                    env::select_env_vars(&self.state.env, env_vars_filter, env_vars_select);
+                let env_vars_result = env::select_env_vars(
+                    &self.state.target_env(),
+                    env_vars_filter,
+                    env_vars_select,
+                );
 
                 self.respond(DaemonMessage::GetEnvVarsResponse(env_vars_result))
                     .await?
@@ -1500,18 +1521,20 @@ async fn start_agent_workload_companion(args: Args) -> AgentResult<()> {
 
     let mut join_set: JoinSet<()> = JoinSet::new();
     // Before registering, since the application waits for its queue addresses.
-    if std::env::var_os(SPLIT_QUEUES_ENV).is_some() {
+    if let Some(declaration) =
+        std::env::var_os(SPLIT_QUEUES_ENV).filter(|declaration| !declaration.is_empty())
+    {
         let transport = match sessions_manager_from_env()? {
             SessionsManagerSelection::Standalone(endpoint) => {
                 Some(DirectTransport::from_env(endpoint)?)
             }
             SessionsManagerSelection::Operator { .. } => None,
         };
-        join_set.spawn(queue_splits::run(
-            scope.clone(),
-            replica_id.clone(),
-            transport,
-        ));
+        let (scope, replica_id) = (scope.clone(), replica_id.clone());
+        let started_with = state.queues_started_with.clone();
+        join_set.spawn(async move {
+            queue_splits::run(scope, replica_id, &declaration, transport, started_with).await
+        });
     }
 
     let (mut control_plane, mut token_refresh) = select! {

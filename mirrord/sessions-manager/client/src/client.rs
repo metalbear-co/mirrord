@@ -17,11 +17,7 @@ use crate::error::SessionsManagerClientError;
 pub(crate) fn validate_scope(
     scope: ServiceScope,
 ) -> Result<ServiceScope, SessionsManagerClientError> {
-    validate_scope_part(
-        "environment",
-        &scope.environment,
-        SessionsManagerClientError::MissingConfigEnvironment,
-    )?;
+    validate_environment(&scope.environment)?;
     validate_scope_part(
         "service",
         &scope.service,
@@ -29,6 +25,14 @@ pub(crate) fn validate_scope(
     )?;
 
     Ok(scope)
+}
+
+pub(crate) fn validate_environment(environment: &str) -> Result<(), SessionsManagerClientError> {
+    validate_scope_part(
+        "environment",
+        environment,
+        SessionsManagerClientError::MissingConfigEnvironment,
+    )
 }
 
 fn validate_scope_part(

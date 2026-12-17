@@ -370,11 +370,10 @@ pub(crate) async fn proxy(
     // **before** this happens to ensure that the agent does not prematurely exit.
     // We also perform initial ping pong round to ensure that k8s runtime actually made connection
     // with the agent (it's a must, because port forwarding may be done lazily).
-    // Taken over first, since the split ends when nobody holds it for a while after the CLI did.
-    let held_split = HeldSplit::from_env(&config);
     let is_operator = agent_connect_info.is_operator();
     let mut agent_conn =
         connect_and_ping(&config, agent_connect_info.clone(), &mut analytics).await?;
+    let held_split = HeldSplit::from_env(&config);
     let local_session_id =
         env::var("MIRRORD_SESSION_ID").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
     let needs_db_portforwards = config.feature.db_branches.is_empty().not();

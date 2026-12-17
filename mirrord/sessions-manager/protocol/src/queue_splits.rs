@@ -11,8 +11,9 @@
 //!   and restarts the service. It reads the whole state of its environment
 //!   ([`EnvironmentSnapshot`]) and answers with everything it decided ([`EnvironmentAnswers`]).
 //!
-//! Every message carries the sender's full state and replaces the one before it, so a message
-//! sent again after a reconnect changes nothing. All three are JSON text messages on a WebSocket.
+//! Every message carries the sender's full state and replaces the one before it, so a peer that
+//! connects again only has to send its state again. All three are JSON text messages on a
+//! WebSocket.
 
 use std::{collections::BTreeMap, fmt, time::Duration};
 
@@ -32,13 +33,14 @@ pub const SPLIT_QUEUES_ENV: &str = "MIRRORD_REMOTE_SPLIT_QUEUES";
 pub const QUEUE_SPLITS_PING_INTERVAL: Duration = Duration::from_secs(10);
 
 /// How long either side of a queue splitting WebSocket waits for any frame before it treats the
-/// connection as lost: three missed [`QUEUE_SPLITS_PING_INTERVAL`]s. A laptop that sleeps or loses
-/// its network closes nothing, so only this ends its split.
+/// connection as lost: three [`QUEUE_SPLITS_PING_INTERVAL`]s. A laptop that sleeps or loses its
+/// network closes nothing, so without it such a session would never end.
 pub const QUEUE_SPLITS_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a session whose WebSocket closed without [`SplitClientMessage::End`] stays in the
-/// [`EnvironmentSnapshot`]. It covers a network blip and the hand-over from the CLI, which waits
-/// for the split, to the intproxy, which holds it.
+/// [`EnvironmentSnapshot`]. It covers a network blip, and the moment between the CLI's connection
+/// and that of the intproxy, which takes the session over. A session that comes back later is a new
+/// one to the resource manager, with another queue.
 pub const SPLIT_SESSION_GRACE: Duration = Duration::from_secs(30);
 
 /// The broker a declared queue lives on.
@@ -105,6 +107,9 @@ pub enum ReplicaState {
         /// [`AppQueue::address`].
         addresses: BTreeMap<String, String>,
     },
+    /// A state this build doesn't know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What the agent beside a replica says about its application.
@@ -183,7 +188,7 @@ pub enum SplitStatus {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blocked: Option<String>,
     },
-    /// At least one replica reads the temporary queue, so the local application can start.
+    /// A replica was seen to read the temporary queue, so the local application can start.
     Ready {
         /// What the local application reads its queues from, by environment variable.
         env: BTreeMap<String, String>,
@@ -337,6 +342,59 @@ mod tests {
             serde_json::from_value::<AppPlatform>(json!({ "type": "cloud_run", "name": "x" }))
                 .unwrap(),
             AppPlatform::Unknown,
+        );
+        assert_eq!(
+            serde_json::from_value::<ReplicaState>(json!({ "type": "draining", "since": 1 }))
+                .unwrap(),
+            ReplicaState::Unknown,
+        );
+    }
+
+    #[test]
+    fn answer_shapes_are_stable() {
+        let status = |status| serde_json::to_value::<SplitStatus>(status).unwrap();
+        assert_eq!(
+            status(SplitStatus::Ready {
+                env: [("ORDERS_QUEUE_URL".to_owned(), "https://sqs/tmp".to_owned())].into(),
+            }),
+            json!({ "type": "ready", "env": { "ORDERS_QUEUE_URL": "https://sqs/tmp" } }),
+        );
+        assert_eq!(
+            status(SplitStatus::Moving {
+                moved: 1,
+                total: 2,
+                blocked: Some("why".to_owned()),
+            }),
+            json!({ "type": "moving", "moved": 1, "total": 2, "blocked": "why" }),
+        );
+        assert_eq!(
+            status(SplitStatus::Failed {
+                message: "why".to_owned(),
+            }),
+            json!({ "type": "failed", "message": "why" }),
+        );
+        assert_eq!(
+            status(SplitStatus::NoResourceManager),
+            json!({ "type": "no_resource_manager" }),
+        );
+        assert_eq!(
+            serde_json::to_value(ReplicaState::Waiting).unwrap(),
+            json!({ "type": "waiting" }),
+        );
+        assert_eq!(
+            serde_json::to_value(ReplicaAnswer {
+                service: "payments".to_owned(),
+                replica_id: ReplicaId::new("task-a"),
+                addresses: AppAddresses {
+                    addresses: [("orders".to_owned(), "https://sqs/tmp".to_owned())].into(),
+                },
+            })
+            .unwrap(),
+            json!({
+                "service": "payments",
+                "replica_id": "task-a",
+                "addresses": { "orders": "https://sqs/tmp" },
+            }),
         );
     }
 

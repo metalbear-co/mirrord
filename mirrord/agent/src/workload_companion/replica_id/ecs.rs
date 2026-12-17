@@ -16,7 +16,8 @@ pub(super) struct TaskMetadata {
     /// The cluster's ARN, or its short name on some EC2 container agents. The ECS API takes both.
     #[serde(rename = "Cluster", default)]
     pub(super) cluster: Option<String>,
-    /// Set only for a task that an ECS service started.
+    /// Set only for a task that an ECS service started, and on EC2 only by container agent 1.63.1
+    /// or later.
     #[serde(rename = "ServiceName", default)]
     pub(super) service_name: Option<String>,
 }
