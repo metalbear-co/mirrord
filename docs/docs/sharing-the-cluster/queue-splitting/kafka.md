@@ -566,7 +566,7 @@ kubectl get mirrordclusterkafkabranches -o custom-columns=NAME:.metadata.name,KE
 
 The address is there while the branch is ready and its Service is in place, which for a load balancer means it has an address. The DNS name and the network path are yours to provide.
 
-The address is empty while the broker starts, restarts or has failed. It's also empty when the branch's message says the Service isn't in place, such as for a broker started before `externalListener` was set. A failed request keeps the address a ready branch already shows while its Service may still be in place, and the message says so. When the operator finds no Service and can't create it, the address goes.
+The address is empty while the broker starts, restarts or has failed. It's also empty when the branch's message says the Service isn't in place, such as for a broker started before `externalListener` was set. While `externalListener` is set, a failed request keeps the address a ready branch already shows, since its Service may still be in place, and the message says so. When the operator finds no Service and can't create it, the address goes.
 
 A client outside the cluster doesn't keep the broker alive: it's deleted with the last session, as described above. A later session with the same key gets a new broker with the same address, as long as `advertisedHost` and `port` are unchanged.
 
@@ -577,7 +577,7 @@ Keep in mind:
 * The operator reads `externalListener` when it starts, so restart the operator after changing it. Changed `service` settings reach running brokers too, while a changed port or host reaches only brokers started after the restart.
 * Use `{host}` in a DNS name annotation, so a running broker keeps the DNS name it advertises when you change the domain in `advertisedHost`. With a domain written out in the annotation instead, change both only once the running brokers are gone, or their DNS name moves away from the host they advertise.
 * Removing `externalListener` and restarting the operator removes every branch's external Service.
-* A setting the operator can't use stops the operator once it becomes the leader, and its log names the setting to fix. A key it doesn't know under `externalListener`, such as a misspelled `annotations`, also stops it.
+* A listener port, advertised host or source range the operator refuses stops the operator once it becomes the leader, and its log names the setting to fix. A key it doesn't know under `externalListener`, such as a misspelled `annotations`, also stops it.
 * When the API server refuses the external Service, for example because of a quota or a policy, the operator removes it and tries again every 30 seconds. Until then the ready branch shows no external address, and its `status.message` quotes the refusal.
 * A refused setting, such as an annotation the API server rejects, fails on every try, so fix it and restart the operator.
 
