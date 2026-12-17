@@ -170,7 +170,7 @@ To upgrade the bootstrap later, rerun the merge with the new image tag and redep
 8. **Tell the developer the limits up front:**
    - **Shared data.** No queue splitting or DB branching for `serverless/` targets: the local process reads and writes the same databases and queues as the ECS task. `feature.split_queues`, `feature.kafka_branch`, `feature.db_branches` or `feature.copy_target` in a `config_patch` make mirrord refuse to start.
    - **`split` or `mirror` only.** `replace` mode fails.
-   - **One task per session.** If the ECS service runs several tasks, only requests that land on the task serving the session reach them.
+   - **Every task, not one.** A session covers every task of the ECS service, including tasks that start later, so matching requests reach the developer whichever task they land on, and a `steal` without an HTTP filter takes the traffic of all of them. Environment variables and files come from one of the tasks.
    - **Development traffic only.** Session traffic is relayed through the hosted sessions-manager in AWS `us-east-1` (services in other regions work, with added latency). Don't load-test through it. When MetalBear restarts it, sessions end; rerun `mirrord up`.
 
 ## Operator-Hosted Mode (Enterprise)

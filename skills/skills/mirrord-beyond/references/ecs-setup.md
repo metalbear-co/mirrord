@@ -16,7 +16,7 @@ aws configure get region
 aws ecs list-clusters
 aws ecs list-services --cluster <CLUSTER>
 aws ecs describe-services --cluster <CLUSTER> --services <SERVICE> \
-  --query 'services[0].{taskDefinition:taskDefinition,launchType:launchType,platformVersion:platformVersion,capacityProviders:capacityProviderStrategy[].capacityProvider,desiredCount:desiredCount}'
+  --query 'services[0].{taskDefinition:taskDefinition,launchType:launchType,platformVersion:platformVersion,capacityProviders:capacityProviderStrategy[].capacityProvider}'
 aws ecs describe-task-definition --task-definition <TASK_DEFINITION_ARN> \
   --include TAGS > described.json
 jq '.taskDefinition + ([.tags[]? | select(.key | startswith("aws:") | not)] | if . == [] then {} else {tags: .} end)' described.json > taskdef.json
@@ -38,8 +38,6 @@ Run every check below (they're all read-only), then report all unmet requirement
 | Outbound HTTPS | Tasks reach `app.metalbear.com` and `sm-aws-use1.app.metalbear.com` on TCP 443: security group egress allows 443; private subnets route through a NAT gateway, public ones assign a public IP; any egress proxy or firewall allows both hosts (or `app.metalbear.com` plus `*.app.metalbear.com`), doesn't buffer responses, and has an idle timeout of at least 300 seconds. |
 | No `LD_PRELOAD` on the application container other than mirrord's own `/opt/mirrord/lib/libmirrord_remote_bootstrap.so` (which is there on a rerun or upgrade, and is fine) | Check its `environment` (the summary above), any `environmentFiles`, and the image's `ENV` (`docker image inspect <APP_IMAGE> --format '{{json .Config.Env}}'` when Docker is available; otherwise ask the user). The task's `environment` overrides both, so a value there would be lost silently. The mirrord docs don't cover combining the bootstrap with another preloaded library (jemalloc, profilers), and the merge refuses to overwrite one. If one is set, stop: tell the user, and suggest they ask MetalBear support before going further. Don't combine the values yourself. |
 | No variables of the Operator-hosted mode | The application container doesn't set `MIRRORD_OPERATOR_API_URL`, `MIRRORD_OPERATOR_KUBE_CONTEXT` or `MIRRORD_SESSIONS_MANAGER_URL`. |
-
-If `desiredCount` is more than 1, tell the user that a developer's session is served by one task only, so only requests that land on that task reach them. Scaling to one task for testing is their call.
 
 ## Store the API key
 
