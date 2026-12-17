@@ -684,9 +684,9 @@ pub struct PreviewSessionStatus {
     /// or mirrored, over the session's life, so that the count survives operator restarts. Only an
     /// operator with an audit destination configured writes it: at most every 30 seconds while the
     /// session runs, when the session's task ends, and when the operator shuts down gracefully.
-    /// `None` before the first write, on a copy of a multi-cluster session and on a session that
-    /// another cluster's operator reports, or when running against an older operator that does
-    /// not set this field.
+    /// `None` before the first write, on the replicas and split-only copies of a multi-cluster
+    /// session on the clusters other than the default one, on a session that another cluster's
+    /// operator reports, or when running against an older operator that does not set this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requests_handled: Option<u64>,
 }
