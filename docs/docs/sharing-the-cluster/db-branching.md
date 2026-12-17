@@ -187,7 +187,7 @@ The operator puts them on the branch database pod and, from operator 3.219.0 on,
 
 Apps in a cluster that isn't connected to the branch's cluster in a [multi-cluster setup](../using-mirrord/multi-cluster.md#database-branching-in-multi-cluster) can use a branch through a Service of your own in front of the branch pod, such as an internal load balancer that the other cluster reaches over your network. Connected clusters don't need it: their sessions reach the branch through the operators.
 
-Every branch pod carries the label `db-owner-name`, set to the name of its branch resource. Among the pods the operator creates, only the branch pod carries it, so a Service that selects it reaches that branch's pod and not the pods of the branch's copy and migration Jobs. Don't set `db-owner-name` in `dbPod.labels`. The name comes from the branch's `type`, `id`, and target namespace (for PostgreSQL, `additional_databases` can change it too). So with mirrord CLI `3.267.0` or later and operator `3.150.0` or later on the branch's cluster, a branch created again for the same `id` gets the same name, and the Service reaches the new branch without a change. Use it for branches in the target's namespace: with [`namespace: true`](#a-namespace-per-key), the operator deletes the branch's namespace, and a Service in it, a few minutes after the last branch there is gone.
+Every branch pod carries the label `db-owner-name`, set to the name of its branch resource. Among the pods the operator creates, only the branch pod carries it, so a Service that selects it reaches that branch's pod and not the pods of the branch's copy and migration Jobs. Don't set `db-owner-name` in `dbPod.labels`. The name comes from the branch's `type`, `id`, and target namespace (for PostgreSQL, `additional_databases` can change it too). So with mirrord CLI `3.267.0` or later and operator `3.150.0` or later on the branch's cluster, a branch created again for the same `id` gets the same name, and the Service reaches the new branch without a change. Use it for branches in the target's namespace: with [`namespace: true`](#a-namespace-per-key), the operator deletes the branch's namespace, and a Service in it, soon after the last branch there is gone.
 
 Run these steps on the cluster where the branch pod runs. In a multi-cluster setup, that's the Default cluster.
 
@@ -223,14 +223,14 @@ Run these steps on the cluster where the branch pod runs. In a multi-cluster set
 
     On GKE, the annotation for an internal load balancer is `networking.gke.io/load-balancer-type: "Internal"`.
 
-4. Point the apps in the other cluster at the load balancer's address, for example with `feature.env.override` in their mirrord config, and leave this database out of their `db_branches`, or they get a branch of their own. They connect with the same credentials as a session on the branch: `mirrord exec -f mirrord.json -- env` with the branch's config prints the variables that session's app connects with.
+4. Point the apps in the other cluster at the load balancer's address, for example with `feature.env.override` in their mirrord config, and leave this database out of their `db_branches`, or they get a branch of their own. They connect with the same credentials as a session on the branch: `mirrord exec -f mirrord.json -- env` with the branch's config runs a short session on the branch and prints the variables its app connects with.
 
 Keep in mind:
 
-- Connections through the Service don't keep the branch alive. The branch is deleted once no session uses it and its TTL has passed. Keep a session on it running, or create the branch with a longer `ttl_secs` or `ttl_mins`: the TTL is read when the branch is created.
+- Connections through the Service don't keep the branch alive. The branch is deleted once no session uses it and its TTL has passed. Keep a session on it running, or create the branch with a longer `ttl_secs` or `ttl_mins` (`ttlSecs` on the `MirrordSplitConfig` entry for branches defined on the workload): the TTL is read when the branch is created.
 - A branch created again for the same `id` is a new branch. What was written to the deleted branch is gone.
-- The branch holds your data. Limit who can reach the load balancer, for example with `loadBalancerSourceRanges`. The operator doesn't set up TLS for a branch unless a [profile](#branch-config-profiles) does, so encrypt the link between the clusters, or give the branch TLS with a profile.
-- Only branches with a pod in the cluster can be reached this way, not branches in your account with the provider or on the developer's machine.
+- The branch holds your data, and its database's admin login is the same on every branch, so the network is what keeps others out. Limit who can reach the load balancer, for example with `loadBalancerSourceRanges`. A branch uses TLS only when its `dbPod` or a [profile](#branch-config-profiles) sets it up, so encrypt the link between the clusters, or set up TLS for the branch.
+- Only branches with a pod in the cluster can be reached this way, not branches in your account with the provider or on the developer's machine. Redis branches with `"cluster": true` don't work either: cluster clients connect to the pod address the branch announces, which the other cluster can't reach.
 
 ## Branch Pod Scheduling
 
