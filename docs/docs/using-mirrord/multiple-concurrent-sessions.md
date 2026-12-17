@@ -268,7 +268,7 @@ A task-driven service:
 * can't be named by `mirrord up --debug`;
 * is refused by `mirrord preview up` and `mirrord preview sync`.
 
-Only filters in the service's own `target` make it task-driven. A filter set only through `config_patch` runs one session, which attaches to one matching task, as `mirrord exec` does. See [AWS Batch](beyond-kubernetes/aws-batch.md#selecting-jobs-by-their-tags) for how the filters match.
+Only filters in the service's own `target` make it task-driven. A filter set only through `config_patch` runs one session, which attaches as `mirrord exec` does ([Attaching to a job](beyond-kubernetes/aws-batch.md#attaching-to-a-job)). See [AWS Batch](beyond-kubernetes/aws-batch.md#selecting-jobs-by-their-tags) for how the filters match.
 
 ### Context
 
@@ -304,6 +304,8 @@ While you are logged in to an Operator with `mirrord login --url`, contexts have
 | any            | set             | unset       | service context           |
 | set            | unset           | unset       | common context            |
 | unset          | unset           | unset       | default (current context) |
+
+A `kube_context` in a service's `config_patch` takes precedence over all of these for that service.
 
 ### Config file (`mirrord-up.yaml`)
 

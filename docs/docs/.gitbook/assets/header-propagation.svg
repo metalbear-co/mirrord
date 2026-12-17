@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 370" width="1200" height="370" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400" width="1200" height="400" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">Header propagation across two services</title>
   <desc id="d">A client sends a request with the header baggage: mirrord-session=alice to frontend, which calls billing-api. Without propagation, frontend drops the header, the mirrord filter on billing-api does not match, and the deployed container handles the request. With propagation, frontend forwards the header, the filter matches, and the request reaches billing-api running on your machine with mirrord.</desc>
   <defs>
@@ -25,7 +25,7 @@
 <path d="M243.9,427.5c11.1-4.4,16-21.4,12-40.5c-0.3-0.3-0.6-0.6-0.9-0.9c2,15.9-1.2,29.1-7.6,30.2c-7.3,1.5-15.8-12-19-29.7 c-0.3-1.2-0.3-2.3-0.6-3.5h0.9l12.5-1.5l-11.1-6.5l-3.2-1.8c0-10,2.3-17.6,6.4-20.3c-1.2-2.1-2.3-4.1-3.8-6.2 c-7-4.1-13.7-5-19.3-2.6c-6.4,2.6-11.1,9.4-12.8,18.8c-1.8,10-0.3,22,4.4,33.5c3.5,8.8,8.5,16.4,14,22c0,0,0.3,0,0.3,0.3 c0.6,0.3,1.2,0.9,1.5,1.2C225.9,427.2,235.8,430.7,243.9,427.5z M204.9,319.1c11.1,2.1,19.3,9.7,24.2,15.6c2,2.3,3.8,5,5.5,7.3 c0,0,0,0,0,0.3c2,2.9,3.5,5.6,5,8.2c1.2,1.8,2,3.5,3.2,5.6l1.5,2.3c3.8,6.5,7.6,12.9,12.3,19.1c5.8,7.3,11.7,12.9,18.4,16.7 c-0.6-5-2-9.7-4.4-14.1c-0.9-1.8-0.3-3.8,1.5-4.7c1.8-0.9,3.8-0.3,4.7,1.5c2.9,5.6,4.7,11.5,5,17.9c0,0.9,0.3,3.5-1.5,5.6 c-1.2,1.2-2.6,1.8-4.1,1.8c-1.5,0-2.9-0.6-4.4-1.2c-2.6-1.5-5.3-3.2-7.9-5.3c1.7,18.5-5,34.1-17.5,39.3c-2.9,1.2-5.8,1.8-8.8,1.8 c-8.5,0-17.5-4.4-25.7-11.7c-11.4-6.2-21.6-14.7-29.5-24.7c-1.2-1.5-0.9-3.8,0.6-5c1.5-1.2,3.8-0.9,5,0.6c3.2,4.1,7,7.9,11.1,11.5 c-1.2-2.3-2.6-5-3.5-7.6c-5-12.6-6.7-25.8-4.7-37.3c2-12,8.2-20.6,16.9-24.1c4.1-1.8,8.8-2.1,13.7-1.2c-4.4-4.4-10.2-8.8-17.5-10 c-8.2-1.5-16.6,1.5-20.4,7.3c-1.2,1.5-3.2,2.1-4.7,0.9c-1.5-1.2-2-3.2-0.9-4.7C183,320.9,194.1,317.1,204.9,319.1z"/>
     </symbol>
   </defs>
-  <rect x="0" y="0" width="1200" height="370" fill="#ffffff"/>
+  <rect x="0" y="0" width="1200" height="400" fill="#ffffff"/>
 
   <!-- Without propagation -->
   <text x="20" y="48" font-size="15" font-weight="700" fill="#4a44b8">Without propagation</text>
@@ -51,28 +51,28 @@
 
   <!-- With propagation -->
   <text x="20" y="228" font-size="15" font-weight="700" fill="#4a44b8">With propagation</text>
-  <rect x="20" y="250" width="140" height="80" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="90" y="295" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">client</text>
-  <line x1="160" y1="290" x2="336" y2="290" stroke="#232141" stroke-width="2" marker-end="url(#arrow)"/>
-  <text x="250" y="262" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#4a44b8" text-anchor="middle">baggage:</text>
-  <text x="250" y="278" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#4a44b8" text-anchor="middle">mirrord-session=alice</text>
-  <rect x="340" y="250" width="160" height="80" rx="12" fill="#FFCB7D" stroke="#232141" stroke-width="2"/>
-  <text x="420" y="295" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">frontend</text>
-  <line x1="500" y1="290" x2="676" y2="290" stroke="#232141" stroke-width="2" marker-end="url(#arrow)"/>
-  <text x="590" y="262" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#4a44b8" text-anchor="middle">baggage:</text>
-  <text x="590" y="278" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#4a44b8" text-anchor="middle">mirrord-session=alice</text>
-  <rect x="680" y="250" width="180" height="80" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="770" y="274" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">billing-api</text>
-  <rect x="694" y="286" width="152" height="32" rx="8" fill="#756DF3" stroke="#232141" stroke-width="2"/>
-  <use href="#mirrord" x="702" y="289" width="14" height="26"/>
-  <text x="778" y="307" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord agent</text>
-  <line x1="860" y1="290" x2="976" y2="290" stroke="#232141" stroke-width="2" marker-end="url(#arrow)"/>
-  <text x="920" y="278" font-size="12.5" fill="#4a44b8" text-anchor="middle">match</text>
-  <rect x="980" y="250" width="200" height="80" rx="10" fill="#232141"/>
-  <rect x="988" y="258" width="184" height="64" rx="4" fill="#756DF3"/>
-  <path d="M980 330 H1180 L1196 344 H964 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="990" y1="335" x2="1170" y2="335" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="1064" y="338.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="960" y="344" width="240" height="5" rx="2.5" fill="#232141"/>
-  <use href="#mirrord" x="996.0" y="264.0" width="29.2" height="52.0"/>
-  <text x="1094" y="282" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Your machine</text>
-  <text x="1094" y="300" font-size="12.5" fill="#ffffff" text-anchor="middle">runs billing-api</text>
-  <text x="1094" y="315" font-size="12.5" fill="#ffffff" text-anchor="middle">with mirrord</text>
+  <rect x="20" y="265" width="140" height="80" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="90" y="310" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">client</text>
+  <line x1="160" y1="305" x2="336" y2="305" stroke="#232141" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="250" y="277" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#4a44b8" text-anchor="middle">baggage:</text>
+  <text x="250" y="293" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#4a44b8" text-anchor="middle">mirrord-session=alice</text>
+  <rect x="340" y="265" width="160" height="80" rx="12" fill="#FFCB7D" stroke="#232141" stroke-width="2"/>
+  <text x="420" y="310" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">frontend</text>
+  <line x1="500" y1="305" x2="676" y2="305" stroke="#232141" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="590" y="277" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#4a44b8" text-anchor="middle">baggage:</text>
+  <text x="590" y="293" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#4a44b8" text-anchor="middle">mirrord-session=alice</text>
+  <rect x="680" y="265" width="180" height="80" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="770" y="289" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">billing-api</text>
+  <rect x="694" y="301" width="152" height="32" rx="8" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <use href="#mirrord" x="702" y="304" width="14" height="26"/>
+  <text x="778" y="322" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord agent</text>
+  <line x1="860" y1="305" x2="976" y2="305" stroke="#232141" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="920" y="293" font-size="12.5" fill="#4a44b8" text-anchor="middle">match</text>
+  <rect x="980" y="250" width="200" height="110" rx="10" fill="#232141"/><rect x="988" y="258" width="184" height="94" rx="4" fill="#756DF3"/>
+  <path d="M980 360 H1180 L1196 374 H964 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="990" y1="365" x2="1170" y2="365" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="1064" y="368.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="960" y="374" width="240" height="5" rx="2.5" fill="#232141"/>
+  <rect x="988" y="273" width="184" height="64" rx="4" fill="#756DF3"/>
+  <use href="#mirrord" x="996" y="276.5" width="32" height="57"/>
+  <text x="1094" y="297" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Your machine</text>
+  <text x="1094" y="315" font-size="12.5" fill="#ffffff" text-anchor="middle">runs billing-api</text>
+  <text x="1094" y="330" font-size="12.5" fill="#ffffff" text-anchor="middle">with mirrord</text>
 </svg>

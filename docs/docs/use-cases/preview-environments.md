@@ -30,6 +30,7 @@ This feature is available to users on the Enterprise pricing plan.
 * **An Enterprise license.** A [free trial](https://app.metalbear.com/account/sign-up) is minted as an Enterprise one, so preview environments work for its duration. An AI agent on a cluster with no license can provision that trial itself, without waiting for a person: see [Agent-Started Trials](../using-mirrord-with-ai/agent-started-trials.md).
 * **Operator 3.142.0 or later** — the feature was introduced in this version.
 * **CLI 3.189.0 or later** — the `mirrord preview` subcommand was introduced in this version.
+* **Permissions on what the preview copies.** From Operator 3.245.0, the user who creates a preview needs `get` and `proxy` on the target in the `targets` resource of the `operator.metalbear.co` group, `get` on the target workload, and `get` on every ConfigMap and Secret the target's pods read. The chart's `mirrord-operator-user` role grants only the first; the other two come from your own roles. See [Preview environments](../managing-mirrord/sso.md#preview-environments) for the details.
 *   **Helm flag** — `operator.previewEnv` must be `true` in your Helm values. It defaults to `true`, but older chart versions default to `false`, so set it explicitly when installing one of those:
 
     ```yaml
@@ -116,11 +117,16 @@ mirrord preview logs --key <environment-key>
 Pass `-t <target>` to read a single environment when several share a key. Failed environments are
 included, and are retained for a short inspection window before they are cleaned up, so this
 works for a while after a failure but not indefinitely. `mirrord preview start` prints the same
-output at the moment it gives up.
+output at the moment it gives up, when the caller may read it.
 
 `mirrord preview logs` requires mirrord `3.255.0` or later, and mirrord operator `3.205.0` or
 later with operator Helm chart `3.205.0` or later. The operator serves the output, so an earlier
 one cannot answer the command.
+From operator `3.245.0`, on a multi-cluster Primary that is not the Default cluster (always the
+case with `managementOnly: true`, the chart default), `mirrord preview logs` needs `get` on
+`pods/log` in the target's namespace on every workload cluster that holds a copy of the preview;
+without it, `mirrord preview start` prints no pod output when it gives up. See
+[Preview environments in the SSO guide](../managing-mirrord/sso.md#preview-environments).
 
 3. **Stop:** Manually remove a Preview Environment and its associated preview pods when it is no longer needed.
 
@@ -128,10 +134,10 @@ one cannot answer the command.
 mirrord preview stop --key <environment-key>
 ```
 
-4. **Replace:** Re-run `mirrord preview start` with the same key and target using `--force` (for example, after changing the image):
+4. **Replace:** Re-run `mirrord preview start` with the same key and target (for example, after changing the image). From CLI 3.233.0, the new start replaces the existing preview. On CLI 3.194.0 to 3.232.x, add `--force`. In later versions, `--force` is deprecated and has no effect.
 
 ```bash
-mirrord preview start -f <mirrord.json> -i <image> -k <key> --force
+mirrord preview start -f <mirrord.json> -i <image> -k <key>
 ```
 
 ### GitHub Action
@@ -702,9 +708,18 @@ copies it for the preview.) For the full check you need:
   nothing).
 
 A CI identity that deploys the service usually has both. The `mirrord-operator-user` role alone
-has neither. `--resource` still works without them: mirrord says which objects it could not
-read or validate, uses the version from your files for those, and an object the cluster rejects
-fails the preview when the operator creates it, instead of before anything is created.
+has neither. The comparison and dry runs still go ahead without them: mirrord says which objects
+it could not read or validate, uses the version from your files for those, and an object the
+cluster rejects fails the preview when the operator creates it, instead of before anything is
+created. From Operator 3.245.0 the preview itself still needs the reads in
+[Prerequisites](#prerequisites): `get` on the target workload and on every ConfigMap and Secret
+the target's pods read that your files do not supply. Three features read the live objects
+even when your files supply a copy, so they need `get` on those too:
+
+- A database branch `value_pattern` override reads everything the live container's env reads,
+  in the target's template and in every running target pod.
+- A queue split that rewrites the target's env reads the ConfigMaps that env reads.
+- A queue split that fills a file your copy lacks reads the target's volume.
 
 Running `mirrord preview start` again with the same key replaces the preview, built from the
 current files.

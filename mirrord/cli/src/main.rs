@@ -389,6 +389,8 @@ mod replay;
 mod session;
 mod subscribe;
 mod teams;
+#[cfg(test)]
+mod tls_test_server;
 mod tui;
 mod ui;
 mod up;

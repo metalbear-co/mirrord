@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque},
-    ops::{Not, RangeInclusive},
+    ops::RangeInclusive,
 };
 
 use futures::StreamExt;
@@ -29,6 +29,13 @@ use crate::{
     util::protocol_version::ClientProtocolVersion,
 };
 
+/// How many mirrored HTTP requests [`TcpMirrorApi`] filters at once, off the client's loop.
+///
+/// While this many are being filtered, [`TcpMirrorApi`] stops taking new traffic from the
+/// [`MirrorHandle`]. Its channels then fill up and drop the excess at the source, instead of
+/// the requests piling up in the agent's memory.
+const MAX_ONGOING_REQUESTS: usize = 32;
+
 /// Agent client's API for using the TCP mirror feature.
 ///
 /// Wrapper over a [`MirrorHandle`].
@@ -39,7 +46,7 @@ pub struct TcpMirrorApi {
     connection_ids_iter: RangeInclusive<ConnectionId>,
     queued_messages: VecDeque<DaemonTcp>,
     port_filters: HashMap<Port, HttpFilter>,
-    ongoing_requests: JoinSet<MirroredHttp>,
+    ongoing_requests: JoinSet<Option<MirroredHttp>>,
 }
 
 impl TcpMirrorApi {
@@ -75,7 +82,8 @@ impl TcpMirrorApi {
             }
             LayerTcp::PortSubscribeFilteredHttp(port, filter) => {
                 // Convert from protocol HttpFilter to agent HttpFilter
-                let agent_filter = HttpFilter::try_from(&filter)
+                let agent_filter = HttpFilter::new(&filter)
+                    .await
                     .map_err(Box::new)
                     .map_err(AgentError::InvalidHttpFilter)?;
 
@@ -96,7 +104,7 @@ impl TcpMirrorApi {
     #[instrument(level = Level::TRACE, ret)]
     async fn next(
         handle: &mut MirrorHandle,
-        ongoing: &mut JoinSet<MirroredHttp>,
+        ongoing: &mut JoinSet<Option<MirroredHttp>>,
         version: &ClientProtocolVersion,
         filters: &HashMap<Port, HttpFilter>,
     ) -> Result<MirroredTraffic, RedirectorTaskError> {
@@ -105,36 +113,20 @@ impl TcpMirrorApi {
             return tokio::select! {
                 Some(finished) = ongoing.join_next() => {
                     match finished {
-                        Ok(mut http) => {
-                            // Now that we've buffered everything, we should have
-                            // no more body frames remaining.
-                            if http.request_head.body_finished.not() {
-                                continue;
-                            }
-
-                            let port = http.info.original_destination.port();
-                            let (parts, body) = http.parts_and_body();
-                            let Some(filter) = filters.get(&port) else {
-                                tracing::warn!("have no filter for request with buffered body.");
-                                return Ok(M::Http(http));
-                            };
-
-                            if filter.matches(parts, body).await {
-                                Ok(M::Http(http))
-                            } else {
-                                continue
-                            }
+                        Ok(Some(http)) => {
+                            Ok(M::Http(http))
                         },
+                        Ok(None) => continue,
                         Err(error) => {
                             tracing::error!(
                                 ?error,
-                                "HTTP mirror body buffer task panicked. This is a bug in the agent, please report it"
+                                "HTTP mirror body buffer/filter task panicked. This is a bug in the agent, please report it"
                             );
                             continue
                         }
                     }
                 }
-                Some(next) = handle.next() => {
+                Some(next) = handle.next(), if ongoing.len() < MAX_ONGOING_REQUESTS => {
                     match next? {
                         M::Tcp(tcp) => {
                             if filters.contains_key(&tcp.info.original_destination.port()) {
@@ -146,22 +138,43 @@ impl TcpMirrorApi {
 
                         M::Http(mut http) if version.matches(&MODE_AGNOSTIC_HTTP_REQUESTS) => {
                             let port = http.info.original_destination.port();
-                            let (parts, body) = http.parts_and_body();
                             let Some(filter) = filters.get(&port) else {
                                 return Ok(M::Http(http));
                             };
 
+                            // We allow filters to block the task they're running on
+                            // if they need to do more work, so we want to run them
+                            // on `ongoing` to not lose work when another branch
+                            // wins the select!. In the case of jq filters this would
+                            // be extra bad because it would cause jq worker process
+                            // churn when this branch's future is dropped, which happens
+                            // all the time.
+
+                            if filter.is_async() {
+                                let filter = filter.clone();
+                                ongoing.spawn(async move {
+                                    let (parts, body) = http.parts_and_body();
+                                    if filter.matches(parts, body).await {
+                                        return Some(http);
+                                    }
+
+                                    if filter.needs_body() {
+                                        match_with_body(filter, http).await
+                                    } else {
+                                        None
+                                    }
+                                });
+                                continue;
+                            }
+
+                            let (parts, body) = http.parts_and_body();
                             if filter.matches(parts, body).await {
                                 return Ok(M::Http(http));
                             }
 
                             if filter.needs_body() {
-                                ongoing.spawn(async move {
-                                    if let Err(error) = http.buffer_body().await {
-                                        tracing::debug!(?error, "failed to buffer request body");
-                                    };
-                                    http
-                                });
+                                let filter = filter.clone();
+                                ongoing.spawn(match_with_body(filter, http));
                             }
                             continue
                         }
@@ -313,4 +326,15 @@ impl TcpMirrorApi {
 
         Ok(DaemonMessage::Tcp(message))
     }
+}
+
+/// Buffers the body of a request that `filter` didn't match on its head alone, and
+/// matches it again. A body that fails to buffer can't be checked, so the request is skipped.
+async fn match_with_body(filter: HttpFilter, mut http: MirroredHttp) -> Option<MirroredHttp> {
+    if let Err(error) = http.buffer_body().await {
+        tracing::debug!(?error, "failed to buffer request body");
+        return None;
+    }
+    let (parts, body) = http.parts_and_body();
+    filter.matches(parts, body).await.then_some(http)
 }
