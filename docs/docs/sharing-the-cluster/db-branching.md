@@ -331,7 +331,7 @@ Branch pods and claims count against the namespace's ResourceQuota like any othe
 | --- | --- | --- |
 | can never admit the pod: it asks for more than the quota allows, lacks requests or limits the quota asks for, or no quota covers a resource | fails at once with the quota's refusal and what to ask an admin | keeps trying, and the operator logs the refusal at `WARN` until an admin changes the quota |
 | is full of other pods | waits until some of them end or its `ttl_secs` runs out, with the refusal on its `Ready` condition | keeps trying until there is room |
-| can never admit a claim, or is full of other claims | fails at once with the refusal | fails at once, when the claim has to be made again |
+| can never admit a claim, or is full of claims | fails at once with the refusal | fails at once, when the claim has to be made again |
 
 If `creation_timeout_secs` runs out while a new branch waits, mirrord `3.295.0` or newer prints the quota's refusal with the timeout. Claims free up only when they are deleted, so a full claims quota fails the branch rather than waits. The clone claim of a [copy-on-write](#copy-on-write-branches) branch fails on any refusal.
 
