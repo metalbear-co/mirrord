@@ -5307,4 +5307,100 @@ mod test {
         );
         assert_eq!(result.is_ok(), succeeds, "{result:?}");
     }
+
+    /// Where a kubeconfig client's branch requests go, starting with the lookup of the branch the
+    /// session would create: to the operator's `branchdatabases` route when the operator records
+    /// branch owners there, and straight to the stored kind otherwise.
+    /// A refusal from either comes back as the session's error, with no second request, so a
+    /// route that refuses never sends the branch on to the stored kind without an owner.
+    #[rstest]
+    #[case::owner_route(
+        true,
+        "/apis/operator.metalbear.co/v1/namespaces/default/branchdatabases"
+    )]
+    #[case::stored_kind(
+        false,
+        "/apis/dbs.mirrord.metalbear.co/v1alpha1/namespaces/default/branchdatabases"
+    )]
+    #[tokio::test]
+    async fn branch_requests_go_through_the_route_only_where_it_records_owners(
+        #[case] records_owners: bool,
+        #[case] expected_path: &str,
+    ) {
+        let mut features = vec![
+            NewOperatorFeature::PgBranching,
+            NewOperatorFeature::UnifiedBranchDbCrd,
+            NewOperatorFeature::TargetlessDbBranches,
+        ];
+        if records_owners {
+            features.push(NewOperatorFeature::DbBranchOwner);
+        }
+        let spec = serde_json::from_value(serde_json::json!({
+            "operator_version": "3.248.0",
+            "default_namespace": "default",
+            "supported_features": features,
+            "license": {"name": "test", "organization": "test", "expire_at": "2099-01-01"}
+        }))
+        .unwrap();
+        let (service, mut handle) = tower_test::mock::pair::<Request<Body>, Response<Body>>();
+        let api = OperatorApi {
+            client: Client::new(service, "default"),
+            client_cert: NoClientCert {
+                base_config: Config::new("https://127.0.0.1:9669".parse().unwrap()),
+            },
+            operator: MirrordOperatorCrd::new("operator", spec),
+            kube_context: None,
+            machine_id: None,
+            login_url: None,
+            cluster_url: "https://127.0.0.1:9669/".to_owned(),
+        };
+
+        let mut ctx = ConfigContext::default().strict_env(true);
+        let mut layer_config = LayerFileConfig::default()
+            .generate_config(&mut ctx)
+            .expect("default config generates");
+        layer_config.key = EnvKey::Provided("audit".to_owned());
+        layer_config.feature.db_branches = serde_json::from_value(serde_json::json!([{
+            "type": "pg",
+            "connection": { "url": { "type": "secret", "name": "pg", "key": "url" } },
+        }]))
+        .unwrap();
+
+        let mut paths = Vec::new();
+        let result = tokio::select! {
+            result = api.prepare_branch_dbs(&mut layer_config, None, &NullProgress) => result,
+            () = async {
+                while let Some((request, send)) = handle.next_request().await {
+                    paths.push(request.uri().path().to_owned());
+                    let status = serde_json::json!({
+                        "apiVersion": "v1",
+                        "kind": "Status",
+                        "status": "Failure",
+                        "message": "branchdatabases is forbidden",
+                        "reason": "Forbidden",
+                        "code": 403,
+                    });
+                    send.send_response(
+                        Response::builder()
+                            .status(StatusCode::FORBIDDEN)
+                            .body(Body::from(serde_json::to_vec(&status).unwrap()))
+                            .unwrap(),
+                    );
+                }
+            } => unreachable!("the mock service lives as long as the client"),
+        };
+
+        let [path] = paths.as_slice() else {
+            panic!("one request, and no other after the refusal: {paths:?}");
+        };
+        let branch = path
+            .strip_prefix(expected_path)
+            .and_then(|rest| rest.strip_prefix('/'));
+        assert!(
+            branch.is_some_and(|name| !name.contains('/')),
+            "{path} is not a branch in {expected_path}"
+        );
+        let error = result.expect_err("the refusal fails the session");
+        assert!(error.to_string().contains("forbidden"), "{error}");
+    }
 }
