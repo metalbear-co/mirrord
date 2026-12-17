@@ -840,7 +840,18 @@ Preview Environments consist of a Deployment, to manage and maintain the underly
 
 A preview of a [CronJob target](#targeting-cronjobs) consists of a CronJob and the Jobs it creates instead, with no Service.
 
-Preview pods count against the namespace's ResourceQuota like any other pod. With operator 3.247.0 or newer, a new preview whose pod the quota refuses fails with the quota's message, which `mirrord preview start` prints. A preview that wakes from [idle](#auto-scaling-idle-mode), resumes from a pause or restarts with the operator keeps waiting until the quota has room. Older operators wait until `feature.preview.creation_timeout_secs` runs out and fail with a timeout.
+Preview pods count against the namespace's ResourceQuota like any other pod. With operator `3.247.0` or newer, a new preview whose pod the quota refuses fails at once. `mirrord preview start` prints the reason:
+
+```text
+a ResourceQuota in namespace `<namespace>` refuses the preview pod: <the API server's message>; if the quota is full, end your other previews in that namespace, otherwise ask an admin to change the quota
+```
+
+In some cases the preview keeps waiting until the quota has room, and its `Ready` condition shows the refusal meanwhile:
+
+- it wakes from [idle](#auto-scaling-idle-mode) or resumes from [a pause](#interaction-with-mirrord-exec); `mirrord preview wake` still gives up after its timeout
+- a pod of the namespace is shutting down, which frees its room soon, for example the pods of a preview started again with the same key
+
+In a multi-cluster setup, the operator of each cluster that runs preview pods needs `3.247.0`. A CronJob preview does not wait for its Jobs' pods, so a refused Job pod does not fail it. Older operators wait until `feature.preview.creation_timeout_secs` runs out and fail with a timeout.
 
 ### Interaction with `mirrord exec`
 
