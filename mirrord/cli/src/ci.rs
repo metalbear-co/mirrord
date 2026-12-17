@@ -1,6 +1,7 @@
 #![cfg_attr(windows, allow(unused))]
 use std::{
     collections::{HashMap, HashSet},
+    convert::Infallible,
     env::{self, temp_dir},
     io,
     ops::Not,
@@ -28,8 +29,10 @@ use mirrord_config::{
 use mirrord_operator::{client::OperatorApi, crd::session::SessionCiInfo};
 use mirrord_progress::{Progress, ProgressTracker};
 #[cfg(not(target_os = "windows"))]
+use nix::libc::{SIGINT, SIGKILL, SIGTERM};
+#[cfg(not(target_os = "windows"))]
 use rand::distr::{Alphanumeric, SampleString};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
     fs,
     io::AsyncWriteExt,
@@ -45,7 +48,7 @@ use uuid::Uuid;
 
 use crate::{
     CliError, CliResult, ci::error::CiError, config::ci::*, data::UserData,
-    internal_proxy::IntProxyShutdown,
+    internal_proxy::IntProxyShutdown, util::mirrord_dir,
 };
 
 pub(crate) mod container;
@@ -195,45 +198,17 @@ struct MirrordCiStore {
     user_process_groups: HashSet<u32>,
 }
 
-/// Exclusive lock on the state of the CI session in `session_dir`, held across every
-/// read-modify-write of it.
-///
-/// Keeping the same lock across a stop's read, signals, and ledger update prevents lock
-/// contention from leaving already-signalled numeric IDs available for a later retry.
-///
-/// The state is read, written, and removed only through the lock, which keeps the directory it was
-/// taken in, so that a caller can't change one session's state under another session's lock.
-struct SessionLock {
-    session_dir: PathBuf,
-    _file: fs::File,
+/// Each session-key and config file file combo (hashed into the directory name) gets one store.
+/// Multiple runs of the up command (and therefore multiple up supervisors) can share the same
+/// store.
+#[derive(Default, Serialize, Deserialize)]
+struct _MirrordUpStore {
+    /// pid of each run (one per supervisor) in this store
+    supervisor_pids: HashSet<u32>,
 }
 
-impl MirrordCiStore {
-    /// Directory under [`temp_dir`] that holds one directory per CI session, named after its
-    /// session id.
-    ///
-    /// The name has no per-user part, because a CI runner runs all its jobs as one user.
-    const SESSIONS_DIR_NAME: &str = "mirrord-ci";
-
-    /// File in a session's directory where we store the intproxy pid, user process group, and
-    /// whatever else we need for [`MirrordCi`].
-    const STATE_FILE_NAME: &str = "session.json";
-
-    /// File in a session's directory that the session's lock is taken on.
-    ///
-    /// The lock has its own file because atomic replacement changes the state file's inode, so
-    /// locking the state file itself would let another writer lock the replacement.
-    const LOCK_FILE_NAME: &str = "session.lock";
-
-    /// Temporary file in a session's directory that [`SessionLock::write`] writes the state to
-    /// before it replaces the state file.
-    ///
-    /// Writers hold the session's lock, so they share this one name. A writer that is killed or
-    /// fails before the replacement leaves this file behind. The next write removes it and creates
-    /// the file exclusively, so that a leftover or a planted symlink is never followed or
-    /// truncated. [`SessionLock::remove_session`] also removes it, so that it can't keep the
-    /// session's directory.
-    const TEMPORARY_STATE_FILE_NAME: &str = "session.json.tmp";
+trait LiveSessionStore: Default + Serialize + DeserializeOwned {
+    type SessionsDirError;
 
     /// How often [`Self::lock_existing_session`] retries a held lock.
     ///
@@ -257,10 +232,24 @@ impl MirrordCiStore {
     /// process of that session can fail.
     const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
-    /// Directory that holds the directory of every CI session on this machine.
-    fn sessions_dir() -> PathBuf {
-        temp_dir().join(Self::SESSIONS_DIR_NAME)
-    }
+    const SESSIONS_DIR_NAME: &str;
+    const STATE_FILE_NAME: &str = "session.json";
+    const LOCK_FILE_NAME: &str = "session.lock";
+
+    /// Temporary file in a session's directory that [`LockedSession::write`] writes the state to
+    /// before it replaces the state file.
+    ///
+    /// Writers hold the session's lock, so they share this one name. A writer that is killed or
+    /// fails before the replacement leaves this file behind. The next write removes it and creates
+    /// the file exclusively, so that a leftover or a planted symlink is never followed or
+    /// truncated. [`LockedSession::remove_session`] also removes it, so that it can't keep the
+    /// session's directory.
+    const TEMPORARY_STATE_FILE_NAME: &str = "session.json.tmp";
+
+    /// Directory that holds the directory of every CI or up session on this machine.
+    /// May be `None` if [`mirrord_dir::get_path_and_create_with_fallback()`] fails to resolve the
+    /// HOME directory.
+    fn try_sessions_dir() -> Result<PathBuf, Self::SessionsDirError>;
 
     fn state_path(session_dir: &Path) -> PathBuf {
         session_dir.join(Self::STATE_FILE_NAME)
@@ -291,9 +280,7 @@ impl MirrordCiStore {
     async fn holds_current_lock_file(
         _session_dir: &Path,
         _lock_file: &fs::File,
-    ) -> io::Result<bool> {
-        Ok(true)
-    }
+    ) -> io::Result<bool>;
 
     /// Takes the lock of the session in `session_dir` for one of the session's own processes (the
     /// CLI or its intproxy), creating the directory if needed, and waiting up to `lock_timeout`
@@ -313,7 +300,7 @@ impl MirrordCiStore {
     async fn lock_or_create_session(
         session_dir: &Path,
         lock_timeout: Duration,
-    ) -> CiResult<SessionLock> {
+    ) -> CiResult<LockedSession<Self>> {
         let deadline = Instant::now() + lock_timeout;
         loop {
             fs::create_dir_all(session_dir)
@@ -347,7 +334,7 @@ impl MirrordCiStore {
         session_dir: &Path,
         deadline: Instant,
         lock_timeout: Duration,
-    ) -> CiResult<Option<SessionLock>> {
+    ) -> CiResult<Option<LockedSession<Self>>> {
         let lock_path = Self::lock_path(session_dir);
         let lock_file_error = |operation| CiError::session_file(operation, &lock_path);
         loop {
@@ -393,7 +380,8 @@ impl MirrordCiStore {
                 .await
                 .map_err(lock_file_error("inspect"))?
             {
-                return Ok(Some(SessionLock {
+                return Ok(Some(LockedSession {
+                    store: Self::read_from_file_or_default(&Self::state_path(session_dir)).await?,
                     session_dir: session_dir.to_owned(),
                     _file: lock_file,
                 }));
@@ -401,22 +389,7 @@ impl MirrordCiStore {
         }
     }
 
-    /// Reads the stored state of the session in `session_dir`, changes it with `apply`, and
-    /// writes the result back.
-    ///
-    /// Fails with [`CiError::SessionLocked`] if the lock isn't free within `lock_timeout`.
-    async fn update(
-        session_dir: &Path,
-        lock_timeout: Duration,
-        apply: impl FnOnce(&mut Self),
-    ) -> CiResult<()> {
-        Self::lock_or_create_session(session_dir, lock_timeout)
-            .await?
-            .update(apply)
-            .await
-    }
-
-    /// Tries to read the [`MirrordCiStore`] from `path` (normally the [`Self::state_path`] of a
+    /// Tries to read the store from `path` (normally the [`Self::state_path`] of a
     /// session). A missing file is an empty store; a damaged file is an error, so cleanup cannot
     /// silently report success while its recorded targets remain running.
     async fn read_from_file_or_default(path: &Path) -> CiResult<Self> {
@@ -429,14 +402,90 @@ impl MirrordCiStore {
 
     /// Check if the store is empty. Return `true` if no process is found.
     ///
-    /// Used to avoid errors when calling `mirrord ci stop` multiple times, since that command
+    /// Used to avoid errors when calling `mirrord [...] stop` multiple times, since that command
     /// should've `kill`ed everything already on the 1st run.
+    fn is_empty(&self) -> bool;
+
+    /// Reads the stored state of the session in `session_dir`, changes it with `apply`, and
+    /// writes the result back.
+    ///
+    /// Fails with [`CiError::SessionLocked`] if the lock isn't free within `lock_timeout`.
+    async fn update(
+        session_dir: &Path,
+        lock_timeout: Duration,
+        apply: impl FnOnce(&mut Self),
+    ) -> CiResult<()> {
+        let mut session = Self::lock_or_create_session(session_dir, lock_timeout).await?;
+        apply(&mut session.store);
+        session.write().await
+    }
+}
+
+/// Exclusive lock on the state of the session in `session_dir`, held across every
+/// read-modify-write of it.
+///
+/// The read happens under the same lock as the write. A process that read the session's state
+/// before it took the lock could write back a copy that misses the cleanup targets that
+/// another process of the session recorded in between, and `mirrord ci stop` would then leave
+/// those processes running.
+///
+/// Keeping the same lock across a stop's read, signals, and ledger update prevents lock
+/// contention from leaving already-signalled numeric IDs available for a later retry.
+///
+/// The state is read, written, and removed only through the lock, which keeps the directory it was
+/// taken in, so that a caller can't change one session's state under another session's lock.
+struct LockedSession<S> {
+    store: S,
+    session_dir: PathBuf,
+    _file: fs::File,
+}
+
+impl LiveSessionStore for MirrordCiStore {
+    type SessionsDirError = Infallible;
+
+    const SESSIONS_DIR_NAME: &str = "mirrord-ci";
+
+    /// Cannot fail for [`MirrordCiStore`], as [`temp_dir()`] is infallible.
+    /// Call [`MirrordCiStore::sessions_dir()`] instead.
+    fn try_sessions_dir() -> Result<PathBuf, Self::SessionsDirError> {
+        Ok(temp_dir().join(Self::SESSIONS_DIR_NAME))
+    }
+
     fn is_empty(&self) -> bool {
         self.intproxy_pids.is_empty()
             && self.extproxy_pids.is_empty()
             && self.sidecar_pids.is_empty()
             && self.sidecar_containers.is_empty()
             && self.user_process_groups.is_empty()
+    }
+}
+
+impl LiveSessionStore for _MirrordUpStore {
+    type SessionsDirError = std::io::Error;
+
+    const SESSIONS_DIR_NAME: &str = "mirrord-up";
+
+    fn try_sessions_dir() -> Result<PathBuf, Self::SessionsDirError> {
+        Ok(mirrord_dir::get_path_and_create_with_fallback()?.join(Self::SESSIONS_DIR_NAME))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.supervisor_pids.is_empty()
+    }
+}
+
+impl MirrordCiStore {
+    fn sessions_dir() -> PathBuf {
+        Self::try_sessions_dir().expect("operation cannot fail for 'mirrord ci'")
+    }
+
+    /// `mirrord ci` doesn't run on Windows, so nothing deletes the lock file there.
+    #[cfg(target_os = "windows")]
+    async fn holds_current_lock_file(
+        _session_dir: &Path,
+        _lock_file: &fs::File,
+    ) -> io::Result<bool> {
+        Ok(true)
     }
 }
 
@@ -448,34 +497,13 @@ async fn remove_file_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
-impl SessionLock {
-    /// Reads the stored state of the locked session, see
-    /// [`MirrordCiStore::read_from_file_or_default`].
-    async fn read(&self) -> CiResult<MirrordCiStore> {
-        MirrordCiStore::read_from_file_or_default(&MirrordCiStore::state_path(&self.session_dir))
-            .await
-    }
-
-    /// [`MirrordCiStore::update`] for a caller that already holds the lock.
-    ///
-    /// The read happens under the same lock as the write. A process that read the session's state
-    /// before it took the lock could write back a copy that misses the cleanup targets that
-    /// another process of the session recorded in between, and `mirrord ci stop` would then leave
-    /// those processes running.
-    async fn update(&self, apply: impl FnOnce(&mut MirrordCiStore)) -> CiResult<()> {
-        let mut store = self.read().await?;
-        apply(&mut store);
-        self.write(&store).await
-    }
-
-    /// Replaces the state of the locked session with `store`, only after its contents are
+impl<S: LiveSessionStore> LockedSession<S> {
+    /// Replaces the state of the locked session with `self.store`, only after its contents are
     /// complete. A partial write must not erase the cleanup targets from the previous successful
     /// invocation.
-    async fn write(&self, store: &MirrordCiStore) -> CiResult<()> {
-        let contents = serde_json::to_vec(store)?;
-        let temporary_path = self
-            .session_dir
-            .join(MirrordCiStore::TEMPORARY_STATE_FILE_NAME);
+    async fn write(&self) -> CiResult<()> {
+        let contents = serde_json::to_vec(&self.store)?;
+        let temporary_path = self.session_dir.join(S::TEMPORARY_STATE_FILE_NAME);
         let temporary_file_error = |operation| CiError::session_file(operation, &temporary_path);
         // `remove_file` removes a symlink itself rather than its target.
         remove_file_if_exists(&temporary_path)
@@ -504,12 +532,9 @@ impl SessionLock {
             .await
             .map_err(temporary_file_error("sync"))?;
         drop(temporary_file);
-        fs::rename(
-            &temporary_path,
-            MirrordCiStore::state_path(&self.session_dir),
-        )
-        .await
-        .map_err(temporary_file_error("rename"))?;
+        fs::rename(&temporary_path, S::state_path(&self.session_dir))
+            .await
+            .map_err(temporary_file_error("rename"))?;
         #[cfg(target_os = "linux")]
         {
             let session_dir_error = |operation| CiError::session_file(operation, &self.session_dir);
@@ -536,10 +561,9 @@ impl SessionLock {
     /// stays.
     async fn remove_session(&self) -> CiResult<()> {
         for path in [
-            self.session_dir
-                .join(MirrordCiStore::TEMPORARY_STATE_FILE_NAME),
-            MirrordCiStore::state_path(&self.session_dir),
-            MirrordCiStore::lock_path(&self.session_dir),
+            self.session_dir.join(S::TEMPORARY_STATE_FILE_NAME),
+            S::state_path(&self.session_dir),
+            S::lock_path(&self.session_dir),
         ] {
             remove_file_if_exists(&path)
                 .await
@@ -656,15 +680,14 @@ impl MirrordCi {
             return command.spawn().map_err(spawn_failed);
         }
 
-        let lock = MirrordCiStore::lock_or_create_session(&self.session_dir, lock_timeout).await?;
+        let mut session =
+            MirrordCiStore::lock_or_create_session(&self.session_dir, lock_timeout).await?;
         // A background command inherits no descriptor for the lock file, because std opens files
         // with `O_CLOEXEC`, so the lock is released when this session drops it.
         let child = spawn_background_user_command(command).map_err(spawn_failed)?;
         if let Some(process_group) = child.id() {
-            lock.update(|store| {
-                store.user_process_groups.insert(process_group);
-            })
-            .await?;
+            session.store.user_process_groups.insert(process_group);
+            session.write().await?;
         }
 
         Ok(child)
@@ -712,8 +735,6 @@ impl MirrordCi {
         env_vars: &HashMap<String, String>,
         ci_config: &CiConfig,
     ) -> CiResult<()> {
-        use nix::libc::{SIGINT, SIGKILL, SIGTERM};
-
         let binary = binary_path
             .file_name()
             // Safety: binary path is a resolved path, and  `file_name()` only fails
@@ -792,8 +813,6 @@ impl MirrordCi {
         sidecar_container: Option<MirrordCiManagedContainer>,
         ci_config: &CiConfig,
     ) -> CiResult<i32> {
-        use nix::libc::{SIGINT, SIGKILL, SIGTERM};
-
         let binary_path = Path::new(binary_path);
         let binary = binary_path
             .file_name()
@@ -961,6 +980,8 @@ mod tests {
         time::timeout,
     };
 
+    use crate::ci::LiveSessionStore;
+
     use super::{CiCommonArgs, CiError, MirrordCi, MirrordCiStore, spawn_background_user_command};
 
     const LOCK_TIMEOUT: Duration = Duration::from_secs(1);
@@ -1121,15 +1142,14 @@ mod tests {
         let temp_dir = tempfile::tempdir().unwrap();
         let session_dir = temp_dir.path().to_owned();
 
-        let lock = MirrordCiStore::lock_or_create_session(&session_dir, Duration::ZERO)
+        let mut session = MirrordCiStore::lock_or_create_session(&session_dir, Duration::ZERO)
             .await
             .unwrap();
         let holder = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(150)).await;
-            let mut store = MirrordCiStore::default();
-            store.intproxy_pids.insert(1234);
-            lock.write(&store).await.unwrap();
-            drop(lock);
+            session.store.intproxy_pids.insert(1234);
+            session.write().await.unwrap();
+            drop(session);
         });
 
         MirrordCiStore::update(&session_dir, LOCK_TIMEOUT, |store| {
@@ -1205,7 +1225,7 @@ mod tests {
         wait_for_open_lock_files(&lock_path, 2).await;
 
         stop_lock.remove_session().await.unwrap();
-        let replacement = MirrordCiStore::lock_or_create_session(&session_dir, Duration::ZERO)
+        let mut replacement = MirrordCiStore::lock_or_create_session(&session_dir, Duration::ZERO)
             .await
             .unwrap();
         drop(stop_lock);
@@ -1213,12 +1233,8 @@ mod tests {
         wait_for_open_lock_files(&lock_path, 2).await;
         assert!(waiter.is_finished().not());
 
-        replacement
-            .update(|store| {
-                store.intproxy_pids.insert(5678);
-            })
-            .await
-            .unwrap();
+        replacement.store.intproxy_pids.insert(5678);
+        replacement.write().await.unwrap();
         drop(replacement);
         waiter.await.unwrap().unwrap();
 

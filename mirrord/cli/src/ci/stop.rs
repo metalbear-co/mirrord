@@ -24,7 +24,7 @@ use tracing::Level;
 
 use super::CiResult;
 #[cfg(not(target_os = "windows"))]
-use crate::ci::CiError;
+use crate::ci::{CiError, LiveSessionStore};
 use crate::ci::{MirrordCiManagedContainer, MirrordCiStore};
 
 /// Something `mirrord ci stop` has to terminate.
@@ -344,8 +344,8 @@ impl CiStopCommandHandler {
         if skipped.is_empty().not() {
             let warning = format!(
                 "`mirrord ci stop` skipped these mirrord ci sessions, because another mirrord \
-                 process held their lock:{}\n\
-                 To stop them, run `mirrord ci stop` again once the other mirrord process is done.",
+                 process held their lock:{}\nTo stop them, run `mirrord ci stop` again once the \
+                 other mirrord process is done.",
                 skipped
                     .iter()
                     .map(|session_dir| format!("\n- {}", session_dir.display()))
@@ -372,9 +372,8 @@ impl CiStopCommandHandler {
         // If `ci stop` is issued multiple time, we should exit with success status.
         if found_targets.not() && skipped.is_empty() {
             progress.success(Some(
-                "No mirrord ci processes found. \
-                You can also manually stop mirrord by searching for the pids with \
-                `ps | grep mirrord` and calling `kill [pid]`.
+                "No mirrord ci processes found. You can also manually stop mirrord by searching \
+                 for the pids with `ps | grep mirrord` and calling `kill [pid]`.
                 ",
             ));
             return Ok(());
@@ -436,7 +435,7 @@ impl CiStopCommandHandler {
         Remove: FnMut(MirrordCiManagedContainer) -> Removal,
         Removal: Future<Output = CiResult<()>>,
     {
-        let lock = match MirrordCiStore::lock_existing_session(
+        let mut session = match MirrordCiStore::lock_existing_session(
             session_dir,
             Instant::now(),
             Duration::ZERO,
@@ -448,16 +447,15 @@ impl CiStopCommandHandler {
             Err(CiError::SessionLocked { .. }) => return Ok(SessionStop::Skipped),
             Err(error) => return Err(error),
         };
-        let mut store = lock.read().await?;
-        let had_targets = store.is_empty().not();
+        let had_targets = session.store.is_empty().not();
 
-        if let Err(not_stopped) = store.terminate_with(remove_container).await {
+        if let Err(not_stopped) = session.store.terminate_with(remove_container).await {
             failures.extend(not_stopped);
         }
-        if store.is_empty() {
-            lock.remove_session().await?;
+        if session.store.is_empty() {
+            session.remove_session().await?;
         } else {
-            lock.write(&store).await?;
+            session.write().await?;
         }
 
         Ok(SessionStop::Visited { had_targets })
@@ -493,7 +491,8 @@ mod tests {
         CiStopCommandHandler, SessionStop, StopTarget, TerminationTarget, runtime_remove_container,
     };
     use crate::ci::{
-        CiError, MirrordCiManagedContainer, MirrordCiStore, spawn_background_user_command,
+        CiError, LiveSessionStore, MirrordCiManagedContainer, MirrordCiStore,
+        spawn_background_user_command,
     };
 
     /// Timeout of the lock waits of the sessions' own processes in these tests, so that a test
