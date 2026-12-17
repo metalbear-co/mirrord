@@ -187,9 +187,11 @@ The operator puts them on the branch database pod and, from operator 3.219.0 on,
 
 Apps in a cluster that isn't connected to the branch's cluster in a [multi-cluster setup](../using-mirrord/multi-cluster.md#database-branching-in-multi-cluster) can use a branch through a Service of your own in front of the branch pod, such as an internal load balancer that the other cluster reaches over your network. Connected clusters don't need it: their sessions reach the branch through the operators.
 
-Every branch pod carries the label `db-owner-name`, set to the name of its branch resource. Among the pods the operator creates, only the branch pod carries it, so a Service that selects it reaches that branch's pod and not the pods of the branch's copy and migration Jobs. Don't set `db-owner-name` in `dbPod.labels`. The name comes from the branch's `type`, `id`, and target namespace (for PostgreSQL, `additional_databases` can change it too). So with mirrord CLI `3.216.0` and operator `3.150.0` or later, a branch created again for the same `id` gets the same name, and the Service reaches the new branch without a change. This holds for branches in the target's namespace: with [`namespace: true`](#a-namespace-per-key), the branch's namespace and a Service in it are deleted with the branch.
+Every branch pod carries the label `db-owner-name`, set to the name of its branch resource. Among the pods the operator creates, only the branch pod carries it, so a Service that selects it reaches that branch's pod and not the pods of the branch's copy and migration Jobs. Don't set `db-owner-name` in `dbPod.labels`. The name comes from the branch's `type`, `id`, and target namespace (for PostgreSQL, `additional_databases` can change it too). So with mirrord CLI `3.267.0` or later and operator `3.150.0` or later on the branch's cluster, a branch created again for the same `id` gets the same name, and the Service reaches the new branch without a change. Use it for branches in the target's namespace: with [`namespace: true`](#a-namespace-per-key), the operator deletes the branch's namespace, and a Service in it, a few minutes after the last branch there is gone.
 
-1. Start a session with a fixed `id` in the branch's cluster, so the branch exists. For [branches defined on the workload](#branches-defined-on-the-workload), the id includes the session key, so use a fixed `key`.
+Run these steps on the cluster where the branch pod runs. In a multi-cluster setup, that's the Default cluster.
+
+1. Start a session with a fixed `id`, so the branch exists. For [branches defined on the workload](#branches-defined-on-the-workload), the id includes the session key, so use a fixed `key`.
 2. Find the branch's name. The pod runs in the target's namespace:
 
     ```bash
@@ -225,9 +227,9 @@ Every branch pod carries the label `db-owner-name`, set to the name of its branc
 
 Keep in mind:
 
-- Connections through the Service don't keep the branch alive. The branch is deleted once no session uses it and its TTL has passed. Keep a session on it running: `ttl_secs` is read when the branch is created, and it's at most 15 minutes.
+- Connections through the Service don't keep the branch alive. The branch is deleted once no session uses it and its TTL has passed. Keep a session on it running, or create the branch with a longer `ttl_secs` or `ttl_mins`: the TTL is read when the branch is created.
 - A branch created again for the same `id` is a new branch. What was written to the deleted branch is gone.
-- The branch holds your data. Limit who can reach the load balancer, for example with `loadBalancerSourceRanges`. Branches don't use TLS by default, so encrypt the link between the clusters, or give the branch TLS with a [profile](#branch-config-profiles).
+- The branch holds your data. Limit who can reach the load balancer, for example with `loadBalancerSourceRanges`. The operator doesn't set up TLS for a branch unless a [profile](#branch-config-profiles) does, so encrypt the link between the clusters, or give the branch TLS with a profile.
 - Only branches with a pod in the cluster can be reached this way, not branches in your account with the provider or on the developer's machine.
 
 ## Branch Pod Scheduling
