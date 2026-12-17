@@ -221,7 +221,7 @@ pub(crate) async fn start<P: Progress>(
 }
 
 /// Points the local application at the session's queues. Fails when the config sets or unsets one
-/// of their variables: the application would then read another queue, and nobody this one.
+/// of their variables, since both can't hold: without the session's address nobody reads its queue.
 fn override_env(
     config: &mut LayerConfig,
     env: &BTreeMap<String, String>,

@@ -1425,8 +1425,9 @@ impl ServiceConfig {
     }
 }
 
-/// Refuses a serverless service whose final config splits queues. `mirrord exec` can split them,
-/// but `mirrord up` can't tell yet which queue each of its services should read.
+/// Refuses a `config_patch` that splits queues for a serverless target, given the config it was
+/// merged into. `mirrord exec` can split them, but `mirrord up` can't tell yet which queue each of
+/// its services should read, so nothing but a patch sets them here.
 fn verify_serverless_patch(config: &LayerConfig) -> Result<(), ConfigError> {
     if matches!(config.target.path, Some(Target::Serverless(_)))
         && config.feature.split_queues.is_set()
@@ -1521,6 +1522,7 @@ fn apply_config_patch(
     config.key = key.clone();
 
     config.verify(&mut context)?;
+    verify_serverless_patch(&config)?;
 
     Ok(config)
 }
@@ -1904,9 +1906,7 @@ impl UpConfig {
             // As in the service's `mirrord exec` session, which doesn't take a missing target for
             // targetless when verifying; `validate_targets` checks the mode against it below.
             let mut context = ConfigContext::default().strict_env(true);
-            if let Err(source) = verify_serverless_patch(&subprocess.config)
-                .and_then(|()| subprocess.config.verify(&mut context))
-            {
+            if let Err(source) = subprocess.config.verify(&mut context) {
                 errors.push(ServiceError::Validation {
                     service: service_name.clone(),
                     source,
