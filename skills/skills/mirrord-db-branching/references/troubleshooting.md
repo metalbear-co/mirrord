@@ -59,7 +59,7 @@ This only applies to the source — the branch connection your app receives carr
 If you expect a branch to persist and be reused but a new one is created each time, check:
 
 1. The `id` field must be set and identical between sessions.
-2. The branch TTL hasn't expired. TTL is counted from when no session is using the branch. Default is 5 minutes and it **caps at 15 minutes**. Set `ttl_secs` or `ttl_mins` (mutually exclusive).
+2. The branch TTL hasn't expired. TTL is counted from when no session is using the branch. Default is 5 minutes. Set `ttl_secs` or `ttl_mins` (mutually exclusive).
 
 ```json mirrord
 {
