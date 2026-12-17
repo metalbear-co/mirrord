@@ -71,8 +71,9 @@ const CLOUD_HOST: &str = "app.metalbear.com";
 
 /// Looks up the host in its first argument. Exits with [`LOOKUP_NO_SUCH_NAME`] when the DNS answers
 /// that the host doesn't exist, with [`LOOKUP_RESOLVED`] when the host resolves, and with
-/// [`LOOKUP_FAILED`] when the lookup fails another way, like a DNS server that doesn't answer, after
-/// it prints the error. Any other code is Python's own failure.
+/// [`LOOKUP_FAILED`] when the lookup fails another way, like a DNS server that doesn't answer,
+/// after it prints the error. Any other code means the program itself failed, like Python raising
+/// another error or the container being killed.
 const CLOUD_LOOKUP: &str = r#"
 import socket, sys
 try:
@@ -88,8 +89,8 @@ const LOOKUP_NO_SUCH_NAME: i32 = 0;
 const LOOKUP_FAILED: i32 = 2;
 const LOOKUP_RESOLVED: i32 = 3;
 
-/// How long the pod of [`CLOUD_LOOKUP`] may take to finish, which covers pulling its image on a node
-/// that doesn't have it yet. The lookup itself takes a second.
+/// How long the pod of [`CLOUD_LOOKUP`] may take to finish, which covers pulling its image on a
+/// node that doesn't have it yet, and a resolver that waits for a DNS server that doesn't answer.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Lets the install that cannot succeed fail after it checks the operator one time.
@@ -355,7 +356,7 @@ async fn assert_cloud_unreachable(kube_client: &KubeClient) {
     match exit_code {
         Some(LOOKUP_NO_SUCH_NAME) => {}
         Some(LOOKUP_RESOLVED) => panic!(
-            "The cluster resolves {CLOUD_HOST}, so the operator that these tests install would send \
+            "The cluster resolves {CLOUD_HOST}, so the operator that these tests install could send \
             its rejected API key to the MetalBear cloud, which logs a warning for it in production. \
             Run the tests with `bazel test //tests:e2e_operator_install` on kind or minikube, whose \
             setup blocks the zone, or make this cluster's DNS answer that no name under \

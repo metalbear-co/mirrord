@@ -30,8 +30,8 @@ BLOCK = f"""{ZONE} {{
 
 KUBE_SYSTEM = ["--namespace", "kube-system"]
 
-# How long the restarted CoreDNS may take to roll out. Its image is already on the node, so this
-# only waits for its pods to start, and the runner gives the system pods the same time to be ready.
+# How long the restarted CoreDNS may take to roll out, the same time that the runner gives the
+# cluster's system pods to be ready.
 ROLLOUT_TIMEOUT = "120s"
 
 
