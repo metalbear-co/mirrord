@@ -183,6 +183,54 @@ operator:
 
 The operator puts them on the branch database pod and, from operator 3.219.0 on, on the pods of the branch's [schema migration](db-branching/migrations.md) and copy Jobs, so the whole branch falls under the same rules; earlier versions set them on the database pod only. Each engine has its own `<engine>BranchConfig` block, and a [profile](#branch-config-profiles) is a complete `dbPod`, so set them again in each profile that needs them. Only branches created after the change pick them up.
 
+## Reaching a Branch From Another Cluster
+
+Apps in a cluster that isn't linked to the branch's cluster in a [multi-cluster setup](../using-mirrord/multi-cluster.md#database-branching-in-multi-cluster) can use a branch through a Service of your own in front of the branch pod, such as an internal load balancer that the other cluster reaches over your network. Linked clusters don't need it: their sessions reach the branch through the operators.
+
+Every branch pod carries the label `db-owner-name`, set to the name of its branch resource. A Service that selects it reaches that branch's pod and no other pod, the pods of the branch's copy and migration Jobs included. The name comes from the branch's `type`, `id`, and target namespace (for PostgreSQL, `additional_databases` can change it too). So with mirrord CLI `3.216.0` or later, a branch created again for the same `id` gets the same name, and the Service reaches the new branch without a change.
+
+1. Start a session with a fixed `id` in the branch's cluster, so the branch exists.
+2. Find the branch's name, then the namespace of its pod:
+
+    ```bash
+    mirrord db-branches -n <target-namespace> status
+    kubectl get pods -A -l db-owner-name=<branch-name>
+    ```
+
+3. Create the Service in the pod's namespace, on the engine's port. For example, an internal Network Load Balancer on EKS with the AWS Load Balancer Controller:
+
+    ```yaml
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: orders-db-branch
+      namespace: <pod-namespace>
+      annotations:
+        service.beta.kubernetes.io/aws-load-balancer-type: external
+        service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+        service.beta.kubernetes.io/aws-load-balancer-scheme: internal
+    spec:
+      type: LoadBalancer
+      loadBalancerSourceRanges:
+        - 10.20.0.0/16 # the other cluster's addresses
+      selector:
+        db-owner-name: mirrord-pg-branch-070081bc40967ac9
+      ports:
+        - port: 5432
+          targetPort: 5432
+    ```
+
+    On GKE, the annotation for an internal load balancer is `networking.gke.io/load-balancer-type: "Internal"`.
+
+4. Point the apps in the other cluster at the load balancer's address, for example with `feature.env.override` in their mirrord config, and leave this database out of their `db_branches`, or they get a branch of their own. They connect with the same credentials as a session on the branch: `mirrord exec -f mirrord.json -- env` with the branch's config prints the variables that session's app connects with.
+
+Keep in mind:
+
+- Connections through the Service don't keep the branch alive. The branch is deleted once no session uses it and its TTL has passed. Keep a session on it running, or raise `ttl_secs`.
+- A branch created again for the same `id` starts from a new copy of the source. What was written to the deleted branch is gone.
+- The branch holds a copy of your source data. Limit who can reach the load balancer, for example with `loadBalancerSourceRanges`.
+- Only branches with a pod in the cluster can be reached this way, not branches in your account with the provider or on the developer's machine.
+
 ## Branch Pod Scheduling
 
 Cluster admins can decide where branch pods run with `dbPod.tolerations`, `dbPod.nodeSelector` and `dbPod.affinity` in the operator's Helm values. They take the same shapes as the fields of a pod spec. This is useful when every node in the cluster carries a taint - for example on EKS with Karpenter, where each NodePool is tainted `NoSchedule`. Without a matching toleration the branch pod never gets a node, stays `Pending` with `node(s) had untolerated taint(s)`, and the session fails with `operator operation timed out: database branching`:
