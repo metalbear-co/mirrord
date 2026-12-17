@@ -484,8 +484,9 @@ operator:
       # Required. Host the broker advertises on this listener, without a port: a DNS name that
       # resolves to the Service from where the clients run. It must hold `{name}`, which is
       # replaced with the branch's name, so each branch has a host of its own. The name stays
-      # the same for a session key. Its first label can have at most 57 characters, which
-      # leaves room for the prefix external-dns adds to the record that marks the name as its own.
+      # the same for a session key. With `{name}` replaced by the branch's 37-character name, its
+      # first label can have at most 57 characters, which leaves room for the prefix
+      # external-dns adds to the record that marks the name as its own.
       advertisedHost: "{name}.kafka.example.internal"
       service:
         # `LoadBalancer` (default) or `ClusterIP`. Use `ClusterIP` only where the clients'
@@ -508,14 +509,18 @@ operator:
 On EKS, replace the GKE annotations. The built-in load balancer faces the internet unless told otherwise:
 
 ```yaml
-service.beta.kubernetes.io/aws-load-balancer-internal: "true"
+        annotations:
+          external-dns.alpha.kubernetes.io/hostname: "{host}"
+          service.beta.kubernetes.io/aws-load-balancer-internal: "true"
 ```
 
 With the AWS Load Balancer Controller, set the scheme even where it defaults to internal:
 
 ```yaml
-service.beta.kubernetes.io/aws-load-balancer-type: "external"
-service.beta.kubernetes.io/aws-load-balancer-scheme: "internal"
+        annotations:
+          external-dns.alpha.kubernetes.io/hostname: "{host}"
+          service.beta.kubernetes.io/aws-load-balancer-type: "external"
+          service.beta.kubernetes.io/aws-load-balancer-scheme: "internal"
 ```
 
 The broker gets its advertised host when it starts, before the Service's load balancer has an address, so `advertisedHost` can't be that address. Use a name that points at it, such as the per-branch DNS name above, which external-dns publishes once the load balancer has its address.
@@ -570,10 +575,9 @@ Keep in mind:
 * The listener accepts plaintext connections without authentication, like the in-cluster one, so keep the Service internal with your cloud's annotations. `loadBalancerSourceRanges` limit only the load balancer, not the node ports Kubernetes opens for the Service.
 * Sessions in the broker's own cluster keep using the in-cluster address, whatever happens to the external Service.
 * The operator reads `externalListener` when it starts, so restart the operator after changing it. Changed `service` settings reach running brokers too, while a changed port or host reaches only brokers started after the restart.
-* A broker started before the operator had `externalListener` keeps only its in-cluster listener.
 * Use `{host}` in a DNS name annotation, so a running broker keeps the DNS name it advertises when you change the domain in `advertisedHost`. With a domain written out in the annotation instead, change both only once the running brokers are gone, or their DNS name moves away from the host they advertise.
 * Removing `externalListener` and restarting the operator removes every branch's external Service.
-* A setting the operator can't use stops the operator once it becomes the leader, and its log names the setting to fix.
+* A setting the operator can't use stops the operator once it becomes the leader, and its log names the setting to fix. A key it doesn't know, such as a misspelled `annotations`, is only logged as a warning and dropped, so check the operator's log after a change.
 * When the API server refuses the external Service, for example because of a quota or a policy, the operator removes it and tries again every 30 seconds. Until then the ready branch shows no external address, and its `status.message` quotes the refusal.
 * A refused setting, such as an annotation the API server rejects, fails on every try, so fix it and restart the operator.
 
