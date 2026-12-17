@@ -183,6 +183,58 @@ operator:
 
 The operator puts them on the branch database pod and, from operator 3.219.0 on, on the pods of the branch's [schema migration](db-branching/migrations.md) and copy Jobs, so the whole branch falls under the same rules; earlier versions set them on the database pod only. Each engine has its own `<engine>BranchConfig` block, and a [profile](#branch-config-profiles) is a complete `dbPod`, so set them again in each profile that needs them. Only branches created after the change pick them up.
 
+## Reaching a Branch From Another Cluster
+
+Apps in a cluster that isn't connected to the branch's cluster in a [multi-cluster setup](../using-mirrord/multi-cluster.md#database-branching-in-multi-cluster) can use a branch through a Service of your own in front of the branch pod, such as an internal load balancer that the other cluster reaches over your network. Connected clusters don't need it: their sessions reach the branch through the operators.
+
+Every branch pod carries the label `db-owner-name`, set to the name of its branch resource. Among the pods the operator creates, only the branch pod carries it, so a Service that selects it reaches that branch's pod and not the pods of the branch's copy and migration Jobs. Don't set `db-owner-name` in `dbPod.labels`. The name comes from the branch's `type`, `id`, and target namespace (for PostgreSQL, `additional_databases` can change it too). So with mirrord CLI `3.267.0` or later and operator `3.150.0` or later on the branch's cluster, a branch created again for the same `id` gets the same name, and the Service reaches the new branch without a change. Use it for branches in the target's namespace: with [`namespace: true`](#a-namespace-per-key), the operator deletes the branch's namespace, and a Service in it, soon after the last branch there is gone.
+
+Run these steps on the cluster where the branch pod runs. In a multi-cluster setup, that's the Default cluster.
+
+1. Start a session with a fixed `id`, so the branch exists. For [branches defined on the workload](#branches-defined-on-the-workload), the id includes the session key, so use a fixed `key`.
+2. Find the branch's name. The pod runs in the target's namespace:
+
+    ```bash
+    kubectl get branchdatabases.dbs.mirrord.metalbear.co -n <target-namespace> -l mirrord-branch-id=<id> \
+      -o 'custom-columns=NAME:.metadata.name,DATABASES:.spec.postgresOptions.additionalDatabases[*].name'
+    ```
+
+    For PostgreSQL branches in a session's own `db_branches`, sessions with the same `id` but different `additional_databases` get different branches, so the list can hold several. Pick the row whose `DATABASES` match your session's `additional_databases`. `<none>` is the branch without them. When two rows show the same databases, compare their `spec.postgresOptions` with `-o yaml`.
+
+3. Create the Service in the target's namespace, with every port the apps use. Most engines serve one port. ClickHouse also serves HTTP on `8123`, CockroachDB its console on `8080`, and the Spanner emulator REST on `9020`. Write the Service yourself rather than with `kubectl expose pod`, which copies the pod's labels onto the Service. Operators `3.220.0` to `3.246.0` can then send sessions to that Service instead of the branch's own. For example, an internal Network Load Balancer on EKS with the AWS Load Balancer Controller:
+
+    ```yaml
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: orders-db-branch
+      namespace: <target-namespace>
+      annotations:
+        service.beta.kubernetes.io/aws-load-balancer-type: external
+        service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+        service.beta.kubernetes.io/aws-load-balancer-scheme: internal
+    spec:
+      type: LoadBalancer
+      loadBalancerSourceRanges:
+        - 10.20.0.0/16 # the other cluster's addresses
+      selector:
+        db-owner-name: mirrord-pg-branch-070081bc40967ac9
+      ports:
+        - port: 5432
+          targetPort: 5432
+    ```
+
+    On GKE, the annotation for an internal load balancer is `networking.gke.io/load-balancer-type: "Internal"`.
+
+4. Point the apps in the other cluster at the load balancer's address, for example with `feature.env.override` in their mirrord config, and leave this database out of their `db_branches`, or they get a branch of their own. A [`mirrord preview up`](../use-cases/preview-environments.md#how-each-preview-is-set-up) preview of a single workload gets the branches of its `MirrordSplitConfig` even without `db_branches`. So does a `mirrord up` service in `split` or `mirror` mode, or whose mode sets `db_branching`. Set `feature.db_branches` in their `config_patch` to `[]`, or to the ids of the other entries. They connect with the same credentials as a session on the branch: `mirrord exec -f mirrord.json -- env` with the branch's config runs a short session on the branch and prints the variables its app connects with, when the branch's connection is set through environment variables.
+
+Keep in mind:
+
+- Connections through the Service don't keep the branch alive. The branch is deleted once no session uses it and its TTL has passed. Keep a session on it running, or create the branch with a longer `ttl_secs` or `ttl_mins` (`ttlSecs` on the `MirrordSplitConfig` entry for branches defined on the workload): the TTL is read when the branch is created. Operators before `3.156.0` cap it at 15 minutes.
+- A branch created again for the same `id` is a new branch. What was written to the deleted branch is gone.
+- The branch holds your data, and its database's admin login is the same on every branch, so the network is what keeps others out. Limit who can reach the load balancer, for example with `loadBalancerSourceRanges`. A branch uses TLS only when its `dbPod` or a [profile](#branch-config-profiles) sets it up, so encrypt the link between the clusters, or set up TLS for the branch.
+- Only branches with a pod in the cluster can be reached this way, not branches in your account with the provider or on the developer's machine. Redis branches with `"cluster": true` don't work either: cluster clients connect to the pod address the branch announces, which the other cluster can't reach.
+
 ## Branch Pod Scheduling
 
 Cluster admins can decide where branch pods run with `dbPod.tolerations`, `dbPod.nodeSelector` and `dbPod.affinity` in the operator's Helm values. They take the same shapes as the fields of a pod spec. This is useful when every node in the cluster carries a taint - for example on EKS with Karpenter, where each NodePool is tainted `NoSchedule`. Without a matching toleration the branch pod never gets a node, stays `Pending` with `node(s) had untolerated taint(s)`, and the session fails with `operator operation timed out: database branching`:
