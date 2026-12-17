@@ -577,7 +577,7 @@ Keep in mind:
 * The operator reads `externalListener` when it starts, so restart the operator after changing it. Changed `service` settings reach running brokers too, while a changed port or host reaches only brokers started after the restart.
 * Use `{host}` in a DNS name annotation, so a running broker keeps the DNS name it advertises when you change the domain in `advertisedHost`. With a domain written out in the annotation instead, change both only once the running brokers are gone, or their DNS name moves away from the host they advertise.
 * Removing `externalListener` and restarting the operator removes every branch's external Service.
-* A setting the operator can't use stops the operator once it becomes the leader, and its log names the setting to fix. A key it doesn't know, such as a misspelled `annotations`, is only logged as a warning and dropped, so check the operator's log after a change.
+* A setting the operator can't use stops the operator once it becomes the leader, and its log names the setting to fix. A key it doesn't know under `externalListener`, such as a misspelled `annotations`, also stops it.
 * When the API server refuses the external Service, for example because of a quota or a policy, the operator removes it and tries again every 30 seconds. Until then the ready branch shows no external address, and its `status.message` quotes the refusal.
 * A refused setting, such as an annotation the API server rejects, fails on every try, so fix it and restart the operator.
 
