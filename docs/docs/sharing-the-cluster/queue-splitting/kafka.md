@@ -493,16 +493,17 @@ operator:
         # the host the broker advertises, the one it started with.
         annotations:
           external-dns.alpha.kubernetes.io/hostname: "{host}"
-          # GKE: an internal load balancer that clients in other regions, such as a VPN tunnel
-          # there, can reach.
+          # GKE: an internal load balancer.
           networking.gke.io/load-balancer-type: "Internal"
-          networking.gke.io/internal-load-balancer-allow-global-access: "true"
+          # GKE, only when clients come from other regions, such as a VPN tunnel there: it
+          # opens the load balancer to every region of the network.
+          # networking.gke.io/internal-load-balancer-allow-global-access: "true"
         # Client IP ranges the load balancer accepts, where your cloud supports it. Required for
         # `LoadBalancer`, refused for `ClusterIP`. `["0.0.0.0/0"]` accepts every IPv4 address.
         loadBalancerSourceRanges: ["10.0.0.0/8"]
 ```
 
-On EKS, replace the two GKE annotations. The built-in load balancer faces the internet unless told otherwise:
+On EKS, replace the GKE annotations. The built-in load balancer faces the internet unless told otherwise:
 
 ```yaml
 service.beta.kubernetes.io/aws-load-balancer-internal: "true"
