@@ -333,7 +333,7 @@ Branch pods and claims count against the namespace's ResourceQuota like any othe
 | is full of other pods | waits until some of them end, with the refusal on its `Ready` condition, and fails with it if its `ttl_secs` runs out first | keeps trying until there is room |
 | can never admit a claim, or is full of claims | fails at once with the refusal | fails at once, when the claim has to be made again |
 
-If `creation_timeout_secs` runs out while a new branch waits, mirrord `3.295.0` or newer prints the quota's refusal with the timeout. If the branch's `ttl_secs` runs out first, the branch fails with the refusal, and the CLI prints it.
+If `creation_timeout_secs` runs out while a new branch waits, mirrord `3.295.0` or newer prints the quota's refusal with the timeout. If the branch's `ttl_secs` runs out first, the branch fails with the refusal, and the CLI prints it. The failed branch is deleted a minute later, so a rerun starts a new one.
 
 A waiting branch keeps the first refusal for the whole wait. After an admin raises the quota it names, or raises it too little, the CLI still prints that quota and its old amounts.
 
