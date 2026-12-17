@@ -1,1 +1,1 @@
-The `operator_install` end-to-end tests block `metalbear.com` in their cluster's DNS, so the operator they install no longer sends its test API key to the MetalBear cloud, where each rejection counted toward a production alert.
+Kept the operator install end-to-end tests off the MetalBear cloud.
