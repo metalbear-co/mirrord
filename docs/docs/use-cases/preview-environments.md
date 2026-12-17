@@ -842,19 +842,19 @@ A preview of a [CronJob target](#targeting-cronjobs) consists of a CronJob and t
 
 Preview pods count against the namespace's ResourceQuota like any other pod. With operator `3.247.0` or newer, what happens when the quota refuses a preview pod depends on whether waiting can help:
 
-- **The quota can never admit the pod.** Either the pod asks for more than the quota allows the whole namespace, or a container lacks requests or limits that the quota asks for. A third case: the cluster admits a resource only under a quota, and no quota in the namespace covers it. The preview fails at once, and `mirrord preview start` prints the reason, for example:
+- **The quota can never admit the pod.** Either the pod asks for more than the quota allows the whole namespace, or a container lacks requests or limits that the quota asks for. A third case: the cluster admits a resource only under a quota, and no quota in the namespace covers it. The preview fails at once, and `mirrord preview start` prints the reason. A preview that wakes from idle or resumes from a pause fails the same way, and its status shows the reason. For example:
 
   ```text
   Preview session failed: the ResourceQuota check of namespace `<namespace>` refuses the preview pod for good: <the API server's message>; the quota asks for requests or limits that a container of the pod does not set, so ask an admin to add a LimitRange that sets defaults for them
   ```
 
-  The sync containers of a [code sync](preview-environments-code-sync.md#operator-setup) preview take their requests and limits from the operator's Helm values, which an admin sets.
+  The sync containers of a [code sync](preview-environments-code-sync.md#operator-setup) preview take their requests and limits from `operator.preview.codeSync.sidecarResources` in the operator chart of each cluster that runs preview pods.
 
-- **The quota is full.** The preview waits until other pods of the namespace end, and its `Ready` condition shows the refusal meanwhile. If the preview's creation timeout runs out first, mirrord `3.299.0` or newer prints the refusal with the timeout. `mirrord preview wake` gives up after its own timeout.
+- **The quota is full.** The preview waits until other pods of the namespace end, and its Ready condition shows the refusal meanwhile. If `feature.preview.creation_timeout_secs` runs out first, mirrord `3.299.0` or newer prints the refusal with the timeout. `mirrord preview wake` gives up after its own timeout.
 
 A quota created moments before the preview starts may first answer that its usage is not counted yet. The preview keeps that answer and waits as for a full quota, even if the quota can never admit the pod.
 
-In a multi-cluster setup, the operator of each cluster that runs preview pods needs `3.247.0`. A quota that can never admit the pod on one cluster fails the preview on every cluster. A CronJob preview does not wait for its Jobs' pods, so a refused Job pod does not fail it. Older operators wait until `feature.preview.creation_timeout_secs` runs out and fail with a timeout.
+In a multi-cluster setup, the operator of each cluster that runs preview pods needs `3.247.0` or newer. A quota that can never admit the pod on one cluster fails the preview on every cluster. A CronJob preview does not wait for its Jobs' pods, so a refused Job pod does not fail it. Older operators wait until `feature.preview.creation_timeout_secs` runs out and fail with a timeout.
 
 ### Interaction with `mirrord exec`
 
