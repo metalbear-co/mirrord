@@ -268,11 +268,17 @@ impl Drop for ResetOnFailure {
 /// Resets the cluster for a new test.
 async fn start_test(kube_client: KubeClient) -> (Client, ResetOnFailure) {
     let client = kube_client.get_client();
-    assert_operators_from_tests(&client).await;
-    reset(&client).await;
-    // After `reset`, since `ResetOnFailure` doesn't exist yet: an operator that an earlier run left
-    // behind, and that may already call the cloud, is gone even when this check panics.
-    assert_cloud_unreachable(&kube_client).await;
+    if assert_operators_from_tests(&client).await {
+        // The check can panic before `ResetOnFailure` exists, so `reset` goes first: an operator
+        // that an earlier run left behind, and that may already call the cloud, is then gone.
+        reset(&client).await;
+        assert_cloud_unreachable(&kube_client).await;
+    } else {
+        // With no operator to remove, the check goes first, so a cluster that resolves the cloud
+        // loses none of its mirrord policies and profiles to `reset`.
+        assert_cloud_unreachable(&kube_client).await;
+        reset(&client).await;
+    }
 
     (client, ResetOnFailure(kube_client.get_config()))
 }
@@ -280,14 +286,16 @@ async fn start_test(kube_client: KubeClient) -> (Client, ResetOnFailure) {
 /// Panics, before anything is deleted, if the cluster has an operator that these tests did not
 /// install, since [`reset`] removes the operator with all mirrord policies and profiles of the
 /// cluster. Every operator that the tests install has [`API_KEY`], also after helm adopts it.
-async fn assert_operators_from_tests(client: &Client) {
+///
+/// Returns whether the cluster has an operator, which is then one that the tests installed.
+async fn assert_operators_from_tests(client: &Client) -> bool {
     let (label, value) = OPERATOR_LABEL;
     let deployments = Api::<Deployment>::all(client.clone())
         .list(&ListParams::default().labels(&format!("{label}={value}")))
         .await
         .unwrap();
 
-    for deployment in deployments {
+    for deployment in &deployments.items {
         let api_key = deployment
             .spec
             .iter()
@@ -305,6 +313,8 @@ async fn assert_operators_from_tests(client: &Client) {
             deployment.name_any(),
         );
     }
+
+    !deployments.items.is_empty()
 }
 
 /// Panics, before the test installs anything, unless a pod in the cluster gets "no such name" for
@@ -325,7 +335,12 @@ async fn assert_cloud_unreachable(kube_client: &KubeClient) {
         .chain(CLOUD_HOSTS)
         .collect::<Vec<_>>();
     let pod = serde_json::from_value::<Pod>(serde_json::json!({
-        "metadata": { "name": name, "labels": get_test_resource_label_map() },
+        "metadata": {
+            "name": name,
+            "labels": get_test_resource_label_map(),
+            // A sidecar would keep the pod running after the lookup, so it would never finish.
+            "annotations": { "sidecar.istio.io/inject": "false" },
+        },
         "spec": {
             "restartPolicy": "Never",
             "containers": [{
