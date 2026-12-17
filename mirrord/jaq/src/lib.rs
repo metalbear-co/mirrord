@@ -8,7 +8,7 @@ use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum JqError {
-    #[error("jq filter could not be parsed. Code: {jq_code}.{}", error.as_ref().map(|e| format!(" Parse error: {e}")).unwrap_or_default())]
+    #[error("jq filter could not be parsed. Code: {jq_code}.{}", error.as_ref().map_or_default(|e| format!(" Parse error: {e}")))]
     Load {
         jq_code: String,
         error: Option<String>,

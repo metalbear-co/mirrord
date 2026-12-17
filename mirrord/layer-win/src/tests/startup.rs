@@ -41,7 +41,7 @@ use winapi::{
 const ISOLATED: &str = "MIRRORD_LAYER_WIN_ISOLATED_TEST";
 
 /// Starts the ignored test `name` in a fresh copy of this test binary.
-#[allow(
+#[expect(
     clippy::disallowed_methods,
     reason = "a full path to an .exe, which needs no shim lookup"
 )]

@@ -78,11 +78,9 @@ impl FromStr for FsModeConfig {
 impl FsModeConfig {
     fn from_env_logic(fs: Option<bool>, ro_fs: Option<bool>) -> Option<Self> {
         match (fs, ro_fs) {
-            (Some(false), Some(true)) | (None, Some(true)) => Some(FsModeConfig::Read),
+            (Some(false) | None, Some(true)) => Some(FsModeConfig::Read),
             (Some(true), _) => Some(FsModeConfig::Write),
-            (Some(false), Some(false)) | (None, Some(false)) | (Some(false), None) => {
-                Some(FsModeConfig::Local)
-            }
+            (Some(false) | None, Some(false)) | (Some(false), None) => Some(FsModeConfig::Local),
             (None, None) => None,
         }
     }

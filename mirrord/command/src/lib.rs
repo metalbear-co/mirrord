@@ -24,7 +24,7 @@ use std::{ffi::OsStr, process::Command};
 /// user-added `.ps1`) need a script host, so spawning them fails with "not a valid Win32
 /// application". They are skipped, which keeps `npm` resolving to `npm.cmd` even when `PATHEXT`
 /// lists `.PS1` first.
-#[allow(clippy::disallowed_methods, reason = "this is the sanctioned wrapper")]
+#[expect(clippy::disallowed_methods, reason = "this is the sanctioned wrapper")]
 pub fn resolve_command<S: AsRef<OsStr>>(program: S) -> Command {
     #[cfg(windows)]
     if let Some(resolved) = windows::resolve(program.as_ref(), std::env::var_os("PATH")) {
@@ -98,7 +98,7 @@ mod windows {
         }
 
         #[test]
-        #[allow(
+        #[expect(
             clippy::disallowed_methods,
             reason = "demonstrates why the raw constructor is banned"
         )]

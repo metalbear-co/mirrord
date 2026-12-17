@@ -21,7 +21,7 @@ use k8s_openapi::api::{
 use kube::{
     Api, Client, Config, ResourceExt,
     api::{DeleteParams, DynamicObject, ListParams, PostParams},
-    discovery::{Discovery, verbs},
+    discovery::{ApiGroup, Discovery, verbs},
 };
 use mirrord_command::resolve_tokio_command;
 use mirrord_operator::crd::{MirrordOperatorCrd, OPERATOR_STATUS_NAME};
@@ -116,7 +116,7 @@ async fn release_objects(client: &Client) -> Vec<String> {
 
     let lists = discovery
         .groups()
-        .flat_map(|group| group.recommended_resources())
+        .flat_map(ApiGroup::recommended_resources)
         .filter(|(_, capabilities)| capabilities.supports_operation(verbs::LIST))
         .map(|(resource, _)| async move {
             let list = match Api::<DynamicObject>::all_with(client.clone(), &resource)
@@ -211,7 +211,7 @@ impl Drop for ResetOnFailure {
                 .enable_all()
                 .build()
                 .expect("failed to create a tokio runtime")
-                .block_on(async { reset(&KubeClient::try_from(config).unwrap()).await })
+                .block_on(async { reset(&KubeClient::try_from(config).unwrap()).await });
         })
         .join();
     }

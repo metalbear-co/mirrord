@@ -241,7 +241,7 @@ impl HttpFilter {
                 // ever shows up: a sandbox request that runs one filter on many inputs and stops
                 // at the first `true`, or a small cache of compiled filters in each worker.
                 let any_header_matches = async {
-                    for header in headers.0.iter() {
+                    for header in &headers.0 {
                         let verdict = match sandbox.input(header) {
                             Ok(input) => sandbox.evaluate(filter, &input).await,
                             Err(error) => Err(error),

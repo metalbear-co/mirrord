@@ -496,9 +496,9 @@ async fn connection_lost(#[values(true, false)] can_reconnect: bool) {
         loop {
             for _ in 0..3 {
                 match server.stream.next().await.unwrap() {
-                    ClientMessage::GetEnvVarsRequest(..) => {}
-                    ClientMessage::TcpOutgoing(LayerTcpOutgoing::ConnectV2(..)) => {}
-                    ClientMessage::FileRequest(FileRequest::Open(..)) => {}
+                    ClientMessage::GetEnvVarsRequest(..)
+                    | ClientMessage::TcpOutgoing(LayerTcpOutgoing::ConnectV2(..))
+                    | ClientMessage::FileRequest(FileRequest::Open(..)) => {}
                     other => panic!("unexpected message: {other:?}"),
                 }
             }
@@ -548,8 +548,8 @@ async fn retrying_requests() {
 
         for _ in 0..2 {
             match server.stream.next().await.unwrap() {
-                ClientMessage::GetAddrInfoRequest(..) => {}
-                ClientMessage::TcpOutgoing(LayerTcpOutgoing::ConnectV2(..)) => {}
+                ClientMessage::GetAddrInfoRequest(..)
+                | ClientMessage::TcpOutgoing(LayerTcpOutgoing::ConnectV2(..)) => {}
                 other => panic!("unexpected message: {other:?}"),
             }
         }

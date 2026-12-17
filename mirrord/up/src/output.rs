@@ -31,7 +31,7 @@
 //! [`SESSION_OUTPUT_ENV`]).
 
 #[cfg(test)]
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::{io, process::ExitStatus};
 
 use miette::{Diagnostic, JSONReportHandler};
@@ -305,7 +305,6 @@ impl<'a> Event<'a> {
             | Self::DebugPlan { service, text, .. }
             | Self::DebugHold { service, text, .. }
             | Self::DebugHoldEnded { service, text, .. } => stdout(format!("{service}: {text}")),
-            Self::Ready { .. } | Self::Finished { .. } => None,
             Self::PreCommand {
                 service,
                 stage,
@@ -353,7 +352,7 @@ impl<'a> Event<'a> {
             } => stdout(format!(
                 "{service}: exited with {status} while debugged, stopping"
             )),
-            Self::Exited { .. } => None,
+            Self::Ready { .. } | Self::Finished { .. } | Self::Exited { .. } => None,
             Self::OutputError { service, error, .. } => {
                 Some((Stream::Stderr, format!("{service} output error: {error}")))
             }
@@ -487,7 +486,7 @@ impl Printer {
             #[cfg(test)]
             (Sink::Captured(lines), stream) => lines
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .unwrap_or_else(PoisonError::into_inner)
                 .push(Printed { stream, line }),
         }
     }
@@ -527,7 +526,6 @@ impl Printer {
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
 mod tests {
     use rstest::rstest;
     use serde_json::Value;

@@ -32,8 +32,7 @@ fn detect_queue_kinds(env: &HashMap<String, String>) -> BTreeSet<QueueKind> {
                 // The detection nudge cannot tell JetStream apps from core
                 // pub/sub apps by env alone; the JetStream tokens above
                 // already cover the "uses NATS" suggestion.
-                QueueKind::NatsPubSub => &[],
-                QueueKind::Unknown => &[],
+                QueueKind::NatsPubSub | QueueKind::Unknown => &[],
             };
 
             tokens.iter().any(|token| {

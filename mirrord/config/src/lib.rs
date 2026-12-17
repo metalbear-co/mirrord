@@ -2,9 +2,37 @@
 #![deny(unused_crate_dependencies)]
 
 //! <!--${internal}-->
-//! Remember to regenerate `mirrord-schema.json` with `bazel run //mirrord/config:write_schema` if
-//! you make **ANY** changes to this lib, including if you only made documentation changes, or
-//! `//mirrord/config:write_schema_test` fails.
+//! # mirrord-config
+//!
+//! Configuration types and validation used by the CLI and layer to decide which features are
+//! enabled and which target to use.
+//!
+//! ## Plans
+//!
+//! Every option records the plan it needs (`oss`, `team`, or `enterprise`, matching its docs page)
+//! as `x-mirrord-plan` in the schema via [`plan::Plan`]: use `#[config(plan = Team)]` on
+//! `MirrordConfig` fields, or `#[schemars(extend("x-mirrord-plan" = crate::plan::Plan::Team))]`
+//! elsewhere. Nested options inherit the plan, except that every option under `feature` and every
+//! target kind needs its own; tests in `mirrord-mcp` fail on an option without one.
+//!
+//! ## Schemas and user documentation
+//!
+//! Doc comments in this crate are user documentation: they are emitted into `mirrord-schema.json`,
+//! and on each release that changes the schema, the release workflow publishes them as the
+//! configuration reference on this repository's `docs` branch. Mark internal doc comments with
+//! `<!--${internal}-->` to keep them out of the reference. `typos` checks this crate's Rust files
+//! in CI.
+//!
+//! After **any** change to the types or their docs, regenerate `mirrord-schema.json` (or
+//! `//mirrord/config:write_schema_test` fails):
+//!
+//! ```text
+//! bazel run //mirrord/config:write_schema
+//! ```
+//!
+//! The same change can also affect `mirrord-up-schema.json`, which embeds these types (see
+//! `mirrord-up`). `schema_file_text` sorts every object's keys because Bazel builds `serde_json`
+//! with `preserve_order`, which would otherwise emit properties in field declaration order.
 pub mod agent;
 pub mod ci;
 pub mod config;
@@ -892,13 +920,7 @@ impl LayerConfig {
     /// [`verify_for_preview_env`](Self::verify_for_preview_env).
     pub fn apply_magic(&mut self) {
         if self.feature.magic.aws {
-            let mut unset: Vec<String> = self
-                .feature
-                .env
-                .unset
-                .take()
-                .map(Vec::from)
-                .unwrap_or_default();
+            let mut unset: Vec<String> = self.feature.env.unset.take().map_or_default(Vec::from);
             unset.push("AWS_PROFILE".to_owned());
             self.feature.env.unset = Some(VecOrSingle::Multiple(unset));
 
@@ -1079,11 +1101,7 @@ impl LayerConfig {
             return Ok(());
         }
         let incoming = &self.feature.network.incoming;
-        if incoming
-            .ports
-            .as_ref()
-            .is_some_and(|ports| ports.is_empty())
-        {
+        if incoming.ports.as_ref().is_some_and(Vec::is_empty) {
             return Err(ConfigError::Share("The share link has no port to open, because feature.network.incoming.ports is empty. Add the port that the link should open to feature.network.incoming.ports.".to_owned()));
         }
         if incoming.is_steal().not() {
@@ -1286,7 +1304,7 @@ impl LayerConfig {
             Err(ConfigError::ConflictAt {
                 setting: "feature.network.incoming.http_filter".into(),
                 message: "Cannot use multiple types of HTTP filter at the same time, use 'any_of' or 'all_of' to combine filters".to_owned(),
-            })?
+            })?;
         }
 
         if [http_filter.all_of.as_ref(), http_filter.any_of.as_ref()]
@@ -1316,7 +1334,7 @@ impl LayerConfig {
                 JsonPathQuery::new(query.clone()).map(|_| ()).map_err(|e| {
                     ConfigError::InvalidValue {
                         name: "feature.network.incoming.http_filter.body_filter.query".into(),
-                        provided: query.to_string(),
+                        provided: query.clone(),
                         error: Box::new(e),
                     }
                 })
@@ -1330,7 +1348,7 @@ impl LayerConfig {
         if let Some(all_of) = &http_filter.all_of {
             for filter in all_of {
                 if let InnerFilter::Body(body) = filter {
-                    verify_body_filter(body)?
+                    verify_body_filter(body)?;
                 }
             }
         }
@@ -1338,7 +1356,7 @@ impl LayerConfig {
         if let Some(any_of) = &http_filter.any_of {
             for filter in any_of {
                 if let InnerFilter::Body(body) = filter {
-                    verify_body_filter(body)?
+                    verify_body_filter(body)?;
                 }
             }
         }
@@ -1370,10 +1388,10 @@ impl LayerConfig {
             for (index, filter) in filters.iter().flatten().enumerate() {
                 match filter {
                     InnerFilter::Header { header } => {
-                        verify_regex(format!("{filter_path}.{name}[{index}].header"), header)?
+                        verify_regex(format!("{filter_path}.{name}[{index}].header"), header)?;
                     }
                     InnerFilter::Path { path } => {
-                        verify_regex(format!("{filter_path}.{name}[{index}].path"), path)?
+                        verify_regex(format!("{filter_path}.{name}[{index}].path"), path)?;
                     }
                     _ => {}
                 }
@@ -1397,7 +1415,7 @@ impl LayerConfig {
                 message:
                     "Cannot use both `incoming.ignore_ports` and `incoming.ports` at the same time"
                         .to_owned(),
-            })?
+            })?;
         }
 
         match (
@@ -1418,7 +1436,7 @@ impl LayerConfig {
                     use `feature.network.incoming.tls_delivery` instead."
                         .into(),
                 );
-                config.verify(context)?
+                config.verify(context)?;
             }
             (.., Some(config)) => config.verify(context)?,
             (None, None) => {}
@@ -1435,7 +1453,7 @@ impl LayerConfig {
                 Err(ConfigError::ConflictAt {
                     setting: "feature.network.incoming.mode".into(),
                     message: "Steal mode is not compatible with a targetless agent, please either disable this option or specify a target.".into(),
-                })?
+                })?;
             }
 
             if self.agent.ephemeral {
@@ -1445,7 +1463,7 @@ impl LayerConfig {
                          compatible with a targetless agent, please either disable this option or \
                         specify a target."
                         .into(),
-                })?
+                })?;
             }
 
             if self.agent.namespace.is_some() {
@@ -2234,8 +2252,7 @@ mod tests {
         fn empty(&self) -> &'static str {
             match self {
                 ConfigType::Json => "{}",
-                ConfigType::Toml => "",
-                ConfigType::Yaml => "",
+                ConfigType::Toml | ConfigType::Yaml => "",
             }
         }
 
@@ -3684,7 +3701,9 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     fn with_env<R>(home: Option<&str>, user_profile: Option<&str>, f: impl FnOnce() -> R) -> R {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+        use std::sync::PoisonError;
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let prev_home = std::env::var_os("HOME");
         let prev_user = std::env::var_os("USERPROFILE");
         // SAFETY: `ENV_LOCK` serializes every mutator within this test binary,
@@ -3804,8 +3823,7 @@ mod tests {
             .fs
             .read_only
             .clone()
-            .map(Vec::from)
-            .unwrap_or_default()
+            .map_or_default(Vec::from)
     }
 
     #[test]

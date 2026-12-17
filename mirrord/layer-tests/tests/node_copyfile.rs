@@ -21,6 +21,10 @@ use mirrord_layer_tests::*;
 #[rstest]
 #[tokio::test]
 async fn node_copyfile() {
+    // Track the file descriptors assigned
+    const SRC_FD: u64 = 1;
+    const DEST_FD: u64 = 2;
+
     let _tracing = init_tracing();
 
     let application = Application::NodeCopyFile;
@@ -30,10 +34,6 @@ async fn node_copyfile() {
             None,
         )
         .await;
-
-    // Track the file descriptors assigned
-    const SRC_FD: u64 = 1;
-    const DEST_FD: u64 = 2;
 
     let payload = Payload::from("hello");
     let payload_len = payload.len();
@@ -141,14 +141,12 @@ async fn node_copyfile() {
         intproxy.recv().await,
         ClientMessage::FileRequest(FileRequest::Close(CloseFileRequest {
             fd: SRC_FD | DEST_FD,
-            ..
         }))
     );
     assert_matches!(
         intproxy.recv().await,
         ClientMessage::FileRequest(FileRequest::Close(CloseFileRequest {
             fd: DEST_FD | SRC_FD,
-            ..
         }))
     );
 

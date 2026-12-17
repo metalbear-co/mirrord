@@ -70,9 +70,10 @@ pub fn init_tracing() -> DefaultGuard {
         Some(test_name) => {
             // Bazel deletes a test's `/tmp`, but keeps `TEST_UNDECLARED_OUTPUTS_DIR`, in the
             // test's `test.outputs` in `bazel-testlogs`.
-            let mut logs_file = std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR")
-                .map(|outputs| PathBuf::from(outputs).join("intproxy_logs"))
-                .unwrap_or_else(|| PathBuf::from("/tmp/intproxy_logs"));
+            let mut logs_file = std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR").map_or_else(
+                || PathBuf::from("/tmp/intproxy_logs"),
+                |outputs| PathBuf::from(outputs).join("intproxy_logs"),
+            );
 
             #[cfg(target_os = "macos")]
             logs_file.push("macos");
@@ -112,7 +113,10 @@ pub fn init_tracing() -> DefaultGuard {
 }
 
 /// Go versions used with test applications.
-#[allow(non_camel_case_types)]
+#[expect(
+    non_camel_case_types,
+    reason = "Go version variants mirror version numbers"
+)]
 #[derive(Debug, Clone, Copy)]
 pub enum GoVersion {
     GO_1_25,
@@ -258,19 +262,19 @@ impl Application {
             Application::NodeHTTP
             | Application::NodeIssue2283
             | Application::NodeIssue2807
-            | Application::NodeIssue3456 => node(),
+            | Application::NodeIssue3456
+            | Application::NodeFileOps
+            | Application::NodeSpawn
+            | Application::NodeCopyFile
+            | Application::NodeStat
+            | Application::NodeIssue2903
+            | Application::NodeMakeConnections => node(),
             Application::GoHTTP(version) => format!("apps/app-go/app-go.{version}"),
             Application::GoFileOps(version) => {
                 format!("apps/fileops/go/fileops.{version}")
             }
             Application::RustFileOps => String::from("apps/fileops/rust/fileops"),
             Application::EnvBashCat => String::from("apps/env-bash-cat/main.sh"),
-            Application::NodeFileOps
-            | Application::NodeSpawn
-            | Application::NodeCopyFile
-            | Application::NodeStat
-            | Application::NodeIssue2903
-            | Application::NodeMakeConnections => node(),
             Application::GoDir(version) => format!("apps/dir-go/dir-go.{version}"),
             Application::GoIssue834(version) => {
                 format!("apps/issue834/issue834.{version}")
@@ -456,7 +460,8 @@ impl Application {
             | Application::DnsSd
             | Application::DoubleListen
             | Application::DupListen
-            | Application::UnixConnectAddrlen => vec![],
+            | Application::UnixConnectAddrlen
+            | Application::PosixSpawnSharedSockets => vec![],
             Application::RustOutgoingUdp => ["--udp", RUST_OUTGOING_LOCAL, RUST_OUTGOING_PEERS]
                 .into_iter()
                 .map(Into::into)
@@ -497,7 +502,6 @@ impl Application {
                     app_script("issue4622/main.js")
                 ),
             ],
-            Application::PosixSpawnSharedSockets => vec![],
         }
     }
 
@@ -509,11 +513,13 @@ impl Application {
             | Application::RustIssue1054
             | Application::PythonFlaskHTTP
             | Application::DupListen => 80,
-            // Mapped from 9999 in `configs/port_mapping.json`.
-            Application::PythonFastApiHTTP => 1234,
-            // A separate local port prevents reload startup from racing other test listeners.
-            // Mapped from 18064 in `configs/port_mapping_shared_sockets.toml`.
-            Application::PythonIssue864 => 1234,
+            // `PythonFastApiHTTP` is mapped from 9999 in `configs/port_mapping.json`.
+            // `PythonIssue864` uses a separate local port (mapped from 18064 in
+            // `configs/port_mapping_shared_sockets.toml`) to prevent reload startup from racing
+            // other test listeners.
+            Application::PythonFastApiHTTP
+            | Application::PythonIssue864
+            | Application::RustIssue2058 => 1234,
             Application::RustIssue1123 => 41222,
             Application::PythonListen => 21232,
             Application::PythonDontLoad
@@ -574,9 +580,8 @@ impl Application {
             | Application::PythonCor1401Seqpacket
             | Application::UnixConnectAddrlen
             | Application::Connectx
-            | Application::DnsSd => unimplemented!("shouldn't get here"),
+            | Application::DnsSd => unreachable!("shouldn't get here"),
             Application::PythonSelfConnect => 1337,
-            Application::RustIssue2058 => 1234,
             Application::DlopenCgo => 23333,
         }
     }
@@ -598,7 +603,7 @@ impl Application {
         });
         let cli_args = cli_args_owned
             .as_ref()
-            .map(|args| args.iter().map(|s| s.as_str()).collect());
+            .map(|args| args.iter().map(String::as_str).collect());
         let env_pairs: Vec<(String, String)> = env.into_iter().collect();
         let env_refs: Vec<(&str, &str)> = env_pairs
             .iter()

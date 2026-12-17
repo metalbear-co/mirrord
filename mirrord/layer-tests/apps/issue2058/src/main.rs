@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "test app")]
 use std::{io::Read, net::TcpListener};
 
 const LISTEN_ON: &str = "0.0.0.0:9999";

@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     iter,
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -682,12 +683,11 @@ pub fn extract_literal_values(
         values_out: &mut std::collections::HashMap<String, String>,
     ) {
         if let TargetEnvironmentVariableSource::Env {
-            variable,
-            value: value @ Some(_),
-            ..
+            variable, value, ..
         } = src
+            && let Some(value) = value.take()
         {
-            values_out.insert(variable.clone(), value.take().unwrap());
+            values_out.insert(variable.clone(), value);
         }
     }
 
@@ -710,10 +710,11 @@ pub fn extract_literal_param_values(
     ) {
         if let ParamSource::Env {
             env_var_name,
-            value: value @ Some(_),
+            value,
         } = param
+            && let Some(value) = value.take()
         {
-            values_out.insert(env_var_name.clone(), value.take().unwrap());
+            values_out.insert(env_var_name.clone(), value);
         }
     }
 
@@ -1363,29 +1364,33 @@ async fn await_settled(
 ) -> Result<Option<BranchDatabase>, kube::runtime::wait::Error> {
     let recorded = name.clone();
     let watched = waits.clone();
-    let result = await_condition(api, &name, move |db: Option<&BranchDatabase>| {
-        let status = db.and_then(|db| db.status.as_ref());
-        let settled = status.is_some_and(|status| {
-            status.phase == BranchDatabasePhase::Ready
-                || status.phase == BranchDatabasePhase::Failed
-        });
-        let unready = status
-            .filter(|_| !settled)
-            .and_then(|status| {
-                status
-                    .conditions
-                    .iter()
-                    .find(|condition| condition.type_ == "Ready")
-            })
-            .map(|condition| condition.message.as_str())
-            .filter(|message| !message.is_empty());
-        watched.record(
-            &recorded,
-            status.is_some_and(BranchDatabaseStatus::waits_for_snapshot),
-            unready,
-        );
-        settled
-    })
+    let result = Box::pin(await_condition(
+        api,
+        &name,
+        move |db: Option<&BranchDatabase>| {
+            let status = db.and_then(|db| db.status.as_ref());
+            let settled = status.is_some_and(|status| {
+                status.phase == BranchDatabasePhase::Ready
+                    || status.phase == BranchDatabasePhase::Failed
+            });
+            let unready = status
+                .filter(|_| !settled)
+                .and_then(|status| {
+                    status
+                        .conditions
+                        .iter()
+                        .find(|condition| condition.type_ == "Ready")
+                })
+                .map(|condition| condition.message.as_str())
+                .filter(|message| !message.is_empty());
+            watched.record(
+                &recorded,
+                status.is_some_and(BranchDatabaseStatus::waits_for_snapshot),
+                unready,
+            );
+            settled
+        },
+    ))
     .await;
     if result.is_err() {
         waits.forget(&name);
@@ -1665,9 +1670,7 @@ pub(crate) fn destroy_branch_hint(namespace: Option<&str>, name: &str) -> String
 /// command falls back to the kubeconfig's, so the flag is only written when the branch came with
 /// one.
 fn destroy_branch_command(namespace: Option<&str>, name: &str) -> String {
-    let namespace_flag = namespace
-        .map(|namespace| format!("-n {namespace} "))
-        .unwrap_or_default();
+    let namespace_flag = namespace.map_or_default(|namespace| format!("-n {namespace} "));
     format!("mirrord db-branches {namespace_flag}destroy {name}")
 }
 
@@ -1802,10 +1805,7 @@ impl UnifiedDatabaseBranchParams {
         let mut entries = HashMap::new();
         // An unresolved `"*"` / ids request never gets here: `prepare_branch_dbs` resolves it
         // into inline entries first.
-        let inline = config
-            .inline_mut()
-            .map(Vec::as_mut_slice)
-            .unwrap_or_default();
+        let inline = config.inline_mut().map_or_default(Vec::as_mut_slice);
         for (position, branch_db_config) in inline.iter_mut().enumerate() {
             // Local Redis branches are run by the CLI itself and never reach the operator,
             // and they are the only branches without the shared base.
@@ -1835,10 +1835,10 @@ impl UnifiedDatabaseBranchParams {
             match &mut *branch_db_config {
                 // A pod-less branch has no source database to reach its params through.
                 DatabaseBranchConfig::S3(config) => {
-                    extract_literal_param_values(&mut config.source, &mut literal_values)
+                    extract_literal_param_values(&mut config.source, &mut literal_values);
                 }
                 DatabaseBranchConfig::Turbopuffer(config) => {
-                    extract_literal_param_values(&mut config.source, &mut literal_values)
+                    extract_literal_param_values(&mut config.source, &mut literal_values);
                 }
                 other => {
                     // Only engines whose URL path is the database name; Redis paths are a db
@@ -2085,13 +2085,13 @@ fn read_migrations(
 pub(crate) fn read_migration_archive(
     path: &std::path::Path,
 ) -> Result<ByteString, OperatorApiError> {
+    const LIMIT: usize = 1024 * 1024;
+
     let archive =
         build_migration_archive(path).map_err(|error| OperatorApiError::MigrationsRead {
             path: path.display().to_string(),
             error: error.to_string(),
         })?;
-
-    const LIMIT: usize = 1024 * 1024;
 
     if archive.len() > LIMIT {
         return Err(OperatorApiError::MigrationsTooLarge {
@@ -2115,9 +2115,7 @@ fn build_migration_archive(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
             Ok(entry) => entry,
             // Editors leave broken links as lock files, like Emacs's `.#V1__init.sql`, and a
             // link can point back at a directory above it. Neither holds a migration.
-            Err(error)
-                if error.depth() > 0 && error.path().is_some_and(|link| link.is_symlink()) =>
-            {
+            Err(error) if error.depth() > 0 && error.path().is_some_and(Path::is_symlink) => {
                 tracing::warn!(%error, "Skipping a migration link that can't be followed");
                 continue;
             }
@@ -2204,13 +2202,17 @@ pub async fn ensure_branch_migrations<P: Progress>(
 
             own_set = patched.spec.migrations.clone();
             let generation = patched.meta().generation.unwrap_or(0);
-            let db = await_condition(api.clone(), &name, move |db: Option<&BranchDatabase>| {
-                db.is_none_or(|db| {
-                    branch_failed(db)
-                        || finished_run_of_current_migrations(db)
-                            .is_some_and(|run| run.observed_generation >= generation)
-                })
-            })
+            let db = Box::pin(await_condition(
+                api.clone(),
+                &name,
+                move |db: Option<&BranchDatabase>| {
+                    db.is_none_or(|db| {
+                        branch_failed(db)
+                            || finished_run_of_current_migrations(db)
+                                .is_some_and(|run| run.observed_generation >= generation)
+                    })
+                },
+            ))
             .await
             .map_err(|error| OperatorApiError::BranchCreationFailed {
                 operation: OperatorOperation::DbBranching,
@@ -2259,7 +2261,7 @@ pub async fn ensure_branch_migrations<P: Progress>(
         }
     };
 
-    let Ok(applied) = tokio::time::timeout(timeout, applied).await else {
+    let Ok(applied) = Box::pin(tokio::time::timeout(timeout, applied)).await else {
         // The branch holding another session's set at the timeout means that session replaced
         // this one's, even when no run of that set has finished yet.
         let holds_other_set = match &own_set {
@@ -2378,7 +2380,6 @@ pub struct UnifiedBranchParams {
 impl UnifiedBranchParams {
     /// `shared` is a branch resolved from a `MirrordSplitConfig` entry: every service under the
     /// key lands on it by id alone, whatever additional databases its own entry lists.
-    #[allow(clippy::too_many_arguments)]
     pub fn from_pg(
         id: &str,
         config: &PgBranchConfig,
@@ -3604,6 +3605,8 @@ mod test {
     /// case.
     #[test]
     fn literal_values_in_extras_are_extracted_and_replaced() {
+        use crate::crd::db_branching::core::ConnectionSourceKind;
+
         let mut source: ConfigConnectionSource = serde_json::from_value(serde_json::json!({
             "params": {
                 "host": "DB_HOST",
@@ -3632,7 +3635,6 @@ mod test {
             panic!("expected params mode");
         };
 
-        use crate::crd::db_branching::core::ConnectionSourceKind;
         let token_kind = params.extra.get("token").unwrap().first().unwrap();
         assert!(
             matches!(

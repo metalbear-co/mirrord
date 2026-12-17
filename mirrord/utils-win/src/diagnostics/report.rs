@@ -30,7 +30,7 @@ use std::{
     io::{self, Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
@@ -582,8 +582,7 @@ pub fn attribution(report: &CrashReport) -> String {
                 .nodes
                 .iter()
                 .find(|node| node.pid == parent)
-                .map(|node| node.name.as_str())
-                .unwrap_or("unknown");
+                .map_or("unknown", |node| node.name.as_str());
             format!("its parent is an intermediate spawner {name} (pid {parent})")
         }
     }
@@ -787,9 +786,7 @@ fn build_session_archive(archive: &SessionArchive) -> io::Result<Option<PathBuf>
     let path = directory.join(format!("mirrord-crash-session_{session_id}.zip"));
 
     // One writer at a time: the archive is a single file rebuilt from several watcher threads.
-    let _guard = ARCHIVE_BUILD
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = ARCHIVE_BUILD.lock().unwrap_or_else(PoisonError::into_inner);
 
     // Once finalized (loose dumps removed) a rebuild would only truncate the archive and drop those
     // dumps; and since the incident list only grows, an older, smaller snapshot must never

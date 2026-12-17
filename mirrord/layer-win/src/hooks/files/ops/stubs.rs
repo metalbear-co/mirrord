@@ -167,7 +167,7 @@ fn report_for_each_handle_with_path(
 }
 
 /// Body of `nt_write_file_hook`.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "mirrors NtWriteFile signature")]
 pub(in crate::hooks::files) unsafe fn write(
     file: HANDLE,
     event: HANDLE,
@@ -182,7 +182,9 @@ pub(in crate::hooks::files) unsafe fn write(
     unsafe {
         report_if_managed(UnsupportedOperation::Write, None, file);
 
-        let original = NT_WRITE_FILE_ORIGINAL.get().unwrap();
+        let original = NT_WRITE_FILE_ORIGINAL
+            .get()
+            .expect("NT_WRITE_FILE_ORIGINAL initialized during hook setup");
         original(
             file,
             event,
@@ -208,7 +210,9 @@ pub(in crate::hooks::files) unsafe fn set_volume_information(
     unsafe {
         report_if_managed(UnsupportedOperation::SetVolumeInformation, None, file);
 
-        let original = NT_SET_VOLUME_INFORMATION_FILE_ORIGINAL.get().unwrap();
+        let original = NT_SET_VOLUME_INFORMATION_FILE_ORIGINAL
+            .get()
+            .expect("NT_SET_VOLUME_INFORMATION_FILE_ORIGINAL initialized during hook setup");
         original(
             file,
             io_status_block,
@@ -229,7 +233,9 @@ pub(in crate::hooks::files) unsafe fn set_quota_information(
     unsafe {
         report_if_managed(UnsupportedOperation::SetQuotaInformation, None, file);
 
-        let original = NT_SET_QUOTA_INFORMATION_FILE_ORIGINAL.get().unwrap();
+        let original = NT_SET_QUOTA_INFORMATION_FILE_ORIGINAL
+            .get()
+            .expect("NT_SET_QUOTA_INFORMATION_FILE_ORIGINAL initialized during hook setup");
         original(file, io_status_block, buffer, length)
     }
 }
@@ -242,13 +248,18 @@ pub(in crate::hooks::files) unsafe fn query_attributes(
     unsafe {
         report_for_each_handle_with_path(UnsupportedOperation::QueryAttributes, object_attributes);
 
-        let original = NT_QUERY_ATTRIBUTES_FILE_ORIGINAL.get().unwrap();
+        let original = NT_QUERY_ATTRIBUTES_FILE_ORIGINAL
+            .get()
+            .expect("NT_QUERY_ATTRIBUTES_FILE_ORIGINAL initialized during hook setup");
         original(object_attributes, file_basic_info)
     }
 }
 
 /// Body of `nt_query_quota_information_file_hook`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors NtQueryQuotaInformationFile signature"
+)]
 pub(in crate::hooks::files) unsafe fn query_quota_information(
     file: HANDLE,
     io_status_block: *mut _IO_STATUS_BLOCK,
@@ -263,7 +274,9 @@ pub(in crate::hooks::files) unsafe fn query_quota_information(
     unsafe {
         report_if_managed(UnsupportedOperation::QueryQuotaInformation, None, file);
 
-        let original = NT_QUERY_QUOTA_INFORMATION_FILE_ORIGINAL.get().unwrap();
+        let original = NT_QUERY_QUOTA_INFORMATION_FILE_ORIGINAL
+            .get()
+            .expect("NT_QUERY_QUOTA_INFORMATION_FILE_ORIGINAL initialized during hook setup");
         original(
             file,
             io_status_block,
@@ -285,7 +298,9 @@ pub(in crate::hooks::files) unsafe fn delete_file(
     unsafe {
         report_for_each_handle_with_path(UnsupportedOperation::DeleteFile, object_attributes);
 
-        let original = NT_DELETE_FILE_ORIGINAL.get().unwrap();
+        let original = NT_DELETE_FILE_ORIGINAL
+            .get()
+            .expect("NT_DELETE_FILE_ORIGINAL initialized during hook setup");
         original(object_attributes)
     }
 }
@@ -295,7 +310,10 @@ pub(in crate::hooks::files) unsafe fn delete_file(
 /// NOTE(gabriela): SUPER unsafe to print in! The buffers are untyped
 /// (caller-defined per IOCTL) and may be huge or sensitive, so only the
 /// control code is reported.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors NtDeviceIoControlFile signature"
+)]
 pub(in crate::hooks::files) unsafe fn device_io_control(
     file: HANDLE,
     event: HANDLE,
@@ -315,7 +333,9 @@ pub(in crate::hooks::files) unsafe fn device_io_control(
             file,
         );
 
-        let original = NT_DEVICE_IO_CONTROL_FILE_ORIGINAL.get().unwrap();
+        let original = NT_DEVICE_IO_CONTROL_FILE_ORIGINAL
+            .get()
+            .expect("NT_DEVICE_IO_CONTROL_FILE_ORIGINAL initialized during hook setup");
         original(
             file,
             event,
@@ -332,7 +352,7 @@ pub(in crate::hooks::files) unsafe fn device_io_control(
 }
 
 /// Body of `nt_lock_file_hook`.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "mirrors NtLockFile signature")]
 pub(in crate::hooks::files) unsafe fn lock_file(
     file: HANDLE,
     event: HANDLE,
@@ -348,7 +368,9 @@ pub(in crate::hooks::files) unsafe fn lock_file(
     unsafe {
         report_if_managed(UnsupportedOperation::LockFile, None, file);
 
-        let original = NT_LOCK_FILE_ORIGINAL.get().unwrap();
+        let original = NT_LOCK_FILE_ORIGINAL
+            .get()
+            .expect("NT_LOCK_FILE_ORIGINAL initialized during hook setup");
         original(
             file,
             event,
@@ -375,7 +397,9 @@ pub(in crate::hooks::files) unsafe fn unlock_file(
     unsafe {
         report_if_managed(UnsupportedOperation::UnlockFile, None, file);
 
-        let original = NT_UNLOCK_FILE_ORIGINAL.get().unwrap();
+        let original = NT_UNLOCK_FILE_ORIGINAL
+            .get()
+            .expect("NT_UNLOCK_FILE_ORIGINAL initialized during hook setup");
         original(file, io_status_block, byte_offset, length, key)
     }
 }

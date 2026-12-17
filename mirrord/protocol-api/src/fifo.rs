@@ -109,7 +109,7 @@ impl<T: HeapSize + Unpin> Sink<T> for FifoSink<T> {
         let Some(pending) = this.pending.take() else {
             return Poll::Ready(Ok(()));
         };
-        let mut guard = this.state.0.lock().unwrap();
+        let mut guard = this.state.0.lock().expect("fifo mutex is not poisoned");
         match guard.try_push(pending, cx.waker())? {
             Some(item) => {
                 this.pending = Some(item);
@@ -121,7 +121,7 @@ impl<T: HeapSize + Unpin> Sink<T> for FifoSink<T> {
 
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         let this = self.get_mut();
-        let mut guard = this.state.0.lock().unwrap();
+        let mut guard = this.state.0.lock().expect("fifo mutex is not poisoned");
 
         if let Some(pending) = this.pending.take()
             && let Some(item) = guard.try_push(pending, cx.waker())?
@@ -137,7 +137,11 @@ impl<T: HeapSize + Unpin> Sink<T> for FifoSink<T> {
 
 impl<T> Drop for FifoSink<T> {
     fn drop(&mut self) {
-        self.state.0.lock().unwrap().close();
+        self.state
+            .0
+            .lock()
+            .expect("fifo mutex is not poisoned")
+            .close();
     }
 }
 
@@ -151,7 +155,14 @@ impl<T> Stream for FifoStream<T> {
     type Item = T;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        match self.get_mut().0.0.lock().unwrap().try_pop(cx.waker()) {
+        match self
+            .get_mut()
+            .0
+            .0
+            .lock()
+            .expect("fifo mutex is not poisoned")
+            .try_pop(cx.waker())
+        {
             Ok(Some(item)) => Poll::Ready(Some(item)),
             Ok(None) => Poll::Pending,
             Err(..) => Poll::Ready(None),
@@ -161,7 +172,7 @@ impl<T> Stream for FifoStream<T> {
 
 impl<T> Drop for FifoStream<T> {
     fn drop(&mut self) {
-        let mut guard = self.0.0.lock().unwrap();
+        let mut guard = self.0.0.lock().expect("fifo mutex is not poisoned");
         guard.close();
         guard.items = Default::default();
     }
@@ -175,7 +186,12 @@ impl<T> Future for FifoClosed<T> {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut guard = self.get_mut().0.0.lock().unwrap();
+        let mut guard = self
+            .get_mut()
+            .0
+            .0
+            .lock()
+            .expect("fifo mutex is not poisoned");
         if guard.capacity_bytes == 0 {
             return Poll::Ready(());
         }
@@ -338,12 +354,13 @@ mod test {
 
     #[tokio::test]
     async fn capacity_limit_works() {
+        const ITEM: Bytes = Bytes::from_static(b"hello there general Kenobi");
+
         let Fifo {
             mut sink,
             mut stream,
             ..
         } = Fifo::<Bytes>::with_capacity(NonZeroUsize::new(512).unwrap());
-        const ITEM: Bytes = Bytes::from_static(b"hello there general Kenobi");
 
         loop {
             let had_capacity = sink
@@ -366,13 +383,14 @@ mod test {
     #[rstest]
     #[tokio::test]
     async fn wakeups_work(#[values(true, false)] slow_consumer: bool) {
+        const ITEM: Bytes = Bytes::from_static(b"hello there general Kenobi");
+        const COUNT: usize = 10;
+
         let Fifo {
             mut sink,
             mut stream,
             ..
         } = Fifo::<Bytes>::with_capacity(NonZeroUsize::MIN);
-        const ITEM: Bytes = Bytes::from_static(b"hello there general Kenobi");
-        const COUNT: usize = 10;
 
         let notify = Arc::new(Notify::new());
         let start_consumer = notify.clone().notified_owned();

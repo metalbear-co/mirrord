@@ -193,16 +193,18 @@ impl Browser {
     fn spinner(&self) -> char {
         let frame = (self.started.elapsed().as_millis() / 120) as usize % SPINNER.len();
         // Taken modulo the array's own length just above.
-        #[allow(clippy::indexing_slicing)]
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "index is taken modulo SPINNER.len()"
+        )]
         SPINNER[frame]
     }
 
     /// Builds the currently visible rows from the fetched data, the filter,
     /// and the expand state.
     fn rows(&self) -> Vec<Row> {
-        let data = match self.data.read() {
-            Ok(data) => data,
-            Err(_) => return Vec::new(),
+        let Ok(data) = self.data.read() else {
+            return Vec::new();
         };
 
         let mut rows = Vec::new();
@@ -412,8 +414,7 @@ impl Browser {
         let namespace = self
             .data
             .read()
-            .map(|data| data.namespace.clone())
-            .unwrap_or_default();
+            .map_or_default(|data| data.namespace.clone());
 
         match rows.get(self.selected) {
             Some(Row::Workload {
@@ -460,8 +461,7 @@ impl Browser {
         let (namespace, loading) = self
             .data
             .read()
-            .map(|data| (data.namespace.clone(), data.loading))
-            .unwrap_or_default();
+            .map_or_default(|data| (data.namespace.clone(), data.loading));
 
         let border = if focused {
             theme::BRAND
@@ -727,7 +727,10 @@ fn group_paths(kind: TargetKind, paths: Vec<String>) -> Vec<TargetItem> {
 mod tests {
     // Fixtures are built right above each assertion, so an out-of-range index is a broken test
     // rather than a reachable panic.
-    #![allow(clippy::indexing_slicing)]
+    #![allow(
+        clippy::indexing_slicing,
+        reason = "test fixtures are built right above each assertion"
+    )]
     use super::*;
 
     #[test]

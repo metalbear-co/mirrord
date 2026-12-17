@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use std::{collections::HashMap, process::Stdio};
 
 use mirrord_command::resolve_tokio_command;
@@ -126,6 +125,10 @@ pub async fn run_verify_config(args: Option<Vec<&str>>) -> TestProcess {
     run_mirrord(mirrord_args, Default::default(), None).await
 }
 
+#[expect(
+    clippy::unused_async,
+    reason = "requires an active tokio runtime to spawn output reader tasks"
+)]
 pub async fn run_mirrord(
     args: Vec<&str>,
     env: HashMap<&str, &str>,

@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "test app")]
 use std::net::ToSocketAddrs;
 
 fn main() {

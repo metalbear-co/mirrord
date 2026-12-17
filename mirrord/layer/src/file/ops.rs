@@ -121,9 +121,8 @@ pub fn ensure_remote(
             Err(DetourError::Bypass(Bypass::ignored_file(text)))
         }
         FsModeConfig::LocalWithOverrides => Err(DetourError::Bypass(Bypass::ignored_file(text))),
-        FsModeConfig::Write => Ok(()),
         FsModeConfig::Read if write => Err(DetourError::Bypass(Bypass::ReadOnly(text.into()))),
-        FsModeConfig::Read => Ok(()),
+        FsModeConfig::Write | FsModeConfig::Read => Ok(()),
     }
 }
 
@@ -758,6 +757,26 @@ pub(crate) fn statx_logic(
 
     use std::{mem, ops::Not};
 
+    /// Converts a nanosecond timestamp from
+    /// [`MetadataInternal`](mirrord_protocol::file::MetadataInternal) to [`statx_timestamp`]
+    /// format.
+    fn nanos_to_statx(nanos: i64) -> statx_timestamp {
+        let duration = Duration::from_nanos(nanos.try_into().unwrap_or(0));
+
+        // Safety: This is just initializing a C-type, we should be fine.
+        let mut result = unsafe { mem::zeroed::<statx_timestamp>() };
+        result.tv_sec = duration.as_secs().try_into().unwrap_or(i64::MAX);
+        result.tv_nsec = duration.subsec_nanos();
+
+        result
+    }
+
+    /// Converts a device id from [`MetadataInternal`](mirrord_protocol::file::MetadataInternal) to
+    /// format expected by [`statx`]: (major,minor) number.
+    fn device_id_to_statx(id: u64) -> (u32, u32) {
+        (libc::major(id), libc::minor(id))
+    }
+
     let statx_buf = unsafe { statx_buf.as_mut().ok_or(HookError::BadPointer)? };
 
     if (mask & libc::STATX__RESERVED) != 0 {
@@ -808,26 +827,6 @@ pub(crate) fn statx_logic(
 
         common::make_proxy_request_with_response(request)??.metadata
     };
-
-    /// Converts a nanosecond timestamp from
-    /// [`MetadataInternal`](mirrord_protocol::file::MetadataInternal) to [`statx_timestamp`]
-    /// format.
-    fn nanos_to_statx(nanos: i64) -> statx_timestamp {
-        let duration = Duration::from_nanos(nanos.try_into().unwrap_or(0));
-
-        // Safety: This is just initializing a C-type, we should be fine.
-        let mut result = unsafe { mem::zeroed::<statx_timestamp>() };
-        result.tv_sec = duration.as_secs().try_into().unwrap_or(i64::MAX);
-        result.tv_nsec = duration.subsec_nanos();
-
-        result
-    }
-
-    /// Converts a device id from [`MetadataInternal`](mirrord_protocol::file::MetadataInternal) to
-    /// format expected by [`statx`]: (major,minor) number.
-    fn device_id_to_statx(id: u64) -> (u32, u32) {
-        (libc::major(id), libc::minor(id))
-    }
 
     // SAFETY: all-zero statx struct is valid
     *statx_buf = unsafe { std::mem::zeroed() };
@@ -915,13 +914,11 @@ fn absolute_path(path: PathBuf) -> PathBuf {
     temp_path.push("/");
     for c in path.components() {
         match c {
-            Component::RootDir => {}
-            Component::CurDir => {}
             Component::Normal(p) => temp_path.push(p),
             Component::ParentDir => {
                 temp_path.pop();
             }
-            Component::Prefix(_) => {}
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
         }
     }
     temp_path
@@ -1030,7 +1027,7 @@ mod test {
         assert_eq!(
             absolute_path(PathBuf::from("/a/b/./c")),
             PathBuf::from("/a/b/c")
-        )
+        );
     }
 
     /// Helper type for testing [`FileFilter`] results.

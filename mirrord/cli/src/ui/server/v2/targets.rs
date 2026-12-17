@@ -134,14 +134,14 @@ pub(crate) async fn list_targets(
     };
 
     // Return targets according to target type param, otherwise fetch all types (sans Targetless)
-    let types_of_interest = query_params
-        .target_type
-        .map(|t| vec![t])
-        .unwrap_or_else(|| {
+    let types_of_interest = query_params.target_type.map_or_else(
+        || {
             TargetType::all()
                 .filter(|&t| t != TargetType::Targetless)
                 .collect()
-        });
+        },
+        |t| vec![t],
+    );
 
     let mut targets = vec![];
     for toi in types_of_interest {
@@ -362,8 +362,7 @@ impl IntoTargetInfo for Rollout {
         let containers = pod_template
             .spec
             .as_ref()
-            .map(|spec| spec.containers.as_slice())
-            .unwrap_or_default();
+            .map_or_default(|spec| spec.containers.as_slice());
         let detected_ports = detected_ports(containers);
         let containers = container_names(containers);
 
@@ -475,12 +474,11 @@ impl IntoTargetInfo for Service {
         let label_selector = self
             .spec
             .and_then(|spec| spec.selector)
-            .map(|tree| {
+            .map_or_default(|tree| {
                 tree.into_iter()
                     .map(|(key, value)| format!("{key}={value}"))
                     .join(",")
-            })
-            .unwrap_or_default();
+            });
 
         let infos: Vec<TargetInfo> = if label_selector.is_empty() {
             vec![]
@@ -538,7 +536,6 @@ impl IntoTargetInfo for ReplicaSet {
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
 mod operator_target_tests {
     use std::str::FromStr;
 

@@ -388,7 +388,7 @@ fn sql_copy_mode(copy: &SqlBranchCopyConfig) -> Option<String> {
 }
 
 fn mode_of(copy: serde_json::Value) -> Option<String> {
-    copy.get("mode")?.as_str().map(|mode| mode.to_lowercase())
+    copy.get("mode")?.as_str().map(str::to_lowercase)
 }
 
 /// A session attaching to a branch another service created under the same key must ask for

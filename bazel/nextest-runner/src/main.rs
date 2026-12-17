@@ -32,7 +32,10 @@
 //
 // Every test depends on the runner, so depending on `mirrord-command` would also rerun every test
 // whenever that crate changed.
-#![allow(clippy::disallowed_methods)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "runner invokes resolved tool paths directly and avoids depending on mirrord-command"
+)]
 
 #[cfg(unix)]
 use std::ffi::c_int;
@@ -240,9 +243,8 @@ fn main() -> anyhow::Result<ExitCode> {
     // (<https://bazel.build/reference/test-encyclopedia>), so the store goes to the work directory.
     let store = work.join("store");
 
-    let global_timeout = global_timeout()
-        .map(|seconds| format!(r#"global-timeout = "{seconds}s""#))
-        .unwrap_or_default();
+    let global_timeout =
+        global_timeout().map_or_default(|seconds| format!(r#"global-timeout = "{seconds}s""#));
 
     // Defaults that `.config/nextest.toml` can override. The store's path is a TOML string that
     // `toml` escapes, since a path can hold any character, like the `\` of a Windows path or the `'`

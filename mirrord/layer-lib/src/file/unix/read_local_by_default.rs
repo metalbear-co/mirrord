@@ -84,7 +84,7 @@ pub fn regex_set_builder() -> RegexSetBuilder {
         "^/$", // root
     ]
     .iter()
-    .map(|s| s.to_string())
+    .map(ToString::to_string)
     .collect();
 
     if let Some(cwd) = env::current_dir().ok().and_then(|cwd| cwd_pattern(&cwd)) {
@@ -99,7 +99,7 @@ pub fn regex_set_builder() -> RegexSetBuilder {
         patterns.push(format!(
             "^{}/\\.",
             regex::escape(home.trim_end_matches('/'))
-        ))
+        ));
     }
 
     RegexSetBuilder::new(patterns)
@@ -118,9 +118,7 @@ pub fn regex_set_builder() -> RegexSetBuilder {
 /// So a local fd for `/workspace` would send `openat(fd, "remote-only.txt")` to the local disk,
 /// while `open("/workspace/remote-only.txt")` reaches the target.
 pub fn entry_regex_set_builder() -> RegexSetBuilder {
-    let patterns = env::current_dir()
-        .map(|cwd| cwd_ancestor_patterns(&cwd))
-        .unwrap_or_default();
+    let patterns = env::current_dir().map_or_default(|cwd| cwd_ancestor_patterns(&cwd));
 
     RegexSetBuilder::new(patterns)
 }

@@ -51,8 +51,6 @@ use crate::error::{CliError, CliResult};
 
 // `mirrord preview sync` refuses to run on Windows, so its tests only run elsewhere.
 #[cfg(all(test, unix))]
-#[allow(clippy::indexing_slicing)]
-// Tests read pushes with `entries[&index][path]`; a panic just fails the test.
 mod tests;
 
 /// How long the files must stay unchanged before `--watch` pushes them.
@@ -1369,7 +1367,7 @@ impl TreeWatcher {
                 // lock.
                 if let Ok(event) = &event
                     && event.need_rescan().not()
-                    && changes_the_tree(&event.kind).not()
+                    && changes_the_tree(event.kind).not()
                 {
                     return;
                 }
@@ -1471,12 +1469,14 @@ pub(super) fn with_causes(error: &dyn std::error::Error) -> String {
 /// packing a tree read it, and the watcher reports those reads too, so counting them would make
 /// every push start the next one. `Other` includes the watcher's notice that the kernel dropped
 /// events, which [`Event::need_rescan`](notify::Event::need_rescan) reports too.
-fn changes_the_tree(kind: &EventKind) -> bool {
+fn changes_the_tree(kind: EventKind) -> bool {
     match kind {
-        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Other => true,
-        EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime)) => false,
-        EventKind::Modify(_) => true,
-        EventKind::Access(_) | EventKind::Any => false,
+        EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime))
+        | EventKind::Access(_)
+        | EventKind::Any => false,
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Other | EventKind::Modify(_) => {
+            true
+        }
     }
 }
 

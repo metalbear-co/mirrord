@@ -156,17 +156,15 @@ pub(in crate::hooks::files) unsafe fn info(
                             );
 
                             return STATUS_SUCCESS;
-                        } else {
-                            tracing::error!(
-                                "nt_query_information_file_hook: Failed seeking when querying file information!"
-                            );
-                            return STATUS_UNEXPECTED_NETWORK_ERROR;
                         }
-                    } else {
-                        tracing::warn!(
-                            "nt_query_information_file_hook: Trying to query FilePositionInformation with the wrong desired_access"
+                        tracing::error!(
+                            "nt_query_information_file_hook: Failed seeking when querying file information!"
                         );
+                        return STATUS_UNEXPECTED_NETWORK_ERROR;
                     }
+                    tracing::warn!(
+                        "nt_query_information_file_hook: Trying to query FilePositionInformation with the wrong desired_access"
+                    );
                 }
                 // A FILE_STANDARD_INFORMATION structure. The caller can query this information as
                 // long as the file is open, without any particular requirements for
@@ -180,8 +178,10 @@ pub(in crate::hooks::files) unsafe fn info(
                     let out_ptr = file_information as *mut FILE_STANDARD_INFORMATION;
 
                     if let Some(metadata) = try_xstat(handle_context.fd) {
-                        (*out_ptr).AllocationSize.QuadPart = i64::try_from(metadata.size).unwrap();
-                        (*out_ptr).EndOfFile.QuadPart = i64::try_from(metadata.size).unwrap();
+                        (*out_ptr).AllocationSize.QuadPart =
+                            i64::try_from(metadata.size).expect("file size fits in i64");
+                        (*out_ptr).EndOfFile.QuadPart =
+                            i64::try_from(metadata.size).expect("file size fits in i64");
                         (*out_ptr).NumberOfLinks = 0;
                         (*out_ptr).DeletePending = FALSE;
                         (*out_ptr).Directory = FALSE;
@@ -192,12 +192,11 @@ pub(in crate::hooks::files) unsafe fn info(
                         );
 
                         return STATUS_SUCCESS;
-                    } else {
-                        tracing::error!(
-                            "nt_query_information_file_hook: Failed xstat when querying file information!"
-                        );
-                        return STATUS_UNEXPECTED_NETWORK_ERROR;
                     }
+                    tracing::error!(
+                        "nt_query_information_file_hook: Failed xstat when querying file information!"
+                    );
+                    return STATUS_UNEXPECTED_NETWORK_ERROR;
                 }
                 // https://github.com/reactos/reactos/blob/9ab8761f2c76d437830195ebea2600e414ac4c73/dll/win32/kernelbase/wine/file.c#L3039
                 // Doesn't seem to be used in Windows 11
@@ -205,7 +204,6 @@ pub(in crate::hooks::files) unsafe fn info(
                     // NOTE(gabriela): tracking @ https://github.com/delulu-hq/phnt-rs/issues/7
                     // let's remove once the bindgen of above supports it
                     // i just quickly did it myself by hand for now
-                    #[allow(non_camel_case_types)]
                     #[repr(C)]
                     struct FILE_STAT_INFORMATION {
                         FileId: _LARGE_INTEGER,
@@ -239,8 +237,10 @@ pub(in crate::hooks::files) unsafe fn info(
                             WindowsTime::from(handle_context.write_time).as_file_time_i64();
                         (*out_ptr).ChangeTime.QuadPart =
                             WindowsTime::from(handle_context.change_time).as_file_time_i64();
-                        (*out_ptr).AllocationSize.QuadPart = i64::try_from(metadata.size).unwrap();
-                        (*out_ptr).EndOfFile.QuadPart = i64::try_from(metadata.size).unwrap();
+                        (*out_ptr).AllocationSize.QuadPart =
+                            i64::try_from(metadata.size).expect("file size fits in i64");
+                        (*out_ptr).EndOfFile.QuadPart =
+                            i64::try_from(metadata.size).expect("file size fits in i64");
                         (*out_ptr).ReparseTag = 0;
                         (*out_ptr).NumberOfLinks = 0;
                         (*out_ptr).EffectiveAccess = handle_context.desired_access;
@@ -251,23 +251,15 @@ pub(in crate::hooks::files) unsafe fn info(
                         );
 
                         return STATUS_SUCCESS;
-                    } else {
-                        tracing::error!(
-                            "nt_query_information_file_hook: Failed xstat when querying file information!"
-                        );
-                        return STATUS_UNEXPECTED_NETWORK_ERROR;
                     }
+                    tracing::error!(
+                        "nt_query_information_file_hook: Failed xstat when querying file information!"
+                    );
+                    return STATUS_UNEXPECTED_NETWORK_ERROR;
                 }
                 // NOTE(gabriela): well, this works as far as `GetFileInformationByHandle` is
                 // concerned, at least.
                 FILE_INFORMATION_CLASS::FileAllInformation => {
-                    // Length must be the same size as [`FILE_ALL_INFORMATION`] length!
-                    if length as usize != std::mem::size_of::<FILE_ALL_INFORMATION>() {
-                        return STATUS_ACCESS_VIOLATION;
-                    }
-
-                    let out_ptr = file_information as *mut FILE_ALL_INFORMATION;
-
                     fn query_single<T: Default>(
                         handle: HANDLE,
                         kind: FILE_INFORMATION_CLASS,
@@ -318,6 +310,13 @@ pub(in crate::hooks::files) unsafe fn info(
                         Some(all_info)
                     }
 
+                    // Length must be the same size as [`FILE_ALL_INFORMATION`] length!
+                    if length as usize != std::mem::size_of::<FILE_ALL_INFORMATION>() {
+                        return STATUS_ACCESS_VIOLATION;
+                    }
+
+                    let out_ptr = file_information as *mut FILE_ALL_INFORMATION;
+
                     if let Some(all_info) = query_all(file) {
                         (*out_ptr) = all_info;
 
@@ -327,12 +326,11 @@ pub(in crate::hooks::files) unsafe fn info(
                         );
 
                         return STATUS_SUCCESS;
-                    } else {
-                        tracing::error!(
-                            "nt_query_information_file_hook: Failed querying all information because one of the single queries failed!"
-                        );
-                        return STATUS_UNEXPECTED_NETWORK_ERROR;
                     }
+                    tracing::error!(
+                        "nt_query_information_file_hook: Failed querying all information because one of the single queries failed!"
+                    );
+                    return STATUS_UNEXPECTED_NETWORK_ERROR;
                 }
                 _ => {
                     // Same pragmatic fallback as
@@ -361,7 +359,9 @@ pub(in crate::hooks::files) unsafe fn info(
             }
         }
 
-        let original = NT_QUERY_INFORMATION_FILE_ORIGINAL.get().unwrap();
+        let original = NT_QUERY_INFORMATION_FILE_ORIGINAL
+            .get()
+            .expect("NT_QUERY_INFORMATION_FILE_ORIGINAL initialized during hook setup");
         original(
             file,
             io_status_block,
@@ -472,7 +472,9 @@ pub(in crate::hooks::files) unsafe fn volume_info(
             return STATUS_ACCESS_VIOLATION;
         }
 
-        let original = NT_QUERY_VOLUME_INFORMATION_FILE_ORIGINAL.get().unwrap();
+        let original = NT_QUERY_VOLUME_INFORMATION_FILE_ORIGINAL
+            .get()
+            .expect("NT_QUERY_VOLUME_INFORMATION_FILE_ORIGINAL initialized during hook setup");
         original(
             file,
             io_status_block,

@@ -147,7 +147,7 @@ mod tests {
                 target: KubeTarget::Unknown(_),
                 ..
             }
-        ))
+        ));
     }
 
     #[test]

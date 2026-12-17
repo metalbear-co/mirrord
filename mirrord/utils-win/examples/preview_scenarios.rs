@@ -14,7 +14,10 @@ use mirrord_utils_win::diagnostics::report::{
 use winapi::shared::ntstatus::STATUS_STACK_BUFFER_OVERRUN;
 
 // A developer tool run from a terminal, never loaded into a target process, so printing is safe.
-#[allow(clippy::disallowed_macros)]
+#[expect(
+    clippy::disallowed_macros,
+    reason = "developer preview binary run from a terminal, never loaded into a target process"
+)]
 #[cfg(windows)]
 fn main() {
     let scenario = std::env::args()

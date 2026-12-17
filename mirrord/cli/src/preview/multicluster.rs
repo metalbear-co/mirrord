@@ -220,13 +220,10 @@ async fn poll_replica_clusters(
 /// names the clusters still converging.
 fn evaluate(status: &PreviewEnvStatus, lagging: &mut Vec<String>) -> Option<ReplicaWait> {
     if status.phase == Some(PreviewSessionPhase::Failed) {
-        return Some(ReplicaWait::Failed(
-            status
-                .message
-                .as_ref()
-                .map(|message| message.text.clone())
-                .unwrap_or_else(|| "no failure message reported".to_owned()),
-        ));
+        return Some(ReplicaWait::Failed(status.message.as_ref().map_or_else(
+            || "no failure message reported".to_owned(),
+            |message| message.text.clone(),
+        )));
     }
 
     *lagging = status

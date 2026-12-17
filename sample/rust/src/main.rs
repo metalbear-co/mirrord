@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "sample app")]
 #![warn(clippy::indexing_slicing)]
 
 use std::{

@@ -208,7 +208,7 @@ impl Stream for InternalStreams {
 impl fmt::Debug for InternalStreams {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut l = f.debug_list();
-        for stream in self.0.iter() {
+        for stream in &self.0 {
             l.entry(&(stream.tag, &stream.inner));
         }
         l.finish()

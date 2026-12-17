@@ -32,18 +32,21 @@ where
         'main: loop {
             tokio::select! {
                 packet = stream.next() => {
-                    let packet = packet.unwrap().unwrap();
-                    agent.send_packet(packet).await
+                    let Some(packet) = packet else {
+                        break 'main;
+                    };
+                    let packet = packet.map_err(VpnError::SetupIO)?;
+                    agent.send_packet(packet).await;
                 }
                 message = agent.next() => {
                     match message {
                         None => break 'main,
                         Some(DaemonMessage::Vpn(ServerVpn::Packet(packet))) => {
                             if let Err(error) = stream.send(packet.into()).await {
-                                tracing::warn!(%error, "unable to pipe back packet")
+                                tracing::warn!(%error, "unable to pipe back packet");
                             }
                         }
-                        _ => unimplemented!("Unexpected response from agent"),
+                        _ => return Err(VpnError::AgentUnexpectedResponse),
                     }
                 }
                 _ = ping_interval.tick() => {

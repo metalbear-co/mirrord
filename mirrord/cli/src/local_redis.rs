@@ -55,7 +55,10 @@ impl Drop for LocalRedis {
 /// Build a Redis connection URL from separated connection settings.
 ///
 /// Constructs a URL in the format: `redis://[user:pass@]host[:port][/db]`
-#[allow(dead_code)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "currently only called in unit tests")
+)]
 pub fn build_connection_url(config: &RedisConnectionConfig) -> Option<String> {
     // If URL is already provided, use it directly
     if let Some(url) = &config.url {
@@ -321,6 +324,8 @@ const REDIS_PONG_RESPONSE: &[u8; 7] = b"+PONG\r\n";
 
 /// Check if Redis is ready by sending a RESP `PING` directly to the local port.
 fn is_ready(port: u16) -> bool {
+    const TIMEOUT: Duration = Duration::from_millis(200);
+
     let mut addrs = match ("localhost", port).to_socket_addrs() {
         Ok(addrs) => addrs,
         Err(error) => {
@@ -328,8 +333,6 @@ fn is_ready(port: u16) -> bool {
             return false;
         }
     };
-
-    const TIMEOUT: Duration = Duration::from_millis(200);
 
     addrs.any(|addr| {
         let Ok(mut stream) = TcpStream::connect_timeout(&addr, TIMEOUT) else {

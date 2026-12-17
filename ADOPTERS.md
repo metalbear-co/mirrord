@@ -1,6 +1,7 @@
 # ADOPTERS.md
 
-We're proud to be used by the most innovative teams around the world! If you're using mirrord, feel free to open a pull request and add your organization below.
+We're proud to be used by the most innovative teams around the world! If you're using mirrord, feel free to open a pull
+request and add your organization below.
 
 | Company | More Info* |
 |--------|----------|
@@ -29,4 +30,5 @@ We're proud to be used by the most innovative teams around the world! If you're 
 
 ---
 
-Want to be listed here? Open a pull request or reach out in [Discussions](https://github.com/metalbear-co/mirrord/discussions).
+Want to be listed here? Open a pull request or reach out in
+[Discussions](https://github.com/metalbear-co/mirrord/discussions).

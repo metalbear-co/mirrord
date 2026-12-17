@@ -1,7 +1,7 @@
 use std::{
     fmt::Debug,
     ops::Not,
-    sync::{Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 use http::StatusCode;
@@ -152,8 +152,7 @@ impl RunNamespace {
             .target
             .namespace
             .clone()
-            .map(Self::Named)
-            .unwrap_or(Self::KubeDefault)
+            .map_or(Self::KubeDefault, Self::Named)
     }
 }
 
@@ -249,5 +248,5 @@ fn lock_run_kube_inputs() -> MutexGuard<'static, Option<RunKubeInputs>> {
     // This is best effort. Poisoned lock should not fail the command.
     RUN_KUBE_INPUTS
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(PoisonError::into_inner)
 }

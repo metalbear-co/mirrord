@@ -94,7 +94,7 @@ impl WindowsTime {
     }
 
     /// Get current Windows time as [`SYSTEMTIME`].
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "helper kept alongside as_file_time conversions")]
     pub fn as_system_time(&self) -> SYSTEMTIME {
         self.time
     }
@@ -115,7 +115,7 @@ impl WindowsTime {
 
     /// Get current Windows time as [`i64`] from [`FILETIME`].
     pub fn as_file_time_i64(&self) -> i64 {
-        i64::try_from(self.as_file_time_u64()).unwrap()
+        i64::try_from(self.as_file_time_u64()).expect("Windows FILETIME fits in i64")
     }
 }
 
@@ -161,7 +161,7 @@ pub fn is_nt_path_disk_path<T: AsRef<str>>(path: T) -> bool {
     path = &path[GLOBAL_NAMESPACE_PATH.len()..];
 
     // Make sure to support both \\??\\C: and \\??\\C:\abc
-    let volume_path = path.split_once('\\').map(|(a, _)| a).unwrap_or(path);
+    let volume_path = path.split_once('\\').map_or(path, |(a, _)| a);
 
     let mut path = [0u16; 512];
     let volume_path = string_to_u16_buffer(volume_path);
@@ -177,10 +177,10 @@ pub fn is_nt_path_disk_path<T: AsRef<str>>(path: T) -> bool {
     if ret == 0 {
         false
     } else {
-        let path = u16_buffer_to_string(path).to_lowercase();
-
-        // Multiple possible varaiations of this, but the start is always consistent.
+        // Multiple possible variations of this, but the start is always consistent.
         const DEVICE_HARDDISK: &str = "\\Device\\Harddisk";
+
+        let path = u16_buffer_to_string(path).to_lowercase();
 
         let prefix = DEVICE_HARDDISK.to_owned().to_lowercase();
         path.starts_with(&prefix)

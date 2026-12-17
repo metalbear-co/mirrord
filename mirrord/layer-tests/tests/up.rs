@@ -4,6 +4,8 @@
 //! [`TestIntProxy`]: the children inherit `MIRRORD_TEST_INTPROXY_ADDR`, and `mirrord up` never
 //! talks to the cluster when every service names its target.
 
+#![expect(clippy::unwrap_used, reason = "test harness")]
+
 #[cfg(windows)]
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::{collections::HashMap, fs, ops::Not, path::Path, time::Duration};

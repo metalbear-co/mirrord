@@ -140,9 +140,10 @@ async fn list_command(common: &SessionCommonArgs, args: SessionListArgs) -> Resu
         let process = row.local.as_ref().and_then(primary_process);
         table.add_row(row![
             row.session_id,
-            process
-                .map(|process| process.pid.to_string())
-                .unwrap_or_else(|| NOT_AVAILABLE.to_owned()),
+            process.map_or_else(
+                || NOT_AVAILABLE.to_owned(),
+                |process| process.pid.to_string(),
+            ),
             row.local
                 .as_ref()
                 .and_then(|session| session.key.as_deref())
@@ -150,9 +151,7 @@ async fn list_command(common: &SessionCommonArgs, args: SessionListArgs) -> Resu
             row.target_value().unwrap_or(NOT_AVAILABLE),
             row.namespace_value().unwrap_or(NOT_AVAILABLE),
             row.user_value().unwrap_or_else(|| NOT_AVAILABLE.to_owned()),
-            process
-                .map(|process| process.process_name.as_str())
-                .unwrap_or(NOT_AVAILABLE),
+            process.map_or(NOT_AVAILABLE, |process| process.process_name.as_str()),
             format_cmdline(process),
             row.time_up_value().unwrap_or_else(|| "unknown".to_owned())
         ]);
@@ -328,15 +327,14 @@ async fn load_remote_sessions(
     };
 
     let progress = NullProgress {};
-    let api = match OperatorApi::<NoClientCert>::try_new(
+    let Some(api) = OperatorApi::<NoClientCert>::try_new(
         &layer_config,
         &mut NullReporter::default(),
         &progress,
     )
     .await?
-    {
-        Some(api) => api,
-        None => return Ok(Vec::new()),
+    else {
+        return Ok(Vec::new());
     };
 
     let sessions = match list_active_sessions(&api, current_namespace.as_deref(), key).await {
@@ -412,10 +410,7 @@ fn list_active_sessions_fallback(
         .filter(|session| {
             namespace.is_none_or(|namespace| session.namespace.as_deref() == Some(namespace))
         })
-        .filter(|session| {
-            key.map(|key| session.key.as_deref() == Some(key))
-                .unwrap_or(true)
-        })
+        .filter(|session| key.is_none_or(|key| session.key.as_deref() == Some(key)))
         .collect())
 }
 
@@ -485,9 +480,8 @@ async fn try_kill_remote_session(
         Err(error) => return Err(error),
     };
 
-    let operator_api = match operator_api_with_client_certificate(common).await? {
-        Some(api) => api,
-        None => return Ok(RemoteKillResult::Unavailable),
+    let Some(operator_api) = operator_api_with_client_certificate(common).await? else {
+        return Ok(RemoteKillResult::Unavailable);
     };
 
     let session_api: Api<SessionCrd> = Api::all(operator_api.client().clone());
@@ -511,15 +505,14 @@ async fn operator_api_with_client_certificate(
     }
 
     let progress = NullProgress {};
-    let api = match OperatorApi::<NoClientCert>::try_new(
+    let Some(api) = OperatorApi::<NoClientCert>::try_new(
         &layer_config,
         &mut NullReporter::default(),
         &progress,
     )
     .await?
-    {
-        Some(api) => api,
-        None => return Ok(None),
+    else {
+        return Ok(None);
     };
 
     let api = api
@@ -605,10 +598,10 @@ fn format_uptime(started_at: &str) -> Option<String> {
 
 impl MergedSessionRow {
     fn sort_key(&self) -> String {
-        self.local
-            .as_ref()
-            .map(|session| session.started_at.clone())
-            .unwrap_or_else(|| self.session_id.clone())
+        self.local.as_ref().map_or_else(
+            || self.session_id.clone(),
+            |session| session.started_at.clone(),
+        )
     }
 
     fn target_value(&self) -> Option<&str> {

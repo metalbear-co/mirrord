@@ -130,7 +130,7 @@ impl TestIntProxy {
                 }),
             },
         )))
-        .await
+        .await;
     }
 
     pub async fn recv_udp_connect(&mut self) -> (Uid, SocketAddr) {
@@ -163,7 +163,7 @@ impl TestIntProxy {
                 }),
             },
         )))
-        .await
+        .await;
     }
 
     pub async fn recv_seqpacket_connect(&mut self) -> (Uid, SocketAddress) {
@@ -198,7 +198,7 @@ impl TestIntProxy {
                 }),
             }),
         ))
-        .await
+        .await;
     }
 
     pub async fn try_recv(&mut self) -> Option<ClientMessage> {
@@ -425,7 +425,7 @@ impl TestIntProxy {
                 create_new: false,
             },
         )
-        .await
+        .await;
     }
 
     /// Verify layer hooks an `open` of file `file_name` with read flag set, and any other flags.
@@ -466,7 +466,7 @@ impl TestIntProxy {
                 create_new: false,
             },
         )
-        .await
+        .await;
     }
 
     /// Verify layer hooks an `open` of file `file_name` with given open options, send back answer
@@ -652,7 +652,7 @@ impl TestIntProxy {
 
     /// Verify that the passed message (not the next message from self.codec!) is a file read.
     /// Return buffer size.
-    pub async fn expect_message_file_read(message: ClientMessage, expected_fd: u64) -> u64 {
+    pub fn expect_message_file_read(message: ClientMessage, expected_fd: u64) -> u64 {
         // Verify the app reads the file.
         if let ClientMessage::FileRequest(FileRequest::Read(
             mirrord_protocol::file::ReadFileRequest {
@@ -670,7 +670,7 @@ impl TestIntProxy {
     /// Verify the layer hooks a read of `expected_fd`, return buffer size.
     pub async fn expect_only_file_read(&mut self, expected_fd: u64) -> u64 {
         // Verify the app reads the file.
-        Self::expect_message_file_read(self.codec.next().await.unwrap().unwrap(), expected_fd).await
+        Self::expect_message_file_read(self.codec.next().await.unwrap().unwrap(), expected_fd)
     }
 
     pub async fn answer_file_open(&mut self) {
@@ -719,15 +719,15 @@ impl TestIntProxy {
     pub async fn expect_file_read(&mut self, contents: &str, expected_fd: u64) {
         let buffer_size = self.expect_only_file_read(expected_fd).await;
         self.answer_file_read_twice(contents, expected_fd, buffer_size)
-            .await
+            .await;
     }
 
     /// Verify the layer hooks a read of `expected_fd`, return buffer size.
     pub async fn consume_xstats_then_expect_file_read(&mut self, contents: &str, expected_fd: u64) {
         let message = self.consume_xstats().await;
-        let buffer_size = Self::expect_message_file_read(message, expected_fd).await;
+        let buffer_size = Self::expect_message_file_read(message, expected_fd);
         self.answer_file_read_twice(contents, expected_fd, buffer_size)
-            .await
+            .await;
     }
 
     /// For when the application does not keep reading until it gets 0 bytes.
@@ -841,7 +841,7 @@ impl TestIntProxy {
     /// Assert that the layer sends an xstat request with the given fd, answer the request.
     pub async fn expect_xstat(&mut self, path: Option<PathBuf>, fd: Option<u64>) {
         self.expect_xstat_with_metadata(path, fd, Default::default())
-            .await
+            .await;
     }
 
     /// Consume messages from the codec and return the first non-xstat message.

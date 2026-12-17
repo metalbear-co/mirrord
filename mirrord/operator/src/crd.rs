@@ -257,7 +257,10 @@ impl MirrordOperatorSpec {
             .then(|| vec![OperatorFeatures::ProxyApi]);
         let copy_target_enabled =
             Some(supported_features.contains(&NewOperatorFeature::CopyTarget));
-        #[allow(deprecated)] // deprecated objects must still be included in construction.
+        #[expect(
+            deprecated,
+            reason = "deprecated fields must still be populated for older clients"
+        )]
         Self {
             operator_version,
             default_namespace,
@@ -308,8 +311,7 @@ impl MirrordOperatorSpec {
             // if supported_features was sent, just use that. If not we are dealing with an older
             // operator, so we build a vector of new features from the old fields.
             .or_else(|| {
-                // object was sent by an old operator that still uses fields that are now deprecated
-                #[allow(deprecated)]
+                #[expect(deprecated, reason = "reads deprecated fields sent by older operators")]
                 self.features.as_ref().map(|features| {
                     features
                         .iter()
@@ -1483,7 +1485,6 @@ impl NewOperatorFeature {
     /// cluster list and default cluster, so a lone `multiCluster.enabled` fails startup).
     pub fn helm_values(&self) -> &'static [&'static str] {
         match self {
-            NewOperatorFeature::LocalShare => &[],
             NewOperatorFeature::PreviewEnv
             | NewOperatorFeature::PreviewTlsDelivery
             | NewOperatorFeature::PreviewAutoscale
@@ -1541,7 +1542,8 @@ impl NewOperatorFeature {
             NewOperatorFeature::ServerlessSessionsManager
             | NewOperatorFeature::ServerlessTaskSelection => &["operator.sessionsManager"],
             NewOperatorFeature::SsoLogin => &["sso.enabled"],
-            NewOperatorFeature::ProxyApi
+            NewOperatorFeature::LocalShare
+            | NewOperatorFeature::ProxyApi
             | NewOperatorFeature::ProfileRoutes
             | NewOperatorFeature::NamespaceRoutes
             | NewOperatorFeature::DbBranchRoutes

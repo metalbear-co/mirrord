@@ -308,7 +308,7 @@ metadata:
         let names = manifest
             .objects()
             .iter()
-            .map(|object| object.name_any())
+            .map(ResourceExt::name_any)
             .collect::<Vec<_>>();
         assert_eq!(names, ["mirrord", "mirrord-operator"]);
         assert_eq!(manifest.operator_namespace(), "mirrord");

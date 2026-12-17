@@ -15,7 +15,12 @@ fn symlink_app(app: &Application) -> Application {
 
     fs::symlink(app.get_executable(), &path).expect("failed to create executable symlink");
 
-    Application::DynamicApp(path.to_str().unwrap().to_owned(), vec![])
+    Application::DynamicApp(
+        path.to_str()
+            .expect("temp dir path is valid UTF-8")
+            .to_owned(),
+        vec![],
+    )
 }
 
 // This doesn't work on macOS, probably different way it determines executable.

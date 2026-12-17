@@ -86,7 +86,6 @@ impl HttpVersion {
             .parse_request(&mut request, buffer);
 
         match result {
-            Ok(Status::Complete(..)) => DetectedHttpVersion::Http(Self::V1),
             Ok(Status::Partial) => match request.version {
                 Some(..) => DetectedHttpVersion::Http(Self::V1),
                 // If we haven't read enough bytes to consume the HTTP version,
@@ -94,8 +93,10 @@ impl HttpVersion {
                 None => DetectedHttpVersion::Unknown,
             },
             // We use a zero-length header array,
-            // so this means we successfully parsed the method, uri and version.
-            Err(httparse::Error::TooManyHeaders) => DetectedHttpVersion::Http(Self::V1),
+            // so `TooManyHeaders` means we successfully parsed the method, uri and version.
+            Ok(Status::Complete(..)) | Err(httparse::Error::TooManyHeaders) => {
+                DetectedHttpVersion::Http(Self::V1)
+            }
             Err(..) => DetectedHttpVersion::NotHttp,
         }
     }
@@ -208,7 +209,7 @@ mod test {
     #[test]
     fn http_detect(#[case] input: &[u8], #[case] expected: DetectedHttpVersion) {
         let detected = HttpVersion::detect(input);
-        assert_eq!(detected, expected,)
+        assert_eq!(detected, expected,);
     }
 
     /// A server-first protocol that never sends a byte returns within ~timeout instead of

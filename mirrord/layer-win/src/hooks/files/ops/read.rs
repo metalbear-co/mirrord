@@ -217,7 +217,7 @@ unsafe fn classify_read(
 }
 
 /// Body of `nt_read_file_hook`.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "mirrors NtReadFile signature")]
 pub(in crate::hooks::files) unsafe fn handle(
     file: HANDLE,
     event: HANDLE,
@@ -305,7 +305,9 @@ pub(in crate::hooks::files) unsafe fn handle(
             }
         }
 
-        let original = NT_READ_FILE_ORIGINAL.get().unwrap();
+        let original = NT_READ_FILE_ORIGINAL
+            .get()
+            .expect("NT_READ_FILE_ORIGINAL initialized during hook setup");
         original(
             file,
             event,
@@ -366,7 +368,10 @@ unsafe fn do_zero_length(
 ///
 /// SAFETY: caller validated `buffer` + `io_status_block` via
 /// [`check_io_pointers`].
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "forwards NtReadFile parameters and IOCP binding"
+)]
 unsafe fn do_async_skip_on_success(
     handle_context: &HandleContext,
     port: HANDLE,
@@ -419,7 +424,10 @@ unsafe fn do_async_skip_on_success(
 /// SAFETY: caller validated `buffer` + `io_status_block` via
 /// [`check_io_pointers`]; both pointer lifetimes are owned by the NT
 /// caller for the duration of the async IO per the NT contract.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "forwards NtReadFile parameters and IOCP binding to the worker pool"
+)]
 unsafe fn do_async_deferred(
     handle_context: std::sync::RwLockWriteGuard<'_, HandleContext>,
     port: HANDLE,
@@ -523,16 +531,13 @@ unsafe fn do_sync_explicit(
             offset,
             "nt_read_file_hook: sync (inline) read, explicit offset (save/seek/read/restore)"
         );
-        let saved = match try_seek(handle_context.fd, SeekFromInternal::Current(0)) {
-            Some(v) => v,
-            None => {
-                tracing::error!(
-                    fd = handle_context.fd,
-                    path = handle_context.path,
-                    "nt_read_file_hook: Failed peeking cursor before explicit-offset read"
-                );
-                return STATUS_UNEXPECTED_NETWORK_ERROR;
-            }
+        let Some(saved) = try_seek(handle_context.fd, SeekFromInternal::Current(0)) else {
+            tracing::error!(
+                fd = handle_context.fd,
+                path = handle_context.path,
+                "nt_read_file_hook: Failed peeking cursor before explicit-offset read"
+            );
+            return STATUS_UNEXPECTED_NETWORK_ERROR;
         };
         if try_seek(handle_context.fd, SeekFromInternal::Start(offset)).is_none() {
             tracing::error!(
@@ -603,7 +608,10 @@ unsafe fn finish_sync_read(
 /// the bound port. `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS` is handled
 /// inline in [`handle`] above before submit, so the worker is always
 /// responsible for posting a packet, the user is waiting.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "carries Send-safe NtReadFile arguments onto the worker thread"
+)]
 fn do_async_read(
     fd: u64,
     path: String,
@@ -641,12 +649,9 @@ fn perform_async_read(
     offset: u64,
     buffer_addr: usize,
 ) -> (NTSTATUS, usize) {
-    let saved = match try_seek(fd, SeekFromInternal::Current(0)) {
-        Some(v) => v,
-        None => {
-            tracing::error!(fd, path, "perform_async_read: failed peeking cursor");
-            return (STATUS_UNEXPECTED_NETWORK_ERROR, 0);
-        }
+    let Some(saved) = try_seek(fd, SeekFromInternal::Current(0)) else {
+        tracing::error!(fd, path, "perform_async_read: failed peeking cursor");
+        return (STATUS_UNEXPECTED_NETWORK_ERROR, 0);
     };
     if try_seek(fd, SeekFromInternal::Start(offset)).is_none() {
         tracing::error!(

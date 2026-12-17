@@ -80,7 +80,7 @@ pub fn regex_escape(text: &str) -> Result<String, PatternFilterError> {
     for character in text.chars() {
         match character {
             '.' | '+' | '*' | '?' | '(' | ')' | '|' | '{' | '}' | '$' | '#' | '&' | '-' | '~' => {
-                escaped.extend(['[', character, ']'])
+                escaped.extend(['[', character, ']']);
             }
             ']' => escaped.push_str("[]]"),
             '[' => escaped.push_str("[Z-[&&[^]Z]]"),
@@ -369,7 +369,7 @@ mod tests {
             std::env::set_var(
                 "MIRRORD_TEST_PATH_PATTERN_DIR",
                 r"C:\Users\Jo.Doe\AppData\Local\Temp",
-            )
+            );
         };
         let file = tempfile::Builder::new()
             .suffix(&format!(".{extension}"))

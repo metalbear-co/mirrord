@@ -460,7 +460,7 @@ async fn go_dir_on_linux(
     // The total size of the linux_dirent64 structs in memory.
     let result_size = entries
         .iter()
-        .map(|entry| entry.get_d_reclen64())
+        .map(DirEntryInternal::get_d_reclen64)
         .sum::<u16>() as u64;
 
     intproxy

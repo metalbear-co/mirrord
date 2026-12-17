@@ -70,12 +70,14 @@ background.
 
 The status bar is a single line showing three fields separated by `  ·  `:
 
-```
+```text
 context <name>  ·  namespace <name>  ·  <state>
 ```
 
-- **context** — the Kubernetes context the application is connecting to. Shown as italic `(current)` when no explicit context has been selected (the ambient current context is used).
-- **namespace** — the Kubernetes namespace scope. Shown as italic `(default)` when no explicit namespace has been selected.
+- **context** — the Kubernetes context the application is connecting to. Shown as italic `(current)` when no explicit
+  context has been selected (the ambient current context is used).
+- **namespace** — the Kubernetes namespace scope. Shown as italic `(default)` when no explicit namespace has been
+  selected.
 - **state** — one of:
   - `◌ connecting…` (amber) while a connection attempt is in flight and no result has arrived yet;
   - `● connected` (mint) while the most recent connection attempt succeeded;
@@ -296,44 +298,109 @@ The details view handles the following keys:
 
 ### Preview Environments
 
-Displays every preview environment (`PreviewSession` resource) visible on the connected cluster, as a live-updating watch — no polling or manual refresh needed. This reflects only the connected (primary) cluster; multi-cluster replica state is not shown.
+Displays every preview environment (`PreviewSession` resource) visible on the connected cluster, as a live-updating
+watch — no polling or manual refresh needed. This reflects only the connected (primary) cluster; multi-cluster replica
+state is not shown.
 
-While a connection attempt is in flight, the body shows a centered, gray `connecting...` message. If the connection fails, or the watch itself errors, the body shows the error message in light red instead.
+While a connection attempt is in flight, the body shows a centered, gray `connecting...` message. If the connection
+fails, or the watch itself errors, the body shows the error message in light red instead.
 
-**Layout.** Environments are grouped into a two-level nesting of colorful, solid-rounded-border rectangles: a namespace box containing one box per target workload (the `kind`/`name` the preview copies its pod spec from — not by container), each in turn containing one card per preview environment. Every namespace box uses the same fixed blue, and every target box the same fixed teal — one color per level, not per box, so the color itself tells you which kind of box you're looking at. Each level's border insets the next, so no manual indentation is drawn. Sibling boxes at every level — env cards within a target, target boxes within a namespace, namespace boxes within the whole list — have one blank row of space between them (never before the first or after the last, which would just look like wasted space inside the parent box). The whole tree scrolls continuously — content can be clipped exactly at the screen edge (a box may be cut off mid-border at the bottom or top), so navigating never leaves a blank gap or jumps a partially-fitting box to a "next page."
+**Layout.** Environments are grouped into a two-level nesting of colorful, solid-rounded-border rectangles: a namespace
+box containing one box per target workload (the `kind`/`name` the preview copies its pod spec from — not by container),
+each in turn containing one card per preview environment. Every namespace box uses the same fixed blue, and every target
+box the same fixed teal — one color per level, not per box, so the color itself tells you which kind of box you're
+looking at. Each level's border insets the next, so no manual indentation is drawn. Sibling boxes at every level — env
+cards within a target, target boxes within a namespace, namespace boxes within the whole list — have one blank row of
+space between them (never before the first or after the last, which would just look like wasted space inside the parent
+box). The whole tree scrolls continuously — content can be clipped exactly at the screen edge (a box may be cut off
+mid-border at the bottom or top), so navigating never leaves a blank gap or jumps a partially-fitting box to a "next
+page."
 
-Every box — namespace, target, and env card — uses the same border style (solid, rounded corners; never dashed or double-lined, which looked inconsistent on some terminal fonts). The **focused** box (see Keys, below) is distinguished by a bolded border and title, not a different border type; a focused box of any kind — namespace, target, or env card — additionally gets a subtle dark background tint across its whole area (border and interior alike), distinct from its own colored border. Namespace and target headers additionally carry a collapse arrow (`▾`/`▸`) and an env count in their title.
+Every box — namespace, target, and env card — uses the same border style (solid, rounded corners; never dashed or
+double-lined, which looked inconsistent on some terminal fonts). The **focused** box (see Keys, below) is distinguished
+by a bolded border and title, not a different border type; a focused box of any kind — namespace, target, or env card —
+additionally gets a subtle dark background tint across its whole area (border and interior alike), distinct from its own
+colored border. Namespace and target headers additionally carry a collapse arrow (`▾`/`▸`) and an env count in their
+title.
 
-Each env card's border is colored by its phase: green for `Ready`, yellow for `Idle`, purple for `Waiting`, dim purple for `Initializing`, red for `Failed`, dim yellow for `Paused`, gray for `Unknown`. `Paused` takes `Idle`'s hue dimmed, the same way `Initializing` takes `Waiting`'s: those two pairs are each a phase and its quieter sibling. `Idle` and `Paused` are both scaled to zero, and only `Idle` wakes again on incoming traffic. The namespace/target blue and teal above are deliberately outside this set — MetalBear's brand palette has only three real hues (purple, yellow, mint) plus ink/grey neutrals, and phase already uses all of them, so distinguishing "namespace" and "target" from every phase color (and from each other) needs two colors the brand palette doesn't define.
+Each env card's border is colored by its phase: green for `Ready`, yellow for `Idle`, purple for `Waiting`, dim purple
+for `Initializing`, red for `Failed`, dim yellow for `Paused`, gray for `Unknown`. `Paused` takes `Idle`'s hue dimmed,
+the same way `Initializing` takes `Waiting`'s: those two pairs are each a phase and its quieter sibling. `Idle` and
+`Paused` are both scaled to zero, and only `Idle` wakes again on incoming traffic. The namespace/target blue and teal
+above are deliberately outside this set — MetalBear's brand palette has only three real hues (purple, yellow, mint) plus
+ink/grey neutrals, and phase already uses all of them, so distinguishing "namespace" and "target" from every phase color
+(and from each other) needs two colors the brand palette doesn't define.
 
-Every one of these colors checks, once per process (cached), whether the terminal appears to support 24-bit truecolor via the `COLORTERM` environment variable (`truecolor`/`24bit` — the same heuristic tools like `bat` and `delta` use). When it does, colors render as the real MetalBear brand hex values (and this screen's own blue/teal choices for namespace/target). When it doesn't — truecolor support isn't guaranteed in every terminal (e.g. tmux without `Tc`/`RGB` in `terminal-overrides`) — every color falls back to ratatui's standard named (4-bit ANSI) palette instead, since on an unsupported terminal `Color::Rgb` was rendering as a flat gray, with bold text falling back to plain white on top of that.
+Every one of these colors checks, once per process (cached), whether the terminal appears to support 24-bit truecolor
+via the `COLORTERM` environment variable (`truecolor`/`24bit` — the same heuristic tools like `bat` and `delta` use).
+When it does, colors render as the real MetalBear brand hex values (and this screen's own blue/teal choices for
+namespace/target). When it doesn't — truecolor support isn't guaranteed in every terminal (e.g. tmux without `Tc`/`RGB`
+in `terminal-overrides`) — every color falls back to ratatui's standard named (4-bit ANSI) palette instead, since on an
+unsupported terminal `Color::Rgb` was rendering as a flat gray, with bold text falling back to plain white on top of
+that.
 
 A card never repeats its target's kind/name — the containing target box's own title already shows that.
 
-An env card's size and level of detail is controlled separately from focus — moving the cursor across cards no longer changes their size (it used to auto-expand the focused card, which shifted every card below it on every navigation step). Instead, `Enter` toggles expanded state for every env card the focused selection covers:
+An env card's size and level of detail is controlled separately from focus — moving the cursor across cards no longer
+changes their size (it used to auto-expand the focused card, which shifted every card below it on every navigation
+step). Instead, `Enter` toggles expanded state for every env card the focused selection covers:
 
 - On an env card: just that one card.
-- On a target or namespace header: every env card under it, together, as a group — if every one of them is already expanded, `Enter` collapses them all; otherwise it expands whichever aren't yet. A single focused env card is just the one-card case of this same rule.
+- On a target or namespace header: every env card under it, together, as a group — if every one of them is already
+  expanded, `Enter` collapses them all; otherwise it expands whichever aren't yet. A single focused env card is just the
+  one-card case of this same rule.
 
-Collapsed (the default) shows only the env's key (bold, unlabeled — it's the card's primary identity) and a one-line status (e.g. `running (2h13m remaining)`, `idle (waiting for traffic)`, `paused`, `initializing`, or the failure message), worded to match `mirrord preview status`. Expanded additionally shows a set of detail fields: image, replica count, container (if set), share URL (if the operator minted one), incoming-traffic mode (steal/mirror), queue-splitting and database-branching filter counts (if configured), idle configuration (if set, as prose — e.g. `starts idle, sleeps after 5m`), and the full failure message (if `Failed`, in red). Each detail field is shown as a dim, right-aligned, all-caps label (e.g. `IMAGE`, `REPLICAS`) followed by its value with no colon — the label's own visual weight separates it from the value, rather than "label: value" text.
+Collapsed (the default) shows only the env's key (bold, unlabeled — it's the card's primary identity) and a one-line
+status (e.g. `running (2h13m remaining)`, `idle (waiting for traffic)`, `paused`, `initializing`, or the failure
+message), worded to match `mirrord preview status`. Expanded additionally shows a set of detail fields: image, replica
+count, container (if set), share URL (if the operator minted one), incoming-traffic mode (steal/mirror), queue-splitting
+and database-branching filter counts (if configured), idle configuration (if set, as prose — e.g.
+`starts idle, sleeps after 5m`), and the full failure message (if `Failed`, in red). Each detail field is shown as a
+dim, right-aligned, all-caps label (e.g. `IMAGE`, `REPLICAS`) followed by its value with no colon — the label's own
+visual weight separates it from the value, rather than "label: value" text.
 
-A single-line, always-visible key-hint bar is shown at the bottom of the screen, styled as a row of honey-background/ink-text chips, listing only the keys that currently do something for the active mode (see Keys, below) — so the available actions never have to be memorized.
+A single-line, always-visible key-hint bar is shown at the bottom of the screen, styled as a row of
+honey-background/ink-text chips, listing only the keys that currently do something for the active mode (see Keys, below)
+— so the available actions never have to be memorized.
 
-**Filtering.** Pressing `/` replaces the card list's top rows with a bordered `filter` text box and enters edit mode. Every keystroke there immediately re-filters the visible environments live, keeping only those whose `key` contains the typed text as a substring (a namespace/target group with no surviving environments is hidden entirely, not shown empty). `Enter` locks in whatever is currently typed, closes the text box, and returns focus to navigation over the filtered set; `Esc` clears the filter entirely and also returns to navigation.
+**Filtering.** Pressing `/` replaces the card list's top rows with a bordered `filter` text box and enters edit mode.
+Every keystroke there immediately re-filters the visible environments live, keeping only those whose `key` contains the
+typed text as a substring (a namespace/target group with no surviving environments is hidden entirely, not shown empty).
+`Enter` locks in whatever is currently typed, closes the text box, and returns focus to navigation over the filtered
+set; `Esc` clears the filter entirely and also returns to navigation.
 
-**Go to.** Pressing `g` replaces the card list's top rows with a bordered `go to` text box (the same slot the filter box uses — the two are mutually exclusive) and starts an incremental search: every keystroke live-jumps the cursor to the nearest namespace or target header whose name contains the typed text so far, searching forward from the row that was focused when `g` was pressed and wrapping around to the top if nothing matches before reaching the end. Unlike filtering, nothing is hidden — the rest of the tree stays visible throughout. The typed text renders in red when it currently matches nothing. `Enter` locks in wherever the search landed and returns to browsing; `Esc` restores the exact row that was focused before `g` was pressed and returns to browsing.
+**Go to.** Pressing `g` replaces the card list's top rows with a bordered `go to` text box (the same slot the filter box
+uses — the two are mutually exclusive) and starts an incremental search: every keystroke live-jumps the cursor to the
+nearest namespace or target header whose name contains the typed text so far, searching forward from the row that was
+focused when `g` was pressed and wrapping around to the top if nothing matches before reaching the end. Unlike
+filtering, nothing is hidden — the rest of the tree stays visible throughout. The typed text renders in red when it
+currently matches nothing. `Enter` locks in wherever the search landed and returns to browsing; `Esc` restores the exact
+row that was focused before `g` was pressed and returns to browsing.
 
-**Stopping.** Pressing `s` opens a centered modal confirmation dialog for stopping preview environments — nothing is deleted until it's explicitly confirmed. Its scope follows whatever is focused when `s` is pressed:
+**Stopping.** Pressing `s` opens a centered modal confirmation dialog for stopping preview environments — nothing is
+deleted until it's explicitly confirmed. Its scope follows whatever is focused when `s` is pressed:
 
 - An environment card focused: just that one environment.
 - A target header focused: every environment under that target.
 - A namespace header focused: every environment in that namespace.
 
-The dialog's headline states the scope explicitly (e.g. `Stop preview environment "pr-123"?` for a single one, or `Stop ALL 4 preview environments under Deployment/checkout-api in namespace "staging"?` for a target/namespace scope), rendered bold and in red whenever it covers more than one environment so a bulk stop never reads the same as stopping a single one. Below the headline, every environment the action would affect is listed by its key and namespace — resolved once when `s` is pressed, so the dialog always shows (and, if confirmed, deletes) the exact list it displayed even if the underlying data changes while it's open. The dialog is bordered in red to signal it's destructive.
+The dialog's headline states the scope explicitly (e.g. `Stop preview environment "pr-123"?` for a single one, or
+`Stop ALL 4 preview environments under Deployment/checkout-api in namespace "staging"?` for a target/namespace scope),
+rendered bold and in red whenever it covers more than one environment so a bulk stop never reads the same as stopping a
+single one. Below the headline, every environment the action would affect is listed by its key and namespace — resolved
+once when `s` is pressed, so the dialog always shows (and, if confirmed, deletes) the exact list it displayed even if
+the underlying data changes while it's open. The dialog is bordered in red to signal it's destructive.
 
-A target or namespace scope additionally requires typing the word `target` or `namespace` (matching the scope) into a prompt inside the dialog before `Enter` does anything — a single environment needs no typed confirmation, just `Enter`. The typed text renders in red until it's an exact match, then green. While open the dialog captures all input — every key is a no-op except `Enter` (confirm, once any required word is typed exactly — deletes every listed environment), `Esc` (cancel, no changes), and, for a bulk scope, ordinary characters/`Backspace` toward the required word.
+A target or namespace scope additionally requires typing the word `target` or `namespace` (matching the scope) into a
+prompt inside the dialog before `Enter` does anything — a single environment needs no typed confirmation, just `Enter`.
+The typed text renders in red until it's an exact match, then green. While open the dialog captures all input — every
+key is a no-op except `Enter` (confirm, once any required word is typed exactly — deletes every listed environment),
+`Esc` (cancel, no changes), and, for a bulk scope, ordinary characters/`Backspace` toward the required word.
 
-**Help.** Pressing `?` opens a centered modal dialog explaining the screen: what the phase colors on env cards mean, and every key listed in the tables below (namespace/target box colors aren't explained there since they're purely decorative, not meaningful status). While open it captures all input — every key is a no-op except `Esc`, which closes it and returns to normal browsing.
+**Help.** Pressing `?` opens a centered modal dialog explaining the screen: what the phase colors on env cards mean, and
+every key listed in the tables below (namespace/target box colors aren't explained there since they're purely
+decorative, not meaningful status). While open it captures all input — every key is a no-op except `Esc`, which closes
+it and returns to normal browsing.
 
 #### Keys (Preview Environments only)
 
@@ -389,6 +456,7 @@ While the help dialog is open (after pressing `?`):
 | --- | --- |
 | `Esc` | Close the dialog and return to browsing. |
 | (anything else) | No effect. |
+
 ### Terminal
 
 Hosts a real interactive shell, as a full terminal emulator with a rounded border, filling the body — with a
@@ -414,13 +482,13 @@ starts and going away again when it ends.
 terminal would have sent and written to the pty, so `Ctrl+C`, `Ctrl+D`, `Ctrl+Z` and `Ctrl+L` keep their usual
 meaning and the global keys (`q`, `Tab`, ...) do not fire.
 
-`Option`/`Alt` with `Left` or `Right` is the one keystroke that is not passed on literally: it is sent as
-meta-`b` / meta-`f`, the word-motion keys that zsh, bash and everything else built on readline bind out of the
-box, so `Option+Left` jumps back a word. The xterm encoding for those keys is bound by nothing by default, and
-forwarding it verbatim leaves the shell printing the tail of the escape sequence instead. Every other
-combination, `Option` with any other key included, is forwarded as the terminal encodes it. `Ctrl+B` takes the keyboard back for the
-application. Pasted text is forwarded as a single paste, bracketed when the shell asked for bracketed paste,
-so a multi-line paste lands in the shell's line editor as text rather than being run line by line.
+`Option`/`Alt` with `Left` or `Right` is the one keystroke that is not passed on literally: it is sent as meta-`b` /
+meta-`f`, the word-motion keys that zsh, bash and everything else built on readline bind out of the box, so
+`Option+Left` jumps back a word. The xterm encoding for those keys is bound by nothing by default, and forwarding it
+verbatim leaves the shell printing the tail of the escape sequence instead. Every other combination, `Option` with any
+other key included, is forwarded as the terminal encodes it. `Ctrl+B` takes the keyboard back for the application.
+Pasted text is forwarded as a single paste, bracketed when the shell asked for bracketed paste, so a multi-line paste
+lands in the shell's line editor as text rather than being run line by line.
 
 While the keyboard is held back (after `Ctrl+B`):
 
@@ -485,15 +553,19 @@ bottom border shows how many sessions are listed and how long ago the registry w
 
 ## Connecting to Kubernetes
 
-On startup the application immediately begins a connection attempt to the Kubernetes cluster. The status bar reflects the progress of that attempt:
+On startup the application immediately begins a connection attempt to the Kubernetes cluster. The status bar reflects
+the progress of that attempt:
 
 1. `connecting...` is shown while the attempt is in flight.
 2. It changes to `connected` on success, or to the error message on failure.
 
-The connection is built from the ambient mirrord configuration — the same sources mirrord itself reads from (kubeconfig, environment, mirrord config file). This includes:
+The connection is built from the ambient mirrord configuration — the same sources mirrord itself reads from (kubeconfig,
+environment, mirrord config file). This includes:
 
 - the kubeconfig location,
 - whether invalid TLS certificates are accepted,
 - the current Kubernetes context.
 
-If the connection scope ever changes, any in-flight connection attempt is cancelled and a new one is started immediately, with the status bar reverting to `connecting...`. In the current version there is no in-app way to change the scope, so this only happens once, at startup.
+If the connection scope ever changes, any in-flight connection attempt is cancelled and a new one is started
+immediately, with the status bar reverting to `connecting...`. In the current version there is no in-app way to change
+the scope, so this only happens once, at startup.

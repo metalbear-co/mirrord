@@ -185,7 +185,7 @@ fn ui_start_printout(
         );
     }
 
-    println!("{lines}")
+    println!("{lines}");
 }
 
 /// Runs the `mirrord ui` command. Starting opens the daemon's UI; stopping terminates the daemon
@@ -400,7 +400,7 @@ pub async fn chaos_command(args: ChaosArgs) -> Result<(), UiCliError> {
                             .iter()
                             .for_each(ChaosRule::pretty_print);
                     } else {
-                        println!("Request sucess: status code {}", response.status())
+                        println!("Request sucess: status code {}", response.status());
                     }
                 } else {
                     println!(
@@ -409,7 +409,7 @@ pub async fn chaos_command(args: ChaosArgs) -> Result<(), UiCliError> {
                             .bytes()
                             .await
                             .expect_err("response status is success")
-                    )
+                    );
                 }
             }
         }
@@ -431,7 +431,7 @@ pub async fn chaos_command(args: ChaosArgs) -> Result<(), UiCliError> {
             }
             match objects.as_array() {
                 Some([single]) => {
-                    println!("{single}")
+                    println!("{single}");
                 }
                 _ => println!("{}", Value::from(objects)),
             }

@@ -1,4 +1,5 @@
 #![warn(clippy::indexing_slicing)]
+#![expect(clippy::unwrap_used, reason = "test app")]
 
 use std::{
     env,
@@ -32,7 +33,7 @@ fn parse_args() -> Option<Args> {
     let peers = args
         .get(3)?
         .split(',')
-        .map(|s| s.parse::<SocketAddr>())
+        .map(str::parse::<SocketAddr>)
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
     let non_blocking = match args.get(4).map(String::as_str) {

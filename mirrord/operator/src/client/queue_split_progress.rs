@@ -356,8 +356,7 @@ fn held_queue_warning(waits: &[(&QueueSplitHeldQueue, String)]) -> Option<String
         .iter()
         .filter_map(|(held, _)| held.since.as_ref())
         .min_by_key(|since| since.0)
-        .map(|since| format!(" since {}", since.0))
-        .unwrap_or_default();
+        .map_or_default(|since| format!(" since {}", since.0));
 
     let mut by_owner = BTreeMap::<&str, BTreeSet<&str>>::new();
     for (held, owner) in waits {
@@ -450,7 +449,7 @@ fn mirror_requested(config: &SplitQueuesConfig) -> BTreeSet<String> {
     config
         .of_kind(QueueKind::Temporal)
         .filter(|split| split.queue_mode == QueueMode::Mirror)
-        .map(|split| split.queue_id.to_owned())
+        .map(|split| split.queue_id.clone())
         .collect()
 }
 

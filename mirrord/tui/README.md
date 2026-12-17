@@ -22,4 +22,4 @@ MIRRORD_LOG_FILE=/tmp/mirrord-tui.log MIRRORD_LOG="warn,mirrord_tui=trace" bazel
 ```
 
 `SPEC.md` describes what the interface currently does, and is kept in sync with the code — see
-`AGENTS.md`.
+`src/lib.rs`.

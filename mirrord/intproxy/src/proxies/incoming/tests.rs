@@ -195,7 +195,7 @@ async fn http_request_terminates_on_remote_close(#[case] steal_type: StealType) 
                         frames: vec![InternalHttpBodyFrame::Data("hello there\n".into())]
                     }
                 ))),
-            )
+            );
         }
     });
 

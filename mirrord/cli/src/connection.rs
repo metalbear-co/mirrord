@@ -733,10 +733,10 @@ pub(crate) async fn create_and_connect<R: Reporter>(
         .await
         {
             Ok(target) => {
-                apply_auto_mount_for_target(config, &target, k8s_api.client(), progress).await
+                apply_auto_mount_for_target(config, &target, k8s_api.client(), progress).await;
             }
             Err(error) => {
-                tracing::debug!(%error, "auto_mount: failed to resolve target, skipping")
+                tracing::debug!(%error, "auto_mount: failed to resolve target, skipping");
             }
         }
     }
@@ -771,8 +771,7 @@ pub(crate) async fn create_and_connect<R: Reporter>(
         connector,
         api_version,
         target_container_ports: runtime_data
-            .map(|runtime_data| runtime_data.container_ports)
-            .unwrap_or_default(),
+            .map_or_default(|runtime_data| runtime_data.container_ports),
     })
 }
 
@@ -792,7 +791,7 @@ async fn apply_auto_mount_for_target<P: Progress>(
         Ok(None) => {}
         Err(error) => {
             tracing::warn!(?error, "failed to resolve target pod spec");
-            progress.warning("auto_mount: failed to resolve target pod spec, skipping")
+            progress.warning("auto_mount: failed to resolve target pod spec, skipping");
         }
     }
 }
@@ -870,9 +869,9 @@ fn process_config_oss<P: Progress>(config: &mut LayerConfig, progress: &mut P) -
         (true, true) => {
             // only show user one of the two msgs - each user should always be shown same msg
             if user_persistent_random_message_select() {
-                show_multipod_warning(progress)?
+                show_multipod_warning(progress)?;
             } else {
-                show_http_filter_warning(progress)?
+                show_http_filter_warning(progress)?;
             }
         }
         (true, false) => show_multipod_warning(progress)?,
@@ -1043,6 +1042,6 @@ mod tests {
         assert_eq!(
             process_config_oss(&mut config, &mut progress).is_ok(),
             allowed
-        )
+        );
     }
 }

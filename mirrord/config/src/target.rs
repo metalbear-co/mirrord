@@ -589,7 +589,7 @@ impl FromStr for Target {
         }
         let mut split = target.split('/');
         let parsed = match split.next() {
-            Some("deployment") | Some("deploy") => {
+            Some("deployment" | "deploy") => {
                 deployment::DeploymentTarget::from_split(&mut split).map(Target::Deployment)
             }
             Some("rollout") => rollout::RolloutTarget::from_split(&mut split).map(Target::Rollout),
@@ -705,10 +705,10 @@ impl TargetType {
 
     pub fn compatible_with(&self, config: &FeatureConfig) -> bool {
         match self {
-            Self::Targetless | Self::Rollout => !config.copy_target.enabled,
+            Self::Targetless | Self::Rollout | Self::Service | Self::Label => {
+                !config.copy_target.enabled
+            }
             Self::Pod => !(config.copy_target.enabled && config.copy_target.scale_down),
-            Self::Service => !config.copy_target.enabled,
-            Self::Label => !config.copy_target.enabled,
             // Job and CronJob require copy target, which mirrord enables automatically for them.
             Self::Deployment | Self::StatefulSet | Self::ReplicaSet | Self::Job | Self::CronJob => {
                 true
@@ -937,7 +937,7 @@ impl CollectAnalytics for &TargetConfig {
                 }
             }
         }
-        analytics.add("target_mode", flags.bits())
+        analytics.add("target_mode", flags.bits());
     }
 }
 

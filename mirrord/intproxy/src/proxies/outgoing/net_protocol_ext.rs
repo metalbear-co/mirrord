@@ -257,7 +257,10 @@ impl PreparedSocket {
             #[cfg(unix)]
             Self::UnixListener(listener) => {
                 let addr = listener.local_addr()?;
-                let pathname = addr.as_pathname().unwrap().to_path_buf();
+                let pathname = addr
+                    .as_pathname()
+                    .ok_or_else(|| io::Error::other("unix listener is not bound to a pathname"))?
+                    .to_path_buf();
                 SocketAddress::Unix(UnixAddr::Pathname(pathname))
             }
             #[cfg(all(unix, not(target_os = "macos")))]
@@ -433,7 +436,12 @@ impl ConnectedSocket {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::{ffi::OsString, ops::Not, os::unix::fs::PermissionsExt, sync::Mutex};
+    use std::{
+        ffi::OsString,
+        ops::Not,
+        os::unix::fs::PermissionsExt,
+        sync::{Mutex, PoisonError},
+    };
 
     use tempfile::tempdir;
 
@@ -461,7 +469,7 @@ mod tests {
 
     #[test]
     fn container_mode_requires_an_explicit_true_value() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let _restore = EnvVarRestore(std::env::var_os(MIRRORD_INTPROXY_CONTAINER_MODE_ENV));
 
         // SAFETY: ENV_LOCK serializes the test's environment mutations, and EnvVarRestore

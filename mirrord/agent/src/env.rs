@@ -153,7 +153,7 @@ mod tests {
         let filter = EnvFilter::new(
             vec!["FOO", "BAR", "FOOBAR_*"]
                 .into_iter()
-                .map(|val| val.to_owned())
+                .map(ToOwned::to_owned)
                 .collect(),
             Default::default(),
         );
@@ -173,7 +173,7 @@ mod tests {
             Default::default(),
             vec!["FOO", "BAR", "FOOBAR_*"]
                 .into_iter()
-                .map(|val| val.to_owned())
+                .map(ToOwned::to_owned)
                 .collect(),
         );
 

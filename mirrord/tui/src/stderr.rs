@@ -44,8 +44,7 @@ mod platform {
     pub fn recent() -> Vec<String> {
         kept()
             .lock()
-            .map(|lines| lines.iter().cloned().collect())
-            .unwrap_or_default()
+            .map_or_default(|lines| lines.iter().cloned().collect())
     }
 
     /// Records one captured line.

@@ -19,7 +19,6 @@ use crate::{
 };
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
 mod tests;
 
 const SECT_INFO_PLIST: &[u8] = b"__info_plist";

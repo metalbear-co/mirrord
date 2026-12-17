@@ -257,7 +257,7 @@ impl Filter {
                 > Error:
                 {fail:#?}
                 "
-            )
+            );
         })?;
 
         Ok(Self(filter_str))
@@ -355,7 +355,7 @@ impl JqQuery {
                 > Error:
                 {fail:#?}
                 "
-                )
+                );
             })
     }
 }

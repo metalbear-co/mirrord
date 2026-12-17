@@ -21,7 +21,7 @@ It'll look into `rust-project/src` and produce `rust-project/configuration.md`.
 
 ## Usage
 
-To generate the `configuration.md` that you see in the 
+To generate the `configuration.md` that you see in the
 [docs page](https://metalbear.co/mirrord/docs/reference/configuration/) we use the `medschool` tool as such:
 
 ```sh

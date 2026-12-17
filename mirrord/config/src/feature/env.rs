@@ -168,39 +168,24 @@ impl CollectAnalytics for &EnvConfig {
     fn collect_analytics(&self, analytics: &mut mirrord_analytics::Analytics) {
         analytics.add(
             "include_count",
-            self.include
-                .as_ref()
-                .map(|v| v.len() as u32)
-                .unwrap_or_default(),
+            self.include.as_ref().map_or_default(|v| v.len() as u32),
         );
         analytics.add(
             "exclude_count",
-            self.exclude
-                .as_ref()
-                .map(|v| v.len() as u32)
-                .unwrap_or_default(),
+            self.exclude.as_ref().map_or_default(|v| v.len() as u32),
         );
         analytics.add(
             "overrides_count",
-            self.r#override
-                .as_ref()
-                .map(|v| v.len() as u32)
-                .unwrap_or_default(),
+            self.r#override.as_ref().map_or_default(|v| v.len() as u32),
         );
         analytics.add(
             "unset_count",
-            self.unset
-                .as_ref()
-                .map(|v| v.len() as u32)
-                .unwrap_or_default(),
+            self.unset.as_ref().map_or_default(|v| v.len() as u32),
         );
         analytics.add("env_file_used", self.env_file.is_some());
         analytics.add(
             "env_mapping_count",
-            self.mapping
-                .as_ref()
-                .map(|v| v.len() as u32)
-                .unwrap_or_default(),
+            self.mapping.as_ref().map_or_default(|v| v.len() as u32),
         );
     }
 }

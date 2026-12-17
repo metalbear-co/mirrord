@@ -369,8 +369,7 @@ impl<T: WindowsAddrInfo> ManagedAddrInfo<T> {
     pub fn as_ptr(&self) -> *mut T {
         self.nodes
             .first()
-            .map(|node| node.as_ref() as *const T as *mut T)
-            .unwrap_or(ptr::null_mut())
+            .map_or(ptr::null_mut(), |node| node.as_ref() as *const T as *mut T)
     }
 
     /// Propagate the requested service port into each sockaddr entry

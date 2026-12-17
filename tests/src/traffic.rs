@@ -420,6 +420,8 @@ mod traffic_tests {
     #[rstest]
     #[tokio::test]
     pub async fn outgoing_disabled_udp(#[future] basic_service: KubeService) {
+        const BUF_SIZE: usize = 27;
+
         let service = basic_service.await;
         // Binding specific port, because if we bind 0 then we get a  port that is bypassed by
         // mirrord and then the tested crash is not prevented by the fix but by the bypassed port.
@@ -447,8 +449,6 @@ mod traffic_tests {
         .await;
 
         // Listen for UDP message directly from application.
-        const BUF_SIZE: usize = 27;
-
         let mut buf = [0; BUF_SIZE];
         let amt = tokio::time::timeout(Duration::from_secs(30), socket.recv(&mut buf))
             .await

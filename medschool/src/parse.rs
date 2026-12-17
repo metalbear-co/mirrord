@@ -52,7 +52,7 @@ pub fn docs_from_attributes(attributes: Vec<Attribute>) -> Option<Vec<String>> {
 
     docs.extend(docs_iter);
 
-    for doc in docs.iter_mut() {
+    for doc in &mut docs {
         // removes docs that we don't want in `configuration.md`
         if doc.contains(r"<!--${internal}-->") {
             return None;
@@ -222,7 +222,7 @@ fn dfs_fields<'a, const MAX_RECURSION_LEVEL: usize>(
     // increment the recursion level as we're going deeper into the tree
     types // get the type of the field from the types set to recurse into it's fields
         .get(&field.ty)
-        .map(|type_| {
+        .map_or_default(|type_| {
             cache.get(&type_.ident as &str).cloned().unwrap_or_else(|| {
                 // check if we've already resolved the type
                 let mut max_recursion_level = 0;
@@ -261,7 +261,6 @@ fn dfs_fields<'a, const MAX_RECURSION_LEVEL: usize>(
                 new_type_docs
             })
         })
-        .unwrap_or_default()
 }
 
 /// Resolves the references of the types, so we can inline the docs of the types that are fields of

@@ -1,5 +1,22 @@
+//! # mirrord up
+//!
 //! Implementation of the `mirrord up` command, which runs multiple mirrord sessions
-//! from a single configuration file.
+//! from a single `mirrord-up.yaml` configuration file.
+//!
+//! ## Plans and schema
+//!
+//! Every `mirrord-up.yaml` option records the plan it needs using
+//! `#[schemars(extend("x-mirrord-plan" = mirrord_config::plan::Plan::Team))]` (matching
+//! `mirrord-config`); `every_up_option_has_a_plan` in `mirrord-mcp` fails on any option without
+//! one.
+//!
+//! `mirrord-up-schema.json` embeds both this crate's config types and `mirrord-config`'s. After
+//! any change to either crate's types or their doc comments, regenerate it (or
+//! `//mirrord/up:write_schema_test` fails):
+//!
+//! ```text
+//! bazel run //mirrord/up:write_schema
+//! ```
 
 #![warn(clippy::indexing_slicing)]
 #![deny(unused_crate_dependencies)]
@@ -13,7 +30,7 @@ use std::{
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     str::FromStr,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::Duration,
 };
 
@@ -105,14 +122,14 @@ impl ReadyTracker {
     pub fn db_branches(&self) -> HashMap<Arc<str>, Vec<UpSessionDbBranch>> {
         self.db_branches
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
     fn record_db_branches(&self, service: Arc<str>, branches: Vec<UpSessionDbBranch>) {
         self.db_branches
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(service, branches);
     }
 }
@@ -793,8 +810,7 @@ async fn resolve_unresolved_workloads(
                     println!(
                         "{name}: No workload named \"{name}\" found in namespace \"{namespace}\"{}.",
                         kube_context
-                            .map(|context| format!(" using context \"{context}\""))
-                            .unwrap_or_default()
+                            .map_or_default(|context| format!(" using context \"{context}\""))
                     );
                 }
                 prompt_for_target(lister, name, config_path).await?
@@ -1415,7 +1431,7 @@ fn task_commands(
     config.target.tag_filter = None;
     config.target.jq_filter = None;
 
-    let TaskWatch { tasks, owners, .. } = watch;
+    let TaskWatch { tasks, owners } = watch;
     let pre = pre_command(&run);
     let name = service_name.clone();
     let instance = move |replica: &ReplicaId| {
@@ -1510,7 +1526,6 @@ fn pre_command(run: &RunConfig) -> Option<Command> {
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
 mod tests {
     use super::*;
 

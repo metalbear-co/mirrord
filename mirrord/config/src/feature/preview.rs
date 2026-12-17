@@ -597,19 +597,11 @@ impl CollectAnalytics for &PreviewConfig {
         analytics.add("spec_resources", !self.spec_resources.is_empty());
         analytics.add(
             "labels_include",
-            self.labels
-                .include
-                .as_ref()
-                .map(|vec| vec.len())
-                .unwrap_or_default(),
+            self.labels.include.as_ref().map_or_default(|vec| vec.len()),
         );
         analytics.add(
             "labels_exclude",
-            self.labels
-                .exclude
-                .as_ref()
-                .map(|vec| vec.len())
-                .unwrap_or_default(),
+            self.labels.exclude.as_ref().map_or_default(|vec| vec.len()),
         );
         analytics.add("cronjob_schedule", self.cronjob.schedule.is_some());
         analytics.add("cronjob_trigger_on_start", self.cronjob.trigger_on_start);

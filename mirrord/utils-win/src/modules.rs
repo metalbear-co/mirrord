@@ -209,8 +209,7 @@ fn module_entry(process: HANDLE, module: HMODULE) -> Option<ModuleEntry> {
     let path = PathBuf::from(u16_buffer_to_string(written));
     let name = path
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
 
     Some(ModuleEntry {
         base: info.lpBaseOfDll as usize,

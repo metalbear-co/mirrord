@@ -2,7 +2,6 @@
 //!
 //! Verify the whole flow from the [`TcpStealerApi`](super::api::TcpStealerApi)
 //! to the [`RedirectorTask`](crate::incoming::RedirectorTask).
-#![allow(clippy::indexing_slicing)]
 
 use std::time::Duration;
 
@@ -516,7 +515,7 @@ async fn header_injection(
                             .to_str()
                             .unwrap(),
                         expected_header_value
-                    )
+                    );
                 })
                 .await;
         };
@@ -603,7 +602,7 @@ async fn cache_control_override(
                         .to_str()
                         .unwrap(),
                     expected_cache_control
-                )
+                );
             })
             .await;
     };
@@ -905,7 +904,10 @@ impl TestSetup {
         let original_server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let original_destination = original_server.local_addr().unwrap();
         let tls_setup = if with_tls {
-            Some(SimpleStore::new(original_destination.port(), &["h2", "http/1.1"]).await)
+            Some(SimpleStore::new(
+                original_destination.port(),
+                &["h2", "http/1.1"],
+            ))
         } else {
             None
         };
@@ -914,8 +916,7 @@ impl TestSetup {
             redirector,
             tls_setup
                 .as_ref()
-                .map(|setup| setup.store.clone())
-                .unwrap_or_default(),
+                .map_or_default(|setup| setup.store.clone()),
             Default::default(),
             redirector_config,
         );

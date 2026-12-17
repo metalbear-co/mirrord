@@ -190,8 +190,10 @@ fn push_of_a_subdirectory_leaves_out_what_its_repository_ignores() {
 /// secret, however git's syntax writes the setting.
 #[cfg(unix)]
 #[test]
-// Git is an `.exe` on Windows, which `Command::new` finds.
-#[allow(clippy::disallowed_methods)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "git is an .exe on Windows, which Command::new finds"
+)]
 fn push_leaves_out_what_the_repository_configuration_excludes() {
     let repo = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {

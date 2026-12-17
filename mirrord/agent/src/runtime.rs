@@ -234,7 +234,7 @@ impl ContainerdContainer {
 impl ContainerRuntime for ContainerdContainer {
     async fn get_info(&self) -> ContainerRuntimeResult<ContainerInfo> {
         let mut client = self.get_task_client().await?;
-        let container_id = self.container_id.to_string();
+        let container_id = self.container_id.clone();
         let request = GetRequest {
             container_id,
             ..Default::default()
@@ -255,7 +255,7 @@ impl ContainerRuntime for ContainerdContainer {
 
         let mut client = self.get_container_client().await?;
         let request = GetContainerRequest {
-            id: self.container_id.to_string(),
+            id: self.container_id.clone(),
         };
         let request = with_namespace!(request, DEFAULT_CONTAINERD_NAMESPACE);
 
@@ -338,19 +338,18 @@ async fn find_pid_for_ephemeral(container_id: &str) -> Result<u64, std::io::Erro
                         if tokio::fs::read_to_string(cgroup_path)
                             .await
                             .inspect_err(|fail| {
-                                tracing::trace!(?fail, "Could not read `cgroup` file! Skipping.")
+                                tracing::trace!(?fail, "Could not read `cgroup` file! Skipping.");
                             })
                             .map(|read| read.contains(container_id))
                             .is_ok_and(|found_id| found_id)
                         {
                             return Ok(potential_pid);
-                        } else {
-                            tracing::trace!(
-                                "`/proc/{potential_pid}/cgroup` did not \
-                                    contain {container_id}, skipping."
-                            );
-                            continue;
                         }
+                        tracing::trace!(
+                            "`/proc/{potential_pid}/cgroup` did not \
+                                contain {container_id}, skipping."
+                        );
+                        continue;
                     }
                     // Skip over `parse` errors, since this means that this dir is not a
                     // `/proc/{pid}`.

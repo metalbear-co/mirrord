@@ -81,9 +81,7 @@ impl StealTlsHandler {
             "Selected the client certificate for the passthrough connection \
             (index in `agentAsClient.identities`, or `authentication` if none)",
         );
-        let base_config = identity_config
-            .map(|(_, (_, config))| config)
-            .unwrap_or(&self.client_config);
+        let base_config = identity_config.map_or(&self.client_config, |(_, (_, config))| config);
         let mut client_config = base_config.as_ref().clone();
         client_config.alpn_protocols = client_alpn;
 
@@ -164,10 +162,7 @@ impl PassThroughTlsConnector {
     }
 
     pub fn alpn_protocol(&self) -> Option<&[u8]> {
-        self.client_config
-            .alpn_protocols
-            .first()
-            .map(|proto| proto.as_slice())
+        self.client_config.alpn_protocols.first().map(Vec::as_slice)
     }
 
     /// Describes the stolen connection's TLS session for an agent client, taking into account

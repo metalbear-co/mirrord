@@ -55,7 +55,7 @@ where
         assert!(
             !LAYER.is_empty(),
             "the layer is empty, so build the CLI with `bazel build //mirrord/cli:cli_standalone`"
-        )
+        );
     };
 
     let mut progress = progress.subtask("extracting layer");

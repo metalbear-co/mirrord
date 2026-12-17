@@ -54,8 +54,7 @@ fn crash_reporting_enabled_for(value: Option<&str>) -> bool {
 /// process's working directory.
 pub fn crash_dir() -> PathBuf {
     std::env::var_os(MIRRORD_LAYER_LOG_PATH)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("mirrord"))
+        .map_or_else(|| std::env::temp_dir().join("mirrord"), PathBuf::from)
 }
 
 /// Returns a compact timestamp used in crash artifact file names. For example `20260615_142233`.

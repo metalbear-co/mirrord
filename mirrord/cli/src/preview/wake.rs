@@ -152,14 +152,17 @@ pub(super) async fn preview_wake(
         };
     }
 
-    let timeout = args.timeout.map(Duration::from_secs).unwrap_or_else(|| {
-        // `targets` isn't empty, which returned above, and `find_previews` builds the targets and
-        // their wake timeouts from the same previews, one of each per preview.
-        wake_timeouts
-            .into_iter()
-            .max()
-            .expect("every target has a wake timeout")
-    });
+    let timeout = args.timeout.map_or_else(
+        || {
+            // `targets` isn't empty, which returned above, and `find_previews` builds the targets
+            // and their wake timeouts from the same previews, one of each per preview.
+            wake_timeouts
+                .into_iter()
+                .max()
+                .expect("every target has a wake timeout")
+        },
+        Duration::from_secs,
+    );
     let WakeOutcome { failed, warnings } =
         wake_all(targets, deadline_after(timeout), args.no_wait, &progress).await;
     for warning in warnings {
@@ -459,7 +462,7 @@ impl Verdict {
                             "the operator hasn't reported the replica: {message}; the replica may \
                              stay as it is"
                         ),
-                    ))
+                    ));
                 }
                 WakeState::NotReported { message } => {
                     ready = false;
@@ -476,7 +479,9 @@ impl Verdict {
                     "the operator can't wake previews, so the replica stays as it is; upgrade \
                      the operator to wake it",
                 )),
-                WakeState::Pending => {
+                // A state from a newer operator (`Unknown`) says nothing the CLI can rely on, not
+                // even that the wake was asked for.
+                WakeState::Pending | WakeState::Unknown => {
                     ready = false;
                     triggered = false;
                 }
@@ -490,12 +495,6 @@ impl Verdict {
                 )),
                 WakeState::Paused => paused = true,
                 WakeState::Waking => ready = false,
-                // A state from a newer operator says nothing the CLI can rely on, not even that the
-                // wake was asked for.
-                WakeState::Unknown => {
-                    ready = false;
-                    triggered = false;
-                }
             }
         }
 

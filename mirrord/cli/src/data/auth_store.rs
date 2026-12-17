@@ -283,8 +283,7 @@ impl AuthStore {
     pub(crate) async fn operator_logins() -> io::Result<OperatorLogins> {
         Ok(Self::load()
             .await?
-            .map(Self::into_operator_logins)
-            .unwrap_or_default())
+            .map_or_default(Self::into_operator_logins))
     }
 
     /// The operator login mirrord uses, `None` when it uses the kubeconfig. An expired active

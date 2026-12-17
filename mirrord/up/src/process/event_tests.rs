@@ -87,7 +87,7 @@ fn service(script: &str) -> ServiceCommands {
 fn events(printed: &Mutex<Vec<Printed>>) -> Vec<Value> {
     printed
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .map(|printed| {
             assert_eq!(printed.stream, Stream::Stdout, "every event goes to stdout");

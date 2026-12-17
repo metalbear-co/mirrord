@@ -19,7 +19,7 @@ pub(crate) use install::OperatorInstallError;
 use install::OperatorTelemetry;
 
 /// Set up the operator into a file or to stdout, with explanation.
-async fn operator_setup() -> CliResult<(), OperatorSetupError> {
+fn operator_setup() -> CliResult<(), OperatorSetupError> {
     Err(OperatorSetupError::Deleted)
 }
 
@@ -39,7 +39,7 @@ pub(crate) async fn operator_command(
     };
 
     match args.command {
-        OperatorCommand::Setup => operator_setup().await.map_err(CliError::from),
+        OperatorCommand::Setup => operator_setup().map_err(CliError::from),
         OperatorCommand::Install(args) => install::operator_install(*args, &telemetry)
             .await
             .map_err(CliError::from),

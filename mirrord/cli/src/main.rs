@@ -247,6 +247,7 @@
 //! ### `mirrord fix [COMMAND]`
 //!
 //! Detect and fix issues related to mirrord.
+//!
 //! - [`fix::fix_command`]
 //!
 //! > Contains fixes for commonly occuring issues that prevent mirrord from working optimally.
@@ -255,9 +256,27 @@
 //!
 //! Spawns and manage multiple child mirrord sessions, based on a single `mirrord-up.yaml`
 //! configuration file.
+//!
 //! - [`up::up_command`]
 //!
 //! > Think docker compose but for mirrord.
+//!
+//! ## Stack usage
+//!
+//! The CLI polls its entire async runtime on the main thread, and on Windows that thread only gets
+//! the `/STACK` size linked in `mirrord/cli/BUILD.bazel`. Debug builds are hit hardest: a
+//! function's stack frame reserves a slot for every future it constructs before awaiting it, so a
+//! `match` with a large future per arm pays for all of them at once.
+//!
+//! - Annotate any `async fn` with a large future (such as a subcommand or connection step) with
+//!   `#[mirrord_macros::boxed_future]` above `#[tracing::instrument]`. It allocates the future on
+//!   the heap inside its own frame while callers keep writing `f(..).await`. `Box::pin(f(..))` and
+//!   `.boxed()` do not help in debug builds because `f(..)` is still constructed in the caller's
+//!   frame first.
+//! - On a stack overflow, the Windows CLI prints every frame with its size, largest first.
+//!   `bazel test //...` on Windows runs `//mirrord/cli:win_stack_check`, which fails when the CLI
+//!   exceeds its stack budget; run `bazel run //mirrord/cli:win_stack_report` locally to measure
+//!   peak stack and large frames.
 
 #![warn(clippy::indexing_slicing)]
 #![deny(unused_crate_dependencies)]
@@ -701,7 +720,10 @@ fn process_which(binary: &str) -> Result<std::path::PathBuf, CliError> {
     which(binary).map_err(|error| CliError::BinaryWhichError(binary.to_owned(), error.to_string()))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "launching the target process threads execution state from exec_process"
+)]
 #[cfg(not(target_os = "windows"))]
 async fn run_process_with_mirrord<P: Progress>(
     binary: String,
@@ -791,7 +813,11 @@ async fn run_process_with_mirrord<P: Progress>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "launching the target process threads execution state from exec_process"
+)]
+#[expect(clippy::unused_async, reason = "matches async signature on Unix")]
 #[cfg(target_os = "windows")]
 async fn run_process_with_mirrord<P>(
     binary: String,
@@ -843,7 +869,7 @@ where
         debug_trigger == Some(Trigger::Process),
         Some(progress),
     )
-    .and_then(|managed_process| managed_process.wait_until_exit())
+    .and_then(LayerManagedProcess::wait_until_exit)
     .map_err(|e| {
         error!("Failed to create process: {:?}", e);
         analytics.set_error(AnalyticsError::BinaryExecuteFailed);
@@ -1004,7 +1030,7 @@ async fn exec(
     if !(args.params.no_tcp_outgoing || args.params.no_udp_outgoing) && args.params.no_remote_dns {
         warn!(
             "TCP/UDP outgoing enabled without remote DNS might cause issues when local machine has IPv6 enabled but remote cluster doesn't"
-        )
+        );
     }
 
     let mut cfg_context = ConfigContext::default()
@@ -1228,7 +1254,7 @@ async fn port_forward(
                 let (agent_tx, agent_rx) = connection.destructure();
                 let mut port_forward =
                     PortForwarder::new(agent_tx, agent_rx, port_mappings, None).await?;
-                port_forward.run().await.map_err(|error| error.into())
+                port_forward.run().await.map_err(Into::into)
             } else {
                 Ok::<(), CliError>(())
             }
@@ -1242,7 +1268,7 @@ async fn port_forward(
                     Duration::from_millis(config.experimental.idle_local_http_connection_timeout),
                 )
                 .await?;
-                port_forward.run().await.map_err(|error| error.into())
+                port_forward.run().await.map_err(Into::into)
             } else {
                 Ok::<(), CliError>(())
             }
@@ -1322,15 +1348,15 @@ fn main() -> miette::Result<()> {
                         })),
                     };
                     windows_unsupported!(args, "ci", {
-                        ci::ci_command(ci_args, watch, &mut user_data).await?
+                        ci::ci_command(ci_args, watch, &mut user_data).await?;
                     });
                 } else {
                     let mut progress = ProgressTracker::from_env("mirrord exec");
-                    exec(&args, watch, &mut user_data, &mut progress, None).await?
+                    exec(&args, watch, &mut user_data, &mut progress, None).await?;
                 }
             }
             Commands::Dump(args) => windows_unsupported!(args, "dump", {
-                dump_command(&args, watch, &user_data).await?
+                dump_command(&args, watch, &user_data).await?;
             }),
             Commands::Extract { path } => {
                 extract_library(
@@ -1345,7 +1371,7 @@ fn main() -> miette::Result<()> {
                     .and_then(|value| value.parse::<bool>().ok())
                     .unwrap_or_default();
 
-                list::print_targets(*args, rich_output).await?
+                list::print_targets(*args, rich_output).await?;
             }
             Commands::Operator(args) => {
                 operator_command(*args, watch, &user_data).await?;
@@ -1367,11 +1393,11 @@ fn main() -> miette::Result<()> {
                 }
 
                 logging::init_intproxy_tracing_registry(&config).await?;
-                internal_proxy::proxy(config, port, watch, &user_data, shutdown_handler).await?
+                internal_proxy::proxy(config, port, watch, &user_data, shutdown_handler).await?;
             }
             #[cfg(windows)]
             Commands::CrashMonitor { port, root_pid, .. } => {
-                crash_monitor::monitor(port, root_pid).await?
+                crash_monitor::monitor(port, root_pid).await?;
             }
             Commands::VerifyConfig(args) => verify_config(args).await?,
             Commands::Completions(args) => {
@@ -1379,7 +1405,9 @@ fn main() -> miette::Result<()> {
                 generate(args.shell, &mut cmd, "mirrord", &mut std::io::stdout());
             }
             Commands::Teams => {
-                windows_unsupported!((), "teams", { teams::navigate_to_intro().await })
+                windows_unsupported!((), "teams", {
+                    teams::navigate_to_intro().await;
+                });
             }
             Commands::Diagnose(args) => diagnose_command(*args, watch, &user_data).await?,
             Commands::Container(args) => windows_unsupported!(args, "container", {
@@ -1413,21 +1441,23 @@ fn main() -> miette::Result<()> {
                     &mut progress,
                     None,
                 )
-                .await?
+                .await?;
             }),
             Commands::ExternalProxy { port, .. } => windows_unsupported!(port, "extproxy", {
                 let config = mirrord_config::util::read_resolved_config()?;
 
                 logging::init_extproxy_tracing_registry(&config).await?;
-                external_proxy::proxy(config, port, watch, &user_data).await?
+                external_proxy::proxy(config, port, watch, &user_data).await?;
             }),
             Commands::PortForward(args) => port_forward(&args, watch, &user_data).await?,
             Commands::Vpn(args) => {
-                windows_unsupported!(args, "vpn", { vpn::vpn_command(*args).await? })
+                windows_unsupported!(args, "vpn", {
+                    vpn::vpn_command(*args).await?;
+                });
             }
             Commands::Newsletter => newsletter::newsletter_command().await,
             Commands::Ci(args) => windows_unsupported!(args, "ci", {
-                ci::ci_command(*args, watch, &mut user_data).await?
+                ci::ci_command(*args, watch, &mut user_data).await?;
             }),
             Commands::GlobalConfig(args) => global_config_command(*args).await?,
             Commands::Preview(args) => preview::preview_command(*args, watch, &user_data).await?,
@@ -1447,7 +1477,7 @@ fn main() -> miette::Result<()> {
             #[cfg(windows)]
             Commands::Pitm(args) => pitm::pitm_command(args)?,
             Commands::Tui => windows_unsupported!((), "tui", {
-                tui::tui_command(watch.clone(), &user_data).await?
+                tui::tui_command(watch.clone(), &user_data).await?;
             }),
             Commands::Mcp => mcp::mcp_command(watch.clone(), &user_data).await?,
             Commands::Ui { args, command } => ui::ui_command(*args, command, "/").await?,
@@ -1476,7 +1506,7 @@ fn main() -> miette::Result<()> {
             }
             Commands::PrintSchema => {
                 let schema = schemars::schema_for!(LayerFileConfig);
-                println!("{}", serde_json::to_string_pretty(&schema).unwrap());
+                println!("{}", serde_json::to_string_pretty(&schema)?);
             }
         };
 
@@ -1514,9 +1544,8 @@ fn ensure_not_nested() -> CliResult<()> {
 /// `source` (cli, or some IDE), `platform` (linux, macos, windows), and if we're running in ci.
 async fn prompt_outdated_version(progress: &ProgressTracker) {
     let mut progress = progress.subtask("version check");
-    let check_version: bool = std::env::var("MIRRORD_CHECK_VERSION")
-        .map(|s| s.parse().unwrap_or(true))
-        .unwrap_or(true);
+    let check_version: bool =
+        std::env::var("MIRRORD_CHECK_VERSION").map_or(true, |s| s.parse().unwrap_or(true));
 
     if check_version {
         let result: Result<(), Box<dyn std::error::Error>> = async {
@@ -1534,10 +1563,17 @@ async fn prompt_outdated_version(progress: &ProgressTracker) {
                 .timeout(Duration::from_secs(1))
                 .send().await.map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?;
 
-            let latest_version = Version::parse(&sent.text().await.unwrap())
+            let body = sent
+                .text()
+                .await
+                .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?;
+            let latest_version = Version::parse(&body)
                 .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?;
 
-            if latest_version > Version::parse(CURRENT_VERSION).unwrap() {
+            if latest_version
+                > Version::parse(CURRENT_VERSION)
+                    .expect("CARGO_PKG_VERSION is a valid semver version")
+            {
                 let is_homebrew = which("mirrord")
                     .ok()
                     .map(|mirrord_path| mirrord_path.to_string_lossy().contains("homebrew"))
@@ -1648,10 +1684,10 @@ mod tests {
     ) {
         match Cli::parse_from(args).commands {
             Commands::Exec(params) if *args.get(1).unwrap() == "exec" => {
-                assert_eq!(params.params.accept_invalid_certificates, expected_value)
+                assert_eq!(params.params.accept_invalid_certificates, expected_value);
             }
             Commands::PortForward(params) if *args.get(1).unwrap() == "port-forward" => {
-                assert_eq!(params.accept_invalid_certificates, expected_value)
+                assert_eq!(params.accept_invalid_certificates, expected_value);
             }
             other => panic!("unexpected args parsed: {other:?}"),
         }

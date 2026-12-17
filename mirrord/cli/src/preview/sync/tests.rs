@@ -94,7 +94,7 @@ impl Operator {
         self.socket
             .send(Message::Binary(frame.encode().into()))
             .await
-            .unwrap();
+            .expect("failed to send sync frame");
     }
 
     /// The next frame from the CLI, or `None` if none comes within `timeout`.
@@ -102,9 +102,11 @@ impl Operator {
         let message = tokio::time::timeout(timeout, self.socket.next())
             .await
             .ok()??
-            .unwrap();
+            .expect("websocket stream yielded an error");
         match message {
-            Message::Binary(bytes) => Some(SyncFrame::decode(&bytes).unwrap()),
+            Message::Binary(bytes) => {
+                Some(SyncFrame::decode(&bytes).expect("failed to decode sync frame"))
+            }
             message => panic!("the CLI sent {message:?}"),
         }
     }
@@ -171,7 +173,10 @@ impl Operator {
                             index,
                             paths
                                 .into_iter()
-                                .map(|path| String::from_utf8(path).unwrap())
+                                .map(|path| {
+                                    String::from_utf8(path)
+                                        .expect("deleted path should be valid UTF-8")
+                                })
                                 .collect(),
                         );
                     }
@@ -234,13 +239,19 @@ fn unpack(archive: &[u8]) -> Pushed {
 
     tar::Archive::new(GzDecoder::new(archive))
         .entries()
-        .unwrap()
+        .expect("failed to read tar archive entries")
         .map(|entry| {
-            let mut entry = entry.unwrap();
-            let path = entry.path().unwrap().to_string_lossy().into_owned();
+            let mut entry = entry.expect("failed to read tar entry");
+            let path = entry
+                .path()
+                .expect("tar entry should have a valid path")
+                .to_string_lossy()
+                .into_owned();
             let contents = entry.header().entry_type().is_file().then(|| {
                 let mut contents = String::new();
-                entry.read_to_string(&mut contents).unwrap();
+                entry
+                    .read_to_string(&mut contents)
+                    .expect("tar entry should be valid UTF-8");
                 contents
             });
             (path, contents)
@@ -299,7 +310,7 @@ fn start_with(
         watch,
         ProgressTracker::null(),
     )
-    .unwrap();
+    .expect("failed to create SyncDriver");
     (tokio::spawn(driver.run()), operators_rx, activity)
 }
 
@@ -310,15 +321,15 @@ fn start_with(
 /// take the entry's new directory for a replaced one, and push it in full where the test expects an
 /// incremental push or none.
 fn wait_for_earlier_fs_events() {
-    let marker_dir = tempfile::tempdir().unwrap();
+    let marker_dir = tempfile::tempdir().expect("failed to create marker tempdir");
     let (events_tx, events_rx) = std::sync::mpsc::channel();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let _ = events_tx.send(event);
     })
-    .unwrap();
+    .expect("failed to create filesystem watcher");
     watcher
         .watch(marker_dir.path(), RecursiveMode::NonRecursive)
-        .unwrap();
+        .expect("failed to watch marker directory");
     // FSEvents reports a volume's changes in order, so once the watcher reports this file, it has
     // reported every earlier change too.
     write(marker_dir.path(), "marker", "");
@@ -327,7 +338,7 @@ fn wait_for_earlier_fs_events() {
         let event = events_rx
             .recv_timeout(FRAME_TIMEOUT)
             .expect("the watcher didn't report the marker file in time")
-            .unwrap();
+            .expect("filesystem watcher yielded an error");
         // The watcher resolves symlinks, and macOS's temporary directory is behind one, so only the
         // file name matches.
         if event
@@ -345,13 +356,14 @@ async fn next_connection(operators: &mut mpsc::UnboundedReceiver<Operator>) -> O
     tokio::time::timeout(FRAME_TIMEOUT, operators.recv())
         .await
         .expect("the CLI didn't connect in time")
-        .unwrap()
+        .expect("operators channel closed unexpectedly")
 }
 
 fn write(dir: &Path, path: &str, contents: &str) {
     let path = dir.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, contents).unwrap();
+    fs::create_dir_all(path.parent().expect("test file path should have a parent"))
+        .expect("failed to create parent directory");
+    fs::write(path, contents).expect("failed to write test file");
 }
 
 fn entry(local: &Path) -> SyncEntry {
@@ -406,10 +418,7 @@ async fn watch_pushes_each_change_incrementally() {
         assert_eq!(push.entries.get(&0).cloned().unwrap_or_default(), pushed);
         assert_eq!(
             push.deleted.get(&0).cloned().unwrap_or_default(),
-            deleted
-                .iter()
-                .map(|path| path.to_string())
-                .collect::<Vec<_>>()
+            deleted.into_iter().map(str::to_owned).collect::<Vec<_>>()
         );
         generation += 1;
         operator.apply(push.push_id, generation).await;
@@ -1218,7 +1227,8 @@ async fn a_change_under_two_local_directories_reaches_both_remotes() {
 /// `(local, remote)`, and `prepare`. The preview runs `npm run dev` in `/app`.
 fn service(entries: &[(&str, &str)], prepare: Option<PrepareConfig>) -> SubprocessCfg {
     SubprocessCfg {
-        config: LayerConfig::resolve(&mut ConfigContext::default()).unwrap(),
+        config: LayerConfig::resolve(&mut ConfigContext::default())
+            .expect("default LayerConfig should resolve"),
         service_name: Arc::from("frontend"),
         run: RunConfig {
             r#type: RunType::Exec,

@@ -341,7 +341,7 @@ fn join_cookie(key: &str) -> Option<HeaderValue> {
                 %error,
                 "Share link session key cannot be sent as a cookie, \
                 the viewer will need the query param on every request",
-            )
+            );
         })
         .ok()
 }

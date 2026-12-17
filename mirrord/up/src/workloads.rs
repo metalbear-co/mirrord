@@ -143,7 +143,6 @@ pub(crate) fn paths_by_kind(targets: &[Target], kinds: &[TargetType]) -> Vec<Str
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
 mod tests {
     use std::{path::PathBuf, str::FromStr, sync::Mutex};
 

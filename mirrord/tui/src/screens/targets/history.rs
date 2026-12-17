@@ -61,12 +61,13 @@ fn keyed(cluster: &str, target: &TargetSpec) -> String {
 /// The active cluster: the kube context the user picked in the TUI, or
 /// the kubeconfig's current context otherwise.
 fn cluster() -> String {
+    static CURRENT: OnceLock<String> = OnceLock::new();
+
     if let Ok(picked) = picked_cluster().read()
         && let Some(picked) = picked.as_ref()
     {
         return picked.clone();
     }
-    static CURRENT: OnceLock<String> = OnceLock::new();
     CURRENT
         .get_or_init(|| {
             kube::config::Kubeconfig::read()

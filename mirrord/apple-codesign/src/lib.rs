@@ -17,7 +17,6 @@ mod embedded_signature;
 mod error;
 mod macho;
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
 mod macho_builder;
 mod plist_der;
 mod signer;

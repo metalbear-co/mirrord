@@ -19,7 +19,9 @@ impl Raw {
     fn new(env: &[&str]) -> Self {
         let strings = env
             .iter()
-            .map(|entry| CString::new(*entry).unwrap())
+            .map(|entry| {
+                CString::new(*entry).expect("test env entry should not contain interior NUL")
+            })
             .collect::<Vec<_>>();
         let mut pointers = strings
             .iter()
@@ -50,7 +52,12 @@ fn run(env: Option<&[&str]>, edit: impl FnOnce(&mut Envp<'_>)) -> Option<Vec<Str
 
     Some(
         unsafe { entries(result) }
-            .map(|entry| entry.to_str().unwrap().to_owned())
+            .map(|entry| {
+                entry
+                    .to_str()
+                    .expect("test env entry should be valid UTF-8")
+                    .to_owned()
+            })
             .collect(),
     )
 }

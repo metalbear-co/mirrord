@@ -304,14 +304,12 @@ async fn fetch_operator(
     let supported_features = operator.spec.supported_features();
     let status = operator.status.as_ref();
     let sessions = status
-        .map(|status| status.sessions.as_slice())
-        .unwrap_or_default()
+        .map_or_default(|status| status.sessions.as_slice())
         .iter()
         .filter_map(OperatorSessionSummary::from_session)
         .collect();
     let preview_sessions = status
-        .map(|status| status.preview_sessions.as_slice())
-        .unwrap_or_default()
+        .map_or_default(|status| status.preview_sessions.as_slice())
         .iter()
         .filter_map(OperatorPreviewSession::from_preview)
         .collect();
@@ -466,15 +464,13 @@ impl PreviewDetailResponse {
                     severity: message.kind.into(),
                     text: message.text.clone(),
                 }),
-            clusters: status
-                .map(|status| {
-                    status
-                        .clusters
-                        .into_iter()
-                        .map(|(cluster, status)| (cluster, status.phase.to_string().to_lowercase()))
-                        .collect()
-                })
-                .unwrap_or_default(),
+            clusters: status.map_or_default(|status| {
+                status
+                    .clusters
+                    .into_iter()
+                    .map(|(cluster, status)| (cluster, status.phase.to_string().to_lowercase()))
+                    .collect()
+            }),
             logs,
             logs_error,
         }
@@ -532,8 +528,7 @@ async fn operator_preview_detail(
         {
             Ok(view) => (
                 view.status
-                    .map(|status: PreviewEnvStatus| status.logs)
-                    .unwrap_or_default(),
+                    .map_or_default(|status: PreviewEnvStatus| status.logs),
                 None,
             ),
             Err(error) => (Vec::new(), Some(error.to_string())),
@@ -700,15 +695,12 @@ async fn resolve_username(state: &AppState, context: Option<&str>) -> Option<Str
     }
     let client = cached_client(state, context).await.ok()?;
     let api: Api<SelfSubjectReview> = Api::all(client);
-    let review = match api
+    let Ok(review) = api
         .create(&PostParams::default(), &SelfSubjectReview::default())
         .await
-    {
-        Ok(review) => review,
-        Err(_) => {
-            evict_client(state, context).await;
-            return None;
-        }
+    else {
+        evict_client(state, context).await;
+        return None;
     };
     review
         .status

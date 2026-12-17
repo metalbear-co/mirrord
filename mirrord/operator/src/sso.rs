@@ -139,7 +139,7 @@ impl OperatorLogin {
 
 /// The host and port of an operator URL, how messages name the operator.
 pub fn host_of(url: &str) -> &str {
-    url.split_once("://").map(|(_, rest)| rest).unwrap_or(url)
+    url.split_once("://").map_or(url, |(_, rest)| rest)
 }
 
 /// A login to one operator as `~/.mirrord/auth.json` stores it, keyed there by the operator URL.

@@ -129,7 +129,7 @@ impl FeatureAdjustmentExt for FeatureAdjustment {
         } = self;
 
         if let Some(field) = unknown_fields.keys().next() {
-            return Err(ProfileError::UnknownField(field.to_string()));
+            return Err(ProfileError::UnknownField(field.clone()));
         }
 
         match change {
@@ -175,7 +175,7 @@ fn apply_profile<P: Progress>(
     subtask: &mut P,
 ) -> Result<(), ProfileError> {
     if let Some((field, _)) = profile.unknown_fields().next() {
-        return Err(ProfileError::UnknownField(field.to_string()));
+        return Err(ProfileError::UnknownField(field.clone()));
     }
 
     if let ProfileIdentifier::Namespaced {
@@ -189,7 +189,7 @@ fn apply_profile<P: Progress>(
             }
         } else {
             subtask.info(&format!("setting target namespace to {profile_ns}"));
-            config.target.namespace = Some(profile_ns.to_string());
+            config.target.namespace = Some(profile_ns.clone());
             crate::kube::update_run_target_namespace(config);
         }
     }

@@ -38,7 +38,7 @@ fn patch_ipv4_checksum(packet: &mut [u8]) {
                 &udp_packet.to_immutable(),
                 &source,
                 &destination,
-            ))
+            ));
         }
         IpNextHeaderProtocols::Tcp => {
             let Some(mut tcp_packet) = tcp::MutableTcpPacket::new(ipv4_packet.payload_mut()) else {
@@ -49,7 +49,7 @@ fn patch_ipv4_checksum(packet: &mut [u8]) {
                 &tcp_packet.to_immutable(),
                 &source,
                 &destination,
-            ))
+            ));
         }
         _ => {}
     }
@@ -75,7 +75,7 @@ fn patch_ipv6_checksum(packet: &mut [u8]) {
                 &udp_packet.to_immutable(),
                 &source,
                 &destination,
-            ))
+            ));
         }
         IpNextHeaderProtocols::Tcp => {
             let Some(mut tcp_packet) = tcp::MutableTcpPacket::new(ipv6_packet.payload_mut()) else {
@@ -86,7 +86,7 @@ fn patch_ipv6_checksum(packet: &mut [u8]) {
                 &tcp_packet.to_immutable(),
                 &source,
                 &destination,
-            ))
+            ));
         }
         _ => {}
     }

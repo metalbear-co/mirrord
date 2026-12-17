@@ -21,7 +21,7 @@
     },
     {
       "id": "changes-reach-every-page",
-      "rule": "A change in behavior can make pages false that it does not touch (\"Changes That Reach Several Pages\" in docs/AGENTS.md). When a PR changes what a config field, CLI flag, or Helm value does, search docs/docs/ for it and flag each page outside the diff that still describes the old behavior. When a PR adds a database engine or queue service, flag each list of its siblings it is missing from, including its row in docs/docs/reference/feature-matrix.md, the lists in docs/docs/sharing-the-cluster/queue-splitting.md, and, for an engine with a default branch image, the default images table in docs/docs/managing-mirrord/operator.md. Some lists name only a few siblings, so search for several of them.",
+      "rule": "A change in behavior can make pages false that it does not touch (\"Changes That Reach Several Pages\" in docs/README.md). When a PR changes what a config field, CLI flag, or Helm value does, search docs/docs/ for it and flag each page outside the diff that still describes the old behavior. When a PR adds a database engine or queue service, flag each list of its siblings it is missing from, including its row in docs/docs/reference/feature-matrix.md, the lists in docs/docs/sharing-the-cluster/queue-splitting.md, and, for an engine with a default branch image, the default images table in docs/docs/managing-mirrord/operator.md. Some lists name only a few siblings, so search for several of them.",
       "scope": ["docs/docs/**"],
       "severity": "high"
     },

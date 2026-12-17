@@ -237,15 +237,14 @@ impl TrafficTunnels {
         match result {
             Ok(Ok(())) => return Default::default(),
             Ok(Err(FifoClosedError)) => match e.get() {
-                // If this is a raw tunnel, write after close is an error.
-                Tunnel::Raw(..) => {}
                 // If this is a request tunnel, it's much nicer to wait for the response first.
                 // The response might tell the original HTTP client *why* we're not reading upgrade
                 // data (e.g. early 404).
                 Tunnel::Request {
                     response: Some(..), ..
                 } => return Default::default(),
-                Tunnel::Request { response: None, .. } => {}
+                // If this is a raw tunnel or request without response, write after close is an error.
+                Tunnel::Raw(..) | Tunnel::Request { response: None, .. } => {}
             },
             Err(_elapsed) => {
                 tracing::warn!(
@@ -564,7 +563,7 @@ impl TrafficTunnels {
                             request_id: 0,
                         }),
                     )));
-                    out.push(id.close_message())
+                    out.push(id.close_message());
                 }
 
                 StreamEvent::InboundBodyClosed => {

@@ -1,7 +1,7 @@
 use std::{
     io,
     ops::ControlFlow,
-    sync::{Arc, RwLock},
+    sync::{Arc, PoisonError, RwLock},
     time::Duration,
 };
 
@@ -82,7 +82,7 @@ impl DatabasesScreen {
             };
 
             {
-                let mut data = data.write().unwrap();
+                let mut data = data.write().unwrap_or_else(PoisonError::into_inner);
                 data.state = state;
                 data.updated_at = Timestamp::now();
             }
@@ -112,7 +112,7 @@ impl DatabasesScreen {
                     "Fetched {} {}",
                     list.items.len(),
                     BranchDatabase::plural(&()),
-                )
+                );
             })
             .inspect_err(|error| {
                 tracing::warn!(
@@ -165,7 +165,7 @@ impl DatabasesScreen {
         // outlive the row it pointed at.
         match self.table.selected() {
             Some(selected) if selected >= branches.len() => {
-                self.table.select(Some(branches.len() - 1))
+                self.table.select(Some(branches.len() - 1));
             }
             Some(_) => {}
             None => self.table.select(Some(0)),
@@ -196,7 +196,7 @@ impl DatabasesScreen {
     /// Does nothing when there is nothing to select.
     fn open_details(&mut self) {
         let data = self.data.clone();
-        let data = data.read().unwrap();
+        let data = data.read().unwrap_or_else(PoisonError::into_inner);
 
         let State::Ready(branches) = &data.state else {
             return;
@@ -332,7 +332,7 @@ impl Screen for DatabasesScreen {
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) {
         let data = self.data.clone();
-        let data = data.read().unwrap();
+        let data = data.read().unwrap_or_else(PoisonError::into_inner);
 
         // The search box is only in the way while the user is not searching.
         let search_height = u16::from(self.search.visible() && self.details.is_none());
@@ -602,13 +602,10 @@ impl Column {
     /// The width of this column.
     fn constraint(self) -> Constraint {
         match self {
-            Self::Name => Constraint::Fill(3),
+            Self::Name | Self::Target => Constraint::Fill(3),
             Self::Namespace => Constraint::Fill(2),
             Self::Dialect => Constraint::Length(11),
-            Self::Target => Constraint::Fill(3),
-            Self::Phase => Constraint::Length(8),
-            Self::Sessions => Constraint::Length(8),
-            Self::Age => Constraint::Length(8),
+            Self::Phase | Self::Sessions | Self::Age => Constraint::Length(8),
             Self::Expires => Constraint::Length(9),
         }
     }
@@ -636,8 +633,7 @@ impl Column {
                 let phase = status.map(|status| status.phase.clone());
                 let text = phase
                     .as_ref()
-                    .map(BranchDatabasePhase::to_string)
-                    .unwrap_or_else(|| DASH.to_owned());
+                    .map_or_else(|| DASH.to_owned(), BranchDatabasePhase::to_string);
 
                 (text, phase_style(phase.as_ref()))
             }
@@ -746,8 +742,7 @@ fn overview_lines(branch: &BranchDatabase) -> Vec<Line<'static>> {
             "Phase",
             phase
                 .as_ref()
-                .map(BranchDatabasePhase::to_string)
-                .unwrap_or_else(|| DASH.to_owned()),
+                .map_or_else(|| DASH.to_owned(), BranchDatabasePhase::to_string),
             phase_style(phase.as_ref()),
         ),
     ];
@@ -873,7 +868,7 @@ fn connection_source_section(branch: &BranchDatabase) -> Vec<Line<'static>> {
     match &branch.spec.connection_source {
         ConnectionSource::Url(url) => {
             lines.push(field(2, "Kind", "URL".to_owned(), Style::default()));
-            for kind in url.iter() {
+            for kind in url {
                 lines.push(connection_source_line(kind));
             }
         }
@@ -889,12 +884,12 @@ fn connection_source_section(branch: &BranchDatabase) -> Vec<Line<'static>> {
                 let Some(source) = source else {
                     continue;
                 };
-                for kind in source.iter() {
+                for kind in source {
                     lines.push(param_line(label, kind));
                 }
             }
             for (name, source) in &params.extra {
-                for kind in source.iter() {
+                for kind in source {
                     lines.push(param_line(name.as_str(), kind));
                 }
             }
@@ -982,8 +977,7 @@ fn sessions_section(branch: &BranchDatabase) -> Vec<Line<'static>> {
     let mut sessions = branch
         .status
         .as_ref()
-        .map(|status| status.session_info.values().collect::<Vec<_>>())
-        .unwrap_or_default();
+        .map_or_default(|status| status.session_info.values().collect::<Vec<_>>());
     sessions.sort_by(|a, b| a.id.cmp(&b.id));
 
     let mut lines = vec![

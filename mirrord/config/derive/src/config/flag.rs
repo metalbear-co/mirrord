@@ -137,8 +137,7 @@ impl ConfigFlags {
                     {
                         flags.default = Some(
                             lit_in_meta_name_value(&meta)
-                                .map(DefaultFlag::Value)
-                                .unwrap_or_else(|| DefaultFlag::Expr(meta.value)),
+                                .map_or_else(|| DefaultFlag::Expr(meta.value), DefaultFlag::Value),
                         );
                     }
                     Meta::NameValue(meta)
@@ -248,7 +247,7 @@ impl ToTokens for DefaultFlag {
                 let output = match lit {
                     Lit::Bool(_) | Lit::Float(_) | Lit::Int(_) => quote! { .unwrap_or(#lit)},
                     Lit::Str(_) => quote! { .unwrap_or_else(|| #lit.to_string())},
-                    _ => unimplemented!("Unsupported default value type"),
+                    _ => panic!("Unsupported default value type: {lit:?}"),
                 };
                 tokens.extend(output);
             }

@@ -198,7 +198,7 @@ impl Eq for PartialType<'_> {}
 
 impl Hash for PartialType<'_> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.ident.hash(state)
+        self.ident.hash(state);
     }
 }
 

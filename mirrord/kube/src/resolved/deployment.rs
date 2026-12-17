@@ -17,8 +17,7 @@ impl RuntimeDataFromLabels for ResolvedResource<Deployment> {
             .metadata
             .name
             .as_ref()
-            .map(Cow::from)
-            .unwrap_or_default()
+            .map_or_default(Cow::from)
     }
 
     fn container(&self) -> Option<&str> {

@@ -96,13 +96,6 @@ pub(in crate::hooks::files) unsafe fn handle(
                 // with the FILE_WRITE_ATTRIBUTES flag specified in the DesiredAccess parameter.
                 FILE_INFORMATION_CLASS::FileBasicInformation => {
                     if handle_context.desired_access & (FILE_WRITE_ATTRIBUTES) != 0 {
-                        // Length must be the same size as [`FILE_BASIC_INFORMATION`] length!
-                        if length as usize != std::mem::size_of::<FILE_BASIC_INFORMATION>() {
-                            return STATUS_ACCESS_VIOLATION;
-                        }
-
-                        let in_ptr = file_information as *const FILE_BASIC_INFORMATION;
-
                         /// If you specify a value of zero for any of the XxxTime members of the
                         /// FILE_BASIC_INFORMATION structure, the ZwSetInformationFile function
                         /// keeps a file's current setting for that time.
@@ -114,6 +107,14 @@ pub(in crate::hooks::files) unsafe fn handle(
                                 }
                             }
                         }
+
+                        // Length must be the same size as [`FILE_BASIC_INFORMATION`] length!
+                        if length as usize != std::mem::size_of::<FILE_BASIC_INFORMATION>() {
+                            return STATUS_ACCESS_VIOLATION;
+                        }
+
+                        let in_ptr = file_information as *const FILE_BASIC_INFORMATION;
+
                         update_time(&mut handle_context.access_time, (*in_ptr).LastAccessTime);
                         update_time(&mut handle_context.write_time, (*in_ptr).LastWriteTime);
                         update_time(&mut handle_context.change_time, (*in_ptr).ChangeTime);
@@ -142,12 +143,11 @@ pub(in crate::hooks::files) unsafe fn handle(
                     .is_some()
                     {
                         return STATUS_SUCCESS;
-                    } else {
-                        tracing::error!(
-                            "nt_set_information_file_hook: Failed seeking when updating file information!"
-                        );
-                        return STATUS_UNEXPECTED_NETWORK_ERROR;
                     }
+                    tracing::error!(
+                        "nt_set_information_file_hook: Failed seeking when updating file information!"
+                    );
+                    return STATUS_UNEXPECTED_NETWORK_ERROR;
                 }
                 // Bind the managed file to an IO completion port. The
                 // port is a real OS handle the caller obtained from
@@ -225,7 +225,9 @@ pub(in crate::hooks::files) unsafe fn handle(
             }
         }
 
-        let original = NT_SET_INFORMATION_FILE_ORIGINAL.get().unwrap();
+        let original = NT_SET_INFORMATION_FILE_ORIGINAL
+            .get()
+            .expect("NT_SET_INFORMATION_FILE_ORIGINAL initialized during hook setup");
         original(
             file,
             io_status_block,

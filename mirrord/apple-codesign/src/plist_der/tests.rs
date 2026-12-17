@@ -98,9 +98,10 @@ fn decode_val(reader: &mut SliceReader<'_>) -> Value {
         Tag::Boolean => Value::Boolean(bool::decode(reader).unwrap()),
         Tag::Integer => {
             let wide = i128::decode(reader).unwrap();
-            let int = i64::try_from(wide)
-                .map(Integer::from)
-                .unwrap_or_else(|_| Integer::from(u64::try_from(wide).unwrap()));
+            let int = i64::try_from(wide).map_or_else(
+                |_| Integer::from(u64::try_from(wide).unwrap()),
+                Integer::from,
+            );
             Value::Integer(int)
         }
         Tag::Utf8String => {

@@ -61,7 +61,7 @@ impl ResolvOverride {
 impl Drop for ResolvOverride {
     fn drop(&mut self) {
         if let Err(error) = self.unmount() {
-            tracing::warn!(%error, resolv_override = ?self, "unable to remove ResolvOverride")
+            tracing::warn!(%error, resolv_override = ?self, "unable to remove ResolvOverride");
         };
     }
 }

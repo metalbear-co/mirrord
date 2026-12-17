@@ -1397,9 +1397,8 @@ impl ContainerRuntimeCommand {
     }
 
     pub fn has_publish(&self) -> bool {
-        let runtime_args = match self {
-            ContainerRuntimeCommand::Run { runtime_args } => runtime_args,
-            _ => return false,
+        let ContainerRuntimeCommand::Run { runtime_args } = self else {
+            return false;
         };
 
         let mut hit_trailing_token = false;

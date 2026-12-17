@@ -562,7 +562,7 @@ impl OutgoingSelector {
     pub fn new(config: &OutgoingConfig) -> Result<Self, SetupError> {
         Ok(match &config.filter {
             None => Self::Unfiltered,
-            Some(OutgoingFilterConfig::Remote(list)) | Some(OutgoingFilterConfig::Local(list))
+            Some(OutgoingFilterConfig::Remote(list) | OutgoingFilterConfig::Local(list))
                 if list.is_empty() =>
             {
                 return Err(OutgoingFilterError::Empty.into());
@@ -752,7 +752,7 @@ impl ProtocolAndAddressFilterExt for ProtocolAndAddressFilter {
         match &self.address {
             AddressFilter::Name(name, port) => {
                 let resolved_ips = if setup().remote_dns_enabled() && !force_local_dns {
-                    match remote_getaddrinfo(name.to_string(), *port, 0, family, 0, addr_protocol) {
+                    match remote_getaddrinfo(name.clone(), *port, 0, family, 0, addr_protocol) {
                         Ok(res) => res.into_iter().map(|(_, ip)| ip).collect(),
                         Err(HookError::ResponseError(ResponseError::DnsLookup(
                             DnsLookupError {

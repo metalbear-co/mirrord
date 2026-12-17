@@ -108,12 +108,9 @@ fn fix_kubeconfig<P: Progress>(
         .and_then(|auth_info| auth_info.exec)
         .and_then(|exec| exec.command);
 
-    let command = match command {
-        Some(cmd) => cmd,
-        None => {
-            progress.info("Currently selected user has no `exec` command, nothing to do.");
-            return Ok(());
-        }
+    let Some(command) = command else {
+        progress.info("Currently selected user has no `exec` command, nothing to do.");
+        return Ok(());
     };
 
     let cmd_path = PathBuf::from(command);

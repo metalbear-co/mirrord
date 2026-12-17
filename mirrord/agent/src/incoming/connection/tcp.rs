@@ -96,7 +96,7 @@ impl RedirectedTcp {
                 _ = shutdown.cancelled() => {
                     tracing::debug!("Gracefully shutting down stolen tcp connection");
                     if let Err(err) = self.io.shutdown().await {
-                        tracing::error!(?err, "Error shutting down stolen tcp connection")
+                        tracing::error!(?err, "Error shutting down stolen tcp connection");
                     };
 
                     Err(ConnError::AgentExiting)
@@ -167,7 +167,7 @@ impl RedirectedTcp {
                 _ = shutdown.cancelled() => {
                     tracing::debug!("Gracefully shutting down passed-through tcp connection");
                     if let Err(err) = self.io.shutdown().await {
-                        tracing::error!(?err, "Error shutting down passed-through tcp connection")
+                        tracing::error!(?err, "Error shutting down passed-through tcp connection");
                     };
                     Err(ConnError::AgentExiting)
                 }

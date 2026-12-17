@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "test app")]
 #[cfg(target_family = "unix")]
 use std::{
     io::Read,

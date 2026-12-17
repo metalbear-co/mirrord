@@ -62,6 +62,10 @@ pub enum RunType {
 }
 
 impl RunType {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde `skip_serializing_if` requires `&T`"
+    )]
     fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -347,7 +351,10 @@ impl<'de> Deserialize<'de> for UpFile {
 mod tests {
     // Fixtures are built right above each assertion, so an out-of-range index is a broken test
     // rather than a reachable panic.
-    #![allow(clippy::indexing_slicing)]
+    #![allow(
+        clippy::indexing_slicing,
+        reason = "test fixtures are built right above each assertion"
+    )]
     use super::*;
 
     fn service(path: &str, command: &[&str]) -> ServiceSpec {

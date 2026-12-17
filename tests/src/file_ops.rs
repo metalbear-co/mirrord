@@ -1,4 +1,4 @@
-#![allow(dead_code, unused)]
+#![allow(dead_code, unused, reason = "e2e test module")]
 #[cfg(test)]
 mod file_ops_tests {
 

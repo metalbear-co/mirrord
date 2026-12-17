@@ -38,7 +38,7 @@ pub async fn mirrord_ls() {
         assert!(
             re.is_match(output).expect("checking regex match panicked"),
             "output line does not match the pattern `{pattern}`: {output}"
-        )
+        );
     });
 
     for target_type in types {
@@ -47,6 +47,6 @@ pub async fn mirrord_ls() {
                 .iter()
                 .any(|output| output.starts_with(&format!("{target_type}/ls-service"))),
             "target type {target_type} was not found in the output",
-        )
+        );
     }
 }

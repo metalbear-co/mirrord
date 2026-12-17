@@ -11,14 +11,17 @@
 [![X Follow](https://img.shields.io/twitter/follow/metalbear?style=social)](https://x.com/metalbear)
 
 [mirrord runs your local process inside a live Kubernetes cluster](https://metalbear.com/mirrord/).
-It works the same way for developers and for AI coding agents (Claude Code, Cursor, Codex, Copilot, Windsurf):
-your code runs on your machine, but mirrord routes its traffic, files, and environment variables through a target pod in the cluster.
+It works the same way for developers and for AI coding agents (Claude Code, Cursor, Codex, Copilot, Windsurf): your code
+runs on your machine, but mirrord routes its traffic, files, and environment variables through a target pod in the
+cluster.
 
-That covers both halves of the software development loop. Read live cluster context while writing the code (real env vars, real service responses, real queue contents)
-so the change is grounded in what's actually deployed. Then run the code against those same services and data to confirm it works end-to-end.
+That covers both halves of the software development loop. Read live cluster context while writing the code (real env
+vars, real service responses, real queue contents) so the change is grounded in what's actually deployed. Then run the
+code against those same services and data to confirm it works end-to-end.
 
 You get the feedback of a deploy in seconds, without the deploy, and without disrupting the cluster for anyone else.
-mirrord ships as a VS Code extension, IntelliJ plugin, and CLI tool. [Read more](https://metalbear.com/mirrord/docs/overview/introduction/).
+mirrord ships as a VS Code extension, IntelliJ plugin, and CLI tool.
+[Read more](https://metalbear.com/mirrord/docs/overview/introduction/).
 
 **Adopted by**: monday.com, SurveyMonkey, Cadence, CoLab, Daylight Security, Zooplus, and [others](./ADOPTERS.md).
 
@@ -149,21 +152,24 @@ mirrord exec node app.js --target pod/my-pod
 
 ## How It Works
 
-When you select a pod to impersonate, mirrord launches a pod on the same node as the pod you selected.
-The new pod is then used to connect your local process and the impersonated pod: it mirrors incoming traffic from the pod to your process,
-routes outgoing traffic from your process through the pod, and does the same for file reads, file writes, and environment variables.
+When you select a pod to impersonate, mirrord launches a pod on the same node as the pod you selected. The new pod is
+then used to connect your local process and the impersonated pod: it mirrors incoming traffic from the pod to your
+process, routes outgoing traffic from your process through the pod, and does the same for file reads, file writes, and
+environment variables.
 [You can read more about it here](https://metalbear.com/mirrord/docs/overview/introduction/).
 
 ### Additional capabilities
 
-Container run inside the pod launched by mirrord requires additional [Linux capabilities](https://man7.org/linux/man-pages/man7/capabilities.7.html):
+Container run inside the pod launched by mirrord requires additional
+[Linux capabilities](https://man7.org/linux/man-pages/man7/capabilities.7.html):
 
 - `CAP_NET_ADMIN` - for redirecting the target's incoming traffic with iptables
 - `CAP_SYS_PTRACE` - for accessing the target's network namespace, files and environment through `/proc`
 - `CAP_SYS_ADMIN` - for joining target pod network namespace
 
-However, you can disable any subset of those with `agent.disabled_capabilities` in the [configuration](https://metalbear.com/mirrord/docs/reference/configuration/).
-This will possibly limit mirrord functionalities or even make it unusable in some setups.
+However, you can disable any subset of those with `agent.disabled_capabilities` in the
+[configuration](https://metalbear.com/mirrord/docs/reference/configuration/). This will possibly limit mirrord
+functionalities or even make it unusable in some setups.
 
 ```json
 {
@@ -186,8 +192,8 @@ mirrord exec -f mirrord.json node app.js --target pod/my-pod
 mirrord works first-class with Claude Code, Cursor, Codex CLI, Gemini CLI, and other AI coding agents,
 letting them run and verify generated code against real cluster services without deploying.
 
-For setup guides and ready-made workflow skills,
-see [metalbear-co/skills](https://github.com/metalbear-co/skills) or the [mirrord for AI Agents](https://metalbear.com/mirrord/ai) page.
+For setup guides and ready-made workflow skills, see [metalbear-co/skills](https://github.com/metalbear-co/skills) or
+the [mirrord for AI Agents](https://metalbear.com/mirrord/ai) page.
 
 On a cluster without mirrord for Teams, an agent blocked by a paid feature can start a seven-day trial by itself,
 with no account and no credit card, then hand you a link to claim the organization it created. The trial is
@@ -199,14 +205,14 @@ See [Agent-Started Trials](https://metalbear.com/mirrord/docs/use-cases/using-mi
 ## FAQ
 
 [Our FAQ is available here](https://metalbear.com/mirrord/docs/faq/general/).
-If you have a question that's not on there, feel free to ask in our [Discussions](https://github.com/metalbear-co/mirrord/discussions)
-or on [Slack](https://metalbear.com/slack).
+If you have a question that's not on there, feel free to ask in our
+[Discussions](https://github.com/metalbear-co/mirrord/discussions) or on [Slack](https://metalbear.com/slack).
 
 ## Contributing
 
-Contributions are very welcome.
-Start by checking out our [open issues](https://github.com/metalbear-co/mirrord/issues), and by going through our [contributing guide](CONTRIBUTING.md).
-We're available on [Slack](https://metalbear.com/slack) for any questions.
+Contributions are very welcome. Start by checking out our [open issues](https://github.com/metalbear-co/mirrord/issues),
+and by going through our [contributing guide](CONTRIBUTING.md). We're available on [Slack](https://metalbear.com/slack)
+for any questions.
 
 ## Help and Community
 
@@ -214,7 +220,8 @@ Join our [Slack](https://metalbear.com/slack) for questions, support and fun.
 
 We always appreciate hearing how mirrord has made a difference for our users.  
 Check out our [ADOPTERS.md](./ADOPTERS.md) to see how others are using mirrord —  
-and [open a pull request](https://github.com/metalbear-co/mirrord/pulls) to add your organization if you’d like to share how mirrord has been useful to you.
+and [open a pull request](https://github.com/metalbear-co/mirrord/pulls) to add your organization if you’d like to share
+how mirrord has been useful to you.
 
 ## KubeCon Salt Lake City Raffle
 

@@ -292,8 +292,7 @@ impl LayerSetup {
             .target
             .path
             .as_ref()
-            .map(|path| matches!(path, Target::Targetless))
-            .unwrap_or(true)
+            .is_none_or(|path| matches!(path, Target::Targetless))
     }
 
     #[cfg(target_os = "macos")]
@@ -301,8 +300,7 @@ impl LayerSetup {
         self.config
             .sip_binaries
             .as_deref()
-            .map(<[_]>::to_vec)
-            .unwrap_or_default()
+            .map_or_default(<[_]>::to_vec)
     }
 
     #[cfg(target_os = "macos")]

@@ -15,6 +15,7 @@ use std::{
 use nix::sys::socket::{self, AddressFamily, SockFlag, SockType, SockaddrStorage};
 
 #[cfg(target_family = "unix")]
+#[expect(clippy::unwrap_used, reason = "test app")]
 fn main() {
     let bind_addresses: [SocketAddr; 2] =
         ["0.0.0.0:0".parse().unwrap(), "0.0.0.0:80".parse().unwrap()];

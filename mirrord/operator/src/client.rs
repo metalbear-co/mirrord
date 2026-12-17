@@ -1681,7 +1681,7 @@ where
             // create a K8s Secret and replace the CRD connection entries with
             // Secret references. Values were already extracted from the config
             // inside `new()` before CRD conversion.
-            for (branch_name, params) in create_params.iter_mut() {
+            for (branch_name, params) in &mut create_params {
                 if params.literal_values.is_empty() {
                     continue;
                 }
@@ -1716,7 +1716,7 @@ where
                 .filter(|(_, params)| split_config.branch_ids.contains(&params.spec.id))
                 .map(|(name, params)| (name.clone(), params.spec.clone()))
                 .collect();
-            for (name, params) in create_params.iter_mut() {
+            for (name, params) in &mut create_params {
                 if split_config_specs.contains_key(name) {
                     params.labels.insert(
                         MIRRORD_SESSION_KEY_LABEL.to_owned(),
@@ -1931,8 +1931,7 @@ where
                     let dialect = branch
                         .spec
                         .dialect()
-                        .map(|dialect| DatabaseDialect::from(dialect).to_string())
-                        .unwrap_or_default();
+                        .map_or_default(|dialect| DatabaseDialect::from(dialect).to_string());
                     if created {
                         subtask.info(&format!("new {dialect} branch database ready ({name})"));
                     } else {
@@ -2286,6 +2285,23 @@ where
         layer_config: &LayerConfig,
         auto_queue_splitting: bool,
     ) -> OperatorApiResult<()> {
+        // Brokers added after the first ones were born with jq, so only the early ones gate jq
+        // separately.
+        const JQ_FEATURES: [(QueueKind, NewOperatorFeature); 3] = [
+            (
+                QueueKind::Sqs,
+                NewOperatorFeature::SqsQueueSplittingWithJqFilter,
+            ),
+            (
+                QueueKind::Kafka,
+                NewOperatorFeature::KafkaQueueSplittingWithJqFilter,
+            ),
+            (
+                QueueKind::Rmq,
+                NewOperatorFeature::RmqQueueSplittingWithJqFilter,
+            ),
+        ];
+
         self.check_share_support(layer_config)?;
         if matches!(layer_config.target.path, Some(Target::Label(_))) {
             self.operator
@@ -2296,7 +2312,7 @@ where
         if layer_config.feature.copy_target.enabled {
             self.operator
                 .spec
-                .require_feature(NewOperatorFeature::CopyTarget)?
+                .require_feature(NewOperatorFeature::CopyTarget)?;
         }
 
         if layer_config
@@ -2314,7 +2330,7 @@ where
         {
             self.operator
                 .spec
-                .require_feature(NewOperatorFeature::CopyTargetExcludeContainers)?
+                .require_feature(NewOperatorFeature::CopyTargetExcludeContainers)?;
         }
 
         if layer_config.feature.kafka_branch {
@@ -2333,23 +2349,6 @@ where
         if auto_queue_splitting {
             return Ok(());
         }
-
-        // Brokers added after the first ones were born with jq, so only the early ones gate jq
-        // separately.
-        const JQ_FEATURES: [(QueueKind, NewOperatorFeature); 3] = [
-            (
-                QueueKind::Sqs,
-                NewOperatorFeature::SqsQueueSplittingWithJqFilter,
-            ),
-            (
-                QueueKind::Kafka,
-                NewOperatorFeature::KafkaQueueSplittingWithJqFilter,
-            ),
-            (
-                QueueKind::Rmq,
-                NewOperatorFeature::RmqQueueSplittingWithJqFilter,
-            ),
-        ];
 
         for kind in split_queues.kinds() {
             // Azure Service Bus shipped without a feature of its own, so older operators that
@@ -2590,7 +2589,7 @@ impl OperatorApi<PreparedClientCert> {
         match tokio::time::timeout(Duration::from_secs(2), report_request).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
-                tracing::debug!(%feature, %error, "Could not report local paid-feature refusal")
+                tracing::debug!(%feature, %error, "Could not report local paid-feature refusal");
             }
             Err(_) => tracing::debug!(%feature, "Reporting local paid-feature refusal timed out"),
         }
@@ -3568,7 +3567,10 @@ impl OperatorApi<PreparedClientCert> {
     }
 
     /// Produces the URL for making a copied target connection request to the operator.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal URL builder taking independent connect parameters"
+    )]
     fn copy_target_connect_url(
         crd: &CopyTargetCrd,
         use_proxy: bool,
@@ -4644,7 +4646,7 @@ mod test {
         };
 
         let produced = OperatorApi::target_connect_url(use_proxy, &target, &params);
-        assert_eq!(produced, expected)
+        assert_eq!(produced, expected);
     }
 
     /// Verifies that [`OperatorApi::target_connect_url_from_config`] produces expected URLs.
@@ -4792,7 +4794,7 @@ mod test {
         };
         let produced =
             OperatorApi::target_connect_url_from_config(use_proxy, &target, namespace, &params);
-        assert_eq!(produced, expected)
+        assert_eq!(produced, expected);
     }
 
     /// Verifies which session keys make it into the [`CopyTargetSpec`]: user-provided keys are

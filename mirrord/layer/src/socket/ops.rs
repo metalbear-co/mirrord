@@ -299,7 +299,9 @@ pub(super) fn bind(
         return Err(DetourError::Bypass(Bypass::AddressConversion));
     };
 
-    Arc::get_mut(&mut socket).unwrap().state = SocketState::Bound {
+    Arc::get_mut(&mut socket)
+        .expect("socket was removed from SOCKETS and has a single owner")
+        .state = SocketState::Bound {
         bound: Bound {
             requested_address,
             address,
@@ -352,7 +354,7 @@ pub(super) fn listen(sockfd: RawFd, backlog: c_int) -> Detour<i32> {
 
                 error!("listen -> Failed `listen` sockfd {:#?}", sockfd);
 
-                Err(error)?
+                Err(error)?;
             }
 
             let mapped_port = setup
@@ -383,7 +385,9 @@ pub(super) fn listen(sockfd: RawFd, backlog: c_int) -> Detour<i32> {
 
             setup.warn_if_port_not_in_target(requested_address.port(), mapped_port);
 
-            Arc::get_mut(&mut socket).unwrap().state = SocketState::Listening(Bound {
+            Arc::get_mut(&mut socket)
+                .expect("socket was removed from SOCKETS and has a single owner")
+                .state = SocketState::Listening(Bound {
                 requested_address,
                 address,
             });
@@ -401,7 +405,7 @@ pub(super) fn listen(sockfd: RawFd, backlog: c_int) -> Detour<i32> {
             if listen_result != 0 {
                 let error = io::Error::last_os_error();
                 error!("listen -> Failed `listen` sockfd {:#?}", sockfd);
-                Err(error)?
+                Err(error)?;
             }
 
             Ok(listen_result)
@@ -421,7 +425,10 @@ pub(super) fn listen(sockfd: RawFd, backlog: c_int) -> Detour<i32> {
 /// * `sae_srcif`, source interface index, is an optional field of `sa_endpoints_t`. When specified,
 ///   `connectx` chooses a source address on the interface. This is not supported by this detour.
 #[cfg(target_os = "macos")]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches macOS connectx(2) signature"
+)]
 #[mirrord_layer_macro::instrument(level = Level::TRACE, fields(pid = std::process::id()), ret)]
 pub(super) fn connectx(
     socket: RawFd,
@@ -823,7 +830,7 @@ fn remote_hostname_string() -> Detour<CString> {
     let ReadFileResponse { bytes, .. } = file::ops::RemoteFile::remote_read(fd, 256)?;
 
     let _ = file::ops::RemoteFile::remote_close(fd).inspect_err(|fail| {
-        trace!("Leaking remote file fd (should be harmless) due to {fail:#?}!")
+        trace!("Leaking remote file fd (should be harmless) due to {fail:#?}!");
     });
 
     let mut bytes = Vec::from(bytes.0);
@@ -898,21 +905,23 @@ pub(super) fn gethostbyname(raw_name: Option<&CStr>) -> Detour<*mut hostent> {
     ips_ptrs.push(ptr::null_mut());
 
     // Need long-lived values so we can take pointers to them.
-    #[allow(static_mut_refs)]
+    #[expect(
+        static_mut_refs,
+        reason = "gethostbyname returns pointers into static buffers per POSIX API"
+    )]
     unsafe {
-        GETHOSTBYNAME_HOSTNAME.replace(host_name);
+        let host_name = GETHOSTBYNAME_HOSTNAME.insert(host_name);
         GETHOSTBYNAME_ALIASES_STR.replace(aliases);
-        GETHOSTBYNAME_ALIASES_PTR.replace(aliases_ptrs);
+        let aliases_ptrs = GETHOSTBYNAME_ALIASES_PTR.insert(aliases_ptrs);
         GETHOSTBYNAME_ADDRESSES_VAL.replace(ips);
-        GETHOSTBYNAME_ADDRESSES_PTR.replace(ips_ptrs);
+        let ips_ptrs = GETHOSTBYNAME_ADDRESSES_PTR.insert(ips_ptrs);
 
         // Fill the `*mut hostent` that the user will interact with.
-        GETHOSTBYNAME_HOSTENT.h_name = GETHOSTBYNAME_HOSTNAME.as_ref().unwrap().as_ptr() as _;
+        GETHOSTBYNAME_HOSTENT.h_name = host_name.as_ptr() as _;
         GETHOSTBYNAME_HOSTENT.h_length = 4;
         GETHOSTBYNAME_HOSTENT.h_addrtype = libc::AF_INET;
-        GETHOSTBYNAME_HOSTENT.h_aliases = GETHOSTBYNAME_ALIASES_PTR.as_ref().unwrap().as_ptr() as _;
-        GETHOSTBYNAME_HOSTENT.h_addr_list =
-            GETHOSTBYNAME_ADDRESSES_PTR.as_ref().unwrap().as_ptr() as *mut *mut libc::c_char;
+        GETHOSTBYNAME_HOSTENT.h_aliases = aliases_ptrs.as_ptr() as _;
+        GETHOSTBYNAME_HOSTENT.h_addr_list = ips_ptrs.as_ptr() as *mut *mut libc::c_char;
     }
 
     Ok(std::ptr::addr_of!(GETHOSTBYNAME_HOSTENT) as _)
@@ -941,7 +950,7 @@ pub(super) fn read_remote_resolv_conf() -> Detour<Vec<u8>> {
     let ReadFileResponse { bytes, .. } = file::ops::RemoteFile::remote_read(fd, 4096)?;
 
     let _ = file::ops::RemoteFile::remote_close(fd).inspect_err(|fail| {
-        trace!("Leaking remote file fd (should be harmless) due to {fail:#?}!")
+        trace!("Leaking remote file fd (should be harmless) due to {fail:#?}!");
     });
 
     Ok(bytes.0.into())
@@ -1223,7 +1232,7 @@ pub(super) fn sendmsg(
                 .copy_from_nonoverlapping(
                     rawish_true_destination.as_ptr() as *const _,
                     rawish_true_destination.len() as usize,
-                )
+                );
         };
         true_message_header.as_mut().msg_namelen = rawish_true_destination.len();
 
@@ -1258,7 +1267,7 @@ pub(super) fn sendmsg(
             true_message_header
                 .as_mut()
                 .msg_name
-                .copy_from_nonoverlapping(raw_interceptor_address, raw_interceptor_length as usize)
+                .copy_from_nonoverlapping(raw_interceptor_address, raw_interceptor_length as usize);
         };
         true_message_header.as_mut().msg_namelen = raw_interceptor_length;
 
@@ -1366,15 +1375,12 @@ pub(super) fn remote_dns_configuration_copy() -> Detour<*mut dns_config_t> {
     ))
     .unwrap_or_default();
 
-    let search: Vec<_> = resolv_conf
-        .get_search()
-        .map(|search| {
-            search
-                .iter()
-                .filter_map(|search| CString::new(search.as_str()).ok())
-                .collect()
-        })
-        .unwrap_or_default();
+    let search: Vec<_> = resolv_conf.get_search().map_or_default(|search| {
+        search
+            .iter()
+            .filter_map(|search| CString::new(search.as_str()).ok())
+            .collect()
+    });
 
     let nameservers = resolv_conf.nameservers.into_iter().map(|nameserver| {
         socket2::SockAddr::from(match nameserver {

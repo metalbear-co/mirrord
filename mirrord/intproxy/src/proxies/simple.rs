@@ -178,7 +178,7 @@ impl BackgroundTask for SimpleProxy {
                                 queries for IPv6 addresses. This version will only fetch IPv4 \
                                 address. Please update to a newer agent image for better IPv6 \
                                 support."
-                            )
+                            );
                         }
                         message_bus
                             .send_agent(ClientMessage::GetAddrInfoRequest(req.into()))
@@ -227,12 +227,12 @@ impl BackgroundTask for SimpleProxy {
                             message: ProxyToLayerMessage::GetEnv(res),
                             layer_id,
                         })
-                        .await
+                        .await;
                 }
                 SimpleProxyMessage::ProtocolVersion(version) => self.set_protocol_version(version),
                 SimpleProxyMessage::ConnectionRefresh(new_agent_tx) => {
                     self.handle_connection_refresh(message_bus, new_agent_tx)
-                        .await
+                        .await;
                 }
             }
         }

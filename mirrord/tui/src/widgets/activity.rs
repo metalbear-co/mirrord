@@ -44,7 +44,7 @@ impl StatefulWidget for Activity {
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
         const FREQUENCY: Duration = Duration::from_millis(250);
 
-        state.elapsed += state.rendered_at.map(|at| at.elapsed()).unwrap_or_default();
+        state.elapsed += state.rendered_at.map_or_default(|at| at.elapsed());
 
         let advanced = state.elapsed.as_millis() / FREQUENCY.as_millis();
 

@@ -315,8 +315,7 @@ impl ClientStore {
         request_uri: &Uri,
     ) -> Result<LocalHttpClient, LocalHttpError> {
         let connector_and_name = match (transport, self.tls_setup.as_ref()) {
-            (IncomingTrafficTransportType::Tcp, ..) => None,
-            (.., None) => None,
+            (IncomingTrafficTransportType::Tcp, ..) | (.., None) => None,
             (.., Some(setup)) => {
                 let alpn_protocol = transport.alpn_protocol().map(Vec::from);
                 let client_identity = setup.select_identity(transport.client_identity()).await?;
@@ -622,7 +621,7 @@ mod test {
             http1::Builder::new()
                 .serve_connection(TokioIo::new(connection), service)
                 .await
-                .unwrap()
+                .unwrap();
         });
 
         let client_store =

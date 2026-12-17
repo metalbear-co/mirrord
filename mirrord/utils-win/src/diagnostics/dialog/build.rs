@@ -267,7 +267,10 @@ pub(super) unsafe fn build(window: HWND, input: &DialogInput) -> DialogState {
 /// * `x` - the left position.
 /// * `y` - the top position.
 /// * `width` - the button width.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Win32 button creation helper mirrors CreateWindowExW geometry and style parameters"
+)]
 fn create_button(
     parent: HWND,
     instance: HINSTANCE,

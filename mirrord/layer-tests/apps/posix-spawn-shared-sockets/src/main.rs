@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "test app")]
 #[cfg(unix)]
 use std::{
     net::{SocketAddr, TcpStream},
@@ -11,7 +12,7 @@ use std::{
 const PEER: &str = "1.1.1.1:4567";
 
 #[cfg(unix)]
-#[allow(
+#[expect(
     clippy::disallowed_methods,
     reason = "exercises the layer's exec hooks through `Command`'s `posix_spawn` path"
 )]

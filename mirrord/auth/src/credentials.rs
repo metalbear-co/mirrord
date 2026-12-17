@@ -217,7 +217,7 @@ mod tests {
         let today = Utc::now().naive_utc().date();
         let expiration_date = today.checked_add_days(Days::new(7)).unwrap();
 
-        assert!(expiration_date.is_good())
+        assert!(expiration_date.is_good());
     }
 
     #[test]

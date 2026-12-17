@@ -177,7 +177,7 @@ impl<C: ProtocolConnector> ClientTask<C> {
                     client_state = ?self,
                     elapsed = ?started_at.elapsed(),
                     "mirrord-protocol client failed to reconnect",
-                )
+                );
             })
             .inspect(|_| {
                 tracing::info!(
@@ -292,8 +292,7 @@ impl<C: ProtocolConnector> ClientTask<C> {
             ClientRequest::Logs(tx) => (self.log_tx.replace(tx).is_none()
                 && CLIENT_READY_FOR_LOGS.matches(&self.protocol_version))
             .then_some(ClientMessage::ReadyForLogs)
-            .map(OutBox::from)
-            .unwrap_or_default(),
+            .map_or_default(OutBox::from),
         }
     }
 
@@ -409,7 +408,7 @@ impl<C: ProtocolConnector> ClientTask<C> {
                             error = %Report::new(error),
                             time_in_reconnect = ?started_at.elapsed(),
                             "Failed to connect to the mirrord-protocol server.",
-                        )
+                        );
                     })
                     .map_err(TaskError::io)?;
                 let version =

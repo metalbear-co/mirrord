@@ -27,16 +27,18 @@ Where the Redis instance should run.
         let variants = schema
             .get_mut("oneOf")
             .and_then(|v| v.as_array_mut())
-            .unwrap();
+            .expect("RedisBranchConfig schema has oneOf array");
 
         for variant in variants {
-            let variant = variant.as_object_mut().unwrap();
+            let variant = variant
+                .as_object_mut()
+                .expect("RedisBranchConfig oneOf variant is an object");
 
             variant
                 .get_mut("properties")
                 .and_then(|properties| properties.get_mut("location"))
                 .and_then(|location| location.as_object_mut())
-                .unwrap()
+                .expect("RedisBranchConfig variant has location property")
                 .insert("description".into(), DESCRIPTION.into());
 
             // A missing `location` deserializes as `remote`, so only the remote variant may
@@ -52,7 +54,10 @@ Where the Redis instance should run.
                 continue;
             }
 
-            let required = variant.get_mut("required").unwrap().as_array_mut().unwrap();
+            let required = variant
+                .get_mut("required")
+                .and_then(|required| required.as_array_mut())
+                .expect("remote RedisBranchConfig variant has required array");
 
             required.retain(|field| field != "location");
 

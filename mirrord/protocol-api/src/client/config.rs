@@ -53,11 +53,13 @@ impl ClientConfig {
         Self {
             ping_pong_interval: Duration::from_secs(30),
             server_send_timeout: Duration::from_secs(30),
-            tunnel_fifo_capacity: NonZeroUsize::new(256 * 1024).unwrap(),
+            tunnel_fifo_capacity: NonZeroUsize::new(256 * 1024)
+                .expect("constant capacity is non-zero"),
             tunnel_fifo_timeout: Duration::from_secs(15),
-            subscription_fifo_capacity: NonZeroUsize::new(32 * 1024).unwrap(),
+            subscription_fifo_capacity: NonZeroUsize::new(32 * 1024)
+                .expect("constant capacity is non-zero"),
             subscription_fifo_timeout: Duration::from_secs(5),
-            logs_fifo_capacity: NonZeroUsize::new(8 * 1024).unwrap(),
+            logs_fifo_capacity: NonZeroUsize::new(8 * 1024).expect("constant capacity is non-zero"),
             logs_fifo_timeout: Duration::from_secs(1),
             initial_fd_offset: 0,
         }

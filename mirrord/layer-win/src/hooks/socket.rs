@@ -1,8 +1,17 @@
 //! Module responsible for registering hooks targeting socket operation syscalls.
 
-#![allow(non_snake_case)]
-#![allow(non_upper_case_globals)]
-#![allow(clippy::too_many_arguments)]
+#![allow(
+    non_snake_case,
+    reason = "Win32 and WinSock hooks mirror Windows parameter and function naming"
+)]
+#![allow(
+    non_upper_case_globals,
+    reason = "Win32 and WinSock constants use Windows naming conventions"
+)]
+#![allow(
+    clippy::too_many_arguments,
+    reason = "Win32 and WinSock hook signatures are fixed by Windows"
+)]
 
 pub(crate) mod addrinfo_ex;
 pub(crate) mod hostname;
@@ -275,7 +284,9 @@ static CLOSE_SOCKET_ORIGINAL: OnceLock<&CloseSocketType> = OnceLock::new();
 #[mirrord_layer_macro::instrument(level = "trace", ret)]
 unsafe extern "system" fn socket_detour(af: INT, type_: INT, protocol: INT) -> SOCKET {
     // Call the original function to create the socket
-    let original = SOCKET_ORIGINAL.get().unwrap();
+    let original = SOCKET_ORIGINAL
+        .get()
+        .expect("SOCKET_ORIGINAL initialized during hook setup");
     let call_original = || -> Detour<SocketDescriptor> {
         let socket_result = unsafe { original(af, type_, protocol) };
         if socket_result == INVALID_SOCKET {
@@ -301,7 +312,9 @@ unsafe extern "system" fn wsa_socket_detour(
     g: u32,
     dwFlags: u32,
 ) -> SOCKET {
-    let original = WSA_SOCKET_ORIGINAL.get().unwrap();
+    let original = WSA_SOCKET_ORIGINAL
+        .get()
+        .expect("WSA_SOCKET_ORIGINAL initialized during hook setup");
     let call_original = || -> Detour<SocketDescriptor> {
         let socket_result =
             unsafe { original(af, socket_type, protocol, lpProtocolInfo, g, dwFlags) };
@@ -328,7 +341,9 @@ unsafe extern "system" fn wsa_socket_w_detour(
     g: u32,
     dwFlags: u32,
 ) -> SOCKET {
-    let original = WSA_SOCKET_W_ORIGINAL.get().unwrap();
+    let original = WSA_SOCKET_W_ORIGINAL
+        .get()
+        .expect("WSA_SOCKET_W_ORIGINAL initialized during hook setup");
     let call_original = || -> Detour<SOCKET> {
         let socket_result =
             unsafe { original(af, socket_type, protocol, lpProtocolInfo, g, dwFlags) };
@@ -351,7 +366,9 @@ unsafe extern "system" fn wsa_socket_w_detour(
 unsafe extern "system" fn bind_detour(s: SOCKET, name: *const SOCKADDR, namelen: INT) -> INT {
     tracing::trace!("bind_detour -> socket: {}, namelen: {}", s, namelen);
 
-    let original = BIND_ORIGINAL.get().unwrap();
+    let original = BIND_ORIGINAL
+        .get()
+        .expect("BIND_ORIGINAL initialized during hook setup");
 
     // Define bind function before early returns so it can be reused
     let bind_fn =
@@ -380,12 +397,9 @@ unsafe extern "system" fn bind_detour(s: SOCKET, name: *const SOCKADDR, namelen:
 
             res
         };
-    let requested_addr = match unsafe { SocketAddr::try_from_raw(name, namelen) } {
-        Some(addr) => addr,
-        None => {
-            tracing::error!("bind_detour -> failed to convert address");
-            return bind_fn(name, namelen, "address parse error", true);
-        }
+    let Some(requested_addr) = (unsafe { SocketAddr::try_from_raw(name, namelen) }) else {
+        tracing::error!("bind_detour -> failed to convert address");
+        return bind_fn(name, namelen, "address parse error", true);
     };
 
     tracing::debug!(
@@ -510,7 +524,9 @@ unsafe extern "system" fn bind_detour(s: SOCKET, name: *const SOCKADDR, namelen:
 
     // Get the actual bound address and update socket state
     let actual_bound_addr = unsafe { get_actual_bound_address(s, requested_addr) };
-    Arc::get_mut(&mut socket).unwrap().state = SocketState::Bound {
+    Arc::get_mut(&mut socket)
+        .expect("socket removed from SOCKETS is uniquely owned")
+        .state = SocketState::Bound {
         bound: Bound {
             requested_address: requested_addr,
             address: actual_bound_addr,
@@ -557,7 +573,9 @@ unsafe extern "system" fn listen_detour(s: SOCKET, backlog: INT) -> INT {
     tracing::trace!("listen_detour -> socket: {}, backlog: {}", s, backlog);
 
     // Start listening on the local socket first (like Unix layer)
-    let original = LISTEN_ORIGINAL.get().unwrap();
+    let original = LISTEN_ORIGINAL
+        .get()
+        .expect("LISTEN_ORIGINAL initialized during hook setup");
     let listen_fn = |reason: &str| -> INT {
         let res = unsafe { original(s, backlog) };
 
@@ -614,7 +632,9 @@ unsafe extern "system" fn listen_detour(s: SOCKET, backlog: INT) -> INT {
         );
         // Reinsert the socket so later hooks (e.g., connect_to_local_address/getsockname)
         // can find the listener and keep socketpair connections local.
-        Arc::get_mut(&mut socket).unwrap().state = SocketState::Listening(bound_state);
+        Arc::get_mut(&mut socket)
+            .expect("socket removed from SOCKETS is uniquely owned")
+            .state = SocketState::Listening(bound_state);
         SOCKETS
             .lock()
             .expect("listen_detour -> failed to lock sockets for state update")
@@ -658,7 +678,9 @@ unsafe extern "system" fn listen_detour(s: SOCKET, backlog: INT) -> INT {
 
             setup().warn_if_port_not_in_target(bound_state.requested_address.port(), mapped_port);
 
-            Arc::get_mut(&mut socket).unwrap().state = SocketState::Listening(bound_state);
+            Arc::get_mut(&mut socket)
+                .expect("socket removed from SOCKETS is uniquely owned")
+                .state = SocketState::Listening(bound_state);
             SOCKETS
                 .lock()
                 .expect("listen_detour -> failed to lock sockets for state update")
@@ -689,7 +711,9 @@ unsafe extern "system" fn connect_detour(s: SOCKET, name: *const SOCKADDR, namel
     tracing::trace!("connect_detour -> socket: {}, namelen: {}", s, namelen);
 
     let connect_fn = |addr: SockAddr| {
-        let original = CONNECT_ORIGINAL.get().unwrap();
+        let original = CONNECT_ORIGINAL
+            .get()
+            .expect("CONNECT_ORIGINAL initialized during hook setup");
         let result = unsafe { original(s, addr.as_ptr() as *const _, addr.len()) };
         let last_error = if result == SOCKET_ERROR {
             Some(get_last_error())
@@ -722,7 +746,9 @@ unsafe extern "system" fn connect_detour(s: SOCKET, name: *const SOCKADDR, namel
     }
 
     // fallback to original
-    let original = CONNECT_ORIGINAL.get().unwrap();
+    let original = CONNECT_ORIGINAL
+        .get()
+        .expect("CONNECT_ORIGINAL initialized during hook setup");
     unsafe { original(s, name, namelen) }
 }
 
@@ -737,7 +763,9 @@ unsafe extern "system" fn accept_detour(
     tracing::trace!("accept_detour -> socket: {}", s);
 
     // Call original accept first
-    let original = ACCEPT_ORIGINAL.get().unwrap();
+    let original = ACCEPT_ORIGINAL
+        .get()
+        .expect("ACCEPT_ORIGINAL initialized during hook setup");
     let accepted_socket = unsafe { original(s, addr, addrlen) };
     if accepted_socket == INVALID_SOCKET {
         log_original_failure("accept_detour", "original accept");
@@ -876,7 +904,9 @@ unsafe extern "system" fn getsockname_detour(
 ) -> INT {
     tracing::trace!("getsockname_detour -> socket: {}", s);
     let getsockname_fn = || {
-        let original = GET_SOCK_NAME_ORIGINAL.get().unwrap();
+        let original = GET_SOCK_NAME_ORIGINAL
+            .get()
+            .expect("GET_SOCK_NAME_ORIGINAL initialized during hook setup");
         unsafe { original(s, name, namelen) }
     };
 
@@ -888,19 +918,20 @@ unsafe extern "system" fn getsockname_detour(
         .expect("getsockname_detour -> failed to lock sockets for socket retrieval")
         .get(&s)
         .cloned();
-    let socket = match managed {
-        Some(sock) => sock,
-        None => {
-            tracing::debug!("getsockname_detour -> socket not managed: {}", s);
-            return getsockname_fn();
-        }
+    let Some(socket) = managed else {
+        tracing::debug!("getsockname_detour -> socket not managed: {}", s);
+        return getsockname_fn();
     };
 
     let local_address: Option<SocketAddr> = match &socket.state {
         SocketState::Connected(Connected {
             local_address: Some(addr),
             ..
-        }) => Some(addr.clone().try_into().unwrap()),
+        }) => Some(
+            addr.clone()
+                .try_into()
+                .expect("connected local address is a valid SocketAddr"),
+        ),
         SocketState::Connected(Connected {
             connection_id: Some(id),
             ..
@@ -1029,7 +1060,9 @@ unsafe extern "system" fn getpeername_detour(
     }
 
     // Fall back to original function for non-managed sockets or errors
-    let original = GET_PEER_NAME_ORIGINAL.get().unwrap();
+    let original = GET_PEER_NAME_ORIGINAL
+        .get()
+        .expect("GET_PEER_NAME_ORIGINAL initialized during hook setup");
     unsafe { original(s, name, namelen) }
 }
 
@@ -1047,7 +1080,9 @@ unsafe extern "system" fn wsa_ioctl_detour(
     lpOverlapped: *mut WSAOVERLAPPED,
     lpCompletionRoutine: LPWSAOVERLAPPED_COMPLETION_ROUTINE,
 ) -> INT {
-    let original = WSA_IOCTL_ORIGINAL.get().unwrap();
+    let original = WSA_IOCTL_ORIGINAL
+        .get()
+        .expect("WSA_IOCTL_ORIGINAL initialized during hook setup");
     let result = unsafe {
         original(
             s,
@@ -1101,25 +1136,19 @@ unsafe extern "system" fn connectex_detour(
         lpOverlapped
     );
 
-    let original_connectex = match get_connectex_original() {
-        Some(ptr) => ptr,
-        None => {
-            tracing::error!("connectex_detour -> original ConnectEx pointer not initialized");
-            unsafe { WSASetLastError(WSAEFAULT) };
-            return FALSE;
-        }
+    let Some(original_connectex) = get_connectex_original() else {
+        tracing::error!("connectex_detour -> original ConnectEx pointer not initialized");
+        unsafe { WSASetLastError(WSAEFAULT) };
+        return FALSE;
     };
 
-    let socket_addr = match unsafe { SocketAddr::try_from_raw(name, namelen) } {
-        Some(addr) => addr,
-        None => {
-            tracing::error!(
-                "connectex_detour -> failed to convert raw sockaddr for socket {}",
-                s
-            );
-            unsafe { WSASetLastError(WSAEFAULT) };
-            return FALSE;
-        }
+    let Some(socket_addr) = (unsafe { SocketAddr::try_from_raw(name, namelen) }) else {
+        tracing::error!(
+            "connectex_detour -> failed to convert raw sockaddr for socket {}",
+            s
+        );
+        unsafe { WSASetLastError(WSAEFAULT) };
+        return FALSE;
     };
     let raw_addr = SockAddr::from(socket_addr);
 
@@ -1190,7 +1219,8 @@ unsafe extern "system" fn connectex_detour(
 
                 if result_code == ERROR_SUCCESS_I32 {
                     return TRUE;
-                } else if error_opt == Some(WSA_IO_PENDING) {
+                }
+                if error_opt == Some(WSA_IO_PENDING) {
                     tracing::debug!(
                         "connectex_detour -> socket {} ConnectEx to proxy returned WSA_IO_PENDING, attempting immediate completion check",
                         s
@@ -1199,19 +1229,18 @@ unsafe extern "system" fn connectex_detour(
                         WSASetLastError(WSA_IO_PENDING);
                     }
                     return FALSE;
-                } else {
-                    // For async operations, set the last error and return FALSE
-                    if let Some(error) = error_opt {
-                        unsafe {
-                            WSASetLastError(error);
-                        }
-                        tracing::debug!(
-                            "connectex_detour -> set last error to {} for async operation",
-                            error
-                        );
-                    }
-                    return FALSE;
                 }
+                // For async operations, set the last error and return FALSE
+                if let Some(error) = error_opt {
+                    unsafe {
+                        WSASetLastError(error);
+                    }
+                    tracing::debug!(
+                        "connectex_detour -> set last error to {} for async operation",
+                        error
+                    );
+                }
+                return FALSE;
             }
             Err(HookError::ConnectError(ConnectError::AddressUnreachable(e))) => {
                 tracing::error!(
@@ -1272,7 +1301,9 @@ unsafe extern "system" fn wsa_connect_detour(
 
     let connect_fn = |addr: SockAddr| {
         // Call the original function with the prepared sockaddr
-        let original = WSA_CONNECT_ORIGINAL.get().unwrap();
+        let original = WSA_CONNECT_ORIGINAL
+            .get()
+            .expect("WSA_CONNECT_ORIGINAL initialized during hook setup");
         let result = unsafe {
             original(
                 s,
@@ -1294,15 +1325,12 @@ unsafe extern "system" fn wsa_connect_detour(
         ConnectResult::from_with_addr_and_error(result, addr, last_error)
     };
 
-    let socket_addr = match unsafe { SocketAddr::try_from_raw(name, namelen) } {
-        Some(addr) => addr,
-        None => {
-            tracing::error!(
-                "wsa_connect_detour -> failed to convert raw sockaddr for socket {}",
-                s
-            );
-            return SOCKET_ERROR;
-        }
+    let Some(socket_addr) = (unsafe { SocketAddr::try_from_raw(name, namelen) }) else {
+        tracing::error!(
+            "wsa_connect_detour -> failed to convert raw sockaddr for socket {}",
+            s
+        );
+        return SOCKET_ERROR;
     };
     let raw_addr = SockAddr::from(socket_addr);
 
@@ -1363,7 +1391,9 @@ unsafe extern "system" fn wsa_send_to_detour(
     // Helper function to consolidate all fallback calls to original WSASendTo
     let fallback_to_original = |reason: &str| {
         tracing::debug!("wsa_send_to_detour -> falling back to original: {}", reason);
-        let original = WSA_SEND_TO_ORIGINAL.get().unwrap();
+        let original = WSA_SEND_TO_ORIGINAL
+            .get()
+            .expect("WSA_SEND_TO_ORIGINAL initialized during hook setup");
         unsafe {
             original(
                 s,
@@ -1386,11 +1416,8 @@ unsafe extern "system" fn wsa_send_to_detour(
 
     // For synchronous operations, we can use layer-lib functionality
     // Extract buffer data using our safe wrapper
-    let buffer_data = match WSABufferData::try_from((lpBuffers, dwBufferCount)) {
-        Ok(data) => data,
-        Err(_) => {
-            return fallback_to_original("invalid buffer parameters");
-        }
+    let Ok(buffer_data) = WSABufferData::try_from((lpBuffers, dwBufferCount)) else {
+        return fallback_to_original("invalid buffer parameters");
     };
 
     tracing::debug!(
@@ -1426,14 +1453,17 @@ unsafe extern "system" fn wsa_send_to_detour(
     }
 
     // Convert Windows destination address to cross-platform format
-    let raw_destination = match unsafe { SocketAddr::try_from_raw(lpTo as *const _, iTolen as _) } {
-        Some(addr) => addr,
-        None => unreachable!(),
+    let Some(raw_destination) =
+        (unsafe { SocketAddr::try_from_raw(lpTo as *const _, iTolen as _) })
+    else {
+        unreachable!()
     };
 
     // For simple single-buffer case, use layer-lib functionality
     if buffer_data.is_single_buffer() {
-        let (first_buf_ptr, first_buf_len) = buffer_data.first_buffer().unwrap();
+        let (first_buf_ptr, first_buf_len) = buffer_data
+            .first_buffer()
+            .expect("single-buffer WSABufferData has a first buffer");
 
         // Windows WSASendTo function wrapper for layer-lib
         let wsa_sendto_fn = |sockfd: SOCKET,
@@ -1446,7 +1476,9 @@ unsafe extern "system" fn wsa_send_to_detour(
                 return Err(HookError::NullPointer);
             }
 
-            let original = WSA_SEND_TO_ORIGINAL.get().unwrap();
+            let original = WSA_SEND_TO_ORIGINAL
+                .get()
+                .expect("WSA_SEND_TO_ORIGINAL initialized during hook setup");
 
             // Create a WSABUF for the single buffer using our helper
             let wsabuf = buffer_data.create_single_wsabuf(buffer, length as u32);
@@ -1469,9 +1501,14 @@ unsafe extern "system" fn wsa_send_to_detour(
             if result == ERROR_SUCCESS_I32 {
                 // Success - update bytes sent if caller provided pointer
                 unsafe { *lpNumberOfBytesSent = bytes_sent };
-                Ok(result.try_into().unwrap())
+                Ok(result.try_into().expect("WSASendTo result fits in isize"))
             } else {
-                Err(SendToError::SendFailed(result.try_into().unwrap()).into())
+                Err(SendToError::SendFailed(
+                    result
+                        .try_into()
+                        .expect("WSASendTo error result fits in target integer"),
+                )
+                .into())
             }
         };
 
@@ -1511,7 +1548,9 @@ unsafe extern "system" fn wsa_send_to_detour(
 #[mirrord_layer_macro::instrument(level = "trace", ret)]
 unsafe extern "system" fn gethostname_detour(name: *mut i8, namelen: INT) -> INT {
     tracing::debug!("gethostname_detour called with namelen: {}", namelen);
-    let original = GET_HOST_NAME_ORIGINAL.get().unwrap();
+    let original = GET_HOST_NAME_ORIGINAL
+        .get()
+        .expect("GET_HOST_NAME_ORIGINAL initialized during hook setup");
 
     // IN namelen is not writable, as a workaround we work on local variable we'll just ditch
     let mut namelen_mut = namelen as u32;
@@ -1554,7 +1593,9 @@ unsafe extern "system" fn gethostname_detour(name: *mut i8, namelen: INT) -> INT
 #[mirrord_layer_macro::internal_bypass(GET_COMPUTER_NAME_W_ORIGINAL)]
 #[mirrord_layer_macro::instrument(level = "trace", ret)]
 unsafe extern "system" fn get_computer_name_w_detour(lpBuffer: *mut u16, nSize: *mut u32) -> BOOL {
-    let original = GET_COMPUTER_NAME_W_ORIGINAL.get().unwrap();
+    let original = GET_COMPUTER_NAME_W_ORIGINAL
+        .get()
+        .expect("GET_COMPUTER_NAME_W_ORIGINAL initialized during hook setup");
     unsafe {
         handle_hostname_unicode(
             lpBuffer,
@@ -1587,7 +1628,9 @@ unsafe extern "system" fn get_computer_name_ex_w_detour(
     lpBuffer: *mut u16,
     nSize: *mut u32,
 ) -> BOOL {
-    let original = GET_COMPUTER_NAME_EX_W_ORIGINAL.get().unwrap();
+    let original = GET_COMPUTER_NAME_EX_W_ORIGINAL
+        .get()
+        .expect("GET_COMPUTER_NAME_EX_W_ORIGINAL initialized during hook setup");
 
     // supported name types for hostname interception
     let should_intercept = matches!(
@@ -1624,7 +1667,11 @@ unsafe extern "system" fn get_computer_name_ex_w_detour(
 #[mirrord_layer_macro::internal_bypass(GET_HOST_BY_NAME_ORIGINAL)]
 #[mirrord_layer_macro::instrument(level = "trace", ret)]
 unsafe extern "system" fn gethostbyname_detour(name: *const i8) -> *mut HOSTENT {
-    let fallback_to_original = || unsafe { GET_HOST_BY_NAME_ORIGINAL.get().unwrap()(name) };
+    let fallback_to_original = || unsafe {
+        GET_HOST_BY_NAME_ORIGINAL
+            .get()
+            .expect("GET_HOST_BY_NAME_ORIGINAL initialized during hook setup")(name)
+    };
 
     if name.is_null() {
         tracing::debug!("gethostbyname: name is null, calling original");
@@ -1632,12 +1679,9 @@ unsafe extern "system" fn gethostbyname_detour(name: *const i8) -> *mut HOSTENT 
     }
 
     // SAFETY: Validate the string pointer before dereferencing
-    let hostname_cstr = match unsafe { std::ffi::CStr::from_ptr(name) }.to_str() {
-        Ok(s) => s,
-        Err(_) => {
-            tracing::debug!("gethostbyname: invalid UTF-8 in hostname, calling original");
-            return fallback_to_original();
-        }
+    let Ok(hostname_cstr) = unsafe { std::ffi::CStr::from_ptr(name) }.to_str() else {
+        tracing::debug!("gethostbyname: invalid UTF-8 in hostname, calling original");
+        return fallback_to_original();
     };
 
     tracing::debug!("gethostbyname: resolving hostname: {}", hostname_cstr);
@@ -1757,7 +1801,9 @@ unsafe extern "system" fn getaddrinfo_detour(
                 "getaddrinfo: falling back to original Windows function"
             );
             unsafe {
-                GET_ADDR_INFO_ORIGINAL.get().unwrap()(
+                GET_ADDR_INFO_ORIGINAL
+                    .get()
+                    .expect("GET_ADDR_INFO_ORIGINAL initialized during hook setup")(
                     raw_node,
                     raw_service,
                     raw_hints,
@@ -1811,7 +1857,14 @@ unsafe extern "system" fn getaddrinfow_detour(
                 node_opt
             );
             unsafe {
-                GET_ADDR_INFO_W_ORIGINAL.get().unwrap()(node_name, service_name, hints, result)
+                GET_ADDR_INFO_W_ORIGINAL
+                    .get()
+                    .expect("GET_ADDR_INFO_W_ORIGINAL initialized during hook setup")(
+                    node_name,
+                    service_name,
+                    hints,
+                    result,
+                )
             }
         })
 }
@@ -1832,7 +1885,11 @@ unsafe extern "system" fn getaddrinfow_detour(
 unsafe extern "system" fn freeaddrinfow_detour(addrinfo: *mut ADDRINFOW) {
     unsafe {
         if !free_managed_addrinfo(addrinfo) {
-            FREE_ADDR_INFO_W_ORIGINAL.get().unwrap()(addrinfo);
+            FREE_ADDR_INFO_W_ORIGINAL
+                .get()
+                .expect("FREE_ADDR_INFO_W_ORIGINAL initialized during hook setup")(
+                addrinfo
+            );
         }
     }
 }
@@ -1845,7 +1902,11 @@ unsafe extern "system" fn freeaddrinfow_detour(addrinfo: *mut ADDRINFOW) {
 unsafe extern "system" fn freeaddrinfo_detour(addrinfo: *mut ADDRINFOA) {
     unsafe {
         if !free_managed_addrinfo(addrinfo) {
-            FREE_ADDR_INFO_ORIGINAL.get().unwrap()(addrinfo);
+            FREE_ADDR_INFO_ORIGINAL
+                .get()
+                .expect("FREE_ADDR_INFO_ORIGINAL initialized during hook setup")(
+                addrinfo
+            );
         }
     }
 }
@@ -1878,7 +1939,9 @@ unsafe extern "system" fn getaddrinfoexw_detour(
     lp_name_handle: LPHANDLE,
 ) -> INT {
     let original = || unsafe {
-        GET_ADDR_INFO_EX_W_ORIGINAL.get().unwrap()(
+        GET_ADDR_INFO_EX_W_ORIGINAL
+            .get()
+            .expect("GET_ADDR_INFO_EX_W_ORIGINAL initialized during hook setup")(
             p_name,
             p_service_name,
             dw_name_space,
@@ -1941,8 +2004,7 @@ unsafe extern "system" fn getaddrinfoexw_detour(
         }
         // Capture hints fields now; the hints pointer may not outlive the call.
         let (ai_family, ai_socktype, ai_protocol) = unsafe { hints.as_ref() }
-            .map(|h| h.get_family_socktype_protocol())
-            .unwrap_or((0, 0, 0));
+            .map_or((0, 0, 0), WindowsAddrInfo::get_family_socktype_protocol);
         return unsafe {
             addrinfo_ex::begin(
                 node,
@@ -1988,7 +2050,11 @@ unsafe extern "system" fn getaddrinfoexw_detour(
 unsafe extern "system" fn freeaddrinfoexw_detour(addrinfo: PADDRINFOEXW) {
     unsafe {
         if !free_managed_addrinfo(addrinfo) {
-            FREE_ADDR_INFO_EX_W_ORIGINAL.get().unwrap()(addrinfo);
+            FREE_ADDR_INFO_EX_W_ORIGINAL
+                .get()
+                .expect("FREE_ADDR_INFO_EX_W_ORIGINAL initialized during hook setup")(
+                addrinfo
+            );
         }
     }
 }
@@ -2006,7 +2072,13 @@ unsafe extern "system" fn getaddrinfoexcancel_detour(lp_handle: LPHANDLE) -> INT
             return code;
         }
     }
-    unsafe { GET_ADDR_INFO_EX_CANCEL_ORIGINAL.get().unwrap()(lp_handle) }
+    unsafe {
+        GET_ADDR_INFO_EX_CANCEL_ORIGINAL
+            .get()
+            .expect("GET_ADDR_INFO_EX_CANCEL_ORIGINAL initialized during hook setup")(
+            lp_handle
+        )
+    }
 }
 
 /// Data transfer detour for sendto() - sends data to a socket with destination address
@@ -2033,16 +2105,16 @@ unsafe extern "system" fn sendto_detour(
     // Helper function to consolidate all fallback calls to original sendto
     let fallback_to_original = |reason: &str| -> INT {
         tracing::debug!("sendto_detour -> falling back to original: {}", reason);
-        let original = SEND_TO_ORIGINAL.get().unwrap();
+        let original = SEND_TO_ORIGINAL
+            .get()
+            .expect("SEND_TO_ORIGINAL initialized during hook setup");
         unsafe { original(s, buf, len, flags, to, tolen) }
     };
 
     // Convert Windows parameters to cross-platform format
-    let raw_destination = match unsafe { SocketAddr::try_from_raw(to as *const _, tolen as _) } {
-        Some(addr) => addr,
-        None => {
-            return fallback_to_original("failed to parse destination address");
-        }
+    let Some(raw_destination) = (unsafe { SocketAddr::try_from_raw(to as *const _, tolen as _) })
+    else {
+        return fallback_to_original("failed to parse destination address");
     };
 
     // Windows sendto function wrapper
@@ -2052,7 +2124,9 @@ unsafe extern "system" fn sendto_detour(
                      send_flags: i32,
                      addr: SockAddr|
      -> HookResult<isize> {
-        let original = SEND_TO_ORIGINAL.get().unwrap();
+        let original = SEND_TO_ORIGINAL
+            .get()
+            .expect("SEND_TO_ORIGINAL initialized during hook setup");
         let result = unsafe {
             original(
                 sockfd,
@@ -2094,7 +2168,9 @@ unsafe extern "system" fn sendto_detour(
 #[mirrord_layer_macro::internal_bypass(CLOSE_SOCKET_ORIGINAL, managed = is_socket_managed(s))]
 #[mirrord_layer_macro::instrument(level = "trace", ret)]
 unsafe extern "system" fn closesocket_detour(s: SOCKET) -> INT {
-    let original = CLOSE_SOCKET_ORIGINAL.get().unwrap();
+    let original = CLOSE_SOCKET_ORIGINAL
+        .get()
+        .expect("CLOSE_SOCKET_ORIGINAL initialized during hook setup");
     let res = unsafe { original(s) };
 
     // `closesocket` reports why it failed through the thread's error, and the caller reads that
@@ -2440,7 +2516,7 @@ pub fn initialize_hooks(guard: &mut DetourGuard<'static>, setup: &LayerSetup) ->
 mod free_addrinfo {
     use std::{
         net::{IpAddr, Ipv4Addr},
-        sync::Mutex,
+        sync::{Mutex, PoisonError},
     };
 
     use mirrord_layer_lib::{
@@ -2464,14 +2540,14 @@ mod free_addrinfo {
     unsafe extern "system" fn wide_original(addrinfo: *mut ADDRINFOW) {
         FREED_BY_WIDE_ORIGINAL
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .push(addrinfo as usize);
     }
 
     unsafe extern "system" fn ansi_original(addrinfo: *mut ADDRINFOA) {
         FREED_BY_ANSI_ORIGINAL
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .push(addrinfo as usize);
     }
 
@@ -2480,7 +2556,7 @@ mod free_addrinfo {
 
     fn freed_by(list: &Mutex<Vec<usize>>, head: usize) -> bool {
         list.lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .contains(&head)
     }
 
@@ -2504,7 +2580,7 @@ mod free_addrinfo {
         let head = managed.as_ptr() as usize;
         MANAGED_ADDRINFO
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(head, wrap(managed));
         head
     }
@@ -2513,7 +2589,7 @@ mod free_addrinfo {
     fn is_tracked(head: usize) -> bool {
         MANAGED_ADDRINFO
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .contains_key(&head)
     }
 

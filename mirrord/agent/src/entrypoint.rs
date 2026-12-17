@@ -727,8 +727,8 @@ impl ClientConnectionHandler {
                             error!(
                                 "handle_client_message -> Failed responding to file message {:#?}!",
                                 fail
-                            )
-                        })?
+                            );
+                        })?;
                 }
             }
             ClientMessage::TcpOutgoing(layer_message) => {
@@ -753,7 +753,7 @@ impl ClientConnectionHandler {
                     env::select_env_vars(&self.state.env, env_vars_filter, env_vars_select);
 
                 self.respond(DaemonMessage::GetEnvVarsResponse(env_vars_result))
-                    .await?
+                    .await?;
             }
             ClientMessage::GetAddrInfoRequest(request) => {
                 self.dns_api
@@ -878,14 +878,14 @@ pub async fn notify_client_about_iptables_error(
                 ?error,
                 "notify_client_about_iptables_error -> Failed to accept first connection"
             );
-            Err(error)?
+            Err(error)?;
         }
 
         Err(..) => {
             tracing::warn!(
                 "notify_client_about_iptables_error -> Failed to accept first connection: timeout"
             );
-            Err(AgentError::FirstConnectionTimeout)?
+            Err(AgentError::FirstConnectionTimeout)?;
         }
     }
 
@@ -1040,7 +1040,7 @@ async fn check_leftover_rules(
     }
 
     // Casting u64 to i32 but linux pids shouldn't exceed 2^22
-    let pid = target_pid.try_into().unwrap();
+    let pid = target_pid.try_into().expect("Linux PID should fit in i32");
     monitor_main_container(cancellation_token.clone(), pid);
 
     Ok(())
@@ -1224,17 +1224,17 @@ async fn start_agent(args: Args) -> AgentResult<()> {
 
         Ok(Err(error)) => {
             error!(?error, "start_agent -> Failed to accept first connection");
-            Err(error)?
+            Err(error)?;
         }
 
         Err(..) => {
             error!("start_agent -> Failed to accept first connection: timeout");
-            Err(AgentError::FirstConnectionTimeout)?
+            Err(AgentError::FirstConnectionTimeout)?;
         }
     }
 
     if args.test_error {
-        Err(AgentError::TestError)?
+        Err(AgentError::TestError)?;
     }
 
     let idle_ttl = Duration::from_secs(envs::IDDLE_TTL.from_env_or_default());
@@ -1529,16 +1529,12 @@ async fn start_agent_workload_companion(args: Args) -> AgentResult<()> {
 
             // Report finished child tasks without delaying connection handling.
             joined = join_set.join_next(), if !join_set.is_empty() => {
-                match joined {
-                    Some(Ok(())) => {}
-                    Some(Err(error)) => {
-                        if error.is_panic() {
-                            tracing::error!(%error, "workload-companion child task panicked");
-                        } else {
-                            tracing::error!(%error, "workload-companion child task failed to join");
-                        }
+                if let Some(Err(error)) = joined {
+                    if error.is_panic() {
+                        tracing::error!(%error, "workload-companion child task panicked");
+                    } else {
+                        tracing::error!(%error, "workload-companion child task failed to join");
                     }
-                    None => {}
                 }
             }
 
@@ -1592,8 +1588,7 @@ async fn clear_iptable_chain(
             .next()
         {
             Some(_) => {
-                let tables =
-                    SafeIpTables::load(ipt, chain_names, false, with_mesh_exclusion).await?;
+                let tables = SafeIpTables::load(ipt, chain_names, false, with_mesh_exclusion)?;
                 tables.cleanup().await
             }
             None => {

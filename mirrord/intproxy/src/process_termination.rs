@@ -39,12 +39,12 @@ use winapi::{
 /// that already exited is the outcome we want, so `ESRCH` is success. Other signalling errors
 /// are reported after attempting every process.
 #[cfg(unix)]
-pub(crate) async fn terminate_processes(pids: HashSet<i32>) -> Result<(), ProcessTerminationError> {
-    terminate_processes_with(pids, send_signal).await
+pub(crate) fn terminate_processes(pids: HashSet<i32>) -> Result<(), ProcessTerminationError> {
+    terminate_processes_with(pids, send_signal)
 }
 
 #[cfg(unix)]
-async fn terminate_processes_with(
+fn terminate_processes_with(
     pids: HashSet<i32>,
     mut signal_process: impl FnMut(i32, Signal) -> nix::Result<()>,
 ) -> Result<(), ProcessTerminationError> {
@@ -78,7 +78,7 @@ fn send_signal(pid: i32, signal: Signal) -> nix::Result<()> {
 /// On Windows, calls `TerminateProcess` on each pid. No reliable graceful signal exists for an
 /// arbitrary process here, so this matches the unix `SIGKILL` with no grace phase.
 #[cfg(windows)]
-pub(crate) async fn terminate_processes(pids: HashSet<i32>) -> Result<(), ProcessTerminationError> {
+pub(crate) fn terminate_processes(pids: HashSet<i32>) -> Result<(), ProcessTerminationError> {
     let mut failures = 0;
     for pid in pids {
         if pid <= 0 {
@@ -127,7 +127,7 @@ mod tests {
 
     /// Records the signal phases without signalling arbitrary PIDs on the host.
     #[cfg(unix)]
-    async fn terminate_processes_with_signal_recorder(
+    fn terminate_processes_with_signal_recorder(
         pids: HashSet<i32>,
         recorder: &mut Vec<(i32, nix::sys::signal::Signal)>,
     ) {
@@ -135,7 +135,6 @@ mod tests {
             recorder.push((pid, signal));
             Ok(())
         })
-        .await
         .unwrap();
     }
 
@@ -198,16 +197,11 @@ mod tests {
 
     /// An empty set does not delay shutdown when there is nothing to terminate.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn terminate_processes_empty_set_returns_without_signals_or_grace() {
+    #[test]
+    fn terminate_processes_empty_set_returns_without_signals_or_grace() {
         let mut recorder = Vec::new();
 
-        tokio::time::timeout(
-            Duration::from_millis(10),
-            terminate_processes_with_signal_recorder(HashSet::new(), &mut recorder),
-        )
-        .await
-        .expect("empty termination should not wait for the grace period");
+        terminate_processes_with_signal_recorder(HashSet::new(), &mut recorder);
 
         assert!(recorder.is_empty());
     }
@@ -215,14 +209,14 @@ mod tests {
     /// A registered PID is signalled only once, so an exited process cannot be targeted again
     /// after its number has been reused.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn terminate_processes_recorder_observes_one_kill_per_pid() {
+    #[test]
+    fn terminate_processes_recorder_observes_one_kill_per_pid() {
         use nix::sys::signal::Signal;
 
         let pids = HashSet::from([101, 202]);
         let mut recorder = Vec::new();
 
-        terminate_processes_with_signal_recorder(pids.clone(), &mut recorder).await;
+        terminate_processes_with_signal_recorder(pids.clone(), &mut recorder);
 
         assert_eq!(recorder.len(), pids.len());
         assert_eq!(
@@ -235,8 +229,8 @@ mod tests {
 
     /// A failed signal must not prevent trying other registered processes or report success.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn signal_failure_is_reported_after_attempting_every_pid() {
+    #[test]
+    fn signal_failure_is_reported_after_attempting_every_pid() {
         let mut attempted = Vec::new();
         let error = super::terminate_processes_with(HashSet::from([101, 202]), |pid, _| {
             attempted.push(pid);
@@ -246,7 +240,6 @@ mod tests {
                 Ok(())
             }
         })
-        .await
         .unwrap_err();
         assert_eq!(error.0, 1);
         assert_eq!(
@@ -268,14 +261,12 @@ mod tests {
     }
 
     /// Exercise the real OS signal path: recorder tests alone cannot catch a no-op implementation.
-    #[tokio::test]
-    async fn terminate_processes_terminates_the_given_pids() {
+    #[test]
+    fn terminate_processes_terminates_the_given_pids() {
         let mut child = spawn_blocking_child();
         let pid = child.id() as i32;
 
-        terminate_processes(std::iter::once(pid).collect())
-            .await
-            .unwrap();
+        terminate_processes(std::iter::once(pid).collect()).unwrap();
 
         let terminated = wait_for_exit(&mut child);
 
@@ -288,15 +279,13 @@ mod tests {
     /// Even a cooperative layer is killed directly: a delayed escalation could target a reused
     /// numeric PID, while the intproxy itself remains graceful on `SIGTERM`.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn terminate_processes_kills_without_sigterm() {
+    #[test]
+    fn terminate_processes_kills_without_sigterm() {
         use std::os::unix::process::ExitStatusExt;
 
         let mut child = spawn_ready_script("trap 'exit 7' TERM; echo ready; while :; do :; done");
 
-        terminate_processes(std::iter::once(child.id() as i32).collect())
-            .await
-            .unwrap();
+        terminate_processes(std::iter::once(child.id() as i32).collect()).unwrap();
 
         let terminated = wait_for_exit(&mut child);
         assert_eq!(

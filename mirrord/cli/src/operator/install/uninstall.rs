@@ -370,7 +370,7 @@ async fn clear_finalized(
                 .await
             {
                 Ok(objects) => {
-                    remaining.extend(objects.items.into_iter().map(|object| (resource, object)))
+                    remaining.extend(objects.items.into_iter().map(|object| (resource, object)));
                 }
                 Err(error)
                     if matches!(
@@ -378,7 +378,7 @@ async fn clear_finalized(
                         kube::Error::Api(status) if status.code == StatusCode::TOO_MANY_REQUESTS
                     ) =>
                 {
-                    unready = Some((crd, error))
+                    unready = Some((crd, error));
                 }
                 Err(source) => {
                     return Err(OperatorInstallError::Lookup {

@@ -1,4 +1,5 @@
 ## How it works
+
 <h2 align="center">Architecture</h2>
 <p align="center">
   <img src="images/architecture.png" width="738">

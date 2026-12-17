@@ -150,7 +150,7 @@ pub(crate) enum ResourcesError {
         "Template {} rendered invalid YAML: {}{message}\n(the line refers to the rendered \
          output)\nNothing was created.",
         template.display(),
-        location.map(|(line, column)| format!("line {line}, column {column}: ")).unwrap_or_default(),
+        location.map_or_default(|(line, column)| format!("line {line}, column {column}: ")),
     )]
     #[diagnostic(help(
         "`helm template` does not check its output. Run it with the same release name and \
@@ -205,7 +205,7 @@ pub(crate) enum ResourcesError {
     #[error(
         "Failed to parse {}: {}{message}\nNothing was created.",
         path.display(),
-        location.map(|(line, column)| format!("line {line}, column {column}: ")).unwrap_or_default(),
+        location.map_or_default(|(line, column)| format!("line {line}, column {column}: ")),
     )]
     #[diagnostic(help("Fix the YAML and run the command again."))]
     Parse {
@@ -1054,7 +1054,6 @@ fn forbidden_dry_run_note(object: &SuppliedObject) -> String {
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)] // Tests read JSON fixtures with `value[key]`; a panic just fails the test.
 mod tests {
     use base64::prelude::*;
 

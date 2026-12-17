@@ -129,8 +129,7 @@ impl<const CHECKED: bool> ResolvedTarget<CHECKED> {
             ResolvedTarget::ReplicaSet(ResolvedResource { resource, .. }) => {
                 resource.metadata.name.as_deref()
             }
-            ResolvedTarget::Label(_) => None,
-            ResolvedTarget::Targetless(_) => None,
+            ResolvedTarget::Label(_) | ResolvedTarget::Targetless(_) => None,
         }
     }
 
@@ -231,8 +230,7 @@ impl<const CHECKED: bool> ResolvedTarget<CHECKED> {
             ResolvedTarget::ReplicaSet(ResolvedResource { resource, .. }) => {
                 resource.metadata.owner_references
             }
-            ResolvedTarget::Label(_) => None,
-            ResolvedTarget::Targetless(_) => None,
+            ResolvedTarget::Label(_) | ResolvedTarget::Targetless(_) => None,
         }
     }
 
@@ -530,7 +528,7 @@ impl ResolvedTarget<false> {
                 if let Some(container) = &container {
                     let exists_in_a_pod = pods
                         .iter()
-                        .flat_map(|pod| pod.spec.as_ref())
+                        .filter_map(|pod| pod.spec.as_ref())
                         .flat_map(|spec| &spec.containers)
                         .any(|found_container| found_container.name == *container);
                     if !exists_in_a_pod {
@@ -573,7 +571,7 @@ impl ResolvedTarget<false> {
             }
 
             ResolvedTarget::Label(target) => {
-                let _ = target.representative.runtime_data().await?;
+                let _ = target.representative.runtime_data()?;
                 Ok(ResolvedTarget::Label(target))
             }
 
@@ -678,7 +676,6 @@ impl<const CHECKED: bool> ResolvedTarget<CHECKED> {
             ResolvedTarget::StatefulSet(inner) => {
                 inner.resource.spec.as_ref()?.template.spec.as_ref()
             }
-            ResolvedTarget::Service(..) => None,
             ResolvedTarget::ReplicaSet(inner) => inner
                 .resource
                 .spec
@@ -689,7 +686,7 @@ impl<const CHECKED: bool> ResolvedTarget<CHECKED> {
                 .as_ref(),
             ResolvedTarget::Pod(inner) => inner.resource.spec.as_ref(),
             ResolvedTarget::Label(target) => target.representative.resource.spec.as_ref(),
-            ResolvedTarget::Targetless(..) => None,
+            ResolvedTarget::Service(..) | ResolvedTarget::Targetless(..) => None,
         }
     }
 
@@ -719,7 +716,6 @@ impl<const CHECKED: bool> ResolvedTarget<CHECKED> {
             ResolvedTarget::StatefulSet(inner) => {
                 Some(Cow::Borrowed(&inner.resource.spec.as_ref()?.template))
             }
-            ResolvedTarget::Service(..) => None,
             ResolvedTarget::ReplicaSet(inner) => Some(Cow::Borrowed(
                 inner.resource.spec.as_ref()?.template.as_ref()?,
             )),
@@ -731,7 +727,7 @@ impl<const CHECKED: bool> ResolvedTarget<CHECKED> {
                 metadata: Some(target.representative.resource.metadata.clone()),
                 spec: target.representative.resource.spec.clone(),
             })),
-            ResolvedTarget::Targetless(..) => None,
+            ResolvedTarget::Service(..) | ResolvedTarget::Targetless(..) => None,
         }
     }
 
@@ -778,7 +774,7 @@ impl<const CHECKED: bool> ResolvedTarget<CHECKED> {
                 if let Some(container) = &container {
                     let pod = pods
                         .into_iter()
-                        .flat_map(|pod| pod.spec)
+                        .filter_map(|pod| pod.spec)
                         .find(|spec| spec.containers.iter().any(|c| c.name == *container));
                     Ok(pod.map(Cow::Owned))
                 } else {

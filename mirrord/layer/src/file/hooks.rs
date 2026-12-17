@@ -49,7 +49,7 @@ use crate::{
 };
 
 #[cfg(target_os = "macos")]
-#[allow(non_camel_case_types)]
+#[expect(non_camel_case_types, reason = "matches libc::stat64 alias on Linux")]
 type stat64 = stat;
 
 /// Take the original raw c_char pointer and a resulting bypass, and return either the original
@@ -272,8 +272,7 @@ pub(super) unsafe extern "C" fn sendfile_detour(
         };
         let (input_is_local, output_is_local) = crate::file::OPEN_FILES
             .lock()
-            .map(|files| (!files.contains_key(&in_fd), !files.contains_key(&out_fd)))
-            .unwrap_or_default();
+            .map_or_default(|files| (!files.contains_key(&in_fd), !files.contains_key(&out_fd)));
         // The emulation needs the other file hooks to access remote descriptors.
         drop(guard);
         if input_is_local && output_is_local {
@@ -366,7 +365,13 @@ pub(super) unsafe extern "C" fn fchmod_detour(fd: c_int, mode: mode_t) -> c_int 
     // mode_t is u16 on MacOS but u32 on Linux so clippy warns that the u32 cast is useless when
     // targetting linux but we want to keep it to explicitly handle both platforms in a
     // single expr
-    #[allow(clippy::unnecessary_cast)]
+    #[cfg_attr(
+        target_os = "linux",
+        expect(
+            clippy::unnecessary_cast,
+            reason = "mode_t is u16 on macOS and u32 on Linux"
+        )
+    )]
     fchmod(fd, mode as u32)
         .map(|()| 0)
         .unwrap_or_bypass_with(|_| unsafe { FN_FCHMOD(fd, mode) })
@@ -701,7 +706,7 @@ pub(crate) unsafe extern "C" fn read_detour(
 
                 // WARN: Must be careful when it comes to `EOF`, incorrect handling may appear as
                 // the `read` call being repeated.
-                ssize_t::try_from(read_amount).unwrap()
+                ssize_t::try_from(read_amount).expect("read_amount fits in ssize_t")
             })
             .unwrap_or_bypass_with(|_| FN_READ(fd, out_buffer, count))
     }
@@ -728,7 +733,7 @@ pub(crate) unsafe extern "C" fn read_nocancel_detour(
 
                 // WARN: Must be careful when it comes to `EOF`, incorrect handling may appear as
                 // the `read` call being repeated.
-                ssize_t::try_from(read_amount).unwrap()
+                ssize_t::try_from(read_amount).expect("read_amount fits in ssize_t")
             })
             .unwrap_or_bypass_with(|_| FN_READ_NOCANCEL(fd, out_buffer, count))
     }
@@ -852,7 +857,7 @@ pub(crate) unsafe extern "C" fn pwrite_nocancel_detour(
 pub(crate) unsafe extern "C" fn lseek_detour(fd: RawFd, offset: off_t, whence: c_int) -> off_t {
     unsafe {
         lseek(fd, offset, whence)
-            .map(|offset| i64::try_from(offset).unwrap())
+            .map(|offset| i64::try_from(offset).expect("file offset returned by seek fits in i64"))
             .unwrap_or_bypass_with(|_| FN_LSEEK(fd, offset, whence))
     }
 }
@@ -1330,25 +1335,22 @@ unsafe fn realpath_logic(
     unsafe {
         let path = source_path.checked_into();
 
-        realpath(path).map(|res| {
-            let path = CString::new(res.to_string_lossy().to_string()).unwrap();
-            let path_len = path.as_bytes_with_nul().len();
-            let output = if output_path.is_null() {
-                let res = libc::malloc(path_len) as *mut c_char;
-                if res.is_null() {
-                    return std::ptr::null_mut();
-                }
-                res
-            } else {
-                output_path
-            };
+        let res = realpath(path)?;
+        let path = CString::new(res.to_string_lossy().into_owned())?;
+        let path_len = path.as_bytes_with_nul().len();
+        let output = if output_path.is_null() {
+            let res = libc::malloc(path_len) as *mut c_char;
+            if res.is_null() {
+                return Ok(std::ptr::null_mut());
+            }
+            res
+        } else {
+            output_path
+        };
 
-            output.copy_from_nonoverlapping(
-                path.as_ptr(),
-                usize::min(libc::PATH_MAX as usize, path_len),
-            );
-            output
-        })
+        output
+            .copy_from_nonoverlapping(path.as_ptr(), usize::min(libc::PATH_MAX as usize, path_len));
+        Ok(output)
     }
 }
 
@@ -1462,7 +1464,7 @@ pub(crate) unsafe extern "C" fn readv_detour(
                 vec_to_iovec(bytes.borrow(), iovs);
                 // WARN: Must be careful when it comes to `EOF`, incorrect handling may appear as
                 // the `read` call being repeated.
-                ssize_t::try_from(bytes.len()).unwrap()
+                ssize_t::try_from(bytes.len()).expect("slice length fits in ssize_t")
             })
             .unwrap_or_bypass_with(|_| FN_READV(fd, iovecs, iovec_count))
     }
@@ -1490,7 +1492,7 @@ pub(crate) unsafe extern "C" fn readv_nocancel_detour(
                 vec_to_iovec(bytes.borrow(), iovs);
                 // WARN: Must be careful when it comes to `EOF`, incorrect handling may appear as
                 // the `read` call being repeated.
-                ssize_t::try_from(bytes.len()).unwrap()
+                ssize_t::try_from(bytes.len()).expect("slice length fits in ssize_t")
             })
             .unwrap_or_bypass_with(|_| FN_READV_NOCANCEL(fd, iovecs, iovec_count))
     }
@@ -1520,7 +1522,7 @@ pub(crate) unsafe extern "C" fn preadv_detour(
 
                 // WARN: Must be careful when it comes to `EOF`, incorrect handling may appear as
                 // the `read` call being repeated.
-                ssize_t::try_from(bytes.len()).unwrap()
+                ssize_t::try_from(bytes.len()).expect("slice length fits in ssize_t")
             })
             .unwrap_or_bypass_with(|_| FN_PREADV(fd, iovecs, iovec_count, offset))
     }
@@ -1550,7 +1552,7 @@ pub(crate) unsafe extern "C" fn preadv_nocancel_detour(
 
                 // WARN: Must be careful when it comes to `EOF`, incorrect handling may appear as
                 // the `read` call being repeated.
-                ssize_t::try_from(bytes.len()).unwrap()
+                ssize_t::try_from(bytes.len()).expect("slice length fits in ssize_t")
             })
             .unwrap_or_bypass_with(|_| FN_PREADV_NOCANCEL(fd, iovecs, iovec_count, offset))
     }
@@ -1573,7 +1575,8 @@ pub(crate) unsafe extern "C" fn readlink_detour(
 
                 ptr::copy(path_ptr, out_buffer, buffer_size);
 
-                ssize_t::try_from(path_bytes.len().min(buffer_size)).unwrap()
+                ssize_t::try_from(path_bytes.len().min(buffer_size))
+                    .expect("path byte length fits in ssize_t")
             })
             .unwrap_or_bypass_with(|bypass| {
                 let raw_path = update_ptr_from_bypass(raw_path, &bypass);

@@ -217,7 +217,7 @@ pub fn validate_config(
                                             || setting.path.starts_with(&below)
                                     })
                                     .not()
-                            }))
+                            }));
                         }
                         Some(Err(error)) => issues.push(file_issue(error.to_string())),
                         None => {}

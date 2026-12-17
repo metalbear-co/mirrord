@@ -416,7 +416,10 @@ impl LayerManagedProcess {
         }
 
         // Add Windows-specific child process inheritance variables if proxy connection exists
-        #[allow(static_mut_refs)]
+        #[expect(
+            static_mut_refs,
+            reason = "PROXY_CONNECTION is a static mut OnceLock initialized once at startup"
+        )]
         unsafe {
             if let Some(proxy_conn) = PROXY_CONNECTION.get() {
                 // Pass current process ID as parent PID for child
@@ -491,7 +494,10 @@ impl LayerManagedProcess {
     /// `hold_for_debugger` makes this launcher hold the program: it keeps the program suspended
     /// once its layer is ready, until an IDE releases it (see [`hold::hold`]), and announces the
     /// hold on stdout. The program's layer takes no part in it.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors Windows CreateProcessW launch parameters and mirrord injection options"
+    )]
     pub fn execute<P>(
         application_name: Option<String>,
         command_line: String,
@@ -567,9 +573,10 @@ impl LayerManagedProcess {
             }
         };
 
-        // Only `mirrord exec` holds a program, never a hook inside the layer, so this stdout is
-        // the CLI's.
-        #[allow(clippy::disallowed_methods)]
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "only mirrord exec holds a program, never a hook inside the layer, so this stdout is the CLI's"
+        )]
         let mut stdout = std::io::stdout();
         let debug_hold = hold_for_debugger.then(|| DebugHold {
             announce_to: &mut stdout,
@@ -622,7 +629,10 @@ impl LayerManagedProcess {
     ///   - Neither can a program whose layer waits for a debugger
     ///     (`MIRRORD_LAYER_WAIT_FOR_DEBUGGER`): that layer waits for the debugger before
     ///     reporting ready, and the IDE attaches only once the hold is announced.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "forwards Windows CreateProcessW hook parameters alongside mirrord injection options"
+    )]
     pub fn execute_with_closure<F, P>(
         parent: &WindowsEnv,
         caller_env_vars: Option<WindowsEnv>,
@@ -1770,7 +1780,6 @@ mod tests {
     /// # Returns
     ///
     /// The hold line, or `None` when the launcher closed its end without announcing one.
-    #[allow(clippy::indexing_slicing)]
     fn fake_ide(
         ide: Ide,
         announcements: PipeReader,
@@ -2280,7 +2289,6 @@ mod tests {
     /// A program held for a debugger stays at its entry point, past any launcher timeout, until
     /// the IDE sets its release event, and then runs once.
     #[test]
-    #[allow(clippy::indexing_slicing)]
     fn a_held_program_runs_once_after_its_release() {
         let launched = Launch {
             hold: Some(Ide::Releases),
@@ -2602,7 +2610,7 @@ mod tests {
                 .expect("the launcher reported to the monitor");
             match registration.init_report {
                 Some(InitReport::SlowStart(reason)) => {
-                    assert!(reason.contains(says), "{policy:?}: {reason}")
+                    assert!(reason.contains(says), "{policy:?}: {reason}");
                 }
                 report => panic!("{policy:?} filed {report:?}"),
             }

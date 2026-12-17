@@ -195,7 +195,7 @@ pub(crate) unsafe extern "C" fn accept4_detour(
 
 #[cfg(target_os = "linux")]
 #[hook_guard_fn]
-#[allow(non_snake_case)]
+#[expect(non_snake_case, reason = "matches the libuv symbol name uv__accept4")]
 pub(super) unsafe extern "C" fn uv__accept4_detour(
     sockfd: c_int,
     address: *mut sockaddr,
@@ -608,7 +608,7 @@ unsafe extern "C" fn dns_configuration_copy_detour() -> *mut dns_config_t {
 
     match remote_dns_configuration_copy() {
         Ok(config) => config,
-        Err(DetourError::Bypass(_)) | Err(DetourError::Error(_)) => empty_config(),
+        Err(DetourError::Bypass(_) | DetourError::Error(_)) => empty_config(),
     }
 }
 
@@ -675,8 +675,8 @@ pub(crate) unsafe extern "C" fn connectx_detour(
 }
 
 #[cfg(target_os = "macos")]
-#[allow(non_snake_case)]
 #[hook_guard_fn]
+#[expect(non_snake_case, reason = "matches Apple's CFNetwork symbol name")]
 unsafe extern "C-unwind" fn CFNetworkCopySystemProxySettings_detour()
 -> Option<objc2_core_foundation::CFRetained<objc2_core_foundation::CFDictionary>> {
     None
@@ -872,7 +872,7 @@ pub(crate) unsafe fn enable_socket_hooks(
                         CFNetworkCopySystemProxySettings_detour,
                         FnCFNetworkCopySystemProxySettings,
                         FN_CFNETWORKCOPYSYSTEMPROXYSETTINGS
-                    )
+                    );
                 }
             }
         }

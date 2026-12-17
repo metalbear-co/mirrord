@@ -4,6 +4,8 @@
 #
 # Write to the standard error handle with raw `WriteFile` (as the crash handler does) or log
 # through `tracing`.
+allow-indexing-slicing-in-tests = true
+allow-unwrap-in-tests = true
 disallowed-macros = [
     { path = "std::println", reason = "writes through std::io::stdout, which can abort a process the layer is loaded into. Log through tracing." },
     { path = "std::print", reason = "writes through std::io::stdout, which can abort a process the layer is loaded into. Log through tracing." },

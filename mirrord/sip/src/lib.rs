@@ -1,4 +1,3 @@
-#![allow(unstable_name_collisions)]
 #![warn(clippy::indexing_slicing)]
 #![cfg(target_os = "macos")]
 #![allow(
@@ -169,13 +168,13 @@ mod main {
     /// Return whether a binary that is a member of a fat binary is arm64 (not arm64e).
     /// We don't include arm64e because the SIP patching trick does not work with arm64e binaries.
     #[cfg(target_arch = "aarch64")]
-    fn is_fat_arm64_arch(arch: &&impl FatArch) -> bool {
+    fn is_fat_arm64_arch(arch: &impl FatArch) -> bool {
         matches!(arch.architecture(), Architecture::Aarch64)
             && !is_cpu_subtype_arm64e(arch.cpusubtype())
     }
 
     /// Return whether a binary that is a member of a fat binary is x64.
-    fn is_fat_x64_arch(arch: &&impl FatArch) -> bool {
+    fn is_fat_x64_arch(arch: &impl FatArch) -> bool {
         matches!(arch.architecture(), Architecture::X86_64)
     }
 
@@ -275,18 +274,26 @@ mod main {
                     let found_arch = fat_slice
                         .arches()
                         .iter()
-                        .find(is_fat_arm64_arch)
-                        .or_else(|| fat_slice.arches().iter().find(is_fat_x64_arch));
+                        .find(|&arch| is_fat_arm64_arch(arch))
+                        .or_else(|| {
+                            fat_slice
+                                .arches()
+                                .iter()
+                                .find(|&arch| is_fat_x64_arch(arch))
+                        });
 
                     #[cfg(target_arch = "x86_64")]
-                    let found_arch = fat_slice.arches().iter().find(is_fat_x64_arch);
+                    let found_arch = fat_slice
+                        .arches()
+                        .iter()
+                        .find(|&arch| is_fat_x64_arch(arch));
 
                     found_arch
                         .map(|arch| {
                             Self::new(
                                 arch.offset() as usize,
                                 arch.size() as usize,
-                                is_fat_x64_arch(&arch),
+                                is_fat_x64_arch(arch),
                             )
                         })
                         .ok_or(SipError::NoSupportedArchitecture)
@@ -303,18 +310,26 @@ mod main {
                     let found_arch = fat_slice
                         .arches()
                         .iter()
-                        .find(is_fat_arm64_arch)
-                        .or_else(|| fat_slice.arches().iter().find(is_fat_x64_arch));
+                        .find(|&arch| is_fat_arm64_arch(arch))
+                        .or_else(|| {
+                            fat_slice
+                                .arches()
+                                .iter()
+                                .find(|&arch| is_fat_x64_arch(arch))
+                        });
 
                     #[cfg(target_arch = "x86_64")]
-                    let found_arch = fat_slice.arches().iter().find(is_fat_x64_arch);
+                    let found_arch = fat_slice
+                        .arches()
+                        .iter()
+                        .find(|&arch| is_fat_x64_arch(arch));
 
                     found_arch
                         .map(|arch| {
                             Self::new(
                                 arch.offset() as usize,
                                 arch.size() as usize,
-                                is_fat_x64_arch(&arch),
+                                is_fat_x64_arch(arch),
                             )
                         })
                         .ok_or(SipError::NoSupportedArchitecture)
@@ -384,7 +399,7 @@ mod main {
             {
                 rpath_entries.push(from_utf8(
                     load_command.string(Endianness::default(), rpath_command.path)?,
-                )?)
+                )?);
             }
         }
         Ok(rpath_entries)
@@ -886,10 +901,9 @@ mod main {
         opts: SipPatchOptions,
         log_info: Option<SipLogInfo>,
     ) -> Result<Option<SipPatchResult>> {
-        let mut logger = log_info
-            .as_ref()
-            .map(|log_info| SipLogger::new_at(log_info.log_destination))
-            .unwrap_or(SipLogger::noop());
+        let mut logger = log_info.as_ref().map_or_else(SipLogger::noop, |log_info| {
+            SipLogger::new_at(log_info.log_destination)
+        });
         let mut logger = logger.lock();
 
         let args = log_info
@@ -1326,22 +1340,22 @@ mod main {
 
         #[test]
         fn sip_patch_for_script_with_shebang() {
-            test_patch_script("#!/usr/bin/env bash\necho hello\n")
+            test_patch_script("#!/usr/bin/env bash\necho hello\n");
         }
 
         #[test]
         fn sip_patch_for_script_with_no_shebang() {
-            test_patch_script("echo hello\n")
+            test_patch_script("echo hello\n");
         }
 
         #[test]
         fn sip_patch_for_script_with_spaced_shebang() {
-            test_patch_script("#! /usr/bin/env bash\necho hello\n")
+            test_patch_script("#! /usr/bin/env bash\necho hello\n");
         }
 
         #[test]
         fn sip_patch_for_script_with_many_spaces_shebang() {
-            test_patch_script("#!    /usr/bin/env bash\necho hello\n")
+            test_patch_script("#!    /usr/bin/env bash\necho hello\n");
         }
 
         #[test]
@@ -1354,7 +1368,7 @@ mod main {
                     .to_str()
                     .unwrap(),
                 "/usr/bin/env"
-            )
+            );
         }
 
         #[test]
@@ -1376,7 +1390,7 @@ mod main {
                     .to_str()
                     .unwrap(),
                 "/usr/bin/env"
-            )
+            );
         }
 
         /// Run `sip_patch` on a script with a shebang that points to `env`, verify that a path to

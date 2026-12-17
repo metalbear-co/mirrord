@@ -72,7 +72,7 @@ async fn node_spawn() {
                             },
                         },
                     ))))
-                    .await
+                    .await;
             }
             FileRequest::Close(..) => {}
             other => panic!("unexpected message: {other:?}"),

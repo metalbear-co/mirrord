@@ -53,7 +53,9 @@ pub(in crate::hooks::files) unsafe fn handle(
             write_iosb_success(io_status_block, 0);
             return STATUS_SUCCESS;
         }
-        let original = NT_CANCEL_IO_FILE_ORIGINAL.get().unwrap();
+        let original = NT_CANCEL_IO_FILE_ORIGINAL
+            .get()
+            .expect("NT_CANCEL_IO_FILE_ORIGINAL initialized during hook setup");
         original(file, io_status_block)
     }
 }

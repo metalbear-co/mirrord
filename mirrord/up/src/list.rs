@@ -151,8 +151,10 @@ impl UpListing {
                         service.config_patch.as_ref(),
                         "kube_context",
                     )
-                    .map(|context| context.map(Arc::from))
-                    .unwrap_or_else(|| up_context.get_context(service.context.clone())),
+                    .map_or_else(
+                        || up_context.get_context(service.context.clone()),
+                        |context| context.map(Arc::from),
+                    ),
                     operator: None,
                     run: ListedRun {
                         r#type: service.run.r#type.clone(),
@@ -362,7 +364,6 @@ fn shown_directory(directory: &Path, config_directory: Option<&Path>) -> String 
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
 mod tests {
     use serde_json::json;
     use tempfile::TempDir;

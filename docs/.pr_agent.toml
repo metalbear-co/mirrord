@@ -24,7 +24,7 @@ ignore_bot_pr = true
 # https://docs.qodo.ai/code-review/extra-instructions
 issues_user_guidelines = """
 A docs change can leave pages it does not touch wrong ("Changes That Reach
-Several Pages" in AGENTS.md). When a pull request changes what a config field,
+Several Pages" in docs/README.md). When a pull request changes what a config field,
 CLI flag, or Helm value does, report each other page under docs/ that still
 describes the old behavior. When it adds a database engine or queue service,
 report each list of its siblings it is missing from.

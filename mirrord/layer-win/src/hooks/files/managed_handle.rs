@@ -100,10 +100,16 @@ pub(in crate::hooks::files) struct HandleContext {
     /// Windows file attributes
     pub(in crate::hooks::files) file_attributes: ULONG,
     /// Windows share access
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "stored from NtCreateFile for future file-sharing checks"
+    )]
     pub(in crate::hooks::files) share_access: ULONG,
     /// Windows create disposition
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "stored from NtCreateFile for future create-disposition handling"
+    )]
     pub(in crate::hooks::files) create_disposition: ULONG,
     /// Windows create options
     pub(in crate::hooks::files) create_options: ULONG,

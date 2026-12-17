@@ -1,18 +1,16 @@
 # Contributing
 
-Before submitting pull request features, please discuss them with us first by opening an issue or a discussion.
-We welcome new/junior/starting developers. Feel free to join to our [Slack](https://metalbear.co/slack) for help and guidance.
+Before submitting pull request features, please discuss them with us first by opening an issue or a discussion. We
+welcome new/junior/starting developers. Feel free to join to our [Slack](https://metalbear.co/slack) for help and
+guidance.
 
 If you would like to start working on an issue, please comment on the issue on GitHub, so that we can assign you to that
 issue.
 
-Make sure to take a look at the project's [style guide](STYLE.md).
-
-# Contents
+## Contents
 
 - [Getting Started](#getting-started)
 - [Debugging mirrord](#debugging-mirrord)
-- [New Hook Guidelines](#new-hook-guidelines)
 - [Compiling on macOS](#compiling-on-macos)
 - [Adding new target types](#adding-new-target-types)
 - [Testing the release workflow](#testing-the-release-workflow)
@@ -20,7 +18,7 @@ Make sure to take a look at the project's [style guide](STYLE.md).
 - [Architecture](#architecture)
 - [Release mirrord](#release-mirrord)
 
-# Getting Started
+## Getting Started
 
 The following guide details the steps to setup a local development environment for mirrord and run the E2E tests.
 
@@ -33,7 +31,7 @@ The following guide details the steps to setup a local development environment f
 - [Git](https://git-scm.com/).
 - For the E2E tests, [Docker](https://www.docker.com/).
 
-### Building mirrord
+#### Building mirrord
 
 ```bash
 # build everything for this machine
@@ -67,7 +65,7 @@ common --experimental_disk_cache_gc_max_size=250G
 
 Bazel expands `~/` to your home directory on every OS, so the same lines work on Windows.
 
-### Setup a Kubernetes cluster
+#### Setup a Kubernetes cluster
 
 The E2E tests prepare their own cluster, with the kind or minikube that Bazel downloads, so there's nothing to set up
 besides Docker. Bazel also downloads the kubectl and the [Helm](https://helm.sh/) that the tests run, like the
@@ -84,7 +82,7 @@ To run the same kind, minikube, kubectl or Helm yourself, run it through Bazel, 
 > **Note:** mirrord-agent is shipped as a container image as mirrord creates a job with this image, providing it with
 > elevated permissions on the same node as the impersonated pod.
 
-## E2E Tests
+### E2E Tests
 
 The E2E tests create Kubernetes resources in their cluster, and then run sample apps with the mirrord CLI. The mirrord
 CLI spawns an agent for the target on the cluster, and runs the test app, with the layer injected into it.
@@ -118,7 +116,7 @@ with e.g. `--jobs=4`.
 
 On a laptop, where some tests can time out, you might want to pass `--test_arg=--no-fail-fast`.
 
-### IPv6
+#### IPv6
 
 Some tests create a single-stack IPv6 service, so they need an IPv6-only cluster. `:e2e_ipv6` runs them on a kind
 cluster of its own, `mirrord-e2e-ipv6`, which needs IPv6 forwarding on the machine:
@@ -128,10 +126,11 @@ sudo sysctl -w net.ipv6.conf.all.forwarding=1
 bazel test //tests:e2e_ipv6
 ```
 
-In order to test on EKS, I used this blueprint: https://github.com/aws-ia/terraform-aws-eks-blueprints/tree/main/patterns/ipv6-eks-cluster
+In order to test on EKS, I used this blueprint:
+<https://github.com/aws-ia/terraform-aws-eks-blueprints/tree/main/patterns/ipv6-eks-cluster>
 
-After creating the cluster, I had to give myself permissions to the K8s objects, I did that via the AWS console (in the browser).
-Feel free to add instructions on how to make that "manual" step unnecessary.
+After creating the cluster, I had to give myself permissions to the K8s objects, I did that via the AWS console (in the
+browser). Feel free to add instructions on how to make that "manual" step unnecessary.
 
 Tests that need such a cluster are in `traffic::ipv6`, which only `:e2e_ipv6` and CI's `e2e (ipv6)` job run:
 
@@ -146,10 +145,11 @@ IPv6 is enabled by default, so these run with no extra config. The regular (IPv4
 cover the opt-out path (outgoing_traffic_single_request_ipv6_disabled) and the IPv6-to-IPv4
 fallback (outgoing_traffic_ipv6_fallback_to_ipv4).
 
+#### Cleanup
 
-### Cleanup
-
-The Kubernetes resources created by the E2E tests are automatically deleted when the test exits. However, you can preserve resources from failed tests for debugging. To do this, set the `MIRRORD_E2E_PRESERVE_FAILED` variable to any value.
+The Kubernetes resources created by the E2E tests are automatically deleted when the test exits. However, you can
+preserve resources from failed tests for debugging. To do this, set the `MIRRORD_E2E_PRESERVE_FAILED` variable to any
+value.
 
 ```bash
 bazel test //tests:e2e --test_env=MIRRORD_E2E_PRESERVE_FAILED=y
@@ -182,7 +182,7 @@ bazel run @multitool//tools/kind -- delete cluster --name mirrord-e2e
 bazel run @multitool//tools/minikube -- delete --profile mirrord-e2e
 ```
 
-## Integration Tests
+### Integration Tests
 
 The layer's integration tests test the hooks and their logic without actually using a Kubernetes cluster and spawning
 an agent. The integration tests usually execute a test app and load the dynamic library of the layer into them. The
@@ -194,14 +194,15 @@ the E2E tests, especially on GitHub Actions.
 
 Therefore, whenever possible we create integration tests, and only resort to E2E tests when necessary.
 
-### Running the Integration Tests
+#### Running the Integration Tests
 
 The basic command to run the integration tests is:
+
 ```bash
 bazel test //mirrord/layer-tests/...
 ```
 
-### Integration Tests logs and you
+#### Integration Tests logs and you
 
 These tests will try writing the `mirrord-intproxy` logs of each test to a file named after the test, e.g.
 `node_close_application_1_Application__NodeFileOps.log`, in
@@ -211,7 +212,7 @@ should see the logs in `stderr`.
 When running these in CI, an artifact is produced (scroll to `Artifacts` which is under
 the `Actions` -> `Summary` page) with all the test log files that could be created.
 
-## Testing mirrord manually with a sample app.
+### Testing mirrord manually with a sample app
 
 From the root directory of the mirrord repository, create a new testing deployment and service:
 
@@ -287,7 +288,7 @@ NAME                                 READY   STATUS    RESTARTS   AGE
 py-serv-deployment-ff89b5974-x9tjx   1/1     Running   0          3h8m
 ```
 
-### Build and run mirrord
+#### Build and run mirrord
 
 Build the CLI as one file, with the layer and the UI embedded:
 
@@ -298,7 +299,7 @@ bazel build //mirrord/cli:cli_standalone
 The binary is created at `bazel-bin/mirrord/cli/standalone/mirrord`. Add `-c opt` for an optimized build,
 like the released one, or `--platforms=//bazel/platforms:<platform>` to build for another platform.
 
-#### Run mirrord with a local process
+##### Run mirrord with a local process
 
 Sample web server - `app.js` (present at `sample/node/app.mjs` in the repository)
 
@@ -376,10 +377,10 @@ function handleConnection(conn) {
 ```bash
 MIRRORD_LOG=debug bazel-bin/mirrord/cli/standalone/mirrord exec -l debug -c --target pod/py-serv-deployment-ff89b5974-x9tjx node sample/node/app.mjs
 ```
+
 > **Note:** You need to change the pod name here to the name of the pod created on your system.
 
-
-```
+```text
 .
 .
 .
@@ -444,13 +445,15 @@ Check the traffic was received by the local process
 OK - GET: Request completed
 ```
 
-# Debugging mirrord
+## Debugging mirrord
 
-## mirrord console
+### mirrord console
 
-Debugging mirrord can get hard since we're running from another app flow, so the fact we're debugging might affect the program and make it unusable/buggy (due to sharing stdout with scripts/other applications).
+Debugging mirrord can get hard since we're running from another app flow, so the fact we're debugging might affect the
+program and make it unusable/buggy (due to sharing stdout with scripts/other applications).
 
-The recommended way to do it is to use `mirrord-console`. It is a small application that receives log information from different mirrord instances and prints it, controlled via the `MIRRORD_LOG` environment variable.
+The recommended way to do it is to use `mirrord-console`. It is a small application that receives log information from
+different mirrord instances and prints it, controlled via the `MIRRORD_LOG` environment variable.
 
 To use mirrord console, run it:
 `bazel run //mirrord/console:mirrord-console`
@@ -458,26 +461,37 @@ To use mirrord console, run it:
 Then run mirrord with the environment variable:
 `MIRRORD_CONSOLE_ADDR=127.0.0.1:11233`
 
-## Debugging the Internal Proxy (`intproxy`)
+### Debugging the Internal Proxy (`intproxy`)
 
 To see logs from the internal proxy, use the [mirrord console](#mirrord-console).
 
 To debug it with a debugger:
 
 1. Add
+
    ```Rust
        tokio::time::sleep(Duration::from_secs(20)).await;
    ```
-   to [somewhere](https://github.com/metalbear-co/mirrord/blob/fa2af7f1e77a9254fb0908be40b0dae5da53d298/mirrord/cli/src/internal_proxy.rs#L145) in the start of the intproxy code.
-2. Set breakpoints in VS Code in the relevant lines of the intproxy code.
-3. Build mirrord.
-4. Run mirrord.
-5. Attach a debugger in VS Code to the intproxy process. On macOS you can do that with `Cmd` + `Shift` + `P` -> `LLDB: Attach to Process...` -> type `intproxy` and choose the `mirrord intproxy` process. The sleep you added at the start of the intproxy is time for you to attach the debugger.
 
-## Retrieving Agent Logs
+   to
+   [somewhere](https://github.com/metalbear-co/mirrord/blob/fa2af7f1e77a9254fb0908be40b0dae5da53d298/mirrord/cli/src/internal_proxy.rs#L145)
+   in the start of the intproxy code.
+
+2. Set breakpoints in VS Code in the relevant lines of the intproxy code.
+
+3. Build mirrord.
+
+4. Run mirrord.
+
+5. Attach a debugger in VS Code to the intproxy process. On macOS you can do that with `Cmd` + `Shift` + `P` ->
+   `LLDB: Attach to Process...` -> type `intproxy` and choose the `mirrord intproxy` process. The sleep you added at the
+   start of the intproxy is time for you to attach the debugger.
+
+### Retrieving Agent Logs
 
 You can change the minimum severity of logs emitted by the agent by setting `agent.log_level` in the mirrord config
 file, for example:
+
 ```json
 "agent": {
 	"log_level": "mirrord=trace"
@@ -488,12 +502,14 @@ By default, the agent's pod will complete and disappear shortly after the agent 
 the agent's logs after it crashes, set the agent's pod's TTL to a comfortable number of seconds. This configuration can
 be specified either as a command line argument (`--agent-ttl`), environment variable (`MIRRORD_AGENT_TTL`), or in a
 configuration file:
+
 ```toml
 [agent]
 ttl = 30
 ```
 
 Then, when running with some reasonable TTL, you can retrieve the agent log like this:
+
 ```bash
 kubectl logs -l app=mirrord --tail=-1 | less -R
 ```
@@ -501,9 +517,11 @@ kubectl logs -l app=mirrord --tail=-1 | less -R
 This will retrieve the logs from all running mirrord agents, so it is only useful when just one agent pod exists.
 
 If there are currently multiple agent pods running on your cluster, you would have to run
+
 ```bash
 kubectl get pods
 ```
+
 and find the name of the agent pod you're interested in, then run
 
 ```bash
@@ -512,7 +530,7 @@ kubectl logs <YOUR_POD_NAME> | less -R
 
 where you would replace `<YOUR_POD_NAME>` with the name of the pod.
 
-## Operator Isolation Marker
+### Operator Isolation Marker
 
 When multiple operator instances share the same cluster, each uses an isolation marker to avoid
 reconciling resources created by the other. The marker is set via the `OPERATOR_ISOLATION_MARKER`
@@ -523,44 +541,18 @@ Both the operator and the CLI read this env var at runtime. The CLI labels the r
 with the marker only when the variable is set, so to have an operator running with a custom marker
 pick up a session's resources, run the CLI with the same `OPERATOR_ISOLATION_MARKER`.
 
-# New Hook Guidelines
+## Compiling on macOS
 
-Adding a feature to mirrord that introduces a new hook (file system, network) can be tricky and there are a lot of edge cases we might need to cover.
+`mirrord` is cross-platform and natively supports compiling from a macOS host, with one exception: `mirrord-agent` - the
+component/crate that runs inside of the Kubernetes cluster.
 
-In order to have a more structured approach, here's the flow you should follow when working on such a feature.
-
-1. Start with the use case. Write an example use case of the feature, for example "App needs to read credentials from a file".
-2. Write a minimal app that implements the use case - so in the case of our example, an app that reads credentials from a file. Start with either Node or Python as those are most common.
-3. Figure out what functions need to be hooked in order for the behavior to be run through the mirrord-agent instead of locally. We suggest using `strace`.
-4. Write a doc on how you would hook and handle the cases, for example:
-    1. To implement use case "App needs to read credentials from a file*"
-    2. I will hook `open` and `read` handling calls only with flags O_RDONLY.
-    3. Once `open` is called, I'll send a blocking request to the agent to open the remote file, returning the return code of the operation.
-    4. Create an fd using `memfd`. The result will be returned to the local app, and if successful we'll save that fd into a hashmap that matches between local fd and remote fd/identifier.
-    5. When `read` is called, I will check if the fd being read was previously opened by us, and if it is we'll send a blocking `read` request to the agent. The result will be sent back to the caller.
-    6. And so on.
-5. This doc should go later on to our mirrord docs for advanced developers so people can understand how stuff works
-6. After approval, you can start implementing. As part of the implementation you need to add E2E tests (in the `tests`
-   crate). For each new hook, please test:
-    1. A call that should be sent to the agent. Make sure it has a result that is distinguishable from the result of
-       performing that operation locally.
-    2. A call that should be bypassed. Make sure the result of the operation proves it happened locally. Please test
-       different reasons for bypassing. E.g. for file operations, make a call with a relative path, and make a call
-       with a path that is configured to be local. If it's easier for you, you can test bypassing in an integration
-       test of mirrord-layer (under mirrord/layer-tests/tests).
-    3. If the configuration supports mappings that are relevant for this hook, add test cases with those mappings,
-       and test that the mappings take effect correctly. E.g. for file operations test with a path mapping.
-
-
-# Compiling on macOS
-
-`mirrord` is cross-platform and natively supports compiling from a macOS host, with one exception: `mirrord-agent` - the component/crate that runs inside of the Kubernetes cluster.
-
-`mirrord-agent` feature-gates dependencies, modules and its entrypoint to allow compilation on macOS, but produces a binary that does nothing.
-Bazel cross-compiles it for Linux with no setup, for example `bazel build --config=clippy --platforms=//bazel/platforms:x86_64-linux //mirrord/agent/...`.
-rust-analyzer builds with Cargo, though, and Cargo needs the following steps to cross-compile to Linux:
+`mirrord-agent` feature-gates dependencies, modules and its entrypoint to allow compilation on macOS, but produces a
+binary that does nothing. Bazel cross-compiles it for Linux with no setup, for example
+`bazel build --config=clippy --platforms=//bazel/platforms:x86_64-linux //mirrord/agent/...`. rust-analyzer builds with
+Cargo, though, and Cargo needs the following steps to cross-compile to Linux:
 
 1. Install the x86 Linux target
+
 ```sh
 rustup target add x86_64-unknown-linux-gnu
 ```
@@ -571,24 +563,28 @@ Usually the builtin clang compiler can handle this, if you use GCC you'll need a
 (see [homebrew-macos-cross-toolchains](https://github.com/messense/homebrew-macos-cross-toolchains) if you use brew)
 
 3. Tell `bindgen` which C compiler to use when building `frida-gum`, the C library we use for detour hooking:
+
 ```sh
 export CC_x86_64_unknown_linux_gnu=(C compiler from step 2)
 ```
 
 Now you can pass the Linux target to `cargo` commands:
+
 ```sh
 cargo check -p mirrord-agent --target x86_64-unknown-linux-gnu
 ```
 
 And tell rust-analyzer to use it:
+
 ```json
 "rust-analyzer.cargo.target": "x86_64-unknown-linux-gnu"
 ```
 
-This is editor specific, please check [rust-analyzer's documentation](https://rust-analyzer.github.io/book/other_editors.html)
-to find where to put it in your editor's configuration.
+This is editor specific, please check
+[rust-analyzer's documentation](https://rust-analyzer.github.io/book/other_editors.html) to find where to put it in your
+editor's configuration.
 
-# Adding new target types
+## Adding new target types
 
 Adding a new target type for mirrord requires changes in:
 
@@ -598,12 +594,14 @@ Adding a new target type for mirrord requires changes in:
 4. `mirrord-operator` crate - defining operator's `ClusterRole`;
 5. `test` crate - testing `mirrord ls` command
 
-# Testing the release workflow
+## Testing the release workflow
 
-The standard CI workflow runs when you open a new PR, but in some cases you'll also need to test that the release workflow works properly.
+The standard CI workflow runs when you open a new PR, but in some cases you'll also need to test that the release
+workflow works properly.
 
 From [the release workflow definition](/.github/workflows/release.yaml):
->   Running from workflow dispatch (AKA manual) will not publish anything. This is intended for testing changes to this flow.
+> Running from workflow dispatch (AKA manual) will not publish anything. This is intended for testing changes to this
+> flow.
 
 A manual run pushes the images only to their staging repositories and publishes nothing else. Every job or step that
 publishes checks `should_release`, which `validate_release_request` never sets to `true` on a manual run, so a new job
@@ -612,53 +610,62 @@ or step that publishes must check it too.
 To test the release workflow:
 
 1. Push your changes to a branch on the main mirrord repository (not a fork)
-2. Go to [the release workflow section under the Actions tab on the mirrord repository](https://github.com/metalbear-co/mirrord/actions/workflows/release.yaml)
-3. On the right of the "This workflow has a `workflow_dispatch` event trigger." banner, select the dropdown labelled "Run workflow"
+2. Go to
+   [the release workflow section under the Actions tab on the mirrord repository](https://github.com/metalbear-co/mirrord/actions/workflows/release.yaml)
+3. On the right of the "This workflow has a `workflow_dispatch` event trigger." banner, select the dropdown labelled
+   "Run workflow"
 4. Select the branch with your changes and run
 
 You can check the run as it progresses and download the completed artifacts from the "Summary" tab in the sidebar.
 
-## Changing the release on macOS
+### Changing the release on macOS
 
-If you're making changes to the release and/or CI workflows for macOS specifically - for example changing how the universal binary is created, the build logic is in `//mirrord/cli:cli_universal`, `//mirrord/layer:universal_layer` and `//mirrord/cli:cli_universal_signed`. `mirrord/cli/macos_sign.bzl` signs the universal layer in every macOS build, and the universal CLI only in `:cli_universal_signed`, with MetalBear's Developer ID in a release and ad hoc otherwise.
+If you're making changes to the release and/or CI workflows for macOS specifically - for example changing how the
+universal binary is created, the build logic is in `//mirrord/cli:cli_universal`, `//mirrord/layer:universal_layer` and
+`//mirrord/cli:cli_universal_signed`. `mirrord/cli/macos_sign.bzl` signs the universal layer in every macOS build, and
+the universal CLI only in `:cli_universal_signed`, with MetalBear's Developer ID in a release and ad hoc otherwise.
 
-# Submitting a Pull Request
+## Submitting a Pull Request
 
-## Greptile Reviews
+### Greptile Reviews
 
 Greptile may review pull requests automatically. Authors and maintainers can apply the `no-greptile` label when an
 automated review is not needed, such as for a typo-only or other trivial change. Opting out of reviews that are not
 useful helps keep usage within the included monthly review quota. If Greptile's input becomes useful later, tag
 `@greptileai` in the pull request to request a review explicitly.
 
-## Typo Checks
+### Typo Checks
 
 mirrord uses [`typos`](https://github.com/crate-ci/typos) to catch typos in CI. If the pipeline fails
 due to a false positive (e.g. a domain-specific term, identifier, or intentional spelling), you can add
 an exception in the [typos configuration file](typos.toml) at the root of the repository:
 
 - **Identifiers** (variable names, type names, etc.) — add to `[default.extend-identifiers]`:
+
   ```toml
   [default.extend-identifiers]
   MyTerm = "MyTerm"
   ```
 
 - **Words** (plain words in prose or strings) — add to `[default.extend-words]`:
+
   ```toml
   [default.extend-words]
   myword = "myword"
   ```
 
 - **Regex patterns** (e.g. to ignore URLs or structured text) — add to `extend-ignore-re` under `[default]`:
+
   ```toml
   [default]
   extend-ignore-re = ["<your-pattern>"]
   ```
 
+### Prose Checks (Vale)
 
-## Prose Checks (Vale)
-
-mirrord uses [Vale](https://vale.sh) to enforce writing style in Markdown files and Rust doc comments. CI runs it on the Markdown files at the root of the repository, except `CHANGELOG.md`, and on every Markdown file in `changelog.d/`. To run it locally:
+mirrord uses [Vale](https://vale.sh) to enforce writing style in Markdown files and Rust doc comments. CI runs it on the
+Markdown files at the root of the repository, except `CHANGELOG.md`, and on every Markdown file in `changelog.d/`. To
+run it locally:
 
 ```bash
 bazel run //:lint -- vale
@@ -666,36 +673,45 @@ bazel run //:lint -- vale
 
 If Vale reports a false positive, you have two options depending on the type of issue:
 
-- **Unknown word** (spelling error on a valid technical term) - add it to the vocabulary file at [.vale/styles/config/vocabularies/Metalbear/accept.txt](.vale/styles/config/vocabularies/Metalbear/accept.txt), one word per line.
+- **Unknown word** (spelling error on a valid technical term) - add it to the vocabulary file at
+  [.vale/styles/config/vocabularies/Metalbear/accept.txt](.vale/styles/config/vocabularies/Metalbear/accept.txt), one
+  word per line.
 
-- **Wrong term** (Vale flags a correct capitalization or spelling as wrong) - add a substitution rule to [.vale/styles/Metalbear/Terms.yml](.vale/styles/Metalbear/Terms.yml):
+- **Wrong term** (Vale flags a correct capitalization or spelling as wrong) - add a substitution rule to
+  [.vale/styles/Metalbear/Terms.yml](.vale/styles/Metalbear/Terms.yml):
+
   ```yaml
   swap:
     WrongForm: CorrectForm
   ```
 
-- **Inline suppression** (single occurrence that shouldn't be a global exception) — wrap the text with Vale's disable/enable comments:
+- **Inline suppression** (single occurrence that shouldn't be a global exception) — wrap the text with Vale's
+  disable/enable comments:
+
   ```markdown
   <!-- vale off -->
   Text that should not be checked.
   <!-- vale on -->
   ```
 
-
-## Changelog Entry
+### Changelog Entry
 
 Add a changelog file in `changelog.d/` named `<identifier>.<category>.md`
 
 **Examples:**
+
 - `1054.changed.md` (with GitHub issue)
 - `+some-name.added.md` (without issue)
 
 **Identifier:**
-- If a GitHub issue exists, use the issue number from the public [mirrord repository](https://github.com/metalbear-co/mirrord)
+
+- If a GitHub issue exists, use the issue number from the public
+  [mirrord repository](https://github.com/metalbear-co/mirrord)
 - Use `+some-name` if no issue exists
 - Don't use Linear issues or private repository issue numbers
 
 **Category** (the types in [towncrier.toml](towncrier.toml)):
+
 - `added` for new functionality
 - `fixed` for fixed bugs
 - `security` for security fixes
@@ -708,7 +724,7 @@ A pull request that only changes `docs/`, `guides/` or `skills/` needs no change
 describe changes to mirrord, not to its documentation or skills, and CI skips the check for it. A pull request that
 changes any other file needs one.
 
-# Architecture
+## Architecture
 
 A high level view of mirrord.
 
@@ -804,17 +820,20 @@ flowchart TB
     style Binary fill:#f9f9f9,stroke:#333,stroke-width:2px
 ```
 
-# Release mirrord
+## Release mirrord
 
 Releases are fully automated. Under normal circumstances no manual steps are required.
 
-## Automated flow
+### Automated flow
 
-1. Once daily, the [Scheduled Release workflow](/.github/workflows/scheduled-release.yaml) evaluates whether a release is due:
+1. Once daily, the [Scheduled Release workflow](/.github/workflows/scheduled-release.yaml) evaluates whether a release
+   is due:
    - There is at least one entry in `changelog.d/`.
    - The last release is older than 7 days.
-2. When both conditions are met, the [Auto Release PR workflow](/.github/workflows/auto-release-pr.yaml) opens (or updates) a PR from `releases/<version>` to `main`. The PR:
-   - Bumps the workspace version in `Cargo.toml` (patch bump if all changes are `fixed`/`security`/`internal`; minor bump otherwise).
+2. When both conditions are met, the [Auto Release PR workflow](/.github/workflows/auto-release-pr.yaml) opens (or
+   updates) a PR from `releases/<version>` to `main`. The PR:
+   - Bumps the workspace version in `Cargo.toml` (patch bump if all changes are `fixed`/`security`/`internal`; minor
+     bump otherwise).
    - Updates `Cargo.lock`.
    - Generates `CHANGELOG.md` by consuming the `changelog.d/` fragments.
 3. Review the release PR, fix any changelog issues or typos, then merge it. Merge the open `update-images` PR first, if
@@ -830,11 +849,14 @@ Releases are fully automated. Under normal circumstances no manual steps are req
    - Starts the [Release WinGet workflow](/.github/workflows/release-winget.yaml), which submits the release to WinGet.
    - Updates the `latest` git tag and notifies the infra repository.
 
-## Triggering a release PR manually
+### Triggering a release PR manually
 
-If you don't want to wait for the daily schedule, you can trigger the [Auto Release PR workflow](/.github/workflows/auto-release-pr.yaml) directly from the [Actions tab](https://github.com/metalbear-co/mirrord/actions/workflows/auto-release-pr.yaml) using the "Run workflow" button. It will create (or update) the release PR immediately.
+If you don't want to wait for the daily schedule, you can trigger the
+[Auto Release PR workflow](/.github/workflows/auto-release-pr.yaml) directly from the
+[Actions tab](https://github.com/metalbear-co/mirrord/actions/workflows/auto-release-pr.yaml) using the "Run workflow"
+button. It will create (or update) the release PR immediately.
 
-## WinGet
+### WinGet
 
 The [Release WinGet workflow](/.github/workflows/release-winget.yaml) uses
 [Komac](https://github.com/russellbanks/Komac) to open the pull request that adds each release's manifests to
@@ -878,18 +900,24 @@ When a submission warns or fails:
 
 - If the `release_winget` job fails, `#ci-alerts` gets no alert, and the Release WinGet workflow most likely didn't
   start. Unless its runs show one for the version, start that workflow from `main`.
+
 - If the `validate_version` job fails, the `submit` job didn't run, so the run submitted nothing, and the alert shows
   the version as `not validated`. If GitHub returned an error, re-run the job. Otherwise fix what its error names, and
   start the Release WinGet workflow from `main` with the correct version.
+
 - If the token expired or was revoked, create a new one with the same scopes, authorize it if the org enforces SAML
   SSO, and replace the secret in the `winget` environment.
+
 - If a Release WinGet run is not allowed to deploy to `winget`, it started from a ref other than `main` and submitted
   nothing. Start the workflow from `main`. Never add a pattern such as `releases/*` or `refs/pull/*/merge` to the
   environment, because a workflow run for a pull request could then match the rule and read the token.
+
 - If the `submit` job only warns that it couldn't sync the fork, the pull request was still submitted, so don't re-run
   the job. Check the token, which the next release also needs.
+
 - If `komac update` fails, the `submit` job retries it, up to 4 attempts in total, unless an attempt may have opened a
   pull request. If the job still fails, its error lists the likely causes and what to check for each.
+
 - If a pull request for the version already exists, open, merged or closed, Komac opens none and the `submit` job shows
   a warning. After a re-run, that is expected. If that pull request was closed without merging, running the Release
   WinGet workflow again also opens nothing, so submit the version by hand from the org fork, with a token that can write
@@ -901,11 +929,11 @@ When a submission warns or fails:
     --skip-pr-check --submit
   ```
 
-## Publishing docs, guides and skills
+### Publishing docs, guides and skills
 
 GitBook's Documentation and Guides spaces sync `docs/` and `guides/` on `main`, so every merge publishes them, including
-pages for changes that aren't released yet. [`docs/AGENTS.md`](/docs/AGENTS.md#publishing) says how to check that
-GitBook imported a merge, and what to do when an import fails.
+pages for changes that aren't released yet. [`docs/README.md`](/docs/README.md#publishing-and-previews) says how to
+check that GitBook imported a merge, and what to do when an import fails.
 
 The [Publish skills workflow](/.github/workflows/publish-skills.yaml) copies `skills/` to
 [metalbear-co/skills](https://github.com/metalbear-co/skills) on every merge to `main` that changes it, because the
@@ -941,10 +969,10 @@ The setup that the Publish skills workflow relies on:
   and deletion of `main` and has no bypass actor. The workflow needs none there, because it only fast-forwards `main`.
 - `metalbear-co/skills` has no `.github/workflows`, because the Cubby token has no Workflows permission, so a publish
   that would delete them fails. That means removing all three old workflows: `check-fence-tags.yml`, which the
-  `skills-fence-tags` check of mirrord's `bazel run //:lint` replaces, and `docs-sync.yml` and `update-references.yml`, which open weekly pull
-  requests that the next publish would replace. The [Sync skills with docs workflow](#syncing-the-skills-with-the-docs)
-  takes over from `docs-sync.yml` in this repository. Without `update-references.yml`, nothing refreshes the
-  reference snapshots under `skills/*/references/`.
+  `skills-fence-tags` check of mirrord's `bazel run //:lint` replaces, and `docs-sync.yml` and `update-references.yml`,
+  which open weekly pull requests that the next publish would replace. The
+  [Sync skills with docs workflow](#syncing-the-skills-with-the-docs) takes over from `docs-sync.yml` in this
+  repository. Without `update-references.yml`, nothing refreshes the reference snapshots under `skills/*/references/`.
 
 When a run fails:
 
@@ -959,7 +987,7 @@ When a run fails:
 - If creating the token failed, check that Cubby is still installed on `metalbear-co/skills`, and that the
   `CUBBY_CLIENT_ID` and `CUBBY_PRIVATE_KEY` secrets are set.
 
-### Syncing the skills with the docs
+#### Syncing the skills with the docs
 
 The skills restate what the docs say, so a docs change can leave a skill wrong. Every Tuesday at 09:00 UTC, the
 [Sync skills with docs workflow](/.github/workflows/docs-sync.yaml) gives Claude the changes to the Markdown pages under
@@ -985,9 +1013,9 @@ there. A pull request that is closed without merging keeps its branch until the 
 but because every run uses the same branch, there is at most one docs-sync branch. Keep no work on that branch once its
 pull request is closed.
 
-Review a docs-sync pull request like any other: check each edit against the current pages, and push fixes to its
-branch. When the `skills-fence-tags` check of the `lint` job fails, a code block that Claude added or edited has a wrong fence tag or holds config that
-doesn't match the schema, as [`skills/CONTRIBUTING.md`](/skills/CONTRIBUTING.md) describes.
+Review a docs-sync pull request like any other: check each edit against the current pages, and push fixes to its branch.
+When the `skills-fence-tags` check of the `lint` job fails, a code block that Claude added or edited has a wrong fence
+tag or holds config that doesn't match the schema, as [`skills/CONTRIBUTING.md`](/skills/CONTRIBUTING.md) describes.
 
 Merging the pull request publishes `skills/` to `metalbear-co/skills`, including when the pull request only moves the
 marker.
@@ -1039,7 +1067,7 @@ sync again, up to the current tip of `main`. A re-run of the failed jobs syncs t
 which can be days old, and the step that opens the pull request fails it if a docs-sync pull request has opened or
 merged since.
 
-## Updating the tools
+### Updating the tools
 
 Bazel downloads the programs that `bazel run //:lint`, `bazel run //:format` and the E2E tests run, like typos, Ruff
 and kind, at the versions in `bazel/multitool.lock.json`. To move them to their latest releases:
@@ -1052,15 +1080,14 @@ Then run `bazel run //:lint` and `bazel run //:format -- --check`, which also ch
 the lockfile says in its archive, and fix what the new versions report. A module that depends on mirrord, like the
 operator, moves its own lockfile with `bazel run @mirrord//scripts:update_tools -- --lockfile <path>`.
 
-pnpm, markdownlint-cli2 and towncrier come from other places: pnpm is the version in `packageManager` in
-`package.json`, markdownlint-cli2 is a dependency in the same file, and towncrier is in
-`mirrord/test-utils/requirements.in`.
+pnpm and towncrier come from other places: pnpm is the version in `packageManager` in `package.json`, and towncrier is
+in `mirrord/test-utils/requirements.in`.
 
-## Updating the images
+### Updating the images
 
 The images are built from base images that `MODULE.bazel` pins by digest in its `pull` calls, and from Debian packages
-that it pins to a snapshot of Debian's archive in `apt.sources_list`, so that every build gets the same files. The images
-only get the fixes of a newer base image or package when the pins move, which this command does:
+that it pins to a snapshot of Debian's archive in `apt.sources_list`, so that every build gets the same files. The
+images only get the fixes of a newer base image or package when the pins move, which this command does:
 
 ```bash
 bazel run //scripts:update_images
@@ -1069,4 +1096,3 @@ bazel run //scripts:update_images
 It resolves each `pull`'s `digest` again from its `tag`, moves the snapshot to the latest one, and updates
 `MODULE.bazel.lock`. Every Monday, the [Update images workflow](/.github/workflows/update-images.yaml) runs it and opens
 (or updates) a PR from the `update-images` branch when a pin moved.
-

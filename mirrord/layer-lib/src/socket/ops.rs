@@ -155,12 +155,12 @@ pub fn get_last_error() -> i32 {
 fn set_last_error(error: i32) {
     #[cfg(unix)]
     unsafe {
-        *errno_location() = error
+        *errno_location() = error;
     };
 
     #[cfg(windows)]
     unsafe {
-        winapi::um::winsock2::WSASetLastError(error)
+        winapi::um::winsock2::WSASetLastError(error);
     };
 }
 
@@ -303,7 +303,6 @@ fn normalize_unix_pathname(remote_address: &mut SockAddr) {
 /// that will be handled by `(Tcp|Udp)OutgoingHandler`, starting the request interception procedure.
 ///
 /// 3. `sockt.state` is `Bound`: part of the tcp mirror feature.
-#[allow(clippy::result_large_err)]
 #[mirrord_layer_macro::instrument(level = "trace", skip(connect_fn), ret)]
 pub fn connect_common<F>(
     sockfd: SocketDescriptor,
@@ -374,10 +373,9 @@ where
             // The .NET diagnostic port `mirrord up` serves for a debugged service is a local
             // socket, which a runtime pauses on at its startup. It must stay local even when
             // `unix_streams` matches every path, or the runtime waits on the pod forever.
-            let handle_remotely = address
-                .as_ref()
-                .map(|addr| !dotnet_ports::is_mirrord_entry(addr) && unix_streams.is_match(addr))
-                .unwrap_or(false);
+            let handle_remotely = address.as_ref().is_some_and(|addr| {
+                !dotnet_ports::is_mirrord_entry(addr) && unix_streams.is_match(addr)
+            });
             if !handle_remotely {
                 return Err(DetourError::Bypass(Bypass::UnixSocket(address)));
             }
@@ -482,7 +480,8 @@ where
     // Closure that performs the connection with mirrord messaging.
     let remote_connection = |remote_addr: SockAddr| -> Detour<ConnectResult> {
         // Prepare this socket to be intercepted.
-        let remote_address = SocketAddress::try_from(remote_addr.clone()).unwrap();
+        let remote_address = SocketAddress::try_from(remote_addr.clone())
+            .expect("remote_addr is a validated IP or Unix socket address");
 
         let request = OutgoingConnectRequest {
             remote_address: remote_address.clone(),
@@ -509,16 +508,16 @@ where
                 } => {
                     if interceptor_addr.ip().is_unspecified() {
                         if interceptor_addr.is_ipv4() {
-                            interceptor_addr.set_ip(Ipv4Addr::LOCALHOST.into())
+                            interceptor_addr.set_ip(Ipv4Addr::LOCALHOST.into());
                         } else {
-                            interceptor_addr.set_ip(Ipv6Addr::LOCALHOST.into())
+                            interceptor_addr.set_ip(Ipv6Addr::LOCALHOST.into());
                         }
                     } else {
                         interceptor_addr.set_ip(address.ip());
                     }
                 }
                 _ if interceptor_addr.is_ipv4() => {
-                    interceptor_addr.set_ip(Ipv4Addr::LOCALHOST.into())
+                    interceptor_addr.set_ip(Ipv4Addr::LOCALHOST.into());
                 }
                 _ => interceptor_addr.set_ip(Ipv6Addr::LOCALHOST.into()),
             }
@@ -577,7 +576,9 @@ where
 
         mirrord_layer_macro::trace!("we are connected {connected:#?}");
 
-        Arc::get_mut(&mut user_socket_info).unwrap().state = SocketState::Connected(connected);
+        Arc::get_mut(&mut user_socket_info)
+            .expect("user_socket_info was removed from SOCKETS and has a single owner")
+            .state = SocketState::Connected(connected);
         SOCKETS.lock()?.insert(sockfd, user_socket_info);
         Ok(connect_result)
     };

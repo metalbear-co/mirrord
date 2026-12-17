@@ -3,6 +3,8 @@
 #
 # Use `crate::logging::report_to_stderr` for stderr. A unix-only site, where none of this applies,
 # carries an `#[allow]` with the reason.
+allow-indexing-slicing-in-tests = true
+allow-unwrap-in-tests = true
 disallowed-macros = [
     { path = "std::println", reason = "locks stdout, which claims the thread handle slot. See layer-lib::logging." },
     { path = "std::print", reason = "locks stdout, which claims the thread handle slot. See layer-lib::logging." },

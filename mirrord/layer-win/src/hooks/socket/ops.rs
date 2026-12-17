@@ -83,13 +83,12 @@ pub unsafe fn hook_connectex_extension(
         return;
     }
 
-    let original_ptr = unsafe { *(lpv_out_buffer as *mut LPFN_CONNECTEX) };
-    if original_ptr.is_none() {
+    let Some(original_ptr) = (unsafe { *(lpv_out_buffer as *mut LPFN_CONNECTEX) }) else {
         tracing::error!("wsa_ioctl_detour -> ConnectEx original pointer is null");
         return;
-    }
+    };
 
-    CONNECTEX_ORIGINAL.set(original_ptr.unwrap()).unwrap_or_else(|curr_val| {
+    CONNECTEX_ORIGINAL.set(original_ptr).unwrap_or_else(|curr_val| {
             tracing::warn!(
                 "wsa_ioctl_detour -> ConnectEx original pointer was already set (addr: {:p}), overwriting it.",
                 curr_val as *const ()
@@ -235,7 +234,6 @@ where
 ///
 /// Returns either a prepared sockaddr ready for the original connect function,
 /// or Fallback to indicate the caller should use the original function.
-#[allow(clippy::result_large_err)]
 #[mirrord_layer_macro::instrument(level = "trace", skip(connect_fn), ret)]
 pub fn connect<F>(
     socket: SOCKET,
@@ -248,15 +246,12 @@ where
     F: FnOnce(SockAddr) -> ConnectResult,
 {
     // Convert Windows sockaddr to Rust SocketAddr
-    let remote_addr = match unsafe { SocketAddr::try_from_raw(name, namelen) } {
-        Some(addr) => addr,
-        None => {
-            tracing::warn!(
-                "{} -> failed to convert sockaddr, falling back to original",
-                function_name
-            );
-            return Err(ConnectError::Fallback.into());
-        }
+    let Some(remote_addr) = (unsafe { SocketAddr::try_from_raw(name, namelen) }) else {
+        tracing::warn!(
+            "{} -> failed to convert sockaddr, falling back to original",
+            function_name
+        );
+        return Err(ConnectError::Fallback.into());
     };
 
     // Try to connect through the mirrord proxy using layer-lib integration

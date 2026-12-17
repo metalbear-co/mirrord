@@ -77,10 +77,10 @@ impl LabelSelector {
     pub fn matches_optional(&self, labels: &Option<BTreeMap<String, String>>) -> bool {
         // room for optimization: if labels is none we can go over the rules and return weather they
         // are all negatives (`DoesNotExist` or `NotIn`) instead of the normal logic.
-        labels
-            .as_ref()
-            .map(|labels| self.matches(labels))
-            .unwrap_or_else(|| self.matches(&Default::default()))
+        labels.as_ref().map_or_else(
+            || self.matches(&Default::default()),
+            |labels| self.matches(labels),
+        )
     }
 
     /// Do all the rules of this selector apply for the given optional `labels`.
@@ -236,7 +236,7 @@ mod tests {
         };
 
         let labels = btreemap(&[("answer", "42")]);
-        assert!(selector.matches(&labels))
+        assert!(selector.matches(&labels));
     }
 
     #[rstest]
@@ -247,7 +247,7 @@ mod tests {
         };
 
         let labels = btreemap(&[("answer", "yes")]);
-        assert!(!selector.matches(&labels))
+        assert!(!selector.matches(&labels));
     }
 
     #[rstest]
@@ -258,7 +258,7 @@ mod tests {
         };
 
         let labels = btreemap(&[("answer", "42"), ("question", "who")]);
-        assert!(selector.matches(&labels))
+        assert!(selector.matches(&labels));
     }
 
     #[rstest]
@@ -269,7 +269,7 @@ mod tests {
         };
 
         let labels = btreemap(&[("answer", "1337"), ("question", "who")]);
-        assert!(!selector.matches(&labels))
+        assert!(!selector.matches(&labels));
     }
 
     #[rstest]
@@ -280,7 +280,7 @@ mod tests {
         };
 
         let labels = btreemap(&[("answer", "42"), ("question", "who")]);
-        assert!(selector.matches(&labels))
+        assert!(selector.matches(&labels));
     }
 
     #[rstest]
@@ -291,7 +291,7 @@ mod tests {
         };
 
         let labels = btreemap(&[("answer", "42")]);
-        assert!(selector.matches(&labels))
+        assert!(selector.matches(&labels));
     }
 
     #[rstest]
@@ -302,7 +302,7 @@ mod tests {
         };
 
         let labels = btreemap(&[("number", "42")]);
-        assert!(!selector.matches(&labels))
+        assert!(!selector.matches(&labels));
     }
 
     #[rstest]
@@ -315,7 +315,7 @@ mod tests {
         };
 
         let labels = btreemap(&[("question", "why")]);
-        assert!(selector.matches(&labels))
+        assert!(selector.matches(&labels));
     }
 
     #[rstest]
@@ -328,7 +328,7 @@ mod tests {
         };
 
         let labels = btreemap(&[("answer", "42")]);
-        assert!(!selector.matches(&labels))
+        assert!(!selector.matches(&labels));
     }
 
     #[rstest]
@@ -338,7 +338,7 @@ mod tests {
             match_labels: None,
         };
 
-        assert!(!selector.matches_optional(&None))
+        assert!(!selector.matches_optional(&None));
     }
 
     /// Empty selector should match anything
@@ -351,7 +351,7 @@ mod tests {
             match_labels: None,
         };
 
-        assert!(selector.matches_optional(&Some(btreemap(labels))))
+        assert!(selector.matches_optional(&Some(btreemap(labels))));
     }
 
     /// Empty selector should match anything
@@ -362,6 +362,6 @@ mod tests {
             match_labels: None,
         };
 
-        assert!(selector.matches_optional(&None))
+        assert!(selector.matches_optional(&None));
     }
 }

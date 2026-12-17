@@ -133,11 +133,16 @@ const DOTNET_PORT: &str = "/tmp/mirrord-debug-0/dotnet-1-layertest.sock";
 ///
 /// Returns the process, its intproxy, and the release path the announcement names.
 #[cfg(unix)]
-#[allow(clippy::indexing_slicing)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "serde_json::Value indexing returns Value::Null on missing keys"
+)]
 async fn start_held_program() -> (TestProcess, TestIntProxy, String) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("failed to bind local listener");
     let process = exec_python(
-        listener.local_addr().unwrap(),
+        listener.local_addr().expect("listener has local address"),
         "exec-debug-hold/main.py",
         vec![
             ("MIRRORD_DEBUG_HOLD", "1"),
@@ -188,7 +193,6 @@ fn release(path: &str) {
 /// runs only once a byte is written to the release.
 #[cfg(unix)]
 #[tokio::test]
-#[allow(clippy::indexing_slicing)]
 async fn exec_holds_the_program_until_its_release_gets_a_byte() {
     let (mut process, _intproxy, release_path) = start_held_program().await;
 

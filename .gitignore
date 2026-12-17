@@ -41,3 +41,4 @@ wizard-frontend.tar.gz
 
 /bazel-*
 /user.bazelrc
+.rumdl_cache/

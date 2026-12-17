@@ -626,7 +626,6 @@ pub fn scan_var_references(value: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)] // Tests build JSON fixtures with `json[key]`; a panic just fails the test.
 mod tests {
     use super::*;
 

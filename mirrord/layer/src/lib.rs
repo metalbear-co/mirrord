@@ -1,10 +1,11 @@
 // NOTE(gabriela): prevent compiling lib.rs so layer acts as empty
 // library to allow layer-lib as optional dependency for unix.
 #![cfg(unix)]
-#![allow(rustdoc::private_intra_doc_links)]
 #![warn(clippy::indexing_slicing)]
 #![deny(unused_crate_dependencies)]
 
+//! # mirrord-layer
+//!
 //! Loaded dynamically with your local process.
 //!
 //! Paired with `mirrord-agent`, it makes your local process behave as if it was running in a
@@ -56,6 +57,22 @@
 //! The functions we intercept are controlled via the `mirrord-config` crate, check its
 //! documentation for more details, or
 //! [Configuration](https://metalbear.com/mirrord/docs/reference/configuration/) for usage information.
+//!
+//! ## Adding a new hook
+//!
+//! Introducing a new libc hook (file system, network, etc.) has many edge cases. Follow this flow:
+//!
+//! 1. Start from a concrete user use case (for example, "app needs to read credentials from a
+//!    file") and write a minimal reproducer app (Node or Python are most common).
+//! 2. Trace which libc calls need interception (for example with `strace`) and write a short
+//!    design note covering which calls are hooked, which flags/conditions trigger remote vs. local
+//!    handling, and what local state (such as fd mappings) must be tracked.
+//! 3. Add tests covering:
+//!    - A call forwarded to the agent with a result distinguishable from running locally.
+//!    - Calls that should be bypassed locally, covering each distinct bypass reason (for example a
+//!      relative path and a path configured to stay local; `mirrord-layer-tests` integration tests
+//!      are often the fastest way to cover bypass cases).
+//!    - Relevant configuration mappings (such as file path mappings), when supported.
 
 extern crate alloc;
 extern crate core;
@@ -229,11 +246,7 @@ fn layer_pre_initialization() -> Result<(), LayerError> {
     }
 
     #[cfg(target_os = "macos")]
-    let patch_binaries = config
-        .sip_binaries
-        .clone()
-        .map(|x| x.to_vec())
-        .unwrap_or_default();
+    let patch_binaries = config.sip_binaries.clone().map_or_default(|x| x.to_vec());
 
     #[cfg(target_os = "macos")]
     let skip_patch_binaries = config.skip_sip.to_vec();
@@ -284,8 +297,8 @@ fn layer_pre_initialization() -> Result<(), LayerError> {
                     std::env::set_var(
                         mirrord_sip::MIRRORD_SIP_X64_FALLBACK_ENV,
                         fallback.as_os_str(),
-                    )
-                };
+                    );
+                }
             }
             let err = exec::execvp(result.path, args);
             tracing::error!("Couldn't execute {:?}", err);
@@ -368,10 +381,13 @@ fn load_only_layer_start(config: &LayerConfig) {
     unsafe {
         // SAFETY
         // Called only from library constructor.
-        #[allow(static_mut_refs)]
+        #[expect(
+            static_mut_refs,
+            reason = "PROXY_CONNECTION is a static mut OnceLock initialized in the library constructor"
+        )]
         PROXY_CONNECTION
             .set(new_connection)
-            .expect("setting PROXY_CONNECTION singleton")
+            .expect("setting PROXY_CONNECTION singleton");
     }
 }
 
@@ -385,12 +401,11 @@ fn mirrord_layer_entry_point() {
     }
 
     let res = panic::catch_unwind(|| match layer_pre_initialization() {
-        Err(LayerError::NoProcessFound) => {}
+        Err(LayerError::NoProcessFound) | Ok(()) => {}
         Err(e) => {
             eprintln!("mirrord layer setup failed with {e:?}");
             std::process::exit(-1)
         }
-        Ok(()) => {}
     });
 
     if res.is_err() {
@@ -466,7 +481,10 @@ fn layer_start(config: LayerConfig) {
         return;
     }
 
-    #[allow(static_mut_refs)]
+    #[expect(
+        static_mut_refs,
+        reason = "PROXY_CONNECTION is a static mut OnceLock initialized once during layer startup"
+    )]
     unsafe {
         let address = setup().proxy_address();
         let new_connection = ProxyConnection::new(
@@ -480,7 +498,7 @@ fn layer_start(config: LayerConfig) {
         .unwrap_or_else(|_| panic!("failed to initialize proxy connection at {address}"));
         PROXY_CONNECTION
             .set(new_connection)
-            .expect("setting PROXY_CONNECTION singleton")
+            .expect("setting PROXY_CONNECTION singleton");
     }
 
     let fetch_env = setup().env_config().load_from_process.unwrap_or(false)
@@ -573,7 +591,7 @@ fn fetch_env_vars() -> HashMap<String, String> {
 
     if let Some(file) = &setup().env_config().env_file {
         let envs_from_file = dotenvy::from_path_iter(file)
-            .and_then(|iter| iter.collect::<Result<Vec<_>, _>>())
+            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
             .expect("failed to access the env file");
 
         env_vars.extend(envs_from_file);
@@ -605,8 +623,8 @@ fn sip_only_layer_start(
     let mut hook_manager = HookManager::default();
 
     unsafe {
-        exec_utils::enable_macos_hooks(&mut hook_manager, patch_binaries, skip_patch_binaries)
-    };
+        exec_utils::enable_macos_hooks(&mut hook_manager, patch_binaries, skip_patch_binaries);
+    }
     unsafe { exec_hooks::hooks::enable_exec_hooks(&mut hook_manager) };
     unsafe { replace!(&mut hook_manager, "vfork", vfork_detour, FnVfork, FN_VFORK) };
 
@@ -701,7 +719,7 @@ fn enable_hooks(state: &LayerSetup) {
             &mut hook_manager,
             enabled_remote_dns,
             state.experimental(),
-        )
+        );
     };
 
     if cfg!(target_os = "macos") || state.experimental().enable_exec_hooks_linux {
@@ -975,13 +993,13 @@ unsafe fn fork_with_detour_guard() -> pid_t {
         match res.cmp(&0) {
             Ordering::Equal => {
                 tracing::debug!("Child process initializing layer.");
-                #[allow(static_mut_refs)]
-                let parent_connection = match PROXY_CONNECTION.take() {
-                    Some(conn) => conn,
-                    None => {
-                        tracing::debug!("Skipping new inptroxy connection (trace only)");
-                        return res;
-                    }
+                #[expect(
+                    static_mut_refs,
+                    reason = "PROXY_CONNECTION is a static mut OnceLock replaced in the forked child before other threads exist"
+                )]
+                let Some(parent_connection) = PROXY_CONNECTION.take() else {
+                    tracing::debug!("Skipping new inptroxy connection (trace only)");
+                    return res;
                 };
 
                 let new_connection = ProxyConnection::new(
@@ -999,7 +1017,10 @@ unsafe fn fork_with_detour_guard() -> pid_t {
                         .expect("PROXY_CONNECTION_TIMEOUT should be set by now!"),
                 )
                 .expect("failed to establish proxy connection for child");
-                #[allow(static_mut_refs)]
+                #[expect(
+                    static_mut_refs,
+                    reason = "PROXY_CONNECTION is a static mut OnceLock replaced in the forked child before other threads exist"
+                )]
                 PROXY_CONNECTION
                     .set(new_connection)
                     .expect("Failed setting PROXY_CONNECTION in child fork");
@@ -1094,7 +1115,7 @@ pub(crate) unsafe extern "C" fn vfork_detour() -> pid_t {
                         read_from_dummy_pipe = %String::from_utf8_lossy(&buf),
                         "Unexpected error in vfork emulation. \
                         This is a bug, please report it."
-                    )
+                    );
                 }
                 Err(error) => {
                     tracing::error!(

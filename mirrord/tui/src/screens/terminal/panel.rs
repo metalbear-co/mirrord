@@ -116,15 +116,15 @@ fn footer(sessions: &[SessionInfo], updated_at: Option<Timestamp>) -> String {
 
 /// How long a session has been running, from the RFC 3339 timestamp the registry reports.
 fn uptime(started_at: &str) -> String {
+    const MINUTE: i64 = 60;
+    const HOUR: i64 = 60 * MINUTE;
+    const DAY: i64 = 24 * HOUR;
+
     let Ok(started_at) = started_at.parse::<Timestamp>() else {
         return "unknown".to_owned();
     };
 
     let seconds = Timestamp::now().duration_since(started_at).as_secs().max(0);
-
-    const MINUTE: i64 = 60;
-    const HOUR: i64 = 60 * MINUTE;
-    const DAY: i64 = 24 * HOUR;
 
     if seconds < MINUTE {
         format!("{seconds}s")

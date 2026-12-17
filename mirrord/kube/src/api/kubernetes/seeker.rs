@@ -135,13 +135,12 @@ impl KubeResourceSeeker<'_> {
             pod.status
                 .as_ref()
                 .and_then(|status| status.conditions.as_ref())
-                .map(|conditions| {
+                .is_some_and(|conditions| {
                     // filter out pods without the Ready condition
                     conditions
                         .iter()
                         .any(|condition| condition.type_ == "Ready" && condition.status == "True")
                 })
-                .unwrap_or(false)
         }
 
         fn create_pod_container_map(pod: Pod) -> Option<(String, Vec<String>)> {
@@ -190,8 +189,7 @@ impl KubeResourceSeeker<'_> {
             deployment
                 .status
                 .as_ref()
-                .map(|status| status.available_replicas >= Some(1))
-                .unwrap_or(false)
+                .is_some_and(|status| status.available_replicas >= Some(1))
         }
 
         self.list_all_namespaced::<Deployment>(None, None)

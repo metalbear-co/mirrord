@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use http::StatusCode;
+use itertools::Either;
 use kube::Api;
 use mirrord_analytics::NullReporter;
 use mirrord_config::{LayerConfig, config::ConfigContext};
@@ -119,15 +120,15 @@ impl SessionCommandHandler {
             SessionCommand::Stop { id: Some(id), .. } => session_api
                 .delete(&format!("{id}"), &Default::default())
                 .await
-                .map(|either| either.right()),
+                .map(Either::right),
             SessionCommand::Stop { id: None, .. } | SessionCommand::KillAll => session_api
                 .delete_collection(&Default::default(), &Default::default())
                 .await
-                .map(|either| either.right()),
+                .map(Either::right),
             SessionCommand::RetainActive => session_api
                 .delete("inactive", &Default::default())
                 .await
-                .map(|either| either.right()),
+                .map(Either::right),
         }
         .map_err(|kube_fail| match kube_fail {
             // The random `reason` we get when the operator returns from a "missing route".

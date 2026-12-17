@@ -77,8 +77,7 @@ fn is_chrome_installed() -> bool {
     resolve_command("open")
         .args(["-Ra", "Google Chrome"])
         .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+        .is_ok_and(|status| status.success())
 }
 
 #[cfg(target_os = "linux")]
@@ -86,8 +85,7 @@ fn is_chrome_installed() -> bool {
     resolve_command("which")
         .arg("google-chrome")
         .output()
-        .map(|output| output.status.success())
-        .unwrap_or(false)
+        .is_ok_and(|output| output.status.success())
 }
 
 #[derive(Serialize)]

@@ -161,16 +161,23 @@ impl DebuggerType {
             Self::DebugPy => {
                 let is_python = args
                     .first()
-                    .map(String::as_str)
-                    .unwrap_or_default()
+                    .map_or_default(String::as_str)
                     .rsplit('/')
                     .next()
                     .unwrap_or_default()
                     .starts_with("py");
-                let runs_debugpy = if args.get(1).map(String::as_str).unwrap_or_default().starts_with("-X") {
-                    args.get(3).map(String::as_str).unwrap_or_default().ends_with("debugpy") // newer args layout
+                let runs_debugpy = if args
+                    .get(1)
+                    .map_or_default(String::as_str)
+                    .starts_with("-X")
+                {
+                    args.get(3)
+                        .map_or_default(String::as_str)
+                        .ends_with("debugpy") // newer args layout
                 } else {
-                    args.get(1).map(String::as_str).unwrap_or_default().ends_with("debugpy") // older args layout
+                    args.get(1)
+                        .map_or_default(String::as_str)
+                        .ends_with("debugpy") // older args layout
                 };
 
                 if is_python && runs_debugpy {
@@ -187,8 +194,7 @@ impl DebuggerType {
             Self::PyDevD => {
                 let is_python = args
                     .first()
-                    .map(String::as_str)
-                    .unwrap_or_default()
+                    .map_or_default(String::as_str)
                     .rsplit('/')
                     .next()
                     .unwrap_or_default()
@@ -222,8 +228,14 @@ impl DebuggerType {
                 .collect::<Vec<_>>()
             }
             Self::ReSharper => {
-                let is_dotnet = args.first().map(String::as_str).unwrap_or_default().ends_with("dotnet");
-                let runs_debugger = args.get(2).map(String::as_str).unwrap_or_default().contains("Debugger");
+                let is_dotnet = args
+                    .first()
+                    .map_or_default(String::as_str)
+                    .ends_with("dotnet");
+                let runs_debugger = args
+                    .get(2)
+                    .map_or_default(String::as_str)
+                    .contains("Debugger");
 
                 if is_dotnet && runs_debugger {
                     args.iter()
@@ -524,7 +536,10 @@ impl FromStr for DebuggerPorts {
 
         let result = match vec.len() {
             0 => Self::None,
-            1 => vec.into_iter().next().unwrap(),
+            1 => vec
+                .into_iter()
+                .next()
+                .expect("vec.len() == 1 guarantees an element"),
             _ => Self::Combination(vec),
         };
 
@@ -575,7 +590,7 @@ impl DebuggerPorts {
                             error,
                             "Failed to decode debugger type from {} env variable",
                             MIRRORD_DETECT_DEBUGGER_PORT_ENV,
-                        )
+                        );
                     })
                     .ok()
             }) {
@@ -686,7 +701,7 @@ mod test {
                 )
                 .0,
             vec![57141],
-        )
+        );
     }
 
     #[test]
@@ -705,7 +720,7 @@ mod test {
                 )
                 .0,
             vec![32845],
-        )
+        );
     }
 
     /// PyCharm 2026.1 passes `-X pycache_prefix=...` before the script, so the argument
@@ -734,7 +749,7 @@ mod test {
                 )
                 .0,
             vec![33181],
-        )
+        );
     }
 
     #[test]
@@ -753,7 +768,7 @@ mod test {
                 )
                 .0,
             vec![40905]
-        )
+        );
     }
 
     #[rstest]
@@ -783,7 +798,7 @@ mod test {
                 )
                 .0,
             vec![54898]
-        )
+        );
     }
 
     #[rstest]
@@ -930,7 +945,7 @@ mod test {
                 )
                 .0,
             ports
-        )
+        );
     }
 
     #[rstest]

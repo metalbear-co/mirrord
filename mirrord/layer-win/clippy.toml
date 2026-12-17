@@ -4,6 +4,8 @@
 # Use `mirrord_layer_lib::logging::report_to_stderr` for stderr, and the `OsThreadId` event format
 # for thread ids. A call site that can only run on a Rust-spawned thread carries
 # `#[allow(clippy::disallowed_methods)]` with the reason.
+allow-indexing-slicing-in-tests = true
+allow-unwrap-in-tests = true
 disallowed-macros = [
     { path = "std::println", reason = "locks stdout, which claims the thread handle slot. See layer-lib::logging." },
     { path = "std::print", reason = "locks stdout, which claims the thread handle slot. See layer-lib::logging." },

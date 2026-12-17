@@ -66,7 +66,7 @@ impl PingPong {
         } else if self.awaiting > 0 {
             self.recv_timeout
                 .as_mut()
-                .reset(Instant::now() + self.interval.period())
+                .reset(Instant::now() + self.interval.period());
         };
 
         Ok(())

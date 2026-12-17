@@ -195,10 +195,7 @@ mod test {
     #[test]
     fn san_order_does_not_matter() {
         let make = |names: &[&str]| {
-            let names = names
-                .iter()
-                .map(|name| name.to_string())
-                .collect::<Vec<_>>();
+            let names = names.iter().map(ToString::to_string).collect::<Vec<_>>();
             let cert = CertificateParams::new(names)
                 .unwrap()
                 .self_signed(&KeyPair::generate().unwrap())

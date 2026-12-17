@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+#![allow(dead_code, reason = "shared by cfg(test) e2e tests")]
 use cluster_resource::*;
 use k8s_openapi::api::{
     apps::v1::{Deployment, StatefulSet},
@@ -36,7 +36,7 @@ pub async fn basic_service(
     #[default(true)] randomize_name: bool,
     #[future] kube_client: KubeClient,
 ) -> KubeService {
-    internal_service(
+    Box::pin(internal_service(
         namespace,
         service_type,
         image,
@@ -48,7 +48,7 @@ pub async fn basic_service(
         None,
         false,
         TestWorkloadType::Deployment,
-    )
+    ))
     .await
 }
 
@@ -68,7 +68,7 @@ pub async fn service_with_env(
     kube_client: KubeClient,
     env: Value,
 ) -> KubeService {
-    internal_service(
+    Box::pin(internal_service(
         namespace,
         service_type,
         image,
@@ -80,11 +80,11 @@ pub async fn service_with_env(
         None,
         false,
         TestWorkloadType::Deployment,
-    )
+    ))
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "e2e service fixture helper")]
 pub async fn service_with_env_and_env_from(
     namespace: &str,
     service_type: &str,
@@ -96,7 +96,7 @@ pub async fn service_with_env_and_env_from(
     env_from: Option<Vec<EnvFromSource>>,
     config_maps: Option<Vec<ConfigMap>>,
 ) -> KubeService {
-    internal_service(
+    Box::pin(internal_service(
         namespace,
         service_type,
         image,
@@ -108,7 +108,7 @@ pub async fn service_with_env_and_env_from(
         config_maps,
         false,
         TestWorkloadType::Deployment,
-    )
+    ))
     .await
 }
 
@@ -210,7 +210,7 @@ async fn create_stateful_set(
 /// This behavior can be changed, see [`PRESERVE_FAILED_ENV_NAME`].
 /// * `randomize_name` - whether a random suffix should be added to the end of the resource names
 /// * `env` - `Value`, should be `Value::Array` of kubernetes container env var definitions.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "internal e2e service builder")]
 pub async fn internal_service(
     namespace: &str,
     service_type: &str,
@@ -549,7 +549,7 @@ pub async fn rollout_service(
     #[default(true)] randomize_name: bool,
     #[future] kube_client: KubeClient,
 ) -> KubeService {
-    internal_service(
+    Box::pin(internal_service(
         namespace,
         service_type,
         image,
@@ -561,7 +561,7 @@ pub async fn rollout_service(
         None,
         false,
         TestWorkloadType::ArgoRolloutWithWorkloadRef,
-    )
+    ))
     .await
 }
 
@@ -574,7 +574,7 @@ pub async fn stateful_set_service(
     #[default(true)] randomize_name: bool,
     #[future] kube_client: KubeClient,
 ) -> KubeService {
-    internal_service(
+    Box::pin(internal_service(
         namespace,
         service_type,
         image,
@@ -586,6 +586,6 @@ pub async fn stateful_set_service(
         None,
         false,
         TestWorkloadType::StatefulSet,
-    )
+    ))
     .await
 }

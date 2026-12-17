@@ -75,8 +75,8 @@ impl Drop for ResolveFileGuard {
         let ResolveFileGuard { path } = self;
 
         if let Err(error) = fs::remove_file(&path) {
-            tracing::warn!(path = %path.display(), %error, "unable to remove ResolveFileGuard")
-        };
+            tracing::warn!(path = %path.display(), %error, "unable to remove ResolveFileGuard");
+        }
     }
 }
 

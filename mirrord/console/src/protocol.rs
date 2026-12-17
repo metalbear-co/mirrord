@@ -28,9 +28,7 @@ impl Hello {
                     .filter(|(name, _)| name != MIRRORD_CI_API_KEY)
                     .map(|(name, value)| format!("{name}={value}"))
                     .collect(),
-                cwd: env::current_dir()
-                    .map(|p| p.to_str().map(String::from))
-                    .unwrap_or(None),
+                cwd: env::current_dir().map_or(None, |p| p.to_str().map(String::from)),
                 id: process::id().into(),
             },
         }
@@ -95,8 +93,8 @@ impl<'a> From<&'a log::Record<'_>> for Record {
                 target: record.target().to_owned(),
             },
             message: record.args().to_string(),
-            module_path: record.module_path().map(|s| s.to_owned()),
-            file: record.file().map(|s| s.to_owned()),
+            module_path: record.module_path().map(ToOwned::to_owned),
+            file: record.file().map(ToOwned::to_owned),
             line: record.line(),
         }
     }

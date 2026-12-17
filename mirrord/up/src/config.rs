@@ -98,10 +98,9 @@ impl ServiceMode {
     }
 }
 
-#[allow(clippy::from_over_into)]
-impl Into<IncomingMode> for ServiceMode {
-    fn into(self) -> IncomingMode {
-        match self {
+impl From<ServiceMode> for IncomingMode {
+    fn from(mode: ServiceMode) -> Self {
+        match mode {
             ServiceMode::Split | ServiceMode::Replace => IncomingMode::Steal,
             ServiceMode::Mirror => IncomingMode::Mirror,
         }
@@ -1085,7 +1084,10 @@ impl ServiceConfig {
     /// `split` mode whatever the service's `default_mode`.
     ///
     /// Also returns why the service's `migrations` are ignored, when they are.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal assembly helper taking independent resolution inputs"
+    )]
     fn assemble(
         mut self,
         service_name: &Arc<str>,
@@ -1156,10 +1158,9 @@ impl ServiceConfig {
             Some(DbBranching::Schema) => Some(copy(BranchCopyMode::Schema)),
             Some(DbBranching::All) => Some(copy(BranchCopyMode::All)),
             Some(DbBranching::Inherit) => Some(SplitConfigRequest::Entries(all())),
-            Some(DbBranching::Off) => None,
             // Without the line, modes that share traffic with the original service branch.
             None if shares_traffic && single_workload => Some(SplitConfigRequest::Entries(all())),
-            None => None,
+            Some(DbBranching::Off) | None => None,
         };
         let patch_sets_db_branches = self
             .config_patch
@@ -1630,7 +1631,7 @@ pub(crate) fn validate_targets(cfgs: &[SubprocessCfg]) -> Result<(), Vec<TargetV
             unsupported.push(UnsupportedTarget {
                 service: cfg.service_name.clone(),
                 target_type,
-            })
+            });
         }
 
         // `TargetType::compatible_with` never accepts serverless, since it also decides the
@@ -1905,10 +1906,10 @@ impl UpConfig {
             for error in validation_errors {
                 match error {
                     TargetValidationError::IncompatibleTargets(targets) => {
-                        errors.extend(targets.into_iter().map(ServiceError::IncompatibleTarget))
+                        errors.extend(targets.into_iter().map(ServiceError::IncompatibleTarget));
                     }
                     TargetValidationError::UnsupportedTargetTypes(targets) => {
-                        errors.extend(targets.into_iter().map(ServiceError::UnsupportedTarget))
+                        errors.extend(targets.into_iter().map(ServiceError::UnsupportedTarget));
                     }
                 }
             }
@@ -2044,7 +2045,7 @@ impl UpConfig {
     fn service_names(&self) -> Vec<String> {
         self.services
             .keys()
-            .map(|name| name.to_string())
+            .map(ToString::to_string)
             .sorted()
             .collect()
     }
@@ -2083,7 +2084,7 @@ impl UpConfig {
                     available: self
                         .services
                         .keys()
-                        .map(|name| name.to_string())
+                        .map(ToString::to_string)
                         .sorted()
                         .collect(),
                 });
@@ -2114,16 +2115,12 @@ impl UpConfig {
             else {
                 continue;
             };
-            if let [service] = services.as_slice() {
-                from_env.insert((*service).clone(), image);
+            if let &[service] = services.as_slice() {
+                from_env.insert(service.clone(), image);
             } else {
                 return Err(PreviewImageError::AmbiguousEnv {
                     env,
-                    services: services
-                        .iter()
-                        .map(|name| name.to_string())
-                        .sorted()
-                        .collect(),
+                    services: services.iter().map(ToString::to_string).sorted().collect(),
                 });
             }
         }
@@ -2315,8 +2312,7 @@ pub struct BuiltinModeName(pub Arc<str>);
     "unknown mode `{name}`{}",
     suggestion
         .as_ref()
-        .map(|closest| format!("; did you mean `{closest}`?"))
-        .unwrap_or_default()
+        .map_or_default(|closest| format!("; did you mean `{closest}`?"))
 )]
 #[diagnostic(help("Known modes: {}", known.join(", ")))]
 pub struct UnknownMode {
@@ -2665,7 +2661,6 @@ impl CollectAnalytics for &UpConfig {
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
 mod tests {
     use std::{collections::HashSet, str::FromStr};
 
@@ -4226,7 +4221,7 @@ mod tests {
     }
 
     fn service_names(config: &UpConfig) -> HashSet<String> {
-        config.services.keys().map(|k| k.to_string()).collect()
+        config.services.keys().map(ToString::to_string).collect()
     }
 
     #[test]

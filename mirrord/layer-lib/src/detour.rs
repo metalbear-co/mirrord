@@ -170,7 +170,9 @@ impl<T> Deref for HookFn<T> {
     type Target = T;
 
     fn deref(&self) -> &Self::Target {
-        self.0.get().unwrap()
+        self.0
+            .get()
+            .expect("HookFn must be initialized before dereferencing")
     }
 }
 

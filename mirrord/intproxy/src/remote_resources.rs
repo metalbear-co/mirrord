@@ -130,7 +130,7 @@ where
     /// Should be used for when the remote is lost and there is a need to restart.
     #[tracing::instrument(level = Level::TRACE, skip(self))]
     pub(crate) fn drain(&mut self) -> impl '_ + Iterator<Item = (LayerId, Vec<T>)> {
-        let ids: Vec<_> = self.by_layer.keys().cloned().collect();
+        let ids: Vec<_> = self.by_layer.keys().copied().collect();
 
         ids.into_iter()
             .map(|id| (id, self.remove_all(id).collect()))

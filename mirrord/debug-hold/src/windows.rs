@@ -121,8 +121,10 @@ mod tests {
     #[test]
     fn a_program_that_exits_ends_the_hold() {
         let gate = Gate::create(std::process::id()).expect("create the gate");
-        // Named with its extension, so there is no shim to resolve.
-        #[allow(clippy::disallowed_methods)]
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "named with its extension, so there is no shim to resolve"
+        )]
         let mut program = Command::new("cmd.exe")
             .args(["/c", "exit 3"])
             .stdout(Stdio::null())

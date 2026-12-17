@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+#![allow(dead_code, reason = "shared by cfg(test) e2e tests")]
 
 use std::{ops::Not, time::Duration};
 

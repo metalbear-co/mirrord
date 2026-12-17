@@ -1,4 +1,4 @@
-#![allow(non_camel_case_types)]
+#![allow(non_camel_case_types, reason = "matches Apple C dnsinfo struct names")]
 
 use crate::error::HookError;
 

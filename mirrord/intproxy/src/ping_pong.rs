@@ -93,11 +93,10 @@ impl BackgroundTask for PingPong {
 
                     if self.awaiting_pongs > 0 && !other_messages_in_last_period {
                         break Err(PingPongError::PongTimeout);
-                    } else {
-                        tracing::debug!("Sending ping to the agent");
-                        message_bus.send_agent(ClientMessage::Ping).await;
-                        self.awaiting_pongs += 1;
                     }
+                    tracing::debug!("Sending ping to the agent");
+                    message_bus.send_agent(ClientMessage::Ping).await;
+                    self.awaiting_pongs += 1;
                 },
 
                 msg = message_bus.recv() => match (msg, self.awaiting_pongs) {

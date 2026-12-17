@@ -1,4 +1,7 @@
-#![cfg_attr(windows, allow(unused))]
+#![cfg_attr(
+    windows,
+    allow(unused, reason = "mirrord ci is not supported on Windows")
+)]
 use std::{
     collections::{HashMap, HashSet},
     env::{self, temp_dir},
@@ -288,6 +291,7 @@ impl MirrordCiStore {
 
     /// `mirrord ci` doesn't run on Windows, so nothing deletes the lock file there.
     #[cfg(target_os = "windows")]
+    #[expect(clippy::unused_async, reason = "matches async signature on Unix")]
     async fn holds_current_lock_file(
         _session_dir: &Path,
         _lock_file: &fs::File,
@@ -599,7 +603,7 @@ impl MirrordCi {
     async fn create_run_output_dir<P: Progress>(
         progress: &P,
         binary_path: &Path,
-        CiConfig { output_dir, .. }: &CiConfig,
+        CiConfig { output_dir }: &CiConfig,
     ) -> CiResult<PathBuf> {
         let binary = binary_path
             .file_name()
@@ -745,8 +749,7 @@ impl MirrordCi {
 
         let child_pid = child
             .id()
-            .map(|pid| pid.to_string())
-            .unwrap_or("unknown".to_owned());
+            .map_or_else(|| "unknown".to_owned(), |pid| pid.to_string());
 
         if self.ci_common_args.foreground {
             progress.info(&format!("waiting for child with pid {child_pid}"));
@@ -780,7 +783,10 @@ impl MirrordCi {
     }
 
     #[cfg(not(target_os = "windows"))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "CI container setup passes individual proxy and sidecar metadata"
+    )]
     #[tracing::instrument(level = Level::TRACE, skip(progress), err)]
     pub(super) async fn prepare_container_command<P: Progress>(
         self,
@@ -840,8 +846,7 @@ impl MirrordCi {
 
         let child_pid = child
             .id()
-            .map(|pid| pid.to_string())
-            .unwrap_or("unknown".to_owned());
+            .map_or_else(|| "unknown".to_owned(), |pid| pid.to_string());
 
         if self.ci_common_args.foreground {
             progress.info(&format!("waiting for child with pid {child_pid}"));
@@ -883,6 +888,10 @@ impl MirrordCi {
     }
 
     #[cfg(target_os = "windows")]
+    #[expect(
+        clippy::unimplemented,
+        reason = "mirrord ci is not supported on Windows"
+    )]
     pub(super) async fn prepare_command<P: Progress>(
         self,
         progress: &mut P,
@@ -1019,7 +1028,7 @@ mod tests {
         );
 
         MirrordCiStore::update(session_dir, LOCK_TIMEOUT, |store| {
-            store.intproxy_pids.clear()
+            store.intproxy_pids.clear();
         })
         .await
         .unwrap();
@@ -1099,7 +1108,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             MirrordCiStore::update(session_dir, Duration::from_millis(100), |store| {
-                *store = MirrordCiStore::default()
+                *store = MirrordCiStore::default();
             })
             .await,
             Err(CiError::SessionLocked { .. })
@@ -1156,8 +1165,14 @@ mod tests {
         timeout(Duration::from_secs(5), async {
             loop {
                 let mut open = 0;
-                let mut descriptors = tokio::fs::read_dir("/proc/self/fd").await.unwrap();
-                while let Some(descriptor) = descriptors.next_entry().await.unwrap() {
+                let mut descriptors = tokio::fs::read_dir("/proc/self/fd")
+                    .await
+                    .expect("reading /proc/self/fd should succeed on Linux");
+                while let Some(descriptor) = descriptors
+                    .next_entry()
+                    .await
+                    .expect("iterating /proc/self/fd entries should succeed")
+                {
                     // Descriptors close while the directory is read, so a failed read is skipped.
                     if tokio::fs::read_link(descriptor.path())
                         .await

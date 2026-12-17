@@ -19,7 +19,7 @@ pub fn create_vpn_socket(
         config.ensure_root_privileges(true);
     });
 
-    let dev = tun::create_as_async(&config).unwrap();
+    let dev = tun::create_as_async(&config).expect("failed to create TUN device");
 
     dev.into_framed().with(|mut packet: Vec<u8>| {
         patch_packet_checksum(&mut packet);

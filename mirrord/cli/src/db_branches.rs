@@ -83,8 +83,7 @@ impl From<BranchDatabase> for BranchInfo {
                 .dialect()
                 .as_ref()
                 .map(DialectConfig::discriminant)
-                .map(From::from)
-                .unwrap_or("unknown")
+                .map_or("unknown", From::from)
                 .to_owned(),
             phase: status.as_ref().map(|s| s.phase.to_string()),
             ttl: spec.ttl_secs,
@@ -248,9 +247,8 @@ async fn connections_command(format: DbBranchesConnectionsFormat) -> CliResult<(
             continue;
         }
 
-        let contents = match tokio::fs::read(&path).await {
-            Ok(c) => c,
-            Err(_) => continue,
+        let Ok(contents) = tokio::fs::read(&path).await else {
+            continue;
         };
         let session: PortforwardSession = match serde_json::from_slice(&contents) {
             Ok(s) => s,
@@ -269,7 +267,7 @@ async fn connections_command(format: DbBranchesConnectionsFormat) -> CliResult<(
 
     match format {
         DbBranchesConnectionsFormat::Pretty if connections.is_empty() => {
-            print_no_active_portforwards(format)
+            print_no_active_portforwards(format);
         }
         DbBranchesConnectionsFormat::Pretty => build_connections_table(connections).printstd(),
         DbBranchesConnectionsFormat::Json => println!("{}", serde_json::to_string(&connections)?),
@@ -378,7 +376,7 @@ async fn collect_per_dialect_branches<P: Progress>(
 }
 
 async fn status_command(args: &DbBranchesArgs, names: &[String]) -> CliResult<()> {
-    let names: HashSet<_> = names.iter().map(|s| s.as_str()).collect();
+    let names: HashSet<_> = names.iter().map(String::as_str).collect();
 
     let mut progress = ProgressTracker::from_env("DB Branches Status");
     let mut status_progress = progress.subtask("fetching branches");

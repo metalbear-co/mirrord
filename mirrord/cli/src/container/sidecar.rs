@@ -382,8 +382,7 @@ impl IntproxySidecar {
 
         while let Some(result) = stderr.next_line().now_or_never() {
             match result {
-                Err(..) => break,
-                Ok(None) => break,
+                Err(..) | Ok(None) => break,
                 Ok(Some(line)) => buf.push(line),
             }
         }

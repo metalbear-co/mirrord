@@ -1,8 +1,20 @@
 #![cfg(target_os = "windows")]
-#![allow(static_mut_refs)]
-#![allow(non_snake_case)]
-#![allow(non_upper_case_globals)]
-#![allow(clippy::too_many_arguments)]
+#![allow(
+    static_mut_refs,
+    reason = "DETOUR_GUARD is a process-global hook guard accessed under the DllMain loader lock"
+)]
+#![allow(
+    non_snake_case,
+    reason = "Win32 and NT API hooks mirror Windows parameter and function naming"
+)]
+#![allow(
+    non_upper_case_globals,
+    reason = "Win32 constants and bindings use Windows naming conventions"
+)]
+#![allow(
+    clippy::too_many_arguments,
+    reason = "Win32 and NT API hook signatures are fixed by Windows"
+)]
 
 #[cfg(test)]
 mod tests;
@@ -163,7 +175,7 @@ fn initialize_layer_sync() -> Result<Option<ChildInitEvent>, Box<dyn Error>> {
             tracing::warn!(
                 %error,
                 "no parent is waiting for this layer, so it reports no readiness"
-            )
+            );
         })
         .ok();
 

@@ -152,8 +152,7 @@ where
                                     agent_status
                                         .last_state
                                         .as_ref()
-                                        .and_then(|state| state.terminated.as_ref())
-                                        .map(|terminated| {
+                                        .and_then(|state| state.terminated.as_ref()).map_or_else(|| "<reason not found>".to_owned(), |terminated| {
                                             format!(
                                                 "agent container failed with exit code {} ({}): {}",
                                                 terminated.exit_code,
@@ -161,7 +160,6 @@ where
                                                 terminated.message.as_deref().unwrap_or("<unknown message>"),
                                             )
                                         })
-                                        .unwrap_or_else(|| "<reason not found>".to_owned())
                                 };
                                 pod_progress.failure(Some(&message));
                                 return Err(KubeApiError::AgentPodStartError(message));
@@ -282,19 +280,14 @@ where
 
         let mut pod = self.inner.as_update();
 
-        let mut labels = config
-            .labels
-            .clone()
-            .map(BTreeMap::from_iter)
-            .unwrap_or_default();
+        let mut labels = config.labels.clone().map_or_default(BTreeMap::from_iter);
 
         labels.insert("app".into(), "mirrord".into());
 
         let mut annotations = config
             .annotations
             .clone()
-            .map(BTreeMap::from_iter)
-            .unwrap_or_default();
+            .map_or_default(BTreeMap::from_iter);
 
         if config.disable_mesh_sidecar_injection {
             labels.insert("kuma.io/sidecar-injection".into(), "disabled".into());

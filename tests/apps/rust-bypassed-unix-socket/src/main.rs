@@ -30,7 +30,7 @@ async fn client(socket_path: String) {
     stream.write_all(buf).await.unwrap();
     let mut answer_buf = [0u8; 16];
     stream.read_exact(&mut answer_buf).await.unwrap();
-    assert_eq!(&answer_buf, buf)
+    assert_eq!(&answer_buf, buf);
 }
 
 #[cfg(unix)]

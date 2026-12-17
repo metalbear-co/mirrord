@@ -11,7 +11,6 @@ use object::{BigEndian, U32, U64, bytes_of, macho};
 use crate::error::{AppleCodesignError, Result};
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
 mod tests;
 
 /// Page alignment shift for slices in a universal binary (`2^14 = 16 KiB`, valid for both

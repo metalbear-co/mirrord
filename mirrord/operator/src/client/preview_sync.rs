@@ -5,7 +5,7 @@
 use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File, FileType, Permissions},
+    fs::{self, DirEntry, File, FileType, Permissions},
     io,
     ops::Not,
     path::{Path, PathBuf},
@@ -760,9 +760,9 @@ fn visit(
     }
 
     let mut children = fs::read_dir(&directory)
-        .and_then(|children| children.collect::<io::Result<Vec<_>>>())
+        .and_then(Iterator::collect::<io::Result<Vec<_>>>)
         .map_err(at(&directory))?;
-    children.sort_by_cached_key(|child| child.file_name());
+    children.sort_by_cached_key(DirEntry::file_name);
 
     // Decides on every child before it enters a subdirectory, which adds the subdirectory's
     // `.gitignore` to the rules.

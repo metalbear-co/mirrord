@@ -177,19 +177,16 @@ impl CollectAnalytics for &OutgoingConfig {
         analytics.add("ignore_localhost", self.ignore_localhost);
         analytics.add(
             "unix_streams",
-            self.unix_streams
-                .as_ref()
-                .map(|v| v.len())
-                .unwrap_or_default(),
+            self.unix_streams.as_ref().map_or_default(|v| v.len()),
         );
 
         if let Some(filter) = self.filter.as_ref() {
             match filter {
                 OutgoingFilterConfig::Remote(value) => {
-                    analytics.add("outgoing_filter_remote", value.len())
+                    analytics.add("outgoing_filter_remote", value.len());
                 }
                 OutgoingFilterConfig::Local(value) => {
-                    analytics.add("outgoing_filter_local", value.len())
+                    analytics.add("outgoing_filter_local", value.len());
                 }
             }
         }
@@ -200,8 +197,9 @@ impl OutgoingConfig {
     pub fn verify(&self, _: &mut ConfigContext) -> Result<(), ConfigError> {
         let filters = match self.filter.as_ref() {
             None => return Ok(()),
-            Some(OutgoingFilterConfig::Local(filters)) => filters.deref(),
-            Some(OutgoingFilterConfig::Remote(filters)) => filters.deref(),
+            Some(OutgoingFilterConfig::Local(filters) | OutgoingFilterConfig::Remote(filters)) => {
+                filters.deref()
+            }
         };
 
         for filter in filters {
@@ -211,7 +209,7 @@ impl OutgoingConfig {
 
             return Err(ConfigError::InvalidValue {
                 name: "feature.network.outgoing.filter".into(),
-                provided: filter.to_string(),
+                provided: filter.clone(),
                 error: Box::new(error),
             });
         }

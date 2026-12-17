@@ -86,16 +86,16 @@ impl VpnAgent {
     }
 
     pub async fn open_socket(&self) {
-        self.send(ClientMessage::Vpn(ClientVpn::OpenSocket)).await
+        self.send(ClientMessage::Vpn(ClientVpn::OpenSocket)).await;
     }
 
     pub async fn send_packet(&self, packet: Vec<u8>) {
         self.send(ClientMessage::Vpn(ClientVpn::Packet(packet.into())))
-            .await
+            .await;
     }
 
     pub async fn send(&self, request: ClientMessage) {
-        self.connection.send(request).await
+        self.connection.send(request).await;
     }
 
     pub async fn send_and_get_response<T>(
@@ -122,13 +122,13 @@ impl Stream for VpnAgent {
             Some(DaemonMessage::LogMessage(message)) => {
                 match message.level {
                     LogLevel::Error => {
-                        tracing::error!(message = %message.message, "agent sent error message")
+                        tracing::error!(message = %message.message, "agent sent error message");
                     }
                     LogLevel::Warn => {
-                        tracing::warn!(message = %message.message, "agent sent warn message")
+                        tracing::warn!(message = %message.message, "agent sent warn message");
                     }
                     LogLevel::Info => {
-                        tracing::info!(message = %message.message, "agent sent info message")
+                        tracing::info!(message = %message.message, "agent sent info message");
                     }
                 }
 

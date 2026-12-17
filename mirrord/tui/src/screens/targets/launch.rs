@@ -1,6 +1,7 @@
 //! Runs `mirrord up` as a child process and streams its output into a pane.
 
 use std::{
+    env,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, RwLock},
@@ -67,7 +68,7 @@ fn conflict_session_id(line: &str) -> Option<String> {
     let (_, rest) = line.split_once("lock in session ")?;
     let id: String = rest
         .chars()
-        .take_while(|c| c.is_ascii_alphanumeric())
+        .take_while(char::is_ascii_alphanumeric)
         .collect();
     (!id.is_empty()).then_some(id)
 }
@@ -188,9 +189,8 @@ pub fn command_found(binary: &str, dir: &Path) -> bool {
             dir.join(path).is_file()
         };
     }
-    std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(binary).is_file()))
-        .unwrap_or(false)
+    env::var_os("PATH")
+        .is_some_and(|paths| env::split_paths(&paths).any(|dir| dir.join(binary).is_file()))
 }
 
 /// Finds the mirrord CLI binary, first hit wins:
@@ -203,9 +203,8 @@ fn mirrord_binary() -> anyhow::Result<PathBuf> {
         return Ok(PathBuf::from(binary));
     }
 
-    let path_dirs = std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
-        .unwrap_or_default();
+    let path_dirs =
+        env::var_os("PATH").map_or_default(|paths| env::split_paths(&paths).collect::<Vec<_>>());
     let well_known = [
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/usr/local/bin"),
@@ -270,7 +269,7 @@ impl Launch {
             let conflicts = conflicts.clone();
             tokio::spawn(async move {
                 let out = pump(stdout, logs.clone(), conflicts.clone(), context.clone());
-                let err = pump(stderr, logs.clone(), conflicts.clone(), context.clone());
+                let err = pump(stderr, logs, conflicts, context.clone());
                 let (_, _, waited) = tokio::join!(out, err, child.wait());
                 tracing::debug!(?waited, "mirrord up finished");
 
@@ -339,7 +338,7 @@ impl Launch {
 
     /// Handles a key; returns `true` when the pane is done and should close.
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
-        let lines = self.logs.read().map(|logs| logs.len()).unwrap_or(0);
+        let lines = self.logs.read().map_or(0, |logs| logs.len());
         match key.code {
             KeyCode::Char(keys::STOP) => self.stop(),
             KeyCode::Up | KeyCode::Char(keys::UP) => {

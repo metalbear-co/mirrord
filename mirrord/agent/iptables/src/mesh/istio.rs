@@ -79,8 +79,7 @@ impl AmbientRedirect {
         if self.ipt.chain_exists(ROUTE_LOCALNET_CHAIN)?.not() {
             let original = tokio::fs::read_to_string("/proc/sys/net/ipv4/conf/all/route_localnet")
                 .await
-                .map(|v| v.trim().to_owned())
-                .unwrap_or_else(|_| "0".to_owned());
+                .map_or_else(|_| "0".to_owned(), |v| v.trim().to_owned());
 
             match self.ipt.create_chain(ROUTE_LOCALNET_CHAIN) {
                 Ok(()) => {
@@ -137,11 +136,13 @@ impl AmbientRedirect {
                 rule.split_whitespace()
                     .find_map(|parts| parts.strip_prefix(ORIGINAL_PREFIX))
             })
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                warn!("route_localnet sentinel missing `original` rule; defaulting to 0");
-                "0".to_owned()
-            });
+            .map_or_else(
+                || {
+                    warn!("route_localnet sentinel missing `original` rule; defaulting to 0");
+                    "0".to_owned()
+                },
+                str::to_owned,
+            );
 
         tokio::fs::write(
             "/proc/sys/net/ipv4/conf/all/route_localnet",

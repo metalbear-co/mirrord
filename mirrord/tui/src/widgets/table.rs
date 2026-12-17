@@ -58,13 +58,12 @@ impl<T> Table<T> {
     }
 
     /// The current rows.
-    #[allow(unused, reason = "Nothing uses this yet.")]
+    #[expect(unused, reason = "Nothing uses this yet.")]
     pub fn rows(&self) -> &[T] {
         &self.rows
     }
 
     /// The selected row, if any.
-    #[allow(unused, reason = "Nothing uses this yet.")]
     pub fn selected(&self) -> Option<&T> {
         self.state.selected().and_then(|index| self.rows.get(index))
     }

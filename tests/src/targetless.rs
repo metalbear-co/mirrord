@@ -33,7 +33,7 @@ mod targetless_tests {
         let res = process.wait().await;
         assert!(res.success());
         let stdout = process.get_stdout().await;
-        assert!(stdout.contains(r#""apiVersion": "v1""#))
+        assert!(stdout.contains(r#""apiVersion": "v1""#));
     }
 
     /// Test spawning a targetless agent pod with a given priority class.

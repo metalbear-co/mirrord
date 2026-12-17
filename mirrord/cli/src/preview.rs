@@ -150,6 +150,7 @@ pub const PREVIEW_SESSION_KEY_LABEL: &str = "preview.mirrord.metalbear.co/key";
 /// Creates a new preview environment or updates an existing one by creating
 /// a `PreviewSession` resource that the operator will reconcile, then watches
 /// the status until `Ready` or failure.
+#[mirrord_macros::boxed_future]
 #[tracing::instrument(level = Level::TRACE, ret, skip_all)]
 async fn preview_start(
     common: &PreviewCommonArgs,
@@ -352,7 +353,8 @@ impl PreparedPreview {
     /// one it runs the target's image. `up_service` is the `mirrord preview up` service this
     /// config belongs to, which names the placeholder target of a preview without a target (see
     /// [`targetless_session_target`]).
-    #[allow(
+    #[mirrord_macros::boxed_future]
+    #[expect(
         clippy::too_many_arguments,
         reason = "The prepared session owns its reporter so branch refusals during startup can be attributed."
     )]
@@ -807,6 +809,7 @@ impl PreparedPreview {
     /// session with `sync` is ready, its sync has pushed the local code, and the preview pod is
     /// done with that push. With `watch_files`, also returns the sync's task, which
     /// keeps pushing the changes; without it, the sync stops once the session is ready.
+    #[mirrord_macros::boxed_future]
     async fn start(
         self,
         watch_files: bool,
@@ -841,16 +844,16 @@ impl PreparedPreview {
         let branch_db_names = if layer_config.feature.db_branches.is_empty() {
             BranchDbNames::default()
         } else {
-            let prepared = operator_api
-                .prepare_branch_dbs(&mut layer_config, None, &*progress)
-                .await
-                .and_then(|names| {
-                    require_preview_branch_features(
-                        &operator_api.operator().spec,
-                        layer_config.feature.db_branches.inline(),
-                    )?;
-                    Ok(names)
-                });
+            let prepared =
+                Box::pin(operator_api.prepare_branch_dbs(&mut layer_config, None, &*progress))
+                    .await
+                    .and_then(|names| {
+                        require_preview_branch_features(
+                            &operator_api.operator().spec,
+                            layer_config.feature.db_branches.inline(),
+                        )?;
+                        Ok(names)
+                    });
             match prepared {
                 Ok(names) => names,
                 Err(error) => {
@@ -1101,7 +1104,11 @@ struct Started {
 /// Emits periodic warnings while the start takes long, so that the user knows that the command
 /// hasn't hung. A session that doesn't start within `creation_timeout`, which for a session with
 /// `sync` counts only time without progress, fails, and when `created`, the CLI deletes it.
-#[allow(clippy::too_many_arguments)]
+#[mirrord_macros::boxed_future]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper threading preview start context and sync state"
+)]
 async fn wait_until_started(
     api: &Api<PreviewSession>,
     client: &Client,
@@ -1236,13 +1243,10 @@ async fn wait_until_started(
                 let logs = fetch_preview_logs_best_effort(client, session_namespace, session_name)
                     .await;
 
-                let (paused, not_ready) = activity
-                    .as_ref()
-                    .map(|activity| {
-                        let activity = activity.borrow();
-                        (activity.paused, activity.not_ready.clone())
-                    })
-                    .unwrap_or_default();
+                let (paused, not_ready) = activity.as_ref().map_or_default(|activity| {
+                    let activity = activity.borrow();
+                    (activity.paused, activity.not_ready.clone())
+                });
                 let error = if paused {
                     CliError::PreviewSyncPaused { logs }
                 } else if let Some(reason) = not_ready {
@@ -1766,7 +1770,7 @@ async fn preview_status(
     ]);
 
     for (key, sessions) in sessions_by_key {
-        for session in sessions.iter() {
+        for session in &sessions {
             let session_name = session.metadata.name.as_deref().unwrap_or("<unknown>");
 
             let status = match session.status.as_ref().map(|status| status.phase) {
@@ -1827,7 +1831,7 @@ async fn preview_status(
                 .namespace
                 .as_deref()
                 .and_then(|namespace| views.get(&(namespace.to_owned(), session_name.to_owned())))
-                .map(|view_status| {
+                .map_or_default(|view_status| {
                     let clusters = view_status
                         .clusters
                         .iter()
@@ -1836,29 +1840,23 @@ async fn preview_status(
                         })
                         .join(", ");
 
-                    let message = view_status
-                        .message
-                        .as_ref()
-                        .map(|message| {
-                            let label = match message.kind {
-                                PreviewMessageKind::Failure => "failure",
-                                PreviewMessageKind::Degraded => "degraded",
-                                PreviewMessageKind::Unknown => "unknown",
-                            };
-                            format!("{label}: {}", message.text)
-                        })
-                        .unwrap_or_default();
+                    let message = view_status.message.as_ref().map_or_default(|message| {
+                        let label = match message.kind {
+                            PreviewMessageKind::Failure => "failure",
+                            PreviewMessageKind::Degraded => "degraded",
+                            PreviewMessageKind::Unknown => "unknown",
+                        };
+                        format!("{label}: {}", message.text)
+                    });
 
                     (clusters, message)
-                })
-                .unwrap_or_default();
+                });
 
             let sync = session
                 .status
                 .as_ref()
                 .and_then(|status| status.sync.as_ref())
-                .map(describe_sync_status)
-                .unwrap_or_default();
+                .map_or_default(describe_sync_status);
 
             table.add_row(row![
                 key,
@@ -1909,8 +1907,7 @@ fn describe_sync_status(sync: &PreviewSyncStatus) -> String {
         (Some(synced_at), generation) => {
             let ago = Duration::try_from(Timestamp::now().duration_since(synced_at.0))
                 .map(|ago| humantime::format_duration(Duration::from_secs(ago.as_secs())))
-                .map(|ago| format!("{ago} ago"))
-                .unwrap_or_else(|_| "just now".to_owned());
+                .map_or_else(|_| "just now".to_owned(), |ago| format!("{ago} ago"));
             lines.push(match generation {
                 Some(generation) => format!("last sync {ago} (generation {generation})"),
                 None => format!("last sync {ago}"),
@@ -2780,8 +2777,7 @@ enum KeyMatcher<'a> {
 impl KeyMatcher<'_> {
     fn as_str(&self) -> &str {
         match self {
-            Self::Simple(key) => key,
-            Self::Glob(key) => key,
+            Self::Simple(key) | Self::Glob(key) => key,
             Self::Any => "<any>",
         }
     }
@@ -3096,7 +3092,7 @@ async fn fetch_preview_logs(
     Api::<PreviewEnv>::namespaced(client.clone(), namespace)
         .get_subresource("logs", session_name)
         .await
-        .map(|view: PreviewEnv| view.status.map(|status| status.logs).unwrap_or_default())
+        .map(|view: PreviewEnv| view.status.map_or_default(|status| status.logs))
 }
 
 /// Temporal queue ids `config` asks to mirror. Preview start has no queue split view, so `*`
@@ -3105,7 +3101,7 @@ fn temporal_mirror_requested(config: &SplitQueuesConfig) -> Vec<String> {
     config
         .of_kind(QueueKind::Temporal)
         .filter(|split| split.queue_mode == QueueMode::Mirror)
-        .map(|split| split.queue_id.to_owned())
+        .map(|split| split.queue_id.clone())
         .collect()
 }
 

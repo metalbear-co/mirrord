@@ -114,6 +114,11 @@ impl CloudSessionsResponse {
 }
 
 pub(super) async fn cloud_sessions() -> axum::Json<CloudSessionsResponse> {
+    // Built once and reused across polls, so they share one connection pool instead of a TLS
+    // handshake each. Everything it's built from is fixed for the process; the login token is
+    // read from the store on every request.
+    static TRANSPORT: OnceCell<DirectTransport> = OnceCell::const_new();
+
     let cloud_url = match StoredLogin::cloud_url() {
         Ok(url) => url,
         Err(error) => {
@@ -143,10 +148,6 @@ pub(super) async fn cloud_sessions() -> axum::Json<CloudSessionsResponse> {
     };
     let email = Some(login.email);
 
-    // Built once and reused across polls, so they share one connection pool instead of a TLS
-    // handshake each. Everything it's built from is fixed for the process; the login token is
-    // read from the store on every request.
-    static TRANSPORT: OnceCell<DirectTransport> = OnceCell::const_new();
     let sessions = async {
         TRANSPORT
             .get_or_try_init(|| async {

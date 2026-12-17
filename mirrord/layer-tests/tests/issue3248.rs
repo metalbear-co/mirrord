@@ -44,7 +44,8 @@ async fn skip_sip() {
 }
 
 fn sign_binary(path: &str) -> tempfile::NamedTempFile {
-    let signed_temp_file = tempfile::NamedTempFile::new().unwrap();
+    let signed_temp_file =
+        tempfile::NamedTempFile::new().expect("failed to create temp file for signed binary");
 
     let mut settings = mirrord_apple_codesign::SigningSettings::default();
     settings.set_code_signature_flags(
@@ -55,21 +56,24 @@ fn sign_binary(path: &str) -> tempfile::NamedTempFile {
         signed_temp_file
             .path()
             .file_name()
-            .unwrap()
+            .expect("temp file path should have a file name")
             .to_string_lossy(),
     );
-    settings.sign_path(path, signed_temp_file.path()).unwrap();
+    settings
+        .sign_path(path, signed_temp_file.path())
+        .expect("failed to sign binary");
 
     signed_temp_file
 }
 
 fn create_empty_script(interpreter: &str) -> tempfile::NamedTempFile {
-    let mut script = tempfile::NamedTempFile::new().unwrap();
+    let mut script =
+        tempfile::NamedTempFile::new().expect("failed to create temp file for test script");
     script
         .write_all(format!("#!{}\n", interpreter).as_bytes())
-        .unwrap();
+        .expect("failed to write test script");
     let permissions = std::fs::Permissions::from_mode(0o700);
-    std::fs::set_permissions(&script, permissions).unwrap();
+    std::fs::set_permissions(&script, permissions).expect("failed to set test script permissions");
     script
 }
 

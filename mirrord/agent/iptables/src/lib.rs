@@ -108,7 +108,6 @@ impl From<iptables::IPTables> for IPTablesWrapper {
     }
 }
 
-#[cfg_attr(test, allow(clippy::indexing_slicing))] // `mockall::automock` violates our clippy rules
 #[cfg_attr(test, mockall::automock)]
 impl IPTablesWrapper {
     pub fn with_table(&self, table_name: &'static str) -> Self {
@@ -234,7 +233,7 @@ impl SafeIpTables {
         };
 
         if flush_connections {
-            redirect = Redirects::FlushConnections(FlushConnections::create(Box::new(redirect))?)
+            redirect = Redirects::FlushConnections(FlushConnections::create(Box::new(redirect))?);
         }
 
         // Should be always the last composed redirect because it handles the order internally.
@@ -243,7 +242,7 @@ impl SafeIpTables {
                 ipt.clone(),
                 &chain_names.exclude_from_mesh,
                 Box::new(redirect),
-            )?)
+            )?);
         }
 
         redirect.mount_entrypoint().await?;
@@ -275,7 +274,7 @@ impl SafeIpTables {
         }))
     }
 
-    pub async fn load(
+    pub fn load(
         ipt: IPTablesBackend,
         chain_names: &ChainNames,
         flush_connections: bool,
@@ -304,7 +303,7 @@ impl SafeIpTables {
         };
 
         if flush_connections {
-            redirect = Redirects::FlushConnections(FlushConnections::load(Box::new(redirect))?)
+            redirect = Redirects::FlushConnections(FlushConnections::load(Box::new(redirect))?);
         }
 
         // Should be always the last composed redirect because it handles the order internally.
@@ -313,7 +312,7 @@ impl SafeIpTables {
                 ipt.clone(),
                 &chain_names.exclude_from_mesh,
                 Box::new(redirect),
-            )?)
+            )?);
         }
 
         Ok(Self {

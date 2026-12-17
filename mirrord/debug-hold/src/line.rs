@@ -275,7 +275,6 @@ fn write_line(f: &mut fmt::Formatter<'_>, prefix: &str, value: &impl Serialize) 
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
 mod tests {
     use rstest::rstest;
     use serde_json::Value;

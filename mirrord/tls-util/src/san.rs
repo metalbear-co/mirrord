@@ -40,33 +40,29 @@ impl HasSubjectAlternateNames for X509Certificate<'_> {
             .value
             .general_names
             .iter()
-            .filter_map(|general_name| {
-                match *general_name {
-            GeneralName::DNSName(name) => {
-                ServerName::try_from(name)
+            .filter_map(|general_name| match *general_name {
+                GeneralName::DNSName(name) => ServerName::try_from(name)
                     .inspect_err(|error| {
-                        tracing::warn!(%error, name, "SAN extension contains an invalid DNS name")
+                        tracing::warn!(%error, name, "SAN extension contains an invalid DNS name");
                     })
                     .ok()?
                     .to_owned()
-                    .into()
-            }
+                    .into(),
 
-            GeneralName::IPAddress(ip) => {
-                let addr = if let Ok(addr) = <[u8; 4]>::try_from(ip) {
-                    IpAddr::from(addr)
-                } else if let Ok(addr) = <[u8; 16]>::try_from(ip) {
-                    IpAddr::from(addr)
-                } else {
-                    tracing::error!(?ip, "SAN extension contains an invalid IP address");
-                    return None;
-                };
+                GeneralName::IPAddress(ip) => {
+                    let addr = if let Ok(addr) = <[u8; 4]>::try_from(ip) {
+                        IpAddr::from(addr)
+                    } else if let Ok(addr) = <[u8; 16]>::try_from(ip) {
+                        IpAddr::from(addr)
+                    } else {
+                        tracing::error!(?ip, "SAN extension contains an invalid IP address");
+                        return None;
+                    };
 
-                Some(ServerName::from(addr))
-            }
+                    Some(ServerName::from(addr))
+                }
 
-            _ => None,
-        }
+                _ => None,
             })
             .collect();
 

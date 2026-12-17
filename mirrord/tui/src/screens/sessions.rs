@@ -1,6 +1,6 @@
 use std::{
     ops::ControlFlow,
-    sync::{Arc, RwLock},
+    sync::{Arc, PoisonError, RwLock},
     time::Duration,
 };
 
@@ -53,7 +53,7 @@ impl SessionsScreen {
             let client = match &*context.client.borrow_and_update() {
                 Some(Ok(client)) => client.clone(),
                 Some(Err(_)) => {
-                    *update.write().unwrap() = Some(Err(()));
+                    *update.write().unwrap_or_else(PoisonError::into_inner) = Some(Err(()));
 
                     context.redraw.notify_one();
 
@@ -73,7 +73,7 @@ impl SessionsScreen {
 
             match api.list(&ListParams::default()).await {
                 Ok(sessions) => {
-                    *update.write().unwrap() = Some(Ok(sessions
+                    *update.write().unwrap_or_else(PoisonError::into_inner) = Some(Ok(sessions
                         .into_iter()
                         .map(|session| session.spec.session)
                         .filter(|session| !session.is_preview())
@@ -88,7 +88,7 @@ impl SessionsScreen {
                         "Failed to list sessions.",
                     );
 
-                    *update.write().unwrap() = Some(Err(()));
+                    *update.write().unwrap_or_else(PoisonError::into_inner) = Some(Err(()));
 
                     context.redraw.notify_one();
                 }
@@ -113,7 +113,12 @@ impl Screen for SessionsScreen {
     }
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) {
-        if let Some(result) = self.update.write().unwrap().take() {
+        if let Some(result) = self
+            .update
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
             self.loaded = true;
 
             match result {
@@ -133,7 +138,7 @@ impl Screen for SessionsScreen {
         frame.render_stateful_widget(page, area, &mut self.page_state);
 
         if self.loaded {
-            self.table.draw(frame, inner)
+            self.table.draw(frame, inner);
         } else {
             frame.render_widget(
                 Span::styled("Loading...", Style::default().gray()).into_centered_line(),
@@ -162,7 +167,7 @@ impl SessionRow {
     }
 
     /// The session shown in this row.
-    #[allow(unused, reason = "Nothing uses this yet.")]
+    #[expect(unused, reason = "Nothing uses this yet.")]
     pub fn session(&self) -> &Session {
         &self.session
     }

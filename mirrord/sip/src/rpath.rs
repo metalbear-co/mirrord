@@ -14,11 +14,10 @@ pub(crate) fn add_rpaths(path: &Path, rpath_entries: Vec<String>) -> Result<()> 
 
     // args are `-add_rpath RPATH` for each rpath entry, and the binary's path at the end.
     let args = iter::once(String::from("-add_rpath"))
-        .chain(
-            rpath_entries
-                .into_iter()
-                .intersperse(String::from("-add_rpath")),
-        )
+        .chain(Itertools::intersperse(
+            rpath_entries.into_iter(),
+            String::from("-add_rpath"),
+        ))
         .chain(iter::once(path_str));
 
     let output = Command::new("install_name_tool") // most forgettable tool name ever.

@@ -2,6 +2,8 @@
 //! kubeconfig: it looks the services' workloads up through the operator, never through a
 //! kubeconfig.
 
+#![expect(clippy::unwrap_used, reason = "integration test")]
+
 use std::{
     ops::Not,
     path::Path,

@@ -1,5 +1,6 @@
 #![cfg(target_family = "unix")]
 #![cfg(target_os = "linux")]
+#![expect(clippy::unwrap_used, reason = "test harness")]
 
 use core::assert_matches;
 use std::{io::Write, net::TcpListener, ops::Not, time::Duration};
