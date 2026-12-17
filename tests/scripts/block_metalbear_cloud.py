@@ -55,7 +55,7 @@ def main():
     patch = {"data": {"Corefile": BLOCK + corefile.stdout}}
     kubectl("patch", "configmap", "coredns", "--type", "merge", "--patch", json.dumps(patch))
     # The running pods would see the change only once the kubelet syncs the ConfigMap into them and
-    # CoreDNS's `reload` plugin checks it again, which can take a minute or more. New pods read it
+    # CoreDNS's `reload` plugin checks it again, which can take a while. New pods read it
     # when they start, so the block holds before the tests start.
     kubectl("rollout", "restart", "deployment", "coredns")
     kubectl("rollout", "status", "deployment", "coredns", f"--timeout={ROLLOUT_TIMEOUT}")
