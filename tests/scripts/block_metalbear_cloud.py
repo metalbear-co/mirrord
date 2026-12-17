@@ -3,8 +3,8 @@ that the `operator_install` tests install can't reach the MetalBear cloud.
 
 The tests install the released operator, which has `https://app.metalbear.com` compiled in as its
 cloud, with an API key that the cloud rejects. Each rejection logs a warning in production. Without
-DNS for the zone, the operator's key exchange, license fetch and
-telemetry fail on the lookup and never reach production.
+DNS for the zone, the operator's key exchange, license fetch and telemetry fail on the lookup and
+never reach production.
 
 On kind and minikube, `cluster_test` runs this program with the cluster's `KUBECONFIG` every time the
 target runs, also on a cluster that it already set up. So the program adds the block only when it is

@@ -80,14 +80,15 @@ try:
     socket.getaddrinfo(sys.argv[1], 443)
 except socket.gaierror as error:
     print(error, file=sys.stderr)
-    sys.exit(0 if error.errno == socket.EAI_NONAME else 2)
-sys.exit(3)
+    sys.exit(3 if error.errno == socket.EAI_NONAME else 2)
+sys.exit(4)
 "#;
 
-/// The exit codes of [`CLOUD_LOOKUP`].
-const LOOKUP_NO_SUCH_NAME: i32 = 0;
+/// The exit codes of [`CLOUD_LOOKUP`]. None is 0 or 1, which a container that exits without the
+/// lookup or a Python error give, so only the lookup itself can pass the check.
+const LOOKUP_NO_SUCH_NAME: i32 = 3;
 const LOOKUP_FAILED: i32 = 2;
-const LOOKUP_RESOLVED: i32 = 3;
+const LOOKUP_RESOLVED: i32 = 4;
 
 /// How long the pod of [`CLOUD_LOOKUP`] may take to finish, which covers pulling its image on a
 /// node that doesn't have it yet, and a resolver that waits for a DNS server that doesn't answer.
@@ -258,8 +259,10 @@ impl Drop for ResetOnFailure {
 async fn start_test(kube_client: KubeClient) -> (Client, ResetOnFailure) {
     let client = kube_client.get_client();
     assert_operators_from_tests(&client).await;
-    assert_cloud_unreachable(&kube_client).await;
+    // After `reset`, so that an operator an earlier run left behind, which may already be calling
+    // the cloud, is gone even when the check fails.
     reset(&client).await;
+    assert_cloud_unreachable(&kube_client).await;
 
     (client, ResetOnFailure(kube_client.get_config()))
 }
@@ -294,8 +297,8 @@ async fn assert_operators_from_tests(client: &Client) {
     }
 }
 
-/// Panics, before the test deletes or installs anything, unless a pod in the cluster gets "no
-/// such name" for [`CLOUD_HOST`].
+/// Panics, before the test installs anything, unless a pod in the cluster gets "no such name" for
+/// [`CLOUD_HOST`].
 ///
 /// The tests install the released operator, which exchanges its API key with the MetalBear cloud
 /// that it has compiled in. The cloud rejects the tests' key and logs a warning for it in
