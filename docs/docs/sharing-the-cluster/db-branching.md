@@ -335,7 +335,7 @@ Branch pods and claims count against the namespace's ResourceQuota like any othe
 
 If `creation_timeout_secs` runs out while a new branch waits, mirrord `3.295.0` or newer prints the quota's refusal with the timeout. Claims free up only when they are deleted, so a full claims quota fails the branch rather than waits. The clone claim of a [copy-on-write](#copy-on-write-branches) branch fails on any refusal.
 
-A quota created moments before the branch starts may first answer that its usage is not counted yet. A pod refused that way is tried again and passes. A claim refused that way fails the branch, and later runs stop on that failure until the branch is destroyed or its `ttl_secs` runs out.
+A quota created moments before the branch starts may first answer that its usage is not counted yet. The pod or claim refused that way is tried again and passes.
 
 The table does not cover the pods of Jobs that run in the branch's namespace. When the quota refuses one, nothing names the refusal on the branch:
 
