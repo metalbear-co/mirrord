@@ -333,7 +333,7 @@ Temporary group names follow the temporary topic name format (`mirrord-tmp-...`)
 
 ### Kafka Branching
 
-With Kafka branching, a session's Kafka traffic does not touch the cluster's Kafka at all. The operator runs a single-node Kafka broker for each session key, and points every session with that key at it, whatever its namespace. Topics keep their names on the branch broker. Messages produced in the session stay on the branch, so no workload outside the session sees them, and the deployed workload is never patched.
+With Kafka branching, a session's Kafka traffic does not touch the cluster's Kafka at all. The operator runs a single-node Kafka broker for each session key, and points every session with that key at it, whatever its namespace. Topics keep their names on the branch broker. Messages produced in the session stay on the branch, so no workload outside the session sees them unless you open the broker to clients outside the cluster, and the deployed workload is never patched.
 
 {% hint style="info" %}
 Kafka branching requires mirrord operator `3.222.0` or later, operator Helm chart `3.222.0`, and mirrord CLI `3.275.0` or later.
@@ -397,7 +397,7 @@ spec:
 
 The `groupId` of a queue with one topic can resolve to several group ids, and the operator sets the start offset of each (mirrord operator `3.231.0` or later, operator Helm chart `3.231.0`).
 
-Then enable it in the mirrord configuration of each session. The branch broker accepts plaintext connections without authentication from anywhere in the cluster, so if the application connects with SASL or TLS, override its security settings:
+Then enable it in the mirrord configuration of each session. The branch broker accepts plaintext connections without authentication from anywhere in the cluster, and from outside it when you set `externalListener`, so if the application connects with SASL or TLS, override its security settings:
 
 ```json
 {
@@ -472,18 +472,19 @@ The broker's default security context, `brokerPod.podSecurityContext` and `broke
 
 #### Reaching the broker from another cluster
 
-A client outside the cluster, for example an app in another cluster that reaches this one over a VPN, usually can't resolve the broker's in-cluster address. Set `externalListener` to give every new broker a second listener behind its own Service, `<branch name>-external`, in the operator's namespace, advertised at a host you pick:
+A client outside the cluster, for example an app in another cluster that reaches this one over a VPN, usually can't resolve the broker's in-cluster address. Set `externalListener` to give every new broker a second listener behind its own Service in the operator's namespace, advertised at a host you pick. A branch is named `mirrord-kafka-branch-` followed by 16 hex digits derived from the session key, and its Service adds `-external` to that name:
 
 ```yaml
 operator:
   kafkaBranchConfig:
     externalListener:
       # Port of the listener on the broker, on the Service, and in the advertised address
-      # (default: 9094).
+      # (default: 9094), from 1024 to 65535.
       port: 9094
       # Required. Host the broker advertises on this listener, without a port: a DNS name that
-      # resolves to the Service from where the clients run, or an IP address. `{name}` is
-      # replaced with the branch's name, which stays the same for a session key.
+      # resolves to the Service from where the clients run. It must hold `{name}`, which is
+      # replaced with the branch's name, so each branch has a host of its own. The name stays
+      # the same for a session key.
       advertisedHost: "{name}.kafka.example.internal"
       service:
         # `LoadBalancer` (default) or `ClusterIP`.
@@ -497,7 +498,7 @@ operator:
         loadBalancerSourceRanges: ["10.0.0.0/8"]
 ```
 
-The broker reads its listeners only when it starts, so a host that resolves to the Service from the start, such as the per-branch DNS name above, works best.
+The broker gets its advertised host when it starts, before the Service's load balancer has an address, so `advertisedHost` can't be that address. Use a name that points at it, such as the per-branch DNS name above, which external-dns publishes once the load balancer has its address.
 
 The operator doesn't hand this address to sessions. Point the client outside the cluster at the address in the branch's `status.externalBootstrapServers`, for example with `feature.env.override` in the mirrord configuration of a session in the other cluster. List it on the broker's cluster, as a user who can list the cluster-wide `mirrordclusterkafkabranches` resource:
 
@@ -505,7 +506,7 @@ The operator doesn't hand this address to sessions. Point the client outside the
 kubectl get mirrordclusterkafkabranches -o custom-columns=NAME:.metadata.name,KEY:.spec.sessionKey,EXTERNAL:.status.externalBootstrapServers
 ```
 
-The address is there once the branch is ready, and lasts as long as the branch. The operator deletes the branch and its broker once no mirrord session uses it. A client outside the cluster doesn't keep it alive. A later session with the same key gets a new broker under the same name, so with `{name}` in `advertisedHost` the address stays the same.
+The address is there while the branch is ready, and is empty while its broker starts or restarts. Kubernetes deletes the branch and its broker once no mirrord session uses it, and a client outside the cluster doesn't keep it alive. A later session with the same key gets a new broker under the same name, so with `{name}` in `advertisedHost` the address stays the same.
 
 Keep in mind:
 
@@ -514,8 +515,9 @@ Keep in mind:
 * The operator reads `externalListener` when it starts, so restart the operator after changing it. Changed `service` settings reach the Services of running brokers too.
 * A changed `port` or `advertisedHost` reaches only brokers started after the restart. A broker started before the operator had `externalListener` keeps only its in-cluster listener.
 * Removing `externalListener` and restarting the operator removes every branch's external Service.
-* An `externalListener` the operator can't use stops the operator once it becomes the leader, and its log names the setting to fix. Port 9092 or 9093 is one, and so is a `LoadBalancer` without `loadBalancerSourceRanges`.
-* When the API server refuses the external Service, for example a range without a mask, the branch fails with a message that quotes the refusal. Sessions that need the branch fail with that message once their wait for the broker ends.
+* An `externalListener` the operator can't use stops the operator once it becomes the leader, and its log names the setting to fix. That covers a port below 1024 or one the broker already uses (9092, 9093), a host without `{name}` or with a port, a `LoadBalancer` without `loadBalancerSourceRanges`, and ranges on a `ClusterIP` Service.
+* When the API server refuses the external Service, for example a range without a mask, the branch still serves sessions in its cluster and shows no external address. A Service from before the restart keeps its earlier settings.
+* The ready branch's `status.message` quotes the refusal, and the operator logs it once as a warning.
 
 {% hint style="info" %}
 `externalListener` requires operator and Helm chart `3.247.0` or later.
