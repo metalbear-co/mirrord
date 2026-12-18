@@ -1200,6 +1200,24 @@ pub enum NewOperatorFeature {
     /// the preview's pod runs on the Default cluster only.
     PreviewCodeSyncReplicas,
 
+    /// Share links through the operator.
+    ///
+    /// share-ingress sends each share-link request to the operator instead of the target's
+    /// Service. The operator injects it into the shared session as a stolen HTTP request, on the
+    /// intproxy's connection, which carries [`SHARE_SINK_HEADER`](crate::types::SHARE_SINK_HEADER).
+    /// The intproxy passes it to the application's listener in every incoming mode, so sessions
+    /// in `mirror` and `off` mode can be shared too, and visitors never reach the target.
+    ///
+    /// Clients that take requests this way say so with
+    /// [`LocalShareRequest::via_operator`](crate::share::LocalShareRequest::via_operator). The
+    /// operator refuses their link when the installed share-ingress is too old to send requests
+    /// to it, because visitors would otherwise reach the target.
+    ///
+    /// Without this feature, share-ingress sends the requests to the target's Service, where only
+    /// a session that steals them answers, so the CLI refuses to share a session in `mirror` or
+    /// `off` mode.
+    LocalShareViaOperator,
+
     /// This variant is what a client sees when the operator includes a feature the client is not
     /// yet aware of, because it was introduced in a version newer than the client's.
     #[schemars(skip)]
@@ -1214,7 +1232,7 @@ impl NewOperatorFeature {
     /// their display name.
     pub fn feature_config_key(self) -> Option<&'static str> {
         match self {
-            Self::LocalShare => Some("share"),
+            Self::LocalShare | Self::LocalShareViaOperator => Some("share"),
             Self::CopyTarget
             | Self::CopyTargetExcludeContainers
             | Self::CopyTargetFilterIsolation => Some("feature.copy_target"),
@@ -1310,6 +1328,7 @@ impl Display for NewOperatorFeature {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let name = match self {
             NewOperatorFeature::LocalShare => "share links",
+            NewOperatorFeature::LocalShareViaOperator => "share links through the operator",
             NewOperatorFeature::ProxyApi => "proxy API",
             NewOperatorFeature::CopyTarget => "copy target",
             NewOperatorFeature::CopyTargetExcludeContainers => "copy target excluded containers",
@@ -1483,7 +1502,7 @@ impl NewOperatorFeature {
     /// cluster list and default cluster, so a lone `multiCluster.enabled` fails startup).
     pub fn helm_values(&self) -> &'static [&'static str] {
         match self {
-            NewOperatorFeature::LocalShare => &[],
+            NewOperatorFeature::LocalShare | NewOperatorFeature::LocalShareViaOperator => &[],
             NewOperatorFeature::PreviewEnv
             | NewOperatorFeature::PreviewTlsDelivery
             | NewOperatorFeature::PreviewAutoscale

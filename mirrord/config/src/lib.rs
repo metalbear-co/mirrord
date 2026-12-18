@@ -651,16 +651,18 @@ pub struct LayerConfig {
     /// }
     /// ```
     ///
-    /// A session started with [`share`](#root-share) doesn't need that `header_filter`, because
-    /// it filters on its key on its own: it steals the HTTP requests whose W3C `baggage` header is
-    /// exactly `mirrord-session=<key>`, because share-ingress sets that header on every request
-    /// it forwards, replacing any `baggage` the request had. A custom `http_filter` still applies,
-    /// so a shared session steals a request that matches the filter or that carries the key.
-    /// Without a custom filter, a shared session steals only the requests that carry the key, not
-    /// the whole port. `http_filter.ports` still limits the ports. A session without `share`
-    /// keeps its configured filter, so a service that the shared service calls, such as
-    /// `payments` behind a shared `web`, runs without `share` and with the `header_filter` above,
-    /// which also matches a `baggage` header that carries other members.
+    /// A session in mode `"steal"` started with [`share`](#root-share) doesn't need that
+    /// `header_filter`, because it filters on its key on its own: it steals the HTTP requests whose
+    /// W3C `baggage` header is exactly `mirrord-session=<key>`, because share-ingress sets that
+    /// header on every request it forwards, replacing any `baggage` the request had. A custom
+    /// `http_filter` still applies, so a shared session steals a request that matches the filter or
+    /// that carries the key. Without a custom filter, a shared session steals only the requests
+    /// that carry the key, not the whole port. `http_filter.ports` still limits the ports. A shared
+    /// session in mode `"mirror"` or `"off"` steals nothing, and gets the link's requests from the
+    /// operator. A session without `share` keeps its configured filter, so a service that the
+    /// shared service calls, such as `payments` behind a shared `web`, runs without `share` and
+    /// with the `header_filter` above, which also matches a `baggage` header that carries other
+    /// members.
     ///
     /// The key of a shared session may hold only printable ASCII characters other than a space,
     /// `"`, `%`, `,`, `;` and `\`, because share-ingress sends it as it is in `baggage`, where
@@ -688,24 +690,32 @@ pub struct LayerConfig {
     /// ## share {#root-share}
     ///
     /// Prints a temporary HTTPS link to this session. People who open the link reach the service
-    /// on your machine, and the target's own service in the cluster whenever a request doesn't
-    /// reach your machine, so the cluster's access rules for share links protect both. Needs the
-    /// Team or Enterprise mirrord operator, share-ingress in the cluster, and
-    /// `feature.network.incoming.mode` set to `"steal"`. Share links don't work with
-    /// `feature.copy_target` yet.
+    /// on your machine. The cluster's access rules for share links decide who can open it. Needs
+    /// the Team or Enterprise mirrord operator and share-ingress in the cluster. Share links don't
+    /// work with `feature.copy_target` yet.
     ///
-    /// The link reaches the target through the Kubernetes Service named after it, so the namespace
-    /// must have a Service with the target's name, such as Service `web` for target
-    /// `deployment/web`. The link opens the first port in `feature.network.incoming.ports` that
-    /// this Service exposes: with `ports = [3000, 9000]` and a Service that exposes only 9000, the
-    /// link opens 9000. Without that list, the link opens one of the ports that the target
-    /// container declares, that mirrord steals and that the Service leads to: the one behind the
-    /// Service's port 80, or else behind the Service's first such port. mirrord prints the link
-    /// before your application starts. Requests through the link reach your application while it
-    /// listens on that port, and the service running in the cluster otherwise: before your
-    /// application listens, after it stops listening, until the session ends after mirrord exits,
-    /// and on target pods that the session's agent doesn't run on. The link lasts as long as the
-    /// session; starting the session again creates a different link.
+    /// The link needs a Kubernetes Service named after the target, such as Service `web` for target
+    /// `deployment/web`, which picks the link's port. The link opens the first port in
+    /// `feature.network.incoming.ports` that this Service exposes: with `ports = [3000, 9000]` and
+    /// a Service that exposes only 9000, the link opens 9000. Without that list, the link opens one
+    /// of the ports that the target container declares, that
+    /// `feature.network.incoming.ignore_ports` doesn't list and that the Service leads to: the one
+    /// behind the Service's port 80, or else behind the Service's first such port. In mode
+    /// `"steal"`, the port must also be in `feature.network.incoming.http_filter.ports` when that
+    /// list is set. mirrord prints the link before your application starts. The link lasts as long
+    /// as the session; starting the session again creates a different link.
+    ///
+    /// With an operator that delivers share-link requests to the session itself, the link works
+    /// in every `feature.network.incoming.mode`, and its requests never reach the target. They
+    /// reach your application while it listens on the link's port, and get an error page
+    /// otherwise: before your application listens, after it stops listening, and until the
+    /// session ends after mirrord exits. While mirrord runs, the error page names the ports your
+    /// application listens on.
+    ///
+    /// With an older operator, the link needs `feature.network.incoming.mode` set to `"steal"`,
+    /// and its requests reach the service running in the cluster whenever they don't reach your
+    /// application: in the cases above, and on target pods that the session's agent doesn't run
+    /// on. The cluster's access rules for share links then protect that service too.
     ///
     /// `mirrord exec --share` turns it on, and so does the environment variable
     /// `MIRRORD_SHARE=true`. Other commands, such as `mirrord dump` and `mirrord port-forward`,
@@ -1086,9 +1096,6 @@ impl LayerConfig {
         {
             return Err(ConfigError::Share("The share link has no port to open, because feature.network.incoming.ports is empty. Add the port that the link should open to feature.network.incoming.ports.".to_owned()));
         }
-        if incoming.is_steal().not() {
-            return Err(ConfigError::Share("Can't share this session yet: share links need incoming mode 'steal'. Support for mirror and incoming - off is planned, contact us in case you need it sooner.".to_owned()));
-        }
         if self.operator == Some(false) {
             return Err(ConfigError::Share("Share links need a Team or Enterprise mirrord operator, and `operator` is `false` in your configuration. Set it to `true` to share this session.".to_owned()));
         }
@@ -1117,11 +1124,15 @@ impl LayerConfig {
                         "it is 0"
                     } else if incoming.ignore_ports.contains(&port) {
                         "feature.network.incoming.ignore_ports contains it"
-                    } else if incoming
-                        .http_filter
-                        .ports
-                        .as_ref()
-                        .is_some_and(|filter_ports| filter_ports.contains(&port).not())
+                    } else if incoming.is_steal()
+                        // A stealing session takes the link's requests with its HTTP filter, so
+                        // the port must be one the filter covers. Sessions that don't steal get
+                        // them from the operator on any port the application listens on.
+                        && incoming
+                            .http_filter
+                            .ports
+                            .as_ref()
+                            .is_some_and(|filter_ports| filter_ports.contains(&port).not())
                     {
                         "feature.network.incoming.http_filter.ports doesn't contain it"
                     } else {
@@ -2657,6 +2668,44 @@ mod tests {
             matches!(&error, ConfigError::ConflictAt { setting, .. } if setting == "feature.network.incoming.http_filter"),
             "{error}"
         );
+    }
+
+    /// `http_filter.ports` limits the share link's port only in steal mode, where the link's
+    /// requests have to match the session's HTTP filter. A mirror or off session that filters
+    /// another port must still be able to share its own.
+    #[rstest]
+    #[case::mirror("mirror", true)]
+    #[case::off("off", true)]
+    #[case::steal("steal", false)]
+    fn verify_share_applies_http_filter_ports_only_when_stealing(
+        #[case] mode: &str,
+        #[case] accepted: bool,
+    ) {
+        let config: LayerFileConfig = serde_json::from_value(json!({
+            "share": true,
+            "target": "deployment/web",
+            "feature": { "network": { "incoming": {
+                "mode": mode,
+                "ports": [8080],
+                "http_filter": { "header_filter": "x-user: me", "ports": [9000] }
+            } } }
+        }))
+        .unwrap();
+        let mut context = ConfigContext::default().strict_env(true);
+        let result = config
+            .generate_config(&mut context)
+            .and_then(|config| config.verify(&mut context));
+        match result {
+            Ok(()) => assert!(accepted, "a steal session must refuse port 8080"),
+            Err(ConfigError::Share(message)) => {
+                assert!(accepted.not(), "{message}");
+                assert!(
+                    message.contains("http_filter.ports doesn't contain it"),
+                    "{message}"
+                );
+            }
+            Err(error) => panic!("unexpected error: {error}"),
+        }
     }
 
     /// Serverless sessions can't split queues, branch databases, or copy the target, so asking for either must fail

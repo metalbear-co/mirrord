@@ -230,6 +230,16 @@ pub struct IncomingProxy {
 
     /// Session monitor event sender.
     monitor_tx: MonitorTx,
+
+    /// Whether this proxy serves a shared session, whose share links arrive on the steal channel
+    /// in every incoming mode (`NewOperatorFeature::LocalShareViaOperator` of
+    /// `mirrord-operator`). A `Mirror` subscription then accepts steal-channel HTTP requests too:
+    /// the session has no steal subscription, so they can only be share-link requests. A
+    /// steal-channel request for a port without a subscription gets a 502 that names the ports
+    /// the application listens on, so the visitor can tell a wrong port from an application that
+    /// isn't up yet. The 502 lists port numbers only, because anyone the share domain lets in
+    /// reads it.
+    accepts_share_traffic: bool,
 }
 
 struct HttpMetadata {
@@ -258,10 +268,13 @@ impl IncomingProxy {
     /// `tls_setup` is how stolen TLS traffic reaches the local application, `None` meaning plain
     /// TCP. Built from the user's config with [`LocalTlsSetup::from_config`], or directly by the
     /// mirrord operator for preview sessions.
+    ///
+    /// `accepts_share_traffic` is set for a shared session (see [`Self::accepts_share_traffic`]).
     pub fn new(
         idle_local_http_connection_timeout: Duration,
         tls_setup: Option<Arc<LocalTlsSetup>>,
         monitor_tx: MonitorTx,
+        accepts_share_traffic: bool,
     ) -> Self {
         Self {
             subscriptions: Default::default(),
@@ -278,6 +291,7 @@ impl IncomingProxy {
             protocol_version: None,
             restore_subscriptions_on_protocol_version_switch: false,
             monitor_tx,
+            accepts_share_traffic,
         }
     }
 
@@ -318,8 +332,8 @@ impl IncomingProxy {
 
         let subscription = self.subscriptions.get(request.port).filter(|subscription| {
             match &subscription.subscription {
-                PortSubscription::Mirror(..) => is_steal.not(),
-                PortSubscription::Steal(..) => is_steal,
+                PortSubscription::Mirror(..) => is_steal.not() || self.accepts_share_traffic,
+                PortSubscription::Steal(..) | PortSubscription::ShareOnly(..) => is_steal,
             }
         });
         let Some(subscription) = subscription else {
@@ -329,8 +343,43 @@ impl IncomingProxy {
             );
 
             if is_steal {
+                let message = if self.accepts_share_traffic {
+                    tracing::info!(
+                        port = request.port,
+                        listeners = ?self.subscriptions.listeners().collect::<Vec<_>>(),
+                        "Answering a request for a port the application doesn't listen on",
+                    );
+                    // Sorted, since the order of the subscriptions' `HashMap` differs from one
+                    // session to the next and can change when the application subscribes to
+                    // another port.
+                    let mut listening_ports = self
+                        .subscriptions
+                        .listeners()
+                        .map(|(port, _)| port)
+                        .collect::<Vec<_>>();
+                    listening_ports.sort_unstable();
+                    let listening_ports_text = listening_ports
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+
+                    // A shared session's steal channel also carries the stolen requests of a
+                    // `steal` session, so the wording fits a cluster client as well as a visitor.
+                    format!(
+                        "the application isn't listening on port {}; it listens on {}",
+                        request.port,
+                        if listening_ports_text.is_empty() {
+                            "no port"
+                        } else {
+                            &listening_ports_text
+                        },
+                    )
+                } else {
+                    "port no longer subscribed with an HTTP filter".to_owned()
+                };
                 let response = http::mirrord_error_response(
-                    "port no longer subscribed with an HTTP filter",
+                    message,
                     request.version(),
                     request.connection_id,
                     request.request_id,
@@ -355,16 +404,18 @@ impl IncomingProxy {
             version: request.version(),
         };
         let listening_on = subscription.listening_on.clone();
+        // The subscription's mode and not the channel's: a share-link visitor arrives on the
+        // steal channel even when the session only mirrors this port.
+        let mode = subscription.subscription.monitor_mode();
         let capture = self.monitor_tx.replay_store().and_then(|store| {
             store.capture(
                 &request,
                 body_tx.is_none(),
-                is_steal,
+                mode,
                 &self.client_store,
                 &transport,
             )
         });
-        let mode = if is_steal { "steal" } else { "mirror" };
         let hit_count = self
             .subscriptions
             .count_hit(request.port)
@@ -433,8 +484,10 @@ impl IncomingProxy {
             .subscriptions
             .get(destination_port)
             .filter(|subscription| match &subscription.subscription {
+                // Share-link requests reach the session as HTTP requests only.
                 PortSubscription::Mirror(..) => is_steal.not(),
                 PortSubscription::Steal(..) => is_steal,
+                PortSubscription::ShareOnly(..) => false,
             });
         let Some(subscription) = subscription else {
             tracing::debug!(
@@ -455,7 +508,7 @@ impl IncomingProxy {
         };
 
         let listening_on = subscription.listening_on.clone();
-        let mode = if is_steal { "steal" } else { "mirror" };
+        let mode = subscription.subscription.monitor_mode();
         let hit_count = self
             .subscriptions
             .count_hit(destination_port)
@@ -796,10 +849,7 @@ impl IncomingProxy {
             IncomingProxyMessage::LayerRequest(message_id, layer_id, req) => match req {
                 IncomingRequest::PortSubscribe(subscribe) => {
                     let port = subscribe.subscription.port();
-                    let mode = match &subscribe.subscription {
-                        PortSubscription::Steal(..) => "steal",
-                        PortSubscription::Mirror(..) => "mirror",
-                    };
+                    let mode = subscribe.subscription.monitor_mode();
                     let msg = self.subscriptions.layer_subscribed(
                         layer_id,
                         message_id,
@@ -868,13 +918,14 @@ impl IncomingProxy {
 
                 if self.restore_subscriptions_on_protocol_version_switch {
                     for subscription in self.subscriptions.iter_mut() {
+                        let Some(message) =
+                            subscription.resubscribe_message(self.protocol_version.as_ref())
+                        else {
+                            continue;
+                        };
                         tracing::info!(?subscription, "Resubscribing after connection refresh");
 
-                        message_bus
-                            .send_agent(
-                                subscription.resubscribe_message(self.protocol_version.as_ref()),
-                            )
-                            .await
+                        message_bus.send_agent(message).await
                     }
                     self.restore_subscriptions_on_protocol_version_switch = false;
                 }

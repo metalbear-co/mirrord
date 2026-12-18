@@ -627,8 +627,9 @@ impl IncomingConfig {
 ///    on a port is HTTP (in a best-effort kind of way, not guaranteed to be HTTP), and steals the
 ///    traffic on the port if it is HTTP;
 ///
-/// A session started with [`share`](#root-share) steals only the HTTP requests that carry its
-/// session key (see [`key`](#root-key)), plus the requests that match its `http_filter`.
+/// A session in mode `"steal"` started with [`share`](#root-share) steals only the HTTP requests
+/// that carry its session key (see [`key`](#root-key)), plus the requests that match its
+/// `http_filter`.
 #[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy, Debug, JsonSchema, Default)]
 #[serde(deny_unknown_fields, rename_all = "lowercase")]
 pub enum IncomingMode {

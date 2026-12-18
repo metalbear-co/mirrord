@@ -622,12 +622,9 @@ unsafe extern "system" fn listen_detour(s: SOCKET, backlog: INT) -> INT {
         return listen_result;
     }
 
-    // Check if incoming traffic is enabled
-    if matches!(
-        setup().incoming_config().mode,
-        mirrord_config::feature::network::incoming::IncomingMode::Off
-    ) {
-        tracing::debug!("listen_detour -> incoming traffic is disabled");
+    // Pass `listen` through when the application's listeners don't subscribe
+    if setup().subscribes_listeners().not() {
+        tracing::debug!("listen_detour -> listeners don't subscribe");
         return listen_result;
     }
 
@@ -2337,8 +2334,8 @@ pub fn initialize_hooks(guard: &mut DetourGuard<'static>, setup: &LayerSetup) ->
             WSA_IOCTL_ORIGINAL
         )?;
 
-        // Incoming connection hooks (if incoming mode is not Off)
-        if network_config.requires_incoming_hooks() {
+        // Incoming connection hooks (if incoming mode is not Off, or the session is shared)
+        if setup.subscribes_listeners() {
             tracing::info!("Enabling incoming connection hooks");
 
             apply_hook!(
