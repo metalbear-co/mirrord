@@ -383,7 +383,7 @@ Branch pods and claims count against the namespace's ResourceQuota like any othe
 | --- | --- | --- |
 | can never admit the pod: it asks for more than the quota allows, lacks requests or limits the quota asks for, or no quota covers a resource | fails at once with the quota's refusal and what to ask an admin | keeps trying, and the operator logs the refusal at `WARN` until an admin changes the quota |
 | is full of other pods | waits until some of them end, with the refusal on its `Ready` condition, and fails with it if its `ttl_secs` runs out first | keeps trying until there is room |
-| can never admit a claim, or is full of claims | fails at once, as with older operators, now with the refusal and what to ask an admin | fails at once, when the claim has to be made again |
+| can never admit a claim, or is full of claims | fails at once with the refusal and what to ask an admin. Older operators failed it too, but retried a refusal for a scope no quota covers until the TTL | fails at once, when the claim has to be made again |
 
 If `creation_timeout_secs` runs out while a new branch waits, mirrord `3.295.0` or newer prints the quota's refusal with the timeout. If the branch's `ttl_secs` runs out first, the branch fails with the refusal, and the CLI prints it. The failed branch is deleted a minute later. A rerun with the same branch ID within that minute stops with the failure and the command that destroys the branch; after it, a rerun starts a new branch.
 
