@@ -385,9 +385,14 @@ async fn assert_cloud_unreachable(kube_client: &KubeClient) {
         panic!("pod {name}, which looks up {hosts}, did not finish in time: {status:?}");
     }
 
-    let exit_code = lookup_exit_code(&pods.get(&name).await.unwrap());
-
-    if exit_code == Some(LOOKUP_NO_SUCH_NAME) {
+    let pod = pods.get(&name).await.unwrap();
+    let Some(exit_code) = lookup_exit_code(&pod) else {
+        panic!(
+            "Pod {name}, which looks up {hosts}, failed before the lookup ran: {:?}",
+            pod.status
+        );
+    };
+    if exit_code == LOOKUP_NO_SUCH_NAME {
         return;
     }
     let log_params = LogParams {
@@ -398,7 +403,7 @@ async fn assert_cloud_unreachable(kube_client: &KubeClient) {
         format!("one of {hosts} (the pod's logs could not be read: {error})")
     });
     match exit_code {
-        Some(LOOKUP_RESOLVED) => panic!(
+        LOOKUP_RESOLVED => panic!(
             "The cluster resolves {}, so the operator that these tests install could send its \
             rejected API key to the MetalBear cloud, which logs a warning for it in production. \
             Run the tests with `bazel test //tests:e2e_operator_install` on kind or minikube, \
@@ -406,11 +411,11 @@ async fn assert_cloud_unreachable(kube_client: &KubeClient) {
             `metalbear.com` exists.",
             logs.trim()
         ),
-        Some(LOOKUP_FAILED) => {
+        LOOKUP_FAILED => {
             panic!("Pod {name} could not check {hosts}, the lookup failed: {logs}")
         }
         other => {
-            panic!("Pod {name} could not check {hosts}, its program failed ({other:?}): {logs}")
+            panic!("Pod {name} could not check {hosts}, its program failed ({other}): {logs}")
         }
     }
 }
