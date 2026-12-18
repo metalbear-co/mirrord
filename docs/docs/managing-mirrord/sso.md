@@ -212,7 +212,7 @@ With multi-cluster previews, the chart's `operator.multiCluster.preview.creatorC
 - With `primary`, the default from Operator chart `3.248.0`, the Primary decides, as a single cluster does for a mirrord session. It refuses the create unless the creator may `get` and `proxy` the target in `targets` in the target's namespace on the Primary, which has to exist there to hold the Role.
 - The Primary checks again when an edit changes the preview's creator, its target or the namespace of its workloads, and records each check on the preview. An edit whose creator or target fails is refused.
 - A workload cluster set to `primary` runs a copy that carries the Primary's record without checking the creator. So a developer who may use a target can preview it there even when its pods read ConfigMaps or Secrets they may not `get`.
-- A Primary that is the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster) still checks steps 2 and 3 for the pods it runs itself.
+- A Primary that is also the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster) runs the pods of its own preview the same way when the preview carries its record.
 - A workload cluster set to `eachCluster` checks steps 1 to 3 against its own RBAC for every copy, one that only runs the preview's queue split included, so bind the developer's group there. It checks the user name the Primary's API server gave the creator, so when the clusters authenticate users differently, bind that name or one of its groups.
 - A Primary set to `eachCluster` records nothing. It removes every record on its previews when it starts, 10 minutes after that, and at any later write, so every workload cluster checks the creator itself.
 - A workload cluster also checks every copy itself when it runs an Operator older than `3.248.0`, or an Operator `3.248.0` under an older chart, and when the Primary does.
@@ -223,7 +223,7 @@ A binding revoked on the Primary keeps working for the copies that carry its rec
 To upgrade a multi-cluster fleet to `3.248.0`:
 
 1. Grant each preview creator `get` and `proxy` on `targets` in the target's namespace on the Primary, or the upgraded Primary refuses their creates.
-2. To keep the ConfigMap and Secret checks of `3.245.0` to `3.247.0` on every workload cluster, set `creatorCheck` to `eachCluster` on the Primary in the same upgrade.
+2. To keep the ConfigMap and Secret checks of `3.245.0` to `3.247.0` on every cluster, set `creatorCheck` to `eachCluster` on the Primary in the same upgrade.
 3. Upgrade a Primary older than `3.239.0` first, since it copies a preview as it is, record included.
 4. Upgrade the other clusters in any order. A workload cluster trusts only a record that names the Primary's preview its copy came from, which a Primary older than `3.248.0` never writes.
 
