@@ -209,7 +209,7 @@ From Operator `3.245.0` this holds for every creator: developers logged in throu
 
 With multi-cluster previews, the chart's `operator.multiCluster.preview.creatorCheck` says which cluster checks the creator. Each cluster reads its own value. The creator check needs Operator `3.245.0` or later on the Primary and on every workload cluster: an older Primary does not record the creator of a preview created directly, and an older workload cluster checks only creators logged in through SSO.
 
-- With `primary`, the default from Operator chart `3.248.0`, the Primary decides, as it does for a mirrord session. It refuses the create unless the creator may `get` and `proxy` the target in `targets` in the target's namespace on the Primary, which has to exist there to hold the Role.
+- With `primary`, the default from Operator chart `3.248.0`, the Primary decides, as a single cluster does for a mirrord session. It refuses the create unless the creator may `get` and `proxy` the target in `targets` in the target's namespace on the Primary, which has to exist there to hold the Role.
 - The Primary checks again when an edit changes the preview's creator, its target or the namespace of its workloads, and records each check on the preview. An edit whose creator or target fails is refused.
 - A workload cluster set to `primary` runs a copy that carries the Primary's record without checking the creator. So a developer who may use a target can preview it there even when its pods read ConfigMaps or Secrets they may not `get`.
 - A Primary that is the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster) still checks steps 2 and 3 for the pods it runs itself.
@@ -229,7 +229,7 @@ To upgrade a multi-cluster fleet to `3.248.0`:
 
 To switch a running Primary to `eachCluster` later, bind the creators on the workload clusters first: each running copy starts again when its record goes, and fails where its creator has no binding.
 
-A Primary from `3.239.0` to `3.247.0` accepts a record a developer writes on a preview, and an upgraded Primary's copies trust it until its start check removes it. That check removes the record when its creator fails, so until the upgrade, don't let developers `update` or `patch` `previewsessions` on such a Primary.
+A Primary from `3.239.0` to `3.247.0` accepts a record a developer writes on a preview, and an upgraded Primary's copies trust it until its start check removes it. A developer can also write one when they create a preview, so blocking `update` and `patch` does not close that gap: upgrade such a Primary first, and the start check covers what was written before.
 
 `mirrord preview logs` follows the Primary's value: with `primary` it checks `pods/log` on the Primary only, with `eachCluster`, or on a Primary older than `3.248.0`, on every cluster that holds a copy of the preview, and refuses the request when one of them denies it. With `eachCluster`, that check needs the Operator chart `3.241.0` or later on every member cluster. From Operator `3.247.0`, on a primary that is not the Default cluster, the developer also needs `create` on `previewsessions` in the target's namespace on the primary, see [Access Control](../using-mirrord/multi-cluster.md#access-control).
 

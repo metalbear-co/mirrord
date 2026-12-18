@@ -74,6 +74,8 @@ Users lack permission on mirrord's CRDs.
 
 `roleNamespaces: []` (empty) creates no namespaced roles.
 
+In multi-cluster from Operator `3.248.0`, a preview create refused with ``... `targets` named ... on this cluster, the multi-cluster primary ...`` means the creator needs `get` and `proxy` on the target in `targets` in the target's namespace **on the Primary** (the namespace must exist there). A refusal that says the Operator ``could not ask the cluster whether ... may use target`` is a failed check, not a missing grant: retry, and read the Primary's Operator log if it repeats.
+
 ## Operator pod keeps crashing or restarting
 
 ```bash
