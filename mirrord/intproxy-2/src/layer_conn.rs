@@ -92,8 +92,11 @@ pub async fn handle_file_request(
             no_response { $($oneshot:ident,)* }
         ) => {
             match req {
-                $(FileRequest::$req(request) => Ok(FileResponse::$resp(todo!())),)*
-                $(FileRequest::$oneshot(request) => todo!(), )*
+                $(FileRequest::$req(request) => {
+                    let resp = client.make_request(request).await.extract_response_err()?;
+                    Ok(FileResponse::$resp(resp))
+                },)*
+                $(FileRequest::$oneshot(_request) => todo!(), )*
             }
         }
     }
@@ -101,7 +104,7 @@ pub async fn handle_file_request(
     handle_message!(req,
         with_response {
             Open => Open,
-            OpenRelative => OpenRelative,
+            OpenRelative => Open,
             Read => Read,
             ReadLimited => ReadLimited,
             Seek => Seek,
@@ -110,28 +113,28 @@ pub async fn handle_file_request(
             Access => Access,
             Xstat => Xstat,
             XstatFs => XstatFs,
-            FdOpenDir => FdOpenDir,
+            FdOpenDir => OpenDir,
             ReadDir => ReadDir,
-            CloseDir => CloseDir,
             GetDEnts64 => GetDEnts64,
             ReadLink => ReadLink,
             ReadDirBatch => ReadDirBatch,
-            StatFs => StatFs,
+            StatFs => XstatFs,
             XstatFsV2 => XstatFsV2,
-            StatFsV2 => StatFsV2,
+            StatFsV2 => XstatFsV2,
+            MakeDir => MakeDir,
+            MakeDirAt => MakeDir,
+            RemoveDir => RemoveDir,
+            Unlink => Unlink,
+            UnlinkAt => Unlink,
+            Rename => Rename,
+            Ftruncate => Ftruncate,
+            Futimens => Futimens,
+            Fchown => Fchown,
+            Fchmod => Fchmod,
         }
         no_response {
+            CloseDir,
             Close,
-            MakeDir,
-            MakeDirAt,
-            RemoveDir,
-            Unlink,
-            UnlinkAt,
-            Rename,
-            Ftruncate,
-            Futimens,
-            Fchown,
-            Fchmod,
         }
     )
 }

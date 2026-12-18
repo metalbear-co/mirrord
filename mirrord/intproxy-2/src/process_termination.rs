@@ -9,8 +9,6 @@
 //! The termination itself is platform specific and is shared by every shutdown path in the
 //! intproxy, so it lives here instead of being duplicated per caller.
 
-use std::collections::HashSet;
-
 #[derive(Debug, thiserror::Error)]
 #[error("failed to terminate {0} registered process(es); see intproxy logs for details")]
 pub(crate) struct ProcessTerminationError(pub(crate) usize);
