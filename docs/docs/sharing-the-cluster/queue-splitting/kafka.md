@@ -52,7 +52,7 @@ Enable the `operator.kafkaSplitting` setting in the [mirrord-operator Helm chart
 
 The mirrord operator needs to be able to perform some operations on the Kafka cluster. The connection settings live in a `MirrordPropertyList` ([`CustomResource`](https://kubernetes.io/docs/concepts/extend-kubernetes/api-extension/custom-resources/)), which you reference from the `MirrordSplitConfig` (see the next step).
 
-The `MirrordPropertyList` lives in the **same namespace as the target workload** (and the `MirrordSplitConfig`), or in the operator's namespace to share one client config across namespaces - see [Sharing Property Lists Across Namespaces](../queue-splitting.md#sharing-property-lists-across-namespaces). Each property is a Kafka client property; the operator passes them straight to the underlying Kafka client. A few operator-specific keys (prefixed with `mirrord.`) are consumed by the operator and not forwarded to the client.
+The `MirrordPropertyList` lives in the **same namespace as the target workload** (and the `MirrordSplitConfig`), or in the operator's namespace to share one client config across namespaces - see [Sharing Property Lists Across Namespaces](../queue-splitting.md#sharing-property-lists-across-namespaces). Each property is a Kafka client property, which the operator passes to the underlying Kafka client. For the forwarder that splits the topic, the operator applies its own settings on top, such as the consumer group and how offsets are stored. With the default `librdkafka` client it also gives the forwarder's consumer its own fetch defaults, which a property list can override, and leaves `message.max.bytes`, and a `fetch.max.bytes` of 1000000000 or more, off that consumer. A few operator-specific keys (prefixed with `mirrord.`) are consumed by the operator and not forwarded to the client.
 
 ```yaml
 apiVersion: mirrord.metalbear.co/v1
@@ -292,7 +292,7 @@ spec:
 
 When `mirrord.auth.kind` is `MSK_IAM`, the operator automatically adds `sasl.mechanism=OAUTHBEARER` and `security.protocol=SASL_SSL`.
 
-To produce the authentication tokens, the operator uses the default credentials provider chain. The easiest way to provide the credentials is with IAM role assumption. For that, an IAM role with an appropriate policy has to be assigned to the operator's service account. Please follow [AWS's documentation on how to do that](https://docs.aws.amazon.com/eks/latest/userguide/associate-service-account-role.html). Note that the operator's service account can be annotated with the IAM role's ARN with the `sa.roleArn` setting in the [mirrord-operator Helm chart](https://github.com/metalbear-co/charts/blob/main/mirrord-operator/values.yaml).
+To produce the authentication tokens, the operator uses the default credentials provider chain. The easiest way to provide the credentials is with IAM role assumption. For that, an IAM role with an appropriate policy has to be assigned to the operator's service account. Please follow [AWS's documentation on how to do that](https://docs.aws.amazon.com/eks/latest/userguide/associate-service-account-role.html). Note that the operator's service account can be annotated with the IAM role's ARN with the `sa.roleArn` setting in the [mirrord-operator Helm chart](https://github.com/metalbear-co/charts/blob/main/mirrord-operator/values.yaml). The operator produces with an idempotent producer, so the policy must allow `kafka-cluster:WriteDataIdempotently` (see [Idempotent producer](#idempotent-producer)).
 
 ### KafkaJS and other clients with custom group protocols (`mirrord.temporary_group_id`)
 
@@ -329,6 +329,19 @@ Temporary group names follow the temporary topic name format (`mirrord-tmp-...`)
 
 {% hint style="info" %}
 `mirrord.temporary_group_id` requires mirrord operator `3.195.0` or later, and `mirrord.group_join_timeout` requires operator `3.204.0` or later - earlier operators reject it as an unknown `mirrord.` key.
+{% endhint %}
+
+### Idempotent producer
+
+The operator forwards messages with an idempotent producer, which keeps each partition's messages in order when a delivery is retried, unless the `MirrordPropertyList` sets an option that rules it out, such as `acks` other than `all`. Its credentials need `kafka-cluster:WriteDataIdempotently` with MSK IAM, and the `IdempotentWrite` permission on the cluster with Kafka ACLs on brokers older than 2.8. To opt out, at the cost of that ordering on retries, set `enable.idempotence` to `false` in the `MirrordPropertyList`:
+
+```yaml
+    - name: enable.idempotence
+      value: "false"
+```
+
+{% hint style="info" %}
+With the default `librdkafka` client, the operator produces idempotently from mirrord operator `3.247.0` or later. The Java client (`mirrord.client_implementation: java`) already produced idempotently in earlier operators, as its Kafka client turns idempotence on by default.
 {% endhint %}
 
 ### Kafka Branching
