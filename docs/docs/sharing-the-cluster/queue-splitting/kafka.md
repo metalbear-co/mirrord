@@ -346,7 +346,7 @@ With the default `librdkafka` client, the operator produces idempotently from mi
 
 ### Kafka Branching
 
-With Kafka branching, a session's Kafka traffic does not touch the cluster's Kafka at all. The operator runs a single-node Kafka broker for each session key, and points every session with that key at it, whatever its namespace. Topics keep their names on the branch broker. Messages produced in the session stay on the branch, so no workload outside the session sees them, and the deployed workload is never patched.
+With Kafka branching, a session's Kafka traffic does not touch the cluster's Kafka at all. The operator runs a single-node Kafka broker for each session key, and points every session with that key at it, whatever its namespace. Topics keep their names on the branch broker. Messages produced in the session stay on the branch, so no workload outside the session sees them unless you [open the broker to clients outside the cluster](#reaching-the-broker-from-another-cluster), and the deployed workload is never patched.
 
 {% hint style="info" %}
 Kafka branching requires mirrord operator `3.222.0` or later, operator Helm chart `3.222.0`, and mirrord CLI `3.275.0` or later.
@@ -410,7 +410,7 @@ spec:
 
 The `groupId` of a queue with one topic can resolve to several group ids, and the operator sets the start offset of each (mirrord operator `3.231.0` or later, operator Helm chart `3.231.0`).
 
-Then enable it in the mirrord configuration of each session. The branch broker accepts plaintext connections without authentication from anywhere in the cluster, so if the application connects with SASL or TLS, override its security settings:
+Then enable it in the mirrord configuration of each session. The branch broker accepts plaintext connections without authentication from anywhere in the cluster, and from outside it when you [set `externalListener`](#reaching-the-broker-from-another-cluster), so if the application connects with SASL or TLS, override its security settings:
 
 ```json
 {
@@ -481,6 +481,131 @@ operator:
 
 {% hint style="info" %}
 The broker's default security context, `brokerPod.podSecurityContext` and `brokerPod.securityContext` require operator and Helm chart `3.240.0` or later.
+{% endhint %}
+
+#### Reaching the broker from another cluster
+
+A client outside the cluster, for example an app in another cluster that reaches this one over a VPN, usually can't resolve the broker's in-cluster address. Set `externalListener` to give every new broker a second listener behind its own Service in the operator's namespace, advertised at a host you pick. A branch is named `mirrord-kafka-branch-` followed by the first 16 hex digits of the SHA-256 hash of the session key, and its Service adds `-external` to that name:
+
+```yaml
+operator:
+  kafkaBranchConfig:
+    externalListener:
+      # Port of the listener on the broker, on the Service, and in the advertised address
+      # (default: 9094), from 1024 to 65535, other than 9092 and 9093, which the broker uses.
+      port: 9094
+      # Required. Host the broker advertises on this listener, without a port: a DNS name that
+      # resolves to the Service from where the clients run. It must hold `{name}`, which is
+      # replaced with the branch's name, so each branch has a host of its own. The name stays
+      # the same for a session key. With `{name}` replaced by the branch's 37-character name, its
+      # first label can have at most 57 characters.
+      advertisedHost: "{name}.kafka.example.internal"
+      service:
+        # `LoadBalancer` (default) or `ClusterIP`. Use `ClusterIP` only where the clients'
+        # network routes this cluster's Service IPs, which a plain VPN to GKE or EKS does not.
+        type: LoadBalancer
+        # In an annotation value, `{name}` is replaced with the branch's name, and `{host}` with
+        # the host the broker advertises, the one it started with.
+        annotations:
+          external-dns.alpha.kubernetes.io/hostname: "{host}"
+          # GKE: an internal load balancer.
+          networking.gke.io/load-balancer-type: "Internal"
+          # GKE, only when clients come from other regions, such as a VPN tunnel there: it
+          # opens the load balancer to every region of the network.
+          # networking.gke.io/internal-load-balancer-allow-global-access: "true"
+        # Client IP ranges the load balancer accepts, where your cloud supports it. Required for
+        # `LoadBalancer`, refused for `ClusterIP`. `["0.0.0.0/0"]` accepts every IPv4 address.
+        loadBalancerSourceRanges: ["10.0.0.0/8"]
+```
+
+On EKS, replace the GKE annotations. The built-in load balancer faces the internet unless told otherwise:
+
+```yaml
+operator:
+  kafkaBranchConfig:
+    externalListener:
+      service:
+        annotations:
+          external-dns.alpha.kubernetes.io/hostname: "{host}"
+          service.beta.kubernetes.io/aws-load-balancer-internal: "true"
+```
+
+With the AWS Load Balancer Controller, set the scheme even where it defaults to internal:
+
+```yaml
+operator:
+  kafkaBranchConfig:
+    externalListener:
+      service:
+        annotations:
+          external-dns.alpha.kubernetes.io/hostname: "{host}"
+          service.beta.kubernetes.io/aws-load-balancer-type: "external"
+          service.beta.kubernetes.io/aws-load-balancer-scheme: "internal"
+```
+
+The broker gets its advertised host when it starts, before the Service's load balancer has an address, so `advertisedHost` can't be that address. Use a name that points at it, such as the per-branch DNS name above, which [external-dns](https://github.com/kubernetes-sigs/external-dns) publishes once the load balancer has its address. The 57-character limit on the first label leaves room for the prefix external-dns adds to the record that marks the name as its own. For a `ClusterIP` Service, external-dns publishes the name only with `--publish-internal-services`.
+
+The operator doesn't hand this address to sessions. Point the client outside the cluster at it, for example with `feature.env.override` in the mirrord configuration of a session in the other cluster. Because the host holds the branch's name, you can work the address out from the session key, here `my-key`, without access to the broker's cluster. That works only when the sessions set the key themselves; a generated key can't be known in advance:
+
+```bash
+# On macOS, use `shasum -a 256` instead of `sha256sum`.
+echo "mirrord-kafka-branch-$(printf %s my-key | sha256sum | cut -c1-16).kafka.example.internal:9094"
+```
+
+The branch's `status.externalBootstrapServers` also holds it. Reading it takes access to the cluster-wide `mirrordclusterkafkabranches` resource, which none of the chart's user roles grant. An admin can grant it on the broker's cluster with a ClusterRole and a binding to your developers' group:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mirrord-kafka-branch-reader
+rules:
+  - apiGroups: ["queues.mirrord.metalbear.co"]
+    resources: ["mirrordclusterkafkabranches"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mirrord-kafka-branch-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mirrord-kafka-branch-reader
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: developers
+```
+
+Then list the addresses on the broker's cluster:
+
+```bash
+kubectl get mirrordclusterkafkabranches -o custom-columns=NAME:.metadata.name,KEY:.spec.sessionKey,EXTERNAL:.status.externalBootstrapServers,MESSAGE:.status.message
+```
+
+The address is there while the branch is ready and its Service is in place, which for a load balancer means it has an address. The DNS name and the network path are yours to provide.
+
+The address is empty while the broker starts, restarts or has failed. It's also empty when the branch's message says the Service isn't in place, such as for a broker started before `externalListener` was set. While `externalListener` is set and the Service may still be in place, a failed request keeps the address a ready branch already shows, and the message says so. When the operator finds no Service and can't create it, or the create gets no answer within 15 seconds, the address goes.
+
+A client outside the cluster doesn't keep the broker alive: it's deleted with the last session, as described above. A later session with the same key gets a new broker with the same address, as long as `advertisedHost` and `port` are unchanged.
+
+Keep in mind:
+
+* Keep the Service internal with your cloud's annotations. `loadBalancerSourceRanges` limit only the load balancer, not the node ports Kubernetes opens for the Service.
+* Sessions in the broker's own cluster keep using the in-cluster address, whatever happens to the external Service.
+* The operator reads `externalListener` when it starts, so restart the operator after changing it. Changed `service` settings reach running brokers too, while a changed port or host reaches only brokers started after the restart.
+* Use `{host}` in a DNS name annotation, so a running broker keeps the DNS name it advertises when you change the domain in `advertisedHost`. With a domain written out in the annotation instead, change both only once the running brokers are gone, or their DNS name moves away from the host they advertise.
+* Removing `externalListener` and restarting the operator removes the external Service of every broker that serves the listener. While a removal fails, the ready branch shows no external address, its `status.message` says why, and the operator tries again within 10 seconds. For a broker that was replaced without the listener, an operator restart ends those tries, and so do 5 minutes in which no reconcile of the branch reaches its external Service, for example while every reconcile fails to read the broker pod. Its Service then goes when the branch does.
+* With no listener configured, the operator still looks up each branch's external Service when it starts a new broker, since the broker it replaces may have served the listener. When that lookup keeps failing until the broker is ready, the branch's `status.message` names that Service, even on an install that never set `externalListener`.
+* Restart the operator right after the `helm upgrade` that removes `externalListener`. Between that upgrade and the restart, the operator still applies each branch's Service, which the upgraded Role does not allow, so the message of each ready branch whose broker serves the listener says the API server refuses the Service with a 403, and its Service is removed.
+* A setting the operator can't use stops the operator once it becomes the leader, and its log says why. That's a missing `advertisedHost`, a listener port, advertised host or source range it refuses, no `loadBalancerSourceRanges` for a `LoadBalancer` Service, a `type` other than `LoadBalancer` or `ClusterIP`, an annotation value that isn't a string, such as an unquoted `true`, or a key under `externalListener` it doesn't know, such as a misspelled `annotations`.
+* When the API server refuses the external Service, for example because of a quota or a policy, the operator removes it and tries again every 30 seconds. Until then the ready branch shows no external address, and its `status.message` quotes the refusal. When removing the refused Service fails too, the message names that failure instead, and the address stays until the Service is gone.
+* A refused setting, such as an annotation the API server rejects, fails on every try, so fix it and restart the operator.
+* The operator applies the external Service of each broker that serves the listener on every reconcile, which is an update even when nothing changed. A policy that admits creating a Service but refuses updating one makes the operator remove and recreate the Service over and over, a `LoadBalancer` one with a new load balancer each time, so allow updates of the `-external` Services.
+
+{% hint style="info" %}
+`externalListener` requires operator and Helm chart `3.248.0` or later.
 {% endhint %}
 
 ## Setting a filter
