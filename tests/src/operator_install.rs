@@ -104,6 +104,10 @@ const LOOKUP_FAILED: i32 = 5;
 /// node that doesn't have it yet, and a resolver that waits for a DNS server that doesn't answer.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// The container of the pod that runs [`CLOUD_LOOKUP`]. A sidecar injector can add others next to
+/// it, so the check reads only this one.
+const LOOKUP_CONTAINER: &str = "main";
+
 /// Lets the install that cannot succeed fail after it checks the operator one time.
 const SHORT_READY_TIMEOUT: &str = "0s";
 
@@ -338,13 +342,13 @@ async fn assert_cloud_unreachable(kube_client: &KubeClient) {
         "metadata": {
             "name": name,
             "labels": get_test_resource_label_map(),
-            // A sidecar would keep the pod running after the lookup, so it would never finish.
+            // Keeps Istio's proxy, which can answer the pod's DNS, out of the lookup.
             "annotations": { "sidecar.istio.io/inject": "false" },
         },
         "spec": {
             "restartPolicy": "Never",
             "containers": [{
-                "name": "main",
+                "name": LOOKUP_CONTAINER,
                 "image": PYTEST_IMAGE,
                 "command": command,
             }],
@@ -361,14 +365,9 @@ async fn assert_cloud_unreachable(kube_client: &KubeClient) {
         field_selector: Some(format!("metadata.name={name}")),
         ..Default::default()
     };
+    // Waits for the lookup container rather than the pod, which a sidecar keeps running.
     let mut finished = Watcher::new(pods.clone(), config, |pods| {
-        pods.values().any(|pod| {
-            let phase = pod
-                .status
-                .as_ref()
-                .and_then(|status| status.phase.as_deref());
-            matches!(phase, Some("Succeeded" | "Failed"))
-        })
+        pods.values().any(|pod| lookup_exit_code(pod).is_some())
     });
     if tokio::time::timeout(LOOKUP_TIMEOUT, finished.run())
         .await
@@ -378,23 +377,16 @@ async fn assert_cloud_unreachable(kube_client: &KubeClient) {
         panic!("pod {name}, which looks up {hosts}, did not finish in time: {status:?}");
     }
 
-    let exit_code = pods
-        .get(&name)
-        .await
-        .unwrap()
-        .status
-        .iter()
-        .flat_map(|status| status.container_statuses.iter().flatten())
-        .find_map(|container| container.state.as_ref()?.terminated.as_ref())
-        .map(|terminated| terminated.exit_code);
+    let exit_code = lookup_exit_code(&pods.get(&name).await.unwrap());
 
     if exit_code == Some(LOOKUP_NO_SUCH_NAME) {
         return;
     }
-    let logs = pods
-        .logs(&name, &LogParams::default())
-        .await
-        .unwrap_or_default();
+    let log_params = LogParams {
+        container: Some(LOOKUP_CONTAINER.to_owned()),
+        ..Default::default()
+    };
+    let logs = pods.logs(&name, &log_params).await.unwrap_or_default();
     match exit_code {
         Some(LOOKUP_RESOLVED) => panic!(
             "The cluster resolves {}, so the operator that these tests install could send its \
@@ -411,6 +403,21 @@ async fn assert_cloud_unreachable(kube_client: &KubeClient) {
             panic!("Pod {name} could not check {hosts}, its program failed ({other:?}): {logs}")
         }
     }
+}
+
+/// The exit code of [`LOOKUP_CONTAINER`] in `pod`, once it has finished.
+fn lookup_exit_code(pod: &Pod) -> Option<i32> {
+    pod.status
+        .as_ref()?
+        .container_statuses
+        .iter()
+        .flatten()
+        .find(|container| container.name == LOOKUP_CONTAINER)?
+        .state
+        .as_ref()?
+        .terminated
+        .as_ref()
+        .map(|terminated| terminated.exit_code)
 }
 
 /// Makes the cluster reject new operator pods, so that the operator can't become ready.
