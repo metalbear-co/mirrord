@@ -170,14 +170,14 @@ pub(crate) struct ShutdownLayers {
     /// Layer IDs distinguish a new registration from an older layer whose PID was reused.
     pub(crate) layer_pids: HashMap<LayerId, i32>,
     pub(crate) error: Option<ProxyStartupError>,
-    _accepted_layers: Vec<NewLayer>,
+    accepted_layers: Vec<NewLayer>,
 }
 
 impl ShutdownLayers {
     /// Keeps the connection of `layer` open until its process is terminated.
     fn add(&mut self, layer: NewLayer) {
         self.layer_pids.insert(layer.id, layer.process_info.pid);
-        self._accepted_layers.push(layer);
+        self.accepted_layers.push(layer);
     }
 
     pub(crate) fn pids(&self) -> HashSet<i32> {
@@ -235,7 +235,7 @@ pub(crate) async fn quiesce_and_collect_layers(
             .map(|(id, info)| (*id, info.pid))
             .collect(),
         error: None,
-        _accepted_layers: Vec::new(),
+        accepted_layers: Vec::new(),
     };
     let mut tasks_open = true;
     let mut initializer_finished = layer_initializer.finished;
@@ -1142,7 +1142,7 @@ mod test {
         let mut layers = super::ShutdownLayers {
             layer_pids: HashMap::from([(LayerId(1), 1337), (LayerId(2), 1337)]),
             error: None,
-            _accepted_layers: Vec::new(),
+            accepted_layers: Vec::new(),
         };
         super::collect_shutdown_update(
             (
