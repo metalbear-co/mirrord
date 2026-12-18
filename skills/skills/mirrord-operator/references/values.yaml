@@ -526,24 +526,6 @@ operator:
       # cluster's apiserver.
       maxTunnelStreams: 256
 
-      # Who checks that a preview's creator may preview its target. Set it on the primary and
-      # on every workload cluster (`multiClusterMember`): each one reads its own value.
-      #
-      #   primary (default) - the primary decides for the whole fleet, as it does for a mirrord
-      #                       session through it: it refuses the create unless the creator may
-      #                       `get` and `proxy` the target in `targets` on the primary, and the
-      #                       workload clusters run the copies it marked without asking their
-      #                       own RBAC. `mirrord preview logs` asks for `pods/log` on the
-      #                       primary only.
-      #   eachCluster       - every cluster that runs the preview's pods asks its own RBAC: the
-      #                       target, the workload, and every ConfigMap and Secret its pods read,
-      #                       so the creator needs a binding on each workload cluster.
-      #                       `mirrord preview logs` asks each cluster for `pods/log`.
-      #
-      # A workload cluster set to `eachCluster` checks by itself whatever the primary runs, so
-      # the stricter rule holds wherever it is set.
-      creatorCheck: primary
-
     # Remote cluster configuration
     #
     # Each cluster requires `authType` to specify how it authenticates:
