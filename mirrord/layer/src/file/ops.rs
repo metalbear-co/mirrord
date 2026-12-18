@@ -176,8 +176,6 @@ fn prefetchable_path_check(path: PathBuf, write: bool, path_use: PathUse) -> Det
     Ok(path)
 }
 
-/// ATTENTION: read [`Self::close`] and [`Self::drop`] before adding
-/// any new fields.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct RemoteFile {
     pub fd: u64,
@@ -221,12 +219,14 @@ impl RemoteFile {
     }
 
     /// Sends a [`CloseFileRequest`] message, closing the file in the agent.
+    /// This is purely to get the error out of the the `close` operation,
+    /// which we need to pass back to the layer. For cases when the error
+    /// is not important (e.g. implementing `dup`), the `Drop` impl can be used.
     #[mirrord_layer_macro::instrument(level = "trace")]
     pub(crate) fn close(mut self) -> Result<()> {
-        // To prevent memory leaks
-        self.path = String::new();
-        let result = remote_close(self.fd);
-
+        let Self { fd, path } = &mut self;
+        *path = String::new();
+        let result = remote_close(*fd);
         // Don't want to call drop and run remote_close a second time.
         std::mem::forget(self);
         result
