@@ -127,10 +127,15 @@ pub struct AppAddresses {
     pub addresses: BTreeMap<String, String>,
 }
 
-/// One queue a developer's session splits.
+/// The [`SplitQueueRequest::id`] that stands for every queue of the request's kind that the service
+/// declares and the session doesn't name.
+pub const ALL_QUEUES: &str = "*";
+
+/// One queue a developer's session splits, or with [`ALL_QUEUES`] as its id the queues that
+/// stands for.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SplitQueueRequest {
-    /// The [`QueueDeclaration::id`].
+    /// The [`QueueDeclaration::id`], or [`ALL_QUEUES`].
     pub id: String,
     pub kind: SplitQueueKind,
     /// Matched messages are copied to the developer, and the service gets them too.

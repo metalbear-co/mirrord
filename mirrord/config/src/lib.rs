@@ -1193,7 +1193,8 @@ impl LayerConfig {
     /// Refuses the parts of `feature.split_queues` that a serverless target can't use.
     ///
     /// The queues of a serverless service are declared on its task definition, so nothing there
-    /// holds a default filter or tells which queues `*` would stand for.
+    /// holds a default filter. `*` stands for every queue of its type that the service declares
+    /// and the session doesn't name, which the service's resource manager knows.
     fn verify_serverless_split_queues(&self) -> Result<(), ConfigError> {
         let splits = self.feature.split_queues.splits();
         if splits.is_empty() {
@@ -1231,10 +1232,6 @@ impl LayerConfig {
                      Supported: SQS.",
                     split.queue_type
                 )
-            } else if id == "*" {
-                "`*` is not supported with serverless targets. Name each queue as it appears in \
-                 `MIRRORD_REMOTE_SPLIT_QUEUES` on the service's task definition."
-                    .to_owned()
             } else if split.has_filter().not() {
                 "a serverless target needs a filter here. Set `filter`, `message_filter` or \
                  `jq_filter`."
@@ -2787,10 +2784,19 @@ mod tests {
         json!({ "orders": { "queue_type": "Kafka", "filter": { "metadata": "^a$" } } }),
         Some(("feature.split_queues.orders", "Supported: SQS"))
     )]
-    #[case::wildcard(
+    #[case::wildcard(None, json!({ "*": { "queue_type": "SQS", "filter": { "metadata": "^a$" } } }), None)]
+    #[case::wildcard_and_named(
         None,
-        json!({ "*": { "queue_type": "SQS", "filter": { "metadata": "^a$" } } }),
-        Some(("feature.split_queues.*", "Name each queue"))
+        json!({
+            "*": { "queue_type": "SQS", "filter": { "metadata": "^a$" } },
+            "orders": { "queue_type": "SQS", "filter": { "metadata": "^b$" } },
+        }),
+        None
+    )]
+    #[case::wildcard_without_filter(
+        None,
+        json!({ "*": { "queue_type": "SQS" } }),
+        Some(("feature.split_queues.*", "needs a filter"))
     )]
     #[case::no_filter(
         None,
