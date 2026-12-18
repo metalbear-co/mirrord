@@ -4,7 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     io::{ErrorKind, IsTerminal},
     ops::Not,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -29,7 +29,9 @@ use mirrord_up::{
     TaskWatch, UpConfig, UpError, UpListing, WorkloadSource, load_up_config, run_wizard,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::{
@@ -37,7 +39,7 @@ use crate::{
     connection::{operator_sessions_manager_client, serverless_scope},
     data::{AuthStore, GlobalConfig, UserData},
     error::CliError,
-    session_store::LiveSessionStore,
+    session_store::{LiveSessionStore, SessionStoreError},
     ui::ui_command,
     util::mirrord_dir,
 };
@@ -54,6 +56,20 @@ use checks::{CopyModeConflict, NoOperator, Unservable};
 struct MirrordUpStore {
     /// pid of each run (one per supervisor) in this store
     supervisor_pids: HashSet<u32>,
+}
+
+impl MirrordUpStore {
+    /// Runs with the same key share a store even when the terminals use different paths to the file.
+    fn session_dir(config_file: &Path, key: &EnvKey) -> std::io::Result<PathBuf> {
+        let path = dunce::canonicalize(config_file)?;
+        let mut hash = Sha256::new();
+        hash.update(path.as_os_str().as_encoded_bytes());
+        // A path cannot contain a nul byte, so the key can be any string.
+        hash.update([0]);
+        hash.update(key.as_str().as_bytes());
+
+        Ok(Self::try_sessions_dir()?.join(hex::encode(hash.finalize())))
+    }
 }
 
 impl LiveSessionStore for MirrordUpStore {
@@ -80,6 +96,42 @@ impl crate::session_store::tests::TestStore for MirrordUpStore {
 #[cfg(test)]
 pub(crate) fn test_store() -> impl crate::session_store::tests::TestStore {
     MirrordUpStore::default()
+}
+
+/// Keep the resolved directory until shutdown, even if the config file is deleted during the run.
+#[must_use = "unregister the supervisor after launch returns"]
+struct SupervisorRegistration {
+    session_dir: PathBuf,
+}
+
+impl SupervisorRegistration {
+    async fn register(config_file: &Path, key: &EnvKey) -> Result<Self, UpCliError> {
+        let session_dir =
+            MirrordUpStore::session_dir(config_file, key).map_err(UpCliError::SessionDirectory)?;
+
+        MirrordUpStore::update(&session_dir, MirrordUpStore::LOCK_TIMEOUT, |store| {
+            store.supervisor_pids.insert(std::process::id());
+        })
+        .await?;
+
+        Ok(Self { session_dir })
+    }
+
+    async fn unregister(self) -> Result<(), SessionStoreError> {
+        let timeout = MirrordUpStore::LOCK_TIMEOUT;
+        let Some(mut session) = MirrordUpStore::lock_existing_session(
+            &self.session_dir,
+            Instant::now() + timeout,
+            timeout,
+        )
+        .await?
+        else {
+            return Ok(());
+        };
+
+        session.store.supervisor_pids.remove(&std::process::id());
+        session.write_or_remove().await
+    }
 }
 
 /// Context for sessions started by `mirrord up`.
@@ -129,6 +181,12 @@ pub enum UpCliError {
         "
     ))]
     ConfigNotFound,
+
+    #[error("Failed to resolve the mirrord up session directory: {0}")]
+    SessionDirectory(#[source] std::io::Error),
+
+    #[error("Failed to register the mirrord up supervisor: {0}")]
+    Registration(#[from] SessionStoreError),
 
     /// A service's operator couldn't be used though its config requires one, or couldn't tell
     /// what its DB branching request resolves to, or rejected it. Shown as the session would show it (including its help, e.g. to upgrade the
@@ -481,6 +539,7 @@ async fn run_up(
     let login_url = login.as_ref().map(|login| login.url.clone());
     let watches = open_task_watches(&services, login_url.as_deref(), analytics).await?;
 
+    let registration = SupervisorRegistration::register(&args.config_file, &key).await?;
     let result = mirrord_up::launch(
         services,
         correlation_id,
@@ -490,6 +549,13 @@ async fn run_up(
         printer.clone(),
     )
     .await;
+
+    if let Err(error) = registration.unregister().await {
+        printer.note(
+            None,
+            &format!("Failed to unregister the mirrord up supervisor: {error}"),
+        );
+    }
 
     analytics.get_mut().add(
         "services",
@@ -733,6 +799,8 @@ impl From<&UpCliError> for ErrorCategory {
             | UpCliError::TaskWatch { .. }
             | UpCliError::TaskWatchSetup { .. }
             | UpCliError::Init(_)
+            | UpCliError::SessionDirectory(_)
+            | UpCliError::Registration(_)
             | UpCliError::ListOutput(_) => Self::InternalError,
         }
     }
