@@ -342,7 +342,8 @@ async fn assert_cloud_unreachable(kube_client: &KubeClient) {
         "metadata": {
             "name": name,
             "labels": get_test_resource_label_map(),
-            // Keeps Istio's proxy, which can answer the pod's DNS, out of the lookup.
+            // Keeps Istio's sidecar off the pod, so its DNS proxy, where the mesh turns that on,
+            // can't answer the lookup instead of the cluster's DNS.
             "annotations": { "sidecar.istio.io/inject": "false" },
         },
         "spec": {
@@ -386,7 +387,9 @@ async fn assert_cloud_unreachable(kube_client: &KubeClient) {
         container: Some(LOOKUP_CONTAINER.to_owned()),
         ..Default::default()
     };
-    let logs = pods.logs(&name, &log_params).await.unwrap_or_default();
+    let logs = pods.logs(&name, &log_params).await.unwrap_or_else(|error| {
+        format!("one of {hosts} (the pod's logs could not be read: {error})")
+    });
     match exit_code {
         Some(LOOKUP_RESOLVED) => panic!(
             "The cluster resolves {}, so the operator that these tests install could send its \
