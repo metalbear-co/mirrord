@@ -573,7 +573,7 @@ kubectl get mirrordclusterkafkabranches -o custom-columns=NAME:.metadata.name,KE
 
 The address is there while the branch is ready and its Service is in place, which for a load balancer means it has an address. The DNS name and the network path are yours to provide.
 
-The address is empty while the broker starts, restarts or has failed. It's also empty when the branch's message says the Service isn't in place, such as for a broker started before `externalListener` was set. While `externalListener` is set and the Service may still be in place, a failed request keeps the address a ready branch already shows, and the message says so. When the operator finds no Service and can't create it, or the create gets no answer within 5 seconds, the address goes.
+The address is empty while the broker starts, restarts or has failed. It's also empty when the branch's message says the Service isn't in place, such as for a broker started before `externalListener` was set. While `externalListener` is set and the Service may still be in place, a failed request keeps the address a ready branch already shows, and the message says so. When the operator finds no Service and can't create it, or the create gets no answer within 15 seconds, the address goes.
 
 A client outside the cluster doesn't keep the broker alive: it's deleted with the last session, as described above. A later session with the same key gets a new broker with the same address, as long as `advertisedHost` and `port` are unchanged.
 
