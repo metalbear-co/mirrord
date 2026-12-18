@@ -397,7 +397,7 @@ While a replacement pod waits, sessions that reuse the branch cannot connect. A 
 
 A branch still `Pending` whose pod is gone waits for a replacement only when its volumes can rebuild the pod. That is a copy-on-write branch whose pod is deleted while it pulls its snapshot, or a branch whose earlier replacement has not come back yet. Such a branch waits on any refusal without showing it, since its `Ready` condition keeps its earlier reason, such as the snapshot pull. It is deleted at its TTL without failing, even with sessions attached.
 
-A plain new branch whose pod is lost before its first load finishes fails at once, since there is nothing to rebuild the pod from. So does a branch whose engine cannot rebuild from its volumes.
+A plain new branch whose pod is lost before it is first ready fails at once, since there is nothing to rebuild the pod from. So does a branch whose engine cannot rebuild from its volumes.
 
 A quota created moments before the branch starts may first answer that its usage is not counted yet. The pod or claim refused that way is tried again until the quota controller counts the usage, and then the quota's real answer applies. If the quota controller can't count at all, the branch keeps trying until its TTL deletes it, with no reason on the branch. The clone claim of a copy-on-write branch fails instead.
 
