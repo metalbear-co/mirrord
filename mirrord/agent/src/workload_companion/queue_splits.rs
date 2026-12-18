@@ -70,20 +70,15 @@ fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
             }
         };
 
-    let mut seen = HashSet::new();
-    let repeated = declarations
-        .iter()
-        .filter(|declaration| !seen.insert(&declaration.id))
-        .map(|declaration| declaration.id.clone())
-        .collect::<HashSet<_>>();
+    let repeated = more_than_once(declarations.iter(), |declaration| &declaration.id);
     // The application has one address per variable, so two queues can't both be moved through
-    // it.
-    let mut seen = HashSet::new();
-    let shared = declarations
-        .iter()
-        .filter(|declaration| !seen.insert(&declaration.env))
-        .map(|declaration| declaration.env.clone())
-        .collect::<HashSet<_>>();
+    // it. Of those that are left.
+    let shared = more_than_once(
+        declarations
+            .iter()
+            .filter(|declaration| !repeated.contains(&declaration.id)),
+        |declaration| &declaration.env,
+    );
 
     declarations
         .into_iter()
@@ -100,8 +95,8 @@ fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
                 tracing::error!(
                     queue = declaration.id,
                     variable = declaration.env,
-                    "{SPLIT_QUEUES_ENV} names two queues with one variable, so neither can be \
-                     split"
+                    "{SPLIT_QUEUES_ENV} names more than one queue with this variable, so none of \
+                     them can be split"
                 );
                 return None;
             }
@@ -121,6 +116,19 @@ fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
                 }
             }
         })
+        .collect()
+}
+
+/// The values under `key` that more than one of `declarations` has.
+fn more_than_once<'a>(
+    declarations: impl Iterator<Item = &'a QueueDeclaration>,
+    key: fn(&QueueDeclaration) -> &String,
+) -> HashSet<String> {
+    let mut seen = HashSet::new();
+    declarations
+        .map(key)
+        .filter(|value| !seen.insert(*value))
+        .cloned()
         .collect()
 }
 

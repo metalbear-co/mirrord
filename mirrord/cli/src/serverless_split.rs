@@ -74,8 +74,8 @@ const END_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) enum ServerlessSplitError {
     #[error("No queue splitter is running for environment {environment}.")]
     #[diagnostic(help(
-        "Ask your platform team to install it, or remove `feature.split_queues` from the mirrord \
-         config."
+        "Remove `feature.split_queues` from the mirrord config, or ask your platform team whether \
+         the environment has a queue splitter."
     ))]
     NoResourceManager { environment: String },
 
@@ -87,7 +87,13 @@ pub(crate) enum ServerlessSplitError {
         "{service} didn't move to its split queue within {} minutes: {reason}",
         READY_TIMEOUT.as_secs() / 60,
     )]
-    Timeout { service: String, reason: String },
+    Timeout {
+        service: String,
+        reason: String,
+        /// Why the connection was down when the wait ended, if it was.
+        #[source]
+        connection: Option<Box<SessionsManagerClientError>>,
+    },
 
     #[error(
         "`feature.env.{setting}` names {variable}, which the queue split sets for your local \
@@ -229,7 +235,11 @@ fn override_env(
     let unset = config.feature.env.unset.as_deref().unwrap_or_default();
     let overrides = config.feature.env.r#override.get_or_insert_default();
     for variable in env.keys() {
-        let setting = if overrides.contains_key(variable) {
+        // Windows takes two spellings of a name for one variable.
+        let overridden = overrides
+            .keys()
+            .any(|name| name == variable || cfg!(windows) && name.eq_ignore_ascii_case(variable));
+        let setting = if overridden {
             "override"
         // The layer unsets a variable whatever its case.
         } else if unset
@@ -271,44 +281,65 @@ fn queue_request(split: &QueueSplit) -> Result<SplitQueueRequest, serde_json::Er
     })
 }
 
+/// What a [`SplitStatus::Moving`] says, the one status that the wait shows.
+#[derive(Clone, PartialEq, Eq)]
+struct Moving {
+    moved: usize,
+    total: usize,
+    blocked: Option<String>,
+}
+
 /// How far the wait for a split is, over all the connections it takes.
 enum Waited {
-    /// No status arrived yet.
+    /// The sessions-manager wasn't reached yet.
+    Unreached,
+    /// The sessions-manager was reached, and it said nothing about the split yet.
     Unanswered,
-    /// The sessions-manager has no resource manager for the environment, and none answered this
-    /// session before. The wait gives up at `until`.
+    /// The sessions-manager said that no resource manager is connected for the environment, and
+    /// none answered this session before. The wait gives up at `until`.
     NoResourceManager { until: Instant },
-    /// A resource manager answered. Holds the last status that the developer was shown.
-    Answered(SplitStatus),
+    /// A resource manager answered. Holds what the developer was shown last.
+    Answered(Moving),
+    /// The resource manager that answered isn't connected any more. Holds what the developer was
+    /// shown last, so that the same isn't shown again if it comes back.
+    Away(Moving),
 }
 
 impl Waited {
     /// Why the split wasn't ready in time, for [`ServerlessSplitError::Timeout`].
     fn timeout_reason(self) -> String {
         match self {
-            Self::Answered(SplitStatus::Moving {
+            Self::Answered(Moving {
                 blocked: Some(reason),
                 ..
             }) => reason,
-            Self::Answered(SplitStatus::Moving { moved: 0, .. }) => {
-                "none of its new tasks started in time. Check its deployment.".to_owned()
+            Self::Answered(Moving { moved: 0, .. }) => {
+                "none of its tasks read the split queue in time. Check that its deployment \
+                 starts new tasks, and their log for a warning from mirrord."
+                    .to_owned()
             }
-            Self::Answered(SplitStatus::Moving { moved, total, .. }) => format!(
+            Self::Answered(Moving { moved, total, .. }) => format!(
                 "{moved} of {total} tasks read the split queue, but the queue of this session \
                  wasn't ready. Ask your platform team for the queue splitter's log."
             ),
-            Self::Answered(SplitStatus::NoResourceManager) => {
-                "the queue splitter stopped and didn't come back.".to_owned()
-            }
-            Self::Answered(SplitStatus::Unknown) => {
-                "the queue splitter reports a state that this version of mirrord doesn't know. \
-                 Update mirrord."
+            Self::Away(Moving {
+                blocked: Some(reason),
+                ..
+            }) => format!(
+                "the queue splitter disconnected and didn't come back. It last reported: {reason}"
+            ),
+            Self::Away(_) => "the queue splitter disconnected and didn't come back. Ask your \
+                              platform team whether it runs."
+                .to_owned(),
+            Self::NoResourceManager { .. } => {
+                "no queue splitter answered for its environment. Ask your platform team whether \
+                 one runs."
                     .to_owned()
             }
-            Self::Unanswered
-            | Self::NoResourceManager { .. }
-            | Self::Answered(SplitStatus::Ready { .. } | SplitStatus::Failed { .. }) => {
-                "the sessions-manager didn't say how far the split is.".to_owned()
+            Self::Unreached | Self::Unanswered => {
+                "the queue splitter didn't answer for this session. Ask your platform team for \
+                 its log."
+                    .to_owned()
             }
         }
     }
@@ -321,7 +352,7 @@ async fn wait_until_ready<P: Progress>(
     progress: &P,
 ) -> Result<BTreeMap<String, String>, ServerlessSplitError> {
     let started_at = Instant::now();
-    let mut waited = Waited::Unanswered;
+    let mut waited = Waited::Unreached;
     let mut connection_error = None;
     let ready = timeout(READY_TIMEOUT, async {
         loop {
@@ -336,7 +367,7 @@ async fn wait_until_ready<P: Progress>(
             {
                 Err(ServerlessSplitError::Connection(error))
                     if error.is_retryable()
-                        && (matches!(waited, Waited::Answered(_))
+                        && (matches!(waited, Waited::Unreached).not()
                             || started_at.elapsed() < FIRST_CONNECTION_TIMEOUT) =>
                 {
                     tracing::warn!(%error, "Lost the queue splitting connection, reconnecting");
@@ -352,12 +383,11 @@ async fn wait_until_ready<P: Progress>(
     ready.unwrap_or_else(|_| {
         Err(ServerlessSplitError::Timeout {
             service: session.scope.service.clone(),
-            reason: match connection_error {
-                Some(error) => {
-                    format!("the connection to the sessions-manager was lost: {error}")
-                }
+            reason: match &connection_error {
+                Some(_) => "the connection to the sessions-manager was lost.".to_owned(),
                 None => waited.timeout_reason(),
             },
+            connection: connection_error.map(Box::new),
         })
     })
 }
@@ -371,6 +401,10 @@ async fn watch_until_ready<P: Progress>(
 ) -> Result<BTreeMap<String, String>, ServerlessSplitError> {
     let service = &session.scope.service;
     let mut socket = session.connect(config).await?;
+    *connection_error = None;
+    if matches!(waited, Waited::Unreached) {
+        *waited = Waited::Unanswered;
+    }
     loop {
         let status = match waited {
             Waited::NoResourceManager { until } => timeout_at(*until, socket.recv())
@@ -378,25 +412,29 @@ async fn watch_until_ready<P: Progress>(
                 .map_err(|_| ServerlessSplitError::NoResourceManager {
                     environment: session.scope.environment.clone(),
                 })?,
-            Waited::Unanswered | Waited::Answered(_) => socket.recv().await,
+            _ => socket.recv().await,
         }?;
-        *connection_error = None;
-        match (&status, &*waited) {
-            (status, Waited::Answered(shown)) if status == shown => continue,
-            (SplitStatus::Ready { env }, _) => return Ok(env.clone()),
+        *waited = match (status, &*waited) {
+            (SplitStatus::Ready { env }, _) => return Ok(env),
             (SplitStatus::Failed { message }, _) => {
-                return Err(ServerlessSplitError::Failed(message.clone()));
+                return Err(ServerlessSplitError::Failed(message));
             }
-            (SplitStatus::NoResourceManager, Waited::Unanswered) => {
-                *waited = Waited::NoResourceManager {
+            // A status of a newer build, which this one can't act on.
+            (SplitStatus::Unknown, _) => continue,
+            (SplitStatus::NoResourceManager, Waited::Unreached | Waited::Unanswered) => {
+                Waited::NoResourceManager {
                     until: Instant::now() + RESOURCE_MANAGER_TIMEOUT,
-                };
+                }
+            }
+            (
+                SplitStatus::NoResourceManager,
+                Waited::NoResourceManager { .. } | Waited::Away(_),
+            ) => {
                 continue;
             }
-            (SplitStatus::NoResourceManager, Waited::NoResourceManager { .. }) => continue,
-            // It answered before, so it only restarts, and goes on with the split then.
-            (SplitStatus::NoResourceManager, Waited::Answered(_)) => {
-                progress.info("The queue splitter is restarting. Waiting for it to come back.");
+            // It answered before, so the wait goes on: a new one continues the split.
+            (SplitStatus::NoResourceManager, Waited::Answered(shown)) => {
+                Waited::Away(shown.clone())
             }
             (
                 SplitStatus::Moving {
@@ -406,23 +444,31 @@ async fn watch_until_ready<P: Progress>(
                 },
                 waited,
             ) => {
-                progress.info(&format!(
-                    "Moving {service} to its split queue: {moved} of {total} tasks restarted. \
-                     Your app starts when the first one is ready."
-                ));
-                let told = match waited {
-                    Waited::Answered(SplitStatus::Moving { blocked, .. }) => blocked.as_ref(),
-                    _ => None,
+                let moving = Moving {
+                    moved,
+                    total,
+                    blocked,
                 };
-                if let Some(blocked) = blocked
-                    && told != Some(blocked)
+                let shown = match waited {
+                    Waited::Answered(shown) | Waited::Away(shown) => Some(shown),
+                    Waited::Unreached | Waited::Unanswered | Waited::NoResourceManager { .. } => {
+                        None
+                    }
+                };
+                if shown != Some(&moving) {
+                    progress.info(&format!(
+                        "Moving {service} to its split queue: {moved} of {total} tasks \
+                         restarted. Your app starts when the first one is ready."
+                    ));
+                }
+                if let Some(blocked) = &moving.blocked
+                    && shown.and_then(|shown| shown.blocked.as_ref()) != Some(blocked)
                 {
                     progress.warning(blocked);
                 }
+                Waited::Answered(moving)
             }
-            (SplitStatus::Unknown, _) => {}
-        }
-        *waited = Waited::Answered(status);
+        };
     }
 }
 
