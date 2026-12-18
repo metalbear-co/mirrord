@@ -336,10 +336,28 @@ mod tests {
     #[rstest]
     #[case::c(PatternPath { path: "/Windows/System32/kernel32.dll", with_drive: Some("C:/Windows/System32/kernel32.dll") })]
     #[case::d(PatternPath { path: "/Windows/System32/kernel32.dll", with_drive: Some("D:/Windows/System32/kernel32.dll") })]
+    #[case::windows_root(PatternPath { path: "/Windows/py.exe", with_drive: Some("C:/Windows/py.exe") })]
+    #[case::users_c(PatternPath { path: "/Users/me/app.json", with_drive: Some("C:/Users/me/app.json") })]
+    #[case::users_d(PatternPath { path: "/Users/me/app.json", with_drive: Some("D:/Users/me/app.json") })]
+    #[case::temp_c(PatternPath { path: "/Temp/x.txt", with_drive: Some("C:/Temp/x.txt") })]
+    #[case::temp_d(PatternPath { path: "/Temp/x.txt", with_drive: Some("D:/Temp/x.txt") })]
+    #[case::program_data(PatternPath { path: "/ProgramData/miniconda3/python.exe", with_drive: Some("C:/ProgramData/miniconda3/python.exe") })]
+    #[case::lowercase(PatternPath { path: "/users/me/app.json", with_drive: Some("C:/users/me/app.json") })]
     fn default_local_patterns_apply_on_every_drive(#[case] path: PatternPath) {
         let filter = FileFilter::default();
 
         assert_eq!(filter.check(path), Some(FileMode::Local(true)));
+    }
+
+    /// The folder defaults end at a separator, so they don't catch the pod's paths.
+    #[cfg(windows)]
+    #[rstest]
+    #[case::pod_file(PatternPath { path: "/etc/hosts", with_drive: Some("C:/etc/hosts") })]
+    #[case::shared_prefix(PatternPath { path: "/Usersfoo/app.json", with_drive: Some("C:/Usersfoo/app.json") })]
+    fn default_local_patterns_leave_other_paths_remote(#[case] path: PatternPath) {
+        let filter = FileFilter::default();
+
+        assert_eq!(filter.check(path), None);
     }
 
     /// The mode the default `localwithoverrides` filter gives `nt_path`, in the forms the Windows
