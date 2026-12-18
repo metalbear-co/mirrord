@@ -37,7 +37,6 @@ use crate::{
     retry::retry_policy_from_config,
 };
 
-#[cfg(feature = "portforward")]
 pub mod portforwarder;
 pub mod rollout;
 pub mod seeker;
@@ -118,7 +117,6 @@ impl KubernetesAPI {
     }
 
     /// Connect to the agent using plain TCP connection.
-    #[cfg(feature = "incluster")]
     pub async fn create_connection(
         &self,
         AgentKubernetesConnectInfo {
@@ -178,7 +176,6 @@ impl KubernetesAPI {
     }
 
     /// Connects to the agent using kube's [`kube::Api::portforward`].
-    #[cfg(feature = "portforward")]
     pub async fn create_connection_portforward(
         &self,
         connect_info: AgentKubernetesConnectInfo,
@@ -255,10 +252,16 @@ impl KubernetesAPI {
             }
 
             if let Some(network_config) = network_config {
+                // Share links need the operator, so a session that creates its own agent is
+                // never shared and has no session key filter.
                 let stolen_probes = containers_probe_ports
                     .iter()
                     .copied()
-                    .filter(|port| network_config.incoming.steals_port_without_filter(*port))
+                    .filter(|port| {
+                        network_config
+                            .incoming
+                            .steals_port_without_filter(*port, None)
+                    })
                     .map(|p| p.to_string())
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -358,7 +361,6 @@ fn parse_version_component(field: &'static str, data: &str) -> Result<u16, KubeA
 
 /// Trait for IO streams returned from [`KubernetesAPI::create_connection_portforward`].
 /// It's here only to group the exisiting traits we actually need and return a `Box<dyn ...>`
-#[cfg(feature = "portforward")]
 pub trait UnpinStream:
     tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static
 {
@@ -366,7 +368,6 @@ pub trait UnpinStream:
 
 /// Any type that implements bidirectional IO and can be sent to a different [`tokio::task`] is good
 /// enough.
-#[cfg(feature = "portforward")]
 impl<T> UnpinStream for T where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static
 {

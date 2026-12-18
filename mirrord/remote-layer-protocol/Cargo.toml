@@ -18,3 +18,4 @@ workspace = true
 
 [dependencies]
 bincode.workspace = true
+tracing.workspace = true

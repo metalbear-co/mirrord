@@ -7,9 +7,12 @@ use x509_certificate::{InMemorySigningKeyPair, KeyAlgorithm, X509CertificateErro
 ///
 /// Can be (de)serialized from/to either valid or buggy format. The format can also be switched in
 /// memory with [`Self::bug_der`] and [`Self::fix_der`]. See <https://github.com/briansmith/ring/issues/1464>.
-#[derive(Clone, Debug, derive_more::Eq, derive_more::PartialEq)]
+///
+/// The [`Debug`] output leaves out the private key, so logs cannot leak it.
+#[derive(Clone, derive_more::Debug, derive_more::Eq, derive_more::PartialEq)]
 pub struct KeyPair {
     /// PEM-encoded document containing the key pair.
+    #[debug(skip)]
     pem: String,
     /// Whether the DER-encoded key pair container in [`Self::pem`] is in buggy format.
     der_bugged: bool,
@@ -17,6 +20,7 @@ pub struct KeyPair {
     /// The key pair is wrapped in [`Arc`] only because [`InMemorySigningKeyPair`] is not
     /// cloneable.
     #[eq(skip)]
+    #[debug(skip)]
     key_pair: Arc<InMemorySigningKeyPair>,
 }
 
@@ -178,6 +182,8 @@ impl<'de> Deserialize<'de> for KeyPair {
 
 #[cfg(test)]
 mod test {
+    use std::ops::Not;
+
     use x509_certificate::Signer;
 
     use super::KeyPair;
@@ -238,5 +244,16 @@ mod test {
         assert!(!deserialized.der_bugged);
         let signature = deserialized.sign(MESSAGE_TO_SIGN);
         assert_eq!(signature.as_ref(), expected_signature.as_ref());
+    }
+
+    /// Verifies that the [`Debug`] output of [`KeyPair`] does not contain the private key.
+    #[test]
+    fn debug_hides_private_key() {
+        let key_pair = KeyPair::new_random().unwrap();
+        let debug = format!("{key_pair:?}");
+
+        assert!(debug.contains(key_pair.document()).not(), "{debug}");
+        assert!(debug.contains("PRIVATE KEY").not(), "{debug}");
+        assert_eq!(debug, "KeyPair { der_bugged: false, .. }");
     }
 }

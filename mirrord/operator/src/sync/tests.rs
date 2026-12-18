@@ -27,7 +27,7 @@ fn frames_keep_their_encoding() {
         },
     };
 
-    let frames: [(SyncFrame, &[u8]); 28] = [
+    let frames: [(SyncFrame, &[u8]); 29] = [
         (
             SyncFrame::Begin {
                 push_id: 7,
@@ -212,6 +212,13 @@ fn frames_keep_their_encoding() {
             &[15, 7, 1, 1, 1, b'f'],
         ),
         (SyncFrame::WantDone { push_id: 7 }, &[16, 7]),
+        (
+            SyncFrame::CommitAs {
+                push_id: 7,
+                generation: 300,
+            },
+            &[17, 7, 251, 44, 1],
+        ),
     ];
 
     for (frame, bytes) in frames {

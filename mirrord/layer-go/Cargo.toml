@@ -17,10 +17,10 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-mirrord-layer-core = { path = "../layer/core" }
+mirrord-layer-core.workspace = true
 
 libc.workspace = true
-nix = { workspace = true, features = ["signal"] }
+nix.workspace = true
 tracing.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

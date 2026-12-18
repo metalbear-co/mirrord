@@ -11,14 +11,12 @@ pub enum JqError {
     },
     #[error("jq filter does not compile. Code: {jq_code}. Compile error: {error}")]
     Compile { jq_code: String, error: String },
-    #[cfg(feature = "eval")]
     #[error("jq filter evaluation failed. Code: {jq_code}. Input: {input}. Error: {error}")]
     Evaluate {
         jq_code: String,
         input: serde_json::Value,
         error: String,
     },
-    #[cfg(feature = "eval")]
     #[error(
         "jq filter evaluation timed out. Code: {jq_code}. Input: {input}. Timeout: {timeout:?}"
     )]
@@ -87,9 +85,25 @@ fn compiler_error_to_string(error: CompileError) -> String {
     compile_error
 }
 
+/// Builtins of `jaq_std` that reach outside the program.
+///
+/// * `env` reads the environment of the process that runs it,
+/// * `halt` and `halt_error` exit that process.
+///
+/// Filters are written by user, and a user-defined program should not be able to call these
+/// in a shared environment. Such program should fail to compile.
+const DENIED_BUILTINS: &[&str] = &["env", "halt", "halt_error"];
+
+/// Compiles a user-supplied jq program with the standard library, minus [`DENIED_BUILTINS`].
+///
+/// Every place that runs a user's jq program should be compiled here, so that no caller can grant the
+/// program access to its environment or the power to exit.
 pub fn compile_jq(code: &str) -> Result<jaq_core::Filter<jaq_core::Native<jaq_json::Val>>> {
     let file = jaq_core::load::File { code, path: () };
-    let loader = jaq_core::load::Loader::new(jaq_std::defs().chain(jaq_json::defs()));
+    let defs = jaq_std::defs()
+        .chain(jaq_json::defs())
+        .filter(|def| !DENIED_BUILTINS.contains(&def.name));
+    let loader = jaq_core::load::Loader::new(defs);
     let arena = jaq_core::load::Arena::default();
     let modules = loader.load(&arena, file).map_err(|errors| {
         // Since we only load 1 file, there should only be 1 error, take first.
@@ -99,7 +113,10 @@ pub fn compile_jq(code: &str) -> Result<jaq_core::Filter<jaq_core::Native<jaq_js
         }
     })?;
 
-    let filter = jaq_core::Compiler::default().with_funs(jaq_std::funs().chain(jaq_json::funs()));
+    let funs = jaq_std::funs()
+        .chain(jaq_json::funs())
+        .filter(|(name, ..)| !DENIED_BUILTINS.contains(name));
+    let filter = jaq_core::Compiler::default().with_funs(funs);
 
     // Convert the compile errors into a human-readable string using our helper.
     filter.compile(modules).map_err(|errors| JqError::Compile {
@@ -108,16 +125,36 @@ pub fn compile_jq(code: &str) -> Result<jaq_core::Filter<jaq_core::Native<jaq_js
     })
 }
 
-#[cfg(feature = "eval")]
+/// How long an evaluation waits for a blocking thread before it gives up. The pool normally
+/// hands one over in microseconds, and a wait this long means the host is starved; failing then
+/// keeps the caller from stalling without a trace.
+const THREAD_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Runs `jq_code` against `payload` and reports whether the program produced `true`.
+///
+/// `time_limit` bounds the program, not the runtime around it: the clock starts the instant a
+/// blocking thread picks the evaluation up. Started at the call instead, the wait for that
+/// thread counts against the budget, and on a busy host a program as small as
+/// `.priority == "high"` reports [`JqError::Timeout`]. The operator treats that as a runaway
+/// program: the message is routed as unmatched and the session that owns the filter is torn down.
+///
+/// A program that never finishes still fails with [`JqError::Timeout`] once the limit passes
+/// from its start; its thread keeps running, as `spawn_blocking` cannot be cancelled. A pool
+/// that hands out no thread within `THREAD_WAIT_LIMIT` fails the same way, so a starved host
+/// shows up as an error rather than as a caller that waits forever.
 pub async fn evaluate_jq(
     jq_code: &str,
     payload: &serde_json::Value,
-    timeout_duration: std::time::Duration,
+    time_limit: std::time::Duration,
 ) -> Result<bool> {
-    let inputs = jaq_core::RcIter::new(core::iter::empty());
     let filter = compile_jq(jq_code)?;
     let owned_json_value = payload.clone();
+    // Blocking worker --the instant it starts running the program--> task waiting in evaluate_jq.
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel::<tokio::time::Instant>();
     let jaq_run_handle = tokio::task::spawn_blocking(move || {
+        // A receiver that is already gone only means the caller stopped waiting.
+        let _ = started_tx.send(tokio::time::Instant::now());
+        let inputs = jaq_core::RcIter::new(core::iter::empty());
         let mut out = filter.run((
             jaq_core::Ctx::new([], &inputs),
             jaq_json::Val::from(owned_json_value),
@@ -132,12 +169,26 @@ pub async fn evaluate_jq(
         .unwrap_or(false)
     });
 
-    match tokio::time::timeout(timeout_duration, jaq_run_handle).await {
-        // timed out while waiting for the spawned blocking task
+    let started_at = match tokio::time::timeout(THREAD_WAIT_LIMIT, started_rx).await {
+        Ok(Ok(started_at)) => started_at,
+        // The worker was dropped before it ran, so the join below says how it ended.
+        Ok(Err(_closed)) => tokio::time::Instant::now(),
+        Err(_elapsed) => {
+            return Err(JqError::Timeout {
+                jq_code: jq_code.to_owned(),
+                input: payload.clone(),
+                timeout: THREAD_WAIT_LIMIT,
+            });
+        }
+    };
+
+    // The deadline counts from the worker's own start, so a caller that resumes late does not
+    // hand the program extra time.
+    match tokio::time::timeout_at(started_at + time_limit, jaq_run_handle).await {
         Err(..) => Err(JqError::Timeout {
             jq_code: jq_code.to_owned(),
             input: payload.clone(),
-            timeout: timeout_duration,
+            timeout: time_limit,
         }),
         // the spawned task panicked or the join failed for some reason
         Ok(Err(err)) => Err(JqError::Evaluate {
@@ -145,7 +196,6 @@ pub async fn evaluate_jq(
             input: payload.clone(),
             error: format!("jq program execution failed: {err:?}"),
         }),
-        // successful execution
         Ok(Ok(found_match)) => Ok(found_match),
     }
 }
@@ -193,7 +243,6 @@ impl AsRef<str> for VerifiedJqString {
 #[cfg(test)]
 mod tests {
     use jaq_core::compile::Undefined;
-    #[cfg(feature = "eval")]
     use mirrord_test_macros::background_shutdown_tokio_test;
 
     use super::*;
@@ -211,6 +260,25 @@ mod tests {
         VerifiedJqString::try_from("snow").unwrap_err();
         VerifiedJqString::try_from("").unwrap_err();
         VerifiedJqString::try_from("idk | whatever").unwrap_err();
+    }
+
+    #[test]
+    fn jq_verification_rejects_denied_builtins() {
+        for (program, builtin) in [
+            ("env | has(\"PATH\")", "env"),
+            (".a or (env.HOME == \"/root\")", "env"),
+            ("halt", "halt"),
+            ("halt_error", "halt_error"),
+            ("halt_error(1)", "halt_error"),
+        ] {
+            match VerifiedJqString::try_from(program) {
+                Err(JqError::Compile { error, .. }) => assert!(
+                    error.contains(&format!("Undefined filter: {builtin}")),
+                    "{program:?} failed with an unexpected error: {error}"
+                ),
+                other => panic!("{program:?} should fail to compile, got {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -264,7 +332,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "eval")]
     #[background_shutdown_tokio_test]
     #[timeout(std::time::Duration::from_secs(1))]
     async fn test_jq_evaluation_true() {
@@ -284,7 +351,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "eval")]
     #[background_shutdown_tokio_test]
     #[timeout(std::time::Duration::from_secs(1))]
     async fn test_jq_evaluation_false() {
@@ -304,7 +370,51 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "eval")]
+    /// A busy blocking pool must not count against a program's time limit. With one blocking
+    /// thread and that thread held past the limit, the evaluation starts late and used to report
+    /// a timeout for a program that runs in microseconds; the operator then dropped the message
+    /// and tore down the session that owned the filter.
+    ///
+    /// The thread is held until this test lets go, and the evaluation is checked to be pending
+    /// past twice its limit first, so the test cannot pass by the evaluation sneaking in before
+    /// the thread was taken.
+    #[test]
+    fn a_wait_for_a_blocking_thread_is_not_the_programs_time() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .max_blocking_threads(1)
+            .build()
+            .expect("runtime builds");
+
+        runtime.block_on(async {
+            let limit = std::time::Duration::from_millis(200);
+            // Test --let go of the thread--> blocker holding the one blocking thread.
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let busy = tokio::task::spawn_blocking(move || {
+                // Bounded so a failed assertion below does not hang the runtime's shutdown.
+                let _ = release_rx.recv_timeout(std::time::Duration::from_secs(5));
+            });
+
+            let payload = serde_json::json!({"priority": "high"});
+            let mut evaluation =
+                std::pin::pin!(evaluate_jq(r#".priority == "high""#, &payload, limit));
+
+            let early = tokio::time::timeout(limit * 2, evaluation.as_mut()).await;
+            assert!(
+                early.is_err(),
+                "the evaluation must wait for the thread instead of ending, got {early:?}"
+            );
+
+            release_tx.send(()).expect("the blocker is waiting");
+            let result = evaluation.await;
+            assert!(
+                matches!(result, Ok(true)),
+                "the program must run once the thread frees up, got {result:?}"
+            );
+            busy.await.expect("the blocker finishes");
+        });
+    }
+
     #[background_shutdown_tokio_test]
     #[timeout(std::time::Duration::from_secs(10))]
     async fn test_jq_evaluation_timeout() {

@@ -1,7 +1,7 @@
 //! Custom codec used in `layer <-> proxy` communication.
 //!
 //! Supports both synchronous (required by the layer) and asynchronous (convenient for the proxy)
-//! IO. Asynchronous IO is feature-gated with the `codec-async` feature.
+//! IO.
 //!
 //! An encoded message consists of two parts:
 //! * prefix: 4 bytes containing payload length in bytes (big-endian [`u32`])
@@ -24,9 +24,7 @@ use mirrord_protocol::DecodeCtx;
 use nix::fcntl::{FcntlArg, fcntl};
 use thiserror::Error;
 
-#[cfg(feature = "codec-async")]
 mod codec_async;
-#[cfg(feature = "codec-async")]
 pub use codec_async::*;
 
 /// Errors that can occur when using this codec.
@@ -184,7 +182,7 @@ fn move_to_high_fd(stream: std::net::TcpStream) -> std::net::TcpStream {
 /// Creates a new pair of [`SyncEncoder`] and [`SyncDecoder`], using the given synchronous
 /// [`TcpStream`](std::net::TcpStream).
 ///
-/// On unix, both streams are moved to fds at or above [`SYNC_FRAMED_MIN_FD`].
+/// On unix, both streams are moved to fds at or above `SYNC_FRAMED_MIN_FD`.
 pub fn make_sync_framed<T1, T2>(
     stream: std::net::TcpStream,
 ) -> Result<(

@@ -14,7 +14,7 @@ use tokio::{sync::Mutex, time::Instant};
 use url::Url;
 
 use super::{CredentialProvider, ready_headers};
-use crate::error::SessionsManagerClientError;
+use crate::{error::SessionsManagerClientError, tls};
 
 /// Long-lived MetalBear API key, exchanged for the short-lived token sessions-manager verifies.
 /// Setting it is what turns [`CloudTokenCredentials`] on.
@@ -142,7 +142,7 @@ impl CloudTokenCredentials {
         }
 
         let mut endpoint = Url::parse(cloud_url)?;
-        if !is_secure_cloud_url(&endpoint, cfg!(debug_assertions)) {
+        if !is_secure_cloud_url(&endpoint, cfg!(any(debug_assertions, test))) {
             return Err(SessionsManagerClientError::InsecureCloudUrl(endpoint));
         }
         endpoint
@@ -152,7 +152,7 @@ impl CloudTokenCredentials {
             .extend(TOKEN_EXCHANGE_SEGMENTS);
 
         Ok(Self {
-            client: reqwest::Client::builder()
+            client: tls::http_client_builder()?
                 .timeout(TOKEN_EXCHANGE_TIMEOUT)
                 // A 307/308 replays the POST body, API key included, to wherever it points, and
                 // reqwest only strips sensitive *headers* across origins. The token endpoint is a
@@ -288,8 +288,10 @@ pub fn cloud_url_from_env() -> Result<String, SessionsManagerClientError> {
 /// so anything but TLS exposes it to the network.
 ///
 /// `allow_http` is set only in debug builds, so a developer can point a locally-built agent at a
-/// test endpoint or an app-server reachable only over plain HTTP. Release builds, the only ones
-/// that ship, require HTTPS without exception, loopback included.
+/// test endpoint or an app-server reachable only over plain HTTP. This crate's unit tests set it
+/// too, because their stand-in token endpoints serve plain HTTP on loopback, and they also run in
+/// optimized builds. `cfg(test)` is never set for a build that links this crate. Release builds,
+/// the only ones that ship, require HTTPS without exception, loopback included.
 fn is_secure_cloud_url(url: &Url, allow_http: bool) -> bool {
     !url.cannot_be_a_base()
         && match url.scheme() {

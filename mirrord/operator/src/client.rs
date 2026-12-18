@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt,
     ops::Not,
     sync::Arc,
@@ -10,15 +10,16 @@ use base64::{Engine, engine::general_purpose};
 use chrono::{DateTime, Utc};
 use connect_params::{BranchDbNames, ConnectParams};
 use error::{OperatorApiError, OperatorApiResult, OperatorOperation};
-use http::{HeaderName, HeaderValue, request::Request};
+use http::{HeaderName, HeaderValue, StatusCode, request::Request};
 use k8s_openapi::{
     ByteString, api::apps::v1::Deployment, apimachinery::pkg::apis::meta::v1::OwnerReference,
 };
 use kube::{
     Api, Client, Config, Resource, ResourceExt,
     api::{ApiResource, DynamicObject, GroupVersionKind, ListParams, PostParams},
-    client::ClientBuilder,
+    client::{ClientBuilder, retry::RetryPolicy},
 };
+use login_routes::LoginRoutesLayer;
 use mirrord_analytics::{
     AnalyticsOperatorProperties, Reporter, SanitizedString, UP_DB_BRANCHES_REPORT_PREFIX,
     UpSessionDbBranch,
@@ -34,11 +35,12 @@ use mirrord_config::{
     config::EnvKey,
     feature::{
         database_branches::{
-            BranchCopyMode, DatabaseBranchConfig, SplitConfigDbBranches, SplitConfigRequest,
-            default_creation_timeout_secs,
+            BranchCopyMode, DatabaseBranchConfig, DatabaseBranchesConfig, SplitConfigDbBranches,
+            SplitConfigRequest, TargetPodNeed, default_creation_timeout_secs,
         },
         split_queues::{QueueKind, QueueSplit, SplitQueuesConfig},
     },
+    retry::StartupRetryConfig,
     target::{Target, TargetDisplay},
 };
 use mirrord_kube::{
@@ -56,8 +58,10 @@ use mirrord_kube::{
 use mirrord_operator_websocket::{connection::OperatorConnection, upgrade};
 use mirrord_progress::Progress;
 use preview_sync::PreviewSyncConnection;
+use preview_wake::PreviewWakeConnection;
 use semver::Version;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use thiserror::Error;
 use tower::{buffer::BufferLayer, retry::RetryLayer};
 use tracing::Level;
 use uuid::Uuid;
@@ -73,15 +77,16 @@ use crate::{
             relay_source_compatibility_warnings, reused_branch_connection_sources,
             wait_for_pending_branches,
         },
-        queue_split_progress::{QueueSplitProgress, mirror_requested},
+        queue_split_progress::{QueueSplitProgress, TemporalWarnings},
         split_config_branches::{
-            MIRRORD_SESSION_KEY_LABEL, ResolvedSplitConfigBranches, UP_SERVICE_ANNOTATION,
-            apply_resolved_entries, check_attach_copy_mode, same_source_warnings,
+            MIRRORD_SESSION_KEY_LABEL, MigrationPaths, ResolvedSplitConfigBranches,
+            UP_SERVICE_ANNOTATION, apply_resolved_entries, check_attach_copy_mode,
+            entries_with_migrations, same_source_warnings,
         },
     },
     crd::{
-        MirrordClusterOperatorUserCredential, MirrordOperatorCrd, NewOperatorFeature,
-        OPERATOR_STATUS_NAME, TargetCrd,
+        MirrordClusterOperatorUserCredential, MirrordOperatorCrd, MirrordOperatorSpec,
+        NewOperatorFeature, OPERATOR_STATUS_NAME, SessionCrd, SessionShare, TargetCrd,
         copy_target::{CopyTargetCrd, CopyTargetPhase, CopyTargetSpec},
         db_branching::{
             branch_database::{BranchDatabase, BranchDatabaseSpec, DatabaseDialect, DialectConfig},
@@ -96,25 +101,54 @@ use crate::{
         },
         session::{KubeResourceTarget, SessionCiInfo, SessionTarget, UpSessionInfo},
     },
+    share::LocalShareRequest,
+    sso::OperatorLogin,
     types::{
         CLIENT_CERT_HEADER, CLIENT_HOSTNAME_HEADER, CLIENT_NAME_HEADER, CONNECT_PARAMS_HEADER,
         FeatureGateHitRequest, MIRRORD_CLI_VERSION_HEADER, PaidFeatureGate, SESSION_ID_HEADER,
     },
 };
 
+pub mod access;
 pub mod connect_params;
 mod credentials;
 pub mod database_branches;
 mod discovery;
 pub mod error;
+pub mod login_routes;
+pub mod preview_sessions;
 pub mod preview_sync;
+pub mod preview_wake;
 mod queue_split_progress;
 pub mod split_config_branches;
 
+pub use access::{
+    OperatorAccess, OperatorAccessError, active_operator_login, check_config_under_login,
+    check_operator_enabled_under_login, session_login,
+};
 pub use discovery::operator_installed;
 pub use queue_split_progress::temporal_mirror_warning;
 
 const BAGGAGE_HEADER: &str = "baggage";
+
+/// Builds a client from `config` with the layers mirrord's operator clients carry: a request
+/// buffer, retries per `retry`, and, when `through_login`, the [`LoginRoutesLayer`] that
+/// sends branch database requests to the operator's route for them. [`OperatorApi`]'s clients,
+/// its session clients and the CLI's kube and profile clients are built here, so a new one built
+/// the same way gets the reroute without remembering the layer. Callers build `retry` from
+/// `startup_retry` themselves, so each keeps the error it reports for an invalid retry config.
+pub fn layered_client(
+    config: Config,
+    retry: RetryPolicy,
+    through_login: bool,
+) -> Result<Client, KubeApiError> {
+    Ok(ClientBuilder::try_from(config)
+        .map_err(KubeApiError::from)?
+        .with_layer(&BufferLayer::new(1024))
+        .with_layer(&RetryLayer::new(retry))
+        .with_layer(&LoginRoutesLayer::new(through_login))
+        .build())
+}
 
 /// Adds the `baggage` header every request in `config` will carry, so the operator it names
 /// serves them.
@@ -180,7 +214,8 @@ impl ClientCertificateState for MaybeClientCert {}
 
 /// Created operator session. Can be obtained from [`OperatorApi::prepare_session`] or
 /// [`OperatorApi::connect_in_new_session`], and later used in
-/// [`OperatorApi::connect_to_session`] or [`OperatorApi::connect_in_existing_session`].
+/// [`OperatorApi::connect_to_session`], or in [`OperatorApi::connect_target`] with a client from
+/// [`OperatorApi::build_client`].
 ///
 /// # Note
 ///
@@ -192,6 +227,12 @@ pub struct OperatorSession {
     id: u64,
     /// URL where websocket connection request should be sent.
     connect_url: String,
+    /// The namespace of the session's target, which the operator files the session's
+    /// [`SessionCrd`] view under, so [`SessionShareReader`] can read the view with the
+    /// namespaced route. `None` for sessions that can't be shared, such as copied targets and
+    /// multi-cluster sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    namespace: Option<String>,
     /// Base64-encoded connect query string, sent in the [`CONNECT_PARAMS_HEADER`] header.
     ///
     /// Set only when the operator advertises [`NewOperatorFeature::ConnectParamsInHeader`]. When
@@ -216,6 +257,11 @@ pub struct OperatorSession {
     /// OpenTelemetry (OTel) / W3C baggage propagator.
     /// See [OTel docs](https://opentelemetry.io/docs/specs/otel/context/env-carriers/#environment-variable-names)
     baggage: Option<String>,
+    /// The operator login URL the session was prepared under, `None` for a kubeconfig. A
+    /// reconnect reads that login from the store, not the one selected now, so a `mirrord login
+    /// --url` to another operator in the meantime never sends this session there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    login_url: Option<String>,
 }
 
 impl OperatorSession {
@@ -231,6 +277,7 @@ impl fmt::Debug for OperatorSession {
         debug_struct
             .field("id", &format!("{:X}", self.id))
             .field("connect_url", &self.connect_url)
+            .field("namespace", &self.namespace)
             .field(
                 "connect_params_in_header",
                 &self.connect_params_header.is_some(),
@@ -246,6 +293,112 @@ impl fmt::Debug for OperatorSession {
             .field("traceparent", &self.traceparent)
             .field("baggage", &self.baggage);
         debug_struct.finish()
+    }
+}
+
+/// How long one read of a share link may take, so that a hung read fails the CLI's read instead
+/// of hanging it.
+const SHARE_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Reads the share link of a session started with `share`, as the operator serves it to the
+/// session's owner in [`Session::share`](crate::crd::Session::share).
+///
+/// It reads the session's `sessions` view through the namespaced route, because users whose
+/// roles are namespaced can't `get` the cluster-wide path. The CLI builds one for its read loop
+/// and reuses it, because building its client can run the kubeconfig's credential plugin, and the
+/// CLI reads the link again while the operator's watch catches up with the session.
+#[derive(Clone)]
+pub struct SessionShareReader {
+    api: Api<SessionCrd>,
+    name: String,
+}
+
+/// Why [`SessionShareReader::read`] failed.
+#[derive(Debug, Error)]
+pub enum SessionShareReadError {
+    /// Kubernetes refused the read because the user's roles don't allow `get` on `sessions`.
+    #[error(
+        "Share links need permission to get `sessions` in the `operator.metalbear.co` API group. Ask your platform team to update the mirrord roles."
+    )]
+    MissingPermission,
+
+    /// Kubernetes or the operator refused the read for another reason, such as credentials that
+    /// expired. Reading again doesn't help. The text is the refusal's own message.
+    #[error(
+        "The cluster refused to read this session's share link: {0}. Check that you're logged in to the cluster and that your roles allow it, then restart the session."
+    )]
+    Refused(String),
+
+    /// The cluster didn't answer the read in time. A later read may work.
+    #[error(
+        "Reading this session's share link timed out. Check your connection to the cluster, then restart the session."
+    )]
+    TimedOut,
+
+    /// The read failed for a reason the client can't tell apart from a passing one, such as a
+    /// lost connection.
+    #[error(transparent)]
+    Operator(#[from] OperatorApiError),
+}
+
+impl SessionShareReader {
+    /// Builds the reader with the session's certificate.
+    ///
+    /// Only a session with a target namespace can be shared, so a session without one is an
+    /// error instead of a read through the cluster-wide route, which namespaced roles would
+    /// refuse with a misleading permission error.
+    #[mirrord_macros::boxed_future]
+    pub async fn new(
+        layer_config: &LayerConfig,
+        session: &OperatorSession,
+    ) -> OperatorApiResult<Self> {
+        let Some(namespace) = &session.namespace else {
+            return Err(OperatorApiError::LocalShare(
+                "This session has no target namespace, so it has no share link.".to_owned(),
+            ));
+        };
+        let client = OperatorApi::session_client(layer_config, session).await?;
+
+        Ok(Self {
+            api: Api::namespaced(client, namespace),
+            name: session.id.to_string(),
+        })
+    }
+
+    /// Reads the share link. `None` when the operator serves no link for the session, which
+    /// includes a session that it doesn't serve, or doesn't serve yet.
+    #[tracing::instrument(level = Level::TRACE, skip(self), fields(session = %self.name), ret)]
+    pub async fn read(&self) -> Result<Option<SessionShare>, SessionShareReadError> {
+        let result = tokio::time::timeout(SHARE_READ_TIMEOUT, self.api.get(&self.name))
+            .await
+            .map_err(|_| SessionShareReadError::TimedOut)?;
+
+        match result {
+            Ok(view) => Ok(view.spec.session.share),
+            Err(kube::Error::Api(status)) if status.code == StatusCode::NOT_FOUND => Ok(None),
+            Err(kube::Error::Api(status))
+                if status.code == StatusCode::FORBIDDEN
+                    && status.details.as_ref().is_some_and(|details| {
+                        details.kind == SessionCrd::plural(&())
+                            && details.group == SessionCrd::group(&())
+                    }) =>
+            {
+                Err(SessionShareReadError::MissingPermission)
+            }
+            Err(kube::Error::Api(status))
+                if matches!(
+                    StatusCode::from_u16(status.code),
+                    Ok(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+                ) =>
+            {
+                Err(SessionShareReadError::Refused(status.message.clone()))
+            }
+            Err(error) => Err(OperatorApiError::KubeError {
+                error,
+                operation: OperatorOperation::ReadShareLink,
+            }
+            .into()),
+        }
     }
 }
 
@@ -311,6 +464,10 @@ pub struct OperatorApi<C> {
     /// URL of the API server [`Self::client`] talks to. Unlike [`Self::kube_context`], it tells
     /// clusters apart: two contexts can name one cluster.
     cluster_url: String,
+    /// The URL of the operator login [`Self::client`] reaches the operator with, `None` through
+    /// the kubeconfig. Under a login only the operator's own API group answers, so the workload is
+    /// never read from here, and the sessions this API prepares stay bound to that operator.
+    login_url: Option<String>,
 }
 
 impl<C> fmt::Debug for OperatorApi<C>
@@ -354,17 +511,14 @@ impl OperatorApi<NoClientCert> {
         R: Reporter,
         P: Progress,
     {
-        let (base_config, kube_context) = Self::base_client_config(config).await?;
+        let (base_config, access) = Self::base_client_config(config).await?;
+        let kube_context = access.kube_context().map(ToOwned::to_owned);
+        let login_url = access.login().map(|login| login.url.clone());
         let cluster_url = base_config.cluster_url.to_string();
 
-        let client = progress
-            .suspend(|| ClientBuilder::try_from(base_config.clone()))
-            .map_err(KubeApiError::from)?
-            .with_layer(&BufferLayer::new(1024))
-            .with_layer(&RetryLayer::new(retry_policy_from_config(
-                &config.startup_retry,
-            )?))
-            .build();
+        let retry = retry_policy_from_config(&config.startup_retry)?;
+        let client =
+            progress.suspend(|| layered_client(base_config.clone(), retry, login_url.is_some()))?;
 
         let operator: Result<MirrordOperatorCrd, _> =
             Api::all(client.clone()).get(OPERATOR_STATUS_NAME).await;
@@ -388,6 +542,7 @@ impl OperatorApi<NoClientCert> {
                     kube_context,
                     machine_id: reporter.machine_id(),
                     cluster_url,
+                    login_url,
                 }));
             }
 
@@ -416,25 +571,26 @@ impl OperatorApi<NoClientCert> {
     }
 
     /// Builds a client for the operator-hosted sessions-manager routes, which kube-apiserver
-    /// authenticates on its own. Unlike [`Self::connect_in_existing_session`], it carries no client
-    /// certificate.
+    /// authenticates on its own. Unlike [`Self::build_client`], it carries no client certificate.
+    /// `login_url` is the operator login the run started under, read from the store as
+    /// [`Self::session_client`] does; `None` is the kubeconfig.
     pub async fn serverless_sessions_manager_client(
         layer_config: &LayerConfig,
+        login_url: Option<&str>,
     ) -> OperatorApiResult<Client> {
-        let (config, _) = Self::base_client_config(layer_config).await?;
+        let login = match login_url {
+            Some(url) => Some(session_login(url).await?),
+            None => None,
+        };
+        let through_login = login.is_some();
+        let (config, _) = Self::client_config_with(layer_config, login).await?;
+        let retry = retry_policy_from_config(&layer_config.startup_retry)?;
 
-        Ok(ClientBuilder::try_from(config)
-            .map_err(KubeApiError::from)
-            .map_err(OperatorApiError::CreateKubeClient)?
-            .with_layer(&BufferLayer::new(1024))
-            .with_layer(&RetryLayer::new(retry_policy_from_config(
-                &layer_config.startup_retry,
-            )?))
-            .build())
+        layered_client(config, retry, through_login).map_err(OperatorApiError::CreateKubeClient)
     }
 
     #[mirrord_macros::boxed_future]
-    #[tracing::instrument(level = Level::TRACE, skip(reporter, progress))]
+    #[tracing::instrument(level = Level::TRACE, skip(reporter, progress, ci_api_key))]
     pub async fn with_ci_api_key<P, R>(
         self,
         reporter: &mut R,
@@ -474,12 +630,14 @@ impl OperatorApi<NoClientCert> {
         P: Progress,
     {
         let previous_client = self.client.clone();
+        let through_login = self.through_login();
 
         let result = Self::build_authenticated_client(
             progress,
             layer_config,
             certificate,
             self.client_cert.base_config,
+            through_login,
         );
 
         match result {
@@ -492,6 +650,7 @@ impl OperatorApi<NoClientCert> {
                 kube_context: self.kube_context,
                 machine_id: self.machine_id,
                 cluster_url: self.cluster_url,
+                login_url: self.login_url,
             },
 
             Err(error) => OperatorApi {
@@ -503,17 +662,20 @@ impl OperatorApi<NoClientCert> {
                 kube_context: self.kube_context,
                 machine_id: self.machine_id,
                 cluster_url: self.cluster_url,
+                login_url: self.login_url,
             },
         }
     }
 
     /// Builds a new [`Client`] with the given client certificate attached as a header,
-    /// and mirrord's retry/buffering layers applied.
+    /// and mirrord's retry/buffering layers applied. `through_login` reroutes branch database
+    /// requests to the operator's route for them (see [`login_routes`]).
     fn build_authenticated_client<P: Progress>(
         progress: &P,
         layer_config: &LayerConfig,
         certificate: &Certificate,
         mut config: Config,
+        through_login: bool,
     ) -> Result<Client, OperatorApiError> {
         let header = Self::make_client_cert_header(certificate)?;
 
@@ -521,18 +683,11 @@ impl OperatorApi<NoClientCert> {
             .headers
             .push((HeaderName::from_static(CLIENT_CERT_HEADER), header));
 
-        let client = progress
-            .suspend(|| ClientBuilder::try_from(config))
-            .map_err(KubeApiError::from)
-            .map_err(OperatorApiError::CreateKubeClient)?
-            .with_layer(&BufferLayer::new(1024))
-            .with_layer(&RetryLayer::new(
-                retry_policy_from_config(&layer_config.startup_retry)
-                    .map_err(OperatorApiError::from)?,
-            ))
-            .build();
+        let retry = retry_policy_from_config(&layer_config.startup_retry)?;
 
-        Ok(client)
+        progress
+            .suspend(|| layered_client(config, retry, through_login))
+            .map_err(OperatorApiError::CreateKubeClient)
     }
 
     /// Prepares client [`Certificate`] to be sent in all subsequent requests to the operator.
@@ -554,6 +709,7 @@ impl OperatorApi<NoClientCert> {
         let kube_context = self.kube_context.clone();
         let machine_id = self.machine_id;
         let cluster_url = self.cluster_url.clone();
+        let login_url = self.login_url.clone();
 
         let result = async move {
             let certificate = self.get_client_certificate().await?;
@@ -586,6 +742,7 @@ impl OperatorApi<NoClientCert> {
                 kube_context,
                 machine_id,
                 cluster_url,
+                login_url,
             },
         }
     }
@@ -608,6 +765,7 @@ impl OperatorApi<MaybeClientCert> {
             kube_context: self.kube_context,
             machine_id: self.machine_id,
             cluster_url: self.cluster_url,
+            login_url: self.login_url,
         })
     }
 }
@@ -616,11 +774,39 @@ impl<C> OperatorApi<C>
 where
     C: ClientCertificateState,
 {
+    /// The client's `startup_retry` from `config`, for a connect's params, when the operator
+    /// reads it: only an operator that advertises [`NewOperatorFeature::ConnectParamsInHeader`]
+    /// does, and only to such an operator do the params go in a header (see
+    /// `make_operator_session`). In an older operator's query string its JSON would fail
+    /// the connect behind proxies that refuse percent-encoded JSON in a query.
+    fn connect_startup_retry<'config>(
+        &self,
+        config: &'config LayerConfig,
+    ) -> Option<&'config StartupRetryConfig> {
+        self.operator
+            .spec
+            .supported_features()
+            .contains(&NewOperatorFeature::ConnectParamsInHeader)
+            .then_some(&config.startup_retry)
+    }
+
     /// Returns the kubeconfig context from which this API's client was created.
     ///
     /// In-cluster clients do not have a named kubeconfig context.
     pub fn kube_context(&self) -> Option<&str> {
         self.kube_context.as_deref()
+    }
+
+    /// The URL of the operator login this API reaches the operator with, `None` through the
+    /// kubeconfig.
+    pub fn login_url(&self) -> Option<&str> {
+        self.login_url.as_deref()
+    }
+
+    /// Whether this API reaches the operator over its public URL with a saved login, where only
+    /// the operator's own API group answers and the operator resolves the target itself.
+    pub fn through_login(&self) -> bool {
+        self.login_url.is_some()
     }
 
     /// Returns the URL of the API server this API's client talks to, which identifies the
@@ -677,18 +863,11 @@ where
         &self.client
     }
 
-    /// Fails with [`OperatorApiError::ServerlessSessionsManagerNotServed`] unless this operator
-    /// serves the operator-hosted sessions-manager routes.
+    /// Checks whether this operator serves the sessions-manager routes.
     pub fn check_serverless_sessions_manager_served(&self) -> OperatorApiResult<()> {
         self.operator
             .spec
             .require_feature(NewOperatorFeature::ServerlessSessionsManager)
-            .map_err(|error| match error {
-                OperatorApiError::UnsupportedFeature { .. } => {
-                    OperatorApiError::ServerlessSessionsManagerNotServed
-                }
-                error => error,
-            })
     }
 
     /// Create a new CI api key by generating a random key pair, creating a certificate
@@ -778,7 +957,7 @@ where
         ))?;
 
         match self.client.request(namespaced).await {
-            Err(kube::Error::Api(status)) if status.code == 404 => {
+            Err(kube::Error::Api(status)) if status.code == StatusCode::NOT_FOUND => {
                 let cluster = request(format!("/apis/operator.metalbear.co/v1/{resource}"))?;
 
                 self.client.request(cluster).await
@@ -835,6 +1014,45 @@ where
                 operation: OperatorOperation::WebsocketConnection,
             })
             .map(PreviewSyncConnection::new)
+    }
+
+    /// The client to manage `PreviewSession`s with: through the operator's preview session route
+    /// when the operator serves it, which `operator-apiservice.mdc` asks of every CLI request for
+    /// mirrord's resources, and straight through the Kubernetes API otherwise.
+    ///
+    /// Under an SSO login only the operator's API group is reachable, so an operator without the
+    /// route is refused there with the error that names the version it lacks.
+    pub fn preview_session_client(&self) -> OperatorApiResult<Client> {
+        match preview_sessions::session_path(&self.operator.spec, self.through_login())? {
+            preview_sessions::SessionPath::OperatorRoute => {
+                Ok(preview_sessions::routed_through_operator(&self.client))
+            }
+            preview_sessions::SessionPath::KubernetesApi => Ok(self.client.clone()),
+        }
+    }
+
+    /// Opens the wake websocket of the preview session `name` in `namespace`, through which the
+    /// operator wakes the preview, reports its state, and keeps it from idling until the
+    /// connection closes. Requires [`NewOperatorFeature::PreviewWake`].
+    pub async fn connect_preview_wake(
+        &self,
+        namespace: &str,
+        name: &str,
+    ) -> OperatorApiResult<PreviewWakeConnection> {
+        let request = Request::builder()
+            .uri(format!(
+                "/apis/operator.metalbear.co/v1alpha1/namespaces/{namespace}/previews/{name}/wake"
+            ))
+            .body(vec![])
+            .map_err(OperatorApiError::ConnectRequestBuildError)?;
+
+        upgrade::connect_ws(&self.client, request)
+            .await
+            .map_err(|error| OperatorApiError::KubeError {
+                error,
+                operation: OperatorOperation::WebsocketConnection,
+            })
+            .map(PreviewWakeConnection::new)
     }
 
     /// The workload `layer_config` targets and its namespace, as the `splitconfigdbbranches`
@@ -1006,7 +1224,13 @@ where
             .path
             .clone()
             .unwrap_or(Target::Targetless);
-        let (resolved, warnings) = apply_resolved_entries(layer_config, &response)?;
+        let resolved = entries_with_migrations(&response, layer_config)?;
+        let warnings = apply_resolved_entries(
+            layer_config,
+            &response,
+            &resolved,
+            MigrationPaths::CurrentDirectory,
+        )?;
         if resolved.entries.is_empty() {
             progress.info(&format!(
                 "no dbBranches on the MirrordSplitConfigs of `{target}` ({}), continuing without \
@@ -1072,6 +1296,22 @@ where
             }
         }
 
+        // Under a login the branches the operator provisions are created and watched through its
+        // `branchdatabases` route (see `login_routes`), which older operators do not serve: their
+        // URL answers a bare 404 for the stored kind, so name the missing feature instead. A
+        // session whose branches are all local (local Redis) or that resolved to none needs no
+        // route.
+        if self.through_login()
+            && layer_config
+                .feature
+                .db_branches
+                .any_provisioned_by_operator()
+        {
+            self.operator
+                .spec
+                .require_feature(NewOperatorFeature::DbBranchRoutes)?;
+        }
+
         let target = layer_config
             .target
             .path
@@ -1082,6 +1322,11 @@ where
             .namespace
             .as_deref()
             .unwrap_or(self.client.default_namespace());
+
+        // Checked here too, so a targetless `mirrord exec` is refused as early as a preview is.
+        if matches!(target, Target::Targetless) {
+            check_targetless_db_branches(&self.operator.spec, &layer_config.feature.db_branches)?;
+        }
 
         // Management-only operators set operator_namespace so the sync controller can
         // pick up CRDs and forward them to the default cluster. When the user forces
@@ -1498,18 +1743,6 @@ where
                 .map(|(id, params)| (id.clone(), params.spec.connection_source.clone()))
                 .collect();
 
-            // A reused branch that already has migrations, joined by a session that specified none,
-            // silently inherits whatever schema the previous session applied. Flag it so the
-            // mismatch is visible.
-            for (name, branch) in &existing.ready {
-                if !desired_migrations.contains_key(name) && branch.spec.migrations.is_some() {
-                    subtask.warning(&format!(
-                        "Reusing database branch {name} for id {}, which has migrations applied, but this session didn't specify any.",
-                        branch.spec.id
-                    ));
-                }
-            }
-
             create_params.retain(|name, _| {
                 !existing.ready.contains_key(name) && !existing.pending.contains_key(name)
             });
@@ -1548,6 +1781,24 @@ where
                     ) {
                         subtask.warning(&warning);
                     }
+                }
+            }
+
+            // A reused branch that already has migrations, joined by a session that specified none,
+            // silently inherits whatever schema the branch's runs left. Flag it on every reuse
+            // path so the mismatch is visible.
+            for (name, branch) in existing
+                .ready
+                .iter()
+                .chain(waited_branches.iter())
+                .chain(conflict_reused_branches.iter())
+            {
+                if desired_migrations.contains_key(name) {
+                    continue;
+                }
+                if let Some(warning) = database_branches::inherited_migrations_warning(name, branch)
+                {
+                    subtask.warning(&warning);
                 }
             }
 
@@ -1629,12 +1880,14 @@ where
                 });
             }
             if up_service.is_some() {
-                // `mirrord up` reads this line off the session's stdout, so it is printed as is.
-                progress.print(&format!(
+                // `mirrord up` reads this line off the session's stdout, so it is printed as is,
+                // past the progress tracker: `json` mode drops `print`, and `mirrord up` may ask
+                // its sessions for `json`.
+                println!(
                     "{UP_DB_BRANCHES_REPORT_PREFIX}{}",
                     serde_json::to_string(&up_report)
                         .expect("a branch report always serializes to JSON")
-                ));
+                );
             }
 
             // Two shared branches under this key copied from one database are usually one
@@ -1812,7 +2065,11 @@ where
         }
     }
 
-    /// Creates a base [`Config`] for creating kube [`Client`]s.
+    /// Creates a base [`Config`] for creating kube [`Client`]s, and says which credentials it
+    /// carries. This is the one place that decides how the operator is reached: through the
+    /// operator login `mirrord login --url` selected, as a bearer token on the operator's URL, or
+    /// else through the kubeconfig. The kubeconfig is not read while a login is selected.
+    ///
     /// Adds extra headers that we send to the operator with each request:
     /// 1. [`MIRRORD_CLI_VERSION_HEADER`]
     /// 2. [`CLIENT_NAME_HEADER`]
@@ -1822,16 +2079,36 @@ where
     /// Every client built from it adds its own [`LayerConfig::startup_retry`] layer, so kube's
     /// default retry is turned off: nested under ours, its 15 retries turn a 503 from an
     /// unavailable operator into minutes of silent waiting.
-    async fn base_client_config(
+    pub async fn base_client_config(
         layer_config: &LayerConfig,
-    ) -> OperatorApiResult<(Config, Option<String>)> {
-        let (mut client_config, kube_context) = create_kube_config_with_context(
-            layer_config.accept_invalid_certificates,
-            layer_config.kubeconfig.clone(),
-            layer_config.kube_context.clone(),
-        )
-        .await
-        .map_err(OperatorApiError::CreateKubeClient)?;
+    ) -> OperatorApiResult<(Config, OperatorAccess)> {
+        let login = active_operator_login().await?;
+        Self::client_config_with(layer_config, login).await
+    }
+
+    /// [`Self::base_client_config`] with the login decided by the caller: the selected one for a
+    /// new run, the session's own for a reconnect ([`Self::session_client`]). `None` is the
+    /// kubeconfig.
+    async fn client_config_with(
+        layer_config: &LayerConfig,
+        login: Option<OperatorLogin>,
+    ) -> OperatorApiResult<(Config, OperatorAccess)> {
+        let (mut client_config, access) = match login {
+            Some(login) => (
+                Self::login_client_config(layer_config, &login)?,
+                OperatorAccess::Login(login),
+            ),
+            None => {
+                let (config, context) = create_kube_config_with_context(
+                    layer_config.accept_invalid_certificates,
+                    layer_config.kubeconfig.clone(),
+                    layer_config.kube_context.clone(),
+                )
+                .await
+                .map_err(OperatorApiError::CreateKubeClient)?;
+                (config, OperatorAccess::Kubeconfig { context })
+            }
+        };
         client_config.default_retry = false;
 
         add_baggage_header(&mut client_config, layer_config.baggage.as_deref())?;
@@ -1864,7 +2141,26 @@ where
             }
         }
 
-        Ok((client_config, kube_context))
+        Ok((client_config, access))
+    }
+
+    /// The client configuration of a run under `login`: the operator's URL with the login token,
+    /// honoring `accept_invalid_certificates` the way the kubeconfig path does. Pure, so the test
+    /// below proves the kubeconfig named by `layer_config` is never opened.
+    fn login_client_config(
+        layer_config: &LayerConfig,
+        login: &OperatorLogin,
+    ) -> Result<Config, OperatorAccessError> {
+        let mut config = login
+            .kube_config()
+            .map_err(|error| OperatorAccessError::InvalidUrl {
+                url: login.url.clone(),
+                error,
+            })?;
+        if let Some(accept_invalid_certificates) = layer_config.accept_invalid_certificates {
+            config.accept_invalid_certs = accept_invalid_certificates;
+        }
+        Ok(config)
     }
 
     /// Refuses a `split_queues` entry with no filter of its own when the operator cannot take the
@@ -1888,12 +2184,28 @@ where
         Ok(())
     }
 
+    /// Refuses `share` when the operator can't serve a share link, with an upgrade error instead of
+    /// a session whose share link nothing creates. Multi-cluster sessions run it against the
+    /// primary, which refuses a shared session itself once it supports share links.
+    fn check_share_support(&self, layer_config: &LayerConfig) -> OperatorApiResult<()> {
+        if layer_config.share.not() {
+            return Ok(());
+        }
+
+        self.operator
+            .spec
+            .require_feature(NewOperatorFeature::LocalShare)?;
+
+        Ok(())
+    }
+
     /// Check the operator supports all the operator features required by the user's configuration.
     pub fn check_feature_support(
         &self,
         layer_config: &LayerConfig,
         auto_queue_splitting: bool,
     ) -> OperatorApiResult<()> {
+        self.check_share_support(layer_config)?;
         if matches!(layer_config.target.path, Some(Target::Label(_))) {
             self.operator
                 .spec
@@ -2077,6 +2389,29 @@ pub fn required_branching_feature(config: &DatabaseBranchConfig) -> Option<NewOp
         | DatabaseBranchConfig::Clickhouse(_)
         | DatabaseBranchConfig::Redis(_) => None,
     }
+}
+
+/// Why a session started with `share` can't target a Job or a CronJob: mirrord would copy the
+/// target, and the operator doesn't share a copied target.
+const SHARE_JOB_TARGET_ERROR: &str = "Share links don't support Job or CronJob targets yet, because mirrord runs those targets in a copy of their pod (copy_target).";
+
+/// Why a session started with `share` can't target a Deployment that should have pods but has
+/// none available: mirrord would copy the target, and the operator doesn't share a copied target.
+/// The deployment is assumed to be in a bad state only for a while, so a retry can work.
+const SHARE_EMPTY_DEPLOYMENT_ERROR: &str = "The target deployment has no available pod, so mirrord would run the session in a copy of the target (copy_target), and share links aren't supported with copy_target yet. Retry once a pod of the deployment is ready.";
+
+/// Why a session started with `share` can't target a Deployment scaled to zero replicas: mirrord
+/// would copy the target, and the operator doesn't share a copied target. Unlike
+/// [`SHARE_EMPTY_DEPLOYMENT_ERROR`], no pod is on its way, so a retry works only after someone
+/// scales the deployment up.
+const SHARE_SCALED_TO_ZERO_ERROR: &str = "The target deployment is scaled to zero replicas, so mirrord would run the session in a copy of the target (copy_target), and share links aren't supported with copy_target yet. Retry once the deployment is scaled up and a pod of it is ready.";
+
+/// Why a session started with `share` can't split `broker` queues on an operator that splits
+/// them only in a copy of the target.
+fn share_splitting_error(broker: &str) -> String {
+    format!(
+        "Share links don't support {broker} queue splitting with this operator, because it splits queues only in a copy of the target (copy_target), and share links aren't supported with copy_target yet. Upgrade the operator to split {broker} queues without a copy."
+    )
 }
 
 /// Warning shown when [`disable_unsupported_auto_splits`] removes the RabbitMQ splits from an
@@ -2303,10 +2638,13 @@ impl OperatorApi<PreparedClientCert> {
                 branch_db_names.clone(),
                 session_ci_info.clone(),
                 layer_config.key.as_str(),
+                LocalShareRequest::from_config(layer_config),
+                self.connect_startup_retry(layer_config),
             );
             let session = self.make_operator_session(
                 id,
                 connect_url,
+                None,
                 layer_config.traceparent.clone(),
                 layer_config.baggage.clone(),
             )?;
@@ -2340,7 +2678,7 @@ impl OperatorApi<PreparedClientCert> {
                             .feature
                             .network
                             .incoming
-                            .steals_port_without_filter(*port)
+                            .steals_port_without_filter(*port, layer_config.shared_session_key())
                     })
                     .map(|p| p.to_string())
                     .collect::<Vec<_>>();
@@ -2359,7 +2697,7 @@ impl OperatorApi<PreparedClientCert> {
                 Vec::new()
             };
 
-            let params = ConnectParams::new(
+            let mut params = ConnectParams::new(
                 layer_config,
                 branch_name.clone(),
                 branch_db_names.clone(),
@@ -2367,11 +2705,13 @@ impl OperatorApi<PreparedClientCert> {
                 up_session.map(|up| up.info.clone()),
                 layer_config.key.as_str(),
             );
+            params.startup_retry = self.connect_startup_retry(layer_config);
             let connect_url = Self::target_connect_url(use_proxy_api, &target, &params);
 
             let session = self.make_operator_session(
                 None,
                 connect_url,
+                Some(target.namespace().unwrap_or("default").to_owned()),
                 layer_config.traceparent.clone(),
                 layer_config.baggage.clone(),
             )?;
@@ -2389,7 +2729,8 @@ impl OperatorApi<PreparedClientCert> {
 
     /// Starts a new operator session and connects to the target.
     /// Returned [`OperatorSessionConnection::session`] can be later used to create another
-    /// connection in the same session with [`OperatorApi::connect_in_existing_session`].
+    /// connection in the same session, with [`OperatorApi::build_client`] and
+    /// [`OperatorApi::connect_target`].
     ///
     /// 2 connections are made to the operator (this means that we hit the target's
     /// `connect_resource` twice):
@@ -2448,7 +2789,7 @@ impl OperatorApi<PreparedClientCert> {
             Err(OperatorApiError::KubeError {
                 error: kube::Error::Api(response),
                 operation: OperatorOperation::WebsocketConnection,
-            }) if response.code == 404 && reused_copy => {
+            }) if response.code == StatusCode::NOT_FOUND && reused_copy => {
                 connection_subtask.failure(Some("copied target is gone"));
                 self.reconnect_with_fresh_copy(
                     layer_config,
@@ -2505,6 +2846,8 @@ impl OperatorApi<PreparedClientCert> {
             branch_db_names,
             session_ci_info,
             layer_config.key.as_str(),
+            LocalShareRequest::from_config(layer_config),
+            self.connect_startup_retry(layer_config),
         );
         let session_id = copied
             .status
@@ -2513,6 +2856,7 @@ impl OperatorApi<PreparedClientCert> {
         let session = self.make_operator_session(
             session_id,
             connect_url,
+            None,
             layer_config.traceparent.clone(),
             layer_config.baggage.clone(),
         )?;
@@ -2533,6 +2877,10 @@ impl OperatorApi<PreparedClientCert> {
     /// Used when the target may not exist locally, e.g., in multi-cluster mode
     /// where the primary cluster is management-only and targets exist only on
     /// workload clusters. The operator handles target resolution on the appropriate cluster.
+    ///
+    /// Sessions under an operator login take this path too, whatever the cluster layout: the
+    /// login reaches only the operator's own API group, so the workload cannot be read from the
+    /// CLI and the operator resolves it.
     ///
     /// This method skips:
     /// - `assert_valid_mirrord_target` (operator validates on workload cluster)
@@ -2556,11 +2904,14 @@ impl OperatorApi<PreparedClientCert> {
         // where the target is resolved and the session is created
 
         if layer_config.feature.kafka_branch {
-            return Err(OperatorApiError::UnsupportedTargetConfig(
+            let reason = if self.through_login() {
+                "Kafka branching is not available while logged in to the operator; run `mirrord \
+                 logout` and use a kubeconfig for this session"
+            } else {
                 "Kafka branching is not available in multi-cluster sessions; set `multi_cluster` \
                  to false to run the session on the primary cluster"
-                    .to_owned(),
-            ));
+            };
+            return Err(OperatorApiError::UnsupportedTargetConfig(reason.to_owned()));
         }
 
         // Owned: branch preparation below edits the config while the target is still needed.
@@ -2584,6 +2935,7 @@ impl OperatorApi<PreparedClientCert> {
             progress.warning(RMQ_AUTO_SPLITS_DISABLED_WARNING);
         }
         self.check_split_config_filters_support(layer_config)?;
+        self.check_share_support(layer_config)?;
         // Owned: branch preparation below edits the config while the namespace is still needed.
         let namespace = layer_config.target.namespace.clone();
 
@@ -2594,7 +2946,7 @@ impl OperatorApi<PreparedClientCert> {
             "Connecting to multi-cluster primary - workload cluster will resolve target"
         );
 
-        let do_copy_target = self.should_copy_target_mc(layer_config, auto_queue_splitting);
+        let do_copy_target = self.should_copy_target_mc(layer_config, auto_queue_splitting)?;
 
         let use_proxy_api = self
             .operator
@@ -2667,16 +3019,19 @@ impl OperatorApi<PreparedClientCert> {
                 branch_db_names.clone(),
                 session_ci_info.clone(),
                 layer_config.key.as_str(),
+                LocalShareRequest::from_config(layer_config),
+                self.connect_startup_retry(layer_config),
             );
 
             self.make_operator_session(
                 id,
                 connect_url,
+                None,
                 layer_config.traceparent.clone(),
                 layer_config.baggage.clone(),
             )
         } else {
-            let params = ConnectParams::new(
+            let mut params = ConnectParams::new(
                 layer_config,
                 branch_name,
                 branch_db_names.clone(),
@@ -2684,6 +3039,7 @@ impl OperatorApi<PreparedClientCert> {
                 up_session.map(|up| up.info),
                 layer_config.key.as_str(),
             );
+            params.startup_retry = self.connect_startup_retry(layer_config);
 
             let namespace = namespace
                 .as_deref()
@@ -2694,6 +3050,7 @@ impl OperatorApi<PreparedClientCert> {
             self.make_operator_session(
                 None,
                 connect_url,
+                None,
                 layer_config.traceparent.clone(),
                 layer_config.baggage.clone(),
             )
@@ -2742,6 +3099,11 @@ impl OperatorApi<PreparedClientCert> {
     /// Returns whether the `copy_target` feature should be used,
     /// with an optional reason (in case the feature is not explicitly enabled in the
     /// [`LayerConfig`]).
+    ///
+    /// A session started with `share` gets an error instead of an automatic copy_target: the
+    /// operator refuses to share a copied target, and the user must learn the cause that turned
+    /// copy_target on, before mirrord creates the copy. An explicit copy_target is refused
+    /// earlier, by [`LayerConfig::verify`].
     async fn should_copy_target<P: Progress>(
         &self,
         config: &LayerConfig,
@@ -2760,6 +3122,11 @@ impl OperatorApi<PreparedClientCert> {
         ) {
             // Job and CronJob targets have no long-running pod for the agent to attach to,
             // so they can only be reached through a copied pod.
+            if config.share {
+                return Err(OperatorApiError::LocalShare(
+                    SHARE_JOB_TARGET_ERROR.to_owned(),
+                ));
+            }
             return Ok((true, Some("a Job or CronJob target")));
         }
 
@@ -2778,6 +3145,9 @@ impl OperatorApi<PreparedClientCert> {
                     .not()
             {
                 // Operator does not support SQS splitting without copying the target.
+                if config.share {
+                    return Err(OperatorApiError::LocalShare(share_splitting_error("SQS")));
+                }
                 return Ok((true, Some("SQS splitting")));
             }
 
@@ -2795,6 +3165,9 @@ impl OperatorApi<PreparedClientCert> {
                     .not()
             {
                 // Operator does not support Kafka splitting without copying the target.
+                if config.share {
+                    return Err(OperatorApiError::LocalShare(share_splitting_error("Kafka")));
+                }
                 return Ok((true, Some("Kafka splitting")));
             }
         }
@@ -2823,6 +3196,11 @@ impl OperatorApi<PreparedClientCert> {
             // Is configured to have replicas.
             // We assume that the deployment is in bad state only temporarily,
             // and enable copy_target to improve UX.
+            if config.share {
+                return Err(OperatorApiError::LocalShare(
+                    SHARE_EMPTY_DEPLOYMENT_ERROR.to_owned(),
+                ));
+            }
             return Ok((true, Some("empty deployment")));
         }
 
@@ -2875,8 +3253,14 @@ impl OperatorApi<PreparedClientCert> {
             // The rollout does not exist.
             // It might be that rollouts are not even installed in the cluster.
             // Depending on how hardened the cluster is, we might get one of these error codes.
-            Err(kube::Error::Api(response)) if [404, 403, 401].contains(&response.code) => {}
-            Err(error) => {
+            Err(kube::Error::Api(response))
+                if matches!(
+                    StatusCode::from_u16(response.code),
+                    Ok(StatusCode::NOT_FOUND | StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED)
+                ) => {}
+            // A shared session is refused below without a copy, so saying that it will use
+            // copy_target would be wrong.
+            Err(error) if config.share.not() => {
                 tracing::warn!(
                     deployment = ?resource,
                     %error,
@@ -2888,8 +3272,14 @@ impl OperatorApi<PreparedClientCert> {
                     This session will use the copy_target feature. Error: {error}",
                 ));
             }
+            Err(_) => {}
         }
 
+        if config.share {
+            return Err(OperatorApiError::LocalShare(
+                SHARE_SCALED_TO_ZERO_ERROR.to_owned(),
+            ));
+        }
         Ok((true, Some("empty deployment")))
     }
 
@@ -2897,9 +3287,16 @@ impl OperatorApi<PreparedClientCert> {
     /// replica count because the target lives on a remote cluster. Instead we
     /// only look at things we know on the cluster we are conencted to:
     /// explicit opt-in and queue-splitting config.
-    fn should_copy_target_mc(&self, config: &LayerConfig, auto_queue_splitting: bool) -> bool {
+    ///
+    /// Like [`OperatorApi::should_copy_target`], a session started with `share` gets an error
+    /// instead of an automatic copy_target, before the copy is made.
+    fn should_copy_target_mc(
+        &self,
+        config: &LayerConfig,
+        auto_queue_splitting: bool,
+    ) -> OperatorApiResult<bool> {
         if config.feature.copy_target.enabled {
-            return true;
+            return Ok(true);
         }
 
         // Job and CronJob targets can only be reached through a copied pod. The target type is
@@ -2910,7 +3307,12 @@ impl OperatorApi<PreparedClientCert> {
             .as_ref()
             .is_some_and(Target::requires_copy)
         {
-            return true;
+            if config.share {
+                return Err(OperatorApiError::LocalShare(
+                    SHARE_JOB_TARGET_ERROR.to_owned(),
+                ));
+            }
+            return Ok(true);
         }
 
         if auto_queue_splitting.not() {
@@ -2927,7 +3329,10 @@ impl OperatorApi<PreparedClientCert> {
                     .contains(&NewOperatorFeature::SqsQueueSplittingDirect)
                     .not()
             {
-                return true;
+                if config.share {
+                    return Err(OperatorApiError::LocalShare(share_splitting_error("SQS")));
+                }
+                return Ok(true);
             }
 
             if config
@@ -2943,11 +3348,14 @@ impl OperatorApi<PreparedClientCert> {
                     .contains(&NewOperatorFeature::KafkaQueueSplittingDirect)
                     .not()
             {
-                return true;
+                if config.share {
+                    return Err(OperatorApiError::LocalShare(share_splitting_error("Kafka")));
+                }
+                return Ok(true);
             }
         }
 
-        false
+        Ok(false)
     }
 
     /// Creates a new [`OperatorSession`] with the given `id` and `connect_url`.
@@ -2958,6 +3366,7 @@ impl OperatorApi<PreparedClientCert> {
         &self,
         id: Option<&str>,
         connect_url: String,
+        namespace: Option<String>,
         traceparent: Option<String>,
         baggage: Option<String>,
     ) -> OperatorApiResult<OperatorSession> {
@@ -2992,6 +3401,7 @@ impl OperatorApi<PreparedClientCert> {
         Ok(OperatorSession {
             id,
             connect_url,
+            namespace,
             connect_params_header,
             client_cert: self.client_cert.cert.clone(),
             operator_license_fingerprint: self.operator.spec.license.fingerprint.clone(),
@@ -3000,6 +3410,7 @@ impl OperatorApi<PreparedClientCert> {
             allow_reconnect,
             traceparent,
             baggage,
+            login_url: self.login_url.clone(),
         })
     }
 
@@ -3086,6 +3497,8 @@ impl OperatorApi<PreparedClientCert> {
         mut branch_db_names: BranchDbNames,
         session_ci_info: Option<SessionCiInfo>,
         key: &str,
+        local_share: Option<LocalShareRequest>,
+        startup_retry: Option<&StartupRetryConfig>,
     ) -> String {
         let unified_branch_db_names = branch_db_names.unified();
         let name = crd
@@ -3103,6 +3516,7 @@ impl OperatorApi<PreparedClientCert> {
         let url_path = CopyTargetCrd::url_path(&(), Some(namespace));
 
         let connect_params = ConnectParams {
+            local_share,
             connect: true,
             on_concurrent_steal: None,
             profile,
@@ -3146,6 +3560,7 @@ impl OperatorApi<PreparedClientCert> {
             output_tmp_resources: Default::default(),
             key: Some(key),
             header_filter: None,
+            startup_retry,
         };
 
         if use_proxy {
@@ -3250,8 +3665,8 @@ impl OperatorApi<PreparedClientCert> {
 
         // A fresh copy's split is also visible to the connect that follows, under the same
         // session id, and every caller connects through `connect_reporting_split`, which reports
-        // it. Reporting it here too would name each Temporal queue twice.
-        self.wait_for_copy_ready(copied, BTreeSet::new(), progress)
+        // it. Warning here too would name each Temporal queue and hold twice.
+        self.wait_for_copy_ready(copied, TemporalWarnings::Deferred, progress)
             .await
     }
 
@@ -3294,12 +3709,9 @@ impl OperatorApi<PreparedClientCert> {
         // A reused copy's split belongs to the session that created the copy, so the connect that
         // follows (under a new session id) cannot see it; this wait is the only place to report
         // it.
-        let mirror_requested = mirror_requested(&layer_config.feature.split_queues);
+        let warnings = TemporalWarnings::printed(&layer_config.feature.split_queues);
         let existing = match existing {
-            Some(existing) => match self
-                .wait_for_copy_ready(existing, mirror_requested, progress)
-                .await
-            {
+            Some(existing) => match self.wait_for_copy_ready(existing, warnings, progress).await {
                 Ok(copied) => Some(copied),
                 Err(OperatorApiError::CopiedTargetFailed { .. }) => None,
                 Err(error) => return Err(error),
@@ -3317,11 +3729,12 @@ impl OperatorApi<PreparedClientCert> {
     }
 
     /// Polls the given [`CopyTargetCrd`] for readiness, reporting its queue split meanwhile.
-    /// `mirror_requested` is what [`QueueSplitProgress`] warns about, see [`mirror_requested`].
+    /// `warnings` says whether this wait prints the Temporal warnings or leaves them to the
+    /// connect that follows, see [`TemporalWarnings`].
     async fn wait_for_copy_ready<P: Progress>(
         &self,
         mut copied: CopyTargetCrd,
-        mirror_requested: BTreeSet<String>,
+        warnings: TemporalWarnings,
         progress: &P,
     ) -> OperatorApiResult<CopyTargetCrd> {
         let namespace = copied
@@ -3344,13 +3757,7 @@ impl OperatorApi<PreparedClientCert> {
             .then(|| copied.status.as_ref()?.creator_session().id.clone())
             .flatten()
             .map(|session| {
-                QueueSplitProgress::new(
-                    self.client.clone(),
-                    namespace,
-                    session,
-                    mirror_requested,
-                    progress,
-                )
+                QueueSplitProgress::new(self.client.clone(), namespace, session, warnings, progress)
             });
 
         loop {
@@ -3407,7 +3814,7 @@ impl OperatorApi<PreparedClientCert> {
         layer_config: &LayerConfig,
         session: &OperatorSession,
         reporter: &mut R,
-    ) -> OperatorApiResult<kube::Client>
+    ) -> OperatorApiResult<Client>
     where
         R: Reporter,
     {
@@ -3421,26 +3828,39 @@ impl OperatorApi<PreparedClientCert> {
                 .map(|fingerprint| SanitizedString::from_base64(fingerprint)),
         });
 
-        let (mut config, _) = Self::base_client_config(layer_config).await?;
+        Self::session_client(layer_config, session).await
+    }
+
+    /// Builds a client that authenticates with the session's certificate, for a process that
+    /// holds only the [`OperatorSession`] and not the [`OperatorApi`] that prepared it, such as
+    /// the intproxy.
+    ///
+    /// The operator is the one the session was prepared on: its login, read from the store by
+    /// [`OperatorSession::login_url`], or the kubeconfig when it had none. The login selected now
+    /// is not consulted, so a `mirrord login --url` since the session started changes nothing here.
+    async fn session_client(
+        layer_config: &LayerConfig,
+        session: &OperatorSession,
+    ) -> OperatorApiResult<Client> {
+        let login = match &session.login_url {
+            Some(url) => Some(session_login(url).await?),
+            None => None,
+        };
+        let through_login = login.is_some();
+        let (mut config, _) = Self::client_config_with(layer_config, login).await?;
         let cert_header = Self::make_client_cert_header(&session.client_cert)?;
         config
             .headers
             .push((HeaderName::from_static(CLIENT_CERT_HEADER), cert_header));
+        let retry = retry_policy_from_config(&layer_config.startup_retry)?;
 
-        Ok(ClientBuilder::try_from(config)
-            .map_err(KubeApiError::from)
-            .map_err(OperatorApiError::CreateKubeClient)?
-            .with_layer(&BufferLayer::new(1024))
-            .with_layer(&RetryLayer::new(retry_policy_from_config(
-                &layer_config.startup_retry,
-            )?))
-            .build())
+        layered_client(config, retry, through_login).map_err(OperatorApiError::CreateKubeClient)
     }
 
     /// Makes a websocket connection to the target of the given [`OperatorSession`], reusing this
     /// API's certified client.
     ///
-    /// Unlike [`OperatorApi::connect_in_existing_session`], this doesn't build a new client from
+    /// Unlike [`OperatorApi::build_client`], this doesn't build a new client from
     /// the [`LayerConfig`], making it the right choice for the process that prepared the session
     /// (with [`OperatorApi::prepare_session`] or [`OperatorApi::prepare_multi_cluster_session`])
     /// to make its first connection or reconnect.
@@ -3473,7 +3893,7 @@ impl OperatorApi<PreparedClientCert> {
             self.client.clone(),
             namespace,
             format!("{:X}", session.id),
-            mirror_requested(&layer_config.feature.split_queues),
+            TemporalWarnings::printed(&layer_config.feature.split_queues),
             progress,
         )
         .run(self.connect_to_session(session))
@@ -3546,6 +3966,60 @@ impl OperatorApi<PreparedClientCert> {
     }
 }
 
+/// Refuses `db_branches` that cannot be provisioned for a session without a target, against
+/// the operator at `spec`. Without a target there is no pod to read connection values from, and
+/// no service account for a branch pod to borrow for secret managers or IAM auth, so every
+/// source must stand on its own; a Spanner branch reads the pod itself and can never run
+/// targetless. A branch the operator provisions without a pod (S3, turbopuffer) fetches secret
+/// manager values under the operator's own identity, so only values read off the pod count
+/// against it (see [`DatabaseBranchConfig::target_pod_need`]). The branches are checked before
+/// the operator's `TargetlessDbBranches` gate so a config that cannot work anywhere is reported
+/// as such, not as a missing operator feature.
+///
+/// Pure, so `mirrord preview start` and `up` run it in `prepare`, before any running preview
+/// under the same key is replaced: `up` prepares every service and only then starts them all,
+/// so a refusal that waited for `start` would land after a targeted service already replaced
+/// its preview. [`OperatorApi::prepare_branch_dbs`] runs it again for the branches a `"*"` / ids
+/// request resolved to, and for `mirrord exec`.
+///
+/// Branches only mirrord itself runs (a local Redis branch) never reach the operator, so a
+/// config made only of those passes whatever the operator supports.
+pub fn check_targetless_db_branches(
+    spec: &MirrordOperatorSpec,
+    db_branches: &DatabaseBranchesConfig,
+) -> OperatorApiResult<()> {
+    if db_branches.any_provisioned_by_operator().not() {
+        return Ok(());
+    }
+    if let Some((position, need)) = db_branches
+        .iter()
+        .enumerate()
+        .find_map(|(position, branch)| Some((position, branch.target_pod_need()?)))
+    {
+        let message = match need {
+            TargetPodNeed::ConnectionValues => format!(
+                "`feature.db_branches[{position}]` needs the target pod (its env, a ConfigMap \
+                 volume, or its cloud identity for a secret manager source or IAM auth of a \
+                 branch that runs a pod), but this session has no target; give each connection \
+                 value as a literal, a Kubernetes Secret, or a ConfigMap named directly, or set \
+                 a `target`"
+            ),
+            TargetPodNeed::IamAuth => format!(
+                "`feature.db_branches[{position}]` has `iam_auth`, which signs in with the target \
+                 pod's cloud identity, but this session has no target; drop `iam_auth` and give \
+                 the credentials as a literal or a Kubernetes Secret, or set a `target`"
+            ),
+            TargetPodNeed::Engine => format!(
+                "`feature.db_branches[{position}]` is a Spanner branch, which always reads the \
+                 app's emulator-host var and Google credentials off the target pod, but this \
+                 session has no target; set a `target`"
+            ),
+        };
+        return Err(OperatorApiError::UnsupportedTargetConfig(message));
+    }
+    spec.require_feature(NewOperatorFeature::TargetlessDbBranches)
+}
+
 #[cfg(test)]
 mod test {
     use std::{
@@ -3558,6 +4032,7 @@ mod test {
         time::Duration,
     };
 
+    use chrono::Utc;
     use http::{HeaderName, HeaderValue, Request, Response, StatusCode};
     use k8s_openapi::api::apps::v1::Deployment;
     use kube::{Client, Config, api::ObjectMeta, client::Body};
@@ -3567,6 +4042,7 @@ mod test {
         config::{ConfigContext, MirrordConfig},
         env_key::EnvKey,
         feature::{
+            database_branches::DatabaseBranchesConfig,
             network::incoming::ConcurrentSteal,
             split_queues::{QueueKind, QueueSplit, SplitQueuesConfig},
         },
@@ -3582,7 +4058,7 @@ mod test {
 
     use super::{
         BAGGAGE_HEADER, NewOperatorFeature, NoClientCert, OperatorApi, add_baggage_header,
-        disable_unsupported_auto_splits,
+        check_targetless_db_branches, disable_unsupported_auto_splits,
     };
     use crate::{
         client::{
@@ -3590,7 +4066,79 @@ mod test {
             error::OperatorApiError,
         },
         crd::{MirrordOperatorCrd, session::SessionCiInfo},
+        sso::OperatorLogin,
     };
+
+    /// `mirrord preview up` prepares every service and only then starts them all, so a check
+    /// that only ran while starting would land after a targeted service already replaced its
+    /// running preview. The targetless refusals are therefore a pure check of the config against
+    /// the operator spec, which `prepare` runs before anything is replaced: a Spanner branch
+    /// (reads the pod itself), a branch reading `DATABASE_URL` off the pod, and an operator
+    /// without `TargetlessDbBranches` are each refused, while a Secret-backed branch on an
+    /// operator that has the feature passes.
+    #[test]
+    fn targetless_db_branches_are_refused_from_the_config_and_spec_alone() {
+        let spec = |features: &[&str]| -> crate::crd::MirrordOperatorSpec {
+            serde_json::from_value(serde_json::json!({
+                "operator_version": "3.283.0",
+                "default_namespace": "default",
+                "supported_features": features,
+                "license": {"name": "test", "organization": "test", "expire_at": "2099-01-01"}
+            }))
+            .unwrap()
+        };
+        let branches = |value: serde_json::Value| -> DatabaseBranchesConfig {
+            serde_json::from_value(value).unwrap()
+        };
+        let secret_pg = serde_json::json!({
+            "type": "pg",
+            "connection": { "url": { "type": "secret", "name": "pg", "key": "url" } },
+        });
+
+        let spanner = branches(serde_json::json!([{
+            "type": "spanner",
+            "connection": { "url": { "type": "secret", "name": "spanner", "key": "url" } },
+        }]));
+        let error = check_targetless_db_branches(&spec(&["TargetlessDbBranches"]), &spanner)
+            .expect_err("a Spanner branch always reads the target pod");
+        assert!(
+            matches!(&error, OperatorApiError::UnsupportedTargetConfig(message) if message.contains("Spanner")),
+            "{error}"
+        );
+
+        let pod_url = branches(serde_json::json!([secret_pg, {
+            "type": "pg",
+            "connection": { "url": "DATABASE_URL" },
+        }]));
+        let error = check_targetless_db_branches(&spec(&["TargetlessDbBranches"]), &pod_url)
+            .expect_err("a bare env var name is read off the target pod");
+        assert!(
+            matches!(&error, OperatorApiError::UnsupportedTargetConfig(message) if message.contains("db_branches[1]")),
+            "{error}"
+        );
+
+        let secret_only = branches(serde_json::json!([secret_pg]));
+        assert!(matches!(
+            check_targetless_db_branches(&spec(&[]), &secret_only),
+            Err(OperatorApiError::UnsupportedFeature {
+                feature: NewOperatorFeature::TargetlessDbBranches,
+                ..
+            })
+        ));
+        check_targetless_db_branches(&spec(&["TargetlessDbBranches"]), &secret_only)
+            .expect("Secret-backed values need no pod");
+
+        // A local Redis branch is run by mirrord itself, so a targetless `mirrord exec` with
+        // nothing else does not ask the operator for anything, whatever it supports.
+        let local_only = branches(serde_json::json!([{
+            "id": "scratch",
+            "type": "redis",
+            "location": "local",
+            "connection": { "url": { "type": "env", "variable": "REDIS_URL" } },
+        }]));
+        check_targetless_db_branches(&spec(&[]), &local_only)
+            .expect("a local branch needs nothing from the operator");
+    }
 
     #[tokio::test]
     async fn sessions_manager_requires_advertised_support() {
@@ -3627,6 +4175,7 @@ mod test {
                 })).unwrap(),
                 kube_context: None,
                 machine_id: None,
+                login_url: None,
             };
                 let result = api.check_serverless_sessions_manager_served();
                 assert_eq!(result.is_ok(), enabled);
@@ -3640,10 +4189,8 @@ mod test {
                         assert_eq!(gate.required_plan, crate::types::RequiredPlan::Team);
                     }
                     (None, Ok(())) => {}
-                    (
-                        None | Some("future_plan"),
-                        Err(OperatorApiError::ServerlessSessionsManagerNotServed),
-                    ) => {}
+                    (None | Some("future_plan"), Err(error))
+                        if error.is_sessions_manager_not_served() => {}
                     (plan, result) => {
                         panic!("unexpected serverless result for {plan:?}: {result:?}")
                     }
@@ -3962,6 +4509,7 @@ mod test {
             .collect();
 
         let params = ConnectParams {
+            local_share: None,
             connect: true,
             on_concurrent_steal: Some(concurrent_steal),
             profile,
@@ -4003,6 +4551,7 @@ mod test {
             output_tmp_resources: Default::default(),
             key,
             header_filter: None,
+            startup_retry: None,
             queue_modes: Default::default(),
             kafka_branch: false,
         };
@@ -4108,6 +4657,7 @@ mod test {
         #[case] expected: &str,
     ) {
         let params = ConnectParams {
+            local_share: None,
             connect: true,
             on_concurrent_steal: Some(ConcurrentSteal::Abort),
             profile: None,
@@ -4149,6 +4699,7 @@ mod test {
             output_tmp_resources: Default::default(),
             key,
             header_filter: None,
+            startup_retry: None,
             queue_modes: Default::default(),
             kafka_branch: false,
         };
@@ -4179,6 +4730,43 @@ mod test {
 
         // The invariant `try_reuse_copy_target` relies on: same config, same spec.
         assert_eq!(spec, OperatorApi::copy_target_spec(&layer_config, false));
+    }
+
+    /// Under a login the client goes to the operator's URL with the login token, and the
+    /// kubeconfig the config names is never opened: here it does not even exist.
+    #[test]
+    fn login_client_config_uses_the_operator_url_and_leaves_the_kubeconfig_alone() {
+        let mut ctx = ConfigContext::default().strict_env(true);
+        let mut layer_config = LayerFileConfig::default()
+            .generate_config(&mut ctx)
+            .expect("default config generates");
+        layer_config.kubeconfig = Some("/nonexistent/kubeconfig".to_owned());
+        layer_config.kube_context = Some("nowhere".to_owned());
+        layer_config.accept_invalid_certificates = Some(true);
+        let login = OperatorLogin {
+            url: "https://mirrord.corp.example.com".to_owned(),
+            token: "secret-token".to_owned().into(),
+            username: "dev@corp.example.com".to_owned(),
+            account: "dev@corp.example.com".to_owned(),
+            expires_at: Utc::now() + chrono::TimeDelta::hours(1),
+        };
+
+        let config = OperatorApi::<NoClientCert>::login_client_config(&layer_config, &login)
+            .expect("a valid login URL builds a client config");
+
+        assert_eq!(
+            config.cluster_url.to_string(),
+            "https://mirrord.corp.example.com/"
+        );
+        assert!(
+            config.auth_info.token.is_some(),
+            "the login token is the bearer token"
+        );
+        assert!(config.accept_invalid_certs);
+        assert!(
+            !config.default_retry,
+            "startup_retry stays the only retry under a login too"
+        );
     }
 
     /// Answers like a cluster whose operator `APIService` has no endpoints: 503 for the operator
@@ -4352,6 +4940,52 @@ mod test {
         assert_eq!(disable_unsupported_auto_splits(&config, &[]), None);
     }
 
+    /// A connect's params carry the client's `startup_retry` only to an operator that takes the
+    /// params in a header: in an older operator's query string its percent-encoded JSON would
+    /// fail every connect behind a proxy that refuses such a query, as GKE Connect Gateway does.
+    #[rstest]
+    #[case::query_only(&[], false)]
+    #[case::header(&["ConnectParamsInHeader"], true)]
+    #[tokio::test]
+    async fn startup_retry_goes_only_to_an_operator_taking_params_in_a_header(
+        #[case] features: &[&str],
+        #[case] sent: bool,
+    ) {
+        let spec = serde_json::from_value(serde_json::json!({
+            "operator_version": "3.240.0",
+            "default_namespace": "default",
+            "supported_features": features,
+            "license": {"name": "test", "organization": "test", "expire_at": "2099-01-01"}
+        }))
+        .unwrap();
+        let api = OperatorApi {
+            client: Client::new(
+                tower_test::mock::pair::<Request<Body>, Response<Body>>().0,
+                "default",
+            ),
+            client_cert: NoClientCert {
+                base_config: Config::new("https://127.0.0.1:9669".parse().unwrap()),
+            },
+            operator: MirrordOperatorCrd::new("operator", spec),
+            kube_context: None,
+            machine_id: None,
+            login_url: None,
+            cluster_url: "https://127.0.0.1:9669/".to_owned(),
+        };
+        let config = LayerFileConfig::default()
+            .generate_config(&mut ConfigContext::default().strict_env(true))
+            .expect("default config generates");
+
+        let mut params =
+            ConnectParams::new(&config, None, BranchDbNames::default(), None, None, "key");
+        params.startup_retry = api.connect_startup_retry(&config);
+        let params = params.to_string();
+
+        let params: HashMap<String, String> =
+            serde_urlencoded::from_str(&params).expect("the params are a query string");
+        assert_eq!(params.contains_key("startup_retry"), sent, "{params:?}");
+    }
+
     const NAMESPACED_CREDENTIALS: &str =
         "/apis/operator.metalbear.co/v1/namespaces/team/branchcredentials";
     const CLUSTER_CREDENTIALS: &str = "/apis/operator.metalbear.co/v1/branchcredentials";
@@ -4381,6 +5015,7 @@ mod test {
             operator: MirrordOperatorCrd::new("operator", spec),
             kube_context: None,
             machine_id: None,
+            login_url: None,
         };
         tokio::time::timeout(
             std::time::Duration::from_secs(60),
@@ -4434,6 +5069,7 @@ mod test {
             operator: MirrordOperatorCrd::new("operator", spec),
             kube_context: None,
             machine_id: None,
+            login_url: None,
             cluster_url: "https://127.0.0.1:9669/".to_owned(),
         };
 

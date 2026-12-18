@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
+    ops::Not,
     time::Duration,
 };
 
@@ -24,10 +25,18 @@ use mirrord_config::{
 };
 #[cfg(windows)]
 use mirrord_config::{MIRRORD_CRASH_EPHEMERAL_DIR, MIRRORD_LAYER_CRASH_MONITOR_ADDR};
+use mirrord_debug_hold::env::dotnet_ports;
 use mirrord_intproxy::agent_conn::AgentConnectInfo;
-use mirrord_progress::{Progress, ProgressTracker};
+#[cfg(windows)]
+use mirrord_layer_lib::process::windows::execution::MIRRORD_LAYER_FILE_ENV;
+use mirrord_operator::client::{OperatorSession, SessionShareReadError, SessionShareReader};
+use mirrord_progress::{
+    IdeAction, IdeMessage, LineMode, NotificationLevel, Progress, ProgressTracker,
+    messages::LOCAL_SHARE_NOTE,
+};
 use mirrord_protocol::{EnvVars, GetEnvVarsRequest};
 use mirrord_protocol_api::client::{MirrordClient, MirrordClientRetry};
+use mirrord_remote_layer_protocol::{APP_ARGV_ENV, APP_ARGV_ERROR_ENV};
 #[cfg(target_os = "macos")]
 use mirrord_sip::{
     MIRRORD_BINARIES_DIR_PATH_BUF, MIRRORD_SIP_X64_FALLBACK_ENV, SipError, SipPatchOptions,
@@ -36,6 +45,7 @@ use mirrord_sip::{
     sip_patch,
 };
 use mirrord_tls_util::SecureChannelSetup;
+use mirrord_up::APPEND_REMOTE_ARGV_ENV;
 use serde::Serialize;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -52,22 +62,35 @@ use crate::extract::extract_arm64;
 use crate::util::reparent_to_init;
 use crate::{
     CliResult, MirrordCi,
+    ci::MIRRORD_CI_API_KEY,
     connection::{AGENT_CONNECT_INFO_ENV_KEY, ConnectData, create_and_connect},
-    error::CliError,
+    error::{CliError, LocalShareError},
     extract::extract_library,
     up::MirrordUp,
     util::remove_proxy_env,
 };
 
+/// Returns the gzipped tar of the macOS utilities that the CLI uses to run SIP-protected programs.
 #[cfg(target_os = "macos")]
-pub(crate) const COMPRESSED_SIP_BINARIES: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/apple-utils.tar.gz"));
+fn compressed_sip_binaries() -> std::borrow::Cow<'static, [u8]> {
+    #[cfg(feature = "standalone")]
+    let archive = include_bytes!(env!("MIRRORD_BUNDLED_SIP_BINARIES"))
+        .as_slice()
+        .into();
+
+    #[cfg(not(feature = "standalone"))]
+    let archive = {
+        let path = mirrord_runfiles::rlocation!(env!("MIRRORD_BUNDLED_SIP_BINARIES"));
+        std::fs::read(&path)
+            .unwrap_or_else(|error| panic!("can't read {}: {error}", path.display()))
+            .into()
+    };
+
+    archive
+}
 
 /// Environment variable for saving the execution kind for analytics.
 pub const MIRRORD_EXECUTION_KIND_ENV: &str = "MIRRORD_EXECUTION_KIND";
-
-/// Environment variable pointing to the mirrord layer DLL/dylib/so path.
-const MIRRORD_LAYER_FILE_ENV: &str = "MIRRORD_LAYER_FILE";
 
 /// Alias to "LD_PRELOAD" enviromnent variable used to mount mirrord-layer on linux targets and as
 /// part of the `mirrord container` command.
@@ -126,6 +149,166 @@ pub(crate) struct MirrordExecution {
 
     /// Whether this run uses mirrord operator.
     pub uses_operator: bool,
+
+    /// The link that the operator created for this run, when it started with `share`.
+    ///
+    /// [`report_share_link`] prints it before the application starts. On Windows, where the
+    /// internal proxy stays the CLI's child, [`Self::wait`] reports an internal proxy that failed
+    /// while it is set, because the link no longer reaches the application once the session's
+    /// connections end.
+    /// On Unix the internal proxy is reparented to init, so a failure there shows only in the
+    /// internal proxy log.
+    ///
+    /// Not serialized: the IDEs get the link from [`report_share_link`], so the execution JSON
+    /// that they parse has no field for it.
+    #[serde(skip)]
+    pub share_link: Option<LocalShareLink>,
+
+    /// Arguments to append to the application's command: the target task's own, when `mirrord
+    /// up` asked for them ([`APPEND_REMOTE_ARGV_ENV`]).
+    ///
+    /// Not serialized: only `mirrord exec` appends them.
+    #[serde(skip)]
+    pub remote_args: RemoteArgs,
+}
+
+/// The target task's arguments, which `mirrord exec` appends to the application's command.
+///
+/// They can carry secrets, so [`Debug`] shows only how many there are.
+#[derive(Default)]
+pub(crate) struct RemoteArgs(pub Vec<String>);
+
+impl std::fmt::Debug for RemoteArgs {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "[{} arguments]", self.0.len())
+    }
+}
+
+/// The share link that the operator recorded for this session when it connected. Requests to it
+/// reach the application while the application listens on the port that the link opens, and the
+/// target's own service otherwise.
+#[derive(Debug)]
+pub(crate) struct LocalShareLink {
+    /// The URL that share-ingress routes to the session.
+    pub url: String,
+    /// The port of the target that the link opens.
+    pub entry_port: u16,
+}
+
+/// How long [`read_share_link`] reads a link that the operator doesn't serve yet before it fails.
+const SHARE_LINK_MISSING_GRACE: Duration = Duration::from_secs(2);
+
+/// The wait between two reads of a link that the operator doesn't serve yet.
+const SHARE_LINK_MISSING_RETRY: Duration = Duration::from_millis(100);
+
+/// Reads the share link that the operator created when this shared session connected, so that the
+/// CLI can print it before the application starts.
+///
+/// It is read here, before anything starts, so that roles that don't allow reading it, or an
+/// operator that didn't create it, fail the session with an error the user sees in the terminal.
+///
+/// The operator serves the session from its watch of the session objects, which can lag behind
+/// the connect that created the session, so a missing link is read again for a short while
+/// before it counts as missing.
+#[mirrord_macros::boxed_future]
+async fn read_share_link(
+    config: &LayerConfig,
+    session: &OperatorSession,
+) -> CliResult<LocalShareLink> {
+    let reader = SessionShareReader::new(config, session).await?;
+    let missing_until = tokio::time::Instant::now() + SHARE_LINK_MISSING_GRACE;
+    let share = loop {
+        match reader.read().await {
+            Ok(Some(share)) => break Some(share),
+            Ok(None) if tokio::time::Instant::now() < missing_until => {
+                tokio::time::sleep(SHARE_LINK_MISSING_RETRY).await;
+            }
+            Ok(None) => break None,
+            Err(SessionShareReadError::Operator(error)) => return Err(error.into()),
+            Err(error) => return Err(LocalShareError::ReadLink(error).into()),
+        }
+    };
+    let Some(share) = share else {
+        return Err(LocalShareError::Operator(
+            "The operator didn't return this session's share link. Restart the session.".to_owned(),
+        )
+        .into());
+    };
+    Ok(LocalShareLink {
+        url: share.url,
+        entry_port: share.entry_port,
+    })
+}
+
+/// Identifies the share link notification in the IDEs.
+const SHARE_LINK_IDE_ID: &str = "share_link";
+
+/// Tells the user the link that the operator created for this shared session, before the
+/// application starts.
+///
+/// Nothing reports on the link after that: on Unix the CLI becomes the application, and the
+/// internal proxy runs detached, so the text says up front where requests to the link go, how long
+/// the link lasts, and where a failure is logged.
+///
+/// `line_mode` is the tracker's [`ProgressTracker::line_mode`]. A line mode prints the text as an
+/// `info` line. A spinner keeps the text for after its task finishes, because a spinner drops its
+/// `info` lines when stderr isn't a terminal.
+pub(crate) fn report_share_link<P: Progress>(
+    progress: &mut P,
+    line_mode: Option<LineMode>,
+    link: &LocalShareLink,
+    config: &LayerConfig,
+) -> CliResult<()> {
+    let local_port = config
+        .feature
+        .network
+        .incoming
+        .port_mapping
+        .get_by_right(&link.entry_port)
+        .copied()
+        .unwrap_or(link.entry_port);
+    let text = format!(
+        "Share link: {url}\nRequests to it reach your application while it listens on port \
+{local_port}, and the service running in the cluster otherwise. The link lasts as long as this \
+session. If the session fails, mirrord stops your application and writes why to the internal \
+proxy log at {log}.\n{LOCAL_SHARE_NOTE}",
+        url = link.url,
+        log = config.internal_proxy.log_destination.display(),
+    );
+
+    progress.ide(serde_json::to_value(IdeMessage {
+        id: SHARE_LINK_IDE_ID.to_owned(),
+        level: NotificationLevel::Info,
+        text: text.clone(),
+        actions: HashSet::from([IdeAction::Link {
+            label: "Open share link".to_owned(),
+            link: link.url.clone(),
+        }]),
+    })?);
+
+    match line_mode {
+        Some(_) => progress.info(&text),
+        None => progress.add_to_print_buffer(&format!("\n{text}")),
+    }
+
+    Ok(())
+}
+
+/// The internal proxy that the application's layer connects to: one that
+/// [`MirrordExecution::spawn_agent_and_intproxy`] started, or one that is already running
+/// ([`MirrordExecution::setup_existing_intproxy`]).
+struct SpawnedIntproxy {
+    /// Variables for the application: the target's environment and where the layer finds the
+    /// internal proxy.
+    env_vars: HashMap<String, String>,
+    /// The internal proxy process, or `None` when the internal proxy was already running.
+    child: Option<Child>,
+    /// Whether the agent connection goes through the mirrord operator.
+    uses_operator: bool,
+    /// The share link of a run started with `share`.
+    share_link: Option<LocalShareLink>,
+    /// See [`MirrordExecution::remote_args`].
+    remote_args: RemoteArgs,
 }
 
 /// Struct that when dropped will cancel the token and wait on the join handle
@@ -238,7 +421,7 @@ impl MirrordExecution {
     /// # Returns
     ///
     /// Returned [`MirrordExecution::environment`] contains everything that the user application
-    /// might need, including [`INJECTION_ENV_VAR`] and [`LayerConfig::RESOLVED_CONFIG_ENV`].
+    /// might need, including `INJECTION_ENV_VAR` and [`LayerConfig::RESOLVED_CONFIG_ENV`].
     #[tracing::instrument(level = Level::TRACE, skip_all, ret, err(level = Level::DEBUG))]
     pub(crate) async fn start_internal(
         config: &mut LayerConfig,
@@ -250,21 +433,7 @@ impl MirrordExecution {
         mirrord_for_ci: Option<&MirrordCi>,
         #[cfg_attr(not(windows), allow(unused_variables))] crash_reporting: CrashReporting,
     ) -> CliResult<Self> {
-        // Extract Layer from exe, or use existing file if MIRRORD_LAYER_FILE env var is set (for
-        // debugging)
-        let lib_path = match std::env::var(MIRRORD_LAYER_FILE_ENV) {
-            Ok(existing_path) => {
-                tracing::debug!(
-                    "Using existing library file from {MIRRORD_LAYER_FILE_ENV}: {}",
-                    existing_path
-                );
-                std::path::PathBuf::from(existing_path)
-            }
-            Err(_) => {
-                tracing::debug!("{MIRRORD_LAYER_FILE_ENV} not set, extracting library from binary");
-                extract_library(None, progress, true)?
-            }
-        };
+        let lib_path = extract_library(None, progress, true)?;
 
         if !config.use_proxy {
             remove_proxy_env();
@@ -272,14 +441,18 @@ impl MirrordExecution {
 
         // Spawn agent and intproxy processes, unless MIRRORD_TEST_INTPROXY_ADDR is set and used
         // instead (test-only: skips agent connection and uses an existing intproxy).
-        let (mut env_vars, proxy_process, uses_operator) =
-            match std::env::var(MIRRORD_TEST_INTPROXY_ADDR) {
-                Ok(addr) => (Self::setup_existing_intproxy(addr, config)?, None, false),
-                _ => {
-                    Self::spawn_agent_and_intproxy(config, progress, analytics, mirrord_for_ci)
-                        .await?
-                }
-            };
+        let SpawnedIntproxy {
+            mut env_vars,
+            child: proxy_process,
+            uses_operator,
+            share_link,
+            remote_args,
+        } = match std::env::var(MIRRORD_TEST_INTPROXY_ADDR) {
+            Ok(addr) => Self::setup_existing_intproxy(addr, config)?,
+            _ => {
+                Self::spawn_agent_and_intproxy(config, progress, analytics, mirrord_for_ci).await?
+            }
+        };
 
         #[cfg(target_os = "macos")]
         {
@@ -347,7 +520,10 @@ impl MirrordExecution {
                             load_type: None,
                         });
                 if config.experimental.sip_utils {
-                    extract_sip_binaries(&MIRRORD_BINARIES_DIR_PATH_BUF, COMPRESSED_SIP_BINARIES)?;
+                    extract_sip_binaries(
+                        &MIRRORD_BINARIES_DIR_PATH_BUF,
+                        &compressed_sip_binaries(),
+                    )?;
                 }
 
                 let result = executable
@@ -411,6 +587,8 @@ impl MirrordExecution {
                 .map(|unset| unset.to_vec())
                 .unwrap_or_default(),
             uses_operator,
+            share_link,
+            remote_args,
         })
     }
 
@@ -480,6 +658,10 @@ impl MirrordExecution {
         tls: Option<&SecureChannelSetup>,
         mirrord_for_ci: Option<&MirrordCi>,
     ) -> CliResult<(Self, SocketAddr)> {
+        if config.share {
+            return Err(LocalShareError::UnsupportedContainer.into());
+        }
+
         if !config.use_proxy {
             remove_proxy_env();
         }
@@ -501,7 +683,7 @@ impl MirrordExecution {
             mirrord_up.as_ref(),
         )
         .await
-        .inspect_err(|_| analytics.set_error(AnalyticsError::AgentConnection))?;
+        .inspect_err(|error| analytics.set_error(error.connect_analytics_error()))?;
 
         let mut client = connector.into_client().await?;
 
@@ -541,6 +723,7 @@ impl MirrordExecution {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .stdin(std::process::Stdio::null())
+            .env_remove(MIRRORD_CI_API_KEY)
             .env(
                 AGENT_CONNECT_INFO_ENV_KEY,
                 serde_json::to_string(&connect_info)?,
@@ -595,6 +778,8 @@ impl MirrordExecution {
                 .map(|unset| unset.to_vec())
                 .unwrap_or_default(),
             uses_operator: connect_info.is_operator(),
+            share_link: None,
+            remote_args: RemoteArgs::default(),
         };
 
         Ok((execution, proxy_addr))
@@ -604,12 +789,12 @@ impl MirrordExecution {
     ///
     /// Expects `MIRRORD_TEST_INTPROXY_ADDR` to be a valid socket address, encodes the
     /// resolved config, and returns env vars that point the layer at the given proxy.
-    /// No proxy process is spawned.
+    /// No proxy process is spawned, and no agent or operator is involved.
     #[tracing::instrument(level = Level::TRACE, skip_all)]
     fn setup_existing_intproxy(
         raw_intproxy_addr: String,
         config: &mut LayerConfig,
-    ) -> CliResult<HashMap<String, String>> {
+    ) -> CliResult<SpawnedIntproxy> {
         let intproxy_address: SocketAddr = raw_intproxy_addr.parse().map_err(|e| {
             CliError::InternalProxySpawnError(format!(
                 "invalid {MIRRORD_TEST_INTPROXY_ADDR} value: {e}"
@@ -623,15 +808,20 @@ impl MirrordExecution {
             MIRRORD_LAYER_INTPROXY_ADDR.into(),
             intproxy_address.to_string(),
         );
-        Ok(env_vars)
+        Ok(SpawnedIntproxy {
+            env_vars,
+            child: None,
+            uses_operator: false,
+            share_link: None,
+            remote_args: RemoteArgs::default(),
+        })
     }
 
     /// Spawns the agent and the internal proxy, then returns env vars for the layer.
     ///
     /// Establishes the agent connection, validates config against agent capabilities,
     /// fetches remote env vars (unless configured to load from process), and starts the
-    /// internal proxy as a child process. Returns the environment map, child
-    /// intproxy process handle, and whether the run uses the operator.
+    /// internal proxy as a child process.
     #[mirrord_macros::boxed_future]
     #[tracing::instrument(level = Level::TRACE, skip_all)]
     async fn spawn_agent_and_intproxy(
@@ -639,7 +829,7 @@ impl MirrordExecution {
         progress: &mut ProgressTracker,
         analytics: &mut AnalyticsReporter,
         mirrord_for_ci: Option<&MirrordCi>,
-    ) -> CliResult<(HashMap<String, String>, Option<Child>, bool)> {
+    ) -> CliResult<SpawnedIntproxy> {
         let branch_name = GIT_BRANCH.clone();
         let mirrord_up = MirrordUp::from_env();
         let ConnectData {
@@ -656,7 +846,14 @@ impl MirrordExecution {
             mirrord_up.as_ref(),
         )
         .await
-        .inspect_err(|_| analytics.set_error(AnalyticsError::AgentConnection))?;
+        .inspect_err(|error| analytics.set_error(error.connect_analytics_error()))?;
+
+        let share_link = match &connect_info {
+            AgentConnectInfo::Operator(session) if config.share => {
+                Some(read_share_link(config, session).await?)
+            }
+            _ => None,
+        };
 
         let mut client = connector.into_client().await?;
 
@@ -664,8 +861,7 @@ impl MirrordExecution {
             .feature
             .network
             .incoming
-            .http_filter
-            .ensure_usable_with(client.protocol_version())?;
+            .ensure_usable_with(client.protocol_version(), config.shared_session_key())?;
 
         let mut env_vars = if config.feature.env.load_from_process.unwrap_or(false) {
             Default::default()
@@ -674,6 +870,9 @@ impl MirrordExecution {
                 .await
                 .inspect_err(|_| analytics.set_error(AnalyticsError::EnvFetch))?
         };
+        let remote_args = Self::remote_args(config, &mut client, progress)
+            .await
+            .inspect_err(|_| analytics.set_error(AnalyticsError::EnvFetch))?;
         env_vars.insert(
             MIRRORD_LAYER_TARGET_CONTAINER_PORTS.to_owned(),
             target_container_ports.iter().join(","),
@@ -706,8 +905,10 @@ impl MirrordExecution {
             resolve_tokio_command(std::env::current_exe().map_err(CliError::CliPathError)?);
         proxy_command.arg("intproxy");
 
-        if mirrord_for_ci.is_some() {
-            proxy_command.arg("--mirrord-for-ci");
+        if let Some(mirrord_for_ci) = mirrord_for_ci {
+            proxy_command
+                .arg("--mirrord-for-ci")
+                .arg(mirrord_for_ci.session_dir());
         }
 
         proxy_command
@@ -719,6 +920,7 @@ impl MirrordExecution {
             .stderr(std::process::Stdio::piped())
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true)
+            .env_remove(MIRRORD_CI_API_KEY)
             .env(LayerConfig::RESOLVED_CONFIG_ENV, &encoded_config);
 
         proxy_command
@@ -806,7 +1008,68 @@ impl MirrordExecution {
             intproxy_address.to_string(),
         );
 
-        Ok((env_vars, Some(proxy_process), connect_info.is_operator()))
+        Ok(SpawnedIntproxy {
+            env_vars,
+            child: Some(proxy_process),
+            uses_operator: connect_info.is_operator(),
+            share_link,
+            remote_args,
+        })
+    }
+
+    /// The target task's arguments, `argv[1..]`, when `mirrord up` asked for them with
+    /// [`APPEND_REMOTE_ARGV_ENV`].
+    ///
+    /// The workload companion serves the task's command line as [`APP_ARGV_ENV`], which
+    /// [`LayerConfig::sanitize_remote_env`] keeps out of the application's environment, so it is
+    /// asked for on its own, unaffected by the `feature.env` settings. A task whose companion
+    /// serves no command line gets nothing appended, with a warning that gives the companion's
+    /// reason ([`APP_ARGV_ERROR_ENV`]). The arguments can carry secrets, so neither they nor the
+    /// variable's value are logged.
+    async fn remote_args<P: Progress>(
+        config: &LayerConfig,
+        connection: &mut MirrordClient,
+        progress: &P,
+    ) -> CliResult<RemoteArgs> {
+        if std::env::var_os(APPEND_REMOTE_ARGV_ENV).is_none() {
+            return Ok(RemoteArgs::default());
+        }
+
+        let communication_timeout =
+            Duration::from_secs(config.agent.communication_timeout.unwrap_or(30).into());
+        let mut served = Self::get_remote_env(
+            connection,
+            HashSet::new(),
+            HashSet::from([APP_ARGV_ENV.to_owned(), APP_ARGV_ERROR_ENV.to_owned()]),
+            communication_timeout,
+        )
+        .await?;
+
+        match served
+            .remove(APP_ARGV_ENV)
+            .map(|argv| serde_json::from_str::<Vec<String>>(&argv))
+        {
+            Some(Ok(argv)) => Ok(RemoteArgs(argv.into_iter().skip(1).collect())),
+            Some(Err(_)) => {
+                progress.warning(
+                    "the task's command line is not a JSON array of strings, so its arguments \
+                     are not appended to the command",
+                );
+                Ok(RemoteArgs::default())
+            }
+            None => {
+                progress.warning(&match served.remove(APP_ARGV_ERROR_ENV) {
+                    Some(reason) => format!(
+                        "the task's arguments are not appended to the command, because {reason}"
+                    ),
+                    None => "the task's mirrord companion doesn't serve its command line, so its \
+                             arguments are not appended to the command. Update the mirrord \
+                             companion of the task to get them."
+                        .to_owned(),
+                });
+                Ok(RemoteArgs::default())
+            }
+        }
     }
 
     /// Construct filter and retrieve remote environment from the connected agent using
@@ -841,7 +1104,7 @@ impl MirrordExecution {
             (None, None) => (HashSet::new(), HashSet::from(EnvVars("*".to_owned()))),
         };
 
-        let mut env_vars = if !env_vars_exclude.is_empty() || !env_vars_include.is_empty() {
+        let env_vars = if !env_vars_exclude.is_empty() || !env_vars_include.is_empty() {
             let communication_timeout =
                 Duration::from_secs(config.agent.communication_timeout.unwrap_or(30).into());
 
@@ -856,7 +1119,23 @@ impl MirrordExecution {
             Default::default()
         };
 
+        Self::program_env(config, env_vars)
+    }
+
+    /// The environment the program gets of the session: `env_vars`, the pod's, without what can't
+    /// work outside the pod, and then the user's env file, mapping and overrides.
+    ///
+    /// The pod's values are cleaned before the user's are applied, so a variable the user sets
+    /// survives a drop that the pod's own value of it doesn't.
+    fn program_env(
+        config: &LayerConfig,
+        mut env_vars: HashMap<String, String>,
+    ) -> CliResult<HashMap<String, String>> {
         config.sanitize_remote_env(&mut env_vars);
+        // Debugged or not: a pod's own ports name sockets inside the pod, which no local runtime
+        // can reach, and one with `suspend` keeps it paused for good. A debugged program's
+        // runtimes pause on the port `mirrord up` serves instead.
+        dotnet_ports::drop_remote(&mut env_vars);
 
         if let Some(file) = &config.feature.env.env_file {
             let envs_from_file = dotenvy::from_path_iter(file)
@@ -908,12 +1187,19 @@ impl MirrordExecution {
     /// cleans up the process when the parent process exits, so we need the parent to stay alive
     /// while the internal proxy is running.
     /// See <https://github.com/metalbear-co/mirrord/issues/1211>
+    ///
+    /// On Unix `child` is the intermediate process that `reparent_to_init` lets exit right after
+    /// the fork, and it was already awaited, so this returns at once and the share link check
+    /// below only catches a failed internal proxy on Windows.
     pub(crate) async fn wait(mut self) -> CliResult<()> {
         if let Some(child) = self.child.as_mut() {
-            child
+            let status = child
                 .wait()
                 .await
                 .map_err(CliError::InternalProxyWaitError)?;
+            if self.share_link.is_some() && status.success().not() {
+                return Err(LocalShareError::ProxyExit(status).into());
+            }
         }
 
         Ok(())
@@ -967,7 +1253,55 @@ fn session_log_directory(configured: Option<&OsStr>) -> Option<(String, bool)> {
 mod tests {
     use std::collections::HashMap;
 
-    use super::{CrashReporting, MIRRORD_LAYER_CRASH_REPORTING};
+    use mirrord_config::{LayerConfig, config::ConfigContext};
+    use mirrord_debug_hold::env::dotnet_ports::DOTNET_DIAGNOSTIC_PORTS;
+    use rstest::rstest;
+
+    use super::{CrashReporting, MIRRORD_LAYER_CRASH_REPORTING, MirrordExecution};
+    use crate::process_env;
+
+    /// A pod's diagnostic ports reach no session's program, debugged or not: they name sockets
+    /// inside the pod, and one with `suspend` keeps the runtime paused for good. The user's own
+    /// value stays, whether it's set where `exec` runs or in the config's `env.override`.
+    ///
+    /// This test's process carries no debug request, so it's a Run session.
+    #[rstest]
+    #[case::unset_by_the_user(None, None, None)]
+    #[case::set_where_exec_runs(Some("my-tool,nosuspend"), None, Some("my-tool,nosuspend"))]
+    #[case::overridden_in_the_config(None, Some("my-tool"), Some("my-tool"))]
+    fn a_run_session_drops_only_the_pods_diagnostic_ports(
+        #[case] local: Option<&str>,
+        #[case] overridden: Option<&str>,
+        #[case] expected: Option<&str>,
+    ) {
+        let mut config = LayerConfig::resolve(&mut ConfigContext::default().strict_env(true))
+            .expect("the default config resolves");
+        config.feature.env.r#override = overridden
+            .map(|value| HashMap::from([(DOTNET_DIAGNOSTIC_PORTS.to_owned(), value.to_owned())]));
+        let pod = HashMap::from([
+            (DOTNET_DIAGNOSTIC_PORTS.to_owned(), "x,suspend".to_owned()),
+            ("DOTNET_gcServer".to_owned(), "1".to_owned()),
+        ]);
+
+        let session = MirrordExecution::program_env(&config, pod).expect("no env file to read");
+        let program = crate::compose_exec_environment(
+            process_env::from_entries(
+                local.map(|value| (DOTNET_DIAGNOSTIC_PORTS, value.to_owned())),
+            ),
+            &session,
+            &[],
+        );
+
+        assert_eq!(
+            process_env::get(&program, DOTNET_DIAGNOSTIC_PORTS),
+            expected
+        );
+        assert_eq!(
+            process_env::get(&program, "DOTNET_gcServer"),
+            Some("1"),
+            "the rest of the pod's environment stays"
+        );
+    }
 
     /// A relative log path names a different directory in every working directory, so the
     /// session's processes get it made absolute against the CLI's, and an absolute one as is.

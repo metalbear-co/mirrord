@@ -3,14 +3,6 @@
 version = 4
 
 [[package]]
-name = "access-denied-service"
-version = "0.1.0"
-dependencies = [
- "axum",
- "tokio",
-]
-
-[[package]]
 name = "actix-codec"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -234,7 +226,7 @@ dependencies = [
  "xml-rs",
  "yasna 0.5.2",
  "zeroize",
- "zip",
+ "zip 2.4.2",
  "zip_structs",
 ]
 
@@ -435,7 +427,7 @@ dependencies = [
  "futures-lite",
  "parking",
  "polling",
- "rustix 1.1.4",
+ "rustix 1.1.6",
  "slab",
  "windows-sys 0.61.2",
 ]
@@ -560,19 +552,20 @@ dependencies = [
 
 [[package]]
 name = "aws-lc-rs"
-version = "1.18.0"
+version = "1.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce2b2dcc879c3bae0d371e77c99f2238400ef24ec001394befa67b6e543add9e"
+checksum = "b281d307588d634de920874890732659e2e7672f72b5e10e81badc1a8a83621e"
 dependencies = [
  "aws-lc-sys",
+ "untrusted 0.7.1",
  "zeroize",
 ]
 
 [[package]]
 name = "aws-lc-sys"
-version = "0.44.0"
+version = "0.45.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f09fae7be8bb3174e05c6afdb34199e6dc0c7c04ba9fa237b1967adfbde27483"
+checksum = "9bff6c3b54fad79a2e60b8102caf565819711497c1f5f092f49508e2f5c31b27"
 dependencies = [
  "cc",
  "cmake",
@@ -604,32 +597,6 @@ dependencies = [
  "pin-project-lite",
  "tracing",
  "uuid",
-]
-
-[[package]]
-name = "aws-sdk-sqs"
-version = "1.108.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40c9b871e292a3b5255b65f80b2708431732e9d05e155594db9751a2f9e61a6e"
-dependencies = [
- "arc-swap",
- "aws-credential-types",
- "aws-runtime",
- "aws-smithy-async",
- "aws-smithy-http",
- "aws-smithy-json",
- "aws-smithy-observability",
- "aws-smithy-runtime",
- "aws-smithy-runtime-api",
- "aws-smithy-schema 0.2.0",
- "aws-smithy-types",
- "aws-types",
- "bytes",
- "fastrand",
- "http 0.2.12",
- "http 1.5.0",
- "regex-lite",
- "tracing",
 ]
 
 [[package]]
@@ -851,7 +818,6 @@ dependencies = [
  "base64-simd",
  "bytes",
  "bytes-utils",
- "futures-core",
  "http 1.5.0",
  "http-body",
  "http-body-util",
@@ -861,8 +827,6 @@ dependencies = [
  "ryu",
  "serde",
  "time",
- "tokio",
- "tokio-util",
 ]
 
 [[package]]
@@ -1050,6 +1014,22 @@ name = "base64ct"
 version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
+
+[[package]]
+name = "bazel-nextest-runner"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nextest-metadata",
+ "nix 0.31.3",
+ "runfiles",
+ "serde",
+ "serde_json",
+ "target-spec",
+ "tempfile",
+ "toml 1.1.4+spec-1.1.0",
+ "walkdir",
+]
 
 [[package]]
 name = "bcder"
@@ -1286,6 +1266,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 
 [[package]]
+name = "borsh"
+version = "1.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "553c5d846a6ba5150c65e3b1b8ec073bcf1abc20f9b7220de384a4443ea4e20a"
+dependencies = [
+ "bytes",
+ "cfg_aliases 0.2.2",
+]
+
+[[package]]
 name = "bs58"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1389,6 +1379,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "camino"
+version = "1.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbad30e4b4c14a39e3cc8aed085a12a327257c316619c93581e017bc52be591"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
 name = "caps"
 version = "0.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1446,6 +1445,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
 dependencies = [
  "nom",
+]
+
+[[package]]
+name = "cfg-expr"
+version = "0.20.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd44d82755fb9210fb10d9daf8dd7e522da0efe1d5f263cffc5db07725663ff"
+dependencies = [
+ "smallvec",
+ "target-lexicon",
 ]
 
 [[package]]
@@ -1684,53 +1693,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 
 [[package]]
-name = "const-random"
-version = "0.1.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87e00182fe74b066627d63b85fd550ac2998d4b0bd86bfed477a0ae4c7c71359"
-dependencies = [
- "const-random-macro",
-]
-
-[[package]]
-name = "const-random-macro"
-version = "0.1.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9d839f2a20b0aee515dc581a6172f2321f96cab76c1a38a4c584a194955390e"
-dependencies = [
- "getrandom 0.2.17",
- "once_cell",
- "tiny-keccak",
-]
-
-[[package]]
-name = "const_format"
-version = "0.2.36"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4481a617ad9a412be3b97c5d403fef8ed023103368908b9c50af598ff467cc1e"
-dependencies = [
- "const_format_proc_macros",
- "konst 0.2.20",
-]
-
-[[package]]
-name = "const_format_proc_macros"
-version = "0.2.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d57c2eccfb16dbac1f4e61e206105db5820c9d26c3c472bc17c774259ef7744"
-dependencies = [
- "proc-macro2",
- "quote",
- "unicode-xid",
-]
-
-[[package]]
 name = "const_panic"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9603f79528ece8163c496f8932121cb36cfe46259e9c907bb3d8205139d7caa3"
 dependencies = [
  "typewit",
+]
+
+[[package]]
+name = "constant_time_eq"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9eb6feb175df65d0a3ccd3e73484e940d0ac664e8034f0519fd49a93db3071d9"
+dependencies = [
+ "rustversion",
 ]
 
 [[package]]
@@ -1760,9 +1737,9 @@ dependencies = [
 
 [[package]]
 name = "cookie"
-version = "0.18.2"
+version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a373e3602691c3cdea496d2f0ee5935151e6168fe87739483c463db1b2f2f87"
+checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "percent-encoding",
  "time",
@@ -1896,7 +1873,7 @@ dependencies = [
  "futures-core",
  "mio",
  "parking_lot",
- "rustix 1.1.4",
+ "rustix 1.1.6",
  "signal-hook",
  "signal-hook-mio",
  "winapi",
@@ -1910,12 +1887,6 @@ checksum = "acdd7c62a3665c7f6830a51635d9ac9b23ed385797f70a83bb8bafe9c572ab2b"
 dependencies = [
  "winapi",
 ]
-
-[[package]]
-name = "crunchy"
-version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "crypto-bigint"
@@ -2059,16 +2030,6 @@ dependencies = [
 
 [[package]]
 name = "darling"
-version = "0.20.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc7f46116c46ff9ab3eb1597a45688b6715c6e628b5c133e288e709a29bcb4ee"
-dependencies = [
- "darling_core 0.20.11",
- "darling_macro 0.20.11",
-]
-
-[[package]]
-name = "darling"
 version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "25ae13da2f202d56bd7f91c25fba009e7717a1e4a1cc98a76d844b65ae912e9d"
@@ -2085,20 +2046,6 @@ checksum = "ed17f5901b6630b993ca003def43f2f8ef4014fc13b047b57aad617ff32bc2ec"
 dependencies = [
  "darling_core 0.24.1",
  "darling_macro 0.24.1",
-]
-
-[[package]]
-name = "darling_core"
-version = "0.20.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d00b9596d185e565c2207a0b01f8bd1a135483d02d9b7b0a54b11da8d53412e"
-dependencies = [
- "fnv",
- "ident_case",
- "proc-macro2",
- "quote",
- "strsim",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -2125,17 +2072,6 @@ dependencies = [
  "quote",
  "strsim",
  "syn 3.0.4",
-]
-
-[[package]]
-name = "darling_macro"
-version = "0.20.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc34b93ccb385b40dc71c6fceac4b2ad23662c7eeb248cf10d529b7e055b6ead"
-dependencies = [
- "darling_core 0.20.11",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -2254,37 +2190,6 @@ checksum = "1e567bd82dcff979e4b03460c307b3cdc9e96fde3d73bed1496d2bc75d9dd62a"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "derive_builder"
-version = "0.20.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "507dfb09ea8b7fa618fcf76e953f4f5e192547945816d5358edffe39f6f94947"
-dependencies = [
- "derive_builder_macro",
-]
-
-[[package]]
-name = "derive_builder_core"
-version = "0.20.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d5bcf7b024d6835cfb3d473887cd966994907effbe9227e8c8219824d06c4e8"
-dependencies = [
- "darling 0.20.11",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "derive_builder_macro"
-version = "0.20.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab63b0e2bf4d5928aff72e83a7dace85d7bba5fe12dcc3c5a572d78caffd3f3c"
-dependencies = [
- "derive_builder_core",
  "syn 2.0.119",
 ]
 
@@ -2424,7 +2329,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.2",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2472,7 +2377,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "dns_resolve"
+name = "dns-resolve"
 version = "0.1.0"
 
 [[package]]
@@ -2491,8 +2396,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
-name = "double_listen"
-version = "3.285.0"
+name = "dotnot"
+version = "0.1.0"
+source = "git+https://github.com/metalbear-co/dotnot.git?rev=2960471c7deaf7676bc744eebe9077b58f0603b5#2960471c7deaf7676bc744eebe9077b58f0603b5"
+dependencies = [
+ "dataview",
+ "pelite",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "double-listen"
+version = "0.1.0"
 dependencies = [
  "libc",
 ]
@@ -2594,20 +2509,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e079f19b08ca6239f47f8ba8509c11cf3ea30095831f7fed61441475edd8c449"
 dependencies = [
  "serde",
-]
-
-[[package]]
-name = "embed-resource"
-version = "2.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d506610004cfc74a6f5ee7e8c632b355de5eca1f03ee5e5e0ec11b77d4eb3d61"
-dependencies = [
- "cc",
- "memchr",
- "rustc_version",
- "toml 0.8.23",
- "vswhom",
- "winreg 0.52.0",
 ]
 
 [[package]]
@@ -2729,7 +2630,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2893,7 +2794,7 @@ dependencies = [
 
 [[package]]
 name = "fileops"
-version = "3.285.0"
+version = "0.1.0"
 dependencies = [
  "libc",
 ]
@@ -2974,9 +2875,9 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -3013,9 +2914,9 @@ dependencies = [
 
 [[package]]
 name = "frida-gum"
-version = "0.17.2"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a4ffcfcc922bd2bfb5d26944358fa0d4b98953641f66f24f165d13b37c187ca"
+checksum = "cd5efd85d460937270f47accc16c632b414e1b670d5172dbdafc837b9bcd589a"
 dependencies = [
  "bitflags 2.13.1",
  "cstr_core",
@@ -3029,9 +2930,9 @@ dependencies = [
 
 [[package]]
 name = "frida-gum-sys"
-version = "0.17.2"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60d15c21c07ff23c47c1348d074cd2f694787a192636e5160bb118c493041953"
+checksum = "0d5f936b2f6290bede23c6424b69bff7b8adc949101aba7c57b95754d198e526"
 dependencies = [
  "bindgen",
  "cc",
@@ -3044,7 +2945,7 @@ version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8640e34b88f7652208ce9e88b1a37a2ae95227d84abec377ccd3c5cfeb141ed4"
 dependencies = [
- "rustix 1.1.4",
+ "rustix 1.1.6",
  "tokio",
  "windows-sys 0.59.0",
 ]
@@ -3239,17 +3140,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "getset"
-version = "0.1.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6cf442baaabe4213ce7d1239afc26c039180b6456da2cededa316ae2c8a77a77"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "gimli"
 version = "0.32.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3328,6 +3218,12 @@ dependencies = [
  "rand_core 0.6.4",
  "subtle",
 ]
+
+[[package]]
+name = "guppy-workspace-hack"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92620684d99f750bae383ecb3be3748142d6095760afd5cbcf2261e9a279d780"
 
 [[package]]
 name = "h2"
@@ -4041,7 +3937,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4056,7 +3952,7 @@ version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "82cb6a9f675da968c63b6208c641b9dca58fc0133ae53375736b1767b0cab8bd"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4066,18 +3962,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
-name = "issue1317"
-version = "3.285.0"
-dependencies = [
- "axum",
- "env_logger",
- "tokio",
- "tracing",
-]
+name = "issue1054"
+version = "0.1.0"
+
+[[package]]
+name = "issue1123"
+version = "0.1.0"
+
+[[package]]
+name = "issue1458"
+version = "0.1.0"
+
+[[package]]
+name = "issue1458portnot53"
+version = "0.1.0"
 
 [[package]]
 name = "issue1776"
-version = "3.285.0"
+version = "0.1.0"
 dependencies = [
  "errno 0.3.14",
  "libc",
@@ -4086,7 +3988,7 @@ dependencies = [
 
 [[package]]
 name = "issue1776portnot53"
-version = "3.285.0"
+version = "0.1.0"
 dependencies = [
  "libc",
  "socket2 0.5.10",
@@ -4094,17 +3996,25 @@ dependencies = [
 
 [[package]]
 name = "issue1899"
-version = "3.285.0"
+version = "0.1.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "issue2001"
-version = "3.285.0"
+version = "0.1.0"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "issue2058"
+version = "0.1.0"
+
+[[package]]
+name = "issue2204"
+version = "0.1.0"
 
 [[package]]
 name = "issue2438"
@@ -4420,19 +4330,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kafka-consumer"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "figment",
- "rdkafka",
- "rust-yaml",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "kasuari"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4441,15 +4338,6 @@ dependencies = [
  "hashbrown 0.16.1",
  "portable-atomic",
  "thiserror 2.0.20",
-]
-
-[[package]]
-name = "konst"
-version = "0.2.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "128133ed7824fcd73d6e7b17957c5eb7bacb885649bd8c69708b2331a10bcefb"
-dependencies = [
- "konst_macro_rules",
 ]
 
 [[package]]
@@ -4471,12 +4359,6 @@ checksum = "e4b1eb7788f3824c629b1116a7a9060d6e898c358ebff59070093d51103dcc3c"
 dependencies = [
  "typewit",
 ]
-
-[[package]]
-name = "konst_macro_rules"
-version = "0.2.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4933f3f57a8e9d9da04db23fb153356ecaf00cbd14aee46279c33dc80925c37"
 
 [[package]]
 name = "kqueue"
@@ -4501,7 +4383,7 @@ dependencies = [
 [[package]]
 name = "kube"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f#2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f"
+source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
 dependencies = [
  "k8s-openapi",
  "kube-client",
@@ -4513,7 +4395,7 @@ dependencies = [
 [[package]]
 name = "kube-client"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f#2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f"
+source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -4550,7 +4432,7 @@ dependencies = [
 [[package]]
 name = "kube-core"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f#2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f"
+source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
 dependencies = [
  "derive_more",
  "form_urlencoded",
@@ -4568,7 +4450,7 @@ dependencies = [
 [[package]]
 name = "kube-derive"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f#2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f"
+source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
 dependencies = [
  "darling 0.23.0",
  "proc-macro2",
@@ -4581,7 +4463,7 @@ dependencies = [
 [[package]]
 name = "kube-runtime"
 version = "4.2.0"
-source = "git+https://github.com/metalbear-co/kube.git?rev=2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f#2f2b38d13e9a09491a1d1ddc6ae2cd3c6b32399f"
+source = "git+https://github.com/metalbear-co/kube.git?rev=34bac0268731d8cc31dcb18400c9eb18badca837#34bac0268731d8cc31dcb18400c9eb18badca837"
 dependencies = [
  "ahash",
  "async-broadcast",
@@ -4661,18 +4543,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libz-sys"
-version = "1.1.31"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff20308ecabd635a2dc1dd5834a86c462cca20efba1d5d3ddab1f8aea3455cb2"
-dependencies = [
- "cc",
- "libc",
- "pkg-config",
- "vcpkg",
-]
-
-[[package]]
 name = "line-clipping"
 version = "0.3.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4704,8 +4574,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
-name = "listen_ports"
-version = "3.285.0"
+name = "listen-ports"
+version = "0.1.0"
 
 [[package]]
 name = "litemap"
@@ -4718,17 +4588,6 @@ name = "litrs"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "11d3d7f243d5c5a8b9bb5d6dd2b1602c0cb0b9db1621bafc7ed66e35ff9fe092"
-
-[[package]]
-name = "local-ip-address"
-version = "0.6.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa08fb2b1ec3ea84575e94b489d06d4ce0cbf052d12acd515838f50e3c3d63e3"
-dependencies = [
- "libc",
- "neli",
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "lock_api"
@@ -5054,118 +4913,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "mirrord"
-version = "3.285.0"
-dependencies = [
- "actix-codec",
- "atomic-write-file",
- "axum",
- "axum-extra",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "ci_info",
- "clap",
- "clap_complete",
- "const-random",
- "derive_more",
- "dotenvy",
- "drain",
- "dunce",
- "flate2",
- "fs4",
- "futures",
- "glob",
- "hex",
- "http 1.5.0",
- "http-body-util",
- "humantime",
- "hyper",
- "hyper-util",
- "inquire",
- "itertools 0.14.0",
- "k8s-openapi",
- "kube",
- "local-ip-address",
- "mid",
- "miette",
- "mime_guess",
- "mirrord-analytics",
- "mirrord-auth",
- "mirrord-command",
- "mirrord-config",
- "mirrord-console",
- "mirrord-intproxy",
- "mirrord-intproxy-2",
- "mirrord-intproxy-protocol",
- "mirrord-kube",
- "mirrord-layer-lib",
- "mirrord-macros",
- "mirrord-mcp",
- "mirrord-operator",
- "mirrord-operator-websocket",
- "mirrord-progress",
- "mirrord-protocol",
- "mirrord-protocol-api",
- "mirrord-protocol-io",
- "mirrord-session-monitor-client",
- "mirrord-session-monitor-protocol",
- "mirrord-sessions-manager-client",
- "mirrord-sip",
- "mirrord-tls-util",
- "mirrord-tui",
- "mirrord-up",
- "mirrord-vpn",
- "nix 0.31.3",
- "notify",
- "opener",
- "prettytable-rs",
- "rand 0.10.2",
- "rcgen",
- "regex",
- "reqwest 0.13.4",
- "rstest",
- "rust-embed",
- "rustls",
- "schemars 1.2.2",
- "secrecy",
- "semver 1.0.28",
- "serde",
- "serde-saphyr",
- "serde_json",
- "sha2 0.10.9",
- "shlex 1.3.0",
- "socket2 0.5.10",
- "stork",
- "strum 0.27.2",
- "strum_macros 0.27.2",
- "tar",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tokio-retry",
- "tokio-rustls",
- "tokio-stream",
- "tokio-tungstenite",
- "tokio-util",
- "tower",
- "tower-http",
- "tower-test",
- "tracing",
- "tracing-subscriber",
- "url",
- "utils-win",
- "uuid",
- "which",
- "whoami",
- "xmas-elf",
- "yamlpatch",
- "yamlpath",
-]
-
-[[package]]
 name = "mirrord-agent"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "actix-codec",
  "async-pidfd",
@@ -5188,12 +4937,12 @@ dependencies = [
  "hyper-util",
  "jaq-core",
  "jaq-json",
- "jaq-std",
  "k8s-cri",
  "libc",
  "mirrord-agent-env",
  "mirrord-agent-iptables",
  "mirrord-cluster-auth",
+ "mirrord-jaq",
  "mirrord-nightly-polyfill",
  "mirrord-protocol",
  "mirrord-protocol-io",
@@ -5201,7 +4950,6 @@ dependencies = [
  "mirrord-sessions-manager-client",
  "mirrord-tls-util",
  "nix 0.31.3",
- "oci-spec",
  "pem 3.0.6",
  "pin-project-lite",
  "procfs",
@@ -5234,7 +4982,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-agent-env"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "base64 0.22.1",
  "k8s-openapi",
@@ -5247,7 +4995,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-agent-iptables"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "async-trait",
  "caps",
@@ -5263,7 +5011,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-analytics"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "assert-json-diff",
  "base64 0.22.1",
@@ -5272,7 +5020,7 @@ dependencies = [
  "reqwest 0.13.4",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.0",
  "strum_macros 0.27.2",
  "tokio",
  "tracing",
@@ -5281,7 +5029,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-auth"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "base64 0.22.1",
  "bcder",
@@ -5308,8 +5056,123 @@ dependencies = [
 ]
 
 [[package]]
+name = "mirrord-cli"
+version = "3.296.0"
+dependencies = [
+ "actix-codec",
+ "atomic-write-file",
+ "axum",
+ "axum-extra",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "ci_info",
+ "clap",
+ "clap_complete",
+ "crossterm",
+ "derive_more",
+ "dotenvy",
+ "dotnot",
+ "drain",
+ "dunce",
+ "flate2",
+ "fs4",
+ "futures",
+ "glob",
+ "hex",
+ "http 1.5.0",
+ "http-body-util",
+ "humantime",
+ "hyper",
+ "hyper-util",
+ "inquire",
+ "itertools 0.14.0",
+ "k8s-openapi",
+ "kube",
+ "mid",
+ "miette",
+ "mime_guess",
+ "mirrord-analytics",
+ "mirrord-auth",
+ "mirrord-command",
+ "mirrord-config",
+ "mirrord-console",
+ "mirrord-debug-hold",
+ "mirrord-intproxy",
+ "mirrord-intproxy-2",
+ "mirrord-intproxy-protocol",
+ "mirrord-kube",
+ "mirrord-layer-lib",
+ "mirrord-macros",
+ "mirrord-mcp",
+ "mirrord-operator",
+ "mirrord-operator-websocket",
+ "mirrord-progress",
+ "mirrord-protocol",
+ "mirrord-protocol-api",
+ "mirrord-protocol-io",
+ "mirrord-remote-layer-protocol",
+ "mirrord-runfiles",
+ "mirrord-session-monitor-client",
+ "mirrord-session-monitor-protocol",
+ "mirrord-sessions-manager-client",
+ "mirrord-sip",
+ "mirrord-test-utils",
+ "mirrord-tls-util",
+ "mirrord-tui",
+ "mirrord-up",
+ "mirrord-utils-win",
+ "mirrord-vpn",
+ "nix 0.31.3",
+ "notify",
+ "opener",
+ "prettytable-rs",
+ "rand 0.10.2",
+ "rcgen",
+ "regex",
+ "reqwest 0.13.4",
+ "rstest",
+ "rust-embed",
+ "rustls",
+ "schemars 1.2.2",
+ "secrecy",
+ "semver 1.0.28",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2 0.11.0",
+ "shlex 2.0.1",
+ "socket2 0.5.10",
+ "stork",
+ "strum 0.27.2",
+ "strum_macros 0.27.2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-retry",
+ "tokio-rustls",
+ "tokio-stream",
+ "tokio-tungstenite",
+ "tokio-util",
+ "tower",
+ "tower-http",
+ "tower-test",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "which",
+ "whoami",
+ "winapi",
+ "xmas-elf",
+ "yamlpatch",
+ "yamlpath",
+]
+
+[[package]]
 name = "mirrord-cluster-auth"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "aws-config",
  "aws-credential-types",
@@ -5343,7 +5206,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-command"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "tempfile",
  "tokio",
@@ -5352,7 +5215,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-config"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "base64 0.22.1",
  "bimap",
@@ -5368,6 +5231,8 @@ dependencies = [
  "mirrord-config-derive",
  "mirrord-jaq",
  "mirrord-protocol",
+ "mirrord-remote-layer-protocol",
+ "mirrord-str-win",
  "nom",
  "prost",
  "prost-reflect",
@@ -5381,8 +5246,7 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
- "sha2 0.10.9",
- "str-win",
+ "sha2 0.11.0",
  "strum 0.27.2",
  "strum_macros 0.27.2",
  "tempfile",
@@ -5395,7 +5259,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-config-derive"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "proc-macro2",
  "proc-macro2-diagnostics",
@@ -5405,7 +5269,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-console"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "bincode",
  "drain",
@@ -5423,8 +5287,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "mirrord-debug-hold"
+version = "3.296.0"
+dependencies = [
+ "libc",
+ "mirrord-command",
+ "mirrord-runfiles",
+ "mirrord-utils-win",
+ "nix 0.31.3",
+ "rstest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "uuid",
+ "winapi",
+]
+
+[[package]]
 name = "mirrord-intproxy"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "actix-codec",
  "anyhow",
@@ -5449,6 +5333,7 @@ dependencies = [
  "mirrord-session-monitor-protocol",
  "mirrord-sessions-manager-client",
  "mirrord-tls-util",
+ "mirrord-utils-win",
  "nix 0.31.3",
  "prettytable-rs",
  "rand 0.10.2",
@@ -5470,16 +5355,17 @@ dependencies = [
  "tokio-seqpacket",
  "tokio-stream",
  "tokio-util",
+ "tower",
  "tower-http",
  "tracing",
- "utils-win",
+ "url",
  "uuid",
  "winapi",
 ]
 
 [[package]]
 name = "mirrord-intproxy-2"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -5497,7 +5383,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-intproxy-protocol"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "bincode",
  "bytes",
@@ -5511,7 +5397,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-jaq"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "jaq-core",
  "jaq-json",
@@ -5524,7 +5410,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-kube"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "async-stream",
  "futures",
@@ -5553,7 +5439,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-layer"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "actix-codec",
  "apple-codesign",
@@ -5565,6 +5451,7 @@ dependencies = [
  "futures",
  "libc",
  "mirrord-config",
+ "mirrord-debug-hold",
  "mirrord-intproxy",
  "mirrord-intproxy-protocol",
  "mirrord-layer-core",
@@ -5595,9 +5482,10 @@ dependencies = [
 
 [[package]]
 name = "mirrord-layer-core"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "frida-gum",
+ "frida-gum-sys",
  "libc",
  "mirrord-layer-lib",
  "tracing",
@@ -5605,7 +5493,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-layer-go"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "frida-gum",
  "libc",
@@ -5617,7 +5505,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-layer-lib"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "base64 0.22.1",
  "bincode",
@@ -5630,11 +5518,14 @@ dependencies = [
  "libc",
  "mirrord-config",
  "mirrord-console",
+ "mirrord-debug-hold",
  "mirrord-intproxy-protocol",
  "mirrord-layer-macro",
  "mirrord-progress",
  "mirrord-protocol",
  "mirrord-sip",
+ "mirrord-str-win",
+ "mirrord-utils-win",
  "nix 0.31.3",
  "phnt",
  "regex",
@@ -5642,22 +5533,19 @@ dependencies = [
  "serde_json",
  "socket2 0.5.10",
  "stork",
- "str-win",
  "strum 0.27.2",
  "strum_macros 0.27.2",
  "tempfile",
  "thiserror 2.0.20",
  "tracing",
  "tracing-subscriber",
- "utils-win",
- "uuid",
  "winapi",
  "windows-strings 0.4.2",
 ]
 
 [[package]]
 name = "mirrord-layer-macro"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5666,10 +5554,11 @@ dependencies = [
 
 [[package]]
 name = "mirrord-layer-tests"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "actix-codec",
  "apple-codesign",
+ "fancy-regex 0.14.0",
  "futures",
  "libc",
  "mirrord-command",
@@ -5677,6 +5566,7 @@ dependencies = [
  "mirrord-intproxy",
  "mirrord-intproxy-protocol",
  "mirrord-protocol",
+ "mirrord-runfiles",
  "mirrord-sip",
  "mirrord-test-utils",
  "nix 0.31.3",
@@ -5692,29 +5582,30 @@ dependencies = [
 
 [[package]]
 name = "mirrord-layer-win"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "libc",
  "minhook-detours-rs",
  "mirrord-config",
+ "mirrord-debug-hold",
  "mirrord-intproxy-protocol",
  "mirrord-layer-lib",
  "mirrord-layer-macro",
  "mirrord-progress",
  "mirrord-protocol",
+ "mirrord-str-win",
+ "mirrord-utils-win",
  "once_cell",
  "phnt",
  "socket2 0.5.10",
- "str-win",
  "tracing",
- "utils-win",
  "winapi",
  "windows-strings 0.4.2",
 ]
 
 [[package]]
 name = "mirrord-macros"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "proc-macro2",
  "proc-macro2-diagnostics",
@@ -5725,7 +5616,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-mcp"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "drain",
  "dunce",
@@ -5755,11 +5646,11 @@ dependencies = [
 
 [[package]]
 name = "mirrord-nightly-polyfill"
-version = "3.285.0"
+version = "3.296.0"
 
 [[package]]
 name = "mirrord-operator"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "base64 0.22.1",
  "bincode",
@@ -5771,6 +5662,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ignore",
+ "json-patch",
  "k8s-openapi",
  "kube",
  "mirrord-analytics",
@@ -5789,7 +5681,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "serde_urlencoded",
- "sha2 0.10.9",
+ "sha2 0.11.0",
  "strum 0.27.2",
  "strum_macros 0.27.2",
  "tar",
@@ -5806,7 +5698,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-operator-websocket"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "base64 0.22.1",
  "bincode",
@@ -5827,7 +5719,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-progress"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "enum_dispatch",
  "indicatif",
@@ -5837,7 +5729,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-protocol"
-version = "1.30.0"
+version = "1.31.0"
 dependencies = [
  "actix-codec",
  "bincode",
@@ -5848,10 +5740,8 @@ dependencies = [
  "http-body-util",
  "http-serde",
  "hyper",
- "jaq-core",
- "jaq-json",
- "jaq-std",
  "libc",
+ "mirrord-jaq",
  "mirrord-macros",
  "nix 0.31.3",
  "semver 1.0.28",
@@ -5869,7 +5759,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-protocol-api"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "bytes",
  "futures",
@@ -5893,7 +5783,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-protocol-io"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "actix-codec",
  "bincode",
@@ -5911,14 +5801,22 @@ dependencies = [
 
 [[package]]
 name = "mirrord-remote-layer-protocol"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "bincode",
+ "tracing",
+]
+
+[[package]]
+name = "mirrord-runfiles"
+version = "3.296.0"
+dependencies = [
+ "runfiles",
 ]
 
 [[package]]
 name = "mirrord-session-monitor-client"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "bytes",
  "eventsource-stream",
@@ -5938,7 +5836,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-session-monitor-protocol"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5946,7 +5844,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-sessions-manager-client"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5962,6 +5860,9 @@ dependencies = [
  "mirrord-protocol-io",
  "mirrord-sessions-manager-protocol",
  "reqwest 0.13.4",
+ "rustls",
+ "rustls-platform-verifier",
+ "rustls-webpki",
  "secrecy",
  "serde",
  "serde_json",
@@ -5976,12 +5877,15 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "webpki-root-certs",
+ "webpki-roots",
 ]
 
 [[package]]
 name = "mirrord-sessions-manager-protocol"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
+ "base64 0.22.1",
  "http 1.5.0",
  "http-serde",
  "secrecy",
@@ -5996,7 +5900,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-sip"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "apple-codesign",
  "flate2",
@@ -6006,6 +5910,7 @@ dependencies = [
  "libc",
  "object 0.36.7",
  "once_cell",
+ "plist",
  "rand 0.10.2",
  "rstest",
  "serde",
@@ -6018,8 +5923,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mirrord-str-win"
+version = "0.1.0"
+dependencies = [
+ "rstest",
+ "winapi",
+]
+
+[[package]]
 name = "mirrord-test-macros"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6028,21 +5941,21 @@ dependencies = [
 
 [[package]]
 name = "mirrord-test-utils"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "chrono",
  "fancy-regex 0.14.0",
  "futures",
  "mirrord-command",
+ "mirrord-runfiles",
  "tempfile",
  "tokio",
 ]
 
 [[package]]
 name = "mirrord-tests"
-version = "0.1.0"
+version = "3.296.0"
 dependencies = [
- "chrono",
  "fancy-regex 0.14.0",
  "futures",
  "futures-util",
@@ -6052,8 +5965,12 @@ dependencies = [
  "k8s-openapi",
  "kube",
  "mirrord-command",
+ "mirrord-config",
  "mirrord-kube",
  "mirrord-operator",
+ "mirrord-progress",
+ "mirrord-protocol",
+ "mirrord-protocol-io",
  "mirrord-test-utils",
  "rand 0.10.2",
  "reqwest 0.13.4",
@@ -6064,11 +5981,12 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "tower",
 ]
 
 [[package]]
 name = "mirrord-tls-util"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "http 1.5.0",
  "pem 3.0.6",
@@ -6086,7 +6004,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-tui"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -6103,8 +6021,10 @@ dependencies = [
  "mirrord-operator",
  "mirrord-session-monitor-client",
  "mirrord-session-monitor-protocol",
+ "mirrord-test-utils",
  "portable-pty",
  "ratatui",
+ "rustls",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -6121,11 +6041,12 @@ dependencies = [
 
 [[package]]
 name = "mirrord-up"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "assert-json-diff",
  "dunce",
  "futures",
+ "http 1.5.0",
  "inquire",
  "itertools 0.14.0",
  "json-patch",
@@ -6135,12 +6056,18 @@ dependencies = [
  "mirrord-analytics",
  "mirrord-command",
  "mirrord-config",
+ "mirrord-debug-hold",
  "mirrord-kube",
+ "mirrord-operator-websocket",
  "mirrord-progress",
+ "mirrord-protocol",
+ "mirrord-remote-layer-protocol",
+ "mirrord-sessions-manager-client",
  "nix 0.31.3",
  "process-wrap",
  "rstest",
  "schemars 1.2.2",
+ "semver 1.0.28",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -6153,6 +6080,8 @@ dependencies = [
  "textwrap",
  "thiserror 2.0.20",
  "tokio",
+ "tokio-stream",
+ "tracing",
  "uuid",
  "winapi",
  "yamlpatch",
@@ -6160,8 +6089,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "mirrord-utils-win"
+version = "0.1.0"
+dependencies = [
+ "bincode",
+ "chrono",
+ "ci_info",
+ "mirrord-command",
+ "mirrord-config",
+ "mirrord-str-win",
+ "rand 0.10.2",
+ "rustc-demangle",
+ "thiserror 2.0.20",
+ "tracing",
+ "winapi",
+ "windows-sys 0.59.0",
+ "zip 9.5.1",
+]
+
+[[package]]
 name = "mirrord-vpn"
-version = "3.285.0"
+version = "3.296.0"
 dependencies = [
  "futures",
  "ipnet",
@@ -6235,33 +6183,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27b02d87554356db9e9a873add8782d4ea6e3e58ea071a9adb9a2e8ddb884a8b"
 
 [[package]]
-name = "neli"
-version = "0.7.4"
+name = "nextest-metadata"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22f9786d56d972959e1408b6a93be6af13b9c1392036c5c1fafa08a1b0c6ee87"
+checksum = "6d1944977a6f464e3301277c8e3f118da79922203794ba944e2a70b1ce22f0c2"
 dependencies = [
- "bitflags 2.13.1",
- "byteorder",
- "derive_builder",
- "getset",
- "libc",
- "log",
- "neli-proc-macros",
- "parking_lot",
+ "camino",
+ "nextest-workspace-hack",
+ "serde",
+ "serde_json",
+ "smol_str",
+ "target-spec",
 ]
 
 [[package]]
-name = "neli-proc-macros"
-version = "0.2.2"
+name = "nextest-workspace-hack"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05d8d08c6e98f20a62417478ebf7be8e1425ec9acecc6f63e22da633f6b71609"
-dependencies = [
- "either",
- "proc-macro2",
- "quote",
- "serde",
- "syn 2.0.119",
-]
+checksum = "d906846a98739ed9d73d66e62c2641eef8321f1734b7a1156ab045a0248fb2b3"
 
 [[package]]
 name = "nix"
@@ -6381,7 +6320,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6506,28 +6445,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "num_enum"
-version = "0.7.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d0bca838442ec211fa11de3a8b0e0e8f3a4522575b5c4c06ed722e005036f26"
-dependencies = [
- "num_enum_derive",
- "rustversion",
-]
-
-[[package]]
-name = "num_enum_derive"
-version = "0.7.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "680998035259dcfcafe653688bf2aa6d3e2dc05e98be6ab46afb089dc84f1df8"
-dependencies = [
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "num_threads"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6597,23 +6514,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oci-spec"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3df6f876ad774d6a676f7e968f5c3edacc32f90e65fe680a8b686235396556fb"
-dependencies = [
- "const_format",
- "derive_builder",
- "getset",
- "regex",
- "serde",
- "serde_json",
- "strum 0.27.2",
- "strum_macros 0.27.2",
- "thiserror 2.0.20",
-]
-
-[[package]]
 name = "oid-registry"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6671,28 +6571,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
 
 [[package]]
-name = "openssl-src"
-version = "300.6.1+3.6.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46eb8fb9fb3b61ce1c0f8a026c4c1a0714d3a9e138e7fbde78753ce2babc3846"
-dependencies = [
- "cc",
-]
-
-[[package]]
-name = "openssl-sys"
-version = "0.9.117"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b47e7e6bb2c38cd930d25a23b40fa52e068c10e85f3e03a7f5ba5aaca5713695"
-dependencies = [
- "cc",
- "libc",
- "openssl-src",
- "pkg-config",
- "vcpkg",
-]
-
-[[package]]
 name = "option-ext"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6718,7 +6596,7 @@ dependencies = [
 
 [[package]]
 name = "outgoing"
-version = "3.285.0"
+version = "0.1.0"
 dependencies = [
  "tokio",
 ]
@@ -7173,7 +7051,7 @@ dependencies = [
  "concurrent-queue",
  "hermit-abi",
  "pin-project-lite",
- "rustix 1.1.4",
+ "rustix 1.1.6",
  "windows-sys 0.61.2",
 ]
 
@@ -7210,7 +7088,7 @@ dependencies = [
  "shared_library",
  "shell-words",
  "winapi",
- "winreg 0.10.1",
+ "winreg",
 ]
 
 [[package]]
@@ -7315,15 +7193,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "proc-macro-crate"
-version = "3.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f"
-dependencies = [
- "toml_edit 0.25.13+spec-1.1.0",
-]
-
-[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7396,7 +7265,6 @@ dependencies = [
  "memchr",
  "parking_lot",
  "procfs",
- "protobuf",
  "thiserror 2.0.20",
 ]
 
@@ -7463,26 +7331,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f94967dc7688f3054c7fac87473ffae4cc4c3904800e2d9f5b857246d8963b0a"
 dependencies = [
  "prost",
-]
-
-[[package]]
-name = "protobuf"
-version = "3.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d65a1d4ddae7d8b5de68153b48f6aa3bba8cb002b243dbdbc55a5afbc98f99f4"
-dependencies = [
- "once_cell",
- "protobuf-support",
- "thiserror 1.0.69",
-]
-
-[[package]]
-name = "protobuf-support"
-version = "3.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e36c2f31e0a47f9280fb347ef5e461ffcd2c52dd520d8e216b52f93b0b0d7d6"
-dependencies = [
- "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -7595,7 +7443,7 @@ dependencies = [
  "once_cell",
  "socket2 0.6.5",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7723,7 +7571,7 @@ dependencies = [
  "chrono",
  "either",
  "hashbrown 0.14.5",
- "konst 0.3.17",
+ "konst",
  "nom",
  "num-bigint",
  "num-integer",
@@ -7885,8 +7733,8 @@ version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8774e05a7d0de114588e6a28fe7e71694b82614ed569d86d8b389dfbc98b8ad8"
 dependencies = [
+ "aws-lc-rs",
  "pem 4.0.0",
- "ring",
  "rustls-pki-types",
  "time",
  "x509-parser",
@@ -7894,41 +7742,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "rdkafka"
-version = "0.38.0"
-source = "git+https://github.com/metalbear-co/rust-rdkafka.git?rev=4e84de5dcb5d3cbe2b7036b21f016581445e445c#4e84de5dcb5d3cbe2b7036b21f016581445e445c"
-dependencies = [
- "futures-channel",
- "futures-util",
- "libc",
- "log",
- "rdkafka-sys",
- "serde",
- "serde_derive",
- "serde_json",
- "slab",
- "tokio",
-]
-
-[[package]]
-name = "rdkafka-sys"
-version = "4.9.0+2.10.0"
-source = "git+https://github.com/metalbear-co/rust-rdkafka.git?rev=4e84de5dcb5d3cbe2b7036b21f016581445e445c#4e84de5dcb5d3cbe2b7036b21f016581445e445c"
-dependencies = [
- "cmake",
- "libc",
- "libz-sys",
- "num_enum",
- "openssl-sys",
- "pkg-config",
-]
-
-[[package]]
 name = "rebind0"
 version = "0.1.0"
 
 [[package]]
-name = "recv_from"
+name = "recv-from"
 version = "0.1.0"
 dependencies = [
  "socket2 0.5.10",
@@ -8144,7 +7962,7 @@ dependencies = [
  "cfg-if",
  "getrandom 0.2.17",
  "libc",
- "untrusted",
+ "untrusted 0.9.0",
  "windows-sys 0.52.0",
 ]
 
@@ -8224,7 +8042,6 @@ checksum = "825ea780781b15345a146be27eaefb05085e337e869bff01b4306a4fd4a9ad5a"
 dependencies = [
  "cfg-if",
  "glob",
- "proc-macro-crate",
  "proc-macro2",
  "quote",
  "regex",
@@ -8235,15 +8052,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "runfiles"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc1beaa13fbade520858d2f6ed799f2a963d0ef32d15506ccf290b6e14dfd560"
+
+[[package]]
 name = "rust-bypassed-unix-socket"
-version = "3.285.0"
+version = "0.1.0"
 dependencies = [
  "tokio",
 ]
 
 [[package]]
 name = "rust-e2e-fileops"
-version = "3.285.0"
+version = "0.1.0"
 dependencies = [
  "libc",
 ]
@@ -8269,6 +8092,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "rust-embed-utils",
+ "shellexpand",
  "syn 2.0.119",
  "walkdir",
 ]
@@ -8284,18 +8108,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "rust-sqs-printer"
-version = "0.1.0"
-dependencies = [
- "aws-config",
- "aws-sdk-sqs",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "rust-unix-socket-client"
-version = "3.285.0"
+version = "0.1.0"
 dependencies = [
  "tokio",
 ]
@@ -8366,15 +8180,15 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.4"
+version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6fe4565b9518b83ef4f91bb47ce29620ca828bd32cb7e408f0062e9930ba190"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 dependencies = [
  "bitflags 2.13.1",
  "errno 0.3.14",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8455,7 +8269,7 @@ dependencies = [
  "security-framework 3.7.0",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8473,7 +8287,7 @@ dependencies = [
  "aws-lc-rs",
  "ring",
  "rustls-pki-types",
- "untrusted",
+ "untrusted 0.9.0",
 ]
 
 [[package]]
@@ -8762,10 +8576,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
  "indexmap 2.14.1",
  "itoa",
  "memchr",
@@ -8953,7 +8768,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
- "sha2-asm",
 ]
 
 [[package]]
@@ -8965,15 +8779,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "digest 0.11.3",
-]
-
-[[package]]
-name = "sha2-asm"
-version = "0.6.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
-dependencies = [
- "cc",
 ]
 
 [[package]]
@@ -9120,6 +8925,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 
 [[package]]
+name = "smol_str"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eeb7109d23f319619d4cc0de5464613c8b7b1a09db2774a58101459cf6be2f10"
+dependencies = [
+ "borsh",
+ "serde_core",
+]
+
+[[package]]
 name = "snafu"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9216,14 +9031,6 @@ dependencies = [
  "thiserror 2.0.20",
  "winapi",
  "wincorda",
-]
-
-[[package]]
-name = "str-win"
-version = "0.1.0"
-dependencies = [
- "rstest",
- "winapi",
 ]
 
 [[package]]
@@ -9423,16 +9230,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "target-lexicon"
+version = "0.13.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
+
+[[package]]
+name = "target-spec"
+version = "3.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e117cdea67a83bf392bc69fb07cfc37e948e95991eca900c413a2bb1b494807"
+dependencies = [
+ "cfg-expr",
+ "guppy-workspace-hack",
+ "serde",
+ "serde_json",
+ "target-lexicon",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
- "rustix 1.1.4",
- "windows-sys 0.59.0",
+ "rustix 1.1.6",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9476,7 +9302,7 @@ checksum = "9048a889effe34a5cddee0af7f53285198b16dca3be510858d38dfdb3e62a04e"
 dependencies = [
  "bitflags 2.13.1",
  "parking_lot",
- "rustix 1.1.4",
+ "rustix 1.1.6",
  "signal-hook",
  "windows-sys 0.61.2",
 ]
@@ -9487,8 +9313,8 @@ version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
- "rustix 1.1.4",
- "windows-sys 0.59.0",
+ "rustix 1.1.6",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9679,15 +9505,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tiny-keccak"
-version = "2.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c9d3793400a45f954c52e73d068316d76b6f4e36977e3fcebb13a2721e80237"
-dependencies = [
- "crunchy",
-]
-
-[[package]]
 name = "tinystr"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9841,7 +9658,7 @@ dependencies = [
  "serde",
  "serde_spanned 0.6.9",
  "toml_datetime 0.6.11",
- "toml_edit 0.22.27",
+ "toml_edit",
 ]
 
 [[package]]
@@ -9889,18 +9706,6 @@ dependencies = [
  "toml_datetime 0.6.11",
  "toml_write",
  "winnow 0.7.15",
-]
-
-[[package]]
-name = "toml_edit"
-version = "0.25.13+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6975367e4d2ef766d86af01ffad14b622fecc8d4357a998fbc4deb6e9bacaf9b"
-dependencies = [
- "indexmap 2.14.1",
- "toml_datetime 1.1.1+spec-1.1.0",
- "toml_parser",
- "winnow 1.0.4",
 ]
 
 [[package]]
@@ -10271,6 +10076,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6af6ae20167a9ece4bcb41af5b80f8a1f1df981f6391189ce00fd257af04126a"
 
 [[package]]
+name = "typed-path"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10388,6 +10199,12 @@ checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
 
 [[package]]
 name = "untrusted"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a"
+
+[[package]]
+name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
@@ -10400,9 +10217,9 @@ checksum = "6d49784317cd0d1ee7ec5c716dd598ec5b4483ea832a2dced265471cc0f690ae"
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",
@@ -10436,26 +10253,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 
 [[package]]
-name = "utils-win"
-version = "0.1.0"
-dependencies = [
- "bincode",
- "chrono",
- "ci_info",
- "embed-resource",
- "mirrord-command",
- "mirrord-config",
- "rand 0.10.2",
- "rustc-demangle",
- "str-win",
- "thiserror 2.0.20",
- "tracing",
- "winapi",
- "windows-sys 0.59.0",
- "zip",
-]
-
-[[package]]
 name = "uuid"
 version = "1.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10485,12 +10282,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
-name = "vcpkg"
-version = "0.2.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
-
-[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10513,26 +10304,6 @@ name = "vsimd"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c3082ca00d5a5ef149bb8b555a72ae84c9c59f7250f013ac822ac2e49b19c64"
-
-[[package]]
-name = "vswhom"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be979b7f07507105799e854203b470ff7c78a1639e330a58f183b5fea574608b"
-dependencies = [
- "libc",
- "vswhom-sys",
-]
-
-[[package]]
-name = "vswhom-sys"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb067e4cbd1ff067d1df46c9194b5de0e98efd2810bbc95c5d5e5f25a3231150"
-dependencies = [
- "cc",
- "libc",
-]
 
 [[package]]
 name = "vt100"
@@ -10802,7 +10573,7 @@ checksum = "24d643ce3fd3e5b54854602a080f34fb10ab75e0b813ee32d00ca2b44fa74762"
 dependencies = [
  "either",
  "env_home",
- "rustix 1.1.4",
+ "rustix 1.1.6",
  "winsafe",
 ]
 
@@ -10853,7 +10624,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -11253,9 +11024,6 @@ name = "winnow"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
-dependencies = [
- "memchr",
-]
 
 [[package]]
 name = "winreg"
@@ -11264,16 +11032,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "80d0f4e272c85def139476380b12f9ac60926689dd2e01d4923222f40580869d"
 dependencies = [
  "winapi",
-]
-
-[[package]]
-name = "winreg"
-version = "0.52.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a277a57398d4bfa075df44f501a17cfdf8542d224f0d36095a2adc7aee4ef0a5"
-dependencies = [
- "cfg-if",
- "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -11353,12 +11111,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d43b0f71ce057da06bc0851b23ee24f3f86190b07203dd8f567d0b706a185202"
 dependencies = [
  "asn1-rs 0.7.2",
+ "aws-lc-rs",
  "data-encoding",
  "der-parser",
  "lazy_static",
  "nom",
  "oid-registry 0.8.1",
- "ring",
  "rusticata-macros",
  "thiserror 2.0.20",
  "time",
@@ -11371,7 +11129,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32e45ad4206f6d2479085147f02bc2ef834ac85886624a23575ae137c8aa8156"
 dependencies = [
  "libc",
- "rustix 1.1.4",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -11394,22 +11152,6 @@ name = "xmlparser"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
-
-[[package]]
-name = "xtask"
-version = "3.285.0"
-dependencies = [
- "anyhow",
- "chrono",
- "clap",
- "dirs 6.0.0",
- "dunce",
- "mirrord-command",
- "reqwest 0.13.4",
- "serde",
- "serde_json",
- "tempfile",
-]
 
 [[package]]
 name = "xz"
@@ -11620,6 +11362,24 @@ dependencies = [
  "memchr",
  "thiserror 2.0.20",
  "zopfli",
+]
+
+[[package]]
+name = "zip"
+version = "9.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3476fd497ac8af5b1ec7b51acab7bef380f7e8dd8e0487595bafd839417a302"
+dependencies = [
+ "constant_time_eq",
+ "crc32fast",
+ "getrandom 0.4.3",
+ "indexmap 2.14.1",
+ "libc",
+ "memchr",
+ "nix 0.31.3",
+ "typed-path",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

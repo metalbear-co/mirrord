@@ -1,26 +1,73 @@
 #![cfg(target_family = "unix")]
 #![cfg(target_os = "linux")]
 
-mod common;
-
 use core::assert_matches;
 use std::{io::Write, net::TcpListener, ops::Not, time::Duration};
 
-pub use common::*;
 use mirrord_config::{
     LayerFileConfig,
     config::{ConfigContext, MirrordConfig},
     feature::network::incoming::IncomingConfig,
 };
+use mirrord_layer_tests::*;
 use mirrord_protocol::{
     ClientMessage,
-    tcp::{Filter, HttpFilter, LayerTcpSteal, StealType},
+    tcp::{Filter, HttpBodyFilter, HttpFilter, JqQuery, JsonPathQuery, LayerTcpSteal, StealType},
 };
 use rstest::rstest;
 use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, net::TcpStream, time::timeout};
 
 const BIND_ATTEMPTS: usize = 5;
+
+// The agent prepends (?i) when compiling headers. Exercise that same regex engine and
+// input format without exposing the agent binary's private matcher API.
+fn session_regex(filter: HttpFilter, custom: Option<HttpFilter>) -> fancy_regex::Regex {
+    let session = if let Some(custom) = custom {
+        let HttpFilter::Composite {
+            all: false,
+            mut filters,
+        } = filter
+        else {
+            panic!("custom expression must remain an independent OR branch");
+        };
+        assert_eq!(filters.len(), 2);
+        let session = filters.pop().unwrap();
+        assert_eq!(filters.pop().unwrap(), custom);
+        session
+    } else {
+        filter
+    };
+    let HttpFilter::Header(pattern) = session else {
+        panic!("expected baggage header filter")
+    };
+    // A `MirrordPolicy` header filter is a regex matched against this pattern, so a policy written
+    // for the documented filter, `^baggage: .*mirrord-session=<key>.*$`, must accept it.
+    let documented_policy = fancy_regex::Regex::new(r"^\^baggage: .*mirrord-session=").unwrap();
+    assert!(
+        documented_policy.is_match(&pattern.to_string()).unwrap(),
+        "{pattern}"
+    );
+    fancy_regex::Regex::new(&format!("(?i){pattern}")).unwrap()
+}
+
+fn assert_fixture_session(filter: HttpFilter, custom: Option<HttpFilter>) {
+    let regex = session_regex(filter, custom);
+    for (header, expected) in [
+        ("baggage: mirrord-session=dev.[A]+", true),
+        ("BAGGAGE: mirrord-session=dev.[A]+", true),
+        (
+            "baggage: other=1, mirrord-session=dev.[A]+;prop=yes, next=2",
+            false,
+        ),
+        ("baggage: mirrord-session=dev.%5BA%5D%2B", false),
+        ("baggage: mirrord-session=dev.[a]+", false),
+        ("baggage: mirrord-session=dev.[A]+suffix", false),
+        ("baggage: other=dev.[A]+", false),
+    ] {
+        assert_eq!(regex.is_match(header).unwrap(), expected, "{header}");
+    }
+}
 
 fn build_config(
     incoming_ports: Option<&[u16]>,
@@ -126,6 +173,8 @@ async fn filter_ports(
     let mut attempt = 0;
     let (mut test_process, mut intproxy, port, behavior, _config_file) = loop {
         attempt += 1;
+        // The shared-session tests below run their apps on fixed ports above this range, so a
+        // higher upper bound could make this test pick one of their ports.
         let port = rand::random_range(10000..60000);
         // A replacement port must preserve the inclusion/filter case being tested.
         let ports_at = |offsets: Option<&[u16]>| {
@@ -247,4 +296,149 @@ async fn excluded_port_in_use_fails_bind() {
     timeout(Duration::from_secs(5), test_process.wait_assert_fail())
         .await
         .expect("application did not exit after AddrInUse");
+}
+
+/// In a shared session, a custom AST must survive session widening, and filter scope follows the
+/// mapped remote port.
+///
+/// Each case starts its app on a fixed local port that no other test in the `mirrord-layer-tests`
+/// package uses, because nextest runs the tests of every test binary in the package in parallel,
+/// and each test starts its own app. The layer binds and listens on the app's real local port even
+/// when that port is stolen or mapped to a stolen remote port, so two apps on the same local port
+/// collide when their starts overlap, and the second one to `listen` fails with `EADDRINUSE`.
+///
+/// When you add a case to either of these tests, copy one of them, or copy a `session_*.toml`
+/// fixture, give the new case, test or fixture a local port that no other test in the package uses,
+/// and grep the package for the number before you use it. A case's port must equal the local port in its
+/// fixture's `port_mapping`, or the layer never subscribes and the test hangs until nextest times
+/// it out. The ports lie above the default Linux ephemeral range (32768-60999) and above the ports
+/// that the `filter_ports` test picks at random (10000-60000), so neither the OS nor that test
+/// gives them to another test.
+#[rstest]
+#[case::body("session_body.toml", 61001, HttpFilter::Body(HttpBodyFilter::Json {
+    query: JsonPathQuery::new_unchecked("$.selected".to_owned()),
+    matches: Filter::new("^true$".to_owned()).unwrap(),
+}))]
+#[case::jq("session_jq.toml", 61002, HttpFilter::HeaderJq(JqQuery::new("contains(\"x-team: local\")").unwrap()))]
+#[case::composite("session_composite.toml", 61003, HttpFilter::Composite {
+    all: true,
+    filters: vec![
+        HttpFilter::Path(Filter::new("^/custom$".to_owned()).unwrap()),
+        HttpFilter::Body(HttpBodyFilter::Json {
+            query: JsonPathQuery::new_unchecked("$.selected".to_owned()),
+            matches: Filter::new("^true$".to_owned()).unwrap(),
+        }),
+        HttpFilter::HeaderJq(JqQuery::new("contains(\"x-team: local\")").unwrap()),
+    ],
+})]
+#[tokio::test]
+async fn filter_ports_preserves_custom_ast_and_mapping(
+    config_dir: &std::path::Path,
+    #[case] fixture: &str,
+    #[case] local_port: u16,
+    #[case] custom: HttpFilter,
+) {
+    let (_process, mut intproxy) = Application::RustListenPorts
+        .start_process(
+            vec![("APP_PORTS", &local_port.to_string())],
+            Some(&config_dir.join(fixture)),
+        )
+        .await;
+    let ClientMessage::TcpSteal(LayerTcpSteal::PortSubscribe(StealType::FilteredHttpEx(
+        23456,
+        filter,
+    ))) = intproxy.recv().await
+    else {
+        panic!("expected mapped filtered subscription")
+    };
+    assert_fixture_session(filter, Some(custom));
+}
+
+/// A shared session's subscription must select exactly the requests whose `baggage` header is
+/// `mirrord-session=<key>`, which is how share-ingress tags them, and keep keys apart: a longer
+/// key, a key with regex metacharacters, another case, and the key among other members.
+/// This fake-agent harness checks the generated regex, not cluster request routing.
+///
+/// Each case starts its app on its own fixed local port, for the reason that
+/// `filter_ports_preserves_custom_ast_and_mapping` explains.
+#[rstest]
+#[case("alice", 61004)]
+#[case("Alice", 61005)]
+#[case("alice.*", 61006)]
+#[case("a=b", 61007)]
+#[case("", 61008)]
+#[tokio::test]
+async fn filter_ports_session_key_wire_contract(#[case] key: &str, #[case] port: u16) {
+    let config = json!({
+        "key": key,
+        "share": true,
+        "feature": {"network": {"incoming": {
+            "mode": "steal",
+            "ports": [port],
+            "http_filter": {"path_filter": "^/independent$"}
+        }}}
+    });
+    let mut config_file = tempfile::NamedTempFile::with_suffix(".json").unwrap();
+    config_file
+        .write_all(serde_json::to_string(&config).unwrap().as_bytes())
+        .unwrap();
+    let (_process, mut intproxy) = Application::RustListenPorts
+        .start_process(
+            vec![("APP_PORTS", &port.to_string())],
+            Some(config_file.path()),
+        )
+        .await;
+    let ClientMessage::TcpSteal(LayerTcpSteal::PortSubscribe(StealType::FilteredHttpEx(
+        stolen_port,
+        filter,
+    ))) = intproxy.recv().await
+    else {
+        panic!("expected filtered subscription")
+    };
+    assert_eq!(stolen_port, port);
+    let custom = HttpFilter::Path(Filter::new("^/independent$".to_owned()).unwrap());
+    // Check the complete OR composition, then its independently matching custom path.
+    let HttpFilter::Composite { filters, .. } = &filter else {
+        panic!("expected custom OR session")
+    };
+    let Some(HttpFilter::Path(path)) = filters.first() else {
+        panic!("expected custom path")
+    };
+    let custom_regex = fancy_regex::Regex::new(&format!("(?i){path}")).unwrap();
+    let session = session_regex(filter, Some(custom));
+    // `selected_key` is the key of the header that share-ingress writes, `baggage:
+    // mirrord-session=<key>`, or `None` for any other header.
+    for (header, selected_key) in [
+        ("baggage: mirrord-session=alice", Some("alice")),
+        ("BAGGAGE: mirrord-session=alice", Some("alice")),
+        ("baggage: mirrord-session=Alice", Some("Alice")),
+        ("baggage: mirrord-session=alice.*", Some("alice.*")),
+        ("baggage: mirrord-session=a=b", Some("a=b")),
+        ("baggage: mirrord-session=", Some("")),
+        ("baggage: mirrord-session=alice-suffix", None),
+        ("baggage: mirrord-session=a", None),
+        ("baggage: mirrord-session=alice ", None),
+        ("baggage: mirrord-session= alice", None),
+        // share-ingress replaces the header, so a shared session doesn't look for its key among
+        // other members or properties.
+        ("baggage: mirrord-session=alice;debug", None),
+        ("baggage: mirrord-session=alice,debug=1", None),
+        ("baggage: upstream=1,mirrord-session=alice", None),
+        ("baggage: other=mirrord-session=alice", None),
+        ("baggage: Mirrord-session=alice", None),
+        ("baggage: mirrord-session =alice", None),
+        // Receivers don't percent-decode the key, so an encoded spelling is another key.
+        ("baggage: mirrord-session=%61lice", None),
+    ] {
+        let matches = session.is_match(header).unwrap();
+        assert_eq!(
+            matches,
+            selected_key == Some(key),
+            "key={key:?}, header={header:?}"
+        );
+        assert_eq!(
+            matches || custom_regex.is_match("/unmatched").unwrap(),
+            selected_key == Some(key)
+        );
+    }
 }

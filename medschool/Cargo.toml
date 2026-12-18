@@ -16,13 +16,11 @@ edition.workspace = true
 [lints]
 workspace = true
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
 [dependencies]
 glob.workspace = true
-syn = { workspace = true, features = ["full", "extra-traits"]}
+syn.workspace = true
 thiserror.workspace = true
-clap = { workspace = true, features = ["derive"] }
+clap.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

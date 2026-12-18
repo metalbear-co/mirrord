@@ -20,7 +20,7 @@ workspace = true
 mirrord-config = { path = "../config" }
 mirrord-protocol = { path = "../protocol" }
 mirrord-protocol-api = { path = "../protocol-api" }
-mirrord-intproxy-protocol = { path = "../intproxy/protocol", features = ["codec-async"] }
+mirrord-intproxy-protocol = { path = "../intproxy/protocol" }
 
 futures.workspace = true
 thiserror.workspace = true

@@ -10,22 +10,20 @@ mod file_ops_tests {
     };
 
     use k8s_openapi::api::core::v1::Pod;
-    use kube::{api::LogParams, Api};
-    use mirrord_test_utils::run_command::run_exec_with_target;
+    use kube::{Api, api::LogParams};
+    use mirrord_test_utils::{python, run_command::run_exec_with_target};
     use rstest::*;
     use serde::Deserialize;
     use tempfile::NamedTempFile;
 
     use crate::utils::{
-        application::{file_ops::FileOps, GoVersion},
+        AgentMode, KubeClient,
+        application::{GoVersion, file_ops::FileOps},
         client::kube_client,
         kube_service::KubeService,
         services::{basic_service, go_statfs_service},
-        KubeClient,
     };
 
-    #[cfg_attr(target_os = "windows", ignore)]
-    #[cfg_attr(not(any(feature = "ephemeral", feature = "job")), ignore)]
     #[rstest]
     #[trace]
     #[tokio::test]
@@ -34,14 +32,13 @@ mod file_ops_tests {
         #[notrace]
         basic_service: KubeService,
         #[values(FileOps::Python, FileOps::Rust)] ops: FileOps,
+        #[values(AgentMode::Job, AgentMode::Ephemeral)] agent_mode: AgentMode,
     ) {
         let service = basic_service.await;
         let command = ops.command();
 
         let mut args = vec!["--fs-mode", "read"];
-        if cfg!(feature = "ephemeral") {
-            args.extend(["-e"].into_iter());
-        }
+        args.extend(agent_mode.flags());
 
         let env = vec![("MIRRORD_FILE_READ_WRITE_PATTERN", "/tmp.*")];
         let mut process = run_exec_with_target(
@@ -57,7 +54,6 @@ mod file_ops_tests {
         ops.assert(process).await;
     }
 
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[trace]
     #[tokio::test]
@@ -68,12 +64,12 @@ mod file_ops_tests {
     ) {
         let service = basic_service.await;
         let python_command = [
-            "python3",
+            python().as_str(),
             "-B",
             "-m",
             "unittest",
             "-f",
-            "python-e2e/files_ro.py",
+            "apps/python-e2e/files-ro/main.py",
         ]
         .map(String::from)
         .to_vec();
@@ -91,8 +87,6 @@ mod file_ops_tests {
         process.assert_python_fileops_stderr().await;
     }
 
-    #[cfg_attr(target_os = "windows", ignore)]
-    #[cfg_attr(not(feature = "job"), ignore)]
     #[rstest]
     #[trace]
     #[tokio::test]
@@ -103,12 +97,12 @@ mod file_ops_tests {
     ) {
         let service = basic_service.await;
         let python_command = [
-            "python3",
+            python().as_str(),
             "-B",
             "-m",
             "unittest",
             "-f",
-            "python-e2e/files_unlink.py",
+            "apps/python-e2e/files-unlink/main.py",
         ]
         .map(String::from)
         .to_vec();
@@ -153,7 +147,7 @@ mod file_ops_tests {
     #[tokio::test]
     pub async fn bash_file_exists(#[future] basic_service: KubeService) {
         let service = basic_service.await;
-        let bash_command = ["bash", "bash-e2e/file.sh", "exists"]
+        let bash_command = ["bash", "apps/bash-e2e/file/main.sh", "exists"]
             .map(String::from)
             .to_vec();
         let mut process = run_exec_with_target(
@@ -178,7 +172,7 @@ mod file_ops_tests {
     #[tokio::test]
     pub async fn bash_file_read(#[future] basic_service: KubeService) {
         let service = basic_service.await;
-        let bash_command = ["bash", "bash-e2e/file.sh", "read"]
+        let bash_command = ["bash", "apps/bash-e2e/file/main.sh", "read"]
             .map(String::from)
             .to_vec();
         let mut process = run_exec_with_target(
@@ -200,7 +194,7 @@ mod file_ops_tests {
     #[tokio::test]
     pub async fn bash_file_write(#[future] basic_service: KubeService) {
         let service = basic_service.await;
-        let bash_command = ["bash", "bash-e2e/file.sh", "write"]
+        let bash_command = ["bash", "apps/bash-e2e/file/main.sh", "write"]
             .map(String::from)
             .to_vec();
         let args = vec!["--rw"];
@@ -220,8 +214,6 @@ mod file_ops_tests {
     /// Test our getdents64 Go syscall hook, for `os.ReadDir` on go, and mkdir and rmdir.
     /// This is an E2E test and not an integration test in order to test the agent side of the
     /// detours.
-    #[cfg_attr(target_os = "windows", ignore)]
-    #[cfg_attr(not(any(feature = "ephemeral", feature = "job")), ignore)]
     #[rstest]
     #[trace]
     #[tokio::test]
@@ -230,15 +222,14 @@ mod file_ops_tests {
         #[notrace]
         basic_service: KubeService,
         #[values(GoVersion::GO_1_25, GoVersion::GO_1_26, GoVersion::GO_1_27)] go_version: GoVersion,
+        #[values(AgentMode::Job, AgentMode::Ephemeral)] agent_mode: AgentMode,
     ) {
         let service = basic_service.await;
         let command = FileOps::GoDir(go_version).command();
 
         let mut args = Vec::new();
 
-        if cfg!(feature = "ephemeral") {
-            args.extend(["-e"].into_iter());
-        }
+        args.extend(agent_mode.flags());
 
         let mut process = run_exec_with_target(
             command,
@@ -292,14 +283,13 @@ mod file_ops_tests {
     /// the statfs values are correct.
     /// This is to prevent a regression to a bug we had where because of `statfs`/`statfs64`
     /// struct conversions, we were returning an invalid struct to go when it called SYS_statfs.
-    #[cfg_attr(target_os = "windows", ignore)]
-    #[cfg_attr(not(any(feature = "ephemeral", feature = "job")), ignore)]
     #[cfg(target_os = "linux")]
     #[rstest]
     #[tokio::test]
     pub async fn go_statfs(
         #[future] go_statfs_service: KubeService,
         #[future] kube_client: KubeClient,
+        #[values(AgentMode::Job, AgentMode::Ephemeral)] agent_mode: AgentMode,
     ) {
         let app = FileOps::GoStatfs(GoVersion::GO_1_25);
         let service = go_statfs_service.await;
@@ -308,9 +298,7 @@ mod file_ops_tests {
 
         let mut args = vec!["--fs-mode", "read"];
 
-        if cfg!(feature = "ephemeral") {
-            args.extend(["-e"].into_iter());
-        }
+        args.extend(agent_mode.flags());
 
         let mut process = run_exec_with_target(
             command,

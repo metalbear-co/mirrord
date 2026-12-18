@@ -335,6 +335,46 @@ services:
     assert!(issue.message.contains("type: exec"), "{}", issue.message);
 }
 
+/// A task-driven service runs only with `type: exec`.
+#[test]
+fn up_yaml_task_driven_container() {
+    let issue = single_issue(
+        ConfigFormat::MirrordUpYaml,
+        r#"
+common:
+  operator: true
+services:
+  app:
+    target:
+      path: serverless/app
+      tag_filter:
+        company_id: "^1234$"
+    run:
+      type: container
+      command: ["docker", "run", "app"]
+"#,
+    );
+    assert_eq!(issue.path, "/services/app/run/type");
+}
+
+/// `replace_task` replaces the tasks that the service's filters select, so it needs a filter.
+#[test]
+fn up_yaml_replace_without_selector() {
+    let issue = single_issue(
+        ConfigFormat::MirrordUpYaml,
+        r#"
+services:
+  app:
+    target:
+      path: serverless/app
+    replace_task: true
+    run:
+      command: ["app"]
+"#,
+    );
+    assert_eq!(issue.path, "/services/app/replace_task");
+}
+
 /// `target` is `none` or a mapping, so a string other than `none` is reported along with the
 /// mapping it could have been.
 #[test]

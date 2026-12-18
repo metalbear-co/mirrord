@@ -10,7 +10,8 @@
 //! ## mirrord Wizard (aka onboarding Wizard)
 //!
 //! `mirrord wizard` is a thin alias for `mirrord ui` that opens the browser directly on the config
-//! wizard page (`/wizard`).
+//! wizard page (`/wizard`), which generates a `mirrord-up.yaml` with the code of `mirrord up init`
+//! (see `ui::wizard`). `mirrord wizard --tui` runs `mirrord up init` itself.
 //!
 //! The wizard's frontend and backend endpoints are served by the local daemon (see [`crate::ui`]
 //! and `ui::wizard`). This command starts the daemon if needed and points the browser at the wizard
@@ -30,7 +31,7 @@ use mirrord_config::{
 };
 use mirrord_intproxy::session_monitor::chaos::rules::{ChaosRule, ChaosRuleRequest};
 use mirrord_session_monitor_client::{
-    Response, SessionClient, SessionError, session_endpoints, sessions_dir,
+    Response, SessionClient, SessionError, find_session_endpoint, sessions_dir,
 };
 #[cfg(unix)]
 use nix::errno::Errno;
@@ -41,17 +42,20 @@ use tracing::{error, info};
 use crate::{
     CliError,
     config::{
-        ChaosArgs, ChaosFormat, ChaosSubcommand, UI_DEFAULT_PORT, UiCommonArgs, UiSubcommand,
+        ChaosArgs, ChaosFormat, ChaosSubcommand, UI_DEFAULT_PORT, UP_INIT_DEFAULT_OUTPUT,
+        UiCommonArgs, UiSubcommand,
     },
-    data::UserData,
+    data::{GlobalConfig, UserData},
     error::CliResult,
     ui::chaos::{api::BASE_INTPROXY_CHAOS_ROUTE, error::ChaosApiError},
+    up::UpCliError,
 };
 
 mod chaos;
 mod daemon;
 pub(crate) mod db_portforwards;
 mod error;
+mod replay;
 pub mod server;
 mod wizard;
 
@@ -200,13 +204,19 @@ pub async fn ui_command(
     command: Option<UiSubcommand>,
     open_path: &str,
 ) -> Result<(), UiCliError> {
-    // Inherited by the daemon, which reads its baggage from the environment.
+    // Inherited by the daemon, which reads its baggage and certificate setting from the
+    // environment.
     if let Some(config_file) = &config_file {
         let mut context =
             ConfigContext::default().override_env(LayerConfig::FILE_PATH_ENV, config_file);
-        if let Some(baggage) = LayerConfig::resolve(&mut context)?.baggage {
+        let config = LayerConfig::resolve(&mut context)?;
+        if let Some(baggage) = config.baggage {
             // SAFETY: single-threaded at this point, before the daemon is spawned.
             unsafe { env::set_var("MIRRORD_BAGGAGE", baggage) };
+        }
+        if config.accept_invalid_certificates == Some(true) {
+            // SAFETY: as above.
+            unsafe { env::set_var(server::ACCEPT_INVALID_CERTIFICATES_ENV, "true") };
         }
     }
 
@@ -241,11 +251,12 @@ pub async fn ui_command(
 }
 
 /// The entrypoint for the `wizard` command. Starts the local daemon if needed and opens the browser
-/// on the wizard page.
+/// on the wizard page, or with `tui` runs `mirrord up init`.
 #[mirrord_macros::boxed_future]
 pub async fn wizard_command(
     args: UiCommonArgs,
     no_telemetry: bool,
+    tui: bool,
     watch: drain::Watch,
     user_data: &UserData,
 ) -> CliResult<()> {
@@ -259,6 +270,15 @@ pub async fn wizard_command(
         user_data.machine_id(),
         None,
     );
+
+    if tui {
+        let context = GlobalConfig::load().await.kube_context().map(str::to_owned);
+        return Ok(
+            mirrord_up::run_wizard(UP_INIT_DEFAULT_OUTPUT.into(), context)
+                .await
+                .map_err(UpCliError::from)?,
+        );
+    }
 
     ui_command(args, Some(UiSubcommand::Start), "/wizard")
         .await
@@ -279,14 +299,9 @@ pub async fn chaos_command(args: ChaosArgs) -> Result<(), UiCliError> {
         )
     })?;
 
-    let client = if let Some((_id, endpoint)) = session_endpoints(&sessions_dir)
-        .iter()
-        .find(|(id, _)| id == args.session_id())
-    {
-        SessionClient::new(endpoint.clone())
-    } else {
-        return Err(ChaosApiError::SessionNotFound(args.session_id().to_owned()))?;
-    };
+    let client = find_session_endpoint(&sessions_dir, args.session_id())
+        .map(SessionClient::new)
+        .ok_or_else(|| ChaosApiError::SessionNotFound(args.session_id().to_owned()))?;
 
     let new_rules: Option<Vec<ChaosRuleRequest>> = if args.expects_rule() {
         let string_input = if let Some(file_path) = args.file_path() {
