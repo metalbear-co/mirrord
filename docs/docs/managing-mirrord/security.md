@@ -85,7 +85,7 @@ A developer who can use mirrord on a target gets what the target's process has: 
 
 Grant access through RBAC on the `targets` resource, per namespace or per target with `resourceNames` (see [How do I limit user access to a specific target?](#how-do-i-limit-user-access-to-a-specific-target)).
 
-* In [multi-cluster](../using-mirrord/multi-cluster.md#access-control) mode, the Operator doesn't check `get` on the workload for sessions: `targets` access on the Primary cluster decides, and it covers that target on every connected cluster. To block operations on a specific cluster, use policies on that cluster. Previews are the exception: each workload cluster checks a preview's creator against its own RBAC (see [Previews](#previews)).
+* In [multi-cluster](../using-mirrord/multi-cluster.md#access-control) mode, the Operator doesn't check `get` on the workload for sessions: `targets` access on the Primary cluster decides, and it covers that target on every connected cluster. To block operations on a specific cluster, use policies on that cluster. From Operator `3.248.0` previews follow the same rule, unless `operator.multiCluster.preview.creatorCheck` is `eachCluster` (see [Previews](#previews)).
 * Label targets check `list` on pods instead of `get` on a workload, and a `label` grant covers every label selector in the namespace.
 
 ### Targetless sessions
@@ -97,7 +97,7 @@ A targetless session needs access to the `targetless` target and `get` on the na
 
 ### Previews
 
-A preview's pods read every ConfigMap and Secret that the workload reads. From Operator `3.245.0`, the Operator records who created each preview, including one created directly with `kubectl`, and builds it only when that user may start a mirrord session on the target and may `get` each of those ConfigMaps and Secrets. So `targets` limits previews the way it limits sessions, even though the per-target roles that the Helm chart creates grant `previewsessions` for the whole namespace. In multi-cluster mode, each workload cluster that runs the preview checks the creator against its own RBAC. See [Preview environments](sso.md#preview-environments) for the full list.
+A preview's pods read every ConfigMap and Secret that the workload reads. From Operator `3.245.0`, the Operator records who created each preview, including one created directly with `kubectl`, and builds it only when that user may start a mirrord session on the target and may `get` each of those ConfigMaps and Secrets. So `targets` limits previews the way it limits sessions, even though the per-target roles that the Helm chart creates grant `previewsessions` for the whole namespace. In multi-cluster mode, from Operator `3.248.0`, the Primary checks the creator's `targets` access when the preview is created, and the other workload clusters don't check the ConfigMaps and Secrets; with `operator.multiCluster.preview.creatorCheck: eachCluster`, each workload cluster that runs the preview checks the creator against its own RBAC, ConfigMaps and Secrets included. See [Preview environments](sso.md#preview-environments) for the full list.
 
 With an older Operator, `targets` doesn't limit previews: a developer who can create `previewsessions` in a namespace can preview any workload in it, including the Secrets it reads. The Operator checks `get` on the workload and on its ConfigMaps and Secrets only for a developer logged in through single sign-on. Grant `previewsessions` only to users who may read those Secrets, or upgrade.
 

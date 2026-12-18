@@ -124,7 +124,9 @@ later with operator Helm chart `3.205.0` or later. The operator serves the outpu
 one cannot answer the command.
 From operator `3.245.0`, on a multi-cluster Primary that is not the Default cluster (always the
 case with `managementOnly: true`, the chart default), `mirrord preview logs` needs `get` on
-`pods/log` in the target's namespace on every workload cluster that holds a copy of the preview;
+`pods/log` in the target's namespace on the Primary, or on every workload cluster that holds a copy
+of the preview when the Primary sets `operator.multiCluster.preview.creatorCheck` to `eachCluster`
+or runs operator `3.245.0` to `3.247.0`;
 without it, `mirrord preview start` prints no pod output when it gives up. See
 [Preview environments in the SSO guide](../managing-mirrord/sso.md#preview-environments).
 

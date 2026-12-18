@@ -32,7 +32,7 @@ This feature is available to users on the **Enterprise** pricing plan.
 Your CI job needs a kubeconfig to run `mirrord preview` commands, but it doesn't need (and shouldn't get) cluster-admin credentials. The mirrord operator Helm chart ships a `mirrord-operator-ci` ClusterRole with the operator permissions CI needs: creating and deleting preview sessions, plus the operator APIs the CLI talks to. It grants no reads of cluster objects, and from operator `3.245.0` a preview needs two kinds of them, so step 1 adds a Role for each:
 
 * Whoever creates a preview must be able to read what the preview copies, in the target's namespace: the target workload, and every ConfigMap and Secret its pods use.
-* On a multi-cluster Primary that is not the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster), which is always the case with `managementOnly: true`, the chart default, reading the preview's pod output needs `get` on `pods/log` in the target's namespace on every workload cluster.
+* On a multi-cluster Primary that is not the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster), which is always the case with `managementOnly: true`, the chart default, reading the preview's pod output needs `get` on `pods/log` in the target's namespace on the Primary, or on every workload cluster when the Primary sets `operator.multiCluster.preview.creatorCheck` to `eachCluster` or runs operator `3.245.0` to `3.247.0`.
 
 Setting this up takes three steps: create an identity for CI, grant it the role, and package its credentials as a kubeconfig your CI can use.
 
@@ -122,7 +122,7 @@ metadata:
 type: kubernetes.io/service-account-token
 ```
 
-From operator `3.245.0`, on a multi-cluster Primary that is not the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster), also apply this on every workload cluster, so `preview start` can print the preview's pod output and `preview logs` can read it. Every workload cluster that holds a copy of the preview checks it, and one refusal fails the read. The binding names the ServiceAccount's namespace on the Primary and needs no ServiceAccount on the workload cluster:
+From operator `3.245.0`, on a multi-cluster Primary that is not the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster), also apply this on the Primary, or on every workload cluster when the Primary sets `operator.multiCluster.preview.creatorCheck` to `eachCluster` or runs operator `3.245.0` to `3.247.0`, so `preview start` can print the preview's pod output and `preview logs` can read it. When the workload clusters check it, every one that holds a copy of the preview does, and one refusal fails the read. The binding names the ServiceAccount's namespace on the Primary and needs no ServiceAccount on a workload cluster:
 
 ```yaml
 # Lets the identity read the preview's pod output.
