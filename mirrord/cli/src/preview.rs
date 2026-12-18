@@ -1129,6 +1129,10 @@ async fn wait_until_started(
 
     let mut last_known_phase: &str = "unknown";
     let mut previous_phase = None;
+    // What the operator last said the preview waits for, the message of its `Ready` condition,
+    // such as the namespace's ResourceQuota refusing the preview pod. The timeout alone says
+    // nothing of it.
+    let mut ready_reason: Option<String> = None;
 
     // Fails the start with `error`. Deletes the session only if this run created it, and the
     // session still exists and is of use: another CLI that took over its sync uses it now, and a
@@ -1248,7 +1252,10 @@ async fn wait_until_started(
                 } else if let Some(reason) = not_ready {
                     CliError::PreviewSyncNotReady { reason, logs }
                 } else {
-                    CliError::PreviewTimeout { logs }
+                    CliError::PreviewTimeout {
+                        ready_reason,
+                        logs,
+                    }
                 };
                 return Err(fail(error, &mut subtask).await);
             }
@@ -1263,6 +1270,14 @@ async fn wait_until_started(
                 match event {
                     Some(Ok(Event::Apply(current) | Event::InitApply(current))) => {
                         if let Some(status) = &current.status {
+                            ready_reason = status
+                                .conditions
+                                .iter()
+                                .find(|condition| {
+                                    condition.type_ == "Ready" && condition.status == "False"
+                                })
+                                .map(|condition| condition.message.clone())
+                                .filter(|message| message.is_empty().not());
                             // A new phase is progress too, for a session with `sync`, whose
                             // timeout counts time without progress. The timeout of any other
                             // session counts from its start.
