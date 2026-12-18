@@ -32,8 +32,8 @@ use mirrord_protocol::{ClientMessage, DaemonMessage, GetEnvVarsRequest};
 use mirrord_protocol_io::{Agent, Connection};
 use mirrord_remote_layer_protocol::{APP_ARGV_ENV, APP_ARGV_ERROR_ENV, OWNER_IDLE_TIMEOUT};
 use mirrord_sessions_manager_client::{
-    AgentClient, AssignedConnection, AwsBatchJob, DirectTransport, EndpointSource, GateState,
-    OperatorTransport, ReplicaId, ServiceScope, SessionsManagerClientError,
+    AgentClient, AgentMetadata, AssignedConnection, AwsBatchJob, DirectTransport, EndpointSource,
+    GateState, OperatorTransport, ReplicaId, ServiceScope, SessionsManagerClientError,
     SessionsManagerEndpoint,
 };
 use socket2::SockRef;
@@ -1348,6 +1348,16 @@ async fn start_control_plane(
     };
     let required =
         |env: &CheckedEnv<String>| optional(env).ok_or(AgentError::MissingOperatorConfig(env.name));
+    let metadata = optional(&envs::REMOTE_AGENT_METADATA).and_then(|value| {
+        let metadata = AgentMetadata::lenient(value);
+        if metadata.is_none() {
+            warn!(
+                variable = envs::REMOTE_AGENT_METADATA.name,
+                "Ignoring agent metadata this agent doesn't accept; registering without it"
+            );
+        }
+        metadata
+    });
 
     let api_url = match select_sessions_manager(
         optional(&envs::OPERATOR_API_URL),
@@ -1380,6 +1390,7 @@ async fn start_control_plane(
                     replica_id,
                     aws_batch,
                     gate,
+                    metadata,
                     DirectTransport::from_env(endpoint)?,
                     cancellation_token,
                 )?,
@@ -1416,6 +1427,7 @@ async fn start_control_plane(
             replica_id,
             aws_batch,
             gate,
+            metadata,
             transport,
             cancellation_token,
         )?,
