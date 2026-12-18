@@ -725,7 +725,7 @@ Previews that use [code sync](../use-cases/preview-environments-code-sync.md) in
 
 If your workload namespaces restrict egress, **allow traffic to the operator's namespace on port `4980`** (the `db-tunnel` port on the operator Service). Previews that use database branching need it, and so do the replicas of previews that use code sync. Without it, those replicas never get the code and never start.
 
-`operator.multiCluster.preview.creatorCheck` (default `primary`, Operator `3.248.0` or later) says which cluster checks that a preview's creator may preview its target, whatever the mode. Set it on the Primary and on every workload cluster: each one reads its own value. See [Preview environments](../managing-mirrord/sso.md#preview-environments).
+`operator.multiCluster.preview.creatorCheck` (default `primary`, Operator chart `3.248.0` or later) says which cluster checks that a preview's creator may preview its target, whatever the mode. Each cluster reads its own value: set `eachCluster` on a cluster that should check the creator against its own RBAC. An Operator `3.248.0` image under an older chart checks on its own cluster. See [Preview environments](../managing-mirrord/sso.md#preview-environments).
 
 ## RBAC — How Permissions Work
 
@@ -810,7 +810,7 @@ Each connected cluster should show `license_fingerprint` and `operator_version`.
 ## FAQ
 
 **Q: Do developers need to know about multi-cluster?**
-A: Mostly no. The developer experience is the same as single-cluster, except for preview environments: their creators may need permissions on each workload cluster that checks the creator itself, and their readers on each workload cluster when the Primary sets `operator.multiCluster.preview.creatorCheck` to `eachCluster` or runs an Operator older than `3.248.0`, see [Access Control](multi-cluster.md#access-control). Developers run `mirrord exec` as usual and the operator handles everything. Note that multi-cluster sessions only work when the developer connects to the Primary cluster — connecting directly to a downstream cluster will start a regular single-cluster session on that cluster.
+A: Mostly no. The developer experience is the same as single-cluster, except for preview environments: their creators need `targets` access on the Primary and may need permissions on each workload cluster that checks the creator itself, and their readers need `pods/log` on the Primary, in the target's namespace, or on each workload cluster when the Primary sets `operator.multiCluster.preview.creatorCheck` to `eachCluster` or runs an Operator older than `3.248.0`, see [Access Control](multi-cluster.md#access-control). Developers run `mirrord exec` as usual and the operator handles everything. Note that multi-cluster sessions only work when the developer connects to the Primary cluster — connecting directly to a downstream cluster will start a regular single-cluster session on that cluster.
 
 **Q: Can the Primary cluster also run workloads?**
 A: Yes. Set `managementOnly: false` (the Helm chart default is `true`) so the Primary participates as a workload cluster, and set `managementOnly: true` only if the Primary has no application pods. See [Management-Only Mode](multi-cluster.md#management-only-mode) for what the setting changes.
