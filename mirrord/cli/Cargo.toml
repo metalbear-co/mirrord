@@ -111,6 +111,7 @@ sha2.workspace = true
 [target.'cfg(target_os = "windows")'.dependencies]
 mirrord-layer-lib.workspace = true
 mirrord-utils-win.workspace = true
+same-file.workspace = true
 stork.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]

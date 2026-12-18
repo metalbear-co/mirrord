@@ -32,6 +32,8 @@ use mirrord_progress::{Progress, ProgressTracker};
 use nix::libc::{SIGINT, SIGKILL, SIGTERM};
 #[cfg(not(target_os = "windows"))]
 use rand::distr::{Alphanumeric, SampleString};
+#[cfg(target_os = "windows")]
+use same_file::Handle;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
     fs,
@@ -281,12 +283,16 @@ trait LiveSessionStore: Default + Serialize + DeserializeOwned {
         }
     }
 
-    /// `mirrord ci` doesn't run on Windows, so nothing deletes the lock file there.
     #[cfg(target_os = "windows")]
-    async fn holds_current_lock_file(
-        _session_dir: &Path,
-        _lock_file: &fs::File,
-    ) -> io::Result<bool>;
+    async fn holds_current_lock_file(session_dir: &Path, lock_file: &fs::File) -> io::Result<bool> {
+        let current = match fs::File::open(Self::lock_path(session_dir)).await {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let held = lock_file.try_clone().await?.into_std().await;
+        Ok(Handle::from_file(held)? == Handle::from_file(current.into_std().await)?)
+    }
 
     /// Takes the lock of the session in `session_dir` for one of the session's own processes (the
     /// CLI or its intproxy), creating the directory if needed, and waiting up to `lock_timeout`
@@ -483,15 +489,6 @@ impl LiveSessionStore for _MirrordUpStore {
 impl MirrordCiStore {
     fn sessions_dir() -> PathBuf {
         Self::try_sessions_dir().expect("operation cannot fail for 'mirrord ci'")
-    }
-
-    /// `mirrord ci` doesn't run on Windows, so nothing deletes the lock file there.
-    #[cfg(target_os = "windows")]
-    async fn holds_current_lock_file(
-        _session_dir: &Path,
-        _lock_file: &fs::File,
-    ) -> io::Result<bool> {
-        Ok(true)
     }
 }
 

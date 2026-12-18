@@ -346,6 +346,7 @@ rustls = "0.23"
 rustls-pemfile = "2"
 rustls-platform-verifier = "0.7"
 rustls-webpki = "0.103"
+same-file = "1.0.6"
 schemars = { version = "1.0", features = ["chrono04", "url2"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive", "rc"] }

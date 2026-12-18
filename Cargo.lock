@@ -4511,6 +4511,7 @@ dependencies = [
  "rstest",
  "rust-embed",
  "rustls",
+ "same-file",
  "schemars 1.2.2",
  "secrecy",
  "semver 1.0.28",
