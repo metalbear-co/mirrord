@@ -366,9 +366,16 @@ async fn assert_cloud_unreachable(kube_client: &KubeClient) {
         field_selector: Some(format!("metadata.name={name}")),
         ..Default::default()
     };
-    // Waits for the lookup container rather than the pod, which a sidecar keeps running.
+    // Waits for the lookup container rather than for the pod to succeed, which a sidecar keeps
+    // from happening. A pod that fails, like one that the node rejects, ends the wait too.
     let mut finished = Watcher::new(pods.clone(), config, |pods| {
-        pods.values().any(|pod| lookup_exit_code(pod).is_some())
+        pods.values().any(|pod| {
+            let phase = pod
+                .status
+                .as_ref()
+                .and_then(|status| status.phase.as_deref());
+            lookup_exit_code(pod).is_some() || phase == Some("Failed")
+        })
     });
     if tokio::time::timeout(LOOKUP_TIMEOUT, finished.run())
         .await
