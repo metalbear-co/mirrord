@@ -381,19 +381,19 @@ Branch pods and claims count against the namespace's ResourceQuota like any othe
 
 | The quota | A new branch | A running branch whose pod is replaced |
 | --- | --- | --- |
-| can never admit the pod: it asks for more than the quota allows, lacks requests or limits the quota asks for, or no quota covers a resource | fails at once with the quota's refusal and what to ask an admin | keeps trying, and the operator logs the refusal at `WARN` every 30 minutes until an admin changes the quota |
+| can never admit the pod: it asks for more than the quota allows, lacks requests or limits the quota asks for, or no quota covers a resource or a scope, such as a PriorityClass | fails at once with the quota's refusal and what to ask an admin | keeps trying, and the operator logs the refusal at `WARN` every 30 minutes until an admin changes the quota |
 | is full of other pods | waits until some of them end, with the refusal on its `Ready` condition, and fails with it if its `ttl_secs` runs out first | keeps trying until there is room |
 | can never admit a claim, or is full of claims | fails at once with the refusal and what to ask an admin. Older operators failed it too, but retried a refusal for a scope no quota covers until the TTL | fails at once, when the claim has to be made again |
 
-If `creation_timeout_secs` runs out while a new branch waits, mirrord `3.295.0` or newer prints the quota's refusal with the timeout. If the branch's `ttl_secs` runs out first, the branch fails with the refusal, and the CLI prints it. The failed branch is deleted a minute later. A rerun with the same branch ID within that minute stops with the failure, and mirrord `3.286.0` or newer adds the command that destroys the branch. After that minute, a rerun starts a new branch. A branch that fails at once stays until its `ttl_secs` runs out, so destroy it to rerun with the same ID sooner.
+If `creation_timeout_secs` runs out while a new branch waits, mirrord `3.295.0` or newer prints the quota's refusal with the timeout. If the branch's `ttl_secs` runs out first, the branch fails with the refusal, and the CLI prints it. The failed branch is deleted a minute later. With mirrord `3.256.0` or newer, a rerun with the same branch ID within that minute stops with the failure and the command that destroys the branch. After that minute, a rerun starts a new branch. A branch that fails at once stays until its `ttl_secs` runs out, so destroy it to rerun with the same ID sooner.
 
-If the pod gets room but the branch's Service then fails, for example under a full `services` quota, the `Ready` condition shows the Service's failure instead of the refusal. Such a branch is deleted when its `ttl_secs` runs out, without failing first.
+If the pod gets room but the branch's Service then fails, for example under a full `services` quota, the `Ready` condition shows the Service's failure instead of the refusal. Such a branch is deleted when its `ttl_secs` runs out, without failing first. A Service refused on a branch whose pod got in without a wait leaves no reason on the branch, which stays unstarted until its TTL.
 
 A waiting branch keeps the first refusal for the whole wait. After an admin raises the quota it names, or raises it too little, the CLI still prints that quota and its old amounts.
 
 The clone claim of a [copy-on-write](#copy-on-write-branches) branch fails on a quota's refusal. A refusal for a scope no quota covers is the exception: the claim is tried again until the branch's TTL.
 
-While a replacement pod waits, the branch still reads `Ready`, and sessions that reuse it cannot connect. A branch with no session attached is deleted at its TTL, which ends the wait.
+While a replacement pod waits, sessions that reuse the branch cannot connect. The branch reads `Ready`, or `Pending` when an earlier replacement had not come back yet. A `Ready` branch with no session attached is deleted at its TTL, which ends the wait, and a `Pending` one is deleted at its TTL with sessions or without.
 
 A quota created moments before the branch starts may first answer that its usage is not counted yet. The pod or claim refused that way is tried again until the quota controller counts the usage, and then the quota's real answer applies. If the quota controller can't count at all, the branch keeps trying until its TTL deletes it, with no reason on the branch. The clone claim of a copy-on-write branch fails instead.
 

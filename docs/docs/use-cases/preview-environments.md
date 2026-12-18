@@ -850,7 +850,7 @@ A preview of a [CronJob target](#targeting-cronjobs) consists of a CronJob and t
 
 Preview pods count against the namespace's ResourceQuota like any other pod. With operator `3.247.1` or newer, what happens when the quota refuses a preview pod depends on whether waiting can help:
 
-- **The quota can never admit the pod.** Either the pod asks for more than the quota allows the whole namespace, or a container lacks requests or limits that the quota asks for. A third case: the cluster admits a resource only under a quota, and no quota in the namespace covers it. The preview fails at once, and `mirrord preview start` or `mirrord preview up` prints the reason. A preview that wakes from idle or resumes from a pause fails the same way, and its status shows the reason. For example:
+- **The quota can never admit the pod.** Either the pod asks for more than the quota allows the whole namespace, or a container lacks requests or limits that the quota asks for. A third case: the cluster admits a resource or a scope, such as a PriorityClass, only under a quota, and no quota in the namespace covers it. The preview fails at once, and `mirrord preview start` or `mirrord preview up` prints the reason. A preview that wakes from idle or resumes from a pause fails the same way, and its status shows the reason. For example:
 
   ```text
   Preview session failed: the ResourceQuota check of namespace `<namespace>` refuses the preview pod for good: <the API server's message>; the quota asks for requests or limits that a container of the pod does not set, so ask an admin to add a LimitRange that sets defaults for them
