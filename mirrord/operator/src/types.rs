@@ -153,6 +153,12 @@ pub const CLIENT_HOSTNAME_HEADER: &str = "x-client-hostname";
 /// Sent with each request to the mirrord operator (if available).
 pub const CLIENT_NAME_HEADER: &str = "x-client-name";
 
+/// Name of HTTP header containing the id the CLI keeps for the user's machine, in
+/// `~/.mirrord/data.json`.
+/// Sent with each request to the mirrord operator, whether or not telemetry is enabled, so the
+/// operator's audit log can tell the machines a user works from apart.
+pub const MIRRORD_MACHINE_ID_HEADER: &str = "x-mirrord-machine-id";
+
 /// Name of HTTP header containing operator session id.
 /// Sent with target connection request.
 pub const SESSION_ID_HEADER: &str = "x-session-id";

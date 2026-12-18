@@ -247,6 +247,23 @@ pub struct PreviewSessionOwner {
     /// How the creator proved who they are. `None` when the operator could not tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_method: Option<SessionAuthMethod>,
+
+    /// The name of the creator's account on the machine the CLI ran on, which the operator's
+    /// audit log records next to `username`. `None` when the session came through the operator's
+    /// admission webhook rather than its preview session route, or from an older operator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_username: Option<String>,
+
+    /// The hash that identifies the creator in the operator's usage reports, as for the
+    /// creator's own sessions. `None` when the operator could not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+
+    /// The id the CLI keeps for the machine it ran on, which the operator's audit log records.
+    /// `None` for a CLI that does not send it, or when the session came through the operator's
+    /// admission webhook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
 }
 
 /// The user's versions of the target and the ConfigMaps and Secrets its pod uses.
@@ -662,6 +679,16 @@ pub struct PreviewSessionStatus {
     /// does not set this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<PreviewSyncStatus>,
+
+    /// How many HTTP requests and new TCP connections the session's ports have received, stolen
+    /// or mirrored, over the session's life, so that the count survives operator restarts. Only an
+    /// operator with an audit destination configured writes it: at most every 30 seconds while the
+    /// session runs, when the session's task ends, and when the operator shuts down gracefully.
+    /// `None` before the first write, on the replicas and split-only copies of a multi-cluster
+    /// session on the clusters other than the default one, on a session that another cluster's
+    /// operator reports, or when running against an older operator that does not set this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests_handled: Option<u64>,
 }
 
 /// The state of code sync in a preview session.
@@ -889,6 +916,9 @@ pub struct PreviewStatusUpdate {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sync: Option<PreviewSyncStatus>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requests_handled: Option<u64>,
 }
 
 impl PreviewStatusUpdate {

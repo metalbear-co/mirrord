@@ -23,7 +23,9 @@ pub(crate) struct UserData {
     #[serde(default)]
     session_count: u32,
 
-    /// Helps us keep track of unique users for analytics when telemetry is enabled.
+    /// Helps us keep track of unique users for analytics when telemetry is enabled, and lets the
+    /// operator's audit log tell the machines a user works from apart, whatever the telemetry
+    /// setting.
     ///
     /// Must use custom `default =`, since the default is [`Uuid::nil`].
     ///

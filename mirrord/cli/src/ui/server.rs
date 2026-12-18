@@ -32,7 +32,9 @@ use kube::{
 use mirrord_config::target::{Target, TargetDisplay};
 use mirrord_intproxy::session_monitor::MonitorEvent;
 use mirrord_operator::{
-    client::{active_operator_login, add_baggage_header, operator_installed},
+    client::{
+        active_operator_login, add_baggage_header, add_machine_id_header, operator_installed,
+    },
     crd::{
         MirrordOperatorCrd, OPERATOR_STATUS_NAME, PreviewSessionInfo, Session, SessionHttpFilter,
         preview::PreviewSessionPhase,
@@ -914,6 +916,7 @@ async fn build_client(login: Option<OperatorLogin>, context: Option<&str>) -> Ui
         HeaderName::from_static(MIRRORD_CLI_VERSION_HEADER),
         HeaderValue::from_static(env!("CARGO_PKG_VERSION")),
     ));
+    add_machine_id_header(&mut config);
 
     // Building the client runs the context's auth-exec plugin synchronously, which must not hold
     // the runtime thread.

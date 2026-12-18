@@ -24,7 +24,10 @@ pub use super::core::{
     BranchDatabasePhase, BranchDatabaseStatus, ConnectionSource, ConnectionSourceKind, SessionInfo,
 };
 use super::core::{ExtraParamSet, IamAuthConfig};
-use crate::crd::{MirrordOperatorCrd, session::KubeResourceTarget};
+use crate::crd::{
+    MirrordOperatorCrd,
+    session::{KubeResourceTarget, SessionOwner},
+};
 
 #[derive(CustomResource, Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[kube(
@@ -122,7 +125,45 @@ pub struct BranchDatabaseSpec {
     /// When unset, everything runs in the branch resource's namespace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dedicated_namespace_key: Option<String>,
+    /// Who created the branch, as the operator authenticated them, which the operator's audit
+    /// log names on the branch's entries. An operator that advertises the `DbBranchOwner`
+    /// feature records it when a branch is created through its `branchdatabases` route in the
+    /// `operator.metalbear.co` group, replacing whatever owner the request carried, and refuses
+    /// an owner set any other way, on a create straight through the Kubernetes API or on an
+    /// update, except from a caller that may create `mirrordclustersessions` cluster-wide, and
+    /// except while its webhook is not registered. An older CLI logged in through SSO creates its
+    /// branches through that route too, so they get an owner without a session key. Unset on
+    /// branches created otherwise, such as by an older operator, by an older CLI with a
+    /// kubeconfig, or by the operator itself for a preview environment or a queue split.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<BranchOwner>,
 }
+
+/// Who created a [`BranchDatabase`], as the operator's `branchdatabases` route saw the create:
+/// the identity the operator records as the owner of the user's sessions, with the machine ID
+/// and the session key the request named.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchOwner {
+    /// The user, as the operator names the owner of their sessions: the Kubernetes username the
+    /// request was authenticated as, the user ID the license counts them by, and the username
+    /// and hostname of their machine that the CLI sends with every request.
+    #[serde(flatten)]
+    pub user: SessionOwner,
+    /// The ID the CLI keeps for the user's machine, from the request's
+    /// [`crate::types::MIRRORD_MACHINE_ID_HEADER`]. Unset when the request carried none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
+    /// The key of the session that created the branch, from the branch's
+    /// [`BRANCH_SESSION_KEY_ANNOTATION`]. Unset when the branch carried none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+/// Annotation carrying the key of the session whose CLI created a branch, which the operator's
+/// `branchdatabases` route records in [`BranchOwner::key`]. A key is any string the user typed,
+/// so it travels in an annotation, whose value may be anything, rather than in a label.
+pub const BRANCH_SESSION_KEY_ANNOTATION: &str = "mirrord.metalbear.co/session-key";
 
 /// Prefix of every namespace the operator creates for a session key.
 pub const DEDICATED_NAMESPACE_PREFIX: &str = "mirrord-";
@@ -1814,6 +1855,7 @@ mod tests {
             generic_options: None,
             migrations: None,
             dedicated_namespace_key: None,
+            owner: None,
         };
 
         assert!(spec("sslmode").dialect().is_ok());
