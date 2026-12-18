@@ -118,7 +118,7 @@ MySQL `8.4` is the default from operator `3.232.0`. On an older operator, a bran
 | `connection` | Describes how to locate the source database connection details. Supports a full connection URL or individual connection parameters. See [Connection Modes](db-branching/connection.md) for details. For DynamoDB, `connection` names the env var that holds the DynamoDB endpoint, usually `AWS_ENDPOINT_URL_DYNAMODB`. See [DynamoDB](db-branching/dynamodb.md#connection). |
 | `copy.mode` | Allows developers to control how the database is cloned when creating a branch. Available modes and filtering options differ per engine - see the Copy Modes section on your [database's page](#choose-your-database). |
 | `copy.dump_args` | (MySQL, MariaDB & PostgreSQL only) Customize the arguments passed to `mysqldump`, `mariadb-dump`, or `pg_dump`. See [MySQL](db-branching/mysql.md#custom-dump-arguments), [MariaDB](db-branching/mariadb.md#custom-dump-arguments), or [PostgreSQL](db-branching/postgresql.md#custom-dump-arguments) for details. |
-| `creation_timeout_secs` | Override for branch creation timeout, in seconds. If the branch isn't ready within this time, the mirrord session fails and returns a timeout error, except while a [copy-on-write](#copy-on-write-branches) branch waits for its snapshot to be built or pulled: the CLI keeps waiting meanwhile, and once that wait ends, the timeout starts over for the rest of the start. Use this field to avoid hanging operations when branch creation takes too long or fails. The default is 60 seconds. Unrecoverable pod failures (for example a bad image reference stuck in `ImagePullBackOff`) fail the branch immediately with the underlying error instead of waiting for this timeout. With operator `3.247.0` or newer, so does a branch whose pod the namespace's ResourceQuota can never admit; see [ResourceQuota refusals](#resourcequota-refusals). |
+| `creation_timeout_secs` | Override for branch creation timeout, in seconds. If the branch isn't ready within this time, the mirrord session fails and returns a timeout error, except while a [copy-on-write](#copy-on-write-branches) branch waits for its snapshot to be built or pulled: the CLI keeps waiting meanwhile, and once that wait ends, the timeout starts over for the rest of the start. Use this field to avoid hanging operations when branch creation takes too long or fails. The default is 60 seconds. Unrecoverable pod failures (for example a bad image reference stuck in `ImagePullBackOff`) fail the branch immediately with the underlying error instead of waiting for this timeout. With operator `3.247.1` or newer, so does a branch whose pod the namespace's ResourceQuota can never admit; see [ResourceQuota refusals](#resourcequota-refusals). |
 | `iam_auth` | Optional IAM authentication for AWS RDS or GCP Cloud SQL. See [IAM Authentication](db-branching/iam-authentication.md) for details. For DynamoDB, `iam_auth` is **required** when using copy mode `all`, since DynamoDB has no password-based auth. |
 | `local.port` | Currently only for Local Redis. Sessions that use the same port share a single local Redis database. When a new session starts on that port, it creates a new database instance that replaces the existing one. |
 | `migrations` | (MySQL, MariaDB, CockroachDB, PostgreSQL & MSSQL only) Automatically run schema migrations on the branch so it comes up with the schema your code expects. See [Schema Migrations](db-branching/migrations.md) for details. |
@@ -377,9 +377,9 @@ Engines whose setup copies the source again on every start (Redis, DynamoDB, Coc
 
 ### ResourceQuota refusals
 
-Branch pods and claims count against the namespace's ResourceQuota like any other. With operator `3.247.0` or newer, a refusal plays out by whether waiting can help:
+Branch pods and claims count against the namespace's ResourceQuota like any other. With operator `3.247.1` or newer, a refusal plays out by whether waiting can help:
 
-| The quota | A new branch | A running branch whose pod is replaced |
+| The quota | A new branch | A branch whose pod is replaced |
 | --- | --- | --- |
 | can never admit the pod: it asks for more than the quota allows, lacks requests or limits the quota asks for, or no quota covers a resource | fails at once with the quota's refusal and what to ask an admin | keeps trying, and the operator logs the refusal at `WARN` until an admin changes the quota |
 | is full of other pods | waits until some of them end, with the refusal on its `Ready` condition, and fails with it if its `ttl_secs` runs out first | keeps trying until there is room |
@@ -393,17 +393,17 @@ The clone claim of a [copy-on-write](#copy-on-write-branches) branch fails on a 
 
 While a replacement pod waits, the branch still reads `Ready`, and sessions that reuse it cannot connect. A branch with no session attached is deleted at its TTL, which ends the wait.
 
-A quota created moments before the branch starts may first answer that its usage is not counted yet. The pod or claim refused that way is tried again and passes, except the clone claim of a copy-on-write branch, which fails.
+A quota created moments before the branch starts may first answer that its usage is not counted yet. The pod or claim refused that way is tried again until the quota controller counts the usage, and then the quota's real answer applies. The clone claim of a copy-on-write branch fails instead.
 
 The table does not cover the pods of Jobs that run in the branch's namespace. When the quota refuses one, nothing names the refusal on the branch:
 
 - A [migration](db-branching/migrations.md) Job on a new branch: the branch stays Pending until the Job runs or its TTL runs out. mirrord `3.295.0` or newer times out with ``branch database `<name>` is not ready: waiting for the branch database pod to become ready``, and older CLIs with no reason.
 - A migration Job on a reused branch: the branch stays `Ready`, and the session that changed its migrations fails at its timeout.
-- The copy Job of a generic branch: the session fails at its timeout, the branch after the copy deadline (an hour by default) with "copy job did not finish". It keeps its pod and room in the quota for its TTL after that, unless you destroy it.
+- The copy Job of a generic branch: the session fails at its timeout, the branch after the copy deadline (`dbPod.copyDeadlineSecs`, an hour by default) with "copy job did not finish". It keeps its pod and room in the quota for its TTL after that, unless you destroy it.
 
 In the migration line, `<name>` is the BranchDatabase resource's name (such as `mirrord-pg-branch-070081bc40967ac9`), not the id in your config.
 
-The Job's events hold the refusal: `kubectl describe job <job> -n <namespace>`.
+The Job's events hold the refusal: `kubectl describe job <job> -n <namespace>`. The `mirrord-operator-user` role cannot read Jobs, so ask an admin if your own roles don't either.
 
 ### Upgrading from older versions
 
