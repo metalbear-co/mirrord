@@ -637,12 +637,7 @@ unsafe extern "system" fn listen_detour(s: SOCKET, backlog: INT) -> INT {
     }
 
     // Register with the agent for incoming traffic (like Unix layer PortSubscribe)
-    let mapped_port = setup()
-        .incoming_config()
-        .port_mapping
-        .get_by_left(&bound_state.requested_address.port())
-        .copied()
-        .unwrap_or_else(|| bound_state.requested_address.port());
+    let mapped_port = setup().remote_incoming_port(bound_state.requested_address.port());
 
     // Make the request to the agent
     match make_proxy_request_with_response(PortSubscribe {
