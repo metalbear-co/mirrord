@@ -589,7 +589,7 @@ Keep in mind:
 * A refused setting, such as an annotation the API server rejects, fails on every try, so fix it and restart the operator.
 
 {% hint style="info" %}
-`externalListener` requires operator and Helm chart `3.247.0` or later.
+`externalListener` requires operator and Helm chart `3.248.0` or later.
 {% endhint %}
 
 ## Setting a filter
