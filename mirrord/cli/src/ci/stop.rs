@@ -24,7 +24,7 @@ use tracing::Level;
 
 use super::CiResult;
 #[cfg(not(target_os = "windows"))]
-use crate::ci::{CiError, LiveSessionStore};
+use crate::ci::{CiError, LiveSessionStore, SessionStoreError};
 use crate::ci::{MirrordCiManagedContainer, MirrordCiStore};
 
 /// Something `mirrord ci stop` has to terminate.
@@ -444,8 +444,8 @@ impl CiStopCommandHandler {
         {
             Ok(Some(lock)) => lock,
             Ok(None) => return Ok(SessionStop::Visited { had_targets: false }),
-            Err(CiError::SessionLocked { .. }) => return Ok(SessionStop::Skipped),
-            Err(error) => return Err(error),
+            Err(SessionStoreError::SessionLocked { .. }) => return Ok(SessionStop::Skipped),
+            Err(error) => return Err(error.into()),
         };
         let had_targets = session.store.is_empty().not();
 
@@ -491,7 +491,7 @@ mod tests {
         CiStopCommandHandler, SessionStop, StopTarget, TerminationTarget, runtime_remove_container,
     };
     use crate::ci::{
-        CiError, LiveSessionStore, MirrordCiManagedContainer, MirrordCiStore,
+        CiError, LiveSessionStore, MirrordCiManagedContainer, MirrordCiStore, SessionStoreError,
         spawn_background_user_command,
     };
 
@@ -775,7 +775,7 @@ mod tests {
                 assert!(matches!(
                     MirrordCiStore::update(&contested_dir, Duration::from_millis(100), |_| {})
                         .await,
-                    Err(CiError::SessionLocked { .. })
+                    Err(SessionStoreError::SessionLocked { .. })
                 ));
                 Ok(())
             }

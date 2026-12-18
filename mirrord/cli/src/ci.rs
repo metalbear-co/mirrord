@@ -47,8 +47,12 @@ use tracing::Level;
 use uuid::Uuid;
 
 use crate::{
-    CliError, CliResult, ci::error::CiError, config::ci::*, data::UserData,
-    internal_proxy::IntProxyShutdown, util::mirrord_dir,
+    CliError, CliResult,
+    ci::error::{CiError, SessionStoreError},
+    config::ci::*,
+    data::UserData,
+    internal_proxy::IntProxyShutdown,
+    util::mirrord_dir,
 };
 
 pub(crate) mod container;
@@ -70,6 +74,8 @@ pub(crate) const MIRRORD_CI_API_KEY: &str = "MIRRORD_CI_API_KEY";
 
 /// Alias for mirrord-for-ci results.
 type CiResult<T> = Result<T, crate::ci::error::CiError>;
+
+type StoreResult<T> = Result<T, SessionStoreError>;
 
 /// Try to load and decode the [`MIRRORD_CI_API_KEY`] env var.
 pub(crate) fn ci_api_key_available() -> CiResult<Option<CiApiKey>> {
@@ -218,7 +224,7 @@ trait LiveSessionStore: Default + Serialize + DeserializeOwned {
     const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(5);
 
     /// How long the processes of a session wait for another process to release the session's
-    /// lock before they fail with [`CiError::SessionLocked`]. These processes are the CLI of
+    /// lock before they fail with [`SessionStoreError::SessionLocked`]. These processes are the CLI of
     /// `mirrord ci start` or `mirrord ci container`, and the intproxy that `mirrord ci start`
     /// starts.
     ///
@@ -300,12 +306,12 @@ trait LiveSessionStore: Default + Serialize + DeserializeOwned {
     async fn lock_or_create_session(
         session_dir: &Path,
         lock_timeout: Duration,
-    ) -> CiResult<LockedSession<Self>> {
+    ) -> StoreResult<LockedSession<Self>> {
         let deadline = Instant::now() + lock_timeout;
         loop {
             fs::create_dir_all(session_dir)
                 .await
-                .map_err(CiError::session_file("create", session_dir))?;
+                .map_err(SessionStoreError::session_file("create", session_dir))?;
             // `None` means that `mirrord ci stop` removed the session's directory after
             // `create_dir_all` made sure that it exists, so it is created again for the state that
             // the caller is about to write.
@@ -328,15 +334,15 @@ trait LiveSessionStore: Default + Serialize + DeserializeOwned {
     /// The caller computes `deadline` once, so that every wait of the call, including the one
     /// after a reopen of a lock file that a stop deleted, counts against it. The lock is still
     /// tried at least once after each open of the lock file, so a deadline that has already passed
-    /// fails only if another process holds the lock. The failure is [`CiError::SessionLocked`]
+    /// fails only if another process holds the lock. The failure is [`SessionStoreError::SessionLocked`]
     /// with `lock_timeout`, the timeout that the caller computed `deadline` from.
     async fn lock_existing_session(
         session_dir: &Path,
         deadline: Instant,
         lock_timeout: Duration,
-    ) -> CiResult<Option<LockedSession<Self>>> {
+    ) -> StoreResult<Option<LockedSession<Self>>> {
         let lock_path = Self::lock_path(session_dir);
-        let lock_file_error = |operation| CiError::session_file(operation, &lock_path);
+        let lock_file_error = |operation| SessionStoreError::session_file(operation, &lock_path);
         loop {
             let lock_file = match fs::OpenOptions::new()
                 .create(true)
@@ -372,7 +378,7 @@ trait LiveSessionStore: Default + Serialize + DeserializeOwned {
                 io::Result::Ok(())
             })
             .await
-            .map_err(|_| CiError::SessionLocked {
+            .map_err(|_| SessionStoreError::SessionLocked {
                 timeout: lock_timeout,
             })?
             .map_err(lock_file_error("lock"))?;
@@ -392,11 +398,11 @@ trait LiveSessionStore: Default + Serialize + DeserializeOwned {
     /// Tries to read the store from `path` (normally the [`Self::state_path`] of a
     /// session). A missing file is an empty store; a damaged file is an error, so cleanup cannot
     /// silently report success while its recorded targets remain running.
-    async fn read_from_file_or_default(path: &Path) -> CiResult<Self> {
+    async fn read_from_file_or_default(path: &Path) -> StoreResult<Self> {
         match fs::read(path).await {
             Ok(contents) => Ok(serde_json::from_slice(&contents)?),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(CiError::session_file("read", path)(error)),
+            Err(error) => Err(SessionStoreError::session_file("read", path)(error)),
         }
     }
 
@@ -409,12 +415,12 @@ trait LiveSessionStore: Default + Serialize + DeserializeOwned {
     /// Reads the stored state of the session in `session_dir`, changes it with `apply`, and
     /// writes the result back.
     ///
-    /// Fails with [`CiError::SessionLocked`] if the lock isn't free within `lock_timeout`.
+    /// Fails with [`SessionStoreError::SessionLocked`] if the lock isn't free within `lock_timeout`.
     async fn update(
         session_dir: &Path,
         lock_timeout: Duration,
         apply: impl FnOnce(&mut Self),
-    ) -> CiResult<()> {
+    ) -> StoreResult<()> {
         let mut session = Self::lock_or_create_session(session_dir, lock_timeout).await?;
         apply(&mut session.store);
         session.write().await
@@ -501,10 +507,11 @@ impl<S: LiveSessionStore> LockedSession<S> {
     /// Replaces the state of the locked session with `self.store`, only after its contents are
     /// complete. A partial write must not erase the cleanup targets from the previous successful
     /// invocation.
-    async fn write(&self) -> CiResult<()> {
+    async fn write(&self) -> StoreResult<()> {
         let contents = serde_json::to_vec(&self.store)?;
         let temporary_path = self.session_dir.join(S::TEMPORARY_STATE_FILE_NAME);
-        let temporary_file_error = |operation| CiError::session_file(operation, &temporary_path);
+        let temporary_file_error =
+            |operation| SessionStoreError::session_file(operation, &temporary_path);
         // `remove_file` removes a symlink itself rather than its target.
         remove_file_if_exists(&temporary_path)
             .await
@@ -537,7 +544,8 @@ impl<S: LiveSessionStore> LockedSession<S> {
             .map_err(temporary_file_error("rename"))?;
         #[cfg(target_os = "linux")]
         {
-            let session_dir_error = |operation| CiError::session_file(operation, &self.session_dir);
+            let session_dir_error =
+                |operation| SessionStoreError::session_file(operation, &self.session_dir);
             fs::File::open(&self.session_dir)
                 .await
                 .map_err(session_dir_error("open"))?
@@ -559,7 +567,7 @@ impl<S: LiveSessionStore> LockedSession<S> {
     /// one. That process then finds no state, rather than the targets that this lock was held to
     /// signal. It may also have started writing in the directory, so a directory that isn't empty
     /// stays.
-    async fn remove_session(&self) -> CiResult<()> {
+    async fn remove_session(&self) -> StoreResult<()> {
         for path in [
             self.session_dir.join(S::TEMPORARY_STATE_FILE_NAME),
             S::state_path(&self.session_dir),
@@ -567,7 +575,7 @@ impl<S: LiveSessionStore> LockedSession<S> {
         ] {
             remove_file_if_exists(&path)
                 .await
-                .map_err(CiError::session_file("remove", &path))?;
+                .map_err(SessionStoreError::session_file("remove", &path))?;
         }
         match fs::remove_dir(&self.session_dir).await {
             Err(error)
@@ -578,7 +586,7 @@ impl<S: LiveSessionStore> LockedSession<S> {
             {
                 Ok(())
             }
-            result => result.map_err(CiError::session_file("remove", &self.session_dir)),
+            result => result.map_err(SessionStoreError::session_file("remove", &self.session_dir)),
         }
     }
 }
@@ -718,6 +726,7 @@ impl MirrordCi {
             store.intproxy_pids.insert(std::process::id());
         })
         .await
+        .map_err(Into::into)
     }
 
     /// Prepares and runs the user binary with mirrord.
@@ -980,7 +989,7 @@ mod tests {
         time::timeout,
     };
 
-    use crate::ci::LiveSessionStore;
+    use crate::ci::{LiveSessionStore, SessionStoreError};
 
     use super::{CiCommonArgs, CiError, MirrordCi, MirrordCiStore, spawn_background_user_command};
 
@@ -1099,7 +1108,7 @@ mod tests {
         assert!(
             matches!(
                 &result,
-                Err(CiError::SessionFile { operation: "open", path, .. }) if *path == lock_path
+                Err(SessionStoreError::SessionFile { operation: "open", path, .. }) if *path == lock_path
             ),
             "{result:?}"
         );
@@ -1123,7 +1132,7 @@ mod tests {
                 *store = MirrordCiStore::default()
             })
             .await,
-            Err(CiError::SessionLocked { .. })
+            Err(SessionStoreError::SessionLocked { .. })
         ));
         assert_eq!(
             MirrordCiStore::read_from_file_or_default(&MirrordCiStore::state_path(session_dir))

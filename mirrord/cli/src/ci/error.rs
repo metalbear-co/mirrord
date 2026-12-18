@@ -16,15 +16,8 @@ pub(crate) enum CiError {
     #[error("File operation failed: {0}!")]
     IO(#[from] std::io::Error),
 
-    /// A file operation on the state of a CI session failed. A session's directory holds several
-    /// files (the lock file, the state file, and the temporary state file), so the error names the
-    /// operation and the path that it failed on.
-    #[error("failed to {operation} {}: {source}", path.display())]
-    SessionFile {
-        operation: &'static str,
-        path: PathBuf,
-        source: io::Error,
-    },
+    #[error(transparent)]
+    Store(SessionStoreError),
 
     #[error(transparent)]
     CiApiKey(#[from] ApiKeyError),
@@ -44,9 +37,6 @@ pub(crate) enum CiError {
     #[cfg_attr(windows, allow(unused))]
     #[error("Failed to execute binary `{0}` with args {1:?}")]
     BinaryExecuteFailed(String, Vec<String>),
-
-    #[error(transparent)]
-    SerdeJson(#[from] serde_json::Error),
 
     #[error("another mirrord process held the mirrord ci session's lock for more than {timeout:?}")]
     #[diagnostic(help(
@@ -98,8 +88,36 @@ pub(crate) enum CiError {
     ContainerRuntimeCommand { command: String, message: String },
 }
 
-impl CiError {
-    /// Turns the [`io::Error`] of `operation` on `path` into [`CiError::SessionFile`], for use in
+impl From<SessionStoreError> for CiError {
+    fn from(error: SessionStoreError) -> Self {
+        match error {
+            SessionStoreError::SessionLocked { timeout } => Self::SessionLocked { timeout },
+            other => Self::Store(other),
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub(crate) enum SessionStoreError {
+    /// A file operation on the state of a session failed. A session's directory holds several
+    /// files (the lock file, the state file, and the temporary state file), so the error names the
+    /// operation and the path that it failed on.
+    #[error("failed to {operation} {}: {source}", path.display())]
+    SessionFile {
+        operation: &'static str,
+        path: PathBuf,
+        source: io::Error,
+    },
+
+    #[error(transparent)]
+    SerdeJson(#[from] serde_json::Error),
+
+    #[error("another mirrord process held the session's lock for more than {timeout:?}")]
+    SessionLocked { timeout: Duration },
+}
+
+impl SessionStoreError {
+    /// Turns the [`io::Error`] of `operation` on `path` into [`SessionStoreError::SessionFile`], for use in
     /// `map_err`.
     pub(crate) fn session_file(
         operation: &'static str,
