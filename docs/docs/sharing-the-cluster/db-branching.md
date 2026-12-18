@@ -395,9 +395,9 @@ The clone claim of a [copy-on-write](#copy-on-write-branches) branch fails on a 
 
 While a replacement pod waits, sessions that reuse the branch cannot connect. A `Ready` branch with no session attached is deleted at its TTL, which ends the wait.
 
-A branch still `Pending` takes the replacement's path too when its pod is gone after it was first made. The table's "A new branch" column does not hold for it then.
+A branch still `Pending` whose pod is gone waits for a replacement only when its volumes can rebuild the pod. That is a copy-on-write branch whose pod is deleted while it pulls its snapshot, or a branch whose earlier replacement has not come back yet. Such a branch waits on any refusal without showing it, since its `Ready` condition keeps its earlier reason, such as the snapshot pull. It is deleted at its TTL without failing, even with sessions attached.
 
-For example, a new copy-on-write branch whose pod is deleted while the branch pulls its snapshot. Such a branch waits on any refusal without showing it: its `Ready` condition keeps its earlier reason, such as the snapshot pull. It is deleted at its TTL without failing, with sessions or without.
+A plain new branch whose pod is lost before its first load finishes fails at once, since there is nothing to rebuild the pod from. So does a branch whose engine cannot rebuild from its volumes.
 
 A quota created moments before the branch starts may first answer that its usage is not counted yet. The pod or claim refused that way is tried again until the quota controller counts the usage, and then the quota's real answer applies. If the quota controller can't count at all, the branch keeps trying until its TTL deletes it, with no reason on the branch. The clone claim of a copy-on-write branch fails instead.
 
