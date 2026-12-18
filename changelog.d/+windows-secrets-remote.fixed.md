@@ -1,0 +1,1 @@
+On Windows, `fs.mode: localwithoverrides` reads the pod's service account tokens under `/var/run/secrets` and `/run/secrets` from the target by default, as on Linux and macOS, so the app authenticates as the target workload instead of failing to find the token locally.
