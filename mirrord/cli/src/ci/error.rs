@@ -1,8 +1,4 @@
-use std::{
-    io,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::time::Duration;
 
 use miette::Diagnostic;
 use mirrord_auth::error::ApiKeyError;
@@ -10,6 +6,7 @@ use thiserror::Error;
 
 #[cfg(not(target_os = "windows"))]
 use crate::ci::stop::StopTarget;
+use crate::session_store::SessionStoreError;
 
 #[derive(Error, Debug, Diagnostic)]
 pub(crate) enum CiError {
@@ -93,41 +90,6 @@ impl From<SessionStoreError> for CiError {
         match error {
             SessionStoreError::SessionLocked { timeout } => Self::SessionLocked { timeout },
             other => Self::Store(other),
-        }
-    }
-}
-
-#[derive(Debug, Error)]
-pub(crate) enum SessionStoreError {
-    /// A file operation on the state of a session failed. A session's directory holds several
-    /// files (the lock file, the state file, and the temporary state file), so the error names the
-    /// operation and the path that it failed on.
-    #[error("failed to {operation} {}: {source}", path.display())]
-    SessionFile {
-        operation: &'static str,
-        path: PathBuf,
-        source: io::Error,
-    },
-
-    #[error(transparent)]
-    SerdeJson(#[from] serde_json::Error),
-
-    #[error("another mirrord process held the session's lock for more than {timeout:?}")]
-    SessionLocked { timeout: Duration },
-}
-
-impl SessionStoreError {
-    /// Turns the [`io::Error`] of `operation` on `path` into [`SessionStoreError::SessionFile`], for use in
-    /// `map_err`.
-    pub(crate) fn session_file(
-        operation: &'static str,
-        path: &Path,
-    ) -> impl FnOnce(io::Error) -> Self {
-        let path = path.to_owned();
-        move |source| Self::SessionFile {
-            operation,
-            path,
-            source,
         }
     }
 }

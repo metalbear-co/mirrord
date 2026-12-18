@@ -387,6 +387,7 @@ mod queue_splitting;
 mod queues;
 mod replay;
 mod session;
+mod session_store;
 mod subscribe;
 mod teams;
 #[cfg(test)]

@@ -1,9 +1,10 @@
 //! The `mirrord up` command - runs multiple mirrord sessions from a `mirrord-up.yaml` file.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{ErrorKind, IsTerminal},
     ops::Not,
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -27,6 +28,7 @@ use mirrord_up::{
     InitError, Printer, ReadyTracker, SERVICE_NAME_ENV, ServiceMode, SubprocessCfg, TaskOwners,
     TaskWatch, UpConfig, UpError, UpListing, WorkloadSource, load_up_config, run_wizard,
 };
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -35,13 +37,38 @@ use crate::{
     connection::{operator_sessions_manager_client, serverless_scope},
     data::{AuthStore, GlobalConfig, UserData},
     error::CliError,
+    session_store::LiveSessionStore,
     ui::ui_command,
+    util::mirrord_dir,
 };
 
 pub(crate) mod checks;
 pub(crate) mod login;
 
 use checks::{CopyModeConflict, NoOperator, Unservable};
+
+/// Each session-key and config file pair (hashed into the directory name) gets one store.
+/// Multiple runs of the up command (and therefore multiple up supervisors) can share the same
+/// store.
+#[derive(Default, Serialize, Deserialize)]
+struct MirrordUpStore {
+    /// pid of each run (one per supervisor) in this store
+    supervisor_pids: HashSet<u32>,
+}
+
+impl LiveSessionStore for MirrordUpStore {
+    type SessionsDirError = std::io::Error;
+
+    const SESSIONS_DIR_NAME: &str = "mirrord-up";
+
+    fn try_sessions_dir() -> Result<PathBuf, Self::SessionsDirError> {
+        Ok(mirrord_dir::get_path_and_create_with_fallback()?.join(Self::SESSIONS_DIR_NAME))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.supervisor_pids.is_empty()
+    }
+}
 
 /// Context for sessions started by `mirrord up`.
 #[derive(Clone, Debug)]

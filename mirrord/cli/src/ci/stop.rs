@@ -23,9 +23,12 @@ use tokio::{fs, time::Instant};
 use tracing::Level;
 
 use super::CiResult;
-#[cfg(not(target_os = "windows"))]
-use crate::ci::{CiError, LiveSessionStore, SessionStoreError};
 use crate::ci::{MirrordCiManagedContainer, MirrordCiStore};
+#[cfg(not(target_os = "windows"))]
+use crate::{
+    ci::CiError,
+    session_store::{LiveSessionStore, SessionStoreError},
+};
 
 /// Something `mirrord ci stop` has to terminate.
 ///
@@ -452,11 +455,7 @@ impl CiStopCommandHandler {
         if let Err(not_stopped) = session.store.terminate_with(remove_container).await {
             failures.extend(not_stopped);
         }
-        if session.store.is_empty() {
-            session.remove_session().await?;
-        } else {
-            session.write().await?;
-        }
+        session.write_or_remove().await?;
 
         Ok(SessionStop::Visited { had_targets })
     }
@@ -491,9 +490,9 @@ mod tests {
         CiStopCommandHandler, SessionStop, StopTarget, TerminationTarget, runtime_remove_container,
     };
     use crate::ci::{
-        CiError, LiveSessionStore, MirrordCiManagedContainer, MirrordCiStore, SessionStoreError,
-        spawn_background_user_command,
+        CiError, MirrordCiManagedContainer, MirrordCiStore, spawn_background_user_command,
     };
+    use crate::session_store::{LiveSessionStore, SessionStoreError};
 
     /// Timeout of the lock waits of the sessions' own processes in these tests, so that a test
     /// whose lock stays held fails after a second.
