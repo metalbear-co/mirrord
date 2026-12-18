@@ -651,7 +651,7 @@ From mirrord operator `3.248.0`, the operator gives up a request that Service Bu
 | `Service Bus answers sends through this client again` | the sends that failed above work again | nothing |
 | `Forwarding and settling a message took longer than Service Bus keeps a message locked` | a forward and its settling got no answer within 5 minutes of the message's delivery. The forwarder lets go of its receiver, and Service Bus delivers the message again, so the deployed or the local app can get it twice | as above |
 | `Service Bus did not answer the renewal of a session's lock in time` | the forwarder releases the session, and Service Bus hands it out again | as above |
-| `Service Bus did not answer the close of a receiver in time`, or of a sender or an AMQP connection, or the release of a session | the operator closes the connection under it instead. Nothing is lost. The close of a sender, and of a drain check's receiver, warns once per outage | nothing, unless it repeats |
+| `Service Bus did not answer the close of a receiver in time`, or of a sender or an AMQP connection, or the release of a session | the operator closes the connection under it instead. Nothing is lost. A sender's close warns once per outage, and a drain check's close at most every 15 minutes | nothing, unless it repeats |
 
 A forwarder of a queue or subscription that doesn't require sessions also replaces a receiver that delivered nothing for 5 to 6 minutes. An idle queue so gets one new connection every few minutes.
 
