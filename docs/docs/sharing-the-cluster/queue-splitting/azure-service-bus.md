@@ -127,9 +127,9 @@ A rewritten number rule would start sending that service messages it never got b
 | `operator.azureServiceBus.filterOtherSubscriptions` | `true` | `false` leaves the other subscriptions as they are, so they get the split's copies too |
 | `operator.azureServiceBus.filterCheckIntervalSeconds` | `60` | how often, from 10 to 3600 seconds, the operator reads the narrowed rules again |
 
-Service Bus gives no notice when a rule changes, so a rewritten rule lets copies through until the next check. A rewritten rule set over 64 KiB isn't narrowed again. Each check is one request per narrowed subscription, more when it holds over 100 rules.
+Service Bus gives no notice when a rule changes, so a rewritten rule lets copies through until the next check. A rewritten rule set over 64 KiB isn't narrowed again. Each check reads each narrowed subscription once, with one more request per 100 rules.
 
-From mirrord operator `3.248.0`, a check can come later than the interval. The checks of all splits on one Service Bus namespace take turns, so that an operator that starts with many running splits doesn't get the namespace throttled: each operator checks at most 16 subscriptions of a namespace at a time. When Service Bus answers a management request with `429` or `503`, the operator sends no check to that namespace for the wait the answer asks for, 10 seconds at most, and then one request at a time until the namespace answers normally again. It logs `Service Bus answered a management request as busy` once per such wait. With many narrowed subscriptions, or on a busy namespace, a rewritten rule so lets copies through for longer than `filterCheckIntervalSeconds`.
+From mirrord operator `3.248.0`, a check can come later than the interval. The checks of all splits on one Service Bus namespace take turns, so that an operator that starts with many running splits doesn't get the namespace throttled: each operator checks at most 16 subscriptions of a namespace at a time. When Service Bus answers a management request with `429` or `503`, the operator sends no check to that namespace for the wait the answer asks for, 10 seconds at most and when it names none. The checks that waited then go one at a time. It logs `Service Bus answered a management request as busy` once per such wait. With many narrowed subscriptions, or on a busy namespace, a rewritten rule so lets copies through for longer than `filterCheckIntervalSeconds`.
 
 #### Leaving the copies out by hand
 
@@ -493,17 +493,17 @@ spec:
 
 After all splitting sessions end, the operator will wait for the fallback subscription to drain before deleting temporary resources. In the queue model, scheduled messages hold the drain until they are due and the workload consumes them. Deferred messages don't, because the workload may never retrieve them, except in a queue or subscription that requires sessions (mirrord operator `3.241.0` or later), where they hold the drain like any other message: a deferred message the workload never retrieves then holds it until the message expires or is removed, so set `drainTimeout` for such a queue or subscription. The operator checks such a queue or subscription by its message counts. If it can't read them for 10 minutes, it stops waiting, logs a warning, and tears the split down: a temporary queue is deleted with any messages left in it, while the deployed application's own subscription is kept with its messages. The Service Bus emulator reports no message counts: there, the drain of such a queue always takes 10 minutes, or `drainTimeout` if shorter.
 
-From mirrord operator `3.248.0`, the same 10 minutes apply to every queue and subscription, also with `drainTimeout` unset: when Service Bus doesn't answer the operator's check for leftover messages for 10 minutes in a row, the operator stops waiting and tears the split down the same way. Before, such a check could wait forever and keep the workload patched, or count the queue as empty at once. A check that Service Bus answers, however slowly, starts the 10 minutes again. Two settings control how long the operator waits:
+From mirrord operator `3.248.0`, the same 10 minutes apply to every queue and subscription, also with `drainTimeout` unset: when the operator's check for leftover messages gets no answer or fails for 10 minutes in a row, the operator stops waiting and tears the split down the same way. Before, such a check could wait forever and keep the workload patched, or count the queue as empty at once. A check that reads the queue starts the 10 minutes again. A refusal (the queue is gone, or the operator may not read it) still counts as empty. One setting controls how long the operator waits:
 
 | Setting                                         | Unit    | Scope      | Effect                                                                         |
 | ----------------------------------------------- | ------- | ---------- | ------------------------------------------------------------------------------ |
-| `spec.drainTimeout` on the `MirrordSplitConfig` | seconds | One config | Caps the drain wait for that split. Always wins over the cluster-wide default. |
+| `spec.drainTimeout` on the `MirrordSplitConfig` | seconds | One config | Caps the drain wait for that split.                                            |
 
 Whichever value applies is then interpreted as:
 
 | Value        | Behavior                                                                                    |
 | ------------ | ------------------------------------------------------------------------------------------- |
-| unset (both) | Drain until the fallback subscription is empty, or until the operator could not check it for 10 minutes (see above). |
+| unset        | Drain until the fallback subscription is empty, or until the operator could not check it for 10 minutes (see above). |
 | `0`          | Skip draining; delete temporary resources immediately. Unread messages may be lost.         |
 | `N`          | Wait up to `N` for the fallback subscription to drain, then delete temporary resources.     |
 
