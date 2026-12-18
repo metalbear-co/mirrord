@@ -76,6 +76,14 @@ fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
         .filter(|declaration| !seen.insert(&declaration.id))
         .map(|declaration| declaration.id.clone())
         .collect::<HashSet<_>>();
+    // The application has one address per variable, so two queues can't both be moved through
+    // it.
+    let mut seen = HashSet::new();
+    let shared = declarations
+        .iter()
+        .filter(|declaration| !seen.insert(&declaration.env))
+        .map(|declaration| declaration.env.clone())
+        .collect::<HashSet<_>>();
 
     declarations
         .into_iter()
@@ -85,6 +93,15 @@ fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
                     queue = declaration.id,
                     variable = declaration.env,
                     "{SPLIT_QUEUES_ENV} names two queues with one id, so neither can be split"
+                );
+                return None;
+            }
+            if shared.contains(&declaration.env) {
+                tracing::error!(
+                    queue = declaration.id,
+                    variable = declaration.env,
+                    "{SPLIT_QUEUES_ENV} names two queues with one variable, so neither can be \
+                     split"
                 );
                 return None;
             }

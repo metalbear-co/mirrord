@@ -1,4 +1,9 @@
-use std::{collections::HashSet, ops::Not, time::Duration};
+use std::{
+    collections::HashSet,
+    ops::Not,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use chrono::{Local, Utc};
 use kube::Api;
@@ -510,10 +515,18 @@ pub(crate) struct ConnectData {
 ///
 /// The session still starts, since a sessions-manager run for local development may not
 /// authenticate its callers.
+///
+/// Warns once per run: a session with a queue split asks for it before the split, and again
+/// before its own connection.
 pub(crate) async fn warn_without_login_token<P: Progress>(
     progress: &P,
     endpoint: &SessionsManagerEndpoint,
 ) -> CliResult<()> {
+    static CHECKED: AtomicBool = AtomicBool::new(false);
+    if CHECKED.swap(true, Ordering::Relaxed) {
+        return Ok(());
+    }
+
     if !LoginTokenCredentials::sends_token_to(&endpoint.url) {
         progress.warning(&format!(
             "The sessions-manager at {} is reached over plain HTTP, so your mirrord login \
