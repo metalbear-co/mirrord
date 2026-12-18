@@ -306,7 +306,7 @@ roleNamespaces:
   - development
 ```
 
-The chart also ships cluster roles: `mirrord-operator-user-basic`, `mirrord-operator-user`, and **`mirrord-operator-ci`** (scoped for CI — creating/deleting preview sessions plus the operator APIs the CLI needs; used by preview-environment CI, see the `mirrord-prev-env` skill). From Operator 3.245.0 the preview's creator also needs `get` on the target workload and on every ConfigMap and Secret the target's pods read, which no chart role grants, so bind a Role with those reads too. Bind the appropriate role to your users, groups, or service accounts. `roleNamespaces: []` (empty) creates no namespaced roles.
+The chart also ships cluster roles: `mirrord-operator-user-basic`, `mirrord-operator-user`, and **`mirrord-operator-ci`** (scoped for CI — creating/deleting preview sessions plus the operator APIs the CLI needs; used by preview-environment CI, see the `mirrord-prev-env` skill). From Operator 3.245.0 the preview's creator also needs `get` on the target workload and on every ConfigMap and Secret the target's pods read, which no chart role grants, so bind a Role with those reads too. In multi-cluster from Operator 3.248.0 with the default `operator.multiCluster.preview.creatorCheck: primary`, only clusters that check the creator themselves need these reads: a Primary that is the Default cluster, and a workload cluster when it or the Primary is set to `eachCluster` or runs an older operator. Bind the appropriate role to your users, groups, or service accounts. `roleNamespaces: []` (empty) creates no namespaced roles.
 
 ## User configuration
 

@@ -723,6 +723,9 @@ even when your files supply a copy, so they need `get` on those too:
 - A queue split that rewrites the target's env reads the ConfigMaps that env reads.
 - A queue split that fills a file your copy lacks reads the target's volume.
 
+In multi-cluster, these reads are checked only where a cluster checks the creator itself, see
+[Access Control](../using-mirrord/multi-cluster.md#access-control).
+
 Running `mirrord preview start` again with the same key replaces the preview, built from the
 current files.
 
