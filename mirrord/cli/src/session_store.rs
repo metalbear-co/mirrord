@@ -394,3 +394,253 @@ impl SessionStoreError {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    use std::{collections::HashSet, ops::Not, time::Duration};
+
+    use rstest::rstest;
+
+    use super::{LiveSessionStore, SessionStoreError};
+
+    pub(crate) trait TestStore: LiveSessionStore + Send + Sync + 'static {
+        fn pids(&mut self) -> &mut HashSet<u32>;
+    }
+
+    const LOCK_TIMEOUT: Duration = Duration::from_secs(1);
+
+    #[rstest]
+    #[case::up(crate::up::test_store())]
+    #[cfg_attr(unix, case::ci(crate::ci::test_store()))]
+    #[tokio::test]
+    async fn rejects_invalid_files_and_replaces_complete_state<Store: TestStore>(
+        #[case] store: Store,
+    ) {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let session_dir = temp_dir.path();
+        let path = Store::state_path(session_dir);
+
+        assert!(
+            Store::read_from_file_or_default(&path)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let mut truncated = serde_json::to_string(&store).unwrap();
+        truncated.pop();
+        for contents in ["", truncated.as_str()] {
+            tokio::fs::write(&path, contents).await.unwrap();
+            assert!(Store::read_from_file_or_default(&path).await.is_err());
+            assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), contents);
+            assert!(matches!(
+                Store::update(session_dir, LOCK_TIMEOUT, |store| {
+                    store.pids().insert(5678);
+                })
+                .await,
+                Err(SessionStoreError::SerdeJson(_))
+            ));
+            assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), contents);
+        }
+
+        // `Store::update` reads before it writes, so it rejects the damaged file; start
+        // from a missing one.
+        tokio::fs::remove_file(&path).await.unwrap();
+        Store::update(session_dir, LOCK_TIMEOUT, |store| {
+            assert!(store.is_empty());
+            store.pids().extend([1234, 5678]);
+        })
+        .await
+        .unwrap();
+        Store::update(session_dir, LOCK_TIMEOUT, |store| {
+            assert!(store.pids().remove(&5678));
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            Store::read_from_file_or_default(&path)
+                .await
+                .unwrap()
+                .pids(),
+            &HashSet::from([1234])
+        );
+
+        Store::update(session_dir, LOCK_TIMEOUT, |store| store.pids().clear())
+            .await
+            .unwrap();
+        assert!(
+            Store::read_from_file_or_default(&path)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// A writer that was killed before it replaced the state file leaves the temporary state file
+    /// behind. The next write of the session must still succeed, or the session's later records,
+    /// such as a background command that is already running, would never reach the state.
+    #[rstest]
+    #[case::up(crate::up::test_store())]
+    #[cfg_attr(unix, case::ci(crate::ci::test_store()))]
+    #[tokio::test]
+    async fn update_succeeds_after_killed_writer_left_temporary_state_file<Store: TestStore>(
+        #[case] _store: Store,
+    ) {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let session_dir = temp_dir.path().join("session");
+        Store::update(&session_dir, LOCK_TIMEOUT, |store| {
+            store.pids().insert(1234);
+        })
+        .await
+        .unwrap();
+        std::fs::write(session_dir.join(Store::TEMPORARY_STATE_FILE_NAME), "{").unwrap();
+
+        Store::update(&session_dir, LOCK_TIMEOUT, |store| {
+            store.pids().insert(42);
+        })
+        .await
+        .unwrap();
+
+        let mut store = Store::read_from_file_or_default(&Store::state_path(&session_dir))
+            .await
+            .unwrap();
+        assert_eq!(store.pids(), &HashSet::from([42, 1234]));
+    }
+
+    #[cfg(unix)]
+    /// A session whose directory exists but whose lock file can't be created, here because
+    /// `session.lock` is a dangling symlink, must fail with the open's error rather than be taken
+    /// for a removed session, which `Store::update` would create again forever.
+    #[rstest]
+    #[case::up(crate::up::test_store())]
+    #[cfg_attr(unix, case::ci(crate::ci::test_store()))]
+    #[tokio::test]
+    async fn update_with_dangling_lock_symlink_fails<Store: TestStore>(#[case] _store: Store) {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let session_dir = temp_dir.path().join("session");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let lock_path = Store::lock_path(&session_dir);
+        symlink(temp_dir.path().join("missing").join("lock"), &lock_path).unwrap();
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            Store::update(&session_dir, LOCK_TIMEOUT, |_| {}),
+        )
+        .await
+        .expect("update did not return within 3 s (LOCK_TIMEOUT is 1 s)");
+        assert!(
+            matches!(
+                &result,
+                Err(SessionStoreError::SessionFile { operation: "open", path, .. }) if *path == lock_path
+            ),
+            "{result:?}"
+        );
+    }
+
+    #[rstest]
+    #[case::up(crate::up::test_store())]
+    #[cfg_attr(unix, case::ci(crate::ci::test_store()))]
+    #[tokio::test]
+    async fn contested_write_preserves_existing_state<Store: TestStore>(#[case] _store: Store) {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let session_dir = temp_dir.path();
+        Store::update(session_dir, LOCK_TIMEOUT, |store| {
+            store.pids().insert(1234);
+        })
+        .await
+        .unwrap();
+
+        let lock = Store::lock_or_create_session(session_dir, Duration::ZERO)
+            .await
+            .unwrap();
+        assert!(matches!(
+            Store::update(session_dir, Duration::from_millis(100), |store| {
+                *store = Store::default()
+            })
+            .await,
+            Err(SessionStoreError::SessionLocked { .. })
+        ));
+        assert_eq!(
+            Store::read_from_file_or_default(&Store::state_path(session_dir))
+                .await
+                .unwrap()
+                .pids(),
+            &HashSet::from([1234])
+        );
+        drop(lock);
+
+        Store::update(session_dir, LOCK_TIMEOUT, |store| {
+            store.pids().insert(5678);
+        })
+        .await
+        .unwrap();
+        let mut session = Store::lock_or_create_session(session_dir, LOCK_TIMEOUT)
+            .await
+            .unwrap();
+        assert_eq!(session.store.pids(), &HashSet::from([1234, 5678]));
+    }
+
+    /// The processes of one session contend for its lock; the later one
+    /// must wait for it and keep the targets the earlier one recorded.
+    #[rstest]
+    #[case::up(crate::up::test_store())]
+    #[cfg_attr(unix, case::ci(crate::ci::test_store()))]
+    #[tokio::test]
+    async fn update_waits_for_lock_and_keeps_existing_state<Store: TestStore>(
+        #[case] _store: Store,
+    ) {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let session_dir = temp_dir.path().to_owned();
+
+        let mut session = Store::lock_or_create_session(&session_dir, Duration::ZERO)
+            .await
+            .unwrap();
+        let holder = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            session.store.pids().insert(1234);
+            session.write().await.unwrap();
+            drop(session);
+        });
+
+        Store::update(&session_dir, LOCK_TIMEOUT, |store| {
+            store.pids().insert(5678);
+        })
+        .await
+        .unwrap();
+        holder.await.unwrap();
+
+        assert_eq!(
+            Store::read_from_file_or_default(&Store::state_path(&session_dir))
+                .await
+                .unwrap()
+                .pids(),
+            &HashSet::from([1234, 5678])
+        );
+    }
+
+    #[rstest]
+    #[case::up(crate::up::test_store())]
+    #[cfg_attr(unix, case::ci(crate::ci::test_store()))]
+    #[tokio::test]
+    async fn a_replaced_lock_file_no_longer_protects_the_session<Store: TestStore>(
+        #[case] _store: Store,
+    ) -> std::io::Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let lock_path = Store::lock_path(path);
+        let original = tokio::fs::File::create(&lock_path).await?;
+
+        assert!(Store::holds_current_lock_file(path, &original).await?);
+
+        std::fs::rename(&lock_path, path.join("old.lock"))?;
+        assert!(Store::holds_current_lock_file(path, &original).await?.not());
+
+        let replacement = tokio::fs::File::create(&lock_path).await?;
+        assert!(Store::holds_current_lock_file(path, &original).await?.not());
+        assert!(Store::holds_current_lock_file(path, &replacement).await?);
+
+        Ok(())
+    }
+}

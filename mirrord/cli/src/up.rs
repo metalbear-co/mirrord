@@ -70,6 +70,18 @@ impl LiveSessionStore for MirrordUpStore {
     }
 }
 
+#[cfg(test)]
+impl crate::session_store::tests::TestStore for MirrordUpStore {
+    fn pids(&mut self) -> &mut HashSet<u32> {
+        &mut self.supervisor_pids
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_store() -> impl crate::session_store::tests::TestStore {
+    MirrordUpStore::default()
+}
+
 /// Context for sessions started by `mirrord up`.
 #[derive(Clone, Debug)]
 pub(crate) struct MirrordUp {
