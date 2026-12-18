@@ -335,7 +335,7 @@ async fn run_preview_up(
     for (name, mut service_progress, result) in started {
         match result {
             Ok((summary, sync_task)) => {
-                syncs.extend(sync_task.map(|sync_task| (name.clone(), sync_task)));
+                syncs.extend(sync_task.map(|task| (name, task)));
                 summary.report(&service_progress);
                 summary.report_scaling(&service_progress, "`preview.autoscale` in mirrord-up.yaml");
                 service_progress.success(Some(if summary.idle {
@@ -349,6 +349,11 @@ async fn run_preview_up(
                 failed.push(name.to_string());
             }
         }
+    }
+
+    // A service can finish syncing even when another failed and the run won't watch.
+    for (name, task) in &syncs {
+        task.finish_sync(failed.is_empty().then_some((&progress, name)));
     }
 
     analytics.get_mut().add("services_failed", failed.len());
@@ -369,29 +374,28 @@ async fn run_preview_up(
     // A sync only ends when it fails, when another CLI takes it over, or when its session is
     // deleted, and the last two stop only that service's sync. The first failure stops the others
     // and fails the run: dropping a sync's task stops it.
-    let watches = try_join_all(syncs.into_iter().map(|(name, sync_task)| {
-        let mut sync_progress = progress.subtask("watching for changes").prefixed(&name);
-        async move {
-            match sync_task.await {
-                Ok(CliError::PreviewSyncReplaced) => {
-                    sync_progress.success(Some(&format!(
-                        "{}, so this one stopped and left the preview environment as it is",
-                        UnpairReason::Replaced
-                    )));
-                    Ok(())
-                }
-                Ok(CliError::PreviewSessionDeleted) => {
-                    sync_progress.success(Some(
-                        "the preview session was deleted, so `mirrord preview sync` stopped \
-                         syncing into it",
-                    ));
-                    Ok(())
-                }
-                result => {
-                    let error = sync_task_error(result);
-                    sync_progress.failure(Some(&sync::with_causes(&error)));
-                    Err(error)
-                }
+    let watches = try_join_all(syncs.iter_mut().map(|(_, sync_task)| async move {
+        let result = (&mut sync_task.handle).await;
+        let mut sync_progress = sync_task.take_progress();
+        match result {
+            Ok(CliError::PreviewSyncReplaced) => {
+                sync_progress.success(Some(&format!(
+                    "{}, so this one stopped and left the preview environment as it is",
+                    UnpairReason::Replaced
+                )));
+                Ok(())
+            }
+            Ok(CliError::PreviewSessionDeleted) => {
+                sync_progress.success(Some(
+                    "the preview session was deleted, so `mirrord preview sync` stopped \
+                     syncing into it",
+                ));
+                Ok(())
+            }
+            result => {
+                let error = sync_task_error(result);
+                sync_progress.failure(Some(&sync::with_causes(&error)));
+                Err(error)
             }
         }
     }));
@@ -408,6 +412,9 @@ async fn run_preview_up(
             }
         },
         _ = tokio::signal::ctrl_c() => {
+            for (_, task) in syncs {
+                task.take_progress().success(Some("stopped watching for changes"));
+            }
             progress.success(Some("stopped watching"));
             Ok(())
         }
