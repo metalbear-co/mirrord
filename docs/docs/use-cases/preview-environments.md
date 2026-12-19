@@ -30,7 +30,7 @@ This feature is available to users on the Enterprise pricing plan.
 * **An Enterprise license.** A [free trial](https://app.metalbear.com/account/sign-up) is minted as an Enterprise one, so preview environments work for its duration. An AI agent on a cluster with no license can provision that trial itself, without waiting for a person: see [Agent-Started Trials](../using-mirrord-with-ai/agent-started-trials.md).
 * **Operator 3.142.0 or later** — the feature was introduced in this version.
 * **CLI 3.189.0 or later** — the `mirrord preview` subcommand was introduced in this version.
-* **Permissions on what the preview copies.** From Operator 3.245.0, the user who creates a preview needs `get` and `proxy` on the target in the `targets` resource of the `operator.metalbear.co` group, `get` on the target workload, and `get` on every ConfigMap and Secret the target's pods read. The chart's `mirrord-operator-user` role grants only the first; the other two come from your own roles. See [Preview environments](../managing-mirrord/sso.md#preview-environments) for the details.
+* **Permissions on what the preview copies.** From Operator 3.245.0, the user who creates a preview needs `get` and `proxy` on the target in the `targets` resource of the `operator.metalbear.co` group, `get` on the target workload, and `get` on every ConfigMap and Secret the target's pods read. The chart's `mirrord-operator-user` role grants only the first; the other two come from your own roles. With multi-cluster from Operator 3.248.0 and `operator.multiCluster.preview.creatorCheck` at `primary` on the Primary, the default, the first is checked on the Primary, and the other two only where a cluster checks the creator itself: a cluster that sets `creatorCheck` to `eachCluster` or runs an Operator older than 3.248.0 or a chart older than 3.248.0, and every cluster for a preview created before the Primary's upgrade, until the Primary records its check at a later update it sees, such as a spec edit. With a Primary set to `eachCluster`, every workload cluster checks all three, and the Primary checks them only for the pods it runs itself as the Default cluster. See [Preview environments](../managing-mirrord/sso.md#preview-environments) for the details.
 *   **Helm flag** — `operator.previewEnv` must be `true` in your Helm values. It defaults to `true`, but older chart versions default to `false`, so set it explicitly when installing one of those:
 
     ```yaml
@@ -124,7 +124,9 @@ later with operator Helm chart `3.205.0` or later. The operator serves the outpu
 one cannot answer the command.
 From operator `3.245.0`, on a multi-cluster Primary that is not the Default cluster (always the
 case with `managementOnly: true`, the chart default), `mirrord preview logs` needs `get` on
-`pods/log` in the target's namespace on every workload cluster that holds a copy of the preview;
+`pods/log` in the target's namespace on the Primary, or on every workload cluster that holds a copy
+of the preview when the Primary sets `operator.multiCluster.preview.creatorCheck` to `eachCluster`
+or runs operator `3.245.0` to `3.247.0`;
 without it, `mirrord preview start` prints no pod output when it gives up. See
 [Preview environments in the SSO guide](../managing-mirrord/sso.md#preview-environments).
 
@@ -720,6 +722,9 @@ even when your files supply a copy, so they need `get` on those too:
   in the target's template and in every running target pod.
 - A queue split that rewrites the target's env reads the ConfigMaps that env reads.
 - A queue split that fills a file your copy lacks reads the target's volume.
+
+In multi-cluster from Operator `3.248.0`, these reads are checked only where a cluster checks the creator itself, see
+[Access Control](../using-mirrord/multi-cluster.md#access-control).
 
 Running `mirrord preview start` again with the same key replaces the preview, built from the
 current files.
