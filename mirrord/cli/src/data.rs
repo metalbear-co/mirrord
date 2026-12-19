@@ -123,7 +123,7 @@ struct UpdateOptions {
 
 /// Creates the document's parent directory with `0700`, or restricts an existing one to it.
 #[cfg(unix)]
-fn create_owner_only_parent(path: &Path) -> io::Result<()> {
+pub(crate) fn create_owner_only_parent(path: &Path) -> io::Result<()> {
     let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -146,7 +146,7 @@ fn create_owner_only_parent(path: &Path) -> io::Result<()> {
 
 /// Creates the document's parent directory, and restricts it to the current user.
 #[cfg(windows)]
-fn create_owner_only_parent(path: &Path) -> io::Result<()> {
+pub(crate) fn create_owner_only_parent(path: &Path) -> io::Result<()> {
     let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

@@ -1,0 +1,9 @@
+{
+  "apiVersion": "client.authentication.k8s.io/v1",
+  "kind": "ExecCredential",
+  "status": {
+    "clientCertificateData": "-----BEGIN CERTIFICATE-----",
+    "clientKeyData": "-----BEGIN PRIVATE KEY-----",
+    "expirationTimestamp": "2099-01-01T00:00:00Z"
+  }
+}

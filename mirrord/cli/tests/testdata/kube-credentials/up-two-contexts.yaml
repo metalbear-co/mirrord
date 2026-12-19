@@ -1,0 +1,24 @@
+common:
+  telemetry: false
+  operator: false
+services:
+  # On the current context, `one`.
+  api:
+    target: none
+    config_patch:
+      startup_retry:
+        max_retries: 0
+      experimental:
+        share_kube_credentials: true
+    run:
+      command: [unused]
+  web:
+    target: none
+    config_patch:
+      startup_retry:
+        max_retries: 0
+      experimental:
+        share_kube_credentials: true
+      kube_context: two
+    run:
+      command: [unused]
