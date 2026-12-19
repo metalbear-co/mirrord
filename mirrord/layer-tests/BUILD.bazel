@@ -260,6 +260,7 @@ TESTS = {
             "outgoing_filter.json",
             "outgoing_filter_local.json",
             "outgoing_filter_remote_incomplete.json",
+            "outgoing_ignore_localhost.json",
         ],
     },
     "port_mapping": {

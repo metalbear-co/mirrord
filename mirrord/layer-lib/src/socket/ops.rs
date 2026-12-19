@@ -245,8 +245,19 @@ where
                     || (requested_address.is_emulated_socketpair()
                         && address.port() == ip_address.port());
 
-                (is_same_target && socket.protocol == user_socket_info.protocol)
-                    .then(|| SockAddr::from(address))
+                (is_same_target && socket.protocol == user_socket_info.protocol).then(|| {
+                    match address {
+                        // A dual-stack socket connects to an IPv4 listener through its
+                        // IPv4-mapped address; an IPv4 `sockaddr` fails on an IPv6 socket.
+                        SocketAddr::V4(listener) if user_socket_info.domain == AF_INET6 => {
+                            SockAddr::from(SocketAddr::new(
+                                listener.ip().to_ipv6_mapped().into(),
+                                listener.port(),
+                            ))
+                        }
+                        _ => SockAddr::from(address),
+                    }
+                })
             }
             SocketState::Bound { .. } | SocketState::Initialized | SocketState::Connected(_) => {
                 None
@@ -339,7 +350,8 @@ where
 
         // Handle localhost/unspecified addresses first -
         //  if applicable, connect locally without proxy
-        let ip = ip_address.ip();
+        // `to_canonical`: a dual-stack socket reaches `127.0.0.1` through `::ffff:127.0.0.1`.
+        let ip = ip_address.ip().to_canonical();
         if (ip.is_loopback() || ip.is_unspecified())
             && let Some(result) =
                 connect_to_local_address(&user_socket_info, ip_address, &mut call_connect_fn)?

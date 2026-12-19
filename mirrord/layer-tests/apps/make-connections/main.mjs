@@ -1,5 +1,6 @@
 /**
  * This application reads a comma-separated list of socket address from the `TO_HOSTS` environment variable.
+ * An IPv6 address goes in brackets, like `[::ffff:127.0.0.1]:80`.
  * 
  * Attempts to make a TCP connection to each of the addresses.
  * Should any connection attempt fail, it fails.
@@ -13,9 +14,9 @@ const TO_HOSTS = process.env.TO_HOSTS;
 let successful_connections = 0;
 
 function makeConnection(host) {
-    const chunks = host.split(":");
-    const port = parseInt(chunks[1]);
-    const addr = chunks[0];
+    const separator = host.lastIndexOf(":");
+    const port = parseInt(host.slice(separator + 1));
+    const addr = host.slice(0, separator).replace(/^\[(.*)\]$/, "$1");
 
     const socket = new Socket()
 

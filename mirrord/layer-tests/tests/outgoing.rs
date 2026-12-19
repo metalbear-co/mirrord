@@ -343,3 +343,36 @@ async fn outgoing_tcp_high_port() {
 
     test_process.wait_assert_success().await;
 }
+
+/// With `outgoing.ignore_localhost`, a dual-stack socket (Node's, like the JVM's) that connects
+/// to `127.0.0.1` through its IPv4-mapped address `::ffff:127.0.0.1` connects locally, and the
+/// agent never hears of it (<https://github.com/metalbear-co/mirrord/issues/5295>).
+#[rstest]
+#[tokio::test]
+async fn outgoing_tcp_ipv4_mapped_localhost_is_ignored(config_dir: &Path) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _conn = listener.accept().await;
+        std::future::pending::<()>().await;
+    });
+
+    let (mut test_process, mut intproxy) = Application::NodeMakeConnections
+        .start_process(
+            vec![("TO_HOSTS", &format!("[::ffff:127.0.0.1]:{port}"))],
+            Some(&config_dir.join("outgoing_ignore_localhost.json")),
+        )
+        .await;
+
+    // The app exits once it has connected, which closes its connection to the intproxy.
+    while let Some(message) = intproxy.try_recv().await {
+        if let ClientMessage::TcpOutgoing(
+            LayerTcpOutgoing::Connect(..) | LayerTcpOutgoing::ConnectV2(..),
+        ) = message
+        {
+            panic!("the connection to the local listener went to the agent: {message:?}");
+        }
+    }
+
+    test_process.wait_assert_success().await;
+}
