@@ -12,6 +12,7 @@ use chrono::Local;
 use mirrord_config::{MIRRORD_LAYER_CRASH_REPORTING, MIRRORD_LAYER_FULL_MEMORY_DUMP};
 
 pub mod crash;
+pub(crate) mod dbghelp;
 pub mod dialog;
 pub mod dump;
 pub(crate) mod handle;
