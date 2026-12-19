@@ -15,6 +15,19 @@ import type {
 import { emitUserBlocked, emitUserSucceeded } from './analytics'
 
 const HTTP_NOT_FOUND = 404
+const HTTP_UNAUTHORIZED = 401
+
+/**
+ * The mirrord ui server rejected the request's token. The server issues a new token every time it
+ * starts, so a tab kept open across a restart holds a token the running server no longer knows,
+ * and every request from that tab fails with this error until it is opened at the new address.
+ */
+export class UnauthorizedError extends Error {
+  constructor() {
+    super('mirrord ui rejected the access token of this tab')
+    this.name = 'UnauthorizedError'
+  }
+}
 
 let authToken: string | null = null
 
@@ -61,6 +74,7 @@ export const api = {
       credentials: 'include',
     })
     if (!r.ok) {
+      if (r.status === HTTP_UNAUTHORIZED) throw new UnauthorizedError()
       throw new Error(`Failed to fetch sessions: ${r.status} ${r.statusText}`)
     }
     const data = (await r.json()) as SessionInfo[]
