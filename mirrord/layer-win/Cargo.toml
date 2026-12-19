@@ -41,5 +41,8 @@ mirrord-utils-win.workspace = true
 minhook-detours-rs.workspace = true
 windows-strings.workspace = true
 
+[dev-dependencies]
+mirrord-runfiles.workspace = true
+
 [lints]
 workspace = true

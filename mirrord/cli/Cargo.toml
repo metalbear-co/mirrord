@@ -112,6 +112,8 @@ sha2.workspace = true
 mirrord-layer-lib.workspace = true
 mirrord-utils-win.workspace = true
 stork.workspace = true
+# The vendor-scan helper's version-resource reads (`winver`), which the layer never makes.
+winapi.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 nix.workspace = true
