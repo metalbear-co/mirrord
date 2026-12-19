@@ -26,6 +26,10 @@
 //! is what catches an external `TerminateProcess` (the EDR-kill hypothesis), where no handler ever
 //! runs and no dump is possible.
 //!
+//! A process the session itself ends is not reported, such as a pool worker its parent terminates.
+//! The layer in the process that calls `TerminateProcess` sets the target's ended event first (see
+//! [`TerminationMark`]), so the monitor knows who ended it.
+//!
 //! ## Layout
 //!
 //! This file is the shared protocol both sides agree on: the per-pid object names, the
@@ -43,7 +47,7 @@ use std::{
 mod channel;
 mod server;
 
-pub use channel::{MonitorChannel, register};
+pub use channel::{MonitorChannel, TerminationMark, register};
 pub use server::{MonitorConfig, serve};
 
 /// Reports a layer-startup problem of another process, on that process's behalf.
@@ -266,6 +270,12 @@ const DONE_EVENT_PREFIX: &str = "mirrord_crash_done_";
 /// runs the detach and sets it; an abrupt `TerminateProcess` or a crash does not. The monitor reads
 /// its state when the process dies. So the death verdict never has to guess from the exit code.
 const CLEAN_EVENT_PREFIX: &str = "mirrord_crash_clean_";
+/// Name prefix for the per-pid ended event. Another process of the session sets it just before it
+/// terminates this one; the monitor reads it when the process dies.
+///
+/// A terminated process runs no detach, so without this the monitor can't tell a parent ending
+/// its own worker from a kill by something outside the session.
+const ENDED_EVENT_PREFIX: &str = "mirrord_crash_ended_";
 /// Name prefix for the per-pid shared crash-info section.
 const INFO_SECTION_PREFIX: &str = "mirrord_crash_info_";
 
