@@ -44,8 +44,8 @@ pub use error::{Result, SessionsManagerClientError};
 pub use mirrord_sessions_manager_protocol::{
     AdmissionVerdict, AgentSelector, AppAddresses, AppPlatform, AppQueue, AppReplica, AwsBatchJob,
     EnvironmentAnswers, EnvironmentSnapshot, GateState, IntproxyIdentity, QueueDeclaration,
-    ReplicaAnswer, ReplicaId, ReplicaSnapshot, ReplicaState, SPLIT_QUEUES_ENV, ServiceScope,
-    SessionList, SessionOwner, SessionSummary, SplitClientMessage, SplitQueueKind,
+    QueueSettings, ReplicaAnswer, ReplicaId, ReplicaSnapshot, ReplicaState, SPLIT_QUEUES_ENV,
+    ServiceScope, SessionList, SessionOwner, SessionSummary, SplitClientMessage, SplitQueueKind,
     SplitQueueRequest, SplitRequest, SplitSessionAnswer, SplitSessionSnapshot, SplitStatus,
     TaskEnded, TaskMatch,
 };

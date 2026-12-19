@@ -204,6 +204,7 @@ pub(crate) async fn start<P: Progress>(
                 .map(queue_request)
                 .collect::<Result<_, _>>()
                 .map_err(ServerlessSplitError::Filter)?,
+            key: Some(config.key.as_str().to_owned()),
         },
         api_key_client,
     };

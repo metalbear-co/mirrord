@@ -32,9 +32,9 @@ pub use error::SessionsManagerProtocolError;
 pub use queue_splits::{
     ALL_QUEUES, AppAddresses, AppPlatform, AppQueue, AppReplica, EnvironmentAnswers,
     EnvironmentSnapshot, QUEUE_SPLITS_IDLE_TIMEOUT, QUEUE_SPLITS_PING_INTERVAL, QueueDeclaration,
-    ReplicaAnswer, ReplicaSnapshot, ReplicaState, SPLIT_QUEUES_ENV, SPLIT_SESSION_GRACE,
-    SplitClientMessage, SplitQueueKind, SplitQueueRequest, SplitRequest, SplitSessionAnswer,
-    SplitSessionSnapshot, SplitStatus, SplitWhen,
+    QueueSettings, ReplicaAnswer, ReplicaSnapshot, ReplicaState, SPLIT_QUEUES_ENV,
+    SPLIT_SESSION_GRACE, SplitClientMessage, SplitQueueKind, SplitQueueRequest, SplitRequest,
+    SplitSessionAnswer, SplitSessionSnapshot, SplitStatus, SplitWhen,
 };
 use serde::{Deserialize, Serialize};
 pub use sessions::{SessionList, SessionOwner, SessionSummary};

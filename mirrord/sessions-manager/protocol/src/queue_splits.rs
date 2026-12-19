@@ -28,7 +28,8 @@ use crate::ReplicaId;
 /// It is also the admin's consent to restart the service when a split starts and ends. Without it
 /// the application starts with no wait, and nothing restarts it. A queue with
 /// `"split":"always"` ([`SplitWhen::Always`]) is split without a session, so that an application
-/// reads the temporary queue from its start and a session waits for no restart.
+/// reads the temporary queue from its start and a session waits for no restart. The other keys a
+/// queue can have are those of [`QueueSettings`].
 pub const SPLIT_QUEUES_ENV: &str = "MIRRORD_REMOTE_SPLIT_QUEUES";
 
 /// How often the sessions-manager pings the peer of a queue splitting WebSocket.
@@ -101,6 +102,44 @@ pub struct QueueDeclaration {
     pub env: String,
     #[serde(default, skip_serializing_if = "SplitWhen::is_on_session")]
     pub split: SplitWhen,
+    #[serde(flatten)]
+    pub settings: QueueSettings,
+}
+
+/// What an admin can set for the split of a declared queue, each as a key of its own next to `id`.
+/// A queue without any of them is split as one was before they existed.
+///
+/// The agent beside the application reads them, so an agent that predates a key leaves it out, and
+/// the queue is split without it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueSettings {
+    /// The queue gets its messages from an SNS topic without raw message delivery, so the
+    /// attributes that a session's attribute filter looks at are in the body. A message that has
+    /// attributes of its own is matched by those alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sns: bool,
+    /// The queue gets S3 event notifications, so a session's jq filter can ask for the metadata
+    /// of the object, as `S3Metadata`. The resource manager then reads that object's metadata,
+    /// which its role has to allow.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub s3_event: bool,
+    /// Each message that goes to a session's queue gets the session's `key` as the message
+    /// attribute `mirrord-key`, unless it has one of that name, has ten attributes already, or
+    /// would then be larger than that queue takes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_key_attribute: bool,
+    /// Tags for the temporary queues, on top of those of the real queue, which they get too. A tag
+    /// set here wins over one of the same name there.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tags: BTreeMap<String, String>,
+    /// How the temporary queues are named, e.g. `mirrord{{FALLBACK}}{{RANDOM}}-{{ORIGINAL}}`:
+    /// `{{RANDOM}}` is ten random letters and has to be there, `{{FALLBACK}}` is `-main-` for the
+    /// queue the service reads and `-` for a session's, and `{{ORIGINAL}}` is the real queue's
+    /// name without `.fifo`, which ends the name of a FIFO queue's temporary queues either way.
+    /// Without it they are named `mirrord[-main]-<ten random letters>-<name>`. The role of
+    /// the resource manager has to cover the names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmp_name_template: Option<String>,
 }
 
 /// A declared queue with the address the service's own configuration gives it.
@@ -194,6 +233,10 @@ impl fmt::Debug for SplitQueueRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SplitRequest {
     pub queues: Vec<SplitQueueRequest>,
+    /// The `key` of the session's mirrord config, for the queues that are declared with
+    /// [`QueueSettings::session_key_attribute`]. A CLI that predates it sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// What a developer's session sends.
@@ -334,6 +377,56 @@ mod tests {
         );
     }
 
+    /// A declaration without the keys of [`QueueSettings`], as every one was before they existed,
+    /// has none set, and is sent as before. One with them carries them to the resource manager
+    /// inside the queue, and a session's key travels next to its queues.
+    #[test]
+    fn declaration_reads_the_settings_of_a_queue() {
+        let queues: Vec<QueueDeclaration> = serde_json::from_str(
+            r#"[{"id":"orders","kind":"SQS","env":"ORDERS_QUEUE_URL"},
+                {"id":"events","kind":"SQS","env":"EVENTS","sns":true,"s3_event":true,
+                 "session_key_attribute":true,"tags":{"team":"payments"},
+                 "tmp_name_template":"mirrord{{FALLBACK}}{{RANDOM}}-{{ORIGINAL}}"}]"#,
+        )
+        .unwrap();
+        let [plain, set] = <[QueueDeclaration; 2]>::try_from(queues).unwrap();
+        assert_eq!(plain.settings, QueueSettings::default());
+        assert_eq!(
+            serde_json::to_value(&plain).unwrap(),
+            json!({ "id": "orders", "kind": "SQS", "env": "ORDERS_QUEUE_URL" }),
+        );
+        let settings = QueueSettings {
+            sns: true,
+            s3_event: true,
+            session_key_attribute: true,
+            tags: [("team".to_owned(), "payments".to_owned())].into(),
+            tmp_name_template: Some("mirrord{{FALLBACK}}{{RANDOM}}-{{ORIGINAL}}".to_owned()),
+        };
+        assert_eq!(set.settings, settings);
+        let queue = AppQueue {
+            declaration: set,
+            address: "https://sqs/events".to_owned(),
+        };
+        let sent = serde_json::to_value(&queue).unwrap();
+        assert_eq!(sent.get("sns"), Some(&json!(true)));
+        assert_eq!(sent.get("tags"), Some(&json!({ "team": "payments" })));
+        assert_eq!(serde_json::from_value::<AppQueue>(sent).unwrap(), queue);
+
+        let request = SplitRequest {
+            queues: Vec::new(),
+            key: Some("anna".to_owned()),
+        };
+        let sent = serde_json::to_value(&request).unwrap();
+        assert_eq!(sent, json!({ "queues": [], "key": "anna" }));
+        assert_eq!(
+            serde_json::from_value::<SplitRequest>(json!({ "queues": [] })).unwrap(),
+            SplitRequest {
+                queues: Vec::new(),
+                key: None,
+            },
+        );
+    }
+
     /// The agent, the CLI, the sessions-manager and the resource manager are released on their own
     /// schedules, so the shapes they exchange can't change.
     #[test]
@@ -352,6 +445,7 @@ mod tests {
                         kind: SplitQueueKind::Sqs,
                         env: "ORDERS_QUEUE_URL".to_owned(),
                         split: SplitWhen::OnSession,
+                        settings: QueueSettings::default(),
                     },
                     address: "https://sqs/orders".to_owned(),
                 }],
@@ -387,6 +481,7 @@ mod tests {
                     message_filter: None,
                     jq_filter: Some(".x".to_owned()),
                 }],
+                key: None,
             }))
             .unwrap(),
             json!({
