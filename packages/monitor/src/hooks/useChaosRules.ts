@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api'
-import { emitUserBlocked } from '../analytics'
+import { emitUserBlocked, emitUserSucceeded } from '../analytics'
 import type {
   ChaosEffectKind,
   ChaosRule,
@@ -99,15 +99,49 @@ function fromServer(rule: ChaosRule): ClientChaosRule | null {
   }
 }
 
-export function useChaosRules(sessionId: string): UseChaosRules {
+interface Outage {
+  since: number
+  polls: number
+  error: unknown
+  reported: boolean
+}
+
+export function useChaosRules(
+  sessionId: string,
+  paneOpen: boolean,
+): UseChaosRules {
   const [rules, setRules] = useState<ClientChaosRule[]>([])
   const [loadError, setLoadError] = useState(false)
   // Poll results fetched before the latest mutation are stale — bumping this
   // sequence on every mutation lets an in-flight merge detect and drop itself.
   const mutationSeq = useRef(0)
-  const loadErrorRef = useRef(false)
   const rulesRef = useRef(rules)
   rulesRef.current = rules
+  // The poll runs for as long as the session is open, because the armed-rule badge outside
+  // the pane reads its hit counts. Only `ChaosPane` renders `loadError`, so a failure behind
+  // another tab reaches nobody: hold it until the pane opens, and drop it if the poll
+  // recovers first.
+  const outage = useRef<Outage | null>(null)
+  const paneOpenRef = useRef(paneOpen)
+  paneOpenRef.current = paneOpen
+
+  const reportOutage = useCallback(() => {
+    const current = outage.current
+    if (!current || current.reported || !paneOpenRef.current) return
+    current.reported = true
+    emitUserBlocked(
+      'chaos_rules_load_failed',
+      {
+        session_id: sessionId,
+        error:
+          current.error instanceof Error
+            ? current.error.message
+            : String(current.error),
+        failed_polls: current.polls,
+      },
+      current.error,
+    )
+  }, [sessionId])
 
   const flash = useCallback((key: string) => {
     setTimeout(() => {
@@ -123,20 +157,30 @@ export function useChaosRules(sessionId: string): UseChaosRules {
     try {
       serverRules = await api.listChaosRules(sessionId)
       setLoadError(false)
-      loadErrorRef.current = false
+      const ended = outage.current
+      outage.current = null
+      if (ended?.reported) {
+        emitUserSucceeded('chaos_rules_recovered', {
+          session_id: sessionId,
+          down_ms: Date.now() - ended.since,
+          failed_polls: ended.polls,
+        })
+      }
     } catch (err) {
       setLoadError(true)
-      if (!loadErrorRef.current) {
-        loadErrorRef.current = true
-        emitUserBlocked(
-          'chaos_rules_load_failed',
-          {
-            session_id: sessionId,
-            error: err instanceof Error ? err.message : String(err),
-          },
-          err,
-        )
+      const current = outage.current
+      if (current) {
+        current.polls++
+        current.error = err
+      } else {
+        outage.current = {
+          since: Date.now(),
+          polls: 1,
+          error: err,
+          reported: false,
+        }
       }
+      reportOutage()
       return
     }
     if (seq !== mutationSeq.current) return
@@ -182,16 +226,20 @@ export function useChaosRules(sessionId: string): UseChaosRules {
       }
       return next
     })
-  }, [sessionId])
+  }, [sessionId, reportOutage])
 
   useEffect(() => {
     setRules([])
     setLoadError(false)
-    loadErrorRef.current = false
+    outage.current = null
     void poll()
     const interval = setInterval(() => void poll(), POLL_INTERVAL_MS)
     return () => clearInterval(interval)
   }, [poll])
+
+  useEffect(() => {
+    if (paneOpen) reportOutage()
+  }, [paneOpen, reportOutage])
 
   const createRule = useCallback(
     async (fields: ChaosRuleFields) => {
