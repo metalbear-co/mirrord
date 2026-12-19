@@ -35,5 +35,7 @@ tracing.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 mirrord-command.workspace = true
+rstest.workspace = true
+tempfile.workspace = true
 # Oplocks, to hold an open of a file from a test.
 winapi.workspace = true

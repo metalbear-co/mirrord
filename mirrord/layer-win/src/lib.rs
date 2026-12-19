@@ -23,7 +23,7 @@ use minhook_detours_rs::guard::DetourGuard;
 use mirrord_config::util::read_resolved_config;
 use mirrord_layer_lib::{
     error::{LayerError, LayerResult},
-    logging::{init_console_logger, init_tracing_sinks},
+    logging::{ConsoleStart, init_tracing_sinks, start_console_logger},
     process::windows::{
         execution::debug::should_wait_for_debugger,
         injection::MIRRORD_INJECTION_METHOD_ENV,
@@ -126,6 +126,8 @@ pub(crate) fn panic_message(panic: &(dyn Any + Send)) -> &str {
 ///
 /// Any error leaves every hook disabled; see [`hooks::initialize_hooks`].
 fn initialize_layer_sync() -> Result<Option<ChildInitEvent>, Box<dyn Error>> {
+    // `dll_attach` installed the sinks already, before any wait for a debugger; this covers a
+    // caller that starts here.
     init_tracing_sinks();
 
     // Captured here whatever the log level, so the children get the method that loaded this
@@ -199,7 +201,9 @@ fn initialize_layer_sync() -> Result<Option<ChildInitEvent>, Box<dyn Error>> {
 /// * `ready` - the readiness event [`initialize_layer_sync`] claimed, when a parent waits.
 fn initialize_layer_async(ready: Option<ChildInitEvent>) -> LayerResult<()> {
     // Opens a socket, so it cannot run while `DllMain` holds the loader lock.
-    init_console_logger();
+    if start_console_logger() == ConsoleStart::StillConnecting {
+        tracing::debug!("mirrord-console is still connecting; its records wait in memory");
+    }
 
     #[cfg(debug_assertions)]
     fault_injection::panic_before_registration();
@@ -261,9 +265,8 @@ fn fail_startup(reason: &str) -> ! {
     // Tell the monitor this is an init failure before exiting; otherwise the exit runs
     // `DLL_PROCESS_DETACH`, signals a clean shutdown, and the failure is lost.
     diagnostics::signal_init_failure(reason);
-    // Nothing to flush: the layer's sinks are an unbuffered `File` and a raw `WriteFile` to the
-    // standard error handle. `std::io::stdout`/`stderr` would only take the reentrant lock this
-    // layer must never take.
+    // Nothing to flush: the layer's one sink is its log, written unbuffered.
+    // `std::io::stdout`/`stderr` would only take the reentrant lock this layer must never take.
     std::process::exit(EXIT_FAILURE);
 }
 
@@ -327,6 +330,10 @@ mod fault_injection {
 /// `STATUS_DLL_INIT_FAILED`, so the target would not start at all, and would hide the module from
 /// a load-library injector, which then cannot tell a failed layer from a failed load.
 fn dll_attach(_module: HINSTANCE, _reserved: LPVOID) -> BOOL {
+    // The layer log first, so the "waiting for a debugger" notice below has somewhere to go. A
+    // panic must not leave `DllMain`; the layer then runs on with whatever sink it got.
+    let _ = std::panic::catch_unwind(init_tracing_sinks);
+
     if should_wait_for_debugger() {
         wait_for_debug!();
     }
