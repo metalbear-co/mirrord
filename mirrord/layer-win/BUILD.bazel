@@ -16,6 +16,11 @@ crate.shared_library(
 )
 
 crate.unit_tests(
+    # `tests::stdio` scans these crates' sources for writes to the process's stdio.
+    data = glob(["src/**/*.rs"]) + [
+        "//mirrord/layer-lib:rust_srcs",
+        "//mirrord/utils-win:rust_srcs",
+    ],
     target_compatible_with = MSVC_ONLY,
 )
 

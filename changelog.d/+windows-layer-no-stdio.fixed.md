@@ -1,0 +1,1 @@
+On Windows, a program that reads a child's piped stderr only after starting it no longer waits 30 seconds for that child when `MIRRORD_LOG` is set: the layer writes its logs, notices and crash messages to its own log file and never to the program's stdout or stderr. Each process's log file is named after its session and launch, and is never overwritten.
