@@ -18,7 +18,7 @@ tags:
 
 To share a cluster, each developer marks their traffic with a header, and mirrord sends each session only the traffic that carries its value. Two features work this way:
 
-* [HTTP filters](../using-mirrord/incoming-traffic/filter-incoming-traffic.md) match a header on the requests that reach the target.
+* [HTTP filters](../using-mirrord/incoming-traffic/filter-incoming-traffic.md) match a header on the requests that reach the target. For Restate, they match the headers the client sent to the Restate ingress, which travel in the invocation's body ([Filtering Restate Invocations](../using-mirrord/incoming-traffic/filtering-restate-invocations.md)).
 * [Queue splitting](queue-splitting.md) filters match a header or attribute on the messages the target consumes.
 
 mirrord only sees the request or message that reaches the target. If another service created that request or message, the header is there only if that service copied it over. This is called header propagation, and it is up to your application, not mirrord.
