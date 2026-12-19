@@ -14,6 +14,7 @@ pub mod body;
 pub mod error;
 pub mod extract_requests;
 pub mod filter;
+pub mod restate;
 pub mod sender;
 pub mod share_link;
 

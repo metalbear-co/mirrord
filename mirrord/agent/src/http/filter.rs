@@ -300,6 +300,16 @@ impl HttpFilter {
         }
     }
 
+    /// Whether this filter matches on headers, so on the client headers that a Restate
+    /// invocation carries in its body too (see [`add_invocation_headers`]).
+    pub fn reads_headers(&self) -> bool {
+        match self {
+            HttpFilter::Composite { filters, .. } => filters.iter().any(HttpFilter::reads_headers),
+            HttpFilter::Header(_) | HttpFilter::HeaderJq { .. } => true,
+            HttpFilter::Path(_) | HttpFilter::Method(_) | HttpFilter::Body(_) => false,
+        }
+    }
+
     /// Whether a [`Self::matches`] can `await` and block its tokio
     /// task for a significant amount of time.
     pub fn is_async(&self) -> bool {
@@ -311,9 +321,21 @@ impl HttpFilter {
     }
 }
 
+/// Makes [`HttpFilter::Header`] and [`HttpFilter::HeaderJq`] match `headers` too, next to the
+/// request's own. `headers` are the client headers of a Restate invocation, read from its body
+/// (see [`super::restate`]), formatted `name: value`.
+pub fn add_invocation_headers(parts: &mut Parts, headers: Vec<String>) {
+    parts
+        .extensions
+        .get_or_insert_with(|| NormalizedHeaders::from_headers(&parts.headers))
+        .0
+        .extend(headers);
+}
+
 /// [`HeaderMap`] entries formatted like `k: v` (format expected by
-/// [`HttpFilter::Header`]). Computed and cached in [`Parts::extensions`] the first time
-/// [`HttpFilter::matches`] is called on [`Parts`].
+/// [`HttpFilter::Header`]), and the client headers of a Restate invocation
+/// ([`add_invocation_headers`]). Computed and cached in [`Parts::extensions`] the first time
+/// [`HttpFilter::matches`] or [`add_invocation_headers`] is called on [`Parts`].
 #[derive(Clone, Debug)]
 struct NormalizedHeaders(Vec<String>);
 
