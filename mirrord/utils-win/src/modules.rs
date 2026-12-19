@@ -508,6 +508,10 @@ pub static SECURITY_VENDORS: &[SecurityVendor] = &[
         name: "BeyondTrust / Avecto",
         needles: &["beyondtrust", "avecto", "defendpoint", "pghook"],
     },
+    SecurityVendor {
+        name: "Forcepoint",
+        needles: &["forcepoint", "websense", "qipcap"],
+    },
 ];
 
 /// A loaded module attributed to a known security vendor.
@@ -657,5 +661,32 @@ mod tests {
     #[test]
     fn match_vendor_no_hit() {
         assert_eq!(match_vendor("kernel32.dll", None), None);
+    }
+
+    /// Forcepoint's endpoint agent is recognized by the file name of the DLL it injects into
+    /// processes, with no company to go on.
+    #[test]
+    fn match_vendor_finds_forcepoint_by_its_injected_dll() {
+        assert_eq!(
+            match_vendor("QIPCAP64.dll", None),
+            Some("Forcepoint"),
+            "the 64-bit DLL the agent injects names its vendor"
+        );
+    }
+
+    /// Forcepoint is recognized by company under its current name and under Websense, its name
+    /// before the rename.
+    #[test]
+    fn match_vendor_finds_forcepoint_by_company_under_either_name() {
+        assert_eq!(
+            match_vendor("agent.dll", Some("Forcepoint LLC")),
+            Some("Forcepoint"),
+            "the current company name"
+        );
+        assert_eq!(
+            match_vendor("agent.dll", Some("Websense, Inc.")),
+            Some("Forcepoint"),
+            "the name before the rename"
+        );
     }
 }
