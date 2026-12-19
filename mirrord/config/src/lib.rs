@@ -811,7 +811,12 @@ impl LayerConfig {
     /// [`LayerConfig::decode`]. It resolves the config from scratch.
     pub fn resolve(context: &mut ConfigContext) -> Result<Self, ConfigError> {
         let mut config = if let Ok(path) = context.get_env(Self::FILE_PATH_ENV) {
-            LayerFileConfig::from_path(path, context)?.generate_config(context)?
+            LayerFileConfig::from_path(&path, context)
+                .map_err(|error| ConfigError::LoadFile {
+                    path: path.into(),
+                    error: error.into(),
+                })?
+                .generate_config(context)?
         } else {
             LayerFileConfig::default().generate_config(context)?
         };
@@ -2830,6 +2835,24 @@ mod tests {
             .empty_target_final(!ide);
         let config = LayerConfig::resolve(&mut context).unwrap();
         config.verify(&mut context).unwrap();
+    }
+
+    /// An IDE can pass a config file that mirrord can't see, and this message is all that its user
+    /// gets to find out which file and why.
+    #[test]
+    fn missing_config_file_error_has_path_and_reason() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("missing.json");
+        let mut context = ConfigContext::default()
+            .override_env(LayerConfig::FILE_PATH_ENV, &path)
+            .strict_env(true);
+
+        let message = LayerConfig::resolve(&mut context).unwrap_err().to_string();
+
+        // Unix and Windows both use code 2 for a file that doesn't exist.
+        let reason = std::io::Error::from_raw_os_error(2).to_string();
+        assert!(message.contains(path.to_str().unwrap()), "{message}");
+        assert!(message.contains(&reason), "{message}");
     }
 
     /// Related to issue #2936: https://github.com/metalbear-co/mirrord/issues/2936.

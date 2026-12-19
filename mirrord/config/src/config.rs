@@ -37,8 +37,21 @@ pub enum ConfigError {
         error: Box<dyn Error + Send + Sync>,
     },
 
+    /// The operator converts its [`FromFileError`]s into this with `?`, so it doesn't name the
+    /// file. [`ConfigError::LoadFile`] does.
     #[error("failed to read config from file: {0}")]
     FromFileError(#[from] FromFileError),
+
+    /// Names the file because the user may have picked one that mirrord can't see, such as a
+    /// `C:\` path when mirrord runs in WSL.
+    ///
+    /// The message already includes `error`, so `error` isn't the source. Otherwise a report that
+    /// prints the chain of sources, as `mirrord ui` does, would repeat the reason.
+    #[error("failed to read config from file `{}`: {error}", path.display())]
+    LoadFile {
+        path: PathBuf,
+        error: Box<FromFileError>,
+    },
 
     #[error("Invalid FS mode `{0}`!")]
     InvalidFsMode(String),
@@ -149,7 +162,8 @@ impl fmt::Display for FromFileError {
                 error
             }
             Self::Read(error) => {
-                f.write_str("failed to read the file")?;
+                // An error from the OS has no source, so the reason is only in its own message.
+                write!(f, "{error}")?;
                 error
             }
         };
