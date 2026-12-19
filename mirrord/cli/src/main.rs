@@ -386,6 +386,7 @@ mod profile;
 mod queue_splitting;
 mod queues;
 mod replay;
+mod serverless_split;
 mod session;
 mod subscribe;
 mod teams;

@@ -14,9 +14,10 @@ use hyper_util::{
     client::legacy::{Client as HyperClient, connect::HttpConnector},
     rt::{TokioExecutor, TokioIo},
 };
+use kube::client::UpgradeConnectionError;
 use mirrord_operator_websocket::{
     connection::OperatorConnection,
-    upgrade::{BoxError, UpgradeContract, connect_ws_direct},
+    upgrade::{BoxError, ConnectError, UpgradeContract, UpgradeFailure, connect_ws_direct},
 };
 use mirrord_protocol_io::ProtocolEndpoint;
 use mirrord_sessions_manager_protocol::{
@@ -108,7 +109,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Covers only the initial response; the event stream body stays open without a deadline.
 const RESPONSE_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Bound on the whole data-plane dial, from connecting through completing the WebSocket upgrade.
+/// Bound on a whole WebSocket dial, from connecting through completing the WebSocket upgrade.
 const WEBSOCKET_UPGRADE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Reaches a standalone sessions-manager over plain HTTP(S).
@@ -119,7 +120,7 @@ const WEBSOCKET_UPGRADE_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub struct DirectTransport {
     http: reqwest::Client,
-    /// Dials the data-plane WebSocket upgrades, which need the raw [`Upgraded`] connection that
+    /// Dials the WebSocket upgrades, which need the raw [`Upgraded`] connection that
     /// reqwest does not expose.
     websocket: HyperClient<HttpsConnector<HttpConnector>, Empty<Bytes>>,
     api: ControlPlaneApi,
@@ -228,19 +229,74 @@ impl DirectTransport {
 
         let url = assignment.data_plane_endpoint.resolve(base_url, scheme)?;
 
-        let started_at = Instant::now();
+        // The credentials are gathered inside the timeout: a provider may have to reach the
+        // network for them, and that wait belongs to the upgrade it is holding up.
         tokio::time::timeout(WEBSOCKET_UPGRADE_TIMEOUT, async {
-            // The credentials are gathered inside the timeout: a provider may have to reach the
-            // network for them, and that wait belongs to the upgrade it is holding up.
-            let mut request = Request::builder().uri(url.as_str()).body(Vec::new())?;
-            request
-                .headers_mut()
-                .extend(self.credentials.data_plane_headers().await?);
-            request.headers_mut().extend(authorization);
+            let mut headers = self.credentials.data_plane_headers().await?;
+            headers.extend(authorization);
+            let started_at = Instant::now();
+            let stream = self.upgrade(&url, headers).await?;
+            let elapsed = started_at.elapsed();
+            tracing::debug!(
+                ?url,
+                ?elapsed,
+                "WebSocket data-plane connection established"
+            );
+            Ok(stream)
+        })
+        .await
+        .map_err(|_| SessionsManagerClientError::WebSocketUpgradeTimeout)?
+    }
 
-            // The data-plane upgrade request never carries a body, so the (always-empty) `Vec<u8>`
-            // built above is simply dropped in favor of the client's own `Empty<Bytes>` body type.
-            let stream = connect_ws_direct(request, UpgradeContract::Direct, |request| async {
+    /// Dials a control-plane `endpoint` that is a WebSocket, with the same credentials as the
+    /// control plane's other requests.
+    pub(crate) async fn connect_control_websocket(
+        &self,
+        endpoint: ControlPlaneEndpoint<'_>,
+        query: Option<(&str, &str)>,
+    ) -> Result<WebSocketStream<TokioIo<Upgraded>>, SessionsManagerClientError> {
+        let mut url = self.api.endpoint(endpoint)?;
+        if let Some((name, value)) = query {
+            url.query_pairs_mut().append_pair(name, value);
+        }
+
+        tokio::time::timeout(WEBSOCKET_UPGRADE_TIMEOUT, async {
+            let headers = self.credentials.control_plane_headers().await?;
+            let sent_authorization = headers.contains_key(AUTHORIZATION);
+            let error = match self.upgrade(&url, headers).await {
+                Ok(stream) => return Ok(stream),
+                Err(error) => error,
+            };
+            let SessionsManagerClientError::WebSocketUpgrade(ConnectError::Upgrade(
+                UpgradeFailure::Upgrade(UpgradeConnectionError::ProtocolSwitch(status)),
+            )) = &error
+            else {
+                return Err(error);
+            };
+            self.check_refused(*status, sent_authorization)?;
+            Err(match *status {
+                // The scope was validated, so the route itself isn't there.
+                StatusCode::NOT_FOUND => SessionsManagerClientError::QueueSplitsNotServed,
+                status => SessionsManagerClientError::HttpStatus(status),
+            })
+        })
+        .await
+        .map_err(|_| SessionsManagerClientError::WebSocketUpgradeTimeout)?
+    }
+
+    /// Opens the WebSocket at `url`. The caller bounds the wait.
+    async fn upgrade(
+        &self,
+        url: &Url,
+        headers: HeaderMap,
+    ) -> Result<WebSocketStream<TokioIo<Upgraded>>, SessionsManagerClientError> {
+        let mut request = Request::builder().uri(url.as_str()).body(Vec::new())?;
+        request.headers_mut().extend(headers);
+
+        // The upgrade request never carries a body, so the (always-empty) `Vec<u8>` built above is
+        // simply dropped in favor of the client's own `Empty<Bytes>` body type.
+        Ok(
+            connect_ws_direct(request, UpgradeContract::Direct, |request| async {
                 let response = self
                     .websocket
                     .request(request.map(|_| Empty::<Bytes>::new()))
@@ -251,19 +307,8 @@ impl DirectTransport {
                         .boxed_unsync()
                 }))
             })
-            .await?;
-
-            let elapsed = started_at.elapsed();
-            tracing::debug!(
-                ?url,
-                ?elapsed,
-                "WebSocket data-plane connection established"
-            );
-
-            Ok::<_, SessionsManagerClientError>(stream)
-        })
-        .await
-        .map_err(|_| SessionsManagerClientError::WebSocketUpgradeTimeout)?
+            .await?,
+        )
     }
 }
 

@@ -5,13 +5,13 @@ use url::Url;
 
 #[derive(thiserror::Error, Debug)]
 pub enum SessionsManagerClientError {
-    #[error("WebSocket data plane upgrade error: {0}")]
+    #[error("WebSocket error: {0}")]
     WebSocket(#[from] Box<tokio_tungstenite::tungstenite::Error>),
     #[error("HTTP control plane request failed: {0}")]
     Http(#[from] reqwest::Error),
     #[error("failed to set up TLS for sessions-manager connections: {0}")]
     Tls(#[from] rustls::Error),
-    #[error("WebSocket data-plane upgrade failed: {0}")]
+    #[error("WebSocket upgrade failed: {0}")]
     WebSocketUpgrade(#[from] ConnectError),
     #[error("Kubernetes request to the operator-hosted sessions-manager failed: {0}")]
     Kube(Box<kube::Error>),
@@ -145,7 +145,7 @@ pub enum SessionsManagerClientError {
     Serialization(#[from] serde_json::Error),
     #[error("sessions-manager operation timed out")]
     OperationTimeout,
-    #[error("WebSocket data-plane upgrade timed out")]
+    #[error("WebSocket upgrade timed out")]
     WebSocketUpgradeTimeout,
     #[error("sessions-manager control-plane subscription was superseded")]
     Superseded,
@@ -153,6 +153,13 @@ pub enum SessionsManagerClientError {
     /// and no reconnect can reach it again.
     #[error("the serverless task this session is attached to is gone")]
     PinnedReplicaGone,
+    #[error(
+        "the sessions-manager at this URL doesn't serve queue splitting: it is an older version, \
+         or `sessions_manager.url` misses a part of its path"
+    )]
+    QueueSplitsNotServed,
+    #[error("the sessions-manager closed the queue splitting connection")]
+    QueueSplitsEnded,
     #[error("sessions-manager control-plane subscription is closed")]
     SubscriptionClosed,
     #[error("Missing required env var: {0}")]
@@ -170,7 +177,8 @@ pub enum SessionsManagerClientError {
 }
 
 impl SessionsManagerClientError {
-    pub(crate) fn is_retryable(&self) -> bool {
+    /// Whether the same request can succeed later without the user changing anything.
+    pub fn is_retryable(&self) -> bool {
         match self {
             Self::HttpStatus(status) | Self::TokenExchangeStatus(status) => {
                 is_retryable_status(*status)
@@ -184,6 +192,7 @@ impl SessionsManagerClientError {
             | Self::Http(_)
             | Self::SseEventStream(EventStreamError::Transport(_))
             | Self::SseStreamEnded(_)
+            | Self::QueueSplitsEnded
             | Self::OperationTimeout
             | Self::WebSocketUpgradeTimeout
             | Self::WebSocketUpgrade(_) => true,

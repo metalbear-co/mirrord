@@ -1,4 +1,9 @@
-use std::{collections::HashSet, ops::Not, time::Duration};
+use std::{
+    collections::HashSet,
+    ops::Not,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use chrono::{Local, Utc};
 use kube::Api;
@@ -141,6 +146,15 @@ pub(crate) fn serverless_scope(
             .clone()
             .unwrap_or_else(|| "default".to_owned()),
     })
+}
+
+/// Whether the session authenticates to a standalone sessions-manager with the environment's API
+/// key instead of the developer's login
+/// ([`SessionsManagerConnectInfo::api_key_client`]).
+pub(crate) fn api_key_client(
+    mirrord_for_ci: Option<&MirrordCi>,
+) -> Result<bool, SessionsManagerClientError> {
+    Ok(mirrord_for_ci.is_some() && CloudTokenCredentials::from_env()?.is_some())
 }
 
 /// Operations using Kubernetes credentials directly need a mirrord certificate only to
@@ -501,10 +515,18 @@ pub(crate) struct ConnectData {
 ///
 /// The session still starts, since a sessions-manager run for local development may not
 /// authenticate its callers.
-async fn warn_without_login_token<P: Progress>(
+///
+/// Warns once per run: a session with a queue split asks for it before the split, and again
+/// before its own connection.
+pub(crate) async fn warn_without_login_token<P: Progress>(
     progress: &P,
     endpoint: &SessionsManagerEndpoint,
 ) -> CliResult<()> {
+    static CHECKED: AtomicBool = AtomicBool::new(false);
+    if CHECKED.swap(true, Ordering::Relaxed) {
+        return Ok(());
+    }
+
     if !LoginTokenCredentials::sends_token_to(&endpoint.url) {
         progress.warning(&format!(
             "The sessions-manager at {} is reached over plain HTTP, so your mirrord login \
@@ -629,10 +651,8 @@ pub(crate) async fn create_and_connect<R: Reporter>(
                 // Read here, so that a malformed key fails the session before it connects.
                 // `mirrord_for_ci` is also set for a `mirrord port-forward` with
                 // `MIRRORD_CI_API_KEY`, which runs in CI as well and has no login either.
-                connect_info.api_key_client = mirrord_for_ci.is_some()
-                    && CloudTokenCredentials::from_env()
-                        .map_err(CliError::SessionsManagerConnect)?
-                        .is_some();
+                connect_info.api_key_client =
+                    api_key_client(mirrord_for_ci).map_err(CliError::SessionsManagerConnect)?;
                 if connect_info.api_key_client.not() {
                     warn_without_login_token(progress, &endpoint).await?;
                 }

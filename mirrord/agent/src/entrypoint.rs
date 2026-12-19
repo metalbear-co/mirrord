@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::HashMap,
     mem,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -33,7 +34,7 @@ use mirrord_protocol_io::{Agent, Connection};
 use mirrord_remote_layer_protocol::{APP_ARGV_ENV, APP_ARGV_ERROR_ENV, OWNER_IDLE_TIMEOUT};
 use mirrord_sessions_manager_client::{
     AgentClient, AssignedConnection, AwsBatchJob, DirectTransport, EndpointSource, GateState,
-    OperatorTransport, ReplicaId, ServiceScope, SessionsManagerClientError,
+    OperatorTransport, ReplicaId, SPLIT_QUEUES_ENV, ServiceScope, SessionsManagerClientError,
     SessionsManagerEndpoint,
 };
 use socket2::SockRef;
@@ -78,6 +79,7 @@ use crate::{
     },
     workload_companion::{
         Admission, AdmissionHandle, WorkloadCompanionIngress, application_argv, aws_batch_job,
+        queue_splits::{self, StartedWith},
         resolve_replica_id,
     },
 };
@@ -204,6 +206,9 @@ struct State {
     /// Set in a workload companion whose task waits for admission, so that its client
     /// connections can own and end a replaced task.
     admission: Option<AdmissionHandle>,
+    /// The queue addresses that a workload companion gave its application in place of those in
+    /// [`Self::env`].
+    queues_started_with: StartedWith,
 }
 
 impl State {
@@ -322,7 +327,20 @@ impl State {
             target_root,
             share_links: Default::default(),
             admission: None,
+            queues_started_with: Default::default(),
         })
+    }
+
+    /// The target's environment, as its application was started with it.
+    fn target_env(&self) -> Cow<'_, HashMap<String, String>> {
+        match self.queues_started_with.get() {
+            Some(addresses) if !addresses.is_empty() => {
+                let mut env = HashMap::clone(&self.env);
+                env.extend(addresses.clone());
+                Cow::Owned(env)
+            }
+            _ => Cow::Borrowed(&self.env),
+        }
     }
 
     /// Return the process ID of the target container if there is one.
@@ -749,8 +767,11 @@ impl ClientConnectionHandler {
                     self.id, env_vars_filter, env_vars_select
                 );
 
-                let env_vars_result =
-                    env::select_env_vars(&self.state.env, env_vars_filter, env_vars_select);
+                let env_vars_result = env::select_env_vars(
+                    &self.state.target_env(),
+                    env_vars_filter,
+                    env_vars_select,
+                );
 
                 self.respond(DaemonMessage::GetEnvVarsResponse(env_vars_result))
                     .await?
@@ -1322,9 +1343,19 @@ fn select_sessions_manager(
     }
 }
 
-/// Registers the workload companion with the sessions-manager [`select_sessions_manager`] picks
-/// from [`envs::OPERATOR_API_URL`] and [`envs::SESSIONS_MANAGER_URL`], and logs which one and
-/// why, so the workload's output shows where it connects.
+/// What [`select_sessions_manager`] picks from [`envs::OPERATOR_API_URL`] and
+/// [`envs::SESSIONS_MANAGER_URL`].
+fn sessions_manager_from_env() -> AgentResult<SessionsManagerSelection> {
+    let [operator_api_url, sessions_manager_url] =
+        [&envs::OPERATOR_API_URL, &envs::SESSIONS_MANAGER_URL].map(|env| {
+            env.try_from_env()
+                .expect("String environment variables are infallible")
+        });
+    select_sessions_manager(operator_api_url, sessions_manager_url)
+}
+
+/// Registers the workload companion with the sessions-manager that [`sessions_manager_from_env`]
+/// picks, and logs which one and why, so the workload's output shows where it connects.
 ///
 /// The operator is reached through the EKS API server, authenticated as the companion's AWS
 /// identity. The caller must poll the token-refresh future alongside the companion loop so a
@@ -1349,10 +1380,7 @@ async fn start_control_plane(
     let required =
         |env: &CheckedEnv<String>| optional(env).ok_or(AgentError::MissingOperatorConfig(env.name));
 
-    let api_url = match select_sessions_manager(
-        optional(&envs::OPERATOR_API_URL),
-        optional(&envs::SESSIONS_MANAGER_URL),
-    )? {
+    let api_url = match sessions_manager_from_env()? {
         SessionsManagerSelection::Operator { api_url } => {
             info!(
                 %api_url,
@@ -1485,21 +1513,41 @@ async fn start_agent_workload_companion(args: Args) -> AgentResult<()> {
     // Connected right before registering, since the deadline for a verdict runs from here.
     let admission = Admission::connect().await;
     state.admission = admission.as_ref().map(Admission::handle);
+    let scope = ServiceScope {
+        environment,
+        service,
+    };
+    let replica_id = ReplicaId::from(replica_id);
+
+    let mut join_set: JoinSet<()> = JoinSet::new();
+    // Before registering, since the application waits for its queue addresses.
+    if let Some(declaration) =
+        std::env::var_os(SPLIT_QUEUES_ENV).filter(|declaration| !declaration.is_empty())
+    {
+        let transport = match sessions_manager_from_env()? {
+            SessionsManagerSelection::Standalone(endpoint) => {
+                Some(DirectTransport::from_env(endpoint)?)
+            }
+            SessionsManagerSelection::Operator { .. } => None,
+        };
+        let (scope, replica_id) = (scope.clone(), replica_id.clone());
+        let started_with = state.queues_started_with.clone();
+        join_set.spawn(async move {
+            queue_splits::run(scope, replica_id, &declaration, transport, started_with).await
+        });
+    }
+
     let (mut control_plane, mut token_refresh) = select! {
         _ = cancellation_token.cancelled() => return Ok(()),
         result = start_control_plane(
-            ServiceScope {
-                environment,
-                service,
-            },
-            replica_id.into(),
+            scope,
+            replica_id,
             aws_batch,
             admission.as_ref().map(|_| GateState::Pending),
             cancellation_token.clone(),
         ) => result?,
     };
 
-    let mut join_set: JoinSet<()> = JoinSet::new();
     if let Some(admission) = admission
         && let Some(gate) = control_plane.take_gate()
     {

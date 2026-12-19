@@ -32,6 +32,18 @@ pub(crate) enum ControlPlaneEndpoint<'a> {
     },
     /// The live sessions of the caller's organization.
     Sessions,
+    /// The queue splitting WebSocket of an agent.
+    AppQueues {
+        scope: &'a ServiceScope,
+    },
+    /// The queue splitting WebSocket of a developer's session.
+    SplitSessions {
+        scope: &'a ServiceScope,
+    },
+    /// The queue splitting WebSocket of the resource manager of an environment.
+    ResourceManager {
+        environment: &'a str,
+    },
 }
 
 impl ControlPlaneApi {
@@ -58,11 +70,19 @@ impl ControlPlaneApi {
             segments.pop_if_empty();
             segments.push(self.version.path_segment());
 
+            let mut in_service = |scope: &ServiceScope, name| {
+                let environment = slug::slugify(&scope.environment);
+                let service = slug::slugify(&scope.service);
+                segments.extend(["env", &environment, "service", &service, name]);
+            };
             match endpoint {
-                ControlPlaneEndpoint::Assignments { scope } => {
-                    let environment = slug::slugify(&scope.environment);
-                    let service = slug::slugify(&scope.service);
-                    segments.extend(["env", &environment, "service", &service, "assignments"]);
+                ControlPlaneEndpoint::Assignments { scope } => in_service(scope, "assignments"),
+                ControlPlaneEndpoint::AppQueues { scope } => in_service(scope, "app-queues"),
+                ControlPlaneEndpoint::SplitSessions { scope } => {
+                    in_service(scope, "split-sessions");
+                }
+                ControlPlaneEndpoint::ResourceManager { environment } => {
+                    segments.extend(["env", &slug::slugify(environment), "resource-manager"]);
                 }
                 ControlPlaneEndpoint::Sessions => {
                     segments.push("sessions");

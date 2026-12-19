@@ -1231,7 +1231,8 @@ impl ServiceConfig {
             cfg.feature.network.incoming.mode = IncomingMode::default();
         }
 
-        // `incoming: replace` splits no queues, and serverless sessions can't split any.
+        // `incoming: replace` splits no queues, and `mirrord up` splits none of a serverless
+        // service.
         let splits_queues = matches!(mode.incoming(), ServiceMode::Split | ServiceMode::Mirror)
             && patch_sets_split_queues.not()
             && matches!(
@@ -1424,6 +1425,20 @@ impl ServiceConfig {
     }
 }
 
+/// Refuses a `config_patch` that splits queues for a serverless target, given the config it was
+/// merged into. `mirrord exec` can split them, but `mirrord up` can't tell yet which queue each of
+/// its services should read, so nothing but a patch sets them here.
+fn verify_serverless_patch(config: &LayerConfig) -> Result<(), ConfigError> {
+    if matches!(config.target.path, Some(Target::Serverless(_)))
+        && config.feature.split_queues.is_set()
+    {
+        return Err(ConfigError::Conflict(
+            "`feature.split_queues` is not supported with serverless targets.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Error produced when a service's `config_patch` cannot produce a valid mirrord config.
 #[derive(Debug, Error, Diagnostic)]
 #[error("invalid `config_patch` for service `{service}`: {source}")]
@@ -1506,6 +1521,8 @@ fn apply_config_patch(
     let mut config = file_config.generate_config(&mut context)?;
     config.key = key.clone();
 
+    // First, since the general checks may ask for a fix to a split that is refused either way.
+    verify_serverless_patch(&config)?;
     config.verify(&mut context)?;
 
     Ok(config)
