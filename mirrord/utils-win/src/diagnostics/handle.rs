@@ -12,6 +12,10 @@ use winapi::{
     },
     um::{handleapi::CloseHandle, memoryapi::UnmapViewOfFile, wingdi::DeleteObject},
 };
+use windows_sys::{
+    Wdk::Foundation::{NtQueryObject, ObjectBasicInformation},
+    Win32::System::WindowsProgramming::PUBLIC_OBJECT_BASIC_INFORMATION,
+};
 
 /// A Windows resource owned for the lifetime of the value, freed on drop.
 ///
@@ -69,6 +73,31 @@ impl OwnedHandle {
             Self::Kernel(handle) | Self::Gdi(handle) => *handle,
             Self::View(view) => *view,
         }
+    }
+
+    /// The access mask a kernel handle was actually granted.
+    ///
+    /// It can differ from what was asked: Windows adds rights of its own, and a security product
+    /// can strip some from a handle to another process while still letting the open succeed.
+    ///
+    /// # Returns
+    ///
+    /// The mask, or `None` for a resource that is not a kernel handle, or when the query fails.
+    pub(crate) fn granted_access(&self) -> Option<u32> {
+        let Self::Kernel(handle) = self else {
+            return None;
+        };
+        let mut information: PUBLIC_OBJECT_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        let status = unsafe {
+            NtQueryObject(
+                *handle as _,
+                ObjectBasicInformation,
+                (&raw mut information).cast(),
+                std::mem::size_of::<PUBLIC_OBJECT_BASIC_INFORMATION>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        (status >= 0).then_some(information.GrantedAccess)
     }
 }
 

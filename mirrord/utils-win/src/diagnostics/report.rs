@@ -41,6 +41,8 @@ use winapi::shared::{
 };
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
+use super::crash::REGISTERS_HEADER;
+
 /// Where to file a bug report.
 const GITHUB_NEW_ISSUE_URL: &str = "https://github.com/metalbear-co/mirrord/issues/new/choose";
 /// Where to reach the team directly.
@@ -164,7 +166,7 @@ impl SessionLog {
 /// How the focused process ended.
 #[derive(Debug, Clone)]
 pub enum Outcome {
-    /// A handled crash. A dump was produced.
+    /// A handled crash. A dump was attempted; [`CrashReport::dump`] says how it went.
     Crashed,
     /// The process died with no handler firing. No dump is possible.
     Terminated {
@@ -211,8 +213,8 @@ pub struct CrashReport<'a> {
     pub nodes: &'a [ProcessNode],
     /// The root CLI process id.
     pub root_pid: u32,
-    /// The minidump path, when one was produced.
-    pub dump: Option<&'a Path>,
+    /// The minidump: written, failed, or not taken at all.
+    pub dump: Dump<'a>,
     /// The text crash record path, when one exists.
     pub record: Option<&'a Path>,
     /// The exact session log files to bundle, gathered from the registrations.
@@ -223,6 +225,20 @@ pub struct CrashReport<'a> {
     pub mirrord_version: &'a str,
     /// The shared incident stem all of this incident's artifact file names are built from.
     pub stem: &'a str,
+}
+
+/// What became of an incident's minidump.
+#[derive(Debug, Clone, Copy)]
+pub enum Dump<'a> {
+    /// None was attempted: no crash was signalled, so there was no fault to dump.
+    NotTaken,
+    /// Written to this path.
+    Written(&'a Path),
+    /// Attempted, and failed for this reason. No file is left for it.
+    Failed {
+        /// Why, with the error code and the access the monitor's handle had.
+        reason: &'a str,
+    },
 }
 
 /// One reported incident in a session, accumulated by the monitor so the session archive can be
@@ -384,18 +400,30 @@ fn dialog_subtitle(report: &CrashReport) -> String {
     subtitle
 }
 
-/// Builds the dialog's scrollable body: the friendly report first, then the full technical crash
-/// record (code, address, faulting module, stack) as an appendix at the bottom for whoever digs in.
+/// Builds the dialog's scrollable body: the friendly report first, then the technical crash record
+/// (code, address, faulting module, stack) as an appendix at the bottom for whoever digs in.
+///
+/// The record's register block stays in the file and the bundle only. People paste the dialog in
+/// public, and a register can hold application data, or a pointer to it. See #5492.
 fn dialog_body(report: &CrashReport, report_text: &str) -> String {
     let mut body = String::from(report_text);
     if let Some(record) = report.record
         && let Ok(text) = std::fs::read_to_string(record)
     {
         body.push('\n');
-        body.push_str(text.trim_end());
+        body.push_str(without_registers(&text).trim_end());
         body.push('\n');
     }
     body
+}
+
+/// A crash record without its register block, which is its last part.
+fn without_registers(record: &str) -> &str {
+    let header = format!("\n{REGISTERS_HEADER}");
+    record
+        .find(&header)
+        .and_then(|start| record.get(..start))
+        .unwrap_or(record)
 }
 
 /// Builds the ancestry tree, drawn with box characters like the `tree` command.
@@ -636,6 +664,9 @@ fn report_text(report: &CrashReport) -> String {
                 "A process running under mirrord crashed: {} (pid {}).",
                 report.focus_name, report.focus_pid,
             );
+            if let Dump::Failed { reason } = report.dump {
+                let _ = writeln!(out, "dump failed: {reason}");
+            }
         }
         Outcome::InitFailed { reason } => {
             let _ = writeln!(
@@ -1079,7 +1110,7 @@ mod tests {
             outcome,
             nodes,
             root_pid,
-            dump: None,
+            dump: Dump::NotTaken,
             record: None,
             logs: &[],
             modules: None,
@@ -1250,6 +1281,53 @@ mod tests {
     fn format_tree_survives_a_cycle() {
         let nodes = [node(20, 30, "a.exe"), node(30, 20, "b.exe")];
         let _ = format_tree(&report(Outcome::Crashed, &nodes, 10, "a.exe", 10));
+    }
+
+    /// A null-call crash record, registers included, as the crash handler writes it.
+    const NULL_CALL_RECORD: &str = include_str!("testdata/null-call.record.txt");
+
+    /// The dialog is what people paste in public, so it shows the record's stack but not its
+    /// registers, which can hold application data. The file keeps them.
+    #[test]
+    fn the_dialog_shows_the_record_without_its_registers() {
+        // The dialog reads the record from its file, as the crash handler wrote it.
+        let record = std::env::temp_dir().join(format!(
+            "mirrord-dialog-record-{}.record.txt",
+            std::process::id()
+        ));
+        std::fs::write(&record, NULL_CALL_RECORD).expect("write the record");
+        let nodes = [node(10, 0, "crasher.exe")];
+        let mut with_record = report(Outcome::Crashed, &nodes, 50, "crasher.exe", 10);
+        with_record.record = Some(record.as_path());
+
+        let body = dialog_body(&with_record, "the report");
+
+        assert!(
+            body.contains("crasher.exe+0x351a"),
+            "the stack is shown: {body}"
+        );
+        assert!(!body.contains(REGISTERS_HEADER), "{body}");
+        assert!(!body.contains("rdx="), "no register value: {body}");
+        let file = std::fs::read_to_string(&record).expect("the record file");
+        let _ = std::fs::remove_file(&record);
+        assert!(file.contains("rdx="), "the file keeps the registers");
+    }
+
+    /// A failed dump used to leave an empty file and say nothing, so the report has to say why.
+    #[test]
+    fn a_failed_dump_is_named_in_the_report() {
+        let nodes = [node(10, 0, "crasher.exe")];
+        let mut failed = report(Outcome::Crashed, &nodes, 50, "crasher.exe", 10);
+        failed.dump = Dump::Failed {
+            reason: "MiniDumpWriteDump failed with 0x80070005",
+        };
+
+        let text = report_text(&failed);
+
+        assert!(
+            text.contains("dump failed: MiniDumpWriteDump failed with 0x80070005"),
+            "{text}"
+        );
     }
 
     #[test]
