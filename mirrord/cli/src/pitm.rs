@@ -45,6 +45,7 @@ use mirrord_layer_lib::process::windows::{
     injection::{InjectionMethod, MIRRORD_INJECTION_METHOD_ENV},
 };
 use mirrord_progress::NullProgress;
+use mirrord_utils_win::layer_log::prune_unsessioned;
 use serde::Deserialize;
 
 use crate::{CliResult, config::PitmArgs, error::CliError, extract::extract_library};
@@ -142,6 +143,8 @@ pub(crate) fn pitm_command(args: PitmArgs) -> CliResult<()> {
     // A build-specific file name prevents a newer CLI from reusing a stale layer left by an
     // older `pitm` invocation.
     let lib_path = extract_library(None, &NullProgress, true)?;
+    // No session cleans the unsessioned folder, where processes outside any session log.
+    prune_unsessioned();
     let child = child_environment(
         WindowsEnv::inherited(),
         child_env,
