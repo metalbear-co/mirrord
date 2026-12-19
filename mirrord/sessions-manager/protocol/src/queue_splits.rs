@@ -26,7 +26,9 @@ use crate::ReplicaId;
 /// `[{"id":"orders","kind":"SQS","env":"ORDERS_QUEUE_URL"}]`.
 ///
 /// It is also the admin's consent to restart the service when a split starts and ends. Without it
-/// the application starts with no wait, and nothing restarts it.
+/// the application starts with no wait, and nothing restarts it. A queue with
+/// `"split":"always"` ([`SplitWhen::Always`]) is split without a session, so that an application
+/// reads the temporary queue from its start and a session waits for no restart.
 pub const SPLIT_QUEUES_ENV: &str = "MIRRORD_REMOTE_SPLIT_QUEUES";
 
 /// How often the sessions-manager pings the peer of a queue splitting WebSocket.
@@ -64,6 +66,31 @@ impl fmt::Display for SplitQueueKind {
     }
 }
 
+/// When the service reads a temporary queue in the place of a declared one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitWhen {
+    /// From a developer's first session until some time after the last one. The service is
+    /// restarted when that starts and when it ends, and outside that time it reads its own queue.
+    #[default]
+    OnSession,
+    /// From the first connected replica that declares the queue so, with or without a session,
+    /// until the replicas declare it in another way or none of them reads the temporary queue. An
+    /// application that starts in that time reads the temporary queue, so a session waits for no
+    /// restart, and every message that the service gets from the queue passes through the
+    /// splitter. One that got no answer in time starts on its own queue, and is restarted.
+    Always,
+    /// A value this build doesn't know. Such a queue is split on a session.
+    #[serde(other)]
+    Unknown,
+}
+
+impl SplitWhen {
+    fn is_on_session(&self) -> bool {
+        *self == Self::OnSession
+    }
+}
+
 /// One queue of [`SPLIT_QUEUES_ENV`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueDeclaration {
@@ -72,6 +99,8 @@ pub struct QueueDeclaration {
     pub kind: SplitQueueKind,
     /// The environment variable the application reads the queue's address from.
     pub env: String,
+    #[serde(default, skip_serializing_if = "SplitWhen::is_on_session")]
+    pub split: SplitWhen,
 }
 
 /// A declared queue with the address the service's own configuration gives it.
@@ -278,6 +307,33 @@ mod tests {
         );
     }
 
+    /// A declaration without `split`, as every one was before the key existed, is split when a
+    /// session asks. A value added later must not make the agent drop the queue.
+    #[test]
+    fn declaration_reads_when_to_split() {
+        let queues: Vec<QueueDeclaration> = serde_json::from_str(
+            r#"[{"id":"orders","kind":"SQS","env":"ORDERS_QUEUE_URL"},
+                {"id":"invoices","kind":"SQS","env":"INVOICES","split":"always"},
+                {"id":"refunds","kind":"SQS","env":"REFUNDS","split":"on_session"},
+                {"id":"events","kind":"SQS","env":"EVENTS","split":"sometimes"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            queues.iter().map(|queue| queue.split).collect::<Vec<_>>(),
+            [
+                SplitWhen::OnSession,
+                SplitWhen::Always,
+                SplitWhen::OnSession,
+                SplitWhen::Unknown
+            ],
+        );
+        // What the first one is sent as, to a peer that doesn't know the key.
+        assert_eq!(
+            serde_json::to_value(queues.first()).unwrap(),
+            json!({"id": "orders", "kind": "SQS", "env": "ORDERS_QUEUE_URL"}),
+        );
+    }
+
     /// The agent, the CLI, the sessions-manager and the resource manager are released on their own
     /// schedules, so the shapes they exchange can't change.
     #[test]
@@ -295,6 +351,7 @@ mod tests {
                         id: "orders".to_owned(),
                         kind: SplitQueueKind::Sqs,
                         env: "ORDERS_QUEUE_URL".to_owned(),
+                        split: SplitWhen::OnSession,
                     },
                     address: "https://sqs/orders".to_owned(),
                 }],
