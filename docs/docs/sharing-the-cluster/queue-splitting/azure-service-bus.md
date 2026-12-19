@@ -53,7 +53,7 @@ Before the split publishes its first copy, the operator adds `AND mirrord_route 
 When the split ends, the operator puts each rule it narrowed back, with its name and action unchanged: as it found it, or as the rule's owner last wrote it while the split ran. A rule its owner changed after the operator narrowed it keeps the owner's change. The operator saves the rules in a `MirrordClusterExternalResource` first, so they come back after an operator restart too.
 
 {% hint style="warning" %}
-One case keeps a rule narrowed: two splits share the topic, the rule's owner rewrites it, and the split that narrows the new version ends within one check interval (a minute by default). The other split then saves the narrowed form, so the rule stays narrowed after it ends. Set the rule back by hand.
+One case keeps a rule narrowed: two splits share the topic, the rule's owner rewrites it, and the split that narrows the new version ends before the other split's next check. The other split then saves the narrowed form, so the rule stays narrowed after it ends. Set the rule back by hand.
 {% endhint %}
 
 #### How each rule changes
@@ -116,9 +116,9 @@ A rewritten number rule would start sending that service messages it never got b
 
 #### When copies still get through
 
-* An application that writes its subscription's rules again while the split runs, often when it starts, gets the copies until the operator's next check, a minute by default. The operator then narrows the new rules, and puts back the application's version when the split ends.
-* A subscription created while the split runs gets the copies until the next session joins the split, or until the operator restarts.
-* Two deployed applications can split the same topic. When one split ends, its subscription gets the other split's copies: until the other split's next check if it started first, else until its next session joins.
+* An application that writes its subscription's rules again while the split runs, often when it starts, gets the copies until the operator's next check, a minute by default. The operator then narrows the new rules, and puts back the application's version when the split ends. A check can come later than that, see [Settings](#settings).
+* A subscription created while the split runs gets the copies until the next session joins the split and its narrowing gets a turn, or until the operator restarts.
+* Two deployed applications can split the same topic. When one split ends, its subscription gets the other split's copies: until the other split's next check if it started first, else until its next session joins, which can both come later (see [Settings](#settings)).
 
 #### Settings
 
@@ -127,7 +127,11 @@ A rewritten number rule would start sending that service messages it never got b
 | `operator.azureServiceBus.filterOtherSubscriptions` | `true` | `false` leaves the other subscriptions as they are, so they get the split's copies too |
 | `operator.azureServiceBus.filterCheckIntervalSeconds` | `60` | how often, from 10 to 3600 seconds, the operator reads the narrowed rules again |
 
-Service Bus gives no notice when a rule changes, so the check interval is about the longest a rewritten rule lets copies through. A rewritten rule set over 64 KiB isn't narrowed again. Each check is one request per narrowed subscription, more when it holds over 100 rules.
+Service Bus gives no notice when a rule changes, so a rewritten rule lets copies through until the next check. A rewritten rule set too large for the operator's 64 KiB cleanup record isn't narrowed again. Each check reads each narrowed subscription once, with one more request per 100 rules.
+
+From mirrord operator `3.248.0`, a check can come later than the interval. The checks of all splits on one Service Bus namespace take turns: each operator checks at most 16 subscriptions of a namespace at a time. The narrowing of a subscription created during a split and the putting back of rules when a split ends take the same turns.
+
+When Service Bus answers a management request with `429` or `503`, the operator holds these requests to that namespace for the wait the answer asks for. That wait is at most 10 seconds, and 10 seconds when the answer names none. The requests that waited then go one at a time. It logs `Service Bus answered a management request as busy` once per such wait. With many narrowed subscriptions, or on a busy namespace, a rewritten rule can let copies through for longer than `filterCheckIntervalSeconds`.
 
 #### Leaving the copies out by hand
 
@@ -412,7 +416,7 @@ Options for a single queue live in a `MirrordPropertyList` referenced by the que
 
 * `max_concurrent_sessions` - for a queue that requires sessions, how many of its sessions the operator forwards at once, each on a connection of its own, plus up to as many for sending. An integer from `1` to `100`; defaults to `8`. A larger value is capped at `100`, and an invalid one is ignored, with a warning in the operator logs. The operator reads it only for queues that require sessions. Requires mirrord operator `3.241.0` or later.
 
-  The operator holds each session until it goes quiet: it releases the session once a receive comes back without a message after waiting for one (at most 5 seconds), when receiving from it or renewing its lock fails, or when no splitting session needs the queue anymore. There is no maximum time it holds a busy session, so with more sessions receiving messages without pause than `max_concurrent_sessions`, the others wait until one goes quiet. Raise `max_concurrent_sessions` if that happens.
+  The operator holds each session until it goes quiet: it releases the session once a receive comes back without a message after waiting for one (at most 5 seconds), when receiving from it or renewing its lock fails, or when no splitting session needs the queue anymore. From mirrord operator `3.248.0` it also releases a session that Service Bus stops answering for: when a receive, or the forwarding of a received message, gets no answer within 5 minutes, or a renewal of the session's lock gets none within half the lock's duration (5 minutes at most). There is no maximum time it holds a busy session, so with more sessions receiving messages without pause than `max_concurrent_sessions`, the others wait until one goes quiet. Raise `max_concurrent_sessions` if that happens.
 
 ```yaml
 apiVersion: mirrord.metalbear.co/v1
@@ -489,17 +493,19 @@ spec:
 
 #### Drain timeout
 
-After all splitting sessions end, the operator will wait for the fallback subscription to drain before deleting temporary resources. In the queue model, scheduled messages hold the drain until they are due and the workload consumes them. Deferred messages don't, because the workload may never retrieve them, except in a queue or subscription that requires sessions (mirrord operator `3.241.0` or later), where they hold the drain like any other message: a deferred message the workload never retrieves then holds it until the message expires or is removed, so set `drainTimeout` for such a queue or subscription. The operator checks such a queue or subscription by its message counts. If it can't read them for 10 minutes, it stops waiting, logs a warning, and tears the split down: a temporary queue is deleted with any messages left in it, while the deployed application's own subscription is kept with its messages. The Service Bus emulator reports no message counts: there, the drain of such a queue always takes 10 minutes, or `drainTimeout` if shorter. Two settings control how long it waits:
+After all splitting sessions end, the operator will wait for the fallback subscription to drain before deleting temporary resources. In the queue model, scheduled messages hold the drain until they are due and the workload consumes them. Deferred messages don't, because the workload may never retrieve them, except in a queue or subscription that requires sessions (mirrord operator `3.241.0` or later), where they hold the drain like any other message: a deferred message the workload never retrieves then holds it until the message expires or is removed, so set `drainTimeout` for such a queue or subscription. The operator checks such a queue or subscription by its message counts. If it can't read them for 10 minutes, it stops waiting, logs a warning, and tears the split down: a temporary queue is deleted with any messages left in it, while the deployed application's own subscription is kept with its messages. The Service Bus emulator reports no message counts: there, the drain of such a queue always takes 10 minutes, or `drainTimeout` if shorter.
+
+From mirrord operator `3.248.0`, the same 10 minutes apply to every queue and subscription, also with `drainTimeout` unset. When the operator's check for leftover messages gets no answer or fails for 10 minutes in a row, the operator stops waiting and tears the split down the same way. Before, such a check could wait forever and keep the workload patched, or count the queue as empty at once. A check that reads the queue, a session that joins the split, and an operator restart start the 10 minutes again. A queue without sessions that is gone, or that the operator may not read, still counts as empty at once. One setting controls how long the operator waits:
 
 | Setting                                         | Unit    | Scope      | Effect                                                                         |
 | ----------------------------------------------- | ------- | ---------- | ------------------------------------------------------------------------------ |
-| `spec.drainTimeout` on the `MirrordSplitConfig` | seconds | One config | Caps the drain wait for that split. Always wins over the cluster-wide default. |
+| `spec.drainTimeout` on the `MirrordSplitConfig` | seconds | One config | Caps the drain wait for that split.                                            |
 
-Whichever value applies is then interpreted as:
+Its value is interpreted as:
 
 | Value        | Behavior                                                                                    |
 | ------------ | ------------------------------------------------------------------------------------------- |
-| unset (both) | Drain indefinitely - temporary resources are kept until the fallback subscription is empty. |
+| unset        | Drain until the fallback subscription is empty, or until the operator could not check it for 10 minutes (see above). |
 | `0`          | Skip draining; delete temporary resources immediately. Unread messages may be lost.         |
 | `N`          | Wait up to `N` for the fallback subscription to drain, then delete temporary resources.     |
 
@@ -625,11 +631,30 @@ kubectl get queuesplits.operator.metalbear.co -n <target-namespace> -o yaml
 | nothing about the subscription | the operator narrowed it or did not get to it: the subscription is new, another message fills the status, or listing or saving failed | wait for the next session to join, or start the split again; if it still gets copies, check the operator logs |
 | `rule ... is left as found because its correlation filter compares the property ...` | a SQL filter would also take the same value sent as another type, such as `3.0` for `3`. For a nil value or a name with `]`, no SQL filter can write the comparison | replace the rule with a SQL rule that ends with `AND mirrord_route IS NULL`, if the subscription may take the other type too |
 | `rule ... is left as found because the narrowed filter would be ... characters` or `... already holds 2000 SQL filters` | the narrowed rule would pass a Service Bus limit | shorten the rule, or remove unused SQL rules on the topic |
-| `its rules were written back ... checks in a row` | something, often the application on start, keeps rewriting the rules | expect copies until the next check after each rewrite; lower `filterCheckIntervalSeconds` to shorten that |
+| `its rules were written back ... checks in a row` | something, often the application on start, keeps rewriting the rules | expect copies until the next check after each rewrite, which can come later than the interval (see [Settings](#settings)); lower `filterCheckIntervalSeconds` to check more often |
 | `its rules take ... bytes, more than the 65536 bytes ...` | the subscription has too many rules for the operator to save and put back | remove rules you don't use, or leave the copies out by hand |
-| `rule ... could not be narrowed: ...` | Service Bus refused the narrowed rule, often because the topic holds 2,000 SQL filters | read the error; the next check tries again |
+| `rule ... could not be narrowed: ...` | Service Bus refused the narrowed rule, often because the topic holds 2,000 SQL filters. A rule the operator didn't send because Service Bus answered busy after its read is no refusal and leaves no notice | read the error; the next check tries again |
 | `its filter is of the unknown type ...` or `its filter could not be read` | the operator doesn't know that kind of filter | replace the rule with a SQL rule that ends with `AND mirrord_route IS NULL` |
 | `its rules could not be read` | the operator could not read the subscription's rules | check the operator logs for the error, and the operator's access to the Service Bus namespace |
+
+### A split stops forwarding messages
+
+From mirrord operator `3.248.0`, the operator gives up a request that Service Bus doesn't answer and carries on with a new connection, and its logs show both at the default log level:
+
+| Log line | Meaning | Do |
+| --- | --- | --- |
+| `Forwarded messages`, with `forwarded` and `input` | the forwarder of that queue or subscription forwarded that many messages since its last such line. Logged at most every 5 minutes while it runs, and only when it forwarded any | nothing. The line also comes at once when the forwarder pauses or stops. While sessions run, no such line for a queue that has traffic means its forwarder forwards nothing |
+| `The forwarder fails to get messages from Service Bus`, with `step` and `error` | opening a receiver, accepting a session or receiving failed for a reason other than a refusal. The forwarder tries again after 2 seconds, then twice as long after each further failure, up to a minute. It warns at the first failure of an outage and every 15 minutes while it lasts | read `error`. A refused receive (no access, a deleted queue) needs fixing on the namespace; a timeout usually ends by itself. A refused open or accept fails the split instead |
+| `Service Bus answers the forwarder again` | the failures above ended, after at least one of them warned. Failures that start within a minute after the forwarder's last failures ended belong to the same outage: they warn again only 15 minutes after the last warning. Failures that never warned end with no line, so such a minute can start well after this line | nothing |
+| `Service Bus did not answer a receive of the forwarder in time` | a receive waited 5 minutes without an answer. The forwarder replaced its receiver, or, for a queue that requires sessions, released the session and accepts the next one | nothing, unless it repeats: then check the namespace's health in Azure, and with Workload Identity the identity provider that issues the token |
+| `A send was not answered in time` | Service Bus didn't answer the opening of a sender, or of its connection, within 10 seconds. Only the first such send to a queue or topic warns until a send to it is answered, and `Service Bus answers sends to this entity again` gives the count. The forwarder tries the message again and, after three failed tries, hands it back to Service Bus, which delivers it again | as above |
+| `Service Bus answers sends to this entity again` | the sends to `entity` that failed above work again | nothing |
+| `Service Bus answers the closes of senders to this entity again` | the closes of senders to `entity` that got no answer end in time again | nothing |
+| `Forwarding and settling a message took longer than Service Bus keeps a message locked` | a forward and its settling got no answer within 5 minutes of the message's delivery. The forwarder lets go of its receiver, and Service Bus delivers the message again, so the deployed or the local app can get it twice | as above |
+| `Service Bus did not answer the renewal of a session's lock in time` | the forwarder releases the session, and Service Bus hands it out again | as above |
+| `Service Bus did not answer the close of a receiver in time`, or of a sender or an AMQP connection, or the release of a session | the operator closes the connection under it instead. Nothing is lost. A sender's close warns once until a close for the same queue or topic ends in time, and a drain check's close at most every 15 minutes | nothing, unless it repeats |
+
+A forwarder of a queue or subscription that doesn't require sessions also replaces a receiver that delivered nothing for 5 to 6 minutes. An idle queue so gets one new connection every few minutes.
 
 ### Messages are not reaching the local application
 
@@ -657,6 +682,6 @@ A queue, topic, or subscription that doesn't exist in the namespace the `Mirrord
 
 ### Temporary queues are not being cleaned up
 
-After all splitting sessions end, the operator deletes the shared temporary queues and gives each session's queue the 5-minute expiry described in [Temporary subscription and queue cleanup](#temporary-subscription-and-queue-cleanup), so a session queue lasts until 5 minutes after the last app reading it stops. A shared queue that target pods may still read gets the same expiry instead of a delete. If queues linger longer, check that the operator has `Manage` rights on the Service Bus namespace and that the operator pod is running. Queues left by operator releases up to 3.241.0 carry no `UserMetadata`, so the operator does not clean them up; delete them by hand once. You can also set `drainTimeout` in the `MirrordSplitConfig` to control how long fallback queues are kept alive after sessions end. For a queue or subscription that requires sessions, the operator waits until it can read the message counts and they are zero. If it can't read them for 10 minutes, it logs `Could not read the message counts of an Azure Service Bus queue that requires sessions` (or `subscription`) and tears the split down anyway, deleting a temporary queue with any messages left in it.
+After all splitting sessions end, the operator deletes the shared temporary queues and gives each session's queue the 5-minute expiry described in [Temporary subscription and queue cleanup](#temporary-subscription-and-queue-cleanup), so a session queue lasts until 5 minutes after the last app reading it stops. A shared queue that target pods may still read gets the same expiry instead of a delete. If queues linger longer, check that the operator has `Manage` rights on the Service Bus namespace and that the operator pod is running. Queues left by operator releases up to 3.241.0 carry no `UserMetadata`, so the operator does not clean them up; delete them by hand once. You can also set `drainTimeout` in the `MirrordSplitConfig` to control how long fallback queues are kept alive after sessions end. For a queue or subscription that requires sessions, the operator waits until it can read the message counts and they are zero. If it can't read them for 10 minutes, it logs `The drain check could not read an Azure Service Bus entity for too long, taking the entity for drained` and tears the split down anyway, deleting a temporary queue with any messages left in it. Operators before `3.248.0` log `Could not read the message counts of an Azure Service Bus queue that requires sessions` (or `subscription`) in that case. From `3.248.0`, the same goes for any queue or subscription whose check gets no answer or fails for 10 minutes.
 
 For compatibility with older operator releases and the legacy `containers` spelling, see [Selecting Containers](../queue-splitting.md#selecting-containers).
