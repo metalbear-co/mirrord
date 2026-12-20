@@ -107,18 +107,18 @@ fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
     let repeated = more_than_once(declarations.iter(), |declaration| &declaration.id);
     // A variable whose whole value is one address can move one queue. Several queues share a
     // variable only when each says where in its value its address is. Of those that are left.
-    let unique = || {
-        declarations
-            .iter()
-            .filter(|declaration| !repeated.contains(&declaration.id))
-    };
-    let whole_value = unique()
+    let unique = declarations
+        .iter()
+        .filter(|declaration| !repeated.contains(&declaration.id))
+        .collect::<Vec<_>>();
+    let whole_value = unique
+        .iter()
         .filter(|declaration| {
             declaration.value_selector.is_none() && declaration.value_pattern.is_none()
         })
         .map(|declaration| &declaration.env)
         .collect::<HashSet<_>>();
-    let shared = more_than_once(unique(), |declaration| &declaration.env)
+    let shared = more_than_once(unique.iter().copied(), |declaration| &declaration.env)
         .into_iter()
         .filter(|variable| whole_value.contains(variable))
         .collect::<HashSet<_>>();
