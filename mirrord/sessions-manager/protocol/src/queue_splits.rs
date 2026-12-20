@@ -163,6 +163,7 @@ pub struct QueueSettings {
     /// The filter of a session that brings none for this queue: a jq program that is run on each
     /// message, e.g. `.MessageAttributes.tenant.StringValue`. The session gets the messages for
     /// which the program returns the session's `key` as a string or a number, so it needs one.
+    /// Without this setting, a session that brings no filter for the queue is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_jq_filter: Option<String>,
     /// A session that brings a filter of its own for this queue is refused. Needs
@@ -312,8 +313,8 @@ pub enum SplitStatus {
     /// A replica was seen to read the temporary queue, so the local application can start.
     Ready {
         /// What the local application reads its queues from, by environment variable. A variable
-        /// that holds more than an address has its whole value, with the address of the session's
-        /// own queue where the session splits a queue, and the address a replica reads elsewhere.
+        /// that holds more than an address has its whole value as the task definition has it,
+        /// with the address of the session's own queue in the place of each queue it splits.
         env: BTreeMap<String, String>,
     },
     /// The split can't work, and asking again won't change it.

@@ -1192,9 +1192,10 @@ impl LayerConfig {
 
     /// Refuses the parts of `feature.split_queues` that a serverless target can't use.
     ///
-    /// The queues of a serverless service are declared on its task definition, so nothing there
-    /// holds a default filter. `*` stands for every queue of its type that the service declares
-    /// and the session doesn't name, which the service's resource manager knows.
+    /// The queues of a serverless service are declared on its task definition, where a queue can
+    /// have a filter for the sessions that bring none. Whether an entry without a filter can be
+    /// served is therefore left to the service's resource manager. `*` stands for every queue of
+    /// its type that the service declares and the session doesn't name, which it knows too.
     fn verify_serverless_split_queues(&self) -> Result<(), ConfigError> {
         let splits = self.feature.split_queues.splits();
         if splits.is_empty() {
@@ -1232,10 +1233,6 @@ impl LayerConfig {
                      Supported: SQS.",
                     split.queue_type
                 )
-            } else if split.has_filter().not() {
-                "a serverless target needs a filter here. Set `filter`, `message_filter` or \
-                 `jq_filter`."
-                    .to_owned()
             } else if ids.insert(id).not() {
                 "the queue is listed more than once, which is not supported with serverless \
                  targets."
@@ -2775,7 +2772,9 @@ mod tests {
     }
 
     /// What a serverless target can't split is refused before the session starts, rather than
-    /// leaving the local process on the shared queue.
+    /// leaving the local process on the shared queue. An entry without a filter passes: the queue
+    /// may give its sessions one, which only the resource manager knows, and it refuses the
+    /// session when the queue doesn't.
     #[rstest]
     #[case::sqs(None, json!({ "orders": { "queue_type": "SQS", "filter": { "metadata": "^a$" } } }), None)]
     #[case::match_nothing(None, json!({ "orders": { "queue_type": "SQS", "message_filter": {} } }), None)]
@@ -2793,16 +2792,8 @@ mod tests {
         }),
         None
     )]
-    #[case::wildcard_without_filter(
-        None,
-        json!({ "*": { "queue_type": "SQS" } }),
-        Some(("feature.split_queues.*", "needs a filter"))
-    )]
-    #[case::no_filter(
-        None,
-        json!({ "orders": { "queue_type": "SQS" } }),
-        Some(("feature.split_queues.orders", "needs a filter"))
-    )]
+    #[case::wildcard_without_filter(None, json!({ "*": { "queue_type": "SQS" } }), None)]
+    #[case::no_filter(None, json!({ "orders": { "queue_type": "SQS" } }), None)]
     #[case::duplicate(
         None,
         json!([
