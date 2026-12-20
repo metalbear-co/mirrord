@@ -39,7 +39,7 @@ Setup and configuration differ per queue service. Pick the one you use to see th
 * [Temporal](queue-splitting/temporal.md)
 * [BullMQ](queue-splitting/bullmq.md)
 
-For a walkthrough with a sample app, see the [queue and workflow tutorials](../tutorials/queues/README.md).
+For a walkthrough with a sample app, see the [queue and workflow guides](../guides/queue-guides/README.md).
 
 ## How It Works
 

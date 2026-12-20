@@ -67,3 +67,42 @@ redirects:
 
   # Serverless Workloads section renamed to Beyond Kubernetes
   using-mirrord/serverless: using-mirrord/beyond-kubernetes/README.md
+
+  # Step-by-step guides gathered into the Guides section. The Guides space at `guides/` was merged into this space.
+  use-cases/preview-environments/preview-environments-in-ci: use-cases/preview-environments-in-ci.md
+  use-cases/mirrord-for-ci/gitlab-ci: use-cases/ci/gitlab-ci.md
+  use-cases/mirrord-for-ci/jenkins: use-cases/ci/jenkins.md
+  using-mirrord/connecting-tools/playwright: using-mirrord/connecting-tools/playwright.md
+  using-mirrord/connecting-tools/cypress: using-mirrord/connecting-tools/cypress.md
+  use-cases/using-mirrord-with-ai/claude-code: using-mirrord-with-ai/claude-code.md
+  use-cases/using-mirrord-with-ai/claude-ship: using-mirrord-with-ai/claude-ship.md
+  use-cases/using-mirrord-with-ai/devin: using-mirrord-with-ai/devin.md
+  use-cases/using-mirrord-with-ai/factory: using-mirrord-with-ai/factory.md
+  use-cases/using-mirrord-with-ai/cloud-agents: using-mirrord-with-ai/cloud-agents.md
+  use-cases/using-mirrord-with-ai/sandboxes: using-mirrord-with-ai/sandboxes.md
+  use-cases/using-mirrord-with-ai/sandboxes/e2b: using-mirrord-with-ai/e2b.md
+  use-cases/using-mirrord-with-ai/sandboxes/modal: using-mirrord-with-ai/modal.md
+  use-cases/using-mirrord-with-ai/sandboxes/daytona: using-mirrord-with-ai/daytona.md
+  tutorials/queues: guides/queue-guides/README.md
+  tutorials/queues/how-to-test-temporal-workers: guides/queue-guides/how-to-test-temporal-workers.md
+  tutorials/queues/how-to-test-rabbitmq-consumers: guides/queue-guides/how-to-test-rabbitmq-consumers.md
+  tutorials/queues/how-to-test-gcp-pubsub-consumers: guides/queue-guides/how-to-test-gcp-pubsub-consumers.md
+  tutorials/queues/how-to-test-redis-pubsub-consumers: guides/queue-guides/how-to-test-redis-pubsub-consumers.md
+  tutorials/queues/how-to-test-nats-consumers: guides/queue-guides/how-to-test-nats-consumers.md
+  tutorials/queues/how-to-test-azure-service-bus-consumers: guides/queue-guides/how-to-test-azure-service-bus-consumers.md
+  tutorials/queues/how-to-test-bullmq-workers: guides/queue-guides/how-to-test-bullmq-workers.md
+  guides: guides/overview.md
+  guides/ai-guides/testing-ai-generated-code: using-mirrord-with-ai/testing-ai-generated-code.md
+  guides/ai-guides/running-ai-agents-with-mirrord: using-mirrord-with-ai/running-ai-agents-with-mirrord.md
+  guides/ai-guides/setting-up-mirrord-for-ai-tools: using-mirrord-with-ai/setting-up-mirrord-for-ai-tools.md
+  # Root-level guide URLs from before the Guides space had sections.
+  guides/how-to-debug-a-java-microservice: guides/language-guides/how-to-debug-a-java-microservice.md
+  guides/how-to-debug-a-go-microservice: guides/language-guides/how-to-debug-a-go-microservice.md
+  guides/how-to-debug-a-nodejs-microservice: guides/language-guides/how-to-debug-a-nodejs-microservice.md
+  guides/how-to-debug-a-kotlin-microservice: guides/language-guides/how-to-debug-a-kotlin-microservice.md
+  guides/how-to-debug-a-ruby-microservice: guides/language-guides/how-to-debug-a-ruby-microservice.md
+  guides/how-to-debug-a-php-microservice: guides/language-guides/how-to-debug-a-php-microservice.md
+  guides/how-to-debug-a-python-microservice: guides/language-guides/how-to-debug-a-python-microservice.md
+  guides/how-to-debug-a-dotnet-microservice: guides/language-guides/how-to-debug-a-dotnet-microservice.md
+  guides/how-to-debug-kafka-consumers: guides/queue-guides/how-to-debug-kafka-consumers.md
+  guides/how-to-debug-sqs-consumers: guides/queue-guides/how-to-debug-sqs-consumers.md
