@@ -112,7 +112,7 @@ impl MirrordLambda {
                 "remaining-ms" => {
                     let remaining = value
                         .parse()
-                        .map_err(|_| format!("invalid remaining-ms `{value}`"))?;
+                        .map_err(|_| "invalid remaining-ms".to_owned())?;
                     parsed.remaining = Some(Duration::from_millis(remaining));
                 }
                 "function-arn" => parsed.function_arn = Some(value.to_owned()),
@@ -122,7 +122,7 @@ impl MirrordLambda {
 
         match version {
             Some(VERSION) => Ok(parsed),
-            Some(other) => Err(format!("unsupported version `{other}`")),
+            Some(_) => Err("unsupported version".to_owned()),
             None => Err("no version".to_owned()),
         }
     }
@@ -186,7 +186,7 @@ pub(super) async fn handle(
     {
         Some("invoke") => Shape::Invoke,
         Some("function-url") => Shape::FunctionUrl,
-        Some(other) => return bad_request(format!("unsupported invocation kind `{other}`")),
+        Some(_) => return bad_request("unsupported invocation kind".to_owned()),
         None if is_emulator_invoke(&parts.method, &parts.uri) => Shape::Invoke,
         None => Shape::FunctionUrl,
     };
@@ -302,10 +302,14 @@ fn function_url_invocation(
     let context = match header(headers, MIRRORD_LAMBDA_CONTEXT) {
         Some(encoded) => BASE64_STANDARD
             .decode(&encoded)
-            .map_err(|error| format!("{MIRRORD_LAMBDA_CONTEXT} is not base64: {error}"))
+            .map_err(|_| format!("{MIRRORD_LAMBDA_CONTEXT} is not base64"))
             .and_then(|decoded| {
-                serde_json::from_slice::<FunctionUrlContext>(&decoded)
-                    .map_err(|error| format!("{MIRRORD_LAMBDA_CONTEXT} is not valid: {error}"))
+                serde_json::from_slice::<FunctionUrlContext>(&decoded).map_err(|error| {
+                    format!(
+                        "{MIRRORD_LAMBDA_CONTEXT} is not valid at column {}",
+                        error.column()
+                    )
+                })
             })?,
         None => FunctionUrlContext::default(),
     };
@@ -437,6 +441,8 @@ fn default_function_arn() -> String {
     format!("arn:aws:lambda:{region}:000000000000:function:{function}")
 }
 
+/// Refuses a request the adapter can't read. `message` names what is wrong but never quotes the
+/// request, whose headers can carry the caller's credentials.
 fn bad_request(message: String) -> Response {
     tracing::debug!(message, "Rejecting an invocation request");
     Answer::Refused.mark((StatusCode::BAD_REQUEST, message).into_response())
@@ -520,10 +526,8 @@ fn function_url_response(outcome: Outcome) -> Response {
         Ok(described) => described,
         Err(error) => {
             // Lambda answers a malformed Function URL response with a 502 as well.
-            tracing::debug!(
-                error,
-                "The handler returned an invalid Function URL response"
-            );
+            // The error can quote the handler's output, so the log leaves it to the caller's answer.
+            tracing::debug!("The handler returned an invalid Function URL response");
             let error = FunctionError {
                 error_type: "Runtime.InvalidResponse".to_owned(),
                 body: json!({

@@ -60,16 +60,16 @@ pub(crate) enum LambdaError {
     #[error("failed to listen for the local Runtime API")]
     RuntimeApiListener(#[source] std::io::Error),
 
-    #[error("failed to start `{command}`")]
+    #[error("failed to start `{program}`")]
     Spawn {
-        command: String,
+        program: String,
         #[source]
         error: std::io::Error,
     },
 
-    #[error("failed to wait for `{command}`")]
+    #[error("failed to wait for `{program}`")]
     Wait {
-        command: String,
+        program: String,
         #[source]
         error: std::io::Error,
     },
@@ -138,14 +138,11 @@ async fn run_child(
     command: &[OsString],
     runtime_address: SocketAddr,
 ) -> Result<ExitStatus, LambdaError> {
-    let display = command
-        .iter()
-        .map(|part| part.to_string_lossy())
-        .collect::<Vec<_>>()
-        .join(" ");
     let (program, program_args) = command
         .split_first()
         .expect("clap requires the command to have at least one part");
+    // Only the program goes into errors: its arguments can carry credentials.
+    let program_name = program.to_string_lossy().into_owned();
 
     let mut child = resolve_tokio_command(program);
     child
@@ -179,7 +176,7 @@ async fn run_child(
     let mut signals = signals::Signals::listen().map_err(LambdaError::Signals)?;
 
     let mut child = child.spawn().map_err(|error| LambdaError::Spawn {
-        command: display.clone(),
+        program: program_name.clone(),
         error,
     })?;
 
@@ -189,7 +186,7 @@ async fn run_child(
     let status = child.wait().await;
 
     status.map_err(|error| LambdaError::Wait {
-        command: display,
+        program: program_name,
         error,
     })
 }

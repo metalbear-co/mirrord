@@ -1243,7 +1243,7 @@ impl MirrordExecution {
         Ok(port.and_then(|port| {
             port.parse()
                 .inspect_err(
-                    |error| tracing::warn!(%error, port, "Ignoring an invalid Lambda invocation port"),
+                    |error| tracing::warn!(%error, "Ignoring an invalid Lambda invocation port"),
                 )
                 .ok()
         }))
