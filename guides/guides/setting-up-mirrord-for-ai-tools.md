@@ -8,7 +8,7 @@ In this guide, we'll cover how to configure mirrord with Cursor, Claude Code, Gi
 
 ---
 
-![Where mirrord fits in the AI Dev Stack](setting-up-mirrord-for-ai-tools/ai-stack.png)
+![Where mirrord fits in the AI Dev Stack](setting-up-mirrord-for-ai-tools/ai-stack.svg)
 
 ## Common setup: mirrord config
 
