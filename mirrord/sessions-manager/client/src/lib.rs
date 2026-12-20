@@ -45,9 +45,9 @@ pub use mirrord_sessions_manager_protocol::{
     AdmissionVerdict, AgentSelector, AppAddresses, AppPlatform, AppQueue, AppReplica, AwsBatchJob,
     EnvironmentAnswers, EnvironmentSnapshot, GateState, IntproxyIdentity, QueueDeclaration,
     QueueSettings, ReplicaAnswer, ReplicaId, ReplicaSnapshot, ReplicaState, SPLIT_QUEUES_ENV,
-    ServiceScope, SessionList, SessionOwner, SessionSummary, SplitClientMessage, SplitQueueKind,
-    SplitQueueRequest, SplitRequest, SplitSessionAnswer, SplitSessionSnapshot, SplitStatus,
-    TaskEnded, TaskMatch,
+    SPLIT_QUEUES_WHEN_ENV, ServiceScope, SessionList, SessionOwner, SessionSummary,
+    SplitClientMessage, SplitQueueKind, SplitQueueRequest, SplitRequest, SplitSessionAnswer,
+    SplitSessionSnapshot, SplitStatus, SplitWhen, TaskEnded, TaskMatch,
 };
 pub use queue_splits::{
     AppQueuesSocket, QueueSplitsSocket, ResourceManagerSocket, SplitSessionSocket,

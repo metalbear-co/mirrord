@@ -28,8 +28,12 @@ use mirrord_remote_layer_protocol::{
 };
 use mirrord_sessions_manager_client::{
     AppAddresses, AppPlatform, AppQueue, AppQueuesSocket, AppReplica, DirectTransport,
-    QueueDeclaration, ReplicaId, ReplicaState, SPLIT_QUEUES_ENV, ServiceScope,
-    SessionsManagerClientError,
+    QueueDeclaration, ReplicaId, ReplicaState, SPLIT_QUEUES_ENV, SPLIT_QUEUES_WHEN_ENV,
+    ServiceScope, SessionsManagerClientError, SplitWhen,
+};
+use serde::{
+    Deserialize,
+    de::value::{Error as ValueError, StrDeserializer},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -52,12 +56,37 @@ const REFUSED_RECONNECT_DELAY: Duration = Duration::from_secs(5 * 60);
 /// that a local application reads the queue that the deployed one does.
 pub(crate) type StartedWith = Arc<OnceLock<HashMap<String, String>>>;
 
+/// Whether [`SPLIT_QUEUES_WHEN_ENV`] of this task says that every declared queue is split always.
+///
+/// A value that is no [`SplitWhen`] leaves each queue with its own `split` key, and is logged.
+fn every_queue_is_always_split() -> bool {
+    let Some(value) = std::env::var(SPLIT_QUEUES_WHEN_ENV)
+        .ok()
+        .filter(|value| !value.is_empty())
+    else {
+        return false;
+    };
+    match SplitWhen::deserialize(StrDeserializer::<ValueError>::new(&value)) {
+        Ok(SplitWhen::Always) => true,
+        Ok(SplitWhen::OnSession) => false,
+        Ok(SplitWhen::Unknown) | Err(_) => {
+            tracing::error!(
+                value,
+                "{SPLIT_QUEUES_WHEN_ENV} is neither `always` nor `on_session`, so each queue of \
+                 {SPLIT_QUEUES_ENV} is split as its own `split` key says"
+            );
+            false
+        }
+    }
+}
+
 /// The queues of `declaration`, the value of [`SPLIT_QUEUES_ENV`], with the addresses of the task
-/// definition. The companion inherits the application's environment, so it reads them from its own.
+/// definition, each split always when [`SPLIT_QUEUES_WHEN_ENV`] says so. The companion inherits
+/// the application's environment, so it reads the addresses and that variable from its own.
 ///
 /// Leaves out what can't be used, and logs why.
 fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
-    let declarations =
+    let mut declarations =
         match serde_json::from_str::<Vec<QueueDeclaration>>(&declaration.to_string_lossy()) {
             Ok(declarations) => declarations,
             Err(error) => {
@@ -69,6 +98,11 @@ fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
                 return Vec::new();
             }
         };
+    if every_queue_is_always_split() {
+        for declaration in &mut declarations {
+            declaration.split = SplitWhen::Always;
+        }
+    }
 
     let repeated = more_than_once(declarations.iter(), |declaration| &declaration.id);
     // The application has one address per variable, so two queues can't both be moved through

@@ -28,9 +28,17 @@ use crate::ReplicaId;
 /// It is also the admin's consent to restart the service when a split starts and ends. Without it
 /// the application starts with no wait, and nothing restarts it. A queue with
 /// `"split":"always"` ([`SplitWhen::Always`]) is split without a session, so that an application
-/// reads the temporary queue from its start and a session waits for no restart. The other keys a
-/// queue can have are those of [`QueueSettings`].
+/// reads the temporary queue from its start and a session waits for no restart.
+/// [`SPLIT_QUEUES_WHEN_ENV`] can say that for every queue at once. The other keys a queue can have
+/// are those of [`QueueSettings`].
 pub const SPLIT_QUEUES_ENV: &str = "MIRRORD_REMOTE_SPLIT_QUEUES";
+
+/// Environment variable with which an admin has every queue of [`SPLIT_QUEUES_ENV`] split always,
+/// by setting it to `always`, the name of [`SplitWhen::Always`]. Each declared queue is then split
+/// always, whatever its own `split` key says.
+///
+/// Without the variable, with an empty one or with `on_session`, each queue follows its own key.
+pub const SPLIT_QUEUES_WHEN_ENV: &str = "MIRRORD_REMOTE_SPLIT_QUEUES_WHEN";
 
 /// How often the sessions-manager pings the peer of a queue splitting WebSocket.
 pub const QUEUE_SPLITS_PING_INTERVAL: Duration = Duration::from_secs(10);
