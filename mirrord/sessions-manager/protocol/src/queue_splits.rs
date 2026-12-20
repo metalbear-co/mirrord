@@ -29,8 +29,10 @@ use crate::ReplicaId;
 /// the application starts with no wait, and nothing restarts it. A queue with
 /// `"split":"always"` ([`SplitWhen::Always`]) is split without a session, so that an application
 /// reads the temporary queue from its start and a session waits for no restart.
-/// [`SPLIT_QUEUES_WHEN_ENV`] can say that for every queue at once. The other keys a queue can have
-/// are those of [`QueueSettings`].
+/// [`SPLIT_QUEUES_WHEN_ENV`] can say that for every queue at once. A variable that holds more than
+/// the address, as a JSON document or a longer string does, takes a
+/// [`QueueDeclaration::value_selector`] or a [`QueueDeclaration::value_pattern`]. The other keys a
+/// queue can have are those of [`QueueSettings`].
 pub const SPLIT_QUEUES_ENV: &str = "MIRRORD_REMOTE_SPLIT_QUEUES";
 
 /// Environment variable with which an admin has every queue of [`SPLIT_QUEUES_ENV`] split always,
@@ -108,6 +110,16 @@ pub struct QueueDeclaration {
     pub kind: SplitQueueKind,
     /// The environment variable the application reads the queue's address from.
     pub env: String,
+    /// Where the address is when the value of [`Self::env`] is a JSON or YAML document: a
+    /// selector as `.queues.orders`, of keys that each follow a dot. It has to select one string.
+    /// Without it and without [`Self::value_pattern`], the whole value is the address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_selector: Option<String>,
+    /// Where the address is when the value of [`Self::env`] is a longer string, as
+    /// `sqs://orders?wait=20`: a regex whose capture group named `value`, or else its first
+    /// group, is the address. It wins over [`Self::value_selector`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_pattern: Option<String>,
     #[serde(default, skip_serializing_if = "SplitWhen::is_on_session")]
     pub split: SplitWhen,
     #[serde(flatten)]
@@ -148,6 +160,22 @@ pub struct QueueSettings {
     /// the resource manager has to cover the names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tmp_name_template: Option<String>,
+    /// The filter of a session that brings none for this queue: a jq program that is run on each
+    /// message, e.g. `.MessageAttributes.tenant.StringValue`. The session gets the messages for
+    /// which the program returns the session's `key`, so it needs one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_jq_filter: Option<String>,
+    /// A session that brings a filter of its own for this queue is refused. Needs
+    /// [`Self::key_jq_filter`], which is then the only filter the queue's sessions have.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enforce_filter: bool,
+    /// What the attribute filter that a session brings for this queue has to have, as the
+    /// `rules` of a queue in the operator's `splitQueues` policy, e.g.
+    /// `{"allOf": [{"key": "tenant", "pattern": "^dev-"}]}`. This crate, the agent and the
+    /// sessions-manager only pass it on, and the resource manager refuses a session whose filter
+    /// doesn't meet it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_rules: Option<serde_json::Value>,
 }
 
 /// A declared queue with the address the service's own configuration gives it.
@@ -155,7 +183,9 @@ pub struct QueueSettings {
 pub struct AppQueue {
     #[serde(flatten)]
     pub declaration: QueueDeclaration,
-    /// The value of [`QueueDeclaration::env`] in the task definition, so never a temporary queue.
+    /// The whole value of [`QueueDeclaration::env`] in the task definition, so never a temporary
+    /// queue. The resource manager finds the address in it when the declaration has a
+    /// [`QueueDeclaration::value_selector`] or a [`QueueDeclaration::value_pattern`].
     pub address: String,
 }
 
@@ -179,8 +209,8 @@ pub enum ReplicaState {
     Waiting,
     /// The application runs.
     Started {
-        /// The addresses it was given, by queue id. A queue that is missing here is read at its
-        /// [`AppQueue::address`].
+        /// What it was given, by queue id, as [`AppAddresses::addresses`] had it. A queue that is
+        /// missing here is read at its [`AppQueue::address`].
         addresses: BTreeMap<String, String>,
     },
     /// A state this build doesn't know.
@@ -199,7 +229,10 @@ pub struct AppReplica {
 /// The answer to a replica in [`ReplicaState::Waiting`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppAddresses {
-    /// By queue id. A queue that is missing here keeps its own address.
+    /// The new value of each queue's [`QueueDeclaration::env`], by queue id: the temporary queue's
+    /// address, inside the rest of the value when the declaration says where the address is.
+    /// Queues that share a variable get one value, with all of their addresses in it. A queue
+    /// that is missing here keeps its own address.
     pub addresses: BTreeMap<String, String>,
 }
 
@@ -278,7 +311,8 @@ pub enum SplitStatus {
     },
     /// A replica was seen to read the temporary queue, so the local application can start.
     Ready {
-        /// What the local application reads its queues from, by environment variable.
+        /// What the local application reads its queues from, by environment variable: the whole
+        /// value of each, as [`AppAddresses::addresses`] has it for a replica.
         env: BTreeMap<String, String>,
     },
     /// The split can't work, and asking again won't change it.
@@ -385,6 +419,65 @@ mod tests {
         );
     }
 
+    /// A declaration with the admin's settings for the filters of its sessions carries them to
+    /// the resource manager, which applies them, and one without is sent as before.
+    #[test]
+    fn declaration_reads_the_rules_for_filters() {
+        let declared = json!({
+            "id": "orders",
+            "kind": "SQS",
+            "env": "ORDERS",
+            "key_jq_filter": ".MessageAttributes.tenant.StringValue",
+            "enforce_filter": true,
+            "filter_rules": { "allOf": [{ "key": "tenant", "pattern": "^dev-" }] },
+        });
+        let queue: QueueDeclaration = serde_json::from_value(declared.clone()).unwrap();
+        assert_eq!(
+            queue.settings.key_jq_filter.as_deref(),
+            Some(".MessageAttributes.tenant.StringValue")
+        );
+        assert!(queue.settings.enforce_filter);
+        assert_eq!(
+            queue.settings.filter_rules.as_ref(),
+            declared.get("filter_rules")
+        );
+        assert_eq!(serde_json::to_value(&queue).unwrap(), declared);
+
+        let plain: QueueDeclaration =
+            serde_json::from_value(json!({ "id": "orders", "kind": "SQS", "env": "ORDERS" }))
+                .unwrap();
+        assert_eq!(plain.settings, QueueSettings::default());
+    }
+
+    /// A declaration without `value_selector` and `value_pattern`, as every one was before they
+    /// existed, is sent as before. One with them carries them to the resource manager, which is
+    /// the one that reads them.
+    #[test]
+    fn declaration_reads_where_the_address_is() {
+        let queues: Vec<QueueDeclaration> = serde_json::from_str(
+            r#"[{"id":"orders","kind":"SQS","env":"APP_CONFIG","value_selector":".queues.orders"},
+                {"id":"events","kind":"SQS","env":"EVENTS","value_pattern":"^sqs://([^?]+)"},
+                {"id":"plain","kind":"SQS","env":"PLAIN"}]"#,
+        )
+        .unwrap();
+        let [selected, matched, plain] = <[QueueDeclaration; 3]>::try_from(queues).unwrap();
+        assert_eq!(selected.value_selector.as_deref(), Some(".queues.orders"));
+        assert_eq!(matched.value_pattern.as_deref(), Some("^sqs://([^?]+)"));
+        assert_eq!(
+            serde_json::to_value(&selected).unwrap(),
+            json!({
+                "id": "orders",
+                "kind": "SQS",
+                "env": "APP_CONFIG",
+                "value_selector": ".queues.orders",
+            }),
+        );
+        assert_eq!(
+            serde_json::to_value(&plain).unwrap(),
+            json!({ "id": "plain", "kind": "SQS", "env": "PLAIN" }),
+        );
+    }
+
     /// A declaration without the keys of [`QueueSettings`], as every one was before they existed,
     /// has none set, and is sent as before. One with them carries them to the resource manager
     /// inside the queue, and a session's key travels next to its queues.
@@ -409,6 +502,7 @@ mod tests {
             session_key_attribute: true,
             tags: [("team".to_owned(), "payments".to_owned())].into(),
             tmp_name_template: Some("mirrord{{FALLBACK}}{{RANDOM}}-{{ORIGINAL}}".to_owned()),
+            ..Default::default()
         };
         assert_eq!(set.settings, settings);
         let queue = AppQueue {
@@ -452,6 +546,8 @@ mod tests {
                         id: "orders".to_owned(),
                         kind: SplitQueueKind::Sqs,
                         env: "ORDERS_QUEUE_URL".to_owned(),
+                        value_selector: None,
+                        value_pattern: None,
                         split: SplitWhen::OnSession,
                         settings: QueueSettings::default(),
                     },

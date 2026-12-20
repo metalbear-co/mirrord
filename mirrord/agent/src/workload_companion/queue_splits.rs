@@ -80,8 +80,8 @@ fn every_queue_is_always_split() -> bool {
     }
 }
 
-/// The queues of `declaration`, the value of [`SPLIT_QUEUES_ENV`], with the addresses of the task
-/// definition, each split always when [`SPLIT_QUEUES_WHEN_ENV`] says so. The companion inherits
+/// The queues of `declaration`, the value of [`SPLIT_QUEUES_ENV`], each with the value that its
+/// variable has in the task definition, and split always when [`SPLIT_QUEUES_WHEN_ENV`] says so. The companion inherits
 /// the application's environment, so it reads the addresses and that variable from its own.
 ///
 /// Leaves out what can't be used, and logs why.
@@ -105,14 +105,23 @@ fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
     }
 
     let repeated = more_than_once(declarations.iter(), |declaration| &declaration.id);
-    // The application has one address per variable, so two queues can't both be moved through
-    // it. Of those that are left.
-    let shared = more_than_once(
+    // A variable whose whole value is one address can move one queue. Several queues share a
+    // variable only when each says where in its value its address is. Of those that are left.
+    let unique = || {
         declarations
             .iter()
-            .filter(|declaration| !repeated.contains(&declaration.id)),
-        |declaration| &declaration.env,
-    );
+            .filter(|declaration| !repeated.contains(&declaration.id))
+    };
+    let whole_value = unique()
+        .filter(|declaration| {
+            declaration.value_selector.is_none() && declaration.value_pattern.is_none()
+        })
+        .map(|declaration| &declaration.env)
+        .collect::<HashSet<_>>();
+    let shared = more_than_once(unique(), |declaration| &declaration.env)
+        .into_iter()
+        .filter(|variable| whole_value.contains(variable))
+        .collect::<HashSet<_>>();
 
     declarations
         .into_iter()
@@ -129,8 +138,9 @@ fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
                 tracing::error!(
                     queue = declaration.id,
                     variable = declaration.env,
-                    "{SPLIT_QUEUES_ENV} names more than one queue with this variable, so none of \
-                     them can be split"
+                    "{SPLIT_QUEUES_ENV} names more than one queue with this variable, and at least \
+                     one of them without a `value_selector` or a `value_pattern` that says where \
+                     its address is in the value, so none of them can be split"
                 );
                 return None;
             }
