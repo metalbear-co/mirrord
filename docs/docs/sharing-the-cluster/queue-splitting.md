@@ -39,7 +39,7 @@ Setup and configuration differ per queue service. Pick the one you use to see th
 * [Temporal](queue-splitting/temporal.md)
 * [BullMQ](queue-splitting/bullmq.md)
 
-For a walkthrough with a sample app, see the [queue and workflow guides](../guides/queue-guides/README.md).
+For a walkthrough with a sample app, see the [queue and workflow tutorials](https://metalbear.com/mirrord/docs/guides/queue-guides/overview).
 
 ## How It Works
 

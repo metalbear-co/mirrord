@@ -10,7 +10,7 @@ tags:
 
 This page covers queue splitting for [BullMQ](https://bullmq.io/), a Redis-backed persistent job queue. For the general concepts and the message filter reference shared by all queue services, see the [Queue Splitting overview](../queue-splitting.md).
 
-For a walkthrough with a sample app, see the [guide](../../guides/queue-guides/how-to-test-bullmq-workers.md).
+For a walkthrough with a sample app, see the [tutorial](https://metalbear.com/mirrord/docs/guides/queue-guides/how-to-test-bullmq-workers).
 
 The word "queue" on this page refers to a BullMQ queue (backed by Redis lists, hashes, and sorted sets under the `bull:<queue>:*` key prefix).
 
