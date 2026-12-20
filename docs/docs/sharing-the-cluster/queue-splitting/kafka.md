@@ -1,7 +1,6 @@
 ---
 title: Kafka
 tags:
-  - beta
   - team
   - enterprise
 ---

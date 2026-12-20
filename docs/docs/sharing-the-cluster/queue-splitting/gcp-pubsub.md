@@ -1,7 +1,6 @@
 ---
 title: Google Cloud Pub/Sub
 tags:
-  - alpha
   - team
   - enterprise
 ---

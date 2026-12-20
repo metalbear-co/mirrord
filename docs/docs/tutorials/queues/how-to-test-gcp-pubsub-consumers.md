@@ -4,7 +4,6 @@ description: Test a changed Google Cloud Pub/Sub consumer in Kubernetes with mir
 tags:
   - team
   - enterprise
-  - alpha
 ---
 
 # How to Test GCP Pub/Sub Consumers in Kubernetes with Queue Splitting

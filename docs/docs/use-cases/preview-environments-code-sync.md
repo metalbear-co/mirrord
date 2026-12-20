@@ -2,7 +2,6 @@
 title: Sync Your Local Code to a Preview Environment
 description: Preview a service without building an image, by syncing your local code into a preview pod with `mirrord preview sync`.
 tags:
-  - beta
   - enterprise
 ---
 

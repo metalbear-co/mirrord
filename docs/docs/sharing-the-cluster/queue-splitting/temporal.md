@@ -1,7 +1,6 @@
 ---
 title: Temporal
 tags:
-  - alpha
   - team
   - enterprise
 ---

@@ -2,7 +2,6 @@
 title: CockroachDB
 description: Spin up an isolated CockroachDB branch of your remote database with mirrord
 tags:
-  - alpha
   - team
   - enterprise
 ---
