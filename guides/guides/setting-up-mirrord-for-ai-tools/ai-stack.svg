@@ -79,5 +79,5 @@
   <text x="635" y="409" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Helm</text>
 
   <!-- Kubernetes logo: on the top-right bump of the cluster cloud -->
-  <use href="#k8s" x="821" y="187" width="36" height="36"/>
+  <use href="#k8s" x="821" y="210" width="36" height="36"/>
 </svg>
