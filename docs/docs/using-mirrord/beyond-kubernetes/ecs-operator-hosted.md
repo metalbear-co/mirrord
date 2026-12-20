@@ -2,7 +2,6 @@
 title: "Connecting ECS to the Operator"
 description: "Connect an Amazon ECS task to the Operator-hosted sessions-manager: map the task role into the EKS cluster, make the API server reachable from ECS, and add the connection variables to the task."
 tags:
-  - alpha
   - enterprise
 ---
 

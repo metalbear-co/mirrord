@@ -4,7 +4,6 @@ description: Test a changed Redis Pub/Sub consumer in Kubernetes against a share
 tags:
   - team
   - enterprise
-  - alpha
 ---
 
 # How to Test Redis Pub/Sub Consumers in Kubernetes with Queue Splitting

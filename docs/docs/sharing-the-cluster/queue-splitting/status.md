@@ -1,7 +1,6 @@
 ---
 title: Queue Splitting Status
 tags:
-  - alpha
   - team
   - enterprise
 ---

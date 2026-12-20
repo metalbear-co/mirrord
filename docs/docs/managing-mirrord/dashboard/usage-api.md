@@ -2,7 +2,6 @@
 title: Usage API
 description: Pull your organization's usage data out of the cloud dashboard with a read-only key
 tags:
-  - alpha
   - team
   - enterprise
 ---

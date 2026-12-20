@@ -4,7 +4,6 @@ description: Test a changed Temporal worker in Kubernetes against a shared task 
 tags:
   - team
   - enterprise
-  - alpha
 ---
 
 # How to Test Temporal Workers in Kubernetes with Queue Splitting
