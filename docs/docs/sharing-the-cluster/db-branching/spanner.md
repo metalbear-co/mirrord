@@ -2,7 +2,6 @@
 title: Google Spanner
 description: Spin up an isolated Google Cloud Spanner branch of your remote database with mirrord
 tags:
-  - alpha
   - team
   - enterprise
 ---

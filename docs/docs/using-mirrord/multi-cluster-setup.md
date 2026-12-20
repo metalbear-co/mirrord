@@ -2,7 +2,6 @@
 title: "Multi-Cluster Setup"
 description: "Step-by-step guide to setting up multi-cluster mirrord: install the operator on every cluster, choose an authentication method, and connect them."
 tags:
-  - alpha
   - enterprise
 ---
 

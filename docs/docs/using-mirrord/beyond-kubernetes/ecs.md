@@ -2,7 +2,6 @@
 title: "Amazon ECS"
 description: "Add the mirrord remote bootstrap to an Amazon ECS task definition, so developers can target the service's tasks with mirrord."
 tags:
-  - alpha
   - team
   - enterprise
 ---
