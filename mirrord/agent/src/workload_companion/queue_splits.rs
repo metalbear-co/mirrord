@@ -81,8 +81,9 @@ fn every_queue_is_always_split() -> bool {
 }
 
 /// The queues of `declaration`, the value of [`SPLIT_QUEUES_ENV`], each with the value that its
-/// variable has in the task definition, and split always when [`SPLIT_QUEUES_WHEN_ENV`] says so. The companion inherits
-/// the application's environment, so it reads the addresses and that variable from its own.
+/// variable has in the task definition, and split always when [`SPLIT_QUEUES_WHEN_ENV`] says so.
+/// The companion inherits the application's environment, so it reads those values and that
+/// variable from its own.
 ///
 /// Leaves out what can't be used, and logs why.
 fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
