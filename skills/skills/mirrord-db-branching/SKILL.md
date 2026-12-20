@@ -119,7 +119,7 @@ If neither is available, validate against `references/schema.json` in the mirror
 | `version` | all except generic, s3 | Engine image version (e.g. `"8.0"`, `"16"`). For generic, the tag lives in `image` and `version` is not allowed. Not accepted for S3 — there's no container to run. |
 | `provider` | s3 | Storage service hosting the branch bucket. Only `"AWS"` (default). |
 | `source` | s3, turbopuffer | Where to read the source's identity from (`connection` is accepted as an alias). S3 takes a single param, `bucket` — see [Amazon S3](#amazon-s3). turbopuffer takes `namespace`/`api_key`/`region`/`base_url` — see [turbopuffer](#turbopuffer). |
-| `ttl_secs` / `ttl_mins` | all | Branch time-to-live, counted from when no session is using it. Default 5 minutes; **caps at 15 minutes**. The two are mutually exclusive. |
+| `ttl_secs` / `ttl_mins` | all | Branch time-to-live, counted from when no session is using it. Default 5 minutes; operators before 3.156.0 cap it at 15 minutes. The two are mutually exclusive. |
 | `creation_timeout_secs` | all | How long to wait for the branch to become ready. Default 60. Unrecoverable pod failures (e.g. `ImagePullBackOff`, `OOMKilled`) fail immediately instead of waiting. |
 | `copy` | all except generic | How the branch is cloned. See [Copy Modes](#copy-modes). |
 | `iam_auth` | mysql, mariadb, pg, dynamodb | IAM auth for AWS RDS / GCP Cloud SQL. See [IAM Authentication](#iam-authentication). |
@@ -856,7 +856,7 @@ A session asks for every entry with `"*"`, or for specific ones by id, under the
 | Connection timeouts | Branch DBs disable SSL by default; verify the client isn't forcing SSL |
 | GCP Cloud SQL fails | Ensure the connection URL includes `sslmode=require` (source only — the branch connection is `sslmode=disable` by default, override via `query_params` if the branch itself needs TLS) |
 | Branch creation slow | `"mode": "all"` on a large DB; switch to `"schema"`/`"empty"` or filter |
-| Branch not reused | Set a matching `id` and ensure TTL (≤15 min) hasn't expired |
+| Branch not reused | Set a matching `id` and ensure the TTL hasn't expired |
 | Wrong database connected | Verify the `connection` variable(s) match the app's actual env vars |
 | DynamoDB `all` fails | `iam_auth` is required for `copy.mode: all` |
 | Filters silently dropped | Table/collection filters are incompatible with `"mode": "all"` |

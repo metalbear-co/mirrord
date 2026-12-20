@@ -19,7 +19,7 @@ use mirrord_operator::{
         preview_sync::PreviewSyncError,
     },
     crd::{
-        NewOperatorFeature,
+        NewOperatorFeature, SessionStartupError,
         preview::{PreviewPodLogs, PreviewSyncConfigError},
     },
     share::LOCAL_SHARE_REJECTED_REASON,
@@ -1193,13 +1193,27 @@ pub(crate) enum CliError {
     #[diagnostic(help("{GENERAL_BUG}"))]
     PreviewWatchFailed(String),
 
-    #[error("Preview environment creation timed out{}", format_preview_logs(logs))]
+    #[error(
+        "Preview environment creation timed out{}{}",
+        ready_reason
+            .as_deref()
+            .map(|reason| format!(": the preview is not ready: {reason}"))
+            .unwrap_or_default(),
+        format_preview_logs(logs)
+    )]
     #[diagnostic(help(
         "The preview pod did not become ready within the configured timeout. \
-        You can increase the timeout with `feature.preview.creation_timeout_secs` in your config file. \
+        The reason above, when there is one, is what the preview was waiting for. \
+        You can increase the timeout with `--timeout` or with \
+        `feature.preview.creation_timeout_secs` in your config file. If the reason is a \
+        ResourceQuota refusal, start the preview again once other pods in its namespace end or \
+        an admin raises the quota. \
         Check the operator logs for more details.{GENERAL_HELP}"
     ))]
     PreviewTimeout {
+        /// What the operator last said the preview waits for: the message of the session's
+        /// `Ready` condition while it is `False`, such as a ResourceQuota's refusal.
+        ready_reason: Option<String>,
         /// Output of the preview's pods as of the moment the CLI gave up.
         logs: Vec<PreviewPodLogs>,
     },
@@ -1401,6 +1415,28 @@ pub(crate) enum CliError {
 
     #[error(transparent)]
     ProtocolError(#[from] mirrord_protocol_api::client::ClientError),
+
+    /// The handshake with the agent failed while the operator couldn't start the session's
+    /// agents or connect to them. The handshake's failure, usually its timeout, is mostly a
+    /// symptom of the operator's latest start-up error, so the CLI shows that error first. The
+    /// handshake's error follows as the source, because the handshake can also fail for a reason
+    /// of its own, such as an agent that closed the connection with one.
+    #[error(
+        "The operator couldn't start or connect to the agent for {}: {}",
+        .startup_error.target,
+        .startup_error.message
+    )]
+    #[diagnostic(help(
+        "The operator got this error while it started the agent in the cluster, or connected to \
+        it. Causes include an admission policy that denies the agent pod, and an agent image that \
+        can't be pulled. If the error doesn't say how to fix it, ask your cluster \
+        administrator.{GENERAL_HELP}"
+    ))]
+    AgentStartupFailed {
+        startup_error: SessionStartupError,
+        #[source]
+        handshake_error: Box<mirrord_protocol_api::client::ClientError>,
+    },
 
     #[error("agent connection dropped: {0}")]
     AgentConnectionDropped(#[from] crate::connector::ConnectionError),
