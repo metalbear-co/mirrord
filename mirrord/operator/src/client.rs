@@ -3045,9 +3045,10 @@ impl OperatorApi<PreparedClientCert> {
         // Refused before any branch or copy exists, so nothing is left behind.
         if do_copy_target && layer_config.feature.kafka_branch {
             return Err(OperatorApiError::UnsupportedTargetConfig(
-                "Kafka branching is not available in multi-cluster sessions that copy the target \
-                 (`copy_target`, or a Job or CronJob target, which always runs in a copy); turn \
-                 off `copy_target`, or run the session without `feature.kafka_branch`"
+                "Kafka branching is not available in multi-cluster sessions that copy the target: \
+                 `copy_target`, a Job or CronJob target, which always runs in a copy, or a queue \
+                 split that this primary runs only on a copy; turn off `copy_target`, or run the \
+                 session without `feature.kafka_branch`"
                     .to_owned(),
             ));
         }
