@@ -221,6 +221,8 @@ Setting it through `connection_settings` makes the copy read past the policy:
 
 These settings only apply while mirrord reads from the source, they are never written into the branch itself.
 
+The schema dump and each filtered data copy run in a transaction on the source, so a source behind PgBouncer in `statement` pool mode can't be copied. Connect through a `transaction` or `session` pool, or to the server directly.
+
 ## Several Databases in One Branch
 
 `additional_databases` copies more databases from the same source server into the same branch. This is useful when your application talks to several databases on one PostgreSQL server: they all land on one branch pod, so the application keeps using a single host, just like it does against the source.
