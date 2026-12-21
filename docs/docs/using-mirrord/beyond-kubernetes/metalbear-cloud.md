@@ -2,7 +2,6 @@
 title: "MetalBear Cloud Sessions-Manager"
 description: "Target workloads outside Kubernetes, such as Amazon ECS tasks, through a sessions-manager that MetalBear hosts, without the mirrord Operator."
 tags:
-  - alpha
   - team
   - enterprise
 ---

@@ -9,7 +9,6 @@ menu:
 weight: 166
 toc: true
 tags:
-  - beta
   - team
   - enterprise
 description: "How to steal HTTPS traffic with mirrord when your app terminates TLS itself."

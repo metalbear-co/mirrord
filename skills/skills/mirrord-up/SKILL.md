@@ -69,7 +69,15 @@ mirrord up init -o path/to/mirrord-up.yaml
 
 **Step 2:** Or write / edit `mirrord-up.yaml` by hand using only fields from the official docs (below).
 
-**Step 3:** Run from the directory that contains the file (or pass `-f`):
+**Step 3:** Validate every `mirrord-up.yaml` you generate or change before you present it. If the mirrord MCP server is connected, call `validate_config` on the complete file, with the absolute path of the directory the user runs `mirrord up` from as `directory`. Otherwise, if the mirrord CLI (3.282.0 or later) is installed, save the file and list its services, which parses and checks the file without contacting the cluster or starting anything:
+
+```bash
+mirrord up list -f path/to/mirrord-up.yaml
+```
+
+Fix every issue reported and validate again until it passes. `mirrord up list` doesn't check what is inside a `config_patch`: an unknown key or a bad value in a patch fails only when `mirrord up` starts the service. When you validated with the CLI and the file has a `config_patch`, tell the user the patches weren't validated.
+
+**Step 4:** Run from the directory that contains the file (or pass `-f`):
 
 ```bash
 mirrord up

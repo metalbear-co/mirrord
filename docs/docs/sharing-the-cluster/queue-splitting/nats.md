@@ -1,7 +1,6 @@
 ---
 title: NATS
 tags:
-  - alpha
   - team
   - enterprise
 ---

@@ -11,7 +11,6 @@ teams: null
 weight: 505
 toc: true
 tags:
-  - beta
   - enterprise
 description: "How to run the mirrord Operator with high availability on the Enterprise plan."
 ---

@@ -4,7 +4,6 @@ description: >-
   Run a service locally while it takes over the network and environment of a
   workload running outside Kubernetes, such as an Amazon ECS task.
 tags:
-  - alpha
   - team
   - enterprise
 ---
