@@ -3055,12 +3055,20 @@ impl OperatorApi<PreparedClientCert> {
         let do_copy_target = self.should_copy_target_mc(layer_config, auto_queue_splitting)?;
         // Refused before any branch or copy exists, so nothing is left behind.
         if do_copy_target && layer_config.feature.kafka_branch {
-            let cause = if layer_config.feature.copy_target.enabled {
-                "it sets `copy_target`; turn off `copy_target`, or run the session without \
+            let cause = if layer_config
+                .target
+                .path
+                .as_ref()
+                .is_some_and(Target::requires_copy)
+            {
+                "a Job or CronJob target always runs in a copy; run the session without \
                  `feature.kafka_branch`"
+            } else if layer_config.feature.copy_target.enabled {
+                "it sets `copy_target`, as `mirrord up` does for a `replace` service; turn off \
+                 `copy_target`, or run the session without `feature.kafka_branch`"
             } else {
-                "a Job or CronJob target, or a queue split that this primary runs only on a copy, \
-                 always runs in a copy; run the session without `feature.kafka_branch`"
+                "this primary runs its queue splits only on a copy; drop the queue split, or run \
+                 the session without `feature.kafka_branch`"
             };
             return Err(OperatorApiError::UnsupportedTargetConfig(format!(
                 "Kafka branching is not available in multi-cluster sessions that copy the target, \
