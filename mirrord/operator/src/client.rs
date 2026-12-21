@@ -2991,11 +2991,22 @@ impl OperatorApi<PreparedClientCert> {
                         .to_owned(),
                 ));
             }
-            // The primary sends the branch to the Default cluster, which checks that it runs
-            // Kafka branching, so only the primary's support is checked here.
-            self.operator
+            // The primary hands the branch to the Default cluster and checks that cluster's
+            // operator itself, so only the primary's support is checked here.
+            if self
+                .operator
                 .spec
-                .require_feature(NewOperatorFeature::MultiClusterKafkaBranching)?;
+                .supported_features()
+                .contains(&NewOperatorFeature::MultiClusterKafkaBranching)
+                .not()
+            {
+                return Err(OperatorApiError::UnsupportedTargetConfig(format!(
+                    "Kafka branching in multi-cluster sessions needs the primary operator at \
+                     3.249.0 or later, and it runs {}; upgrade it, or set `multi_cluster` to \
+                     false to run the session on the primary cluster",
+                    self.operator.spec.operator_version
+                )));
+            }
         }
 
         // Owned: branch preparation below edits the config while the target is still needed.
@@ -3031,6 +3042,16 @@ impl OperatorApi<PreparedClientCert> {
         );
 
         let do_copy_target = self.should_copy_target_mc(layer_config, auto_queue_splitting)?;
+        // Refused before any branch or copy exists, so nothing is left behind.
+        if do_copy_target && layer_config.feature.kafka_branch {
+            return Err(OperatorApiError::UnsupportedTargetConfig(
+                "Kafka branching is not available in multi-cluster sessions that copy the target \
+                 (`copy_target`, or a Job or CronJob target, which always runs in a copy); turn \
+                 off `copy_target`, or set `multi_cluster` to false to run the session on the \
+                 primary cluster"
+                    .to_owned(),
+            ));
+        }
 
         let use_proxy_api = self
             .operator

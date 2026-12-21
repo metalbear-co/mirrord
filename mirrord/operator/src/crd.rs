@@ -1200,11 +1200,11 @@ pub enum NewOperatorFeature {
     /// the preview's pod runs on the Default cluster only.
     PreviewCodeSyncReplicas,
 
-    /// This multi-cluster primary runs `feature.kafka_branch` in a multi-cluster session: it sends
-    /// the `kafka_branch` connect param to the Default cluster only, which creates the session
-    /// key's branch broker and hands its address to the local application, whose outgoing traffic
-    /// and DNS go through that cluster. The CLI refuses Kafka branching in a multi-cluster session
-    /// when the primary doesn't advertise it, since an older primary refuses it too.
+    /// This multi-cluster primary takes `feature.kafka_branch` in a multi-cluster session: it
+    /// sends the `kafka_branch` connect param to the Default cluster only, which creates the
+    /// session key's branch broker and hands its address to the local application, whose outgoing
+    /// traffic and DNS go through that cluster. The CLI refuses a multi-cluster session with Kafka
+    /// branching when the primary doesn't advertise it, since an older primary refuses it too.
     MultiClusterKafkaBranching,
 
     /// This variant is what a client sees when the operator includes a feature the client is not
