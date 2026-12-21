@@ -1,8 +1,12 @@
-//! Sends a logged-in client's branch database requests to the operator's route for them.
+//! Sends a client's branch database requests to the operator's route for them.
 //!
 //! Under an SSO login the client reaches the operator at its public URL, which forwards only
 //! `/apis/operator.metalbear.co/`. Branch databases are stored in `dbs.mirrord.metalbear.co`, so
-//! requests for them would never arrive. The operator serves the same objects at
+//! requests for them would never arrive. With a kubeconfig, the CLI sends a session's branch
+//! requests to the route too when the operator records the branch's owner there
+//! (`NewOperatorFeature::DbBranchOwner`), with a client that
+//! [`crate::client::preview_sessions::rerouted`] wraps around its own, using the same
+//! [`rerouted_uri`]. The operator serves the same objects at
 //! [`branch_databases_api_path`] and reads and writes them with its own account once the login's
 //! RBAC check passed, so [`LoginRoutes`] only rewrites the path: the method, the query (`watch`,
 //! `resourceVersion`, selectors) and the body stay as the branch code built them.
@@ -20,11 +24,14 @@
 
 use std::task::{Context, Poll};
 
-use http::{Request, Uri, uri::PathAndQuery};
+use http::Request;
 use kube::Resource;
 use tower::{Layer, Service};
 
-use crate::crd::db_branching::branch_database::{BranchDatabase, branch_databases_api_path};
+use crate::{
+    client::rerouted_uri,
+    crd::db_branching::branch_database::{BranchDatabase, branch_databases_api_path},
+};
 
 /// Adds [`LoginRoutes`] to a client. A client that reaches the operator through a kubeconfig gets
 /// the layer too, switched off, so both kinds of client have one type.
@@ -72,25 +79,12 @@ where
 
     fn call(&mut self, mut request: Request<B>) -> Self::Future {
         if self.through_login
-            && let Some(uri) = operator_route_uri(request.uri())
+            && let Some(uri) = rerouted_uri(request.uri(), operator_route_path)
         {
             *request.uri_mut() = uri;
         }
         self.inner.call(request)
     }
-}
-
-/// `uri` with its path replaced by [`operator_route_path`], the query kept, or `None` when the
-/// path is not a branch database path.
-fn operator_route_uri(uri: &Uri) -> Option<Uri> {
-    let path = operator_route_path(uri.path())?;
-    let path_and_query = match uri.query() {
-        Some(query) => format!("{path}?{query}"),
-        None => path,
-    };
-    let mut parts = uri.clone().into_parts();
-    parts.path_and_query = Some(PathAndQuery::try_from(path_and_query).ok()?);
-    Uri::from_parts(parts).ok()
 }
 
 /// The operator route for a path of the stored [`BranchDatabase`] kind (the collection or one
@@ -128,6 +122,8 @@ pub fn operator_route_path(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::{convert::Infallible, future::Ready};
+
+    use http::Uri;
 
     use super::*;
 

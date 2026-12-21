@@ -555,6 +555,7 @@ mod tests {
                 generic_options: None,
                 migrations: None,
                 dedicated_namespace_key: None,
+                owner: None,
             },
             status: None,
         }

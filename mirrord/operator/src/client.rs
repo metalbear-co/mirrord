@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt,
     ops::Not,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -10,7 +10,7 @@ use base64::{Engine, engine::general_purpose};
 use chrono::{DateTime, Utc};
 use connect_params::{BranchDbNames, ConnectParams};
 use error::{OperatorApiError, OperatorApiResult, OperatorOperation};
-use http::{HeaderName, HeaderValue, StatusCode, request::Request};
+use http::{HeaderName, HeaderValue, StatusCode, Uri, request::Request, uri::PathAndQuery};
 use k8s_openapi::{
     ByteString, api::apps::v1::Deployment, apimachinery::pkg::apis::meta::v1::OwnerReference,
 };
@@ -90,7 +90,10 @@ use crate::{
         TargetCrd,
         copy_target::{CopyTargetCrd, CopyTargetPhase, CopyTargetSpec},
         db_branching::{
-            branch_database::{BranchDatabase, BranchDatabaseSpec, DatabaseDialect, DialectConfig},
+            branch_database::{
+                BRANCH_SESSION_KEY_ANNOTATION, BranchDatabase, BranchDatabaseSpec, DatabaseDialect,
+                DialectConfig,
+            },
             mongodb::MongodbBranchDatabase,
             mysql::MysqlBranchDatabase,
             pg::PgBranchDatabase,
@@ -106,7 +109,8 @@ use crate::{
     sso::OperatorLogin,
     types::{
         CLIENT_CERT_HEADER, CLIENT_HOSTNAME_HEADER, CLIENT_NAME_HEADER, CONNECT_PARAMS_HEADER,
-        FeatureGateHitRequest, MIRRORD_CLI_VERSION_HEADER, PaidFeatureGate, SESSION_ID_HEADER,
+        FeatureGateHitRequest, MIRRORD_CLI_VERSION_HEADER, MIRRORD_MACHINE_ID_HEADER,
+        PaidFeatureGate, SESSION_ID_HEADER,
     },
 };
 
@@ -131,6 +135,20 @@ pub use discovery::operator_installed;
 pub use queue_split_progress::temporal_mirror_warning;
 
 const BAGGAGE_HEADER: &str = "baggage";
+
+/// The id of the user's machine that every operator request carries in
+/// [`MIRRORD_MACHINE_ID_HEADER`], set once by the CLI with [`set_machine_id`].
+static MACHINE_ID: OnceLock<Uuid> = OnceLock::new();
+
+/// Sets the id of the user's machine that every client built by [`OperatorApi`] sends to the
+/// operator in [`MIRRORD_MACHINE_ID_HEADER`]. Only the first call has an effect.
+///
+/// The CLI reads the id from `~/.mirrord/data.json` when it starts. It goes to the operator, for
+/// its audit log, whether or not telemetry is enabled, unlike [`Reporter::machine_id`], which
+/// telemetry sends on.
+pub fn set_machine_id(machine_id: Uuid) {
+    let _ = MACHINE_ID.set(machine_id);
+}
 
 /// Builds a client from `config` with the layers mirrord's operator clients carry: a request
 /// buffer, retries per `retry`, and, when `through_login`, the [`LoginRoutesLayer`] that
@@ -164,6 +182,52 @@ pub fn add_baggage_header(config: &mut Config, baggage: Option<&str>) -> Operato
     Ok(())
 }
 
+/// `uri` with its path replaced by the one `route_path` maps it to, the query kept, or `None`
+/// when `route_path` maps it to none. The one rewrite of the operator's routes:
+/// [`login_routes::LoginRoutes`] uses it with [`login_routes::operator_route_path`], and
+/// [`preview_sessions::rerouted`] with whichever route a client is moved to.
+///
+/// A mapped path that makes no valid URI, which a fixed prefix swapped in a valid path never
+/// does, leaves `uri` as it was and is logged as a warning, since the request then goes to the
+/// path it was built for rather than to the operator's route.
+pub(crate) fn rerouted_uri(uri: &Uri, route_path: fn(&str) -> Option<String>) -> Option<Uri> {
+    let path = route_path(uri.path())?;
+    let path_and_query = match uri.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path,
+    };
+    let mut parts = uri.clone().into_parts();
+    let rerouted = PathAndQuery::try_from(path_and_query)
+        .map_err(http::Error::from)
+        .and_then(|path_and_query| {
+            parts.path_and_query = Some(path_and_query);
+            Uri::from_parts(parts).map_err(http::Error::from)
+        });
+    match rerouted {
+        Ok(rerouted) => Some(rerouted),
+        Err(error) => {
+            tracing::warn!(
+                %uri,
+                error = %error,
+                "Could not move a request to the operator's route, sending it unchanged"
+            );
+            None
+        }
+    }
+}
+
+/// Adds the [`MIRRORD_MACHINE_ID_HEADER`] every request in `config` will carry, once
+/// [`set_machine_id`] was called.
+pub fn add_machine_id_header(config: &mut Config) {
+    if let Some(machine_id) = MACHINE_ID.get() {
+        config.headers.push((
+            HeaderName::from_static(MIRRORD_MACHINE_ID_HEADER),
+            // A hyphenated UUID is ASCII hex digits and dashes, always a valid header value.
+            HeaderValue::from_str(&machine_id.to_string()).expect("a UUID is a valid header value"),
+        ));
+    }
+}
+
 /// State of client's [`Certificate`] the should be attached to some operator requests.
 pub trait ClientCertificateState: fmt::Debug {}
 
@@ -174,6 +238,7 @@ pub struct NoClientCert {
     /// 1. [`CLIENT_HOSTNAME_HEADER`] (if available)
     /// 2. [`CLIENT_NAME_HEADER`] (if available)
     /// 3. [`MIRRORD_CLI_VERSION_HEADER`]
+    /// 4. [`MIRRORD_MACHINE_ID_HEADER`] (if set)
     ///
     /// Can be used to create a certified [`Client`] when the [`Certificate`] is available.
     base_config: Config,
@@ -1112,6 +1177,25 @@ where
         }
     }
 
+    /// The client to create and watch a session's `BranchDatabase`s with: through the operator's
+    /// `branchdatabases` route when the operator records a branch's owner there
+    /// ([`NewOperatorFeature::DbBranchOwner`]), so that its audit log names who created the
+    /// branch as it authenticated them, and straight through the Kubernetes API otherwise. Under
+    /// an SSO login `self.client` sends branch requests to the route either way (see
+    /// [`login_routes`]).
+    fn branch_database_client(&self) -> Client {
+        if self
+            .operator
+            .spec
+            .require_feature(NewOperatorFeature::DbBranchOwner)
+            .is_ok()
+        {
+            preview_sessions::rerouted(&self.client, login_routes::operator_route_path)
+        } else {
+            self.client.clone()
+        }
+    }
+
     /// Opens the wake websocket of the preview session `name` in `namespace`, through which the
     /// operator wakes the preview, reports its state, and keeps it from idling until the
     /// connection closes. Requires [`NewOperatorFeature::PreviewWake`].
@@ -1741,8 +1825,15 @@ where
                 }
             }
 
+            for params in create_params.values_mut() {
+                params.annotations.insert(
+                    BRANCH_SESSION_KEY_ANNOTATION.to_owned(),
+                    layer_config.key.as_str().to_owned(),
+                );
+            }
+
             let branch_api: Api<BranchDatabase> =
-                Api::namespaced(self.client.clone(), api_namespace);
+                Api::namespaced(self.branch_database_client(), api_namespace);
 
             let existing = list_existing_branches(&branch_api, &create_params, &subtask).await?;
 
@@ -2153,9 +2244,10 @@ where
     ///
     /// Adds extra headers that we send to the operator with each request:
     /// 1. [`MIRRORD_CLI_VERSION_HEADER`]
-    /// 2. [`CLIENT_NAME_HEADER`]
-    /// 3. [`CLIENT_HOSTNAME_HEADER`]
-    /// 4. Configured baggage, when present.
+    /// 2. [`MIRRORD_MACHINE_ID_HEADER`], once [`set_machine_id`] was called.
+    /// 3. [`CLIENT_NAME_HEADER`]
+    /// 4. [`CLIENT_HOSTNAME_HEADER`]
+    /// 5. Configured baggage, when present.
     ///
     /// Every client built from it adds its own [`LayerConfig::startup_retry`] layer, so kube's
     /// default retry is turned off: nested under ours, its 15 retries turn a 503 from an
@@ -2198,6 +2290,8 @@ where
             HeaderName::from_static(MIRRORD_CLI_VERSION_HEADER),
             HeaderValue::from_static(env!("CARGO_PKG_VERSION")),
         ));
+
+        add_machine_id_header(&mut client_config);
 
         let UserIdentity { name, hostname } = UserIdentity::load();
 
@@ -5212,5 +5306,110 @@ mod test {
             "{bodies:?}"
         );
         assert_eq!(result.is_ok(), succeeds, "{result:?}");
+    }
+
+    /// Where a kubeconfig client's branch requests go, the lookup of the branch the session would
+    /// create and then its create: to the operator's `branchdatabases` route when the operator
+    /// records branch owners there, and straight to the stored kind otherwise. A refused create
+    /// comes back as the session's error, with no further request, so a route that refuses never
+    /// sends the branch on to the stored kind without an owner.
+    #[rstest]
+    #[case::owner_route(
+        true,
+        "/apis/operator.metalbear.co/v1/namespaces/default/branchdatabases"
+    )]
+    #[case::stored_kind(
+        false,
+        "/apis/dbs.mirrord.metalbear.co/v1alpha1/namespaces/default/branchdatabases"
+    )]
+    #[tokio::test]
+    async fn branch_requests_go_through_the_route_only_where_it_records_owners(
+        #[case] records_owners: bool,
+        #[case] expected_path: &str,
+    ) {
+        let mut features = vec![
+            NewOperatorFeature::PgBranching,
+            NewOperatorFeature::UnifiedBranchDbCrd,
+            NewOperatorFeature::TargetlessDbBranches,
+        ];
+        if records_owners {
+            features.push(NewOperatorFeature::DbBranchOwner);
+        }
+        let spec = serde_json::from_value(serde_json::json!({
+            "operator_version": "3.248.0",
+            "default_namespace": "default",
+            "supported_features": features,
+            "license": {"name": "test", "organization": "test", "expire_at": "2099-01-01"}
+        }))
+        .unwrap();
+        let (service, mut handle) = tower_test::mock::pair::<Request<Body>, Response<Body>>();
+        let api = OperatorApi {
+            client: Client::new(service, "default"),
+            client_cert: NoClientCert {
+                base_config: Config::new("https://127.0.0.1:9669".parse().unwrap()),
+            },
+            operator: MirrordOperatorCrd::new("operator", spec),
+            kube_context: None,
+            machine_id: None,
+            login_url: None,
+            cluster_url: "https://127.0.0.1:9669/".to_owned(),
+        };
+
+        let mut ctx = ConfigContext::default().strict_env(true);
+        let mut layer_config = LayerFileConfig::default()
+            .generate_config(&mut ctx)
+            .expect("default config generates");
+        layer_config.key = EnvKey::Provided("audit".to_owned());
+        layer_config.feature.db_branches = serde_json::from_value(serde_json::json!([{
+            "type": "pg",
+            "connection": { "url": { "type": "secret", "name": "pg", "key": "url" } },
+        }]))
+        .unwrap();
+
+        let mut requests = Vec::new();
+        let result = tokio::select! {
+            result = api.prepare_branch_dbs(&mut layer_config, None, &NullProgress) => result,
+            () = async {
+                while let Some((request, send)) = handle.next_request().await {
+                    requests.push((request.method().clone(), request.uri().path().to_owned()));
+                    // The lookup finds no branch, and the create is refused.
+                    let (status, reason) = if requests.len() == 1 {
+                        (StatusCode::NOT_FOUND, "NotFound")
+                    } else {
+                        (StatusCode::FORBIDDEN, "Forbidden")
+                    };
+                    let body = serde_json::json!({
+                        "apiVersion": "v1",
+                        "kind": "Status",
+                        "status": "Failure",
+                        "message": format!("branchdatabases is {}", reason.to_lowercase()),
+                        "reason": reason,
+                        "code": status.as_u16(),
+                    });
+                    send.send_response(
+                        Response::builder()
+                            .status(status)
+                            .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                            .unwrap(),
+                    );
+                }
+            } => unreachable!("the mock service lives as long as the client"),
+        };
+
+        let [(lookup_method, lookup), (create_method, create)] = requests.as_slice() else {
+            panic!("a lookup and a create, and nothing after the refusal: {requests:?}");
+        };
+        assert_eq!(*lookup_method, http::Method::GET);
+        let branch = lookup
+            .strip_prefix(expected_path)
+            .and_then(|rest| rest.strip_prefix('/'));
+        assert!(
+            branch.is_some_and(|name| !name.contains('/')),
+            "{lookup} is not a branch in {expected_path}"
+        );
+        assert_eq!(*create_method, http::Method::POST);
+        assert_eq!(create, expected_path);
+        let error = result.expect_err("the refused create fails the session");
+        assert!(error.to_string().contains("forbidden"), "{error}");
     }
 }

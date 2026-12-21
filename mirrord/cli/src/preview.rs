@@ -3421,6 +3421,9 @@ mod tests {
             groups: vec!["developers".to_owned()],
             extra: Default::default(),
             auth_method: Some(SessionAuthMethod::Sso),
+            local_username: Some("dev".to_owned()),
+            user_id: Some("dev-user-id".to_owned()),
+            machine_id: Some("dev-machine-id".to_owned()),
         });
         assert!(reusable(&[owned], false));
 
