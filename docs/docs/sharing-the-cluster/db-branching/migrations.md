@@ -345,11 +345,13 @@ The flavor defaults are not matched against the list; `dbPod.migrationImages.<to
 
 ## Serving your own migration images
 
+From operator `3.249.0` the default migration images come from `ghcr.io`, where earlier operators pulled them from Docker Hub. A cluster that can't pull from `ghcr.io` fails every Flyway and Liquibase migration with `ImagePullBackOff` after that upgrade, unless it mirrors the images first as below.
+
 Point the chart at a registry that holds a mirror of the default runners, or your own build of one. `migrationImages.<tool>.registry` replaces the repository, and the operator pulls `<registry>:<tag>`. Without `migrationImages.<tool>.tag`, a setting of operator `3.249.0` and later, the tag is the upstream image's: `4.33` for Liquibase, `13` for Flyway from operator `3.232.0` and `12` on `3.182.0` through `3.231.0`.
 
-For a mirror of the upstream images, leave `tag` unset. An older operator ignores `tag` in the default `dbPod` and pulls the upstream tag, and refuses branches that use a profile setting it.
+For a mirror of the upstream images, leave `tag` unset.
 
-From operator `3.249.0` the defaults are MetalBear's own images on `ghcr.io`, tagged with the operator's version, where earlier operators pulled from Docker Hub. A cluster that pulls only from Docker Hub, or only lets images in from some registries, mirrors them, or every migration fails with `ImagePullBackOff` after the upgrade. To mirror them, copy `ghcr.io/metalbear-co/mirrord-flyway:<operator version>` and `ghcr.io/metalbear-co/mirrord-liquibase:<operator version>` under that version before each upgrade, and set `migrationImages.<tool>.tag` to it in the same upgrade; each release's new tag reaches every node without `imagePullPolicy: Always`. The [image table](../../managing-mirrord/operator.md#feature-specific-images) lists the current defaults. A private registry also needs `imagePullSecrets`:
+From operator `3.249.0` the defaults are MetalBear's own images, tagged with the operator's version. To mirror them, copy `ghcr.io/metalbear-co/mirrord-flyway:<operator version>` and `ghcr.io/metalbear-co/mirrord-liquibase:<operator version>` under that version before each upgrade, and set `migrationImages.<tool>.tag` to it in the same upgrade; each release's new tag reaches every node without `imagePullPolicy: Always`. An older operator ignores `tag` in the default `dbPod` and pulls the upstream tag, and refuses branches that use a profile setting it. The [image table](../../managing-mirrord/operator.md#feature-specific-images) lists the current defaults. A private registry also needs `imagePullSecrets`:
 
 ```yaml
 operator:
@@ -358,10 +360,10 @@ operator:
       migrationImages:
         flyway:
           registry: registry.example.com/flyway
-          tag: "3.249.0"
+          tag: "3.249.0" # the operator's version; change it on each upgrade
         liquibase:
           registry: registry.example.com/liquibase
-          tag: "3.249.0"
+          tag: "3.249.0" # the operator's version; change it on each upgrade
       imagePullSecrets:
         - name: migration-registry-secret
 ```
@@ -369,7 +371,7 @@ operator:
 * Set the block under every engine that runs migrations (`pgBranchConfig`, `mysqlBranchConfig`, `mariadbBranchConfig`, `mssqlBranchConfig`, `cockroachdbBranchConfig`). A [profile](../db-branching.md#branch-config-profiles) is a complete `dbPod` of its own, so set it again in each profile that runs migrations.
 * Publish the new tag before the upgrade that moves to it: an operator release that bumps an upstream tag, as `3.232.0` did for Flyway, or a new `tag`. A tag the registry lacks fails every migration on that tool with `ImagePullBackOff`.
 * Pushing a rebuilt image under the same tag does not reach nodes that already hold it under the default `imagePullPolicy: IfNotPresent`. Set `dbPod.imagePullPolicy: Always`, the only cluster-wide option, which also makes every branch database pod pull its image again on each start. Otherwise publish the rebuild under a new tag and select it per branch with `migrations.image`.
-* A rebuild runs `flyway` or `liquibase` from the `PATH`, has `/bin/sh` and `tar` to unpack the uploaded files, and carries the JDBC drivers your dialects need. Flyway reaches MySQL branches over `jdbc:mysql://`, which, without the MySQL driver, only the 2.x MariaDB driver accepts. Liquibase also needs `bash` and `timeout` to wait for the branch before it migrates. Run `flyway -v` or `liquibase --version` and one migration against the image before publishing it.
+* A rebuild runs `flyway` or `liquibase` from the `PATH`, has `/bin/sh` and `tar` to unpack the uploaded files, and carries the JDBC drivers your dialects need. Flyway reaches MySQL branches over `jdbc:mysql://`, which, without the MySQL driver, only the 2.x MariaDB driver accepts. With `bash` and `timeout`, Liquibase waits for the branch before it migrates; without them it starts at once. Run `flyway -v` or `liquibase --version` and one migration against the image before publishing it.
 
 A single branch can instead name the full image, any tag, with `migrations.image`. Like every user-supplied image it must pass `dbPod.allowedImages` when the admin set that list:
 

@@ -491,7 +491,7 @@ Runs [Liquibase](https://docs.liquibase.com) changelogs (XML, YAML, JSON, or for
 - `changelog_file`: root changelog file, resolved inside the search root. Recorded in `DATABASECHANGELOG`, so changing it re-runs every changeset.
 - `path`: local directory of changelog files, relative to the working directory. Mutually exclusive with `search_path`.
 - `search_path`: Liquibase search path inside `image`, joined into `LIQUIBASE_SEARCH_PATH`. Mutually exclusive with `path`, and requires `image`.
-- `image`: optional runner image override (default `ghcr.io/metalbear-co/mirrord-liquibase` at the operator's version from operator 3.249.0, `liquibase/liquibase:4.33` before; required with `search_path`). The default image bundles the PostgreSQL, MariaDB, and SQL Server drivers; a custom image needs the driver for your dialect, and MySQL branches are reached over `jdbc:mariadb://`.
+- `image`: optional runner image override (default `ghcr.io/metalbear-co/mirrord-liquibase` at the operator's version from operator 3.249.0, `liquibase/liquibase:4.33` before; required with `search_path`). From 3.249.0 the default carries only the PostgreSQL, MariaDB and SQL Server drivers; a custom image needs the driver for your dialect, and MySQL branches are reached over `jdbc:mariadb://`.
 
 Exactly one of `path` or `search_path` is required.
 
