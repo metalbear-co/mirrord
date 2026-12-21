@@ -4,6 +4,8 @@ Paths in this file are relative to the `docs` directory of the mirrord repositor
 
 All diagrams in the docs use one style. Write each diagram as a hand-written SVG file in `docs/.gitbook/assets/`. Do not export diagrams from Excalidraw, D2, draw.io, or Figma, and do not add PNG diagrams. Screenshots of the product are not diagrams, and this guide does not apply to them.
 
+A diagram for a guide is an exception to the location rule. The guides are a separate GitBook space whose root is `guides/guides/` at the repository root, so a guide cannot link to a file in `docs/`. Put the SVG in the folder of its guide, next to the other images of that guide, as in `guides/guides/setting-up-mirrord-for-ai-tools/ai-stack.svg` (path from the repository root). All the other rules in this file apply to guide diagrams.
+
 Two diagrams show the style well. Copy from them when you start a new one:
 
 - `docs/.gitbook/assets/api-gateway-traffic.svg`

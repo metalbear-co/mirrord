@@ -1,7 +1,6 @@
 ---
 title: Preview Environments
 tags:
-  - beta
   - enterprise
 lastmod: 2026-04-15T00:00:00.000Z
 description: "Run new or changed services in short-lived preview environments inside your existing cluster."

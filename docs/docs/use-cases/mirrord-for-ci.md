@@ -9,7 +9,6 @@ menu:
 toc: true
 description: "How to use the mirrord ci commands to run CI jobs against a shared staging cluster."
 tags:
-  - beta
   - oss
   - team
   - enterprise

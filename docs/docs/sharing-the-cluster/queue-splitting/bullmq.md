@@ -1,7 +1,6 @@
 ---
 title: BullMQ
 tags:
-  - alpha
   - team
   - enterprise
 ---

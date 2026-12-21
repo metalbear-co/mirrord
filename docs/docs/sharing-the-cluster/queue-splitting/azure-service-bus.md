@@ -1,7 +1,6 @@
 ---
 title: Azure Service Bus
 tags:
-  - alpha
   - team
   - enterprise
 ---

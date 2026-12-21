@@ -1,7 +1,6 @@
 ---
 title: "Running Several Services with mirrord up"
 tags:
-  - alpha
   - oss
   - team
   - enterprise
