@@ -127,7 +127,7 @@ Load `references/filter-recipes.md` and use the simplest filter that matches the
 
 Test jq programs locally first: `jq -n --arg h 'authorization: Bearer <token>' '$h | <program>'` must print `true` for the developer's token and nothing or `false` for others.
 
-Write the filter into `.mirrord/mirrord.json` and validate the file before you use it. If the mirrord MCP server is connected, call `validate_config` on the complete file; otherwise run `mirrord verify-config .mirrord/mirrord.json`. Fix every issue reported and validate again until it passes.
+Write the filter into `.mirrord/mirrord.json` and validate the file before you use it. If the mirrord MCP server is connected, call `validate_config` on the complete file, with the project's absolute path as `directory`; otherwise run `mirrord verify-config .mirrord/mirrord.json`. Fix every issue reported and validate again until it passes.
 
 ### Step 6: Verify with a live session
 
