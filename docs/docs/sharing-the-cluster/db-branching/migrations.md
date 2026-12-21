@@ -343,7 +343,7 @@ The flavor defaults are not matched against the list; `dbPod.migrationImages.<to
 
 ## Serving your own migration images
 
-Point the chart at a registry that holds a mirror of the default runners, or your own build of one. `migrationImages.<tool>.registry` replaces the repository, and the operator pulls `<registry>:<tag>`. Without `migrationImages.<tool>.tag`, the tag is the upstream image's: `4.33` for Liquibase, `13` for Flyway from operator `3.232.0` and `12` on `3.182.0` through `3.231.0`. Those tags stay only so that a mirror of the upstream images keeps working.
+Point the chart at a registry that holds a mirror of the default runners, or your own build of one. `migrationImages.<tool>.registry` replaces the repository, and the operator pulls `<registry>:<tag>`. Without `migrationImages.<tool>.tag`, a setting of operator `3.249.0` and later, the tag is the upstream image's: `4.33` for Liquibase, `13` for Flyway from operator `3.232.0` and `12` on `3.182.0` through `3.231.0`. Those tags stay only so that a mirror of the upstream images keeps working.
 
 From operator `3.249.0` the defaults are MetalBear's own images, tagged with the operator's version, and `migrationImages.<tool>.tag` sets the tag. To mirror the new images, copy `ghcr.io/metalbear-co/mirrord-flyway:<operator version>` and `ghcr.io/metalbear-co/mirrord-liquibase:<operator version>` under that version before each upgrade, and set `tag` to it in the same upgrade. The [image table](../../managing-mirrord/operator.md#feature-specific-images) lists the current defaults. A private registry also needs `imagePullSecrets`:
 
