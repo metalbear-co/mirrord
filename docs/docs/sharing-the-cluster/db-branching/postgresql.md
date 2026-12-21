@@ -87,7 +87,7 @@ Filtering can also be combined with `"mode": "empty"`, in which case only the sp
 Note: Filtering is not compatible with `"mode": "all"`.
 If both are specified, mirrord ignores the `tables` configuration.
 
-From operator `3.248.0`, a filter that has a `--` or `/*` comment, a `$` outside a string (such as `$1`), or a backslash in a `b'...'`, `x'...'` or `n'...'` string is refused, and the branch fails with a message that says what to change. When `connectionSettings` or the source sets `standard_conforming_strings` to `off`, a plain string with a backslash and a `U&'...'` string are refused too: write them as `E'...'`.
+From operator `3.248.0`, a filter that has a `--` or `/*` comment, a `$` outside a string (such as a dollar quote tagged `$€$`), or a backslash in a `b'...'`, `x'...'` or `n'...'` string is refused, and the branch fails with a message that says what to change. When `connectionSettings` or the source sets `standard_conforming_strings` to `off`, a plain string with a backslash and a `U&'...'` string are refused too: write them as `E'...'`.
 
 From operator `3.248.0`, a filtered copy of a table that other tables inherit from with `INHERITS` (not a partitioned table) copies only that table's own rows. Add each child table to `copy.tables` to copy its rows too.
 
