@@ -18,6 +18,8 @@ pub mod event;
 pub mod fixed_buf;
 pub mod internal_thread;
 #[cfg(windows)]
+pub mod layer_log;
+#[cfg(windows)]
 pub mod modules;
 #[cfg(windows)]
 pub mod process;

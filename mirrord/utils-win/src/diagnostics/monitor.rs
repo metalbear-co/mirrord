@@ -134,12 +134,13 @@ pub(crate) fn incident_stem(process_name: &str, pid: u32) -> String {
     )
 }
 
-/// The process name as [`incident_stem`] uses it: sanitized, and at most [`STEM_NAME_LEN`] long.
+/// The process name as [`incident_stem`] and the layer log's name use it: sanitized, and at most
+/// [`STEM_NAME_LEN`] long.
 ///
 /// A longer name keeps its beginning, which is what a reader recognizes, and ends in a hash of the
 /// whole name instead of the rest, so two long names that only differ towards the end still give
 /// different stems.
-fn stem_name(process_name: &str) -> String {
+pub(crate) fn stem_name(process_name: &str) -> String {
     let sanitized = super::sanitize_name(process_name);
     if sanitized.len() <= STEM_NAME_LEN {
         return sanitized;
@@ -158,7 +159,7 @@ fn stem_name(process_name: &str) -> String {
 /// The prefix of every incident stem. See [`incident_stem`].
 const STEM_PREFIX: &str = "mirrord-crash_";
 
-/// The longest process name an incident stem carries. See [`stem_name`].
+/// The longest process name an incident stem or a layer log's name carries. See [`stem_name`].
 const STEM_NAME_LEN: usize = 64;
 
 /// The longest stem [`incident_stem`] builds: the prefix, a `%Y%m%d_%H%M%S` timestamp, the
@@ -174,15 +175,14 @@ const MAX_STEM_LEN: usize = STEM_PREFIX.len()
 
 /// The prefix of every layer log file name.
 ///
-/// This mirrors the name `mirrord_layer_lib::logging` gives its log files: the prefix, a
-/// timestamp, the sanitized process name and the pid. utils-win cannot depend on layer-lib, so
-/// each crate keeps its own copy, and a layer-lib test checks that the copies match and that the
-/// names its logger builds pass [`is_log_name`].
+/// On Windows the names are built by [`crate::layer_log::LogName`]. `mirrord_layer_lib::logging`
+/// keeps its own copy of the prefix for the Unix layer, and a layer-lib test checks that the
+/// copies match and that the names the Windows layer builds pass [`is_log_name`].
 pub const LOG_PREFIX: &str = "mirrord-layer_";
 
 /// The longest file name Windows file systems take, and so the longest layer log name that can
 /// exist.
-const MAX_FILE_NAME_LEN: usize = 255;
+pub(crate) const MAX_FILE_NAME_LEN: usize = 255;
 
 /// Whether `name` is a layer log's file name the monitor opens in the session directory.
 ///
