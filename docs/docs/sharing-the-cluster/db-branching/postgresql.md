@@ -221,7 +221,7 @@ Setting it through `connection_settings` makes the copy read past the policy:
 
 These settings only apply while mirrord reads from the source, they are never written into the branch itself.
 
-The schema dump and each filtered data copy run in a transaction on the source, so a source behind PgBouncer in `statement` pool mode can't be copied. Connect through a `transaction` or `session` pool, or to the server directly.
+The schema dump and each filtered data copy run in a transaction on the source, so a source behind PgBouncer in `statement` pool mode can't be copied in `schema` or `all` mode. Connect through a `transaction` or `session` pool, or to the server directly.
 
 ## Several Databases in One Branch
 
