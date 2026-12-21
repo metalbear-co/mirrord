@@ -1,7 +1,6 @@
 ---
 title: RabbitMQ
 tags:
-  - alpha
   - team
   - enterprise
 ---

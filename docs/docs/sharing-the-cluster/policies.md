@@ -87,6 +87,8 @@ The policy takes priority over a user's mirrord config, which means that if the 
 
 If the policy is set with `exclude: ["*_URL"]`, then mirror will **NOT** retrieve env vars that match `*_URL`, even though the user explicitly wanted that in their config.
 
+The policy's `exclude` also drops the connection values that database branching sets for a branch. A user's own `exclude` keeps [the ones built from the branch alone](db-branching/connection.md#branch-values-and-excluded-variables) with operator `3.247.0` or later.
+
 If you are not using the latest operator version, the env policy options might be different. In order to see the latest options, use the following `kubectl` command:
 
 ```shell

@@ -2,7 +2,6 @@
 title: "AWS Batch"
 description: "Add the mirrord remote bootstrap to an AWS Batch job definition, so developers can attach to the jobs whose tags match, or replace them with local processes."
 tags:
-  - alpha
   - enterprise
 ---
 

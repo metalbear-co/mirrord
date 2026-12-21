@@ -1,7 +1,6 @@
 ---
 title: "mirrord up (multiple concurrent sessions)"
 tags:
-  - alpha
   - oss
   - team
   - enterprise

@@ -2,7 +2,6 @@
 title: turbopuffer
 description: Spin up an isolated turbopuffer namespace branch of your remote namespace with mirrord
 tags:
-  - alpha
   - team
   - enterprise
 ---

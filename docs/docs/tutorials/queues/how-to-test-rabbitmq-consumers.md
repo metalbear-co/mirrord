@@ -4,7 +4,6 @@ description: Test a changed RabbitMQ consumer against a shared queue in Kubernet
 tags:
   - team
   - enterprise
-  - alpha
 ---
 
 # How to Test RabbitMQ Consumers in Kubernetes with Queue Splitting
