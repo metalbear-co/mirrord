@@ -2984,14 +2984,18 @@ impl OperatorApi<PreparedClientCert> {
         // where the target is resolved and the session is created
 
         if layer_config.feature.kafka_branch {
-            let reason = if self.through_login() {
-                "Kafka branching is not available while logged in to the operator; run `mirrord \
-                 logout` and use a kubeconfig for this session"
-            } else {
-                "Kafka branching is not available in multi-cluster sessions; set `multi_cluster` \
-                 to false to run the session on the primary cluster"
-            };
-            return Err(OperatorApiError::UnsupportedTargetConfig(reason.to_owned()));
+            if self.through_login() {
+                return Err(OperatorApiError::UnsupportedTargetConfig(
+                    "Kafka branching is not available while logged in to the operator; run \
+                     `mirrord logout` and use a kubeconfig for this session"
+                        .to_owned(),
+                ));
+            }
+            // The primary sends the branch to the Default cluster, which checks that it runs
+            // Kafka branching, so only the primary's support is checked here.
+            self.operator
+                .spec
+                .require_feature(NewOperatorFeature::MultiClusterKafkaBranching)?;
         }
 
         // Owned: branch preparation below edits the config while the target is still needed.

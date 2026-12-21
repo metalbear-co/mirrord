@@ -87,6 +87,7 @@ During a session, the Primary operator routes each operation based on its type. 
 | DNS resolution                                   | Default cluster only                                                   |
 | Outgoing traffic (TCP / UDP)                     | Default cluster only                                                   |
 | [Database branching](#database-branching-in-multi-cluster) | Default cluster only (the branch is created once)           |
+| [Kafka branching](#kafka-branching-in-multi-cluster) | Default cluster only (the broker is created once)                   |
 | [Queue splitting](#queue-splitting-in-multi-cluster) | **All** workload clusters \* (each filters messages locally)        |
 
 \* One cluster only, when the split config names a [consumer cluster](#splitting-from-one-cluster).
@@ -128,6 +129,16 @@ If the Primary cluster is not the Default cluster, a synchronization controller 
 If the Primary cluster is also the Default cluster, no synchronization is required. The branching controllers operate locally on the Primary, and the flow is identical to single-cluster behavior.
 
 Clusters that aren't connected can share a branch through a Service of your own in front of the branch pod. See [Reaching a Branch From Another Cluster](../sharing-the-cluster/db-branching.md#reaching-a-branch-from-another-cluster).
+
+***
+
+## Kafka Branching in Multi-Cluster
+
+[Kafka branching](../sharing-the-cluster/queue-splitting/kafka.md#kafka-branching) in multi-cluster mode creates the session key's branch broker once, on the Default cluster. The Primary sends `feature.kafka_branch` to the Default cluster only. The Default cluster starts the broker and puts its address in the environment the local application gets from there, and the application's outgoing traffic and DNS go through the Default cluster too, so it reaches the broker. The other workload clusters start no broker, and their copies of the workload keep reading the cluster's Kafka.
+
+This needs mirrord CLI `3.301.0` or later, operator `3.249.0` or later on the Primary, and Kafka branching turned on for the Default cluster's operator (`operator.kafkaSplitting` and `operator.kafkaBranching`). The Primary refuses the session when the Default cluster's operator doesn't run Kafka branching. A multi-cluster session with `copy_target` can't use Kafka branching.
+
+A [preview environment](../use-cases/preview-environments.md) with Kafka branching runs with `operator.multiCluster.preview.mode: default-cluster`, the default: its pods run on the Default cluster next to the broker, and the copies on the other clusters split only its other queues. With `replicas`, the Primary fails a preview that sets Kafka branching.
 
 ***
 
