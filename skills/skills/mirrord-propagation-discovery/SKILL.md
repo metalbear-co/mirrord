@@ -127,6 +127,8 @@ Load `references/filter-recipes.md` and use the simplest filter that matches the
 
 Test jq programs locally first: `jq -n --arg h 'authorization: Bearer <token>' '$h | <program>'` must print `true` for the developer's token and nothing or `false` for others.
 
+Write the filter into `.mirrord/mirrord.json` and validate the file before you use it. If the mirrord MCP server is connected, call `validate_config` on the complete file; otherwise run `mirrord verify-config .mirrord/mirrord.json`. Fix every issue reported and validate again until it passes.
+
 ### Step 6: Verify with a live session
 
 Prove the filter on the deepest hop it should reach, in mirror mode so nothing is taken from the target. **Run a request recorder as the local process, not the real service:** mirror mode copies the request, so the deployed service still handles it, and a real local handler would repeat its writes and publishes against the same staging dependencies. `scripts/request_recorder.py` binds the service's port, logs method, path and the identifier header, and answers 200:
