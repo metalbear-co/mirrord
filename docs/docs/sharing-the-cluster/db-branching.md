@@ -288,7 +288,7 @@ operator:
         runAsGroup: 999
         runAsNonRoot: true
         fsGroup: 999
-        # Only for the stock Liquibase image: see below.
+        # Only for the `liquibase/liquibase` image: see below.
         supplementalGroups: [1001]
         seccompProfile:
           type: RuntimeDefault
@@ -298,7 +298,7 @@ operator:
           drop: ["ALL"]
 ```
 
-Migration Jobs get the same pod context, so the migration container runs as uid 999 too. The stock Flyway image works as it. The stock Liquibase image keeps its install in a directory only its own group, 1001, can read, so it needs `supplementalGroups: [1001]`. A migration image of your own has to work as uid 999.
+Migration Jobs get the same pod context, so the migration container runs as uid 999 too. The default Flyway and Liquibase images work as it. The `liquibase/liquibase` image, the Liquibase default before operator `3.249.0`, keeps its install in a directory only its own group, 1001, can read, so it needs `supplementalGroups: [1001]`. A migration image of your own has to work as uid 999.
 
 Other engines need their image's own uid:
 
