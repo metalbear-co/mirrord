@@ -470,7 +470,7 @@ Liquibase keeps two history tables, and both have to come across:
 
 - `path`: local directory of migration files, relative to the working directory. Mutually exclusive with `locations`.
 - `locations`: Flyway locations inside `image` holding the migration files, for images with the SQL baked in. Mutually exclusive with `path`, and requires `image`.
-- `image`: optional runner image override (default `flyway/flyway:12`; required with `locations`).
+- `image`: optional runner image override (default `ghcr.io/metalbear-co/mirrord-flyway` at the operator's version from operator 3.249.0, `flyway/flyway:13` on 3.232.0 through 3.248.0; required with `locations`).
 
 Exactly one of `path` or `locations` is required.
 
@@ -491,7 +491,7 @@ Runs [Liquibase](https://docs.liquibase.com) changelogs (XML, YAML, JSON, or for
 - `changelog_file`: root changelog file, resolved inside the search root. Recorded in `DATABASECHANGELOG`, so changing it re-runs every changeset.
 - `path`: local directory of changelog files, relative to the working directory. Mutually exclusive with `search_path`.
 - `search_path`: Liquibase search path inside `image`, joined into `LIQUIBASE_SEARCH_PATH`. Mutually exclusive with `path`, and requires `image`.
-- `image`: optional runner image override (default `liquibase/liquibase:4.33`; required with `search_path`). The default image bundles the PostgreSQL, MariaDB, and SQL Server drivers; a custom image needs the driver for your dialect, and MySQL branches are reached over `jdbc:mariadb://`.
+- `image`: optional runner image override (default `ghcr.io/metalbear-co/mirrord-liquibase` at the operator's version from operator 3.249.0, `liquibase/liquibase:4.33` before; required with `search_path`). The default image bundles the PostgreSQL, MariaDB, and SQL Server drivers; a custom image needs the driver for your dialect, and MySQL branches are reached over `jdbc:mariadb://`.
 
 Exactly one of `path` or `search_path` is required.
 
