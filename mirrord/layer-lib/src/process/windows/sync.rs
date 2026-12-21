@@ -8,8 +8,10 @@
 //! [`ChildInitEvent`] while `DllMain` runs and sets it from its startup worker. A layer that fails
 //! inside `DllMain` sets the failure one through [`signal_init_failure_to_parent`].
 //!
-//! The events themselves are [`NamedEvent`]s. This module owns only the protocol: the names, which
-//! event wins when several things happen at once, and what each outcome means.
+//! The events themselves are [`NamedEvent`]s. This module owns only the protocol: which event wins
+//! when several things happen at once, and what each outcome means. The names live in
+//! [`mirrord_utils_win::readiness`], since the crash monitor opens them too, for a child whose
+//! launcher stopped waiting.
 use std::{
     os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
     time::Duration,
@@ -19,6 +21,7 @@ use mirrord_utils_win::{
     error::WindowsError,
     event::{EventAccess, EventError, NamedEvent, Wake, wait_any},
     process::process_status,
+    readiness,
 };
 use winapi::{
     shared::minwindef::FALSE,
@@ -289,8 +292,8 @@ impl ChildInitEvent {
 /// Derive the event name both parent and child agree on.
 fn event_name(kind: EventKind, child_pid: u32) -> String {
     match kind {
-        EventKind::Ready => format!("mirrord_layer_init_{child_pid}"),
-        EventKind::Failed => format!("mirrord_layer_init_failed_{child_pid}"),
+        EventKind::Ready => readiness::ready_event_name(child_pid),
+        EventKind::Failed => readiness::failed_event_name(child_pid),
     }
 }
 
