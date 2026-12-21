@@ -4,7 +4,6 @@ description: Test a changed Azure Service Bus consumer against a shared queue in
 tags:
   - team
   - enterprise
-  - alpha
 ---
 
 # How to Test Azure Service Bus Consumers in Kubernetes with Queue Splitting

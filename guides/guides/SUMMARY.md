@@ -11,7 +11,6 @@
 ## AI Coding Agents
 
 * [Test Claude Code Changes Against Staging](ai-agents/claude-code.md "Claude Code")
-* [Test Claude Ship Pull Requests Against Staging](ai-agents/claude-ship.md "Claude Ship")
 * [Using mirrord with Cloud Agents](ai-agents/cloud-agents.md "Cloud Agents")
 * [Test Devin Changes Against Staging](ai-agents/devin.md "Devin")
 * [Test Factory Droid Changes Against Staging](ai-agents/factory.md "Factory Droid")
@@ -27,6 +26,7 @@
 * [Preview Environments in CI](ci/preview-environments-in-ci.md "GitHub Actions")
 * [GitLab CI](ci/gitlab-ci.md)
 * [Jenkins](ci/jenkins.md)
+* [Test Claude Ship Pull Requests Against Staging](ci/claude-ship.md "Claude Ship")
 
 ## End-to-End Tests
 
@@ -36,15 +36,15 @@
 ## Queue Guides
 
 * [Queue and Workflow Guides](queue-guides/overview.md "Overview")
-* [How to Debug Kafka Consumers](how-to-debug-kafka-consumers.md "Kafka")
-* [How to Debug SQS Consumers](how-to-debug-sqs-consumers.md "SQS")
-* [How to Test Temporal Workers in Kubernetes with Queue Splitting](queue-guides/how-to-test-temporal-workers.md "Temporal")
-* [How to Test RabbitMQ Consumers in Kubernetes with Queue Splitting](queue-guides/how-to-test-rabbitmq-consumers.md "RabbitMQ")
-* [How to Test GCP Pub/Sub Consumers in Kubernetes with Queue Splitting](queue-guides/how-to-test-gcp-pubsub-consumers.md "Google Cloud Pub/Sub")
-* [How to Test Redis Pub/Sub Consumers in Kubernetes with Queue Splitting](queue-guides/how-to-test-redis-pubsub-consumers.md "Redis Pub/Sub")
-* [How to Test NATS Consumers in Kubernetes with Queue Splitting](queue-guides/how-to-test-nats-consumers.md "NATS")
+* [How to Debug SQS Consumers](how-to-debug-sqs-consumers.md "Amazon SQS")
 * [How to Test Azure Service Bus Consumers in Kubernetes with Queue Splitting](queue-guides/how-to-test-azure-service-bus-consumers.md "Azure Service Bus")
 * [How to Test BullMQ Workers in Kubernetes with Queue Splitting](queue-guides/how-to-test-bullmq-workers.md "BullMQ")
+* [How to Test GCP Pub/Sub Consumers in Kubernetes with Queue Splitting](queue-guides/how-to-test-gcp-pubsub-consumers.md "Google Cloud Pub/Sub")
+* [How to Debug Kafka Consumers](how-to-debug-kafka-consumers.md "Kafka")
+* [How to Test NATS Consumers in Kubernetes with Queue Splitting](queue-guides/how-to-test-nats-consumers.md "NATS")
+* [How to Test RabbitMQ Consumers in Kubernetes with Queue Splitting](queue-guides/how-to-test-rabbitmq-consumers.md "RabbitMQ")
+* [How to Test Redis Pub/Sub Consumers in Kubernetes with Queue Splitting](queue-guides/how-to-test-redis-pubsub-consumers.md "Redis Pub/Sub")
+* [How to Test Temporal Workers in Kubernetes with Queue Splitting](queue-guides/how-to-test-temporal-workers.md "Temporal")
 
 ## Language Guides
 

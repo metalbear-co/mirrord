@@ -4,7 +4,6 @@ description: Test a changed BullMQ worker in Kubernetes against a shared Redis q
 tags:
   - team
   - enterprise
-  - alpha
 ---
 
 # How to Test BullMQ Workers in Kubernetes with Queue Splitting

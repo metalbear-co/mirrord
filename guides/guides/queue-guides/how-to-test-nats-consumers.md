@@ -4,7 +4,6 @@ description: Test a changed NATS JetStream consumer against a shared stream in K
 tags:
   - team
   - enterprise
-  - alpha
 ---
 
 # How to Test NATS Consumers in Kubernetes with Queue Splitting

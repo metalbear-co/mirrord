@@ -4,7 +4,6 @@ description: Guides that test queue consumers and workflow workers in Kubernetes
 tags:
   - team
   - enterprise
-  - alpha
 ---
 
 # Queue and Workflow Guides
@@ -23,15 +22,15 @@ Your consumer code does not change. You do not add an SDK, an interceptor, or a 
 
 | System | Guide | Where the filter of `mirrord up` looks for `mirrord-session=<key>` |
 |---|---|---|
-| Temporal | [How to Test Temporal Workers](how-to-test-temporal-workers.md) | Temporal headers. The guide uses a workflow ID filter in `config_patch` instead. |
-| RabbitMQ | [How to Test RabbitMQ Consumers](how-to-test-rabbitmq-consumers.md) | Message headers |
-| Google Cloud Pub/Sub | [How to Test GCP Pub/Sub Consumers](how-to-test-gcp-pubsub-consumers.md) | Message attributes |
-| Redis Pub/Sub | [How to Test Redis Pub/Sub Consumers](how-to-test-redis-pubsub-consumers.md) | The JSON payload |
-| NATS | [How to Test NATS Consumers](how-to-test-nats-consumers.md) | JetStream message headers. Core NATS needs a filter in `config_patch`. |
+| Amazon SQS | [How to Debug SQS Consumers](../how-to-debug-sqs-consumers.md) | Message attributes |
 | Azure Service Bus | [How to Test Azure Service Bus Consumers](how-to-test-azure-service-bus-consumers.md) | Application properties |
 | BullMQ | [How to Test BullMQ Workers](how-to-test-bullmq-workers.md) | The job data |
-| Apache Kafka | [How to Debug Kafka Consumers](../how-to-debug-kafka-consumers.md) | Message headers |
-| Amazon SQS | [How to Debug SQS Consumers](../how-to-debug-sqs-consumers.md) | Message attributes |
+| Google Cloud Pub/Sub | [How to Test GCP Pub/Sub Consumers](how-to-test-gcp-pubsub-consumers.md) | Message attributes |
+| Kafka | [How to Debug Kafka Consumers](../how-to-debug-kafka-consumers.md) | Message headers |
+| NATS | [How to Test NATS Consumers](how-to-test-nats-consumers.md) | JetStream message headers. Core NATS needs a filter in `config_patch`. |
+| RabbitMQ | [How to Test RabbitMQ Consumers](how-to-test-rabbitmq-consumers.md) | Message headers |
+| Redis Pub/Sub | [How to Test Redis Pub/Sub Consumers](how-to-test-redis-pubsub-consumers.md) | The JSON payload |
+| Temporal | [How to Test Temporal Workers](how-to-test-temporal-workers.md) | Temporal headers. The guide uses a workflow ID filter in `config_patch` instead. |
 
 To use a different filter, for example a regex on one header or a jq program on the body, set `feature.split_queues` in the `config_patch` of the service. The guides on this page show examples.
 

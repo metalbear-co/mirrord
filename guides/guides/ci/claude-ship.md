@@ -36,7 +36,7 @@ The examples on this page test two services of a small shop: `orders`, which ser
 
 ## 1. Give the workflow access to staging
 
-1. Make a service account for the workflow, bind it to the `mirrord-operator-ci` ClusterRole, and store a kubeconfig for it, base64-encoded, as the repository secret `KUBECONFIG_DATA`. See [Cluster Access for CI](../ci/preview-environments-in-ci.md#cluster-access-for-ci).
+1. Make a service account for the workflow, bind it to the `mirrord-operator-ci` ClusterRole, and store a kubeconfig for it, base64-encoded, as the repository secret `KUBECONFIG_DATA`. See [Cluster Access for CI](preview-environments-in-ci.md#cluster-access-for-ci).
 
 2. Let the service account find the targets and forward a port to the service that the test calls. Change the subject `mirrord-ci` to the name of the service account from the previous step:
 
@@ -305,7 +305,7 @@ Sometimes. Code Review reads the diff and the code around it. It can find a prob
 
 - [metalbear-co/claude-ship-demo](https://github.com/metalbear-co/claude-ship-demo), the complete example repository
 - [mirrord for CI](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci)
-- [Using mirrord with Cloud Agents](cloud-agents.md)
-- [Test Claude Code Changes Against Staging](claude-code.md)
+- [Using mirrord with Cloud Agents](../ai-agents/cloud-agents.md)
+- [Test Claude Code Changes Against Staging](../ai-agents/claude-code.md)
 - [mirrord up (multiple concurrent sessions)](https://metalbear.com/mirrord/docs/using-mirrord/multiple-concurrent-sessions)
 - [Queue Splitting](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting)

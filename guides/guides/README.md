@@ -26,7 +26,6 @@ Let a coding agent run its changes against your staging cluster before it opens 
 | Agent | Guide |
 |-------|-------|
 | **Claude Code** | [Test Claude Code Changes Against Staging](ai-agents/claude-code.md) |
-| **Claude Ship** | [Test Claude Ship Pull Requests Against Staging](ai-agents/claude-ship.md) |
 | **Cursor, Codex, and other cloud agents** | [Using mirrord with Cloud Agents](ai-agents/cloud-agents.md) |
 | **Devin** | [Test Devin Changes Against Staging](ai-agents/devin.md) |
 | **Factory Droid** | [Test Factory Droid Changes Against Staging](ai-agents/factory.md) |
@@ -45,11 +44,12 @@ Run code from an AI sandbox against your staging cluster.
 
 Run mirrord in your CI pipeline, and start a preview environment for each pull request.
 
-| CI system | Guide |
-|-----------|-------|
+| Tool | Guide |
+|------|-------|
 | **GitHub Actions** | [Preview Environments in CI](ci/preview-environments-in-ci.md) |
 | **GitLab CI** | [GitLab CI](ci/gitlab-ci.md) |
 | **Jenkins** | [Jenkins](ci/jenkins.md) |
+| **Claude Ship** | [Test Claude Ship Pull Requests Against Staging](ci/claude-ship.md) |
 
 ## End-to-End Tests
 
@@ -66,15 +66,15 @@ Test queue consumers and workflow workers against a shared staging queue. Start 
 
 | Queue | Guide |
 |-------|-------|
-| **Kafka** | [How to Debug Kafka Consumers](how-to-debug-kafka-consumers.md) |
-| **SQS** | [How to Debug SQS Consumers](how-to-debug-sqs-consumers.md) |
-| **Temporal** | [How to Test Temporal Workers](queue-guides/how-to-test-temporal-workers.md) |
-| **RabbitMQ** | [How to Test RabbitMQ Consumers](queue-guides/how-to-test-rabbitmq-consumers.md) |
-| **Google Cloud Pub/Sub** | [How to Test GCP Pub/Sub Consumers](queue-guides/how-to-test-gcp-pubsub-consumers.md) |
-| **Redis Pub/Sub** | [How to Test Redis Pub/Sub Consumers](queue-guides/how-to-test-redis-pubsub-consumers.md) |
-| **NATS** | [How to Test NATS Consumers](queue-guides/how-to-test-nats-consumers.md) |
+| **Amazon SQS** | [How to Debug SQS Consumers](how-to-debug-sqs-consumers.md) |
 | **Azure Service Bus** | [How to Test Azure Service Bus Consumers](queue-guides/how-to-test-azure-service-bus-consumers.md) |
 | **BullMQ** | [How to Test BullMQ Workers](queue-guides/how-to-test-bullmq-workers.md) |
+| **Google Cloud Pub/Sub** | [How to Test GCP Pub/Sub Consumers](queue-guides/how-to-test-gcp-pubsub-consumers.md) |
+| **Kafka** | [How to Debug Kafka Consumers](how-to-debug-kafka-consumers.md) |
+| **NATS** | [How to Test NATS Consumers](queue-guides/how-to-test-nats-consumers.md) |
+| **RabbitMQ** | [How to Test RabbitMQ Consumers](queue-guides/how-to-test-rabbitmq-consumers.md) |
+| **Redis Pub/Sub** | [How to Test Redis Pub/Sub Consumers](queue-guides/how-to-test-redis-pubsub-consumers.md) |
+| **Temporal** | [How to Test Temporal Workers](queue-guides/how-to-test-temporal-workers.md) |
 
 ## Language Guides
 
