@@ -159,6 +159,7 @@ Enable the matching Helm value on the operator chart, and meet the minimum versi
 | `additional_databases` (pg only) | 3.214.0 | 3.267.0 | 3.214.0 | `operator.pgBranching: true` |
 | Branch pod inherits target's `imagePullSecrets` for a custom `image` | 3.216.0 | — | 3.216.0 | (per engine above) |
 | Branch pod scheduling (`dbPod.tolerations`/`nodeSelector`/`affinity`) | 3.230.0 | — | 3.230.0 | (per engine above) |
+| MetalBear migration images by default, `dbPod.migrationImages.<tool>.tag` | 3.249.0 | — | 3.249.0 | (per engine above) |
 | ConfigMap connection source | 3.205.0 | 3.255.0 | 3.205.0 | (per engine above) |
 | MySQL/MariaDB copy carries over views, triggers, routines & server settings | 3.210.0 | — | — | (per engine above) |
 | MySQL/MariaDB `roles: full` (accounts, grants, definers) | 3.220.0 | — | — | (per engine above) |
@@ -470,7 +471,7 @@ Liquibase keeps two history tables, and both have to come across:
 
 - `path`: local directory of migration files, relative to the working directory. Mutually exclusive with `locations`.
 - `locations`: Flyway locations inside `image` holding the migration files, for images with the SQL baked in. Mutually exclusive with `path`, and requires `image`.
-- `image`: optional runner image override (default `ghcr.io/metalbear-co/mirrord-flyway` at the operator's version from operator 3.249.0, `flyway/flyway:13` on 3.232.0 through 3.248.0; required with `locations`).
+- `image`: optional runner image override (default `ghcr.io/metalbear-co/mirrord-flyway` at the operator's version from operator 3.249.0, `flyway/flyway:13` on 3.232.0 through 3.248.0 and `flyway/flyway:12` on 3.182.0 through 3.231.0; required with `locations`). From 3.249.0 the default carries only the PostgreSQL, MariaDB and SQL Server drivers, MySQL going through the MariaDB driver; a custom `image` needs its dialect's driver.
 
 Exactly one of `path` or `locations` is required.
 
