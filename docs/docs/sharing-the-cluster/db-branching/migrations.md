@@ -115,7 +115,7 @@ Mind the interaction with `copy.mode`: Flyway refuses to migrate a schema that a
 | `locations` | Flyway locations inside `image` holding the migration files, for images with the SQL baked in. Mutually exclusive with `path`, and requires `image`. |
 | `image` | Migration runner image. Optional with `path` (defaults to `ghcr.io/metalbear-co/mirrord-flyway` tagged with the operator's version from operator `3.249.0`, `flyway/flyway:13` on `3.232.0` through `3.248.0`, `flyway/flyway:12` on `3.182.0` through `3.231.0`), required with `locations`. |
 
-Exactly one of `path` or `locations` is required.
+Exactly one of `path` or `locations` is required. From operator `3.249.0` the default image carries the PostgreSQL, MariaDB and SQL Server drivers, and Flyway reaches MySQL branches over `jdbc:mysql://` with the MariaDB driver; a custom `image` must carry the driver for your dialect.
 
 ### From a local directory
 
