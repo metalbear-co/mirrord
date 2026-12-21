@@ -142,7 +142,7 @@ It needs:
 * mirrord operator `3.249.0` or later on the Primary
 * mirrord operator `3.222.0` or later on the Default cluster, with `operator.kafkaSplitting` and `operator.kafkaBranching` turned on in that cluster's chart, and a license there that includes Kafka branching
 
-The Primary itself needs no Kafka values for a session. When the Default cluster's operator can't run Kafka branching, the Primary refuses the session before it starts, with an error such as `the mirrord operator in cluster <default> does not support Kafka branching: ...` that says what to change on that cluster.
+A Primary that is not the Default cluster needs no Kafka values for a session. A Primary that is also the Default cluster runs the broker, so it needs the Default cluster's values above. When the Default cluster's operator can't run Kafka branching, the Primary refuses the session before it starts, with an error such as `the mirrord operator in cluster <default> does not support Kafka branching: ...` that says what to change on that cluster.
 
 A session that copies its target can't use Kafka branching in multi-cluster mode: one with `copy_target`, or with a Job or CronJob target, which always runs in a copy. The CLI refuses it before the session starts. Turn off `copy_target`, or, for a Job or CronJob target, run the session without `feature.kafka_branch`.
 

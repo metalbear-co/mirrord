@@ -2992,20 +2992,31 @@ impl OperatorApi<PreparedClientCert> {
                 ));
             }
             // The primary hands the branch to the Default cluster and checks that cluster's
-            // operator itself, so only the primary's support is checked here.
-            if self
+            // operator itself, so only the primary's support is checked here. A license that
+            // leaves the feature out keeps its own error; only a primary that predates it gets
+            // the version and the way out.
+            match self
                 .operator
                 .spec
-                .supported_features()
-                .contains(&NewOperatorFeature::MultiClusterKafkaBranching)
-                .not()
+                .require_feature(NewOperatorFeature::MultiClusterKafkaBranching)
             {
-                return Err(OperatorApiError::UnsupportedTargetConfig(format!(
-                    "Kafka branching in multi-cluster sessions needs the primary operator at \
-                     3.249.0 or later, and it runs {}; upgrade it, or set `multi_cluster` to \
-                     false to run the session on the primary cluster",
-                    self.operator.spec.operator_version
-                )));
+                Ok(()) => {}
+                Err(OperatorApiError::UnsupportedFeature {
+                    operator_version, ..
+                }) => {
+                    return Err(OperatorApiError::UnsupportedTargetConfig(format!(
+                        "Kafka branching in multi-cluster sessions needs the primary operator \
+                         at 3.249.0 or later, and it runs {operator_version}; upgrade it, or, \
+                         when the primary runs workloads of its own, set `multi_cluster` to \
+                         false to run the session there"
+                    )));
+                }
+                Err(error) => {
+                    if let OperatorApiError::LocalFeatureNotLicensed { feature, .. } = &error {
+                        self.cli_gated_feature(*feature).await;
+                    }
+                    return Err(error);
+                }
             }
         }
 
@@ -3044,13 +3055,17 @@ impl OperatorApi<PreparedClientCert> {
         let do_copy_target = self.should_copy_target_mc(layer_config, auto_queue_splitting)?;
         // Refused before any branch or copy exists, so nothing is left behind.
         if do_copy_target && layer_config.feature.kafka_branch {
-            return Err(OperatorApiError::UnsupportedTargetConfig(
-                "Kafka branching is not available in multi-cluster sessions that copy the target: \
-                 `copy_target`, a Job or CronJob target, which always runs in a copy, or a queue \
-                 split that this primary runs only on a copy; turn off `copy_target`, or run the \
-                 session without `feature.kafka_branch`"
-                    .to_owned(),
-            ));
+            let cause = if layer_config.feature.copy_target.enabled {
+                "it sets `copy_target`; turn off `copy_target`, or run the session without \
+                 `feature.kafka_branch`"
+            } else {
+                "a Job or CronJob target, or a queue split that this primary runs only on a copy, \
+                 always runs in a copy; run the session without `feature.kafka_branch`"
+            };
+            return Err(OperatorApiError::UnsupportedTargetConfig(format!(
+                "Kafka branching is not available in multi-cluster sessions that copy the target, \
+                 and this one copies it: {cause}"
+            )));
         }
 
         let use_proxy_api = self
