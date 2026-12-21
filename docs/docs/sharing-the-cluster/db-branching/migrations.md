@@ -171,6 +171,8 @@ Liquibase starts from a single root changelog rather than scanning a directory, 
 
 Exactly one of `path` or `search_path` is required. The default image runs Liquibase 4.33 with the PostgreSQL, MariaDB and SQL Server drivers; a custom `image` must carry the driver for your dialect, and MySQL branches are reached over `jdbc:mariadb://`.
 
+From operator `3.249.0` the default image prints `License service not loaded, cannot determine Liquibase Pro license status` at start. It has no Liquibase Pro jars, so the warning is expected and the migration goes on.
+
 Mind the interaction with `copy.mode`: if your source database isn't itself Liquibase-managed, use `"copy": { "mode": "empty" }` and let the changelogs build the branch schema from scratch. If the source is Liquibase-managed, `all` brings both history tables across with everything else, and `schema` needs [special configuration](#carrying-migration-history-onto-the-branch).
 
 ### From a local directory
@@ -347,7 +349,7 @@ Point the chart at a registry that holds a mirror of the default runners, or you
 
 For a mirror of the upstream images, leave `tag` unset. An older operator ignores `tag` in the default `dbPod` and pulls the upstream tag, and refuses branches that use a profile setting it.
 
-From operator `3.249.0` the defaults are MetalBear's own images, tagged with the operator's version, and `migrationImages.<tool>.tag` sets the tag. To mirror the new images, copy `ghcr.io/metalbear-co/mirrord-flyway:<operator version>` and `ghcr.io/metalbear-co/mirrord-liquibase:<operator version>` under that version before each upgrade, and set `tag` to it in the same upgrade. The [image table](../../managing-mirrord/operator.md#feature-specific-images) lists the current defaults. A private registry also needs `imagePullSecrets`:
+From operator `3.249.0` the defaults are MetalBear's own images on `ghcr.io`, tagged with the operator's version, where earlier operators pulled from Docker Hub. A cluster that pulls only from Docker Hub, or only lets images in from some registries, mirrors them, or every migration fails with `ImagePullBackOff` after the upgrade. To mirror them, copy `ghcr.io/metalbear-co/mirrord-flyway:<operator version>` and `ghcr.io/metalbear-co/mirrord-liquibase:<operator version>` under that version before each upgrade, and set `migrationImages.<tool>.tag` to it in the same upgrade; each release's new tag reaches every node without `imagePullPolicy: Always`. The [image table](../../managing-mirrord/operator.md#feature-specific-images) lists the current defaults. A private registry also needs `imagePullSecrets`:
 
 ```yaml
 operator:

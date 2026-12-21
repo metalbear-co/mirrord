@@ -463,8 +463,7 @@ Liquibase keeps two history tables, and both have to come across:
 {
   "migrations": {
     "flavor": "flyway",
-    "path": "./migrations",
-    "image": "flyway/flyway:12"
+    "path": "./migrations"
   }
 }
 ```
