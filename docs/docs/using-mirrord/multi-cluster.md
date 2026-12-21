@@ -140,11 +140,11 @@ It needs:
 
 * mirrord CLI `3.301.0` or later
 * mirrord operator `3.249.0` or later on the Primary
-* mirrord operator `3.222.0` or later on the Default cluster, with `operator.kafkaSplitting` and `operator.kafkaBranching` turned on in that cluster's chart
+* mirrord operator `3.222.0` or later on the Default cluster, with `operator.kafkaSplitting` and `operator.kafkaBranching` turned on in that cluster's chart, and a license there that includes Kafka branching
 
 The Primary itself needs no Kafka values for a session. When the Default cluster's operator can't run Kafka branching, the Primary refuses the session before it starts, with an error such as `the mirrord operator in cluster <default> does not support Kafka branching: ...` that says what to change on that cluster.
 
-A session that copies its target can't use Kafka branching in multi-cluster mode: one with `copy_target`, or with a Job or CronJob target, which always runs in a copy. The CLI refuses it before the session starts. Turn off `copy_target`, or set `multi_cluster` to `false` to run the session on the Primary cluster.
+A session that copies its target can't use Kafka branching in multi-cluster mode: one with `copy_target`, or with a Job or CronJob target, which always runs in a copy. The CLI refuses it before the session starts. Turn off `copy_target`, or, for a Job or CronJob target, run the session without `feature.kafka_branch`.
 
 A [preview environment](../use-cases/preview-environments.md) with Kafka branching needs `operator.kafkaSplitting` and `operator.kafkaBranching` on the Primary's chart too, and runs only with `operator.multiCluster.preview.mode: default-cluster`, the default. Its pods run on the Default cluster next to the broker, and its copies on the other clusters split only its other queues. With `mode: replicas`, the preview fails after it is created, and its status says `Kafka branching is not available in multi-cluster previews with operator.multiCluster.preview.mode: replicas`.
 
