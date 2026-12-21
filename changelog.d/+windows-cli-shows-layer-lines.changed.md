@@ -1,0 +1,1 @@
+On Windows, mirrord shows the layer's notices on its own stderr, and every layer log line when `MIRRORD_LOG` is set, each with the time it was logged and the process it came from, instead of mixing them into your application's stderr.
