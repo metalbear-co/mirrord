@@ -28,12 +28,21 @@ async fn mirrord_exec(
         executable,
         #[cfg(target_os = "macos")]
         None,
+        #[cfg(target_os = "macos")]
+        false,
         &mut progress,
         analytics,
         None,
         CrashReporting::Disabled,
     )
     .await?;
+
+    if execution_info.lambda_invocation_port.is_some() {
+        progress.warning(
+            "the target is an AWS Lambda function, whose invocations reach only a command run \
+             with `mirrord exec`",
+        );
+    }
 
     // Check if MIRRORD_EXT_PRINT_CONFIG is set to TRUE and print config if so
     if std::env::var("MIRRORD_EXT_PRINT_CONFIG")

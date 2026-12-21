@@ -74,6 +74,15 @@ pub(crate) enum LambdaError {
         error: std::io::Error,
     },
 
+    /// In mirror mode the session gets only a copy of each invocation, which the Lambda layer
+    /// keeps offering to it until it gives up, so the local command runs the invocation over and
+    /// over, and the deployed function runs it too.
+    #[error(
+        "an AWS Lambda target needs `feature.network.incoming.mode` set to `steal`, otherwise the \
+         deployed function also runs every invocation"
+    )]
+    NeedsSteal,
+
     #[cfg(unix)]
     #[error("failed to listen for signals")]
     Signals(#[source] std::io::Error),

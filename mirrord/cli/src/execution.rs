@@ -543,12 +543,16 @@ impl MirrordExecution {
     ///
     /// Returned [`MirrordExecution::environment`] contains everything that the user application
     /// might need, including `INJECTION_ENV_VAR` and [`LayerConfig::RESOLVED_CONFIG_ENV`].
+    #[cfg_attr(target_os = "macos", allow(clippy::too_many_arguments))]
     #[tracing::instrument(level = Level::TRACE, skip_all, ret, err(level = Level::DEBUG))]
     pub(crate) async fn start_internal(
         config: &mut LayerConfig,
         // We only need the executable and args on macos, for SIP handling.
         #[cfg(target_os = "macos")] executable: Option<&str>,
         #[cfg(target_os = "macos")] args: Option<&[OsString]>,
+        // Whether the caller runs a Lambda target's command under the local runtime adapter, which
+        // is then the binary to patch for SIP. `mirrord exec` does, `mirrord ext` can't.
+        #[cfg(target_os = "macos")] wraps_lambda: bool,
         progress: &mut ProgressTracker,
         analytics: &mut AnalyticsReporter,
         mirrord_for_ci: Option<&MirrordCi>,
@@ -652,6 +656,7 @@ impl MirrordExecution {
                 // user's command, so this binary is the one that has to load the layer. The
                 // adapter's own spawn of the user's command is patched by the layer's exec hooks.
                 let lambda_runtime = lambda_invocation_port
+                    .filter(|_| wraps_lambda)
                     .map(|_| std::env::current_exe())
                     .transpose()
                     .map_err(CliError::CliPathError)?;

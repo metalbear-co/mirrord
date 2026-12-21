@@ -505,6 +505,8 @@ async fn exec_process(
         Some(&args.binary),
         #[cfg(target_os = "macos")]
         Some(binary_args.as_slice()),
+        #[cfg(target_os = "macos")]
+        true,
         &mut sub_progress,
         analytics,
         mirrord_for_ci.as_ref(),
@@ -523,6 +525,12 @@ async fn exec_process(
         .chain(args.binary_args.iter())
         .map(Clone::clone)
         .collect::<Vec<_>>();
+
+    if execution_info.lambda_invocation_port.is_some()
+        && !config.feature.network.incoming.is_steal()
+    {
+        return Err(lambda::LambdaError::NeedsSteal.into());
+    }
 
     // A Lambda target's invocations arrive as requests the user's runtime interface client can't
     // take, so the local runtime adapter runs it instead.
