@@ -391,9 +391,9 @@ operator:
 
 The declared user can also log into the branch with its real password hash in either mode (never the plaintext). Accounts other than the declared user are recreated without a password and can't log in. Accounts are fixed at branch creation — changing the Helm value or rotating a source password affects only new branches. Accounts the server or cloud provider owns (`root`, `mysql.sys`/`mariadb.sys`, `rdsadmin`, `cloudsqladmin`, …) are always skipped. See the MySQL/MariaDB docs pages for the full login-plugin and TLS/X.509 caveats.
 
-### Filtered clone (SQL engines: MySQL, MariaDB, PostgreSQL, MSSQL, ClickHouse, Spanner)
+### Filtered clone (SQL engines: MySQL, MariaDB, PostgreSQL, CockroachDB, MSSQL, ClickHouse, Spanner)
 
-Copy schema plus filtered rows per table. Combine with `"empty"` to copy **only** the listed tables. **Not compatible with `"all"`** (the `tables` map is ignored if `mode` is `all`).
+Copy schema plus filtered rows per table. Combine with `"empty"` to copy **only** the listed tables. **Not compatible with `"all"`** (the `tables` map is ignored if `mode` is `all`). On PostgreSQL and CockroachDB, a key without a schema names a table in `public`, so a table in another schema needs a schema-qualified key, such as `schema_a.orders`.
 
 ```json mirrord=feature.db_branches[]
 {
