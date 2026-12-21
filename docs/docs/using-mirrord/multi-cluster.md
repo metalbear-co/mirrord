@@ -140,7 +140,7 @@ It needs:
 
 * mirrord CLI `3.301.0` or later
 * mirrord operator `3.249.0` or later on the Primary
-* mirrord operator `3.222.0` or later on the Default cluster, with `operator.kafkaSplitting` and `operator.kafkaBranching` turned on in that cluster's chart, and a license there that includes Kafka branching. A session whose other queues split on a `consumerCluster` that isn't the Default cluster needs `3.249.0` or later there
+* mirrord operator `3.222.0` or later on the Default cluster, with `operator.kafkaSplitting` and `operator.kafkaBranching` turned on in that cluster's chart, and a license there that includes Kafka branching. A session whose other queues split on a `consumerCluster` that isn't the Default cluster needs `3.249.0` or later on the Default cluster
 
 A Primary that is not the Default cluster needs no Kafka values for a session. A Primary that is also the Default cluster runs the broker, so it needs the Default cluster's values above. When the Default cluster's operator can't run Kafka branching, the Primary refuses the session before it starts, with an error such as `the mirrord operator in cluster <default> does not support Kafka branching: ...` that says what to change.
 

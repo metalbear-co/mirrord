@@ -2540,10 +2540,6 @@ fn disable_unsupported_auto_splits(
     ))
 }
 
-/// The first operator release whose multi-cluster primary takes `feature.kafka_branch`
-/// ([`NewOperatorFeature::MultiClusterKafkaBranching`]).
-const MULTI_CLUSTER_KAFKA_BRANCH_MIN_OPERATOR: Version = Version::new(3, 249, 0);
-
 impl OperatorApi<PreparedClientCert> {
     /// Requests stopped by discovery checks never reach the operator's refusal telemetry.
     /// Reporting fills that gap without delaying the paid diagnosis indefinitely or authorizing
@@ -2996,34 +2992,16 @@ impl OperatorApi<PreparedClientCert> {
                 ));
             }
             // The primary hands the branch to the Default cluster and checks that cluster's
-            // operator itself, so only the primary's support is checked here. Only a primary
-            // older than the feature gets the version and the way out; any other refusal (a
-            // license gate, also one for a plan this CLI doesn't know) keeps its own error.
-            match self
+            // operator itself, so only the primary's support is checked here.
+            if let Err(error) = self
                 .operator
                 .spec
                 .require_feature(NewOperatorFeature::MultiClusterKafkaBranching)
             {
-                Ok(()) => {}
-                Err(OperatorApiError::UnsupportedFeature {
-                    operator_version, ..
-                }) if Version::parse(&operator_version)
-                    .is_ok_and(|version| version < MULTI_CLUSTER_KAFKA_BRANCH_MIN_OPERATOR) =>
-                {
-                    return Err(OperatorApiError::UnsupportedTargetConfig(format!(
-                        "Kafka branching in multi-cluster sessions needs the primary operator \
-                         at {MULTI_CLUSTER_KAFKA_BRANCH_MIN_OPERATOR} or later, and it runs \
-                         {operator_version}; upgrade it, or, when the primary runs workloads of \
-                         its own and has `operator.kafkaSplitting` and `operator.kafkaBranching` \
-                         on in its chart, set `multi_cluster` to false to run the session there"
-                    )));
+                if let OperatorApiError::LocalFeatureNotLicensed { feature, .. } = &error {
+                    self.cli_gated_feature(*feature).await;
                 }
-                Err(error) => {
-                    if let OperatorApiError::LocalFeatureNotLicensed { feature, .. } = &error {
-                        self.cli_gated_feature(*feature).await;
-                    }
-                    return Err(error);
-                }
+                return Err(error);
             }
         }
 
