@@ -5,6 +5,7 @@ use mirrord_layer_lib::process::windows::{
     sync::{InitWaitOutcome, ParentInitEvents},
 };
 use mirrord_progress::Progress;
+use mirrord_utils_win::layer_log::prune_unsessioned;
 use stork::{LoaderState, OwnedTarget};
 
 use crate::{CliResult, config::AttachArgs, error::CliError, extract::extract_library};
@@ -42,6 +43,8 @@ where
     let mut sub_progress = progress.subtask("attaching to process");
 
     let lib_path = extract_library(None, progress, true)?;
+    // No session cleans the unsessioned folder, where processes outside any session log.
+    prune_unsessioned();
 
     unsafe { std::env::set_var("MIRRORD_LAYER_FILE", &lib_path) };
 
