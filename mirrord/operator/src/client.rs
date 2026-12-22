@@ -132,6 +132,29 @@ pub use queue_split_progress::temporal_mirror_warning;
 
 const BAGGAGE_HEADER: &str = "baggage";
 
+/// How often a session's start that waits on the cluster calls [`Progress::keep_alive`]. The
+/// IDEs give up on a session that prints nothing for two minutes by default.
+pub(crate) const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(20);
+
+/// Awaits `future`, calling [`Progress::keep_alive`] on `progress` every
+/// [`KEEP_ALIVE_INTERVAL`] meanwhile, so an IDE doesn't give up on a wait that prints nothing,
+/// like a branch database that takes minutes to become ready.
+///
+/// Only for a `future` that ends on its own, see [`Progress::keep_alive`].
+pub(crate) async fn keep_alive_while<P: Progress, F: Future>(progress: &P, future: F) -> F::Output {
+    let mut ticks = tokio::time::interval_at(
+        tokio::time::Instant::now() + KEEP_ALIVE_INTERVAL,
+        KEEP_ALIVE_INTERVAL,
+    );
+    tokio::pin!(future);
+    loop {
+        tokio::select! {
+            output = &mut future => return output,
+            _ = ticks.tick() => progress.keep_alive(),
+        }
+    }
+}
+
 /// Builds a client from `config` with the layers mirrord's operator clients carry: a request
 /// buffer, retries per `retry`, and, when `through_login`, the [`LoginRoutesLayer`] that
 /// sends branch database requests to the operator's route for them. [`OperatorApi`]'s clients,

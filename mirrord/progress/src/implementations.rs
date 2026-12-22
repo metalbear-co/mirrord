@@ -32,11 +32,14 @@ impl JsonProgress {
     }
 
     fn print_new_task(&self) {
-        let message = ProgressMessage::NewTask(NewTaskMessage {
+        ProgressMessage::NewTask(self.new_task_message()).print();
+    }
+
+    fn new_task_message(&self) -> NewTaskMessage {
+        NewTaskMessage {
             name: self.name.clone(),
             parent: self.parent.clone(),
-        });
-        message.print();
+        }
     }
 
     fn print_finished_task(&self, success: bool, msg: Option<&str>) {
@@ -89,6 +92,10 @@ impl Progress for JsonProgress {
             let message = ProgressMessage::IdeMessage { message: value };
             message.print();
         }
+    }
+
+    fn keep_alive(&self) {
+        ProgressMessage::KeepAlive(self.new_task_message()).print();
     }
 
     fn set_fail_on_drop(&mut self, fail: bool) {
@@ -334,6 +341,10 @@ impl Progress for PrefixedProgress {
 
     fn ide(&self, value: Value) {
         self.inner.ide(value)
+    }
+
+    fn keep_alive(&self) {
+        self.inner.keep_alive()
     }
 
     fn print(&self, text: &str) {
