@@ -50,7 +50,7 @@ winapi.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 mirrord-sip.workspace = true
-apple-codesign.workspace = true
+mirrord-apple-codesign.workspace = true
 
 [lib]
 test = false

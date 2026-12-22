@@ -1,14 +1,13 @@
 ---
 title: Temporal
 tags:
-  - alpha
   - team
   - enterprise
 ---
 
 This page covers queue splitting for [Temporal](https://temporal.io). For the general concepts and the message filter reference shared by all queue services, see the [Queue Splitting overview](../queue-splitting.md).
 
-For a walkthrough with a sample app, see the [tutorial](../../tutorials/queues/how-to-test-temporal-workers.md).
+For a walkthrough with a sample app, see the [tutorial](https://metalbear.com/mirrord/docs/guides/queue-guides/how-to-test-temporal-workers).
 
 The word "queue" on this page refers to a Temporal task queue.
 
@@ -30,7 +29,7 @@ If two users' filters both match the same task, only one of them gets it: the ta
 
 An app whose Temporal client reads the same address and task queue settings as its worker sends its workflow starts, schedules, standalone activities and activity option updates through the proxy, with its virtual queue in them. With mirrord operator `3.242.0` or later, the proxy puts the real task queue in place of a running split's virtual queue in those requests, so the work runs on the real task queue and the filters route it like any other task. Such a workflow start does not use eager start: its first task goes through the filters too. With an earlier operator, have your client name the real task queue in those requests.
 
-Schedules, workflows and activities that were put on a virtual task queue (a `mirrord-` name, or one rendered from `tmpNameTemplate`) stay on it. An earlier operator leaves them there, and so can an update sent right after the operator restarts, before the split is back, or from a pod that outlives its split. Update those schedules and activity options to the real task queue by hand, and terminate those workflows and start them again.
+Schedules, workflows and activities that were put on a virtual task queue (a `mirrord-` name, or one rendered from `tmpNameTemplate`) stay on it. An earlier operator leaves them there. So can an update sent right after the operator restarts, before the split is back. So can an update from a pod that outlives its split, once the operator stops relaying for it (see [Keeping the split after the last session](#keeping-the-split-after-the-last-session)). Update those schedules and activity options to the real task queue by hand, and terminate those workflows and start them again.
 
 The operator applies the filter to each task, not to each workflow. A `workflow_id` filter matches the workflow tasks and the activity tasks of a workflow, because both carry the workflow ID. An `activity_type` filter matches activity tasks only, so the workflow tasks of the same workflow go to the deployed worker.
 
@@ -259,6 +258,14 @@ After `spec.ttl`, the operator drains the split. It stops polling the real task 
 Unlike the other queue types, an unset `spec.drainTimeout` on a Temporal split is a 60 second cap, not an unlimited wait. In a `MirrordSplitConfig` that also splits another queue type, the split waits for that queue up to `spec.drainTimeout`, or with no cap when it is unset. Meanwhile, the operator polls the Temporal task queue again and holds its tasks for the deployed worker. It does so 60 seconds after polling stopped when `spec.drainTimeout` is unset. With a `spec.drainTimeout` over 60 seconds, it does so once the deployed worker took the held tasks, and no sooner than 60 seconds after polling stopped. With a `spec.drainTimeout` of 60 seconds or less, the split ends first. Tasks the deployed worker has not taken when the split ends are dropped, as described below.
 
 The drain also waits for the operator's polls in flight on the task queue to end, which takes up to about 30 seconds. So a split that holds no task still stays for up to about 30 seconds after `spec.ttl`, or for `spec.drainTimeout` when that is shorter.
+
+The restart can take minutes. The operator waits for it for up to 10 minutes, so a patched pod can also outlive the split. With mirrord operator `3.245.0` or later, a patched pod keeps getting tasks from the real task queue until it is replaced:
+
+* **During the worker restart**, the proxy answers its polls of the main virtual task queue from the real task queue whenever the split holds no task of that kind.
+* **After the split is removed**, the proxy keeps doing so. It stops after 10 minutes with no poll from the pod and no reply or heartbeat sent through the operator in its Temporal namespace. That can happen when long activities that send no heartbeat hold all of the worker's slots. The pod then gets no tasks until it is replaced.
+* **After an operator restart**, the pod gets no tasks until the restarted operator finishes removing the split. That takes up to about 15 minutes: up to 10 for the worker restart, then up to 5 to rebuild the split. The relay then comes back only if the restarted operator could rebuild the split. It can't, for example, when the split's queues in the `MirrordSplitConfig` changed or the config was removed while the operator was down, or when the operator can't connect to Temporal in time. Nothing relays either when the split was already removed before the operator restart. When the relay doesn't come back, the pod gets no tasks until it is replaced, so delete it.
+
+Earlier operators give a patched pod no tasks from the start of the restart until the pod is replaced. Delete the pod to get its replacement onto the real task queue.
 
 When the split is removed with tasks still held, the operator logs a warning with the task queue and the number of tasks it drops. This holds with `spec.drainTimeout: 0` too. A poll still in flight when the split is removed can still take a task, which then reaches no worker until it times out. That happens only when the split is removed before its drain ends, or after the operator polled the task queue again while another queue of the split drained. Temporal schedules a dropped workflow task again once its timeout runs out, and a dropped activity task once its timeout runs out if its retry policy allows another attempt.
 

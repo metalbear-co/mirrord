@@ -37,7 +37,6 @@ archive_override(
 
 # The C libraries that the `-sys` crates link, and the assembler that builds AWS-LC for x86-64
 # Windows (see the crate annotations below).
-bazel_dep(name = "bzip2", version = "1.0.8.bcr.5")
 bazel_dep(name = "nasm", version = "3.02")
 
 # The `nasm` module asks for rules_cc_autoconf 0.21.0, whose checker misses an `#include <iterator>`
@@ -210,11 +209,6 @@ crate.annotation_select(
     build_script_tools = ["//bazel/third_party/nasm:bin"],
     triples = ["x86_64-pc-windows-msvc"],
 )
-crate.annotation(
-    crate = "bzip2-sys",
-    gen_build_script = "off",
-    deps = ["@bzip2//:bz2"],
-)
 
 # The build scripts of these crates run `protoc`, and take the one that Bazel downloads (see
 # `//bazel/third_party/protoc`), because the machine's own would make the build depend on the
@@ -334,7 +328,7 @@ apt.sources_list(
         "trixie-updates",
     ],
     types = ["deb"],
-    uris = ["https://snapshot.debian.org/archive/debian/20261210T143154Z"],
+    uris = ["https://snapshot.debian.org/archive/debian/20261214T024603Z"],
 )
 
 # trixie's security updates, which Debian publishes in an archive of their own.
@@ -347,7 +341,7 @@ apt.sources_list(
     components = ["main"],
     suites = ["trixie-security"],
     types = ["deb"],
-    uris = ["https://snapshot.debian.org/archive/debian-security/20261210T164335Z"],
+    uris = ["https://snapshot.debian.org/archive/debian-security/20261213T221547Z"],
 )
 
 # The `debian` base image has no trust store, and the CLI's HTTP clients need one, so

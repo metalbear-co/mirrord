@@ -266,6 +266,8 @@ Notes to convey:
 
 If the user has the mirrord-config skill, point them there for the full mirrord.json.
 
+Validate the example mirrord.json before you present it. If the mirrord MCP server is connected, call `validate_config` on the complete file, with the project's absolute path as `directory`; otherwise, if the mirrord CLI is installed, save it and run `mirrord verify-config <file>`. Fix every issue reported and validate again until it passes. A `config_patch` for a `mirrord-up.yaml` is validated as part of that file, as the `mirrord-up` skill describes, but only by `validate_config`: the CLI's check of a `mirrord-up.yaml` skips the patches, so without the MCP server tell the user the patch wasn't validated.
+
 ## Validation
 
 ### Required field checks
@@ -319,6 +321,8 @@ Present results as:
 **"Two of us need the same task queue"** → each developer sets their own filter; explain that a task matching both filters goes to the most recently started session.
 
 **"Tasks pile up while I'm on a breakpoint"** → on operator `3.241.0` or later the buffer stops at 128 of each kind and the split's polls of the task queue pause until the local worker takes tasks or the session ends (the operator logs `Virtual queue buffer is full, pausing polls of the original task queue`); `max_buffered_tasks` in a `queueConfig` property list raises or lowers that from the next split start or operator restart on. On earlier operators set `max_buffered_tasks` to cap the buffer; there, overflow goes back to the deployed worker, and new tasks are dropped once its main queue is full.
+
+**"The deployed worker stopped getting tasks after the split ended"** → check whether a worker pod still runs with the patch: the task queue it reads from the source `appConfig.taskQueue` names (env var, volume or `podFile`) is not the real one. A `mirrord-` prefix is the default name; a `tmpNameTemplate` can render any name. The restart that removes the patch can take minutes, and the operator waits for it for up to 10 minutes. Operator `3.245.0` or later relays such a pod's polls to the real task queue until the pod is replaced. It stops after 10 minutes with no poll from the pod and no reply or heartbeat sent through the operator in its Temporal namespace, for example while long activities without heartbeats fill all of its slots. After an operator restart, the relay comes back only once the restarted operator finishes removing the split, and only if it could rebuild the split. It can't, for example, when the split's queues in the `MirrordSplitConfig` changed or the config was removed while the operator was down, or when it can't connect to Temporal in time. When the split was already gone before that restart, nothing relays. On earlier operators, or whenever the relay doesn't come back, delete the pod so its replacement polls the real task queue.
 
 ## What NOT to Do
 

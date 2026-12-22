@@ -4,6 +4,8 @@ Paths in this file are relative to the `docs` directory of the mirrord repositor
 
 All diagrams in the docs use one style. Write each diagram as a hand-written SVG file in `docs/.gitbook/assets/`. Do not export diagrams from Excalidraw, D2, draw.io, or Figma, and do not add PNG diagrams. Screenshots of the product are not diagrams, and this guide does not apply to them.
 
+A diagram for a guide is an exception to the location rule. The guides are a separate GitBook space whose root is `guides/guides/` at the repository root, so a guide cannot link to a file in `docs/`. Put the SVG in the folder of its guide, next to the other images of that guide, as in `guides/guides/setting-up-mirrord-for-ai-tools/ai-stack.svg` (path from the repository root). All the other rules in this file apply to guide diagrams.
+
 Two diagrams show the style well. Copy from them when you start a new one:
 
 - `docs/.gitbook/assets/api-gateway-traffic.svg`
@@ -106,7 +108,7 @@ Draw a developer machine or a local process as a laptop: a dark screen frame and
 <rect x="80" y="234" width="240" height="5" rx="2.5" fill="#232141"/>
 ```
 
-For a frame `X, Y, W, H`: the inner rect is inset 8; the deck goes from `(X, Y+H)` to `(X+W+16, Y+H+14)` and back to `(X-16, Y+H+14)`; the key line is at `Y+H+5`, from `X+10` to `X+W-10`; the trackpad is 32 wide at `X+W/2-16, Y+H+8.5`; and the lip is `X-20, Y+H+14, W+40, 5`. The laptop reaches 20 beyond the frame on each side and 19 below it. Put the content 8 or more inside the frame. The inner rect has the fill of the role: `#756DF3` when the screen is a local process, or the boundary fill `#F5F4FE` when the screen holds other boxes, such as `mirrord-layer`, a terminal, or `mirrord.json`. When the screen holds one box, such as "Local process", you can also put the box on a white screen, as in `operator-architecture.svg`.
+For a frame `X, Y, W, H`: the inner rect is inset 8; the deck goes from `(X, Y+H)` to `(X+W+16, Y+H+14)` and back to `(X-16, Y+H+14)`; the key line is at `Y+H+5`, from `X+10` to `X+W-10`; the trackpad is 32 wide at `X+W/2-16, Y+H+8.5`; and the lip is `X-20, Y+H+14, W+40, 5`. The laptop reaches 20 beyond the frame on each side and 19 below it. Keep the frame width at about 1.75 times its height, and never more than 2 times: a wider frame makes the laptop look squashed. A frame 260 wide needs a height of 150, not 80. When the row is too short for that height, move the content below the laptop down. Put the content 8 or more inside the frame. The inner rect has the fill of the role: `#756DF3` when the screen is a local process, or the boundary fill `#F5F4FE` when the screen holds other boxes, such as `mirrord-layer`, a terminal, or `mirrord.json`. When the screen holds one box, such as "Local process", you can also put the box on a white screen, as in `operator-architecture.svg`.
 
 ### Server
 

@@ -27,6 +27,10 @@ TESTS = {
         "configs": ["bash_script.json"],
         "target_compatible_with": UNIX_ONLY,
     },
+    "close_error": {
+        "apps": ["close-error"],
+        "target_compatible_with": UNIX_ONLY,
+    },
     "close_while_blocked": {
         "apps": ["close-while-blocked"],
         "target_compatible_with": LINUX_ONLY,

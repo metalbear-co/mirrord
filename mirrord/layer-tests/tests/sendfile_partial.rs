@@ -93,6 +93,7 @@ async fn sendfile_partial() {
                 result_offset: source.seek(seek_from.into()).unwrap(),
             })),
             ClientMessage::FileRequest(FileRequest::Close(CloseFileRequest { fd: SOURCE_FD })) => {
+                intproxy.answer_file_close().await;
                 break;
             }
             message => panic!("Unexpected request for the source file: {message:?}"),

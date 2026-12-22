@@ -335,6 +335,19 @@ impl LayerSetup {
         &self.incoming_mode
     }
 
+    /// The port of the target that a listener on `local_port` subscribes to, after
+    /// `feature.network.incoming.port_mapping`.
+    ///
+    /// The intproxy knows a subscription only by this port, so a listener must unsubscribe with
+    /// the same port it subscribed with.
+    pub fn remote_incoming_port(&self, local_port: Port) -> Port {
+        self.incoming_config()
+            .port_mapping
+            .get_by_left(&local_port)
+            .copied()
+            .unwrap_or(local_port)
+    }
+
     /// Prints to stderr, not `tracing`: the layer logs nothing unless `MIRRORD_LOG` is set.
     pub fn warn_if_port_not_in_target(&self, local_port: Port, remote_port: Port) {
         let Some(example_port) = self.target_container_ports.first() else {

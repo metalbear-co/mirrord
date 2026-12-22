@@ -4,7 +4,6 @@ description: >-
   Multi-cluster mirrord lets developers intercept traffic from pods across
   several Kubernetes clusters at once, without switching kube contexts.
 tags:
-  - alpha
   - enterprise
 ---
 
@@ -88,6 +87,7 @@ During a session, the Primary operator routes each operation based on its type. 
 | DNS resolution                                   | Default cluster only                                                   |
 | Outgoing traffic (TCP / UDP)                     | Default cluster only                                                   |
 | [Database branching](#database-branching-in-multi-cluster) | Default cluster only (the branch is created once)           |
+| [Kafka branching](#kafka-branching-in-multi-cluster) | Default cluster only (the broker is created once)                   |
 | [Queue splitting](#queue-splitting-in-multi-cluster) | **All** workload clusters \* (each filters messages locally)        |
 
 \* One cluster only, when the split config names a [consumer cluster](#splitting-from-one-cluster).
@@ -98,7 +98,11 @@ Responses from all clusters are merged into the single connection back to your l
 
 ## Access Control
 
-In multi-cluster mode, users only need access to the operator API on the **Primary cluster**. The Primary operator connects to downstream clusters using its own credentials, so users don't need any RBAC on downstream clusters. The per-target permission check does not apply in multi-cluster — if a user can reach the Primary operator, they can target workloads on any connected cluster.
+In multi-cluster mode, users only need access to the operator API on the **Primary cluster** to start sessions. The Primary operator connects to downstream clusters using its own credentials, so users don't need any RBAC on downstream clusters for sessions. The per-target permission check of sessions does not apply in multi-cluster — if a user can reach the Primary operator, they can target workloads on any connected cluster.
+
+From Operator and chart `3.248.0`, with the chart's `operator.multiCluster.preview.creatorCheck` at `primary`, the default, the Primary checks a preview's creator per target: it refuses a preview unless its creator may `get` and `proxy` the target in `targets` on the Primary, and every cluster that runs its pods, the Primary included when it is the [Default cluster](#default-cluster), runs it without checking the creator. To read a preview's pod output, `mirrord preview logs` checks `get` on `pods/log` in the target's namespace on the Primary. A workload cluster with `creatorCheck: eachCluster` checks the creator against its own RBAC, so the creator's user name or group needs the permissions in [Multi-cluster previews](../managing-mirrord/sso.md#multi-cluster-previews) there; so does a workload cluster that runs Operator `3.245.0` to `3.247.0`, or Operator `3.248.0` under an older chart, and every workload cluster when the Primary runs `eachCluster` or an Operator older than `3.248.0`. A Primary on `primary` checks the creator of every recorded preview again when it starts and 10 minutes after that, and removes the record when the creator fails, as for one a developer wrote through a Primary older than `3.248.0`. A Primary set to `eachCluster` removes every record on its previews. Each copy on a cluster set to `primary` whose record goes starts again and checks the creator on its own cluster, where it fails unless the creator is bound there, see [Multi-cluster previews](../managing-mirrord/sso.md#multi-cluster-previews). A Primary set to `eachCluster` or running an Operator older than `3.248.0` has `mirrord preview logs` check `pods/log` on every workload cluster that holds a copy of the preview. The `pods/log` check covers users logged in through SSO on any Primary, and from Operator `3.245.0` also users with a kubeconfig and CI jobs on a Primary that is not the [Default cluster](#default-cluster).
+
+When the Primary runs operator `3.247.0` or later and is not the [Default cluster](#default-cluster), as with `managementOnly: true`, the chart default, a [preview environment](../use-cases/preview-environments.md) needs its creator to hold `create` on `previewsessions` (`preview.mirrord.metalbear.co`) in the target's namespace on the Primary. The chart's `mirrord-operator-user` and `mirrord-operator-ci` ClusterRoles grant it, so a ClusterRoleBinding of either is enough. A developer or CI job bound with a RoleBinding in the operator's namespace alone also needs a RoleBinding in the target's namespace on the Primary, and that namespace has to exist on the Primary to hold one. Without the grant, `mirrord preview start` fails with `` `<user>` may not create PreviewSessions in namespace `<namespace>` ``. The check also covers a `PreviewSession` created with `kubectl`, and an edit that changes its creator. It runs only then, so a preview created before the upgrade, or before a grant was revoked, keeps running. Its `mirrord.metalbear.co/target-namespace` annotation is set when it is created: to preview a target in another namespace, start a new preview. When `mirrord preview start` runs again without the grant and replaces the running preview of the same key and target, it stops that preview before the new one is refused. A `--sync` rerun that reuses the running preview creates nothing, so nothing is checked.
 
 To restrict what users can do per target, use [MirrordPolicy](../sharing-the-cluster/policies.md) resources on each cluster.
 
@@ -110,7 +114,7 @@ Access to the Primary operator API grants the ability to target workloads across
 
 ## Session Lifecycle
 
-When the developer runs `mirrord exec`, the CLI connects to the Primary cluster and creates a single parent session. The Primary operator then creates child sessions on each workload cluster. From the perspective of each Workload cluster, each child session behaves like a regular single-cluster session: the operator resolves the target, spawns an agent, and handles the traffic interception. The one difference is queue splitting with a [consumer cluster](#splitting-from-one-cluster) set: a cluster other than the consumer checks the session against its queue splitting policy and then runs it without a split.
+When the developer runs `mirrord exec`, the CLI connects to the Primary cluster and creates a single parent session. The Primary operator then creates child sessions on each workload cluster. From the perspective of each Workload cluster, each child session behaves like a regular single-cluster session: the operator resolves the target, spawns an agent, and handles the traffic interception. Two things differ. With a [consumer cluster](#splitting-from-one-cluster) set, a cluster other than the consumer checks the session against its queue splitting policy and then runs it without a split. With [Kafka branching](#kafka-branching-in-multi-cluster), a cluster other than the Default runs the session without its Kafka queues, and its policy leaves Kafka out.
 
 Once all child sessions are ready, the CLI establishes a unified WebSocket connection to the Primary cluster. Messages are routed automatically based on the type of operation (see [How Operations Are Routed](#how-operations-are-routed)).
 
@@ -123,6 +127,28 @@ Once all child sessions are ready, the CLI establishes a unified WebSocket conne
 If the Primary cluster is not the Default cluster, a synchronization controller (`DbBranchSyncController`) runs on the Primary. It mirrors branch resources to the Default cluster and syncs the branch status back to the Primary. The CLI waits for the branch to be ready, then passes the branch name via connection parameters when creating the session, same flow as single-cluster.
 
 If the Primary cluster is also the Default cluster, no synchronization is required. The branching controllers operate locally on the Primary, and the flow is identical to single-cluster behavior.
+
+Clusters that aren't connected can share a branch through a Service of your own in front of the branch pod. See [Reaching a Branch From Another Cluster](../sharing-the-cluster/db-branching.md#reaching-a-branch-from-another-cluster).
+
+***
+
+## Kafka Branching in Multi-Cluster
+
+With [Kafka branching](../sharing-the-cluster/queue-splitting/kafka.md#kafka-branching) in multi-cluster mode, the session key's branch broker runs once, on the Default cluster, and the local application gets that broker's address. The other workload clusters start no broker, and the workload deployed on each of them keeps reading its cluster's Kafka.
+
+It needs:
+
+* mirrord CLI `3.301.0` or later
+* mirrord operator `3.249.0` or later on the Primary
+* mirrord operator `3.222.0` or later on the Default cluster, with `operator.kafkaSplitting` and `operator.kafkaBranching` turned on in that cluster's chart, and a license there that includes Kafka branching. A session whose other queues split on a `consumerCluster` that isn't the Default cluster needs `3.249.0` or later on the Default cluster
+
+A Primary that is not the Default cluster needs no Kafka values for a session. A Primary that is also the Default cluster runs the broker, so it needs the Default cluster's values above. When the Default cluster's operator can't run Kafka branching, the Primary refuses the session before it starts, with an error such as `the mirrord operator in cluster <default> does not support Kafka branching: ...` that says what to change.
+
+A workload cluster other than the Default runs none of the session's Kafka queues, so its [`split_queues` policy](../sharing-the-cluster/policies.md) doesn't ask the session to split Kafka there, `requireFilter` included. An operator older than `3.249.0` on such a cluster still asks, and refuses the session when its target has Kafka queues in a `MirrordSplitConfig` there. Upgrade that cluster's operator, or remove `requireFilter` from its policy.
+
+A session that copies its target can't use Kafka branching in multi-cluster mode. A session runs in a copy when it sets `copy_target` (`mirrord up` sets it for a `replace` service), when its target is a Job or CronJob, or when it splits a queue that the Primary can split only on a copy. The CLI refuses it before the session starts and names the cause. Turn off `copy_target`, drop the queue split, or, for a Job or CronJob target, run the session without `feature.kafka_branch`.
+
+A [preview environment](../use-cases/preview-environments.md) with Kafka branching needs mirrord operator `3.249.0` or later on the Primary, `operator.kafkaSplitting` and `operator.kafkaBranching` on the Primary's chart too, and runs only with `operator.multiCluster.preview.mode: default-cluster`, the default. Its pods run on the Default cluster next to the broker, and its copies on the other clusters split only its other queues. With `mode: replicas`, the preview fails after it is created, and its status says `Kafka branching is not available in multi-cluster previews with operator.multiCluster.preview.mode: replicas`.
 
 ***
 
@@ -208,6 +234,7 @@ Most services behave identically everywhere, with small differences in where tem
 | Preview pods run on | The Default cluster | Every workload cluster |
 | HTTP reaches the preview from | The Default cluster only | Every cluster |
 | Queue messages reach the preview from | Every cluster (Temporal tasks: the Default cluster only) | Every cluster |
+| [Kafka branching](#kafka-branching-in-multi-cluster) | Supported | Not supported: the preview fails |
 
 With `default-cluster`, a Temporal task matched on another cluster waits in that cluster's operator, and on operator `3.241.0` or later, once the preview's session queue there reaches the [task buffer cap](../sharing-the-cluster/queue-splitting/temporal.md#task-buffer-cap), that cluster's split stops polling the task queue for that task kind, its deployed worker included, until the preview ends. Everything else behaves the same in both modes. Previews do not read [`consumerCluster`](#splitting-from-one-cluster): they split on every cluster either way. With `replicas`, each cluster serves its own traffic and idles on it independently, and all replicas share one [branch database](../sharing-the-cluster/db-branching.md) - a write from any cluster is visible to all of them, and nothing reaches the source database.
 
@@ -215,7 +242,7 @@ Replicas on other clusters reach the branch database through a tunnel between th
 
 ![Preview replicas: every workload cluster serves its own traffic, and replicas reach the shared branch database through the operator tunnel](../.gitbook/assets/preview-h2.svg)
 
-Use `replicas` when preview traffic enters through a load balancer spanning your clusters, or when previews should survive a cluster outage. Stay on `default-cluster` when traffic enters one cluster anyway (share links, steered requests) or when queue splitting is the main feature and none of the split queues is Temporal - for other queues its coverage is identical in both modes. Setup: [Preview Environment Replicas](multi-cluster-setup.md#preview-environment-replicas).
+Use `replicas` when preview traffic enters through a load balancer spanning your clusters, or when previews should survive a cluster outage, and none of your previews uses Kafka branching. Stay on `default-cluster` when traffic enters one cluster anyway (share links, steered requests) or when queue splitting is the main feature and none of the split queues is Temporal - for other queues its coverage is identical in both modes. Setup: [Preview Environment Replicas](multi-cluster-setup.md#preview-environment-replicas).
 
 ### Code Sync in Multi-Cluster
 
@@ -239,7 +266,8 @@ If the annotation looks stale, the Primary operator's log names any workload clu
 * Multi-cluster sessions only start when connecting to the Primary cluster. Connecting directly to a downstream cluster starts a regular single-cluster session there.
 * Every workload cluster must run the target. A multi-cluster session starts a child session on each workload cluster and fails if any of them cannot resolve the target, so clusters that run different services are not supported.
 * `multi_cluster: false` is not supported with `managementOnly: true`. See [Management-Only Mode](#management-only-mode).
-* The per-target RBAC check does not apply — see [Access Control](#access-control) and use [MirrordPolicy](../sharing-the-cluster/policies.md) to restrict operations per target.
+* [Kafka branching](#kafka-branching-in-multi-cluster) is not supported in sessions that copy their target (`copy_target`, Job and CronJob targets, queue splits the Primary runs only on a copy), in previews with `operator.multiCluster.preview.mode: replicas`, or while logged in to the operator.
+* The per-target RBAC check does not apply to sessions, only to preview environments on a cluster that checks their creator itself — see [Access Control](#access-control) and use [MirrordPolicy](../sharing-the-cluster/policies.md) to restrict operations per target.
 * With `replicas` and code sync, a replica woken by traffic to its own cluster, while the Default cluster's pod is idle, keeps its old code until that pod wakes too. [`mirrord preview wake`](../use-cases/preview-environments.md#waking-idle-previews) wakes the preview on every cluster at once.
 * In replicas mode, a preview with code sync on a `hostNetwork` target runs its pods on the Default cluster only: such a pod can't serve the code to other clusters. To run it on every cluster, preview it without code sync, with `mirrord preview up`.
 * With `replicas` and code sync, a replica's synced directories match the Default cluster's pod, including files that the Default cluster's app wrote there. Files that the replica's own app wrote there are deleted, unless the sync [ignores](../use-cases/preview-environments-code-sync.md#what-gets-synced) them.

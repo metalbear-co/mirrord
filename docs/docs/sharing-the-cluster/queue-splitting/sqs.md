@@ -1,7 +1,6 @@
 ---
 title: Amazon SQS
 tags:
-  - beta
   - team
   - enterprise
 ---

@@ -6,7 +6,7 @@ use std::{
     iter::{Enumerate, Peekable},
     ops::{Not, RangeInclusive},
     os::{
-        fd::AsRawFd,
+        fd::{AsRawFd, IntoRawFd},
         unix::{ffi::OsStrExt, fs::MetadataExt, prelude::FileExt},
     },
     path::{Path, PathBuf},
@@ -27,7 +27,10 @@ use tracing::{Level, error, trace};
 use crate::{
     error::AgentResult,
     metrics::OPEN_FD_COUNT,
-    util::target_root::{Directory, TargetRoot, proc_fd_path},
+    util::{
+        protocol_version::ClientProtocolVersion,
+        target_root::{Directory, TargetRoot, proc_fd_path},
+    },
 };
 
 /// The most bytes one read request reads, so that a client can't make the agent allocate as much
@@ -136,6 +139,7 @@ pub(crate) struct FileManager {
     dir_streams: HashMap<u64, Enumerate<ReadDir>>,
     getdents_streams: HashMap<u64, Peekable<GetDEnts64Stream>>,
     fds_iter: RangeInclusive<u64>,
+    protocol_version: ClientProtocolVersion,
 }
 
 impl Drop for FileManager {
@@ -295,13 +299,14 @@ impl FileManager {
 
     /// Confines the requests to `root`.
     #[tracing::instrument(level = Level::TRACE, ret)]
-    pub fn new(root: TargetRoot) -> Self {
+    pub fn new(root: TargetRoot, protocol_version: ClientProtocolVersion) -> Self {
         Self {
             root,
             open_files: Default::default(),
             dir_streams: Default::default(),
             getdents_streams: Default::default(),
             fds_iter: (0..=u64::MAX),
+            protocol_version,
         }
     }
 
@@ -648,36 +653,60 @@ impl FileManager {
             })
     }
 
-    /// Always returns `None`, since we don't return any [`FileResponse`] back to mirrord
-    /// on `close` of an fd.
     #[tracing::instrument(level = Level::TRACE, skip(self))]
     pub(crate) fn close(&mut self, fd: u64) -> Option<FileResponse> {
-        if self.open_files.remove(&fd).is_none() {
-            error!(fd, "fd not found!");
-        } else {
-            OPEN_FD_COUNT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-        }
+        let response = match self.open_files.remove(&fd) {
+            Some(entry) => {
+                let file = match entry {
+                    RemoteFile::File(file) => file,
+                    RemoteFile::Directory(Directory { file }) => file,
+                };
+                let fd = file.into_raw_fd();
+                let result = nix::unistd::close(fd).map_err(|errno| {
+                    ResponseError::from(io::Error::from_raw_os_error(errno as i32))
+                });
 
-        None
+                OPEN_FD_COUNT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+
+                result
+            }
+            None => {
+                error!(fd, "fd not found!");
+                Err(io::Error::from_raw_os_error(libc::EBADF).into())
+            }
+        };
+
+        self.protocol_version
+            .matches(&CLOSE_RESPONSE_VERSION)
+            .then_some(FileResponse::Close(response))
     }
 
-    /// Always returns `None`, since we don't return any [`FileResponse`] back to mirrord
-    /// on `close_dir` of an fd.
     #[tracing::instrument(level = Level::TRACE, skip(self))]
     pub(crate) fn close_dir(&mut self, fd: u64) -> Option<FileResponse> {
         let closed_dir_stream = self.dir_streams.remove(&fd);
         let closed_getdents_stream = self.getdents_streams.remove(&fd);
 
-        if closed_dir_stream.is_some() && closed_getdents_stream.is_some() {
+        // Unlike [`Self::close`], we do not call `libc::close` here
+        // and return the real error from the OS, because:
+        //
+        // 1. It would be a pain as std does not expose a way to get the raw fd
+        // 2. In practice the only real error is EBADF which we can handle anyway
+
+        let response = if closed_dir_stream.is_some() && closed_getdents_stream.is_some() {
             // Closed `dirstream` and `dentsstream`
             OPEN_FD_COUNT.fetch_sub(2, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
         } else if closed_dir_stream.is_some() || closed_getdents_stream.is_some() {
             OPEN_FD_COUNT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
         } else {
             error!("FileManager::close_dir -> fd {:#?} not found", fd);
-        }
+            Err(io::Error::from_raw_os_error(libc::EBADF).into())
+        };
 
-        None
+        self.protocol_version
+            .matches(&CLOSE_RESPONSE_VERSION)
+            .then_some(FileResponse::Close(response))
     }
 
     pub(crate) fn access(
@@ -1004,7 +1033,10 @@ mod tests {
             Mode::Targeted => (root.path().to_path_buf(), PathBuf::from("/a/b/c")),
             Mode::Targetless => (PathBuf::from("/"), host_dir.clone()),
         };
-        let manager = FileManager::new(TargetRoot::with_resolver(root_path, resolver));
+        let manager = FileManager::new(
+            TargetRoot::with_resolver(root_path, resolver),
+            Default::default(),
+        );
 
         fs::write(host_dir.join("file"), "hello").unwrap();
         symlink("file", host_dir.join("link")).unwrap();
@@ -1378,7 +1410,10 @@ mod tests {
             symlink(&outside, dir.join("abs_escape")).unwrap();
             symlink("../../../../outside", dir.join("rel_escape")).unwrap();
 
-            let mut manager = FileManager::new(TargetRoot::with_resolver(root.clone(), resolver));
+            let mut manager = FileManager::new(
+                TargetRoot::with_resolver(root.clone(), resolver),
+                Default::default(),
+            );
             let dir_fd = open_readonly(&mut manager, PathBuf::from("/a/b/c"), None);
 
             Self {

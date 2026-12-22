@@ -2,7 +2,6 @@
 title: "Multi-Cluster Setup"
 description: "Step-by-step guide to setting up multi-cluster mirrord: install the operator on every cluster, choose an authentication method, and connect them."
 tags:
-  - alpha
   - enterprise
 ---
 
@@ -725,6 +724,8 @@ Previews that use [code sync](../use-cases/preview-environments-code-sync.md) in
 
 If your workload namespaces restrict egress, **allow traffic to the operator's namespace on port `4980`** (the `db-tunnel` port on the operator Service). Previews that use database branching need it, and so do the replicas of previews that use code sync. Without it, those replicas never get the code and never start.
 
+`operator.multiCluster.preview.creatorCheck` (default `primary`, Operator chart `3.248.0` or later) says which cluster checks that a preview's creator may preview its target, whatever the mode. Each cluster reads its own value: set `eachCluster` on a cluster that should check the creator against its own RBAC. Set on the Primary, it makes every workload cluster check, and `mirrord preview logs` then checks `pods/log` on each of them. An Operator `3.248.0` image under an older chart checks on its own cluster. See [Multi-cluster previews](../managing-mirrord/sso.md#multi-cluster-previews).
+
 ## RBAC — How Permissions Work
 
 When the Primary operator connects to a downstream cluster, it needs permissions to list targets, create sessions, run health checks, and more. These permissions are set up automatically by the Helm chart on each downstream cluster.
@@ -736,7 +737,7 @@ The chart creates two ClusterRoles (permission definitions):
 | `mirrord-operator-envoy` | General operations: listing targets, managing parent sessions, syncing database branches, reading pods/deployments, health checks | All member clusters |
 | `mirrord-operator-envoy-remote` | Creating and managing child sessions, and passing `mirrord preview sync` and `mirrord preview wake` on to the clusters that run the preview | Member clusters only (not Primary) |
 
-These multi-cluster roles are separate from the Operator API roles used by mirrord clients. Interactive users are usually bound to `mirrord-operator-user`, while CI runner identities for machine sessions such as `mirrord ci` and `mirrord preview` should be bound to the CI-specific `mirrord-operator-ci` role.
+These multi-cluster roles are separate from the Operator API roles used by mirrord clients. Interactive users are usually bound to `mirrord-operator-user`, while CI runner identities for machine sessions such as `mirrord ci` and `mirrord preview` should be bound to the CI-specific `mirrord-operator-ci` role. With the Primary set to `primary`, the default, a preview's creator also needs `get` and `proxy` on the target in `targets` on the Primary. On every workload cluster that checks the creator itself, they need that grant and the reads of the target that no chart role grants: see [Multi-cluster previews](../managing-mirrord/sso.md#multi-cluster-previews).
 
 A ClusterRole by itself doesn't grant anything — it only defines what actions are possible. ClusterRoleBindings connect the ClusterRole to an identity (a ServiceAccount or a group).
 
@@ -808,7 +809,7 @@ Each connected cluster should show `license_fingerprint` and `operator_version`.
 ## FAQ
 
 **Q: Do developers need to know about multi-cluster?**
-A: No. The developer experience is identical to single-cluster. Developers run `mirrord exec` as usual and the operator handles everything. Note that multi-cluster sessions only work when the developer connects to the Primary cluster — connecting directly to a downstream cluster will start a regular single-cluster session on that cluster.
+A: Mostly no. The developer experience is the same as single-cluster, except for preview environments: their creators need `targets` access on the Primary and may need permissions on each workload cluster that checks the creator itself, and their readers may need `pods/log` on the Primary, in the target's namespace, or on each workload cluster when the Primary sets `operator.multiCluster.preview.creatorCheck` to `eachCluster` or runs an Operator older than `3.248.0`, see [Access Control](multi-cluster.md#access-control). Developers run `mirrord exec` as usual and the operator handles everything. Note that multi-cluster sessions only work when the developer connects to the Primary cluster — connecting directly to a downstream cluster will start a regular single-cluster session on that cluster.
 
 **Q: Can the Primary cluster also run workloads?**
 A: Yes. Set `managementOnly: false` (the Helm chart default is `true`) so the Primary participates as a workload cluster, and set `managementOnly: true` only if the Primary has no application pods. See [Management-Only Mode](multi-cluster.md#management-only-mode) for what the setting changes.
