@@ -1200,6 +1200,13 @@ pub enum NewOperatorFeature {
     /// the preview's pod runs on the Default cluster only.
     PreviewCodeSyncReplicas,
 
+    /// This multi-cluster primary takes `feature.kafka_branch` in a multi-cluster session: it
+    /// sends the `kafka_branch` connect param to the Default cluster only, which creates the
+    /// session key's branch broker and hands its address to the local application, whose outgoing
+    /// traffic and DNS go through that cluster. The CLI refuses a multi-cluster session with Kafka
+    /// branching when the primary doesn't advertise it, since an older primary refuses it too.
+    MultiClusterKafkaBranching,
+
     /// This variant is what a client sees when the operator includes a feature the client is not
     /// yet aware of, because it was introduced in a version newer than the client's.
     #[schemars(skip)]
@@ -1285,7 +1292,8 @@ impl NewOperatorFeature {
             | Self::MultiClusterRemote
             | Self::MultiClusterSubscribe
             | Self::MultiClusterManagementOnly
-            | Self::MultiClusterQueueSplitRole => Some("multi_cluster"),
+            | Self::MultiClusterQueueSplitRole
+            | Self::MultiClusterKafkaBranching => Some("multi_cluster"),
             Self::ProxyApi
             | Self::SessionManagement
             | Self::LayerReconnect
@@ -1398,6 +1406,9 @@ impl Display for NewOperatorFeature {
             }
             NewOperatorFeature::MultiClusterQueueSplitRole => {
                 "one consumer cluster for multi-cluster queue splitting"
+            }
+            NewOperatorFeature::MultiClusterKafkaBranching => {
+                "Kafka branching in multi-cluster sessions"
             }
             NewOperatorFeature::DbBranchConfigMapSource => {
                 "DB branching ConfigMap connection sources"
@@ -1555,6 +1566,7 @@ impl NewOperatorFeature {
             | NewOperatorFeature::MultiClusterPrimary
             | NewOperatorFeature::MultiClusterSubscribe
             | NewOperatorFeature::MultiClusterQueueSplitRole
+            | NewOperatorFeature::MultiClusterKafkaBranching
             | NewOperatorFeature::MultiClusterManagementOnly
             | NewOperatorFeature::UnifiedBranchDbCrd
             | NewOperatorFeature::ConnectParamsInHeader
