@@ -676,10 +676,10 @@ pub fn make_proxy_request_no_response<T: IsLayerRequest + Debug>(
 mod call_timings_tests {
     use std::{net::TcpListener, sync::mpsc, thread, time::Duration};
 
-    use mirrord_intproxy_protocol::ProcessInfo;
+    use mirrord_intproxy_protocol::{OutgoingConnCloseRequest, OutgoingRequest, ProcessInfo};
     use mirrord_protocol::{
         FileRequest, FileResponse,
-        file::{CloseFileRequest, XstatRequest, XstatResponse},
+        file::{XstatRequest, XstatResponse},
     };
 
     use super::*;
@@ -800,7 +800,7 @@ mod call_timings_tests {
 
         // A request the layer waits for no answer to carries the snapshot just the same.
         connection
-            .make_request_no_response(CloseFileRequest { fd: 7 })
+            .make_request_no_response(OutgoingConnCloseRequest { conn_id: 7 })
             .unwrap();
 
         let LayerToProxyMessage::CallTimings(snapshot) = seen_rx.recv_timeout(ARRIVES).unwrap()
@@ -817,7 +817,7 @@ mod call_timings_tests {
         );
         assert!(matches!(
             seen_rx.recv_timeout(ARRIVES),
-            Ok(LayerToProxyMessage::File(FileRequest::Close(_)))
+            Ok(LayerToProxyMessage::Outgoing(OutgoingRequest::Close(_)))
         ));
     }
 }

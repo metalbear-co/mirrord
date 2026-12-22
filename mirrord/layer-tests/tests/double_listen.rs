@@ -2,11 +2,9 @@
 
 use rstest::rstest;
 
-mod common;
-
 use std::io::Write;
 
-pub use common::*;
+use mirrord_layer_tests::*;
 use mirrord_protocol::{
     ClientMessage, DaemonMessage, FileRequest, FileResponse,
     file::OpenFileResponse,
@@ -65,6 +63,7 @@ async fn double_listen() {
             OpenFileResponse { fd: 1 },
         ))))
         .await;
+    intproxy.expect_file_close(1).await;
 
     test_process.wait_assert_success().await;
 }

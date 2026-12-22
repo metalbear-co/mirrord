@@ -4,7 +4,6 @@ description: Test a changed Azure Service Bus consumer against a shared queue in
 tags:
   - team
   - enterprise
-  - alpha
 ---
 
 # How to Test Azure Service Bus Consumers in Kubernetes with Queue Splitting
@@ -466,9 +465,9 @@ If the filters of two sessions both match a message, the operator gives the mess
 
 ### Step 5: Stop the sessions
 
-Press `Ctrl+C` in the `bob` terminal. The operator does not stop the routing immediately. About 30 seconds after you stop the session, the operator ends it. About one minute after that, it deletes bob's temporary queue. The messages that are still in that queue are lost. This includes the `bob` messages that you send before the operator deletes the queue.
+Press `Ctrl+C` in the `bob` terminal. The operator does not stop the routing immediately. About 30 seconds after you stop the session, the operator ends it and stops routing to bob's temporary queue. It gives that queue a 5-minute idle expiry, and Azure removes it about 5 minutes after the last client used it. The messages that are still in that queue are lost. This includes the `bob` messages that you send before the operator ends the session.
 
-Wait until bob's temporary queue is gone. This command must show only `orders` and the two temporary queues of the `alice` session:
+Until Azure removes it, bob's temporary queue is still listed next to the queues of the `alice` session:
 
 ```shell
 az servicebus queue list \
@@ -481,10 +480,11 @@ az servicebus queue list \
 ```
 mirrord-tmp-<random>-main-orders
 mirrord-tmp-<random>-orders
+mirrord-tmp-<random>-orders
 orders
 ```
 
-Messages with `user=bob` now match no filter, so they go to the deployed consumer:
+About 30 seconds after you stopped bob's session, messages with `user=bob` match no filter, so they go to the deployed consumer:
 
 ```shell
 python3 producer.py bob 1 60
@@ -494,7 +494,7 @@ python3 producer.py bob 1 60
 [deployed] order_id=60 user=bob
 ```
 
-Press `Ctrl+C` in the `alice` terminal. This is the last session on the queue. The operator then waits for the deployed consumer to read all messages in its temporary queue. It waits up to `drainTimeout` (60 seconds in this demo). After that, it deletes the temporary queues and puts the deployed consumer back on the `orders` queue.
+Press `Ctrl+C` in the `alice` terminal. The operator gives alice's temporary queue the 5-minute idle expiry right away. This is the last session on the queue, so the operator then waits for the deployed consumer to read all messages in its temporary queue. It waits up to `drainTimeout` (60 seconds in this demo). After that, it deletes the temporary queue of the deployed consumer and puts the deployed consumer back on the `orders` queue.
 
 The operator restarts the pods of the Deployment again. Run the `kubectl logs --follow` command again. The new pod reads the original queue:
 
@@ -502,25 +502,15 @@ The operator restarts the pods of the Deployment again. Run the `kubectl logs --
 [deployed] reading queue orders
 ```
 
-The `az servicebus queue list` command from above now shows only `orders`.
+The `az servicebus queue list` command from above now shows `orders` and the temporary queues of the two sessions. Azure removes those about 5 minutes after they were last used, and then the command shows only `orders`.
 
-If you do not set `drainTimeout`, the operator waits until the temporary queue of the deployed consumer is empty. If you set `drainTimeout: 0`, the operator deletes the temporary queues immediately, and unread messages can be lost. Scheduled messages keep the drain open until they are due and the deployed consumer reads them. Deferred messages do not keep the drain open, except in a queue or subscription that requires sessions (see [Drain timeout](../../sharing-the-cluster/queue-splitting/azure-service-bus.md#drain-timeout)).
+If you do not set `drainTimeout`, the operator waits until the temporary queue of the deployed consumer is empty. If you set `drainTimeout: 0`, the operator deletes the temporary queue of the deployed consumer immediately, and unread messages can be lost. Scheduled messages keep the drain open until they are due and the deployed consumer reads them. Deferred messages do not keep the drain open, except in a queue or subscription that requires sessions (see [Drain timeout](../../sharing-the-cluster/queue-splitting/azure-service-bus.md#drain-timeout)).
 
 ## How it works
 
 When the first session starts, the operator creates two temporary queues in your Service Bus namespace: one for the deployed consumer and one for your local consumer. It changes the queue name environment variable in each consumer so that each reads only its own temporary queue. The operator then reads every message from the original `orders` queue, compares its application properties with the filter of each session, and sends it to the temporary queue of the session that matches. Messages that match no filter go to the temporary queue of the deployed consumer. Each new session adds one more temporary queue and one more filter.
 
-```mermaid
-flowchart LR
-    P[Producer] -->|"mirrord-session=alice / mirrord-session=bob / no property"| Q[(orders queue)]
-    Q --> O[mirrord operator<br/>compares application properties<br/>with session filters]
-    O -->|"no filter matches"| TD[(temporary queue<br/>deployed)]
-    O -->|"mirrord-session=alice"| TA[(temporary queue<br/>alice session)]
-    O -->|"mirrord-session=bob"| TB[(temporary queue<br/>bob session)]
-    TD --> D[Deployed consumer<br/>in the cluster]
-    TA --> LA[alice: local consumer<br/>with mirrord up]
-    TB --> LB[bob: local consumer<br/>with mirrord up]
-```
+![Azure Service Bus queue splitting with two sessions](../../.gitbook/assets/azure-service-bus-queue-splitting.svg)
 
 ## Behavior and tradeoffs
 
@@ -610,7 +600,7 @@ Yes. In the Topic/Subscription model, the operator adds temporary subscriptions 
 
 ### What happens to my messages when I stop mirrord?
 
-About 30 seconds after you stop mirrord, the operator ends the session. It deletes your session queue about one minute later, and messages that are still in it are lost. New messages that match your filter go to the deployed consumer. After the last session ends, the operator drains the temporary queue of the deployed consumer before it deletes the temporary queues.
+About 30 seconds after you stop mirrord, the operator ends the session. New messages that match your filter go to the deployed consumer from then on. Your session queue gets a 5-minute idle expiry, Azure removes it about 5 minutes after it was last used, and messages that are still in it are lost. After the last session ends, the operator drains the temporary queue of the deployed consumer before it deletes that queue.
 
 ### Can the operator use Workload Identity instead of a connection string?
 

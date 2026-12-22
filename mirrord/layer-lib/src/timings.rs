@@ -339,10 +339,11 @@ fn snapshot() -> Option<CallTimingsSnapshot> {
 
 #[cfg(test)]
 mod tests {
+    use mirrord_intproxy_protocol::{OutgoingConnCloseRequest, OutgoingRequest};
     use mirrord_protocol::{
         FileRequest,
         dns::{AddressFamily, GetAddrInfoRequestV2, SockType},
-        file::{CloseFileRequest, XstatRequest},
+        file::XstatRequest,
     };
 
     use super::*;
@@ -384,10 +385,13 @@ mod tests {
                 .expect("a remote call is measured")
                 .finish(&message);
         }
-        let close = LayerToProxyMessage::File(FileRequest::Close(CloseFileRequest { fd: 1 }));
+        let connection_close =
+            LayerToProxyMessage::Outgoing(OutgoingRequest::Close(OutgoingConnCloseRequest {
+                conn_id: 1,
+            }));
         assert!(
-            CallTimer::start(&close).is_none(),
-            "the layer does not wait for an answer to close, so it is not a measured call"
+            CallTimer::start(&connection_close).is_none(),
+            "the layer waits for no answer to a connection close, so it is not a measured call"
         );
 
         let counted = snapshot().expect("three calls were counted");

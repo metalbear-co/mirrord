@@ -52,7 +52,7 @@ impl fmt::Display for LinuxCapability {
 /// {
 ///   "agent": {
 ///     "log_level": "info",
-///     "json_log": false,
+///     "json_log": true,
 ///     "namespace": "default",
 ///     "image": "ghcr.io/metalbear-co/mirrord:latest",
 ///     "image_pull_policy": "IfNotPresent",
@@ -98,14 +98,16 @@ pub struct AgentConfig {
     ///
     /// Controls whether the agent produces logs in a human-friendly format, or json.
     ///
+    /// Defaults to `true`.
+    ///
     /// ```json
     /// {
     ///   "agent": {
-    ///     "json_log": true
+    ///     "json_log": false
     ///   }
     /// }
     /// ```
-    #[config(env = "MIRRORD_AGENT_JSON_LOG", default = false)]
+    #[config(env = "MIRRORD_AGENT_JSON_LOG", default = true)]
     pub json_log: bool,
 
     /// ### agent.namespace {#agent-namespace}
@@ -557,16 +559,26 @@ pub struct AgentConfig {
 
     /// ### agent.jaq_time_limit {#agent-jaq_time_limit}
     ///
-    /// Time limit for running jaq queries, in milliseconds. Defaults to 500ms.
+    /// How long, in seconds, the agent spends on a `header_jq` HTTP filter for one request, all
+    /// its headers together, before it stops the filter and treats the request as not matching.
+    /// Defaults to 1.
+    ///
+    /// Regardless of this limit, a filter is stopped once it has used 250 milliseconds of CPU
+    /// time on one header.
     #[config(default = 1)]
     pub jaq_time_limit: u64,
 
     /// <!--${internal}-->
     /// Create an agent that returns an error after accepting the first client. For testing
     /// purposes. Only supported with job agents (not with ephemeral agents).
-    #[cfg(all(debug_assertions, not(test)))] // not(test) so that it's not included in the schema json.
+    #[cfg(debug_assertions)]
     #[serde(skip)]
-    #[config(env = "MIRRORD_AGENT_TEST_ERROR", default = false, unstable)]
+    #[config(
+        env = "MIRRORD_AGENT_TEST_ERROR",
+        default = false,
+        unstable,
+        skip_schema
+    )]
     pub test_error: bool,
 }
 

@@ -44,6 +44,8 @@ If most remote variables are useful but a few cause problems locally, use `exclu
 
 `include` and `exclude` are mutually exclusive. Use one or the other.
 
+With operator `3.247.0` or later, `exclude` keeps the connection values that database branching builds for a branch alone, and still drops the ones built from the target's own values: see [Branch Values and Excluded Variables](../sharing-the-cluster/db-branching/connection.md#branch-values-and-excluded-variables).
+
 ## Overriding values
 
 Sometimes you want the remote variable but with a different value. For example, pointing at a local database while keeping everything else remote:

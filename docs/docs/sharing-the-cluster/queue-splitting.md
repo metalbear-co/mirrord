@@ -58,7 +58,7 @@ Each message routed to a mirrord session also produces a [`Message Processing` f
 
 Each queue service has its own way of creating temporary queues and routing messages. The per-service pages above walk through the exact behavior, including the diagrams for the first and second concurrent sessions.
 
-Temporary queues are managed by the mirrord operator and garbage collected in the background. After all queue splitting sessions end, the operator promptly deletes the allocated resources.
+Temporary queues are managed by the mirrord operator and garbage collected in the background. After all queue splitting sessions end, the operator promptly deletes the allocated resources. On Azure Service Bus, a session's own queue or subscription gets an idle expiry instead, and Azure removes it shortly after nothing uses it any more (see [Temporary subscription and queue cleanup](queue-splitting/azure-service-bus.md#temporary-subscription-and-queue-cleanup)).
 
 Please note that:
 1. Temporary queues created for the deployed targets will not be deleted as long as there are any targets' pods that use them.
@@ -181,6 +181,7 @@ Things to know:
 * Your local application must read the mounted path through mirrord's remote file system. If your mirrord config marks that path as local (`feature.fs` local patterns), the local app reads its own file and never sees the session queue names.
 * The session file content is served for reads that open the file by its full path. Reads that go through a directory file descriptor with a relative path (`openat` after opening the directory) bypass the override, and the local application then sees the copy's fallback names instead of its session names. Most applications open config files by full path and are unaffected.
 * Editing the original ConfigMap or Secret while a split is running does not update the copy. Content changes are picked up when the next split starts.
+* With operator `3.242.0` or later, a deploy that points the volume at another ConfigMap or Secret, such as a new name kustomize or Helm generates from the content, ends the sessions and previews on that target with an error that names the volume and both objects. Start the sessions and restart the previews: the new split copies the object the deploy mounts. In a multi-cluster setup this holds for the default cluster only; on another cluster the sessions keep running, and that cluster's new pods read the original queue names until its split ends, after the last session there and its reattach window, or until the operator restarts.
 * The copy holds every key of the Secret as it was when the split started, and every target pod moves onto the copy when the split starts. If the Secret also carries values that rotate, such as credentials, the pods keep reading the values from the start of the split, and an application that hot-reloads the Secret misses every rotation until the split ends.
 * The Secret with the session's version of the file holds its full text and is deleted with the session. Limit who can read it the way you limit access to your original Secret.
 
@@ -294,7 +295,7 @@ Set `operator.manageKedaScaledObjects` in the operator's Helm values to have the
 
 Only the queue a trigger reads is changed. Its credentials and every other setting stay as they are, and triggers about anything else, such as CPU, are left alone.
 
-Triggers are redirected wherever a split moves the target onto a temporary queue: Amazon SQS, Apache Kafka, Google Cloud Pub/Sub, Azure Service Bus queues, BullMQ, NATS JetStream, and RabbitMQ. Everywhere else, including Azure Service Bus subscriptions, the target keeps reading its own queue, and its triggers need no change.
+Triggers are redirected wherever a split moves the target onto a temporary queue: Amazon SQS, Apache Kafka (except triggers on the consumer groups of entries that share a topic, which you redirect with `scaleTriggerOverrides`), Google Cloud Pub/Sub, Azure Service Bus queues, BullMQ, NATS JetStream, and RabbitMQ. Everywhere else, including Azure Service Bus subscriptions, the target keeps reading its own queue, and its triggers need no change.
 
 A Temporal target polls a task queue the operator serves, which KEDA cannot measure, so KEDA is paused at one replica for the duration of the split instead.
 
@@ -406,7 +407,8 @@ Filter definition contains the following fields:
   * For **Temporal**, it runs a jq program on a JSON document the operator builds for each task. See the [Temporal page](queue-splitting/temporal.md#setting-a-filter) for the document shape.
   * For **BullMQ**, it runs a jq program on the parsed JSON value of the job's `data` field.
   * For **NATS** and **NATS pub/sub**, the JSON object has `subject`, `headers`, and `payload` fields. `payload` is the message body parsed as JSON when the body is JSON, and a string otherwise.
-  * A message matches if the jq program outputs `true`.
+  * A message matches if the jq program outputs `true`. From mirrord operator `3.244.0`, a message doesn't match if the program raises an error before its first `true` or `false`. Add `?` to a step that can fail, for example `.items[] | .sku? == "A1"`.
+  * From mirrord operator `3.244.0`, a message whose JSON representation is larger than 1 MiB doesn't match. Kafka with the Java client is the exception: it runs the program on messages of any size (see [jq with the Java client](queue-splitting/kafka.md#jq-with-the-java-client)).
 * `payload_protobuf` - optional, `Kafka` only. Decodes record values that carry plain protobuf instead of JSON with a schema you provide, and exposes the decoded message to `jq_filter` as a `payload_decoded` field. See [Filtering on protobuf payloads](queue-splitting/kafka.md#filtering-on-protobuf-payloads).
 
 If a `filter` (or `message_filter`) and a `jq_filter` are specified for the same queue, both must match for a message to be matched.
@@ -512,6 +514,8 @@ To stop sessions from setting their own filter on a queue, add `enforceFilter: t
 
 `keyJqFilter` is a jq filter, so what applies to a session's `jq_filter` applies here too: a queue filter policy rule that covers the queue rejects it, and with the Kafka Java client it runs on jq 1.6, see [jq with the Java client](queue-splitting/kafka.md#jq-with-the-java-client).
 
+From mirrord operator `3.244.0`, a jq program can be at most 4 KiB. For a session, the operator wraps `keyJqFilter` in a program that compares its result with the session's `key`, and the 4 KiB limit applies to that whole program: `keyJqFilter`, the `key` written as a JSON string, and about 70 more bytes. A `keyJqFilter` that fits the limit on its own is accepted on the split config, but a session whose `key` makes the whole program too long fails at start. Leave room for your longest `key`.
+
 {% hint style="warning" %}
 Filters in the split config require mirrord `3.283.0` or later, and mirrord operator `3.230.0` or later. Against an older operator the CLI refuses to start a session whose entry has no filter and names the missing feature.
 {% endhint %}
@@ -565,7 +569,7 @@ To have your AI agent do this, use the [`mirrord-header-propagation`](https://gi
 {% endhint %}
 
 {% hint style="info" %}
-An entry with no `filter`, no `message_filter` and no `jq_filter` uses the `keyJqFilter` of its split config queue entry (see [Filters in the split config](#filters-in-the-split-config)). When the split config has none either, the entry matches nothing. An empty `message_filter: {}` is a filter of the entry's own and matches nothing.
+An entry with no `filter`, no `message_filter` and no `jq_filter` uses the `keyJqFilter` of its split config queue entry (see [Filters in the split config](#filters-in-the-split-config)). When the split config has none either, as with a queue from a legacy `MirrordWorkloadQueueRegistry` or `MirrordKafkaTopicsConsumer`, the entry matches nothing, and mirrord warns at session start, naming the queue and its broker type as `mirrord queues status` shows it (mirrord `3.298.0` or later, and mirrord operator `3.245.0` or later). An empty `message_filter: {}` is a filter of the entry's own and matches nothing.
 {% endhint %}
 
 For complete, copy-pasteable filter examples, see the "Setting a filter" section on each queue service page.

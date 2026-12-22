@@ -27,6 +27,7 @@ pub enum CallKind {
     FileRead,
     FileWrite,
     FileSeek,
+    FileClose,
     FileStat,
     FileAccess,
     DirectoryListing,
@@ -55,7 +56,7 @@ impl CallKind {
                 Some(Self::PortSubscribe)
             }
             LayerToProxyMessage::GetEnv(_) => Some(Self::EnvFetch),
-            LayerToProxyMessage::File(request) => Self::of_file_request(request),
+            LayerToProxyMessage::File(request) => Some(Self::of_file_request(request)),
             LayerToProxyMessage::NewSession(_)
             | LayerToProxyMessage::Outgoing(_)
             | LayerToProxyMessage::Incoming(_)
@@ -63,23 +64,24 @@ impl CallKind {
         }
     }
 
-    fn of_file_request(request: &FileRequest) -> Option<Self> {
+    fn of_file_request(request: &FileRequest) -> Self {
         match request {
-            FileRequest::Open(_) | FileRequest::OpenRelative(_) => Some(Self::FileOpen),
-            FileRequest::Read(_) | FileRequest::ReadLimited(_) => Some(Self::FileRead),
-            FileRequest::Write(_) | FileRequest::WriteLimited(_) => Some(Self::FileWrite),
-            FileRequest::Seek(_) => Some(Self::FileSeek),
+            FileRequest::Open(_) | FileRequest::OpenRelative(_) => Self::FileOpen,
+            FileRequest::Read(_) | FileRequest::ReadLimited(_) => Self::FileRead,
+            FileRequest::Write(_) | FileRequest::WriteLimited(_) => Self::FileWrite,
+            FileRequest::Seek(_) => Self::FileSeek,
+            FileRequest::Close(_) | FileRequest::CloseDir(_) => Self::FileClose,
             FileRequest::Xstat(_)
             | FileRequest::XstatFs(_)
             | FileRequest::XstatFsV2(_)
             | FileRequest::StatFs(_)
-            | FileRequest::StatFsV2(_) => Some(Self::FileStat),
-            FileRequest::Access(_) => Some(Self::FileAccess),
+            | FileRequest::StatFsV2(_) => Self::FileStat,
+            FileRequest::Access(_) => Self::FileAccess,
             FileRequest::FdOpenDir(_)
             | FileRequest::ReadDir(_)
             | FileRequest::ReadDirBatch(_)
-            | FileRequest::GetDEnts64(_) => Some(Self::DirectoryListing),
-            FileRequest::ReadLink(_) => Some(Self::ReadLink),
+            | FileRequest::GetDEnts64(_) => Self::DirectoryListing,
+            FileRequest::ReadLink(_) => Self::ReadLink,
             FileRequest::MakeDir(_)
             | FileRequest::MakeDirAt(_)
             | FileRequest::RemoveDir(_)
@@ -89,9 +91,7 @@ impl CallKind {
             | FileRequest::Ftruncate(_)
             | FileRequest::Futimens(_)
             | FileRequest::Fchown(_)
-            | FileRequest::Fchmod(_) => Some(Self::FileChange),
-            // The layer waits for no answer to these.
-            FileRequest::Close(_) | FileRequest::CloseDir(_) => None,
+            | FileRequest::Fchmod(_) => Self::FileChange,
         }
     }
 }

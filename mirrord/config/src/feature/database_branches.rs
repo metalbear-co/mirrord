@@ -1892,7 +1892,7 @@ impl ConnectionParamsVars {
 /// The time-to-live (TTL) for the branch database is set to 300 seconds by default.
 /// Users can set `ttl_secs` to customize this value according to their need. Please note
 /// that longer TTL paired with frequent mirrord session turnover can result in increased
-/// resource usage. For this reason, branch database TTL caps out at 15 min.
+/// resource usage. Operators before 3.156.0 cap it at 15 minutes.
 ///
 /// Mutually exclusive with [`ttl_mins`](#feature-db_branches-sql-ttl_mins).
 ///
@@ -1906,7 +1906,8 @@ impl ConnectionParamsVars {
 ///
 /// The timeout in seconds to wait for a database branch to become ready after creation.
 /// Defaults to 60 seconds. Adjust this value based on your database size and cluster
-/// performance.
+/// performance. While the operator builds or pulls the copy-on-write snapshot a branch starts
+/// from, mirrord keeps waiting past this timeout, which starts over for the rest of the start.
 ///
 /// #### feature.db_branches[].version (type: mysql, mariadb, pg, mongodb, mssql, redis) {#feature-db_branches-sql-version}
 ///
@@ -2141,7 +2142,7 @@ pub struct BranchBaseConfig {
     pub id: Option<String>,
 
     /// Branch TTL in seconds, counted from when the branch is last used. Mutually exclusive
-    /// with `ttl_mins`. Defaults to 300, capped at 15 minutes.
+    /// with `ttl_mins`. Defaults to 300; operators before 3.156.0 cap it at 15 minutes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_secs: Option<u64>,
 

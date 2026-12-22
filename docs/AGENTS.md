@@ -17,7 +17,7 @@ The Configuration tab is generated from the doc comments in `mirrord/config/src`
 python3 .github/scripts/check_plan_tags.py
 ```
 
-CI runs it in the `content_check` job of the root `.github/workflows/ci.yaml`. There is no local build. Instead, a pull request into `main` from a branch of the mirrord repository gets a `GitBook (./docs) - metalbear.com/mirrord/docs/` status whose Details link opens a preview of the site. Only people with a GitBook account can view the preview. A pull request from a fork gets no preview: GitBook serves previews from the docs site's domain, so a fork's preview would put content that anyone can write under `metalbear.com`, and the spaces' Git Sync settings keep fork previews off for that reason.
+CI runs it as the `docs-plan-tags` check of the mirrord repository's `bazel run //:lint`. There is no local build. Instead, a pull request into `main` from a branch of the mirrord repository gets a `GitBook (./docs) - metalbear.com/mirrord/docs/` status whose Details link opens a preview of the site. Only people with a GitBook account can view the preview. A pull request from a fork gets no preview: GitBook serves previews from the docs site's domain, so a fork's preview would put content that anyone can write under `metalbear.com`, and the spaces' Git Sync settings keep fork previews off for that reason.
 
 ## Publishing
 
@@ -32,7 +32,7 @@ If GitBook can't sync `main`, point a space's Git Sync back at `docs-published` 
 ## Pages
 
 - A page's label in `docs/SUMMARY.md` is its title, and an optional quoted title after the path is its sidebar text. GitBook ignores `title` front matter, but `mirrord mcp` shows it, so keep it equal to the label.
-- `description` front matter is the meta description and the subtitle under the title: one sentence on what the page is for.
+- `description` front matter is the meta description and the subtitle under the title: one sentence on what the page is for, in 200 characters or fewer. GitBook cuts a longer description at 200 characters, in the middle of a word.
 - Open the body with a `# Title` line matching the label; without it, GitBook renders `##` as `<h3>`. Don't skip heading levels.
 - A moved or renamed page gets a redirect in `.gitbook.yaml`. Point it at an existing page, never at another redirect.
 

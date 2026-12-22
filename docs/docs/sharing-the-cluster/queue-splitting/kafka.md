@@ -1,7 +1,6 @@
 ---
 title: Kafka
 tags:
-  - beta
   - team
   - enterprise
 ---
@@ -52,7 +51,7 @@ Enable the `operator.kafkaSplitting` setting in the [mirrord-operator Helm chart
 
 The mirrord operator needs to be able to perform some operations on the Kafka cluster. The connection settings live in a `MirrordPropertyList` ([`CustomResource`](https://kubernetes.io/docs/concepts/extend-kubernetes/api-extension/custom-resources/)), which you reference from the `MirrordSplitConfig` (see the next step).
 
-The `MirrordPropertyList` lives in the **same namespace as the target workload** (and the `MirrordSplitConfig`), or in the operator's namespace to share one client config across namespaces - see [Sharing Property Lists Across Namespaces](../queue-splitting.md#sharing-property-lists-across-namespaces). Each property is a Kafka client property; the operator passes them straight to the underlying Kafka client. A few operator-specific keys (prefixed with `mirrord.`) are consumed by the operator and not forwarded to the client.
+The `MirrordPropertyList` lives in the **same namespace as the target workload** (and the `MirrordSplitConfig`), or in the operator's namespace to share one client config across namespaces - see [Sharing Property Lists Across Namespaces](../queue-splitting.md#sharing-property-lists-across-namespaces). Each property is a Kafka client property, which the operator passes to the underlying Kafka client. For the forwarder that splits the topic, the operator applies its own settings on top, such as the consumer group and how offsets are stored. With the default `librdkafka` client it also gives the forwarder's consumer its own fetch defaults, which a property list can override, and leaves `message.max.bytes`, and a `fetch.max.bytes` of 1000000000 or more, off that consumer. A few operator-specific keys (prefixed with `mirrord.`) are consumed by the operator and not forwarded to the client.
 
 ```yaml
 apiVersion: mirrord.metalbear.co/v1
@@ -149,7 +148,7 @@ Each entry in the `spec.queues` list describes one or more Kafka queues consumed
 * `id` - arbitrary queue ID that developers [reference](kafka.md#setting-a-filter) from their mirrord config.
 * `kind` - must be `kafka`.
 * `clientConfig` - name of the `MirrordPropertyList` with the Kafka client connection (from the previous step). Can also be set once for all Kafka queues with `spec.clientConfigs.kafka`.
-* `appConfig.topic` - how the application discovers the topic names. Each distinct topic is split under the queue ID, and a filter on the queue ID applies to all of them (mirrord operator `3.231.0` or later, operator Helm chart `3.231.0`). An environment variable can hold one topic, or a JSON object of topics: a JSON array of topics, or several `valuePattern` references on one variable, fails the split. A topic belongs to one queue entry: a split of two entries that resolve to the same topic fails. Each source can use:
+* `appConfig.topic` - how the application discovers the topic names. Each distinct topic is split under the queue ID, and a filter on the queue ID applies to all of them (mirrord operator `3.231.0` or later, operator Helm chart `3.231.0`). An environment variable can hold one topic, or a JSON object of topics: a JSON array of topics, or several `valuePattern` references on one variable, fails the split. Entries in different consumer groups can consume the same topic, each reading it from its own environment variable (mirrord operator `3.241.0` or later, operator Helm chart `3.241.0`); two entries that share a topic in one consumer group, or a shared topic that an entry reads from a mounted file, fail the split. Each source can use:
   * `env` - exact environment variable name containing the topic name.
   * `envLike` - regex matching environment variable names.
   * `volume` - read the topic name from a file mounted from a `configMap` or `secret` volume (`volume.name` + `volume.file`) instead of an environment variable. See [Queue Names in Mounted Config Files](../queue-splitting.md#queue-names-in-mounted-config-files).
@@ -292,7 +291,7 @@ spec:
 
 When `mirrord.auth.kind` is `MSK_IAM`, the operator automatically adds `sasl.mechanism=OAUTHBEARER` and `security.protocol=SASL_SSL`.
 
-To produce the authentication tokens, the operator uses the default credentials provider chain. The easiest way to provide the credentials is with IAM role assumption. For that, an IAM role with an appropriate policy has to be assigned to the operator's service account. Please follow [AWS's documentation on how to do that](https://docs.aws.amazon.com/eks/latest/userguide/associate-service-account-role.html). Note that the operator's service account can be annotated with the IAM role's ARN with the `sa.roleArn` setting in the [mirrord-operator Helm chart](https://github.com/metalbear-co/charts/blob/main/mirrord-operator/values.yaml).
+To produce the authentication tokens, the operator uses the default credentials provider chain. The easiest way to provide the credentials is with IAM role assumption. For that, an IAM role with an appropriate policy has to be assigned to the operator's service account. Please follow [AWS's documentation on how to do that](https://docs.aws.amazon.com/eks/latest/userguide/associate-service-account-role.html). Note that the operator's service account can be annotated with the IAM role's ARN with the `sa.roleArn` setting in the [mirrord-operator Helm chart](https://github.com/metalbear-co/charts/blob/main/mirrord-operator/values.yaml). The operator produces with an idempotent producer, so the policy must allow `kafka-cluster:WriteDataIdempotently` (see [Idempotent producer](#idempotent-producer)).
 
 ### KafkaJS and other clients with custom group protocols (`mirrord.temporary_group_id`)
 
@@ -331,9 +330,22 @@ Temporary group names follow the temporary topic name format (`mirrord-tmp-...`)
 `mirrord.temporary_group_id` requires mirrord operator `3.195.0` or later, and `mirrord.group_join_timeout` requires operator `3.204.0` or later - earlier operators reject it as an unknown `mirrord.` key.
 {% endhint %}
 
+### Idempotent producer
+
+The operator forwards messages with an idempotent producer, which keeps each partition's messages in order when a delivery is retried, unless the `MirrordPropertyList` sets an option that rules it out, such as `acks` other than `all`. Its credentials need `kafka-cluster:WriteDataIdempotently` with MSK IAM, and the `IdempotentWrite` permission on the cluster with Kafka ACLs on brokers older than 2.8. To opt out, at the cost of that ordering on retries, set `enable.idempotence` to `false` in the `MirrordPropertyList`:
+
+```yaml
+    - name: enable.idempotence
+      value: "false"
+```
+
+{% hint style="info" %}
+With the default `librdkafka` client, the operator produces idempotently from mirrord operator `3.247.0` or later. The Java client (`mirrord.client_implementation: java`) already produced idempotently in earlier operators, as its Kafka client turns idempotence on by default.
+{% endhint %}
+
 ### Kafka Branching
 
-With Kafka branching, a session's Kafka traffic does not touch the cluster's Kafka at all. The operator runs a single-node Kafka broker for each session key, and points every session with that key at it, whatever its namespace. Topics keep their names on the branch broker. Messages produced in the session stay on the branch, so no workload outside the session sees them, and the deployed workload is never patched.
+With Kafka branching, a session's Kafka traffic does not touch the cluster's Kafka at all. The operator runs a single-node Kafka broker for each session key, and points every session with that key at it, whatever its namespace. Topics keep their names on the branch broker. Messages produced in the session stay on the branch, so no workload outside the session sees them unless you [open the broker to clients outside the cluster](#reaching-the-broker-from-another-cluster), and the deployed workload is never patched.
 
 {% hint style="info" %}
 Kafka branching requires mirrord operator `3.222.0` or later, operator Helm chart `3.222.0`, and mirrord CLI `3.275.0` or later.
@@ -397,7 +409,7 @@ spec:
 
 The `groupId` of a queue with one topic can resolve to several group ids, and the operator sets the start offset of each (mirrord operator `3.231.0` or later, operator Helm chart `3.231.0`).
 
-Then enable it in the mirrord configuration of each session. The branch broker accepts plaintext connections without authentication from anywhere in the cluster, so if the application connects with SASL or TLS, override its security settings:
+Then enable it in the mirrord configuration of each session. The branch broker accepts plaintext connections without authentication from anywhere in the cluster, and from outside it when you [set `externalListener`](#reaching-the-broker-from-another-cluster), so if the application connects with SASL or TLS, override its security settings:
 
 ```json
 {
@@ -470,6 +482,131 @@ operator:
 The broker's default security context, `brokerPod.podSecurityContext` and `brokerPod.securityContext` require operator and Helm chart `3.240.0` or later.
 {% endhint %}
 
+#### Reaching the broker from another cluster
+
+A client outside the cluster, for example an app in another cluster that reaches this one over a VPN, usually can't resolve the broker's in-cluster address. Set `externalListener` to give every new broker a second listener behind its own Service in the operator's namespace, advertised at a host you pick. A branch is named `mirrord-kafka-branch-` followed by the first 16 hex digits of the SHA-256 hash of the session key, and its Service adds `-external` to that name:
+
+```yaml
+operator:
+  kafkaBranchConfig:
+    externalListener:
+      # Port of the listener on the broker, on the Service, and in the advertised address
+      # (default: 9094), from 1024 to 65535, other than 9092 and 9093, which the broker uses.
+      port: 9094
+      # Required. Host the broker advertises on this listener, without a port: a DNS name that
+      # resolves to the Service from where the clients run. It must hold `{name}`, which is
+      # replaced with the branch's name, so each branch has a host of its own. The name stays
+      # the same for a session key. With `{name}` replaced by the branch's 37-character name, its
+      # first label can have at most 57 characters.
+      advertisedHost: "{name}.kafka.example.internal"
+      service:
+        # `LoadBalancer` (default) or `ClusterIP`. Use `ClusterIP` only where the clients'
+        # network routes this cluster's Service IPs, which a plain VPN to GKE or EKS does not.
+        type: LoadBalancer
+        # In an annotation value, `{name}` is replaced with the branch's name, and `{host}` with
+        # the host the broker advertises, the one it started with.
+        annotations:
+          external-dns.alpha.kubernetes.io/hostname: "{host}"
+          # GKE: an internal load balancer.
+          networking.gke.io/load-balancer-type: "Internal"
+          # GKE, only when clients come from other regions, such as a VPN tunnel there: it
+          # opens the load balancer to every region of the network.
+          # networking.gke.io/internal-load-balancer-allow-global-access: "true"
+        # Client IP ranges the load balancer accepts, where your cloud supports it. Required for
+        # `LoadBalancer`, refused for `ClusterIP`. `["0.0.0.0/0"]` accepts every IPv4 address.
+        loadBalancerSourceRanges: ["10.0.0.0/8"]
+```
+
+On EKS, replace the GKE annotations. The built-in load balancer faces the internet unless told otherwise:
+
+```yaml
+operator:
+  kafkaBranchConfig:
+    externalListener:
+      service:
+        annotations:
+          external-dns.alpha.kubernetes.io/hostname: "{host}"
+          service.beta.kubernetes.io/aws-load-balancer-internal: "true"
+```
+
+With the AWS Load Balancer Controller, set the scheme even where it defaults to internal:
+
+```yaml
+operator:
+  kafkaBranchConfig:
+    externalListener:
+      service:
+        annotations:
+          external-dns.alpha.kubernetes.io/hostname: "{host}"
+          service.beta.kubernetes.io/aws-load-balancer-type: "external"
+          service.beta.kubernetes.io/aws-load-balancer-scheme: "internal"
+```
+
+The broker gets its advertised host when it starts, before the Service's load balancer has an address, so `advertisedHost` can't be that address. Use a name that points at it, such as the per-branch DNS name above, which [external-dns](https://github.com/kubernetes-sigs/external-dns) publishes once the load balancer has its address. The 57-character limit on the first label leaves room for the prefix external-dns adds to the record that marks the name as its own. For a `ClusterIP` Service, external-dns publishes the name only with `--publish-internal-services`.
+
+The operator doesn't hand this address to sessions. Point the client outside the cluster at it, for example with `feature.env.override` in the mirrord configuration of a session in the other cluster. Because the host holds the branch's name, you can work the address out from the session key, here `my-key`, without access to the broker's cluster. That works only when the sessions set the key themselves; a generated key can't be known in advance:
+
+```bash
+# On macOS, use `shasum -a 256` instead of `sha256sum`.
+echo "mirrord-kafka-branch-$(printf %s my-key | sha256sum | cut -c1-16).kafka.example.internal:9094"
+```
+
+The branch's `status.externalBootstrapServers` also holds it. Reading it takes access to the cluster-wide `mirrordclusterkafkabranches` resource, which none of the chart's user roles grant. An admin can grant it on the broker's cluster with a ClusterRole and a binding to your developers' group:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mirrord-kafka-branch-reader
+rules:
+  - apiGroups: ["queues.mirrord.metalbear.co"]
+    resources: ["mirrordclusterkafkabranches"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mirrord-kafka-branch-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mirrord-kafka-branch-reader
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: developers
+```
+
+Then list the addresses on the broker's cluster:
+
+```bash
+kubectl get mirrordclusterkafkabranches -o custom-columns=NAME:.metadata.name,KEY:.spec.sessionKey,EXTERNAL:.status.externalBootstrapServers,MESSAGE:.status.message
+```
+
+The address is there while the branch is ready and its Service is in place, which for a load balancer means it has an address. The DNS name and the network path are yours to provide.
+
+The address is empty while the broker starts, restarts or has failed. It's also empty when the branch's message says the Service isn't in place, such as for a broker started before `externalListener` was set. While `externalListener` is set and the Service may still be in place, a failed request keeps the address a ready branch already shows, and the message says so. When the operator finds no Service and can't create it, or the create gets no answer within 15 seconds, the address goes.
+
+A client outside the cluster doesn't keep the broker alive: it's deleted with the last session, as described above. A later session with the same key gets a new broker with the same address, as long as `advertisedHost` and `port` are unchanged.
+
+Keep in mind:
+
+* Keep the Service internal with your cloud's annotations. `loadBalancerSourceRanges` limit only the load balancer, not the node ports Kubernetes opens for the Service.
+* Sessions in the broker's own cluster keep using the in-cluster address, whatever happens to the external Service.
+* The operator reads `externalListener` when it starts, so restart the operator after changing it. Changed `service` settings reach running brokers too, while a changed port or host reaches only brokers started after the restart.
+* Use `{host}` in a DNS name annotation, so a running broker keeps the DNS name it advertises when you change the domain in `advertisedHost`. With a domain written out in the annotation instead, change both only once the running brokers are gone, or their DNS name moves away from the host they advertise.
+* Removing `externalListener` and restarting the operator removes the external Service of every broker that serves the listener. While a removal fails, the ready branch shows no external address, its `status.message` says why, and the operator tries again within 10 seconds. For a broker that was replaced without the listener, an operator restart ends those tries, and so do 5 minutes in which no reconcile of the branch reaches its external Service, for example while every reconcile fails to read the broker pod. Its Service then goes when the branch does.
+* With no listener configured, the operator still looks up each branch's external Service when it starts a new broker, since the broker it replaces may have served the listener. When that lookup keeps failing until the broker is ready, the branch's `status.message` names that Service, even on an install that never set `externalListener`.
+* Restart the operator right after the `helm upgrade` that removes `externalListener`. Between that upgrade and the restart, the operator still applies each branch's Service, which the upgraded Role does not allow, so the message of each ready branch whose broker serves the listener says the API server refuses the Service with a 403, and its Service is removed.
+* A setting the operator can't use stops the operator once it becomes the leader, and its log says why. That's a missing `advertisedHost`, a listener port, advertised host or source range it refuses, no `loadBalancerSourceRanges` for a `LoadBalancer` Service, a `type` other than `LoadBalancer` or `ClusterIP`, an annotation value that isn't a string, such as an unquoted `true`, or a key under `externalListener` it doesn't know, such as a misspelled `annotations`.
+* When the API server refuses the external Service, for example because of a quota or a policy, the operator removes it and tries again every 30 seconds. Until then the ready branch shows no external address, and its `status.message` quotes the refusal. When removing the refused Service fails too, the message names that failure instead, and the address stays until the Service is gone.
+* A refused setting, such as an annotation the API server rejects, fails on every try, so fix it and restart the operator.
+* The operator applies the external Service of each broker that serves the listener on every reconcile, which is an update even when nothing changed. A policy that admits creating a Service but refuses updating one makes the operator remove and recreate the Service over and over, a `LoadBalancer` one with a new load balancer each time, so allow updates of the `-external` Services.
+
+{% hint style="info" %}
+`externalListener` requires operator and Helm chart `3.248.0` or later.
+{% endhint %}
+
 ## Setting a filter
 
 For the full filter reference (`queue_type`, `message_filter`, `jq_filter`, `payload_protobuf`), see the [overview](../queue-splitting.md#setting-a-filter-for-a-mirrord-run). Kafka uses `queue_type: Kafka` and supports `message_filter` on Kafka headers, `jq_filter` on a JSON representation of the whole record, and `payload_protobuf` for decoding protobuf record values before the jq program runs.
@@ -540,10 +677,11 @@ What to know when the target uses the Java client:
 
 - **Missing functions fail the session at start.** From mirrord operator `3.233.0`, a program calling a function or `@` format jq 1.6 does not have fails the session when it starts, with the function named in the error. On `3.232.0` such a session starts and matches nothing. Among others: `abs`, `trim`, `ltrim`, `rtrim`, `isempty`, `pick`, `toarray`, `add(f)`, `todate`, `fromdate`, `strftime`, `strptime`, `mktime`, `env` and `@base32`. Syntax newer than jq 1.6 fails the session at start too.
 - **Large integers.** Integers compare as floating-point numbers, so two 19-digit IDs that differ only in their last digits can compare equal: `.id == 1234567890123456788` also matches `1234567890123456789`. To match a long ID exactly, match it as text in the raw payload, for example `.payload | test("\"id\":1234567890123456789[,}]")`.
-- **Missing fields.** `.a.b` on a record without `a` gives `null` on the Java client and an error, so no match, on the `librdkafka` client. A plain comparison like `.a.b == "x"` gives the same result on both. Anything that turns that `null` into a match differs: on `{}`, `.a.b == null`, `.a.b != "x"`, `.a.b == "x" | not` and `(.a.b // "d") == "d"` all match on the Java client and not on the `librdkafka` client.
+- **Missing fields.** `.a.b` on a record without `a` gives `null` on both clients from mirrord operator `3.244.0`. Before `3.244.0`, it gives an error, so no match, on the `librdkafka` client, and anything that turns that `null` into a match differs: on `{}`, `.a.b == null`, `.a.b != "x"`, `.a.b == "x" | not` and `(.a.b // "d") == "d"` all match on the Java client and not on the `librdkafka` client. A plain comparison like `.a.b == "x"` gives the same result on both either way.
 - **Number formatting.** The Java client prints a whole-number float without the `.0`, so `(.v | tostring) == "2.0"` on `{"v": 2.0}` matches on the `librdkafka` client only, and `== "2"` on the Java client only. The same goes for a `keyJqFilter`, which the operator compares to the session key as text: a key of `42.0` matches session key `42` on the Java client and `42.0` on the `librdkafka` client. Return keys as strings or integers to get the same result on both.
-- **Errors.** On the Java client the first error ends the program and the record does not match. On the `librdkafka` client the program keeps going after an error, so a later output can still match: `.items[] | .sku == "A1"` matches `{"items": [1, {"sku": "A1"}]}` there but not on the Java client. Wrap the part that can fail in `try` (`.items[] | try (.sku == "A1")`) to get the same result on both.
-- **Regexes.** jq 1.6 uses [Oniguruma](https://github.com/kkos/oniguruma/blob/master/doc/RE) syntax, the `librdkafka` client the [regex-lite](https://docs.rs/regex-lite/latest/regex_lite/) syntax. Character classes, anchors, alternation, groups, repetition and the `i` and `x` flags work the same. Look-around, backreferences and Unicode classes like `\p{L}` only work on the Java client, and on the `librdkafka` client `\w` and `\d` match ASCII only, so `test("\\w+")` on `"é"` matches on the Java client only. The Java client's engine also backtracks, so a pattern like `.*ERROR` on a large payload can run into the 500 ms per-record time limit there, which fails the session.
+- **Errors.** On both clients from mirrord operator `3.244.0`, the first error ends the program, and the record does not match if no `true` or `false` came before it. Before `3.244.0`, the program keeps going after an error on the `librdkafka` client, so a later output can still match: `.items[] | .sku == "A1"` matches `{"items": [1, {"sku": "A1"}]}` there but not on the Java client. Add `?` to the step that can fail (`.items[] | .sku? == "A1"`) to get the same result on every operator.
+- **Large records.** From mirrord operator `3.244.0`, the `librdkafka` client does not match a record whose JSON document is larger than 1 MiB, without running the program. The Java client has no size limit and runs the program on records of any size.
+- **Regexes.** jq 1.6 uses [Oniguruma](https://github.com/kkos/oniguruma/blob/master/doc/RE) syntax, the `librdkafka` client the [regex-bites](https://docs.rs/regex-bites/latest/regex_bites/) syntax. Character classes, anchors, alternation, groups, repetition and the `i` and `x` flags work the same. Look-around, backreferences and Unicode classes like `\p{L}` only work on the Java client, and on the `librdkafka` client `\w` and `\d` match ASCII only, so `test("\\w+")` on `"é"` matches on the Java client only. The Java client's engine also backtracks, so a pattern like `.*ERROR` on a large payload can run into the 500 ms per-record time limit there, which fails the session.
 
 ### Filtering on protobuf payloads
 

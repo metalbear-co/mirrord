@@ -14,8 +14,8 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-mirrord-protocol = { path = "../protocol" }
-mirrord-nightly-polyfill = { path = "../nightly-polyfill" }
+mirrord-protocol.workspace = true
+mirrord-nightly-polyfill.workspace = true
 
 bytes.workspace = true
 futures.workspace = true
@@ -24,18 +24,18 @@ http-body.workspace = true
 http-body-util.workspace = true
 pin-project-lite.workspace = true
 semver.workspace = true
-smallvec = "1"
+smallvec.workspace = true
 strum.workspace = true
 strum_macros.workspace = true
 tokio-stream.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tokio-retry.workspace = true
 
 [dev-dependencies]
 rstest.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
+tokio.workspace = true
 
 [lints]
 workspace = true

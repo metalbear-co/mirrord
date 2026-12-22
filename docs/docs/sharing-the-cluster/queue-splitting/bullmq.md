@@ -1,7 +1,6 @@
 ---
 title: BullMQ
 tags:
-  - alpha
   - team
   - enterprise
 ---
@@ -60,12 +59,14 @@ Supported properties:
 
 | Property   |                              Description                             |        Required        | Default |
 | ---------- | :------------------------------------------------------------------: | :--------------------: | :-----: |
-| `url`      | Full Redis URL, e.g. `redis://host:6379/0`. Used as-is when present. | One of `url` or `host` |         |
-| `host`     |              Redis hostname, used when `url` is absent.              | One of `url` or `host` |         |
-| `port`     |                     Redis port, used with `host`.                    |           No           |  `6379` |
-| `password` |                               Password.                              |           No           |         |
-| `tls`      |          Set to `"true"` to connect over TLS (`rediss://`).          |           No           | `false` |
+| `url`      | Full Redis URL, e.g. `redis://host:6379/0`. Used as-is when present. With `tls` on, it must be a `rediss://` or `valkeys://` URL. | One of `url` or `host` |         |
+| `host`     | Redis hostname or IP address, used when `url` is absent. It may end in a port, e.g. `redis.example:6380` or `[::1]:6380`, which is used when `port` is unset and must match `port` when it is set. A scheme, credentials, path, query, or fragment in it is refused. | One of `url` or `host` |         |
+| `port`     | Redis port, used with `host`. A value that is not a port number, or is 0, is refused. |           No           |  `6379` |
+| `password` | Password. Give it as is, not percent-encoded; it is sent exactly as given, so a Secret ending in a line break, as `kubectl create secret --from-file` can make, fails to authenticate (create it with `--from-literal`). |           No           |         |
+| `tls`      | Set to `"true"` to connect over TLS (`rediss://`). `true`, `yes`, `on` and `1` turn TLS on, and `false`, `no`, `off`, `0` and a blank value leave it off, in any case and with whitespace around them ignored; any other value is refused. |           No           | `false` |
 | `db`       |                            Database index.                           |           No           |   `0`   |
+
+The `url`, `host`, `port`, `password` and `tls` rules above hold from mirrord operator `3.242.0`. Older operators use `url` as is whatever `tls` says, turn TLS on only for a `tls` of exactly `true` or `1`, and read `host`, `port` and `password` differently.
 {% endstep %}
 
 {% step %}
@@ -119,8 +120,8 @@ Each entry in the `spec.queues` list describes a BullMQ queue consumed by the wo
 * `kind` - must be `bullMq`.
 * `clientConfig` (optional) - name of a `MirrordPropertyList` with the Redis connection. Can also be set once for all BullMQ queues with `spec.clientConfigs.bullMq`.
 * `queueConfig` (optional) - name of a `MirrordPropertyList` with forwarder tuning. Supported properties:
-  * `dequeue_timeout` - how long `BLMOVE` waits before retrying, in seconds (default: `5`).
-  * `jq_time_limit` - max milliseconds for jq filter evaluation per job (default: `200`).
+  * `dequeue_timeout_secs` - how long `BLMOVE` waits before retrying, in seconds (default: `5`).
+  * `jq_time_limit_ms` - max milliseconds for jq filter evaluation per job (default: `200`). Has no effect from mirrord operator `3.244.0`.
 * `appConfig.queue` - the BullMQ queue name. Uses the same structure as other queue services (`env`, `envLike`, `volume`, `fallback`, `valueSelector`, `valuePattern`, `containerNames`).
 
 {% hint style="warning" %}

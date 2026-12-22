@@ -74,6 +74,7 @@ use mirrord_operator::{
 use mirrord_progress::{Progress, ProgressTracker};
 use mirrord_up::{PreviewRun, SyncEntry};
 use prettytable::{Table, row};
+use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::Level;
 
@@ -1129,6 +1130,10 @@ async fn wait_until_started(
 
     let mut last_known_phase: &str = "unknown";
     let mut previous_phase = None;
+    // What the operator last said the preview waits for, the message of its `Ready` condition,
+    // such as the namespace's ResourceQuota refusing the preview pod. The timeout alone says
+    // nothing of it.
+    let mut ready_reason: Option<String> = None;
 
     // Fails the start with `error`. Deletes the session only if this run created it, and the
     // session still exists and is of use: another CLI that took over its sync uses it now, and a
@@ -1157,6 +1162,8 @@ async fn wait_until_started(
             handled_by,
             api: sync_api,
         }) => {
+            let (progress_tx, progress_rx) =
+                watch::channel(progress.subtask("syncing the local code"));
             // The driver creates the watcher of `--watch`, which can fail after this run created
             // the session, such as when the user has no inotify instances left.
             let (driver, activity) = match sync::SyncDriver::new(
@@ -1166,7 +1173,7 @@ async fn wait_until_started(
                 entries,
                 handled_by,
                 watch_files,
-                progress.subtask("syncing the local code"),
+                progress_rx,
             ) {
                 Ok(driver) => driver,
                 Err(error) => return Err(fail(error, &mut subtask).await),
@@ -1178,7 +1185,11 @@ async fn wait_until_started(
                 let error = driver.run().await;
                 sync_end(&api, &client, &namespace, &name, error).await
             };
-            (Some(SyncTask::new(tokio::spawn(task))), Some(activity))
+            let sync_task = SyncTask {
+                handle: AbortOnDropHandle::new(tokio::spawn(task)),
+                progress_tx,
+            };
+            (Some(sync_task), Some(activity))
         }
     };
 
@@ -1196,7 +1207,7 @@ async fn wait_until_started(
         let first_push_handled = match &mut activity {
             None => true,
             Some(activity) => {
-                let activity = *activity.borrow_and_update();
+                let activity = activity.borrow_and_update().clone();
                 deadline.on_activity(&activity);
                 match activity.first_push {
                     Some(first_push) if activity.handled >= Some(first_push) => {
@@ -1218,7 +1229,7 @@ async fn wait_until_started(
         tokio::select! {
             result = async {
                 match &mut sync_task {
-                    Some(task) => task.await,
+                    Some(task) => (&mut task.handle).await,
                     None => std::future::pending().await,
                 }
             } => {
@@ -1236,13 +1247,22 @@ async fn wait_until_started(
                 let logs = fetch_preview_logs_best_effort(client, session_namespace, session_name)
                     .await;
 
-                let paused = activity
+                let (paused, not_ready) = activity
                     .as_ref()
-                    .is_some_and(|activity| activity.borrow().paused);
+                    .map(|activity| {
+                        let activity = activity.borrow();
+                        (activity.paused, activity.not_ready.clone())
+                    })
+                    .unwrap_or_default();
                 let error = if paused {
                     CliError::PreviewSyncPaused { logs }
+                } else if let Some(reason) = not_ready {
+                    CliError::PreviewSyncNotReady { reason, logs }
                 } else {
-                    CliError::PreviewTimeout { logs }
+                    CliError::PreviewTimeout {
+                        ready_reason,
+                        logs,
+                    }
                 };
                 return Err(fail(error, &mut subtask).await);
             }
@@ -1257,6 +1277,14 @@ async fn wait_until_started(
                 match event {
                     Some(Ok(Event::Apply(current) | Event::InitApply(current))) => {
                         if let Some(status) = &current.status {
+                            ready_reason = status
+                                .conditions
+                                .iter()
+                                .find(|condition| {
+                                    condition.type_ == "Ready" && condition.status == "False"
+                                })
+                                .map(|condition| condition.message.clone())
+                                .filter(|message| message.is_empty().not());
                             // A new phase is progress too, for a session with `sync`, whose
                             // timeout counts time without progress. The timeout of any other
                             // session counts from its start.
@@ -1333,15 +1361,18 @@ async fn wait_until_started(
         }
     };
 
-    // Without `--watch`, nothing needs the sync once the session is ready, and dropping the
-    // task stops it.
-    let sync_task = sync_task.filter(|_| watch_files);
-
     subtask.success(Some(if idle {
         "preview session is idle (pods will boot on first traffic)"
     } else {
         "preview session is ready"
     }));
+
+    // With `--watch`, the driver keeps reporting on the sync until every service has started.
+    if watch_files.not()
+        && let Some(task) = sync_task.take()
+    {
+        task.finish_sync(None);
+    }
 
     Ok(Started {
         share_host,
@@ -1437,7 +1468,30 @@ async fn create_session(
 /// The task of a session's code sync, which ends only with the error that ended the sync (see
 /// [`sync::SyncDriver::run`] and [`sync_end`]). Dropping it stops the sync, so a start that fails
 /// or a run that ends leaves no sync running.
-pub(crate) type SyncTask = AbortOnDropHandle<CliError>;
+struct SyncTask {
+    handle: AbortOnDropHandle<CliError>,
+    /// Preview startup — active progress task for driver messages → sync driver.
+    progress_tx: watch::Sender<ProgressTracker>,
+}
+
+impl SyncTask {
+    /// Switch the driver's messages to the watch before a later push can overwrite the
+    /// completed sync line.
+    fn finish_sync(&self, watch: Option<(&ProgressTracker, &str)>) {
+        self.progress_tx.send_modify(|progress| {
+            progress.success(Some("synced the local code"));
+            *progress = match watch {
+                Some((root, name)) => root.subtask("watching for changes").prefixed(name),
+                None => ProgressTracker::null(),
+            };
+        });
+    }
+
+    /// A watch that ended on its own must keep its final message when Ctrl-C stops the others.
+    fn take_progress(&self) -> ProgressTracker {
+        self.progress_tx.send_replace(ProgressTracker::null())
+    }
+}
 
 /// The error that ended a code sync task. A panic of the task becomes
 /// [`CliError::PreviewSyncFailed`].
@@ -2537,17 +2591,21 @@ fn require_spec_resources_support(spec: &MirrordOperatorSpec) -> CliResult<()> {
 }
 
 /// Refuses a session with `sync` before the cluster changes when the operator `spec` lacks
-/// `PreviewCodeSync`, when the operator is a multicluster primary, or when a `local` isn't a
-/// directory. A multicluster preview runs a pod in each cluster, and only one pod at a time can
-/// write the code volume. [`sync::ServiceSync::of_service`] refuses the settings of the service
-/// that a sync preview can't run.
+/// `PreviewCodeSync`, when the operator is a multicluster primary that doesn't relay the sync to
+/// the cluster with the preview's pod (`PreviewCodeSyncMultiCluster`), or when a `local` isn't a
+/// directory. [`sync::ServiceSync::of_service`] refuses the settings of the service that a sync
+/// preview can't run.
 fn check_sync(sync: &sync::ServiceSync, spec: &MirrordOperatorSpec) -> CliResult<()> {
     spec.require_feature(NewOperatorFeature::PreviewCodeSync)?;
 
-    // Previews ignore `multi_cluster`, so every preview of a primary operator is multicluster.
-    if spec
-        .supported_features()
-        .contains(&NewOperatorFeature::MultiClusterPrimary)
+    // Previews ignore `multi_cluster`, so every preview of a primary operator is multicluster. A
+    // primary relays the sync to the cluster that runs the preview's pod only from the version
+    // that advertises it; an older one would take the sync and then refuse it as disabled.
+    let features = spec.supported_features();
+    if features.contains(&NewOperatorFeature::MultiClusterPrimary)
+        && features
+            .contains(&NewOperatorFeature::PreviewCodeSyncMultiCluster)
+            .not()
     {
         return Err(CliError::PreviewSyncMultiCluster);
     }
@@ -3361,6 +3419,7 @@ mod tests {
         owned.spec.owner = Some(PreviewSessionOwner {
             username: "dev@example.com".to_owned(),
             groups: vec!["developers".to_owned()],
+            extra: Default::default(),
             auth_method: Some(SessionAuthMethod::Sso),
         });
         assert!(reusable(&[owned], false));
@@ -3627,14 +3686,21 @@ mod tests {
             "{error}"
         );
 
-        let primary = operator_with(&[
+        let old_primary = operator_with(&[
             NewOperatorFeature::PreviewCodeSync,
             NewOperatorFeature::MultiClusterPrimary,
         ]);
         assert!(matches!(
-            check_sync(&existing_dir, &primary),
+            check_sync(&existing_dir, &old_primary),
             Err(CliError::PreviewSyncMultiCluster)
         ));
+
+        let primary = operator_with(&[
+            NewOperatorFeature::PreviewCodeSync,
+            NewOperatorFeature::MultiClusterPrimary,
+            NewOperatorFeature::PreviewCodeSyncMultiCluster,
+        ]);
+        assert!(check_sync(&existing_dir, &primary).is_ok());
 
         assert!(matches!(
             check_sync(&sync(local.path().join("missing")), &supported),

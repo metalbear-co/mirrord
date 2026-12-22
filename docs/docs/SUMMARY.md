@@ -21,6 +21,8 @@
 
 * [Remocal Development](use-cases/local-development.md)
 * [CI/CD Integration](use-cases/mirrord-for-ci.md)
+  * [GitLab CI](use-cases/ci/gitlab-ci.md)
+  * [Jenkins](use-cases/ci/jenkins.md)
 * [Preview Environments](use-cases/preview-environments.md)
   * [Preview Environments in CI](use-cases/preview-environments-in-ci.md)
   * [Sync Your Local Code to a Preview Environment](use-cases/preview-environments-code-sync.md)
@@ -29,13 +31,16 @@
   * [mirrord MCP Server](using-mirrord-with-ai/mcp-server.md)
   * [Agent Skills for mirrord](using-mirrord-with-ai/ai-skills-plugin.md)
   * [Test Claude Code Changes Against Staging](using-mirrord-with-ai/claude-code.md)
+  * [Test Claude Ship Pull Requests Against Staging](using-mirrord-with-ai/claude-ship.md)
   * [Configure AI Agents to Use mirrord](using-mirrord-with-ai/the-meta-prompt.md)
   * [Agent-Started Trials](using-mirrord-with-ai/agent-started-trials.md)
   * [Using mirrord with Cloud Agents](using-mirrord-with-ai/cloud-agents.md)
   * [Test Devin Changes Against Staging](using-mirrord-with-ai/devin.md)
+  * [Test Factory Droid Changes Against Staging](using-mirrord-with-ai/factory.md)
   * [Run AI Sandbox Code Against Staging](using-mirrord-with-ai/sandboxes.md)
     * [Test E2B Sandbox Code Against Staging](using-mirrord-with-ai/e2b.md)
     * [Test Modal Sandbox Code Against Staging](using-mirrord-with-ai/modal.md)
+    * [Test Daytona Sandbox Code Against Staging](using-mirrord-with-ai/daytona.md)
 
 ## Using mirrord
 
@@ -54,6 +59,8 @@
 * [Connecting Tools to the Cluster](using-mirrord/connecting-tools/README.md)
   * [Web Browsing](using-mirrord/connecting-tools/web-browsing.md)
   * [Postman](using-mirrord/connecting-tools/postman.md)
+  * [Playwright](using-mirrord/connecting-tools/playwright.md)
+  * [Cypress](using-mirrord/connecting-tools/cypress.md)
 * [Running Without a Target](using-mirrord/targetless.md)
 * [Copying a Target](using-mirrord/copy-target.md)
 * [Local Containers](using-mirrord/local-container.md)
@@ -66,6 +73,7 @@
     * [Connecting ECS to the Operator](using-mirrord/beyond-kubernetes/ecs-operator-hosted.md)
     * [Connecting ECS to MetalBear Cloud](using-mirrord/beyond-kubernetes/ecs-metalbear-cloud.md)
     * [ECS Sample App](using-mirrord/beyond-kubernetes/ecs-sample-app.md)
+  * [AWS Batch](using-mirrord/beyond-kubernetes/aws-batch.md)
   * [Cloudflare Containers](using-mirrord/beyond-kubernetes/cloudflare-containers.md)
 * [Multiple concurrent sessions (mirrord up)](using-mirrord/multiple-concurrent-sessions.md)
 * [Targeting Pods by Label](using-mirrord/targeting-pods-by-label.md)

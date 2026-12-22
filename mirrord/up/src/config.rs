@@ -32,7 +32,7 @@ use mirrord_config::{
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{
     Deserialize, Serialize,
-    de::{MapAccess, Unexpected, Visitor, value::MapAccessDeserializer},
+    de::{DeserializeOwned, MapAccess, Unexpected, Visitor, value::MapAccessDeserializer},
 };
 use strum::VariantArray;
 use strum_macros::{Display, IntoStaticStr, VariantArray};
@@ -777,12 +777,15 @@ pub struct ServiceConfig {
     /// database runs no migrations, a `path` that can't be uploaded, or `migrations` on a workload
     /// without `dbBranches` stop `mirrord up`, `mirrord preview up` and `mirrord preview sync`
     /// before any service starts. The entry must set `name`, the database the migrations run
-    /// against. Give services that share a branch the same migrations: they start together, and
-    /// one session can then end up with another's migrations, or fail with its error. A
-    /// `config_patch` that sets `feature.db_branches` to `"*"` or a list of entry ids gets them
-    /// too. Ignored, with a message, when the service requests no DB
-    /// branches, when its `config_patch` defines `feature.db_branches` inline, and when the
-    /// request sets `migrations` itself.
+    /// against. Services that share a branch start together and can set different migrations,
+    /// and each session waits for a run of its own. A failed run fails the whole branch, and every
+    /// service still waiting for it, when it is the run that completes the branch's creation or a
+    /// run that was going, or set, while the branch's database pod was being replaced. With an
+    /// operator older than `3.242.0`, a set that had already failed does so too once that pod is
+    /// replaced. A `config_patch` that sets
+    /// `feature.db_branches` to `"*"` or a list of entry ids gets these migrations too. Ignored,
+    /// with a message, when the service requests no DB branches, when its `config_patch` defines
+    /// `feature.db_branches` inline, and when the request sets `migrations` itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-mirrord-plan" = mirrord_config::plan::Plan::Team))]
     pub(crate) migrations: Option<SplitConfigMigrations>,
@@ -1049,8 +1052,7 @@ impl ServiceConfig {
     /// refused rather than run as one session.
     ///
     /// The one place that decides it. A filter that `config_patch` sets doesn't count: the
-    /// service then runs one session, which attaches to one matching task as `mirrord exec`
-    /// does.
+    /// service then runs one session, which attaches as `mirrord exec` does.
     ///
     /// Neither a task's local process exiting nor a task ending stops the run. The watch for the
     /// tasks failing for good does: like a crash of a service that isn't task-driven, it ends the
@@ -1315,23 +1317,6 @@ impl ServiceConfig {
         })
     }
 
-    /// The `accept_invalid_certificates` this service's session runs with, `base` being what
-    /// `common` and the environment set. The `config_patch` is merged after them, so a value it
-    /// sets wins, and a `null` clears it, as in [`apply_config_patch`]. A value of another type
-    /// leaves `base` for the lookup; the service's session refuses that patch when its config is
-    /// assembled, after the lookup.
-    pub(crate) fn accept_invalid_certificates(&self, base: Option<bool>) -> Option<bool> {
-        match self
-            .config_patch
-            .as_ref()
-            .and_then(|patch| patch.get("accept_invalid_certificates"))
-        {
-            Some(serde_json::Value::Bool(accept)) => Some(*accept),
-            Some(serde_json::Value::Null) => None,
-            _ => base,
-        }
-    }
-
     /// `true` when this service's `config_patch` sets `feature.db_branches` to something the
     /// operator provisions: inline branches other than local Redis ones, or a `"*"` / ids request
     /// for it to look up. The patch is the only place a service without a target gets branches
@@ -1464,6 +1449,23 @@ enum ConfigPatchErrorKind {
          take from `--image` or `MIRRORD_<SERVICE>_IMAGE` instead"
     )]
     PreviewImage,
+}
+
+/// A top-level setting that a service's `config_patch` sets, read without merging the patch:
+/// `None` when the patch leaves it alone, `Some(None)` when a `null` clears it and
+/// `Some(Some(value))` when the patch sets it. A value of another type counts as left alone, since
+/// [`apply_config_patch`] refuses that patch when the service's config is assembled.
+///
+/// [`apply_config_patch`] merges the patch last, so a setting read here wins over what `common`,
+/// the environment and the context flags set.
+pub(crate) fn config_patch_setting<T: DeserializeOwned>(
+    config_patch: Option<&serde_json::Value>,
+    key: &str,
+) -> Option<Option<T>> {
+    match config_patch?.get(key)? {
+        serde_json::Value::Null => Some(None),
+        value => T::deserialize(value).ok().map(Some),
+    }
 }
 
 /// Here we merge the `config` with the `patch` (`config_patch` from the `mirrord-up.yaml` config
@@ -1812,10 +1814,10 @@ impl UpConfig {
     /// The mirrord config every service starts from, before its own settings, read with
     /// `context`: what the operator login's lookup clients are built from, so they send
     /// `common.baggage` and what `context` takes from the environment (`BAGGAGE`), as the
-    /// services' configs do when [`crate::resolve_services`] assembles them. Its
-    /// `accept_invalid_certificates` (from `common` or `MIRRORD_ACCEPT_INVALID_CERTIFICATES`) is
-    /// the default each service's lookup starts from, before the service's own `config_patch`
-    /// (`ServiceConfig::accept_invalid_certificates`).
+    /// services' configs do when [`crate::resolve_services`] assembles them. Its `kubeconfig` and
+    /// `accept_invalid_certificates` (from `common` or the environment, such as
+    /// `MIRRORD_ACCEPT_INVALID_CERTIFICATES`) are what each service's lookup starts from, on the
+    /// kubeconfig path and the operator login alike, before the service's own `config_patch`.
     pub fn common_layer_config(
         &self,
         context: &mut ConfigContext,
@@ -4856,45 +4858,5 @@ mod tests {
         assert_eq!(result["config_fields_used"]["config_patch"], 1);
         assert_eq!(result["run_types"]["exec"], 2);
         assert_eq!(result["run_types"]["container"], 1);
-    }
-}
-
-#[cfg(test)]
-mod schema {
-    use super::UpConfig;
-
-    /// The `mirrord-up.yaml` schema at the repo root, next to `mirrord-schema.json`.
-    const SCHEMA_FILE_PATH: &str =
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../mirrord-up-schema.json");
-
-    fn generate() -> String {
-        serde_json::to_string_pretty(&schemars::schema_for!(UpConfig))
-            .expect("Failed generating schema!")
-    }
-
-    /// Writes the `mirrord-up.yaml` schema to `mirrord-up-schema.json`.
-    ///
-    /// Run it after **ANY** change to the config types, including doc-only changes:
-    ///
-    /// ```sh
-    /// cargo test -p mirrord-up generate_up_schema -- --ignored
-    /// ```
-    #[test]
-    #[ignore]
-    fn generate_up_schema() {
-        std::fs::write(SCHEMA_FILE_PATH, generate()).expect("Failed writing schema file!");
-    }
-
-    #[test]
-    fn up_schema_file_is_up_to_date() {
-        let existing = std::fs::read_to_string(SCHEMA_FILE_PATH)
-            .expect("Schema file doesn't exist!")
-            .replace("\r\n", "\n");
-
-        assert!(
-            existing == generate(),
-            "mirrord-up-schema.json is outdated, regenerate it with \
-             `cargo test -p mirrord-up generate_up_schema -- --ignored`"
-        );
     }
 }

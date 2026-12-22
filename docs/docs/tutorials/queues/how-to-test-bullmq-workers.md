@@ -4,7 +4,6 @@ description: Test a changed BullMQ worker in Kubernetes against a shared Redis q
 tags:
   - team
   - enterprise
-  - alpha
 ---
 
 # How to Test BullMQ Workers in Kubernetes with Queue Splitting
@@ -498,17 +497,7 @@ kubectl -n bullmq-demo logs deploy/bullmq-worker
 
 When the first session starts, the operator creates a temporary main queue for the deployed worker. It restarts the pods of the workload with `BULLMQ_QUEUE` set to this queue. It also creates one temporary queue for each session and gives that name to the local worker. A forwarder in the operator takes each job ID from the wait list of the original queue (`bull:orders:wait`). It reads the `data` field of the job hash as JSON, applies the filters of the sessions, and adds the job to the queue of the matching session. A job that no filter matches goes to the main queue. Producers do not change, and they continue to write to `orders`.
 
-```mermaid
-flowchart LR
-    P[Producers in staging] -->|queue.add| O[(bull:orders:wait)]
-    O -->|take job ID| F[mirrord operator forwarder]
-    F -->|data has mirrord-session=alice| A[(mirrord-tmp-...-orders<br/>session of alice)]
-    F -->|data has mirrord-session=bob| B[(mirrord-tmp-...-orders<br/>session of bob)]
-    F -->|no match| M[(mirrord-tmp-...-main-orders)]
-    A --> LA[Local worker: alice]
-    B --> LB[Local worker: bob]
-    M --> D[Deployed bullmq-worker]
-```
+![BullMQ queue splitting on the orders queue](../../.gitbook/assets/bullmq-tutorial.svg)
 
 ## Behavior and tradeoffs
 
@@ -519,7 +508,7 @@ flowchart LR
 - **The workload restarts twice.** The operator restarts the pods when the first session starts, and again after the last session ends. The Deployment spec does not change, so `kubectl rollout status` does not show these restarts.
 - **Jobs can arrive up to 5 seconds late, and a batch runs newest-first.** See step 4 of the session.
 - **The queue name must come from the pod spec.** The operator reads `BULLMQ_QUEUE` only when the value is in the pod template (`value`, or `valueFrom` with a ConfigMap reference) or comes from a ConfigMap with `envFrom`. A mounted config file is also supported. See the [queue splitting overview](../../sharing-the-cluster/queue-splitting.md#queue-names-in-mounted-config-files).
-- **The forwarder has tuning values.** With a `queueConfig` property list on the queue entry, you can set `dequeue_timeout` (seconds that the forwarder waits for a new job before it tries again, default `5`) and `jq_time_limit` (milliseconds for each jq evaluation, default `200`). A jq filter that goes over its time limit stops the session.
+- **The forwarder has tuning values.** With a `queueConfig` property list on the queue entry, you can set `dequeue_timeout_secs` (seconds that the forwarder waits for a new job before it tries again, default `5`) and `jq_time_limit_ms` (milliseconds for each jq evaluation, default `200`, no effect from mirrord operator `3.244.0`). A jq filter that goes over its time limit stops the session.
 - **Delayed and prioritized jobs do not split.** The forwarder reads only the wait list of `orders`. A job that a producer adds with a `delay` or `priority` option during a split stays in `orders`, and no worker processes it. After the last session ends, the restored deployed worker processes it, also when its data matches your filter.
 
 ## Adapt this to your stack
