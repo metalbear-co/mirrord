@@ -6,7 +6,8 @@
 //! bootstrap, which sets them in the application's environment. It then says which addresses the
 //! application got, over a connection that it keeps open, and opens again when it breaks, until
 //! the task ends. That is how the resource manager knows which tasks still read a temporary
-//! queue.
+//! queue. With the sessions-manager that the operator hosts, which splits no queues of
+//! serverless services, the companion asks nobody and only starts the application.
 //!
 //! An application that gets no answer in time starts with the queues of its task definition. It
 //! then takes messages a developer's filter would have matched. The resource manager sees that from
@@ -51,10 +52,10 @@ const REFUSED_RECONNECT_DELAY: Duration = Duration::from_secs(5 * 60);
 
 /// The queue addresses the application was started with in place of those of its task definition,
 /// by environment variable. Unset until the queue gate started the application, and empty when
-/// the application reads the queues of its task definition. It stays unset when the companion
-/// asks nobody for addresses, as with the sessions-manager that the operator hosts. A session
-/// reads its environment with these, so that a local application reads the queue that the
-/// deployed one does.
+/// the application reads the queues of its task definition. It stays unset with the
+/// sessions-manager that the operator hosts, and when the companion stops before it gets to the
+/// gate. A session reads its environment with these, so that a local application reads the
+/// queue that the deployed one does.
 pub(crate) type StartedWith = Arc<OnceLock<HashMap<String, String>>>;
 
 /// Whether [`SPLIT_QUEUES_WHEN_ENV`] of this task says that every declared queue is split always.
