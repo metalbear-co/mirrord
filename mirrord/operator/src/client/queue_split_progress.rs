@@ -13,7 +13,10 @@ use mirrord_config::feature::split_queues::{QueueKind, QueueMode, SplitQueuesCon
 use mirrord_progress::Progress;
 use tokio::time::Instant;
 
-use crate::crd::queue_split::{QueueSplit, QueueSplitHeldQueue, QueueSplitQueue, QueueSplitSpec};
+use crate::{
+    client::KEEP_ALIVE_INTERVAL,
+    crd::queue_split::{QueueSplit, QueueSplitHeldQueue, QueueSplitQueue, QueueSplitSpec},
+};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -136,16 +139,27 @@ impl<'a, P: Progress> QueueSplitProgress<'a, P> {
         }
     }
 
-    /// Runs `future` while reporting the split.
+    /// The task that shows what the split waits on, while it waits on anything.
+    pub(crate) fn waiting_task(&self) -> Option<&P> {
+        self.task.as_ref()
+    }
+
+    /// Runs `future` while reporting the split, and keeping the IDEs from giving up on it (see
+    /// [`Progress::keep_alive`]).
     pub(crate) async fn run<T, E>(
         mut self,
         future: impl Future<Output = Result<T, E>>,
     ) -> Result<T, E> {
         let output = {
             let report = async {
+                let mut last_keep_alive = Instant::now();
                 loop {
                     tokio::time::sleep(POLL_INTERVAL).await;
                     self.poll().await;
+                    if last_keep_alive.elapsed() >= KEEP_ALIVE_INTERVAL {
+                        self.waiting_task().unwrap_or(self.progress).keep_alive();
+                        last_keep_alive = Instant::now();
+                    }
                 }
             };
 
