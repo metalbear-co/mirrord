@@ -1,15 +1,12 @@
 //! The workload companion's part in splitting the queues of its service.
 //!
 //! When the task definition declares queues that developers may split ([`SPLIT_QUEUES_ENV`]), the
-//! bootstrap holds the application before `main`, and the companion:
-//!
-//! 1. tells the sessions-manager which queues the application reads and that it waits;
-//! 2. relays the addresses that come back to the bootstrap, which sets them in the application's
-//!    environment;
-//! 3. says which addresses the application got, over a connection that it keeps open, and opens
-//!    again when it breaks, until the task ends.
-//!
-//! The last part is how the resource manager knows which tasks still read a temporary queue.
+//! bootstrap holds the application before `main`. The companion tells the sessions-manager which
+//! queues the application reads and that it waits, and relays the addresses that come back to the
+//! bootstrap, which sets them in the application's environment. It then says which addresses the
+//! application got, over a connection that it keeps open, and opens again when it breaks, until
+//! the task ends. That is how the resource manager knows which tasks still read a temporary
+//! queue.
 //!
 //! An application that gets no answer in time starts with the queues of its task definition. It
 //! then takes messages a developer's filter would have matched. The resource manager sees that from
@@ -53,10 +50,11 @@ const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(5);
 const REFUSED_RECONNECT_DELAY: Duration = Duration::from_secs(5 * 60);
 
 /// The queue addresses the application was started with in place of those of its task definition,
-/// by environment variable. Unset until the queue gate started the application with addresses the
-/// resource manager gave, and for good when the application starts with those of its task
-/// definition. A session reads its environment with these, so that a local application reads the
-/// queue that the deployed one does.
+/// by environment variable. Unset until the queue gate started the application, and empty when
+/// the application reads the queues of its task definition. It stays unset when the companion
+/// asks nobody for addresses, as with the sessions-manager that the operator hosts. A session
+/// reads its environment with these, so that a local application reads the queue that the
+/// deployed one does.
 pub(crate) type StartedWith = Arc<OnceLock<HashMap<String, String>>>;
 
 /// Whether [`SPLIT_QUEUES_WHEN_ENV`] of this task says that every declared queue is split always.
@@ -109,11 +107,13 @@ fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
             let declaration = match serde_json::from_value::<QueueDeclaration>(entry) {
                 Ok(declaration) => declaration,
                 Err(error) => {
+                    // Not the error itself, which may quote a value of the entry.
                     tracing::warn!(
-                        %error,
+                        category = ?error.classify(),
                         position,
                         "An entry of {SPLIT_QUEUES_ENV} doesn't have a readable `id`, `kind` and \
-                         `env`, so its queue can't be split"
+                         `env`, or another key of it has a value of the wrong type, so its queue \
+                         can't be split"
                     );
                     return None;
                 }

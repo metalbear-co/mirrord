@@ -1498,17 +1498,32 @@ async fn start_agent_workload_companion(args: Args) -> AgentResult<()> {
         mirror_handle: Some(ingress.mirror_handle),
     };
 
-    let service = envs::REMOTE_SERVICE
-        .try_from_env()
-        .expect("String environment variables are infallible")
-        .ok_or::<AgentError>(SessionsManagerClientError::MissingConfigService.into())?;
+    let declaration =
+        std::env::var_os(SPLIT_QUEUES_ENV).filter(|declaration| !declaration.is_empty());
+    let identity = async {
+        let service = envs::REMOTE_SERVICE
+            .try_from_env()
+            .expect("String environment variables are infallible")
+            .ok_or(SessionsManagerClientError::MissingConfigService)?;
+        let replica_id = resolve_replica_id()
+            .await
+            .ok_or(SessionsManagerClientError::MissingAgentReplicaID)?;
+        Ok::<_, SessionsManagerClientError>((service, replica_id))
+    };
+    let (service, replica_id) = match identity.await {
+        Ok(identity) => identity,
+        Err(error) => {
+            // The application waits for its queue addresses, which this companion never asks for.
+            if declaration.is_some() {
+                queue_splits::start_unsplit().await;
+            }
+            return Err(error.into());
+        }
+    };
     let environment = envs::REMOTE_ENVIRONMENT
         .try_from_env()
         .expect("String environment variables are infallible")
         .unwrap_or_else(|| "default".to_owned());
-    let replica_id = resolve_replica_id()
-        .await
-        .ok_or::<AgentError>(SessionsManagerClientError::MissingAgentReplicaID.into())?;
     let aws_batch = aws_batch_job(&replica_id);
     // Connected right before registering, since the deadline for a verdict runs from here.
     let admission = Admission::connect().await;
@@ -1521,9 +1536,7 @@ async fn start_agent_workload_companion(args: Args) -> AgentResult<()> {
 
     let mut join_set: JoinSet<()> = JoinSet::new();
     // Before registering, since the application waits for its queue addresses.
-    if let Some(declaration) =
-        std::env::var_os(SPLIT_QUEUES_ENV).filter(|declaration| !declaration.is_empty())
-    {
+    if let Some(declaration) = declaration {
         let transport = sessions_manager_from_env().and_then(|selection| match selection {
             SessionsManagerSelection::Standalone(endpoint) => {
                 Ok(Some(DirectTransport::from_env(endpoint)?))

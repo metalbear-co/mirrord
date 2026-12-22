@@ -49,7 +49,8 @@ pub const QUEUE_SPLITS_PING_INTERVAL: Duration = Duration::from_secs(10);
 
 /// How long either side of a queue splitting WebSocket waits for any frame before it treats the
 /// connection as lost: three [`QUEUE_SPLITS_PING_INTERVAL`]s. A laptop that sleeps or loses its
-/// network closes nothing, so without it such a session would never end.
+/// network closes nothing, so without it such a session would never end. The sessions-manager
+/// looks when it pings, so a silent peer is dropped up to one interval later.
 pub const QUEUE_SPLITS_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a session whose WebSocket closed without [`SplitClientMessage::End`] stays in the

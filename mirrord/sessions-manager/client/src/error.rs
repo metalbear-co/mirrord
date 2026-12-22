@@ -156,7 +156,7 @@ pub enum SessionsManagerClientError {
     #[error(
         "the sessions-manager at this URL doesn't serve queue splitting: it is an older version, \
          or the URL misses a part of its path. The URL comes from `sessions_manager.url` or \
-         MIRRORD_SESSIONS_MANAGER_URL"
+         MIRRORD_SESSIONS_MANAGER_URL, and is mirrord's default when neither is set"
     )]
     QueueSplitsNotServed,
     #[error("the sessions-manager closed the queue splitting connection")]

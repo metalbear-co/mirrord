@@ -1208,8 +1208,9 @@ impl LayerConfig {
                 setting: "operator".into(),
                 message: "`feature.split_queues` with a serverless target needs a standalone \
                           sessions-manager or the MetalBear Cloud one, so `operator` can't be \
-                          `true`. Remove `operator` or set it to `false`, in the config file or \
-                          in MIRRORD_OPERATOR_ENABLE."
+                          `true`. Set `operator` to `false` in the config file or in \
+                          MIRRORD_OPERATOR_ENABLE: removing it is not enough after a session \
+                          with the operator, which mirrord remembers in its global config."
                     .to_owned(),
             });
         }
