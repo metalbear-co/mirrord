@@ -465,7 +465,7 @@ The operator checks whether the temporary queue is empty by its message counts. 
 
 With an operator older than `3.249.0`, `0` and an `N` that runs out lose the messages still in the temporary queue.
 
-Each session's own temporary queue is deleted when its session ends, whatever it holds. When the split ends, the operator deletes the target's temporary queue only once it counts it empty (mirrord operator `3.249.0` or later). A queue that still holds messages, or whose messages the operator can't count, is kept with its messages, and the `Drained` condition in the status of the `MirrordSplitConfig` names it with its message count, or says the count is unknown. Nothing reads that queue any more once the target is restored, so consume its messages, move them to the original queue, or purge the queue yourself.
+Each session's own temporary queue is deleted when its session ends, whatever it holds. When the split ends, the operator deletes the target's temporary queue only once it counts it empty (mirrord operator `3.249.0` or later). A queue that still holds messages, or whose messages the operator can't count, is kept with its messages, and the `Drained` condition in the status of the `MirrordSplitConfig` names it with its message count, or says the count is unknown. Once every target pod is restored, nothing reads that queue any more (if some pods could not be replaced, the condition says they may still read it), so consume its messages, move them to the original queue, or purge the queue yourself.
 
 The operator checks a kept queue at least every 2 minutes and deletes it once it is empty; after the first hour, it checks once an hour. Earlier operators delete the temporary queue whatever it holds.
 
