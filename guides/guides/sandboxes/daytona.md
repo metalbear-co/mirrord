@@ -1,37 +1,38 @@
 ---
-title: Test Modal Sandbox Code Against Staging
-description: Run the code that an AI agent writes in a Modal sandbox against the real services in your shared staging cluster with mirrord.
+title: Test Daytona Sandbox Code Against Staging
+description: Run the code that an AI agent writes in a Daytona sandbox against the real services in your shared staging cluster with mirrord.
 draft: false
 toc: true
 tags: ["enterprise"]
 ---
 
-# Test Modal Sandbox Code Against Staging
+# Test Daytona Sandbox Code Against Staging
 
-Modal gives AI agents an isolated sandbox to run the code they write. The sandbox holds whatever you put in it: the repo, its dependencies, its unit tests. Putting the whole architecture in there too isn't practical, so the sandbox doesn't have the APIs, queues, and databases the code talks to. The agent can check that the code builds and that unit tests pass, but not that the change works against the rest of the system.
+Daytona gives AI agents an isolated sandbox to run the code they write. The sandbox holds whatever you put in it: the repo, its dependencies, its unit tests. Putting the whole architecture in there too isn't practical, so the sandbox doesn't have the APIs, queues, and databases the code talks to. The agent can check that the code builds and that unit tests pass, but not that the change works against the rest of the system.
 
 mirrord runs the code in the sandbox as if it were a pod of a service in your shared staging cluster. That service is called the target. Its outgoing traffic reaches the real services through the cluster, and requests to the target that carry the agent's own session key are routed to the sandbox. The agent can then test its change end to end, while other developers and agents keep using staging as usual.
 
 ![Without mirrord, agents in sandboxes take turns deploying to staging or collide. With mirrord, they all test against staging at the same time.](../.gitbook/assets/ai-sandbox-why.svg)
 
-This guide keeps it simple: you work from your own machine and create one Modal sandbox. A Python script creates the sandbox, starts a service under mirrord, sends one request through staging, checks the answer, and stops mirrord. In production, whatever starts your agents creates the sandboxes and runs the same steps for each one.
+This guide keeps it simple: you work from your own machine and create one Daytona sandbox. A Python script creates the sandbox, starts a service under mirrord, sends one request through staging, checks the answer, and stops mirrord. In production, whatever starts your agents creates the sandboxes and runs the same steps for each one.
 
 ## How it works
 
-The Python script creates a Modal sandbox from an image that contains mirrord. The sandbox gets a kubeconfig and a CI API key as environment variables. mirrord starts the service in the sandbox and connects it to the target in the staging cluster, through the mirrord Operator. The target continues to serve all requests, except the requests whose `baggage` header carries the session key of the agent. mirrord sends those requests to the service in the sandbox.
+The Python script creates a Daytona sandbox from an image that contains mirrord. The sandbox gets a kubeconfig and a CI API key as environment variables. mirrord starts the service in the sandbox and connects it to the target in the staging cluster, through the mirrord Operator. The target continues to serve all requests, except the requests whose `baggage` header carries the session key of the agent. mirrord sends those requests to the service in the sandbox.
 
-![How mirrord connects a Modal sandbox to the staging cluster](../.gitbook/assets/ai-sandbox-flow-modal.svg)
+![How mirrord connects a Daytona sandbox to the staging cluster](../.gitbook/assets/ai-sandbox-flow-daytona.svg)
 
 {% hint style="info" %}
-This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
+This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes).
 {% endhint %}
 
 ## What you need
 
-- A Modal account, and the Modal Python SDK on your machine.
-- A Kubernetes cluster that runs your staging services, with the mirrord Operator installed on the Enterprise plan or the 7-day trial. The sandbox needs a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md).
+- A Daytona organization with network access to your cluster. See [Daytona behavior and limits](#daytona-behavior-and-limits).
+- A Daytona API key, and the Daytona Python SDK on your machine.
+- A Kubernetes cluster that runs your staging services, with the mirrord Operator installed on the Enterprise plan or the 7-day trial. The sandbox needs a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](https://metalbear.com/mirrord/docs/getting-started/quick-start/install-the-operator).
 - `kubectl` access to the cluster as a cluster admin, to make the agent identity.
-- A Kubernetes API server that the sandbox can reach from the internet. Modal must also let the sandbox open outbound connections to it.
+- A Kubernetes API server that the sandbox can reach from the internet. Daytona must also let the sandbox open outbound connections to it.
 - A staging service with an HTTP endpoint that the sandbox can reach, for example through an ingress. The ingress must forward the [OpenTelemetry `baggage`](https://opentelemetry.io/docs/concepts/signals/baggage/) header to the service.
 
 ## Give the sandbox access to staging
@@ -223,7 +224,7 @@ fi
 echo "The sandbox got the request with the key, and staging got the request without it."
 ```
 
-## Run the check in a Modal sandbox
+## Run the check in a Daytona sandbox
 
 The script reads these environment variables on your machine:
 
@@ -245,16 +246,17 @@ The script also has these constants. Change them to match your service:
 - `APP_PORT`: the port that the service listens on. It must be the port of the target container.
 - `EXPECTED`: a text that only the answer of the changed code contains, for example `"version": "sandbox"`. The answer of staging must not contain it.
 
-1. Install the SDK with `pip install modal`, and run `modal setup`.
-2. Save this script as `run_modal.py` in the directory with `mirrord-up.yaml` and `check.sh`.
-3. Run `python3 run_modal.py`.
+1. Install the SDK with `pip install "daytona>=2,<3"`, and set `DAYTONA_API_KEY`. The script uses the `v0` API of version 2 of the SDK.
+2. Save this script as `run_daytona.py` in the directory with `mirrord-up.yaml` and `check.sh`.
+3. Run `python3 run_daytona.py`.
 
 ```python
 import base64
 import os
 import uuid
 
-import modal
+from daytona import Daytona
+from daytona.v0 import CreateSandboxFromImageParams, Image
 
 APP_REPO = "https://github.com/your-org/orders-api.git"
 APP_CMD = "python3 app.py"
@@ -262,103 +264,94 @@ APP_PORT = "8080"
 EXPECTED = '"version": "sandbox"'
 KEY = f"agent-{uuid.uuid4().hex}"
 
-image = (
-    modal.Image.debian_slim()
-    .apt_install("curl", "ca-certificates", "git")
-    .run_commands(
-        "curl -fsSL https://raw.githubusercontent.com/metalbear-co/mirrord/main/scripts/install.sh"
-        " | MIRRORD_INSTALL_DIR=/usr/local/bin bash"
-    )
+image = Image.debian_slim("3.12").run_commands(
+    "apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git"
+    " && rm -rf /var/lib/apt/lists/*",
+    "curl -fsSL https://raw.githubusercontent.com/metalbear-co/mirrord/main/scripts/install.sh"
+    " | MIRRORD_INSTALL_DIR=/usr/local/bin bash",
 )
 
 with open(os.environ["SANDBOX_KUBECONFIG"], "rb") as f:
     kubeconfig_b64 = base64.b64encode(f.read()).decode()
 
-# For a long-lived setup, create a named secret and use modal.Secret.from_name.
-secret = modal.Secret.from_dict({
-    "KUBECONFIG_B64": kubeconfig_b64,
-    "MIRRORD_CI_API_KEY": os.environ["MIRRORD_CI_API_KEY"],
-})
-
-app = modal.App.lookup("mirrord-sandbox", create_if_missing=True)
-sandbox = modal.Sandbox.create(
-    app=app,
-    image=image,
-    secrets=[secret],
-    env={
-        "AGENT_KEY": KEY,
-        "APP_PORT": APP_PORT,
-        "STAGING_URL": os.environ["STAGING_URL"],
-        "EXPECTED": EXPECTED,
-    },
-    timeout=900,
-    # Under the gVisor runtime, a Python service stops with a segmentation fault.
-    runtime="vm",
+daytona = Daytona().v0
+# Daytona builds the image when it creates the sandbox.
+sandbox = daytona.create(
+    CreateSandboxFromImageParams(
+        image=image,
+        auto_stop_interval=15,
+        env_vars={
+            "KUBECONFIG_B64": kubeconfig_b64,
+            "MIRRORD_CI_API_KEY": os.environ["MIRRORD_CI_API_KEY"],
+            "AGENT_KEY": KEY,
+            "APP_PORT": APP_PORT,
+            "STAGING_URL": os.environ["STAGING_URL"],
+            "EXPECTED": EXPECTED,
+        },
+    ),
+    timeout=0,
+    on_snapshot_create_logs=print,
 )
 try:
     for name in ("mirrord-up.yaml", "check.sh"):
-        with open(name) as f:
-            sandbox.filesystem.write_text(f.read(), f"/tmp/{name}")
-    process = sandbox.exec(
-        "bash", "-c",
+        with open(name, "rb") as f:
+            sandbox.fs.upload_file(f.read(), f"/tmp/{name}")
+    # The && makes a clone error stop the command, and result shows the error.
+    result = sandbox.process.exec(
         f"git clone --depth 1 {APP_REPO} /tmp/app"
         f" && cd /tmp/app && bash /tmp/check.sh {APP_CMD}",
         timeout=600,
     )
-    print(process.stdout.read())
-    print(process.stderr.read())
-    process.wait()
-    if process.returncode != 0:
-        raise SystemExit(f"check.sh failed with exit code {process.returncode}")
+    print(result.result)
+    if result.exit_code != 0:
+        raise SystemExit(f"the check failed with exit code {result.exit_code}")
 finally:
-    sandbox.terminate()
+    daytona.delete(sandbox)
 ```
 
-## Modal behavior and limits
+## Daytona behavior and limits
 
-Create the sandbox with `runtime="vm"`. With `runtime="vm"`, `Sandbox.create` runs the sandbox in a VM with its own Linux kernel, and the mirrord layer works as on other Linux VMs. `Image.debian_slim` is a Debian image, so it has glibc ([Images](https://modal.com/docs/guide/images)).
-
-- **Network:** `Sandbox.create` does not block the network by default (`block_network=False`). If you set `outbound_cidr_allowlist`, include the CIDR of the Kubernetes API server and of `STAGING_URL` ([modal.Sandbox](https://modal.com/docs/reference/modal.Sandbox)).
-- **Egress addresses:** Modal gives fixed egress addresses with a Proxy on the Team and Enterprise plans ([Proxy IPs](https://modal.com/docs/guide/proxy-ips)).
-- **Secrets:** Modal gives the keys of a secret to the sandbox as environment variables ([Secrets](https://modal.com/docs/guide/secrets)).
+Daytona runs sandboxes as Linux containers by default ([Sandboxes](https://www.daytona.io/docs/en/sandboxes)). A container sandbox runs on a Linux kernel, and the mirrord layer loads in it with no special settings. Daytona builds the image when it creates the sandbox ([Declarative builder](https://www.daytona.io/docs/en/declarative-builder)). `Image.debian_slim` is a Debian image, so it has glibc.
 
 {% hint style="warning" %}
-Modal runs containers in an isolated sandbox with "primitives like gVisor or microVMs" ([Security](https://modal.com/docs/guide/security)), and Modal uses gVisor as its container runtime ([Modal and gVisor](https://modal.com/blog/modal-gvisor-maintainer)). gVisor implements the Linux system calls in user space, and some calls have only partial support ([gVisor compatibility](https://gvisor.dev/docs/user_guide/compatibility/linux/amd64/)). Under the gVisor runtime (`runtime="gvisor"`), the mirrord layer has these limits:
-
-- A Python service stops with a segmentation fault (`SIGSEGV`) when it imports the `socket` module, also with all mirrord features off.
-- The sandbox has no IPv6 loopback address. The service must listen on an IPv4 address, such as `0.0.0.0`, not on `::`.
-- With the default `fs` mode, `busybox httpd` stops with `memory allocation of ... bytes failed` when it answers a request. Set `feature.fs` to `local` if your service stops with this error.
-
-A service that is not written in Python, such as `busybox httpd`, listens on `0.0.0.0`, and runs with `feature.fs` set to `local`, gets the stolen requests.
+The sandbox must reach the Kubernetes API server and `STAGING_URL`. On Tier 1 and Tier 2, Daytona limits the outbound access of the organization, and sandbox settings, also `network_allow_list`, cannot change that limit ([Network limits](https://www.daytona.io/docs/en/network-limits)). To get full network access, move the organization to Tier 3 or higher ([Limits](https://www.daytona.io/docs/en/limits)), or ask Daytona support to give network access to the organization.
 {% endhint %}
 
-For the limits on all platforms, see [Behavior and limits](./sandboxes.md#behavior-and-limits).
+- **Network:** On Tier 3 and Tier 4, and after Daytona support gives network access, the sandbox has full internet access by default.
+- **Egress limits:** To limit egress, use `network_allow_list` with the CIDRs of the Kubernetes API server, of `STAGING_URL`, and of the Git host of `APP_REPO`. Do not use `domain_allow_list`. With a domain allow list, Daytona intercepts HTTPS with its own CA, and the CA in the kubeconfig does not trust it.
+- **Egress addresses:** Daytona does not publish fixed egress addresses.
+- **Secrets:** Give the kubeconfig and the CI API key with `env_vars` ([Python SDK](https://www.daytona.io/docs/en/python-sdk/sync/daytona)). Do not use Daytona `secrets` for them. The environment variable of a Daytona secret holds a placeholder, and Daytona puts the real value only in outbound requests to allowed hosts. mirrord needs the real value in the sandbox.
+- **Stop:** Set `auto_stop_interval` in minutes. Daytona then stops the sandbox if the script stops before it deletes the sandbox.
+
+For the limits on all platforms, see [Behavior and limits](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/sandboxes#behavior-and-limits).
 
 ## Troubleshooting
 
 | Problem | Cause and fix |
 |---|---|
-| The service stops with a segmentation fault. | The sandbox uses the gVisor runtime, and the service is written in Python. Create the sandbox with `runtime="vm"`. |
-| `Cannot assign requested address (os error 99)` in the answer. | The sandbox uses the gVisor runtime, which has no IPv6 loopback address, and the service listens on `::`. Create the sandbox with `runtime="vm"`, or make the service listen on `0.0.0.0`. |
+| mirrord cannot connect to the cluster, with `client error (Connect)`. | The organization is on Tier 1 or Tier 2, which limits outbound access. Move the organization to Tier 3 or higher, or ask Daytona support for network access. |
+| `x509: certificate signed by unknown authority`. | A domain allow list intercepts HTTPS. Use `network_allow_list` with a CIDR. |
+| `'Daytona' object has no attribute 'create'`, or a message that the method moved to `v0`. | Version 2 of the SDK moved the sandbox API. Use `Daytona().v0` and import from `daytona.v0`, as in the script. |
+| `` `MIRRORD_CI_API_KEY` is required `` or the key does not decode. | The variable holds the placeholder of a Daytona secret. Give the real key with `env_vars`. |
 
-For the problems on all platforms, see [Troubleshooting](./sandboxes.md#troubleshooting). The check script writes the output of `mirrord up` and the service to `/tmp/mirrord-up.log`.
+For the problems on all platforms, see [Troubleshooting](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/sandboxes#troubleshooting). The check script writes the output of `mirrord up` and the service to `/tmp/mirrord-up.log`.
 
 ## FAQ
 
-### Can I use mirrord in a Modal sandbox?
+### Can I use mirrord in a Daytona sandbox?
 
-Yes. Create the sandbox with `runtime="vm"`, and make sure it can reach the Kubernetes API server of your cluster. See [What you need](#what-you-need).
+Yes. Install mirrord in the sandbox image, and give the sandbox a kubeconfig and a CI API key. The sandbox must reach the Kubernetes API server of your cluster, so the organization needs full network access.
 
-### Does mirrord work in a gVisor sandbox?
+### Does mirrord work in a Daytona container sandbox?
 
-gVisor implements the Linux system calls in user space. Under gVisor, a Python service stops with a segmentation fault, and the service must listen on IPv4. On Modal, use `runtime="vm"`.
+Yes. A container sandbox runs on a Linux kernel, and the mirrord layer loads in it with no special settings.
 
-For more questions, see [FAQ](./sandboxes.md#faq).
+For more questions, see [FAQ](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/sandboxes#faq).
 
 ## See also
 
-- [Run AI Sandbox Code Against Staging](./sandboxes.md)
-- [Test E2B Sandbox Code Against Staging](./e2b.md)
-- [Test Daytona Sandbox Code Against Staging](./daytona.md)
-- [Using mirrord with Cloud Agents](./cloud-agents.md)
-- [CI/CD Integration](../use-cases/mirrord-for-ci.md)
+- [Run AI Sandbox Code Against Staging](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/sandboxes)
+- [Test E2B Sandbox Code Against Staging](e2b.md)
+- [Test Modal Sandbox Code Against Staging](modal.md)
+- [Using mirrord with Cloud Agents](../ai-agents/cloud-agents.md)
+- [CI/CD Integration](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci)

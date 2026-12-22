@@ -497,7 +497,7 @@ kubectl -n bullmq-demo logs deploy/bullmq-worker
 
 When the first session starts, the operator creates a temporary main queue for the deployed worker. It restarts the pods of the workload with `BULLMQ_QUEUE` set to this queue. It also creates one temporary queue for each session and gives that name to the local worker. A forwarder in the operator takes each job ID from the wait list of the original queue (`bull:orders:wait`). It reads the `data` field of the job hash as JSON, applies the filters of the sessions, and adds the job to the queue of the matching session. A job that no filter matches goes to the main queue. Producers do not change, and they continue to write to `orders`.
 
-![BullMQ queue splitting on the orders queue](../../.gitbook/assets/bullmq-tutorial.svg)
+![BullMQ queue splitting on the orders queue](../.gitbook/assets/bullmq-tutorial.svg)
 
 ## Behavior and tradeoffs
 
@@ -507,7 +507,7 @@ When the first session starts, the operator creates a temporary main queue for t
 - **Split is the default.** In the `split` mode of `mirrord up`, a matched job goes only to your local worker. With `mirrord up --mode mirror` (CLI `3.258.0` or later), a matched job goes to your local worker, and a copy goes to the deployed worker.
 - **The workload restarts twice.** The operator restarts the pods when the first session starts, and again after the last session ends. The Deployment spec does not change, so `kubectl rollout status` does not show these restarts.
 - **Jobs can arrive up to 5 seconds late, and a batch runs newest-first.** See step 4 of the session.
-- **The queue name must come from the pod spec.** The operator reads `BULLMQ_QUEUE` only when the value is in the pod template (`value`, or `valueFrom` with a ConfigMap reference) or comes from a ConfigMap with `envFrom`. A mounted config file is also supported. See the [queue splitting overview](../../sharing-the-cluster/queue-splitting.md#queue-names-in-mounted-config-files).
+- **The queue name must come from the pod spec.** The operator reads `BULLMQ_QUEUE` only when the value is in the pod template (`value`, or `valueFrom` with a ConfigMap reference) or comes from a ConfigMap with `envFrom`. A mounted config file is also supported. See the [queue splitting overview](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting#queue-names-in-mounted-config-files).
 - **The forwarder has tuning values.** With a `queueConfig` property list on the queue entry, you can set `dequeue_timeout_secs` (seconds that the forwarder waits for a new job before it tries again, default `5`) and `jq_time_limit_ms` (milliseconds for each jq evaluation, default `200`, no effect from mirrord operator `3.244.0`). A jq filter that goes over its time limit stops the session.
 - **Delayed and prioritized jobs do not split.** The forwarder reads only the wait list of `orders`. A job that a producer adds with a `delay` or `priority` option during a split stays in `orders`, and no worker processes it. After the last session ends, the restored deployed worker processes it, also when its data matches your filter.
 
@@ -605,8 +605,8 @@ When the operator setting `operator.injectSessionKeyHeader` is on (the default),
 
 ## See also
 
-- [BullMQ queue splitting reference](../../sharing-the-cluster/queue-splitting/bullmq.md)
-- [Queue splitting overview](../../sharing-the-cluster/queue-splitting.md)
-- [Setting a filter for a mirrord run](../../sharing-the-cluster/queue-splitting.md#setting-a-filter-for-a-mirrord-run)
+- [BullMQ queue splitting reference](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/bullmq)
+- [Queue splitting overview](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting)
+- [Setting a filter for a mirrord run](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting#setting-a-filter-for-a-mirrord-run)
 - [`feature.split_queues` configuration reference](https://metalbear.com/mirrord/docs/config/options#feature-split_queues)
-- [Queue splitting status](../../sharing-the-cluster/queue-splitting/status.md)
+- [Queue splitting status](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/status)

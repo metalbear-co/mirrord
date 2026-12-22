@@ -14,7 +14,7 @@ This guide shows how to use mirrord in a Jenkins Multibranch Pipeline. You get t
 1. Each pull request runs its tests against the real staging cluster, without a deploy.
 2. Each pull request gets a preview environment that reviewers open with one header.
 
-![Without mirrord, each pull request spins up its own copy of the stack. With mirrord, pull requests test against the shared staging cluster, and each gets one thin preview pod.](../../.gitbook/assets/ci-jenkins-why.svg)
+![Without mirrord, each pull request spins up its own copy of the stack. With mirrord, pull requests test against the shared staging cluster, and each gets one thin preview pod.](../.gitbook/assets/ci-jenkins-why.svg)
 
 {% hint style="info" %}
 The setup in this guide needs the mirrord operator. Flow 2 (preview environments) also needs the **Enterprise** plan.
@@ -24,11 +24,11 @@ The setup in this guide needs the mirrord operator. Flow 2 (preview environments
 
 In flow 1, `mirrord ci start` runs the service on the Jenkins agent. It connects the service to the same service in staging, `orders`, which mirrord calls the target. The tests send requests to the staging service with the `baggage` header, and mirrord sends only those requests to the agent. All other requests continue to the staging pods. The service on the agent reads files, environment, and outgoing connections from the cluster, so it talks to the real staging dependencies.
 
-![Jenkins flow 1: the tests send requests with the header, and mirrord sends them to the service on the Jenkins agent](../../.gitbook/assets/ci-jenkins-flow-1.svg)
+![Jenkins flow 1: the tests send requests with the header, and mirrord sends them to the service on the Jenkins agent](../.gitbook/assets/ci-jenkins-flow-1.svg)
 
 In flow 2, `mirrord preview start` asks the operator for a preview pod. The preview pod is a copy of the target pod spec with the new image. The pod stays after the build ends, and the operator sends it the requests whose `baggage` header has the key. The cleanup job and the TTL remove it.
 
-![Jenkins flow 2: the pipeline starts a preview pod for each pull request, and the cleanup job removes it](../../.gitbook/assets/ci-jenkins-flow-2.svg)
+![Jenkins flow 2: the pipeline starts a preview pod for each pull request, and the cleanup job removes it](../.gitbook/assets/ci-jenkins-flow-2.svg)
 
 ## Prerequisites
 
@@ -39,13 +39,13 @@ In flow 2, `mirrord preview start` asks the operator for a preview pod. The prev
 - A Linux agent (x86_64 or aarch64) with `curl`, `jq`, `git`, and, for flow 2, `docker`. The agent also needs the toolchain of your service. The example service is in Go, so the agent needs Go and a C compiler such as `gcc`.
 - mirrord CLI `3.272.0` or later and mirrord operator `3.224.0` or later. These are the first versions that have all the features that this guide uses. This guide pins `3.288.0`. Change it to the [latest release](https://github.com/metalbear-co/mirrord/releases).
 - A Multibranch Pipeline job that uses the GitHub Branch Source, with the **Discover pull requests from origin** behavior. Remove the **Discover pull requests from forks** behavior, which a new GitHub source adds by default. See step 4 in [Cluster access](#cluster-access).
-- For flow 2: `operator.previewEnv` set to `true` in the Helm values. This is the default. See [Preview Environments](../preview-environments.md).
+- For flow 2: `operator.previewEnv` set to `true` in the Helm values. This is the default. See [Preview Environments](https://metalbear.com/mirrord/docs/use-cases/preview-environments).
 
 Configure a GitHub webhook to Jenkins, or Jenkins finds new pull requests only when it scans the repository. See the [Multibranch Pipeline documentation](https://www.jenkins.io/doc/book/pipeline/multibranch/).
 
 ## Cluster access
 
-The Jenkins job needs a kubeconfig. The mirrord operator Helm chart includes the `mirrord-operator-ci` ClusterRole for machine sessions in CI, such as `mirrord ci` and `mirrord preview`. See [Security](../../managing-mirrord/security.md).
+The Jenkins job needs a kubeconfig. The mirrord operator Helm chart includes the `mirrord-operator-ci` ClusterRole for machine sessions in CI, such as `mirrord ci` and `mirrord preview`. See [Security](https://metalbear.com/mirrord/docs/managing-mirrord/security).
 
 ### 1. Create a ServiceAccount, bind the role, and get a token
 
@@ -156,7 +156,7 @@ The `file` binding of `withCredentials` sets `KUBECONFIG` to a temporary copy of
 
 ### The CI API key
 
-With an Enterprise operator, `mirrord ci` commands need a CI API key. See [Using mirrord for CI on the Enterprise tier](../mirrord-for-ci.md#using-mirrord-for-ci-on-the-enterprise-tier). Generate the key and store it as the Secret text credential `mirrord-ci-api-key`:
+With an Enterprise operator, `mirrord ci` commands need a CI API key. See [Using mirrord for CI on the Enterprise tier](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci#using-mirrord-for-ci-on-the-enterprise-tier). Generate the key and store it as the Secret text credential `mirrord-ci-api-key`:
 
 ```sh
 # Run this in a terminal. In a script, it prints nothing unless you set MIRRORD_PROGRESS_MODE=simple.
@@ -226,7 +226,7 @@ Commit this file as `.mirrord/mirrord-ci.json`:
 }
 ```
 
-mirrord replaces `{{ key }}` with the value of `--key`. The pipeline uses `<branch key>-<build number>`, so each build steals only its own requests. The filter matches the whole `mirrord-session` member of the `baggage` header, so the key `fix-login-1` does not match `fix-login-12`. See [Filtering Incoming Traffic](../../using-mirrord/incoming-traffic/filter-incoming-traffic.md).
+mirrord replaces `{{ key }}` with the value of `--key`. The pipeline uses `<branch key>-<build number>`, so each build steals only its own requests. The filter matches the whole `mirrord-session` member of the `baggage` header, so the key `fix-login-1` does not match `fix-login-12`. See [Filtering Incoming Traffic](https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic).
 
 ### Where the tests send requests
 
@@ -323,13 +323,13 @@ pipeline {
 Read these points before you change the `Jenkinsfile`:
 
 - **Run the tests in the same `sh` step.** `mirrord ci start` starts the service in the background and returns. The `post` block runs `mirrord ci stop`, which stops the service and the session. See [Spawning processes from build](https://www.jenkins.io/doc/book/managing/spawning-processes/).
-- **The Go build needs a C compiler.** mirrord loads into the service with the dynamic linker. Without a C compiler, the build fails. Do not remove `CGO_ENABLED=1`. Without it, Go can make a static binary, and then the build passes but tests nothing. See [mirrord has no effect](../../troubleshooting/common-issues.md).
+- **The Go build needs a C compiler.** mirrord loads into the service with the dynamic linker. Without a C compiler, the build fails. Do not remove `CGO_ENABLED=1`. Without it, Go can make a static binary, and then the build passes but tests nothing. See [mirrord has no effect](https://metalbear.com/mirrord/docs/faq/troubleshooting/common-issues).
 - **Use the port and health path of your service** in the wait loop.
 - **`TMPDIR="$WORKSPACE_TMP"`.** `mirrord ci stop` reads the process IDs of the session from a file in the temporary directory. With a shared `/tmp`, one `mirrord ci stop` stops the sessions of all builds on the agent. Builds on one agent also share its ports, and mirrord moves the service of a second build to a random port without an error. Use agents with one executor, or a container agent for each build.
 
 ## Flow 2: a preview environment for each pull request
 
-In this flow, each push to a pull request builds and pushes an image. Then `mirrord preview start` creates a preview pod in staging with the key of the source branch. The pipeline then posts a comment on the pull request with the key and the header, or updates the comment if it exists. Reviewers send the header with the [mirrord Browser Extension](../../using-mirrord/incoming-traffic/debug-from-browser.md) or `curl`.
+In this flow, each push to a pull request builds and pushes an image. Then `mirrord preview start` creates a preview pod in staging with the key of the source branch. The pipeline then posts a comment on the pull request with the key and the header, or updates the comment if it exists. Reviewers send the header with the [mirrord Browser Extension](https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic/debug-from-browser) or `curl`.
 
 ### The mirrord config
 
@@ -361,9 +361,9 @@ Commit this file as `.mirrord/mirrord-preview.json`:
 }
 ```
 
-`idle.sleep_after_secs` scales the preview pod to zero after 10 minutes without requests, and the next request with the header starts it again. Do not set `idle.start_idle`: with it, `mirrord preview start` returns before the pod runs, so a bad image does not fail the job. See [Auto Scaling Idle Mode](../preview-environments.md#auto-scaling-idle-mode).
+`idle.sleep_after_secs` scales the preview pod to zero after 10 minutes without requests, and the next request with the header starts it again. Do not set `idle.start_idle`: with it, `mirrord preview start` returns before the pod runs, so a bad image does not fail the job. See [Auto Scaling Idle Mode](https://metalbear.com/mirrord/docs/use-cases/preview-environments#auto-scaling-idle-mode).
 
-Do not write a fixed key in the filter, because all pull requests share this file. If the `orders` service calls other services, propagate the `baggage` header. See [Header Propagation](../../sharing-the-cluster/header-propagation.md).
+Do not write a fixed key in the filter, because all pull requests share this file. If the `orders` service calls other services, propagate the `baggage` header. See [Header Propagation](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation).
 
 ### The Jenkinsfile stage
 
@@ -442,7 +442,7 @@ Read these points before you change the stage:
 
 - **The key.** Each push to a pull request has the same branch key, so each push replaces the preview of the earlier push. The image tag and the comment use the pull request number, because they belong to one repository.
 - **The comment.** The stage uses the GitHub REST API because it works with each Multibranch Pipeline.
-- **The image.** Push the preview image to the registry and repository that the target already pulls from. The preview pod uses the pull credentials of the target. See [Registry Authentication](../preview-environments-in-ci.md#registry-authentication).
+- **The image.** Push the preview image to the registry and repository that the target already pulls from. The preview pod uses the pull credentials of the target. See [Registry Authentication](preview-environments-in-ci.md#registry-authentication).
 
 ### Stop the preview when the pull request closes
 
@@ -533,7 +533,7 @@ The job stops each preview of `deployment/orders` in `staging` whose key is not 
 ## Behavior and limits
 
 - **Concurrency.** Each pull request is its own job in a Multibranch Pipeline, so `disableConcurrentBuilds(abortPrevious: true)` aborts only the older build of the same pull request. The `post` block of an aborted build still runs `mirrord ci stop`.
-- **Several services in one pull request.** Use the same key for each preview pod, or use `mirrord preview up` with a `mirrord-up.yaml`. See [Preview Environments in CI](../preview-environments-in-ci.md).
+- **Several services in one pull request.** Use the same key for each preview pod, or use `mirrord preview up` with a `mirrord-up.yaml`. See [Preview Environments in CI](preview-environments-in-ci.md).
 - **TTL.** A preview on a pull request with no new push for 24 hours expires. Run the build again to start it again. With `"ttl_mins": "infinite"`, only the cleanup job removes previews.
 
 ## Troubleshooting
@@ -544,9 +544,9 @@ The job stops each preview of `deployment/orders` in `staging` whose key is not 
 | `... is forbidden ...`, `does not have the permissions required for targeting deployment/orders`, or `cannot list resource "pods"` | The ServiceAccount has no binding to `mirrord-operator-ci`, it cannot get the target, or the kubeconfig uses a different identity. Apply the ClusterRoleBinding and the `jenkins-ci-targets` Role and RoleBinding. |
 | The tests get responses from the staging service, not from the agent | The tests do not send the header, the value does not match `--key`, or the tests started before the service listened. Print `$MIRRORD_KEY`, check the header in the test requests, and check the wait loop. |
 | ``... `targets` named ... on this cluster, the multi-cluster primary ...`` when the preview is created | From Operator `3.248.0`, the multi-cluster Primary checks that the CI identity may start a mirrord session on the target there. Bind `mirrord-operator-ci` to the identity with a RoleBinding in the target's namespace on the Primary, which has to exist there to hold it. If the refusal says the Operator ``could not ask the cluster``, run the build again, and read the Operator's log on the Primary when it keeps failing. |
-| `ErrImagePull` on the preview pod, or the preview fails or times out | Push to the registry and repository that the target already pulls from. Read the pod output that `mirrord preview start` prints, or run `mirrord preview logs --key <key> -t deployment/orders -n staging`. From operator `3.245.0`, on a multi-cluster Primary that is not the Default cluster, both need `get` on `pods/log`: from operator `3.248.0` with `operator.multiCluster.preview.creatorCheck: primary`, on the Primary; on the workload clusters when the Primary sets `operator.multiCluster.preview.creatorCheck` to `eachCluster` or runs operator `3.245.0` to `3.247.0`, see [Cluster Access for CI](../preview-environments-in-ci.md#cluster-access-for-ci). |
+| `ErrImagePull` on the preview pod, or the preview fails or times out | Push to the registry and repository that the target already pulls from. Read the pod output that `mirrord preview start` prints, or run `mirrord preview logs --key <key> -t deployment/orders -n staging`. From operator `3.245.0`, on a multi-cluster Primary that is not the Default cluster, both need `get` on `pods/log`: from operator `3.248.0` with `operator.multiCluster.preview.creatorCheck: primary`, on the Primary; on the workload clusters when the Primary sets `operator.multiCluster.preview.creatorCheck` to `eachCluster` or runs operator `3.245.0` to `3.247.0`, see [Cluster Access for CI](preview-environments-in-ci.md#cluster-access-for-ci). |
 
-For other errors, see [Common Issues](../../troubleshooting/common-issues.md).
+For other errors, see [Common Issues](https://metalbear.com/mirrord/docs/faq/troubleshooting/common-issues).
 
 ## Frequently asked questions
 
@@ -572,9 +572,9 @@ Not for one CI session at a time with open-source mirrord. Then the CLI creates 
 
 ## See also
 
-- [mirrord for CI](../mirrord-for-ci.md)
-- [Preview Environments](../preview-environments.md)
-- [Preview Environments in CI](../preview-environments-in-ci.md)
-- [Security](../../managing-mirrord/security.md)
-- [Filtering Incoming Traffic](../../using-mirrord/incoming-traffic/filter-incoming-traffic.md)
-- [Header Propagation](../../sharing-the-cluster/header-propagation.md)
+- [mirrord for CI](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci)
+- [Preview Environments](https://metalbear.com/mirrord/docs/use-cases/preview-environments)
+- [Preview Environments in CI](preview-environments-in-ci.md)
+- [Security](https://metalbear.com/mirrord/docs/managing-mirrord/security)
+- [Filtering Incoming Traffic](https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic)
+- [Header Propagation](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation)
