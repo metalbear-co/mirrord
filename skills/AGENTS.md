@@ -8,7 +8,7 @@ Every fenced `json` or `yaml` block you add or edit in a Markdown file needs a t
 
 ## Plugin version
 
-Don't add a `version` to `.claude-plugin/plugin.json` or to the plugin's entry in `.claude-plugin/marketplace.json`. Without one, Claude Code takes the commit of metalbear-co/skills as the plugin's version, so every publish reaches Claude Code users with no version to raise. [CONTRIBUTING.md](CONTRIBUTING.md#plugin-version) says why, and which other manifests to leave alone.
+Don't add a `version` to `.claude-plugin/plugin.json` or to the plugin's entry in `.claude-plugin/marketplace.json`. Without one, Claude Code takes the commit of metalbear-co/skills as the plugin's version, so each publish is an update for Claude Code with no version to raise. [CONTRIBUTING.md](CONTRIBUTING.md#plugin-version) says why, and which other manifests to leave alone.
 
 ## Docs sync
 

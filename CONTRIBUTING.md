@@ -920,8 +920,9 @@ its history. A failed run posts to `#ci-alerts`.
 
 `npx skills add` and `install.sh` clone `metalbear-co/skills`, so they get every merge. Claude Code updates an installed
 plugin when the plugin's version changes, and `skills/.claude-plugin/plugin.json` sets no `version`, so Claude Code
-takes the commit of `metalbear-co/skills` as the version and gets every publish too.
-[`skills/CONTRIBUTING.md`](/skills/CONTRIBUTING.md#plugin-version) says why the version stays out.
+takes the commit of `metalbear-co/skills` as the version, and each publish is an update the next time Claude Code
+refreshes the marketplace. [`skills/CONTRIBUTING.md`](/skills/CONTRIBUTING.md#plugin-version) says why the version stays
+out.
 
 To publish again, for example after a failed run, re-run that run, or run the workflow from `main` with `dry_run` off.
 Either one publishes the current tip of `main`, not the commit that started the failed run. The first command below is
@@ -1025,9 +1026,9 @@ A failed run of `main` that could open a pull request posts to `#ci-alerts`; a d
   exempt files that the prompt says never to edit. The run pushed nothing. Run a dry run from `main` to see why, and
   change the prompt if it needs to say more.
 - If the error says that a pull request from `auto/docs-sync` is open, or that the marker on `main` changed, the run
-  started from an older state than the repository has now, for example because only its failed
-  jobs were re-run, or another pull request that changes the skills merged while it ran. It pushed nothing. Merge or
-  close that pull request if there is one, then start a new run.
+  started from an older state than the repository has now, for example because only its failed jobs were re-run, or
+  another docs-sync pull request merged while it ran. It pushed nothing. Merge or close that pull request if there is
+  one, then start a new run.
 - If creating the token, listing the pull requests, the push or opening the pull request failed, check that Cubby is
   still installed on this repository, and that the `CUBBY_CLIENT_ID` and `CUBBY_PRIVATE_KEY` secrets are set. The fetch
   of `main` before the push uses no token, so its failure has nothing to do with Cubby.

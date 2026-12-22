@@ -109,6 +109,21 @@ jobs:
             exit 1
           fi
 
+      # With no `version` in the plugin's manifest or its marketplace entry, Claude Code takes the
+      # commit it installed from as the version, so every publish of `skills/` is an update. A
+      # `version` in either file pins users to it until someone raises it, which a branch that
+      # still raises it can bring back through a merge.
+      - name: Verify the Claude Code plugin sets no version
+        shell: bash
+        run: |
+          for file in skills/.claude-plugin/plugin.json skills/.claude-plugin/marketplace.json; do
+            found=$(jq -r 'if has("plugins") then [.plugins[] | select(has("version")) | .name] else [select(has("version")) | .name] end | join(", ")' "$file")
+            if [ -n "$found" ]; then
+              echo "::error file=$file::$file sets a version for the plugin $found. Remove it: Claude Code then takes each publish of skills/ as an update, and skills/CONTRIBUTING.md (\"Plugin version\") says why."
+              exit 1
+            fi
+          done
+
       # A pull request that only changes these needs no changelog fragment and runs no build.
       - name: Get docs, guides and skills-only changes
         id: changed-content-only
