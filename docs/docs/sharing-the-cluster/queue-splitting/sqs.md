@@ -455,11 +455,11 @@ If the target workload doesn't change back within the expected time, check its l
 
 If you don't want to wait for the remote service to drain the temporary queue, you can cap the wait with `spec.drainTimeout` (in seconds) on the `MirrordSplitConfig`:
 
-| `spec.drainTimeout` | Behavior                                                                             |
-| ------------------- | ------------------------------------------------------------------------------------ |
-| unset               | Drain indefinitely - the target keeps reading the temporary queue until it is empty. |
-| `0`                 | Skip draining: restore the target at once.                                           |
-| `N`                 | Wait up to `N` seconds for the queue to drain, then restore the target.              |
+| `spec.drainTimeout` | Behavior                                                                                                               |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| unset               | Drain until the temporary queue is empty, or until its message counts have failed for 10 minutes in a row (see below). |
+| `0`                 | Skip draining: restore the target at once.                                                                             |
+| `N`                 | Wait up to `N` seconds for the queue to drain, then restore the target.                                                |
 
 With an operator older than `3.248.0`, `0` and an `N` that runs out lose the messages still in the temporary queue.
 
