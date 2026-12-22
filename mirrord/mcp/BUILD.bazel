@@ -9,6 +9,7 @@ tar(
     name = "corpus",
     srcs = [
         "//docs:pages",
+        "//guides:pages",
         "//skills",
     ],
     out = "corpus.tar.gz",
