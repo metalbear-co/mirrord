@@ -23,7 +23,7 @@ use mirrord_config::{
     feature::split_queues::{QueueKind, QueueSplit},
     target::Target,
 };
-use mirrord_operator::crd::queue_filter::MessageFilter;
+use mirrord_operator::{client::keep_alive_while, crd::queue_filter::MessageFilter};
 use mirrord_progress::Progress;
 use mirrord_sessions_manager_client::{
     DirectTransport, ServiceScope, SessionsManagerClientError, SessionsManagerEndpoint,
@@ -430,7 +430,8 @@ async fn wait_until_ready<P: Progress>(
         delay: RECONNECT_DELAY,
         first_connection_deadline: Instant::now() + FIRST_CONNECTION_TIMEOUT,
     };
-    let ready = timeout(READY_TIMEOUT, async {
+    // The service's restart can take minutes, with nothing printed meanwhile.
+    let ready = keep_alive_while(progress, timeout(READY_TIMEOUT, async {
         loop {
             match watch_until_ready(session, config, progress, &mut wait).await {
                 Err(ServerlessSplitError::Connection(error))
@@ -453,7 +454,7 @@ async fn wait_until_ready<P: Progress>(
                 result => break result,
             }
         }
-    })
+    }))
     .await;
 
     ready.unwrap_or_else(|_| {
