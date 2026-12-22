@@ -1,38 +1,37 @@
 ---
-title: Test Daytona Sandbox Code Against Staging
-description: Run the code that an AI agent writes in a Daytona sandbox against the real services in your shared staging cluster with mirrord.
+title: Test E2B Sandbox Code Against Staging
+description: Run the code that an AI agent writes in an E2B sandbox against the real services in your shared staging cluster with mirrord.
 draft: false
 toc: true
 tags: ["enterprise"]
 ---
 
-# Test Daytona Sandbox Code Against Staging
+# Test E2B Sandbox Code Against Staging
 
-Daytona gives AI agents an isolated sandbox to run the code they write. The sandbox holds whatever you put in it: the repo, its dependencies, its unit tests. Putting the whole architecture in there too isn't practical, so the sandbox doesn't have the APIs, queues, and databases the code talks to. The agent can check that the code builds and that unit tests pass, but not that the change works against the rest of the system.
+E2B gives AI agents an isolated sandbox to run the code they write. The sandbox holds whatever you put in it: the repo, its dependencies, its unit tests. Putting the whole architecture in there too isn't practical, so the sandbox doesn't have the APIs, queues, and databases the code talks to. The agent can check that the code builds and that unit tests pass, but not that the change works against the rest of the system.
 
 mirrord runs the code in the sandbox as if it were a pod of a service in your shared staging cluster. That service is called the target. Its outgoing traffic reaches the real services through the cluster, and requests to the target that carry the agent's own session key are routed to the sandbox. The agent can then test its change end to end, while other developers and agents keep using staging as usual.
 
 ![Without mirrord, agents in sandboxes take turns deploying to staging or collide. With mirrord, they all test against staging at the same time.](../.gitbook/assets/ai-sandbox-why.svg)
 
-This guide keeps it simple: you work from your own machine and create one Daytona sandbox. A Python script creates the sandbox, starts a service under mirrord, sends one request through staging, checks the answer, and stops mirrord. In production, whatever starts your agents creates the sandboxes and runs the same steps for each one.
+This guide keeps it simple: you work from your own machine and create one E2B sandbox. A Python script creates the sandbox, starts a service under mirrord, sends one request through staging, checks the answer, and stops mirrord. In production, whatever starts your agents creates the sandboxes and runs the same steps for each one.
 
 ## How it works
 
-The Python script creates a Daytona sandbox from an image that contains mirrord. The sandbox gets a kubeconfig and a CI API key as environment variables. mirrord starts the service in the sandbox and connects it to the target in the staging cluster, through the mirrord Operator. The target continues to serve all requests, except the requests whose `baggage` header carries the session key of the agent. mirrord sends those requests to the service in the sandbox.
+The Python script creates an E2B sandbox from a template that contains mirrord. The sandbox gets a kubeconfig and a CI API key as environment variables. mirrord starts the service in the sandbox and connects it to the target in the staging cluster, through the mirrord Operator. The target continues to serve all requests, except the requests whose `baggage` header carries the session key of the agent. mirrord sends those requests to the service in the sandbox.
 
-![How mirrord connects a Daytona sandbox to the staging cluster](../.gitbook/assets/ai-sandbox-flow-daytona.svg)
+![How mirrord connects an E2B sandbox to the staging cluster](../.gitbook/assets/ai-sandbox-flow-e2b.svg)
 
 {% hint style="info" %}
-This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
+This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes).
 {% endhint %}
 
 ## What you need
 
-- A Daytona organization with network access to your cluster. See [Daytona behavior and limits](#daytona-behavior-and-limits).
-- A Daytona API key, and the Daytona Python SDK on your machine.
-- A Kubernetes cluster that runs your staging services, with the mirrord Operator installed on the Enterprise plan or the 7-day trial. The sandbox needs a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md).
+- An E2B account and an API key, and the E2B Python SDK on your machine.
+- A Kubernetes cluster that runs your staging services, with the mirrord Operator installed on the Enterprise plan or the 7-day trial. The sandbox needs a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](https://metalbear.com/mirrord/docs/getting-started/quick-start/install-the-operator).
 - `kubectl` access to the cluster as a cluster admin, to make the agent identity.
-- A Kubernetes API server that the sandbox can reach from the internet. Daytona must also let the sandbox open outbound connections to it.
+- A Kubernetes API server that the sandbox can reach from the internet. E2B must also let the sandbox open outbound connections to it.
 - A staging service with an HTTP endpoint that the sandbox can reach, for example through an ingress. The ingress must forward the [OpenTelemetry `baggage`](https://opentelemetry.io/docs/concepts/signals/baggage/) header to the service.
 
 ## Give the sandbox access to staging
@@ -224,7 +223,7 @@ fi
 echo "The sandbox got the request with the key, and staging got the request without it."
 ```
 
-## Run the check in a Daytona sandbox
+## Run the check in an E2B sandbox
 
 The script reads these environment variables on your machine:
 
@@ -246,17 +245,16 @@ The script also has these constants. Change them to match your service:
 - `APP_PORT`: the port that the service listens on. It must be the port of the target container.
 - `EXPECTED`: a text that only the answer of the changed code contains, for example `"version": "sandbox"`. The answer of staging must not contain it.
 
-1. Install the SDK with `pip install "daytona>=2,<3"`, and set `DAYTONA_API_KEY`. The script uses the `v0` API of version 2 of the SDK.
-2. Save this script as `run_daytona.py` in the directory with `mirrord-up.yaml` and `check.sh`.
-3. Run `python3 run_daytona.py`.
+1. Install the SDK with `pip install e2b`, and set `E2B_API_KEY`.
+2. Save this script as `run_e2b.py` in the directory with `mirrord-up.yaml` and `check.sh`.
+3. Run `python3 run_e2b.py`.
 
 ```python
 import base64
 import os
 import uuid
 
-from daytona import Daytona
-from daytona.v0 import CreateSandboxFromImageParams, Image
+from e2b import Sandbox, Template, default_build_logger
 
 APP_REPO = "https://github.com/your-org/orders-api.git"
 APP_CMD = "python3 app.py"
@@ -264,94 +262,74 @@ APP_PORT = "8080"
 EXPECTED = '"version": "sandbox"'
 KEY = f"agent-{uuid.uuid4().hex}"
 
-image = Image.debian_slim("3.12").run_commands(
-    "apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git"
-    " && rm -rf /var/lib/apt/lists/*",
+INSTALL = (
     "curl -fsSL https://raw.githubusercontent.com/metalbear-co/mirrord/main/scripts/install.sh"
-    " | MIRRORD_INSTALL_DIR=/usr/local/bin bash",
+    " | MIRRORD_INSTALL_DIR=/usr/local/bin bash"
 )
+
+# The Debian base image has glibc, curl, git, and Python.
+template = Template().from_base_image().run_cmd(INSTALL, user="root")
+Template.build(template, "mirrord-sandbox", cpu_count=2, memory_mb=2048,
+               on_build_logs=default_build_logger())
 
 with open(os.environ["SANDBOX_KUBECONFIG"], "rb") as f:
     kubeconfig_b64 = base64.b64encode(f.read()).decode()
 
-daytona = Daytona().v0
-# Daytona builds the image when it creates the sandbox.
-sandbox = daytona.create(
-    CreateSandboxFromImageParams(
-        image=image,
-        auto_stop_interval=15,
-        env_vars={
-            "KUBECONFIG_B64": kubeconfig_b64,
-            "MIRRORD_CI_API_KEY": os.environ["MIRRORD_CI_API_KEY"],
-            "AGENT_KEY": KEY,
-            "APP_PORT": APP_PORT,
-            "STAGING_URL": os.environ["STAGING_URL"],
-            "EXPECTED": EXPECTED,
-        },
-    ),
-    timeout=0,
-    on_snapshot_create_logs=print,
+sandbox = Sandbox.create(
+    template="mirrord-sandbox",
+    timeout=900,
+    envs={
+        "KUBECONFIG_B64": kubeconfig_b64,
+        "MIRRORD_CI_API_KEY": os.environ["MIRRORD_CI_API_KEY"],
+        "AGENT_KEY": KEY,
+        "APP_PORT": APP_PORT,
+        "STAGING_URL": os.environ["STAGING_URL"],
+        "EXPECTED": EXPECTED,
+    },
 )
 try:
     for name in ("mirrord-up.yaml", "check.sh"):
-        with open(name, "rb") as f:
-            sandbox.fs.upload_file(f.read(), f"/tmp/{name}")
-    # The && makes a clone error stop the command, and result shows the error.
-    result = sandbox.process.exec(
-        f"git clone --depth 1 {APP_REPO} /tmp/app"
-        f" && cd /tmp/app && bash /tmp/check.sh {APP_CMD}",
-        timeout=600,
+        with open(name) as f:
+            sandbox.files.write(f"/tmp/{name}", f.read())
+    sandbox.commands.run(f"git clone --depth 1 {APP_REPO} /tmp/app", timeout=120)
+    # commands.run raises an exception when check.sh exits with an error.
+    result = sandbox.commands.run(
+        f"cd /tmp/app && bash /tmp/check.sh {APP_CMD}", timeout=600
     )
-    print(result.result)
-    if result.exit_code != 0:
-        raise SystemExit(f"the check failed with exit code {result.exit_code}")
+    print(result.stdout)
 finally:
-    daytona.delete(sandbox)
+    sandbox.kill()
 ```
 
-## Daytona behavior and limits
+## E2B behavior and limits
 
-Daytona runs sandboxes as Linux containers by default ([Sandboxes](https://www.daytona.io/docs/en/sandboxes)). A container sandbox runs on a Linux kernel, and the mirrord layer loads in it with no special settings. Daytona builds the image when it creates the sandbox ([Declarative builder](https://www.daytona.io/docs/en/declarative-builder)). `Image.debian_slim` is a Debian image, so it has glibc.
+- **Network:** Sandboxes have outbound internet access by default. If you limit egress with `network`, allow the IP address of the Kubernetes API server and of `STAGING_URL` ([Internet access](https://docs.e2b.dev/sandbox/internet-access)).
+- **Egress addresses:** E2B does not publish fixed egress addresses ([E2B egress IP ranges](https://docs.e2b.dev/faq/egress-ip-ranges)).
+- **Secrets:** Give the kubeconfig and the CI API key with `envs` ([Environment variables](https://docs.e2b.dev/sandbox/environment-variables)). These values are visible to all processes in the sandbox. Do not use E2B secrets for them. The environment variable of an E2B secret holds a placeholder, such as `${e2b.secrets.<name>}`, and mirrord needs the real value.
 
-{% hint style="warning" %}
-The sandbox must reach the Kubernetes API server and `STAGING_URL`. On Tier 1 and Tier 2, Daytona limits the outbound access of the organization, and sandbox settings, also `network_allow_list`, cannot change that limit ([Network limits](https://www.daytona.io/docs/en/network-limits)). To get full network access, move the organization to Tier 3 or higher ([Limits](https://www.daytona.io/docs/en/limits)), or ask Daytona support to give network access to the organization.
-{% endhint %}
-
-- **Network:** On Tier 3 and Tier 4, and after Daytona support gives network access, the sandbox has full internet access by default.
-- **Egress limits:** To limit egress, use `network_allow_list` with the CIDRs of the Kubernetes API server, of `STAGING_URL`, and of the Git host of `APP_REPO`. Do not use `domain_allow_list`. With a domain allow list, Daytona intercepts HTTPS with its own CA, and the CA in the kubeconfig does not trust it.
-- **Egress addresses:** Daytona does not publish fixed egress addresses.
-- **Secrets:** Give the kubeconfig and the CI API key with `env_vars` ([Python SDK](https://www.daytona.io/docs/en/python-sdk/sync/daytona)). Do not use Daytona `secrets` for them. The environment variable of a Daytona secret holds a placeholder, and Daytona puts the real value only in outbound requests to allowed hosts. mirrord needs the real value in the sandbox.
-- **Stop:** Set `auto_stop_interval` in minutes. Daytona then stops the sandbox if the script stops before it deletes the sandbox.
-
-For the limits on all platforms, see [Behavior and limits](./sandboxes.md#behavior-and-limits).
+For the limits on all platforms, see [Behavior and limits](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/sandboxes#behavior-and-limits).
 
 ## Troubleshooting
 
 | Problem | Cause and fix |
 |---|---|
-| mirrord cannot connect to the cluster, with `client error (Connect)`. | The organization is on Tier 1 or Tier 2, which limits outbound access. Move the organization to Tier 3 or higher, or ask Daytona support for network access. |
-| `x509: certificate signed by unknown authority`. | A domain allow list intercepts HTTPS. Use `network_allow_list` with a CIDR. |
-| `'Daytona' object has no attribute 'create'`, or a message that the method moved to `v0`. | Version 2 of the SDK moved the sandbox API. Use `Daytona().v0` and import from `daytona.v0`, as in the script. |
-| `` `MIRRORD_CI_API_KEY` is required `` or the key does not decode. | The variable holds the placeholder of a Daytona secret. Give the real key with `env_vars`. |
+| `` `MIRRORD_CI_API_KEY` is required `` or the key does not decode. | The variable holds the placeholder of an E2B secret. Give the real key with `envs`. |
+| A timeout when mirrord connects to the Kubernetes API. | The `network` setting of the sandbox blocks the API server, or the cluster blocks the sandbox. Allow the IP address of the API server in `network`, and allow the sandbox in the authorized networks of the cluster. |
 
-For the problems on all platforms, see [Troubleshooting](./sandboxes.md#troubleshooting). The check script writes the output of `mirrord up` and the service to `/tmp/mirrord-up.log`.
+For the problems on all platforms, see [Troubleshooting](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/sandboxes#troubleshooting). The check script writes the output of `mirrord up` and the service to `/tmp/mirrord-up.log`.
 
 ## FAQ
 
-### Can I use mirrord in a Daytona sandbox?
+### Can I use mirrord in an E2B sandbox?
 
-Yes. Install mirrord in the sandbox image, and give the sandbox a kubeconfig and a CI API key. The sandbox must reach the Kubernetes API server of your cluster, so the organization needs full network access.
+Yes, as long as the sandbox can reach the Kubernetes API server of your cluster. See [What you need](#what-you-need).
 
-### Does mirrord work in a Daytona container sandbox?
-
-Yes. A container sandbox runs on a Linux kernel, and the mirrord layer loads in it with no special settings.
-
-For more questions, see [FAQ](./sandboxes.md#faq).
+For more questions, see [FAQ](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/sandboxes#faq).
 
 ## See also
 
-- [Run AI Sandbox Code Against Staging](./sandboxes.md)
-- [Test E2B Sandbox Code Against Staging](./e2b.md)
-- [Test Modal Sandbox Code Against Staging](./modal.md)
-- [Using mirrord with Cloud Agents](./cloud-agents.md)
-- [CI/CD Integration](../use-cases/mirrord-for-ci.md)
+- [Run AI Sandbox Code Against Staging](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/sandboxes)
+- [Test Modal Sandbox Code Against Staging](modal.md)
+- [Test Daytona Sandbox Code Against Staging](daytona.md)
+- [Using mirrord with Cloud Agents](../ai-agents/cloud-agents.md)
+- [CI/CD Integration](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci)

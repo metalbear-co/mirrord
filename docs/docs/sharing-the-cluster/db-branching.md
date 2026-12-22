@@ -40,16 +40,16 @@ Pick yours to see the full guide:
 
 | Database | Config `type` | Branch location |
 | --- | --- | --- |
-| [MySQL](db-branching/mysql.md) | `"mysql"` | Remote (k8s) |
-| [MariaDB](db-branching/mariadb.md) | `"mariadb"` | Remote (k8s) |
-| [PostgreSQL](db-branching/postgresql.md) | `"pg"` | Remote (k8s) |
-| [MSSQL](db-branching/mssql.md) | `"mssql"` | Remote (k8s) |
-| [MongoDB](db-branching/mongodb.md) | `"mongodb"` | Remote (k8s) |
-| [Redis](db-branching/redis.md) | `"redis"` | Remote (k8s) or local |
-| [DynamoDB](db-branching/dynamodb.md) | `"dynamodb"` | Remote (k8s) |
 | [ClickHouse](db-branching/clickhouse.md) | `"clickhouse"` | Remote (k8s) |
 | [CockroachDB](db-branching/cockroachdb.md) | `"cockroachdb"` | Remote (k8s) |
+| [DynamoDB](db-branching/dynamodb.md) | `"dynamodb"` | Remote (k8s) |
 | [Google Spanner](db-branching/spanner.md) | `"spanner"` | Remote (k8s) |
+| [MariaDB](db-branching/mariadb.md) | `"mariadb"` | Remote (k8s) |
+| [MongoDB](db-branching/mongodb.md) | `"mongodb"` | Remote (k8s) |
+| [MSSQL](db-branching/mssql.md) | `"mssql"` | Remote (k8s) |
+| [MySQL](db-branching/mysql.md) | `"mysql"` | Remote (k8s) |
+| [PostgreSQL](db-branching/postgresql.md) | `"pg"` | Remote (k8s) |
+| [Redis](db-branching/redis.md) | `"redis"` | Remote (k8s) or local |
 | [S3](db-branching/s3.md) | `"s3"` | Remote (provider) |
 | [turbopuffer](db-branching/turbopuffer.md) | `"turbopuffer"` | Remote (provider) |
 | [Generic](db-branching/generic.md) (any other service, using your own image) | `"generic"` | Remote (k8s) |

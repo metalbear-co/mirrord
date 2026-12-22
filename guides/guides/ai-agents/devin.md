@@ -23,14 +23,14 @@ You install mirrord in Devin's machine setup and give Devin two secrets: a kubec
 ![How Devin verifies a change against staging with mirrord](../.gitbook/assets/devin-staging-flow.svg)
 
 {% hint style="info" %}
-This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
+This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes).
 {% endhint %}
 
 ## Prerequisites
 
-- The mirrord Operator in the staging cluster, on the Enterprise plan or the 7-day trial. Devin needs a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md).
+- The mirrord Operator in the staging cluster, on the Enterprise plan or the 7-day trial. Devin needs a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](https://metalbear.com/mirrord/docs/getting-started/quick-start/install-the-operator).
 - `kubectl` access to the staging cluster as a cluster admin, to make the service account in step 1.
-- A staging service with an HTTP endpoint that Devin can reach, for example through an ingress. The ingress must forward the [OpenTelemetry `baggage`](https://opentelemetry.io/docs/concepts/signals/baggage/) header to the service. If the requests come through other services, those services must [propagate the header](../sharing-the-cluster/header-propagation.md).
+- A staging service with an HTTP endpoint that Devin can reach, for example through an ingress. The ingress must forward the [OpenTelemetry `baggage`](https://opentelemetry.io/docs/concepts/signals/baggage/) header to the service. If the requests come through other services, those services must [propagate the header](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation).
 - The source code of the service in the repository that Devin works on.
 - Network access from Devin's machine to the Kubernetes API server of the staging cluster. If your API server allows only known IP addresses, add the addresses that Devin publishes for allowlists ([Devin docs](https://docs.devin.ai/admin/common-issues.md)). Traffic from Devin's sessions comes from the `140.232.64.0/26` range on that list.
 
@@ -158,7 +158,7 @@ initialize:
 
 The mirrord binary for Linux needs glibc. Devin's machine runs Ubuntu 22.04 on x86_64, with glibc 2.35. The install script puts mirrord in `~/.local/bin`, which is on the PATH of Devin's sessions.
 
-For other install methods, see [Install mirrord](../getting-started/install-mirrord.md).
+For other install methods, see [Install mirrord](https://metalbear.com/mirrord/docs/getting-started/quick-start/install-mirrord).
 
 ## 3. Add the kubeconfig and the CI API key as Devin secrets
 
@@ -201,7 +201,7 @@ Change `orders`, the namespace, and the command for your service.
 Then add this section to `AGENTS.md`.
 
 {% hint style="warning" %}
-If the tests change or delete data that other people need, give each session its own copy of the database with [DB branching](../sharing-the-cluster/db-branching.md). Tests that only add and read their own data can use the shared database.
+If the tests change or delete data that other people need, give each session its own copy of the database with [DB branching](https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching). Tests that only add and read their own data can use the shared database.
 {% endhint %}
 
 ```markdown
@@ -254,7 +254,7 @@ The first session on a cluster takes longer, because mirrord starts its agent po
 
 ## Use the mirrord MCP server (optional)
 
-Devin can use MCP servers over stdio ([Devin docs](https://docs.devin.ai/work-with-devin/mcp.md)). The [mirrord MCP server](./mcp-server.md) gives Devin the mirrord skills and a `validate_config` tool. The server does not watch the files that Devin writes, so tell Devin in `AGENTS.md` to call `validate_config` before it writes or changes a mirrord config.
+Devin can use MCP servers over stdio ([Devin docs](https://docs.devin.ai/work-with-devin/mcp.md)). The [mirrord MCP server](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/mcp-server) gives Devin the mirrord skills and a `validate_config` tool. The server does not watch the files that Devin writes, so tell Devin in `AGENTS.md` to call `validate_config` before it writes or changes a mirrord config.
 
 1. In Devin, open **Customize > MCPs**.
 2. Click **+** and choose **New MCP**.
@@ -268,7 +268,7 @@ Devin starts STDIO servers in the session machine, so the blueprint in step 2 mu
 - **Each Devin session needs its own key.** Sessions with different keys can target the same service at the same time. Sessions with the same key get each other's requests.
 - **The session ends with mirrord.** `mirrord up` stops when it gets an interrupt, or when one of its services stops.
 - **Nothing is deployed.** The staging target continues to serve all requests without the session key.
-- **Queues and databases need their own setup.** `mirrord up` splits queues with the session key when the Operator has [queue splitting](../sharing-the-cluster/queue-splitting.md) for the target. For databases, use [DB branching](../sharing-the-cluster/db-branching.md).
+- **Queues and databases need their own setup.** `mirrord up` splits queues with the session key when the Operator has [queue splitting](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting) for the target. For databases, use [DB branching](https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching).
 - **Sessions with a CI API key take no seats.** They count towards the concurrent machine sessions of your [plan](https://metalbear.com/mirrord/pricing/).
 
 ## Troubleshooting
@@ -283,7 +283,7 @@ Devin starts STDIO servers in the session machine, so the blueprint in step 2 mu
 | Requests do not reach Devin's process | The request's `baggage` header does not carry `mirrord-session=` with the exact key, or a service on the path drops the header. |
 | Two sessions get each other's requests | They use the same key. Make a new UUID for each verification. |
 
-For other errors, see [Common Issues](../troubleshooting/common-issues.md).
+For other errors, see [Common Issues](https://metalbear.com/mirrord/docs/faq/troubleshooting/common-issues).
 
 ## FAQ
 
@@ -309,8 +309,8 @@ Use a service account. The CI identity keeps Devin's access separate from develo
 
 ## See also
 
-- [Using mirrord with Cloud Agents](./cloud-agents.md)
-- [Test Claude Code Changes Against Staging](./claude-code.md)
-- [mirrord up (multiple concurrent sessions)](../using-mirrord/multiple-concurrent-sessions.md)
-- [mirrord MCP Server](./mcp-server.md)
-- [Filtering Incoming Traffic](../using-mirrord/incoming-traffic/filter-incoming-traffic.md)
+- [Using mirrord with Cloud Agents](cloud-agents.md)
+- [Test Claude Code Changes Against Staging](claude-code.md)
+- [mirrord up (multiple concurrent sessions)](https://metalbear.com/mirrord/docs/using-mirrord/multiple-concurrent-sessions)
+- [mirrord MCP Server](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/mcp-server)
+- [Filtering Incoming Traffic](https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic)

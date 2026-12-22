@@ -241,7 +241,7 @@ Each preview is created as `mirrord preview start` would create it for the servi
 * If the operator can't split a queue or branch a database, the preview starts without it and prints a warning. Default queue splitting requires mirrord operator `3.225.0` or later.
 * `--ttl <minutes>` (or `infinite`) and `--timeout <seconds>` set every preview's TTL and how long to wait for it to become ready, overriding a `config_patch`. `--context` applies to every service, following the [`mirrord up` context precedence](../using-mirrord/multiple-concurrent-sessions.md#context-precedence).
 
-A request reaches a second previewed service only when the first one forwards the `baggage` header on its outgoing calls. See [Header Propagation](preview-environments-in-ci.md#header-propagation-for-backend-testing).
+A request reaches a second previewed service only when the first one forwards the `baggage` header on its outgoing calls. See [Header Propagation](https://metalbear.com/mirrord/docs/guides/ci-and-preview-environments/preview-environments-in-ci#header-propagation-for-backend-testing).
 
 ### Checks Before Anything Starts
 
