@@ -135,12 +135,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     # A hung install would otherwise hold up the serialized runs behind it for hours.
     timeout-minutes: 15
-    # curl, and brew through it, print "returned error: <code>" or a connection error code, and
-    # git, which brew clones the tap with, prints "unable to access '<url>': <reason>". A 5xx or
-    # no answer means GitHub itself is down; a 4xx means something the release should have is
+    # curl, and brew through it, print "returned error: <code>" or a connection error code. git,
+    # which brew clones the tap with, prints "unable to access '<url>': <reason>" when it gets no
+    # answer or an HTTP error, and "RPC failed; curl <code>" when a clone breaks off. A 5xx or no
+    # answer means GitHub itself is down; a 4xx means something the release should have is
     # missing.
     env:
-      GITHUB_DOWN_PATTERN: 'returned error: 5[0-9][0-9]|curl: \((6|7|28|35|52|56)\)|unable to access .*: .*(Could not resolve host|Failed to connect to|timed out|SSL[_ ]connect|Empty reply from server|Recv failure)'
+      GITHUB_DOWN_PATTERN: 'returned error: 5[0-9][0-9]|curl: \((6|7|28|35|52|56)\)|RPC failed; curl |unable to access '
       MISSING_PATTERN: 'returned error: 4[0-9][0-9]'
     # One output per OS, since matrix legs overwrite each other's outputs of the same name.
     # Every leg evaluates both, but each is empty except on its own OS when that install
