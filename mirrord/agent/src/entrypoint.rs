@@ -1524,11 +1524,18 @@ async fn start_agent_workload_companion(args: Args) -> AgentResult<()> {
     if let Some(declaration) =
         std::env::var_os(SPLIT_QUEUES_ENV).filter(|declaration| !declaration.is_empty())
     {
-        let transport = match sessions_manager_from_env()? {
+        let transport = sessions_manager_from_env().and_then(|selection| match selection {
             SessionsManagerSelection::Standalone(endpoint) => {
-                Some(DirectTransport::from_env(endpoint)?)
+                Ok(Some(DirectTransport::from_env(endpoint)?))
             }
-            SessionsManagerSelection::Operator { .. } => None,
+            SessionsManagerSelection::Operator { .. } => Ok(None),
+        });
+        let transport = match transport {
+            Ok(transport) => transport,
+            Err(error) => {
+                queue_splits::start_unsplit().await;
+                return Err(error);
+            }
         };
         let (scope, replica_id) = (scope.clone(), replica_id.clone());
         let started_with = state.queues_started_with.clone();

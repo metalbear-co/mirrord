@@ -812,6 +812,9 @@ impl MirrordExecution {
                 .await
                 .inspect_err(|_| analytics.set_error(AnalyticsError::EnvFetch))?
         };
+        if let Some(split_session) = &split_session {
+            split_session.apply_env(config, &mut env_vars);
+        }
         env_vars.insert(
             MIRRORD_LAYER_TARGET_CONTAINER_PORTS.to_owned(),
             target_container_ports.iter().join(","),
@@ -996,6 +999,9 @@ impl MirrordExecution {
                 .await
                 .inspect_err(|_| analytics.set_error(AnalyticsError::EnvFetch))?
         };
+        if let Some(split_session) = &split_session {
+            split_session.apply_env(config, &mut env_vars);
+        }
         let remote_args = Self::remote_args(config, &mut client, progress)
             .await
             .inspect_err(|_| analytics.set_error(AnalyticsError::EnvFetch))?;

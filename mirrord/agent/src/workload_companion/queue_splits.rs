@@ -18,6 +18,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
+    ops::Not,
     path::PathBuf,
     sync::{Arc, OnceLock},
     time::Duration,
@@ -27,7 +28,7 @@ use mirrord_remote_layer_protocol::{
     QUEUE_GATE_MARGIN, QUEUE_GATE_SOCKET_ENV, QUEUE_GATE_TIMEOUT, QueueGateAck, QueueGateMessage,
 };
 use mirrord_sessions_manager_client::{
-    AppAddresses, AppPlatform, AppQueue, AppQueuesSocket, AppReplica, DirectTransport,
+    ALL_QUEUES, AppAddresses, AppPlatform, AppQueue, AppQueuesSocket, AppReplica, DirectTransport,
     QueueDeclaration, ReplicaId, ReplicaState, SPLIT_QUEUES_ENV, SPLIT_QUEUES_WHEN_ENV,
     ServiceScope, SessionsManagerClientError, SplitWhen,
 };
@@ -52,8 +53,9 @@ const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(5);
 const REFUSED_RECONNECT_DELAY: Duration = Duration::from_secs(5 * 60);
 
 /// The queue addresses the application was started with in place of those of its task definition,
-/// by environment variable. Empty until it started. A session reads its environment with these, so
-/// that a local application reads the queue that the deployed one does.
+/// by environment variable. Unset until the queue gate started the application, and for good when
+/// no gate holds it. A session reads its environment with these, so that a local application reads
+/// the queue that the deployed one does.
 pub(crate) type StartedWith = Arc<OnceLock<HashMap<String, String>>>;
 
 /// Whether [`SPLIT_QUEUES_WHEN_ENV`] of this task says that every declared queue is split always.
@@ -70,8 +72,7 @@ fn every_queue_is_always_split() -> bool {
         Ok(SplitWhen::Always) => true,
         Ok(SplitWhen::OnSession) => false,
         Ok(SplitWhen::Unknown) | Err(_) => {
-            tracing::error!(
-                value,
+            tracing::warn!(
                 "{SPLIT_QUEUES_WHEN_ENV} is neither `always` nor `on_session`, so each queue of \
                  {SPLIT_QUEUES_ENV} is split as its own `split` key says"
             );
@@ -87,18 +88,51 @@ fn every_queue_is_always_split() -> bool {
 ///
 /// Leaves out what can't be used, and logs why.
 fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
-    let mut declarations =
-        match serde_json::from_str::<Vec<QueueDeclaration>>(&declaration.to_string_lossy()) {
-            Ok(declarations) => declarations,
+    let entries =
+        match serde_json::from_str::<Vec<serde_json::Value>>(&declaration.to_string_lossy()) {
+            Ok(entries) => entries,
             Err(error) => {
-                tracing::error!(
+                tracing::warn!(
                     %error,
-                    "{SPLIT_QUEUES_ENV} is not a JSON array of `id`, `kind` and `env`, so this \
-                     service's queues can't be split"
+                    "{SPLIT_QUEUES_ENV} is not a JSON array, so this service's queues can't be \
+                     split"
                 );
                 return Vec::new();
             }
         };
+    // Each entry by itself, so that one that can't be read leaves the others to split.
+    let mut declarations = entries
+        .into_iter()
+        .enumerate()
+        .filter_map(|(position, entry)| {
+            let declaration = match serde_json::from_value::<QueueDeclaration>(entry) {
+                Ok(declaration) => declaration,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        position,
+                        "An entry of {SPLIT_QUEUES_ENV} doesn't have a readable `id`, `kind` and \
+                         `env`, so its queue can't be split"
+                    );
+                    return None;
+                }
+            };
+            // A session asks for every queue with `*`, so no queue can have it as its id.
+            if declaration.id.is_empty()
+                || declaration.id == ALL_QUEUES
+                || declaration.env.is_empty()
+            {
+                tracing::warn!(
+                    position,
+                    queue = declaration.id,
+                    "An entry of {SPLIT_QUEUES_ENV} has an empty `id` or `env`, or the id \
+                     `{ALL_QUEUES}`, so its queue can't be split"
+                );
+                return None;
+            }
+            Some(declaration)
+        })
+        .collect::<Vec<_>>();
     if every_queue_is_always_split() {
         for declaration in &mut declarations {
             declaration.split = SplitWhen::Always;
@@ -107,7 +141,8 @@ fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
 
     let repeated = more_than_once(declarations.iter(), |declaration| &declaration.id);
     // A variable whose whole value is one address can move one queue. Several queues share a
-    // variable only when each says where in its value its address is. Of those that are left.
+    // variable only when each says where in its value its address is. Queues with a repeated id
+    // are left out of both counts, since they are dropped anyway.
     let unique = declarations
         .iter()
         .filter(|declaration| !repeated.contains(&declaration.id))
@@ -128,7 +163,7 @@ fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
         .into_iter()
         .filter_map(|declaration| {
             if repeated.contains(&declaration.id) {
-                tracing::error!(
+                tracing::warn!(
                     queue = declaration.id,
                     variable = declaration.env,
                     "{SPLIT_QUEUES_ENV} names two queues with one id, so neither can be split"
@@ -136,7 +171,7 @@ fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
                 return None;
             }
             if shared.contains(&declaration.env) {
-                tracing::error!(
+                tracing::warn!(
                     queue = declaration.id,
                     variable = declaration.env,
                     "{SPLIT_QUEUES_ENV} names more than one queue with this variable, and at least \
@@ -151,7 +186,7 @@ fn declared_queues(declaration: &OsStr) -> Vec<AppQueue> {
                     address,
                 }),
                 _ => {
-                    tracing::error!(
+                    tracing::warn!(
                         queue = declaration.id,
                         variable = declaration.env,
                         "{SPLIT_QUEUES_ENV} names a variable that this task doesn't have, or that \
@@ -214,17 +249,25 @@ impl QueueGate {
         // Only what the task declared, whatever the answer names.
         let mut lines = String::new();
         addresses.retain(|id, address| {
-            let message = queues
-                .iter()
-                .find(|queue| queue.declaration.id == *id)
-                .and_then(|queue| QueueGateMessage::set(&queue.declaration.env, address));
-            match message {
+            let Some(queue) = queues.iter().find(|queue| queue.declaration.id == *id) else {
+                tracing::warn!(
+                    queue = id,
+                    "Ignoring the address of a queue that {SPLIT_QUEUES_ENV} doesn't declare"
+                );
+                return false;
+            };
+            match QueueGateMessage::set(&queue.declaration.env, address) {
                 Some(message) => {
                     lines.push_str(&format!("{message}\n"));
                     true
                 }
                 None => {
-                    tracing::warn!(queue = id, "Ignoring an unusable queue address");
+                    tracing::warn!(
+                        queue = id,
+                        variable = queue.declaration.env,
+                        "Ignoring a queue address that an environment variable can't hold: it \
+                         has a line break or a NUL, or the variable's name is unusable"
+                    );
                     false
                 }
             }
@@ -265,6 +308,15 @@ impl QueueGate {
     }
 }
 
+/// Starts the application that the bootstrap holds with the queues of its task definition, for a
+/// companion that fails before it can ask for others. Without it, the bootstrap would wait out
+/// its timeout on every start of the application.
+pub(crate) async fn start_unsplit() {
+    if let Some(gate) = QueueGate::connect().await {
+        gate.start(&[], BTreeMap::new()).await;
+    }
+}
+
 /// Starts the application with the addresses the sessions-manager answers, and reports what it
 /// reads until the task ends.
 ///
@@ -298,6 +350,7 @@ pub(crate) async fn run(
                 addresses: BTreeMap::new(),
             },
         },
+        platform_resolved: false,
         scope,
         replica_id,
         transport,
@@ -359,6 +412,9 @@ struct QueueCompanion {
     scope: ServiceScope,
     replica_id: ReplicaId,
     replica: AppReplica,
+    /// Whether the platform's metadata answered for [`AppReplica::platform`], also when it says
+    /// that no service runs this task. Until then, every connection asks it again.
+    platform_resolved: bool,
     transport: DirectTransport,
 }
 
@@ -390,7 +446,7 @@ impl QueueCompanion {
         let mut open = match answered {
             // Without the platform the service can't be split, and a new connection looks it up
             // again.
-            Some(_) if self.replica.platform == AppPlatform::Unknown => None,
+            Some(_) if self.platform_resolved.not() => None,
             Some(mut socket) => socket.send(&self.replica).await.ok().map(|()| socket),
             None => None,
         };
@@ -445,8 +501,11 @@ impl QueueCompanion {
     /// Opens a connection and says what the application does.
     async fn connect(&mut self) -> Result<AppQueuesSocket, SessionsManagerClientError> {
         // A lookup that failed is tried again with each connection.
-        if self.replica.platform == AppPlatform::Unknown {
-            self.replica.platform = resolve_app_platform().await;
+        if self.platform_resolved.not()
+            && let Some(platform) = resolve_app_platform().await
+        {
+            self.replica.platform = platform;
+            self.platform_resolved = true;
         }
         let mut socket = self
             .transport

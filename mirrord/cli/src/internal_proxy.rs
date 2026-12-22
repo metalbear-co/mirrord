@@ -419,7 +419,7 @@ pub(crate) async fn proxy(
     }
 
     // After the last step that can fail, so that a failed start leaves nothing holding the split.
-    let held_split = HeldSplit::from_env(&config);
+    let held_split = HeldSplit::from_env(&config, shutdown.clone());
 
     let first_connection_timeout = Duration::from_secs(
         config

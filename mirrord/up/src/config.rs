@@ -1433,7 +1433,9 @@ fn verify_serverless_patch(config: &LayerConfig) -> Result<(), ConfigError> {
         && config.feature.split_queues.is_set()
     {
         return Err(ConfigError::Conflict(
-            "`feature.split_queues` is not supported with serverless targets.".to_owned(),
+            "`mirrord up` can't split the queues of a serverless target yet. Remove \
+             `feature.split_queues` from the `config_patch`."
+                .to_owned(),
         ));
     }
     Ok(())

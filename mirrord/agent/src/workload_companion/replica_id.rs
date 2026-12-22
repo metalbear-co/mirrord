@@ -114,22 +114,24 @@ pub(crate) async fn resolve_replica_id() -> Option<String> {
 }
 
 /// The service that runs the replica this agent is beside, on the platform that can restart it.
-pub(crate) async fn resolve_app_platform() -> AppPlatform {
+/// [`AppPlatform::Unknown`] when the platform has none for this task, which asking again doesn't
+/// change. [`None`] when the platform's metadata didn't answer, which it may the next time.
+pub(crate) async fn resolve_app_platform() -> Option<AppPlatform> {
     let Some(platform) = Platform::detect() else {
-        return AppPlatform::Unknown;
+        return Some(AppPlatform::Unknown);
     };
     timeout(METADATA_TIMEOUT, platform.app_platform())
         .await
         .unwrap_or(Err(ReplicaIdError::Timeout))
-        .unwrap_or_else(|error| {
+        .inspect_err(|error| {
             tracing::warn!(
                 ?platform,
                 %error,
                 "Failed to read the service of this task from platform metadata, so a queue \
                  split can't restart it"
             );
-            AppPlatform::Unknown
         })
+        .ok()
 }
 
 /// Sends a `GET` with the given headers to a plain-HTTP metadata endpoint and parses the JSON

@@ -156,9 +156,8 @@ pub async fn proxy(
         tracing::warn!(%error, "unable to detach io");
     }
 
-    let held_split = HeldSplit::from_env(&config);
-
     let cancellation_token = CancellationToken::new();
+    let held_split = HeldSplit::from_env(&config, cancellation_token.clone());
     let connections = Arc::new(AtomicUsize::new(0));
     let idle_timeout = config.external_proxy.idle_timeout;
 

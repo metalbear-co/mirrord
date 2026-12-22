@@ -155,7 +155,8 @@ pub enum SessionsManagerClientError {
     PinnedReplicaGone,
     #[error(
         "the sessions-manager at this URL doesn't serve queue splitting: it is an older version, \
-         or `sessions_manager.url` misses a part of its path"
+         or the URL misses a part of its path. The URL comes from `sessions_manager.url` or \
+         MIRRORD_SESSIONS_MANAGER_URL"
     )]
     QueueSplitsNotServed,
     #[error("the sessions-manager closed the queue splitting connection")]

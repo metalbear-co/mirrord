@@ -1197,6 +1197,8 @@ async fn port_forward(
     }
     result?;
 
+    serverless_split::warn_not_split(&config, &progress, "port-forward");
+
     let branch_name = GIT_BRANCH.clone();
     let mirrord_for_ci = MirrordCi::new(CiCommonArgs::default())?;
 

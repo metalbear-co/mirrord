@@ -18,6 +18,7 @@
 use std::{collections::BTreeMap, fmt, time::Duration};
 
 use serde::{Deserialize, Serialize};
+use strum_macros::Display;
 
 use crate::ReplicaId;
 
@@ -31,8 +32,9 @@ use crate::ReplicaId;
 /// reads the temporary queue from its start and a session waits for no restart.
 /// [`SPLIT_QUEUES_WHEN_ENV`] can say that for every queue at once. A variable that holds more than
 /// the address, as a JSON document or a longer string does, takes a
-/// [`QueueDeclaration::value_selector`] or a [`QueueDeclaration::value_pattern`]. The other keys a
-/// queue can have are those of [`QueueSettings`].
+/// [`QueueDeclaration::value_selector`] or a [`QueueDeclaration::value_pattern`]. Its value has to
+/// be one line, since a queue whose value has a line break can't be split. The other keys a queue
+/// can have are those of [`QueueSettings`].
 pub const SPLIT_QUEUES_ENV: &str = "MIRRORD_REMOTE_SPLIT_QUEUES";
 
 /// Environment variable with which an admin has every queue of [`SPLIT_QUEUES_ENV`] split always,
@@ -59,22 +61,15 @@ pub const SPLIT_SESSION_GRACE: Duration = Duration::from_secs(30);
 /// The broker a declared queue lives on.
 ///
 /// The names are the ones of `queue_type` in the mirrord config.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Display)]
 pub enum SplitQueueKind {
     #[serde(rename = "SQS")]
+    #[strum(serialize = "SQS")]
     Sqs,
     /// A broker this build doesn't know.
     #[serde(other)]
+    #[strum(serialize = "unknown")]
     Unknown,
-}
-
-impl fmt::Display for SplitQueueKind {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Sqs => "SQS",
-            Self::Unknown => "unknown",
-        })
-    }
 }
 
 /// When the service reads a temporary queue in the place of a declared one.
@@ -110,9 +105,10 @@ pub struct QueueDeclaration {
     pub kind: SplitQueueKind,
     /// The environment variable the application reads the queue's address from.
     pub env: String,
-    /// Where the address is when the value of [`Self::env`] is a JSON or YAML document: a
-    /// selector as `.queues.orders`, of keys that each follow a dot. It has to select one string.
-    /// Without it and without [`Self::value_pattern`], the whole value is the address.
+    /// Where the address is when the value of [`Self::env`] is a JSON document, or a YAML one
+    /// written on one line: a selector as `.queues.orders`, of keys that each follow a dot. It has
+    /// to select one string. Without it and without [`Self::value_pattern`], the whole value is
+    /// the address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value_selector: Option<String>,
     /// Where the address is when the value of [`Self::env`] is a longer string, as

@@ -231,10 +231,10 @@ impl DirectTransport {
 
         // The credentials are gathered inside the timeout: a provider may have to reach the
         // network for them, and that wait belongs to the upgrade it is holding up.
+        let started_at = Instant::now();
         tokio::time::timeout(WEBSOCKET_UPGRADE_TIMEOUT, async {
             let mut headers = self.credentials.data_plane_headers().await?;
             headers.extend(authorization);
-            let started_at = Instant::now();
             let stream = self.upgrade(&url, headers).await?;
             let elapsed = started_at.elapsed();
             tracing::debug!(
@@ -275,7 +275,7 @@ impl DirectTransport {
             };
             self.check_refused(*status, sent_authorization)?;
             Err(match *status {
-                // The scope was validated, so the route itself isn't there.
+                // The names in the path were validated, so the route itself isn't there.
                 StatusCode::NOT_FOUND => SessionsManagerClientError::QueueSplitsNotServed,
                 status => SessionsManagerClientError::HttpStatus(status),
             })

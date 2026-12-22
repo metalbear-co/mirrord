@@ -1195,7 +1195,8 @@ impl LayerConfig {
     /// The queues of a serverless service are declared on its task definition, where a queue can
     /// have a filter for the sessions that bring none. Whether an entry without a filter can be
     /// served is therefore left to the service's resource manager. `*` stands for every queue of
-    /// its type that the service declares and the session doesn't name, which it knows too.
+    /// its type that the service declares and the session doesn't name. Which queues those are,
+    /// only the resource manager knows.
     fn verify_serverless_split_queues(&self) -> Result<(), ConfigError> {
         let splits = self.feature.split_queues.splits();
         if splits.is_empty() {
@@ -1207,7 +1208,8 @@ impl LayerConfig {
                 setting: "operator".into(),
                 message: "`feature.split_queues` with a serverless target needs a standalone \
                           sessions-manager or the MetalBear Cloud one, so `operator` can't be \
-                          `true`."
+                          `true`. Remove `operator` or set it to `false`, in the config file or \
+                          in MIRRORD_OPERATOR_ENABLE."
                     .to_owned(),
             });
         }
@@ -1217,9 +1219,9 @@ impl LayerConfig {
         {
             return Err(ConfigError::ConflictAt {
                 setting: "target.path".into(),
-                message: "`feature.split_queues` restarts the service of a serverless target, \
-                          which ends the task that `/container/` names. Target the service \
-                          without it."
+                message: "`feature.split_queues` can restart the service of a serverless target, \
+                          which replaces its tasks, so the session can't follow one container. \
+                          Remove the `/container/` part of `target.path`."
                     .to_owned(),
             });
         }
