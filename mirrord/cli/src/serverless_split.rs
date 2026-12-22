@@ -4,7 +4,7 @@
 //! resource manager for its split over a connection of its own, through the sessions-manager. The
 //! CLI opens it and waits until the service reads a temporary queue ([`start`]). The local
 //! application then gets the address of the session's queue in its environment
-//! ([`StartedSplit::env`]).
+//! ([`StartedSplit::apply_env`]).
 //!
 //! The split lasts as long as somebody holds the connection: first the CLI ([`StartedSplit`]),
 //! then the proxy that outlives it ([`HeldSplit`]). The grace period of the sessions-manager covers
@@ -175,7 +175,8 @@ impl StartedSplit {
     /// the application starts with, and only the config's overrides come after it. The addresses
     /// go there then.
     ///
-    /// Leaves out the names that mirrord never takes from a remote environment.
+    /// The addresses get the fixes that the environment fetched from the target gets
+    /// ([`LayerConfig::sanitize_remote_env`]).
     pub(crate) fn apply_env(
         &self,
         config: &mut LayerConfig,

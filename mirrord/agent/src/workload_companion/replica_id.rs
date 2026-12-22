@@ -114,8 +114,9 @@ pub(crate) async fn resolve_replica_id() -> Option<String> {
 }
 
 /// The service that runs the replica this agent is beside, on the platform that can restart it.
-/// [`AppPlatform::Unknown`] when the platform has none for this task, which asking again doesn't
-/// change. [`None`] when the platform's metadata didn't answer, which it may the next time.
+/// [`AppPlatform::Unknown`] when no platform is detected or the platform has no service for this
+/// task, which asking again doesn't change. [`None`] when the platform's metadata didn't answer,
+/// which it may the next time.
 pub(crate) async fn resolve_app_platform() -> Option<AppPlatform> {
     let Some(platform) = Platform::detect() else {
         return Some(AppPlatform::Unknown);

@@ -53,9 +53,10 @@ const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(5);
 const REFUSED_RECONNECT_DELAY: Duration = Duration::from_secs(5 * 60);
 
 /// The queue addresses the application was started with in place of those of its task definition,
-/// by environment variable. Unset until the queue gate started the application, and for good when
-/// no gate holds it. A session reads its environment with these, so that a local application reads
-/// the queue that the deployed one does.
+/// by environment variable. Unset until the queue gate started the application with addresses the
+/// resource manager gave, and for good when the application starts with those of its task
+/// definition. A session reads its environment with these, so that a local application reads the
+/// queue that the deployed one does.
 pub(crate) type StartedWith = Arc<OnceLock<HashMap<String, String>>>;
 
 /// Whether [`SPLIT_QUEUES_WHEN_ENV`] of this task says that every declared queue is split always.
