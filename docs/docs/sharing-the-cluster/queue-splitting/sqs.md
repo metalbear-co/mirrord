@@ -461,7 +461,7 @@ If you don't want to wait for the remote service to drain the temporary queue, y
 | `0`                 | Skip draining: restore the target at once.                                           |
 | `N`                 | Wait up to `N` seconds for the queue to drain, then restore the target.              |
 
-The operator checks whether the temporary queue is empty by its message counts. While it can't read them, it keeps waiting, as it does for a queue that still holds messages, up to `spec.drainTimeout`. When `spec.drainTimeout` is unset, it stops waiting on a queue whose counts have failed for 10 minutes in a row.
+The operator checks whether the temporary queue is empty by its message counts. While it can't read them, it keeps waiting, as it does for a queue that still holds messages, until `spec.drainTimeout` or 10 minutes of failed counts in a row, whichever comes first.
 
 When the split ends, the operator deletes the temporary queue only once it counts it empty (mirrord operator `3.248.0` or later). A queue that still holds messages, or whose messages the operator can't count, is kept with its messages, and the `Drained` condition in the status of the `MirrordSplitConfig` names it with its message count, or says the count is unknown. Nothing reads that queue any more once the target is restored, so consume its messages, move them to the original queue, or purge the queue yourself. The operator deletes the queue once it is empty. Earlier operators delete the temporary queue whatever it holds.
 
