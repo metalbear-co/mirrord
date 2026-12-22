@@ -141,7 +141,7 @@ The clusters are picked when the session starts. If you deploy the target to ano
 
 For a target that the Default cluster doesn't have:
 
-* [Database branching](#database-branching-in-multi-cluster), [Kafka branching](#kafka-branching-in-multi-cluster) and [queue splitting](#queue-splitting-in-multi-cluster) are not supported, and the Primary refuses a session that asks for them. `mirrord up` starts the service without the queue splitting it turns on by itself.
+* [Database branching](#database-branching-in-multi-cluster), [Kafka branching](#kafka-branching-in-multi-cluster) and [queue splitting](#queue-splitting-in-multi-cluster) are not supported, and the Primary refuses a session that asks for them. `mirrord up` starts the service without queue splitting, and is refused only when the target's `MirrordSplitConfig` lists databases to branch.
 * `copy_target` and [preview environments](#preview-environments-in-multi-cluster) are not supported.
 
 ***
