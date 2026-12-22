@@ -14,7 +14,7 @@ menu:
 
 # Preview Environments in CI
 
-This guide explains how to automate [Preview Environments](preview-environments.md) in your CI pipeline. By integrating mirrord preview with your pull request workflow, each PR gets its own ephemeral environment that reviewers can access via a shared URL and a simple header—no local mirrord setup required.
+This guide explains how to automate [Preview Environments](https://metalbear.com/mirrord/docs/use-cases/preview-environments) in your CI pipeline. By integrating mirrord preview with your pull request workflow, each PR gets its own ephemeral environment that reviewers can access via a shared URL and a simple header—no local mirrord setup required.
 
 {% hint style="info" %}
 This feature is available to users on the **Enterprise** pricing plan.
@@ -23,15 +23,15 @@ This feature is available to users on the **Enterprise** pricing plan.
 ## Flow Overview
 
 1. **On PR open or push:** Your CI builds the image(s), pushes to a registry, runs `mirrord preview start` with a stable key (e.g. `pr-123`), and posts or updates a comment on the PR with the preview URL and the header to use.
-2. **Reviewers:** Open the shared URL and send the header (via the [mirrord Browser Extension](../using-mirrord/incoming-traffic/debug-from-browser.md) or `curl`). Traffic matching the header is routed to the preview pod.
+2. **Reviewers:** Open the shared URL and send the header (via the [mirrord Browser Extension](https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic/debug-from-browser) or `curl`). Traffic matching the header is routed to the preview pod.
 3. **On PR merge or close:** CI runs `mirrord preview stop -k <key>` to tear down the preview environment.
 
 ## Cluster Access for CI
 
 Your CI job needs a kubeconfig to run `mirrord preview` commands, but it doesn't need (and shouldn't get) cluster-admin credentials. The mirrord operator Helm chart ships a `mirrord-operator-ci` ClusterRole with the operator permissions CI needs: creating and deleting preview sessions, plus the operator APIs the CLI talks to. It grants no reads of cluster objects, and from operator `3.245.0` a preview needs two kinds of them, so step 1 adds a Role for each:
 
-* Whoever creates a preview must be able to read what the preview copies, in the target's namespace: the target workload, and every ConfigMap and Secret its pods use. In multi-cluster mode, this holds on every cluster that checks the creator itself, the Primary included (see [Preview environments](../managing-mirrord/sso.md#preview-environments)).
-* On a multi-cluster Primary that is not the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster), which is always the case with `managementOnly: true`, the chart default, reading the preview's pod output needs `get` on `pods/log` in the target's namespace on the Primary, or on every workload cluster when the Primary sets `operator.multiCluster.preview.creatorCheck` to `eachCluster` or runs operator `3.245.0` to `3.247.0`.
+* Whoever creates a preview must be able to read what the preview copies, in the target's namespace: the target workload, and every ConfigMap and Secret its pods use. In multi-cluster mode, this holds on every cluster that checks the creator itself, the Primary included (see [Preview environments](https://metalbear.com/mirrord/docs/managing-mirrord/sso#preview-environments)).
+* On a multi-cluster Primary that is not the [Default cluster](https://metalbear.com/mirrord/docs/using-mirrord/multi-cluster#default-cluster), which is always the case with `managementOnly: true`, the chart default, reading the preview's pod output needs `get` on `pods/log` in the target's namespace on the Primary, or on every workload cluster when the Primary sets `operator.multiCluster.preview.creatorCheck` to `eachCluster` or runs operator `3.245.0` to `3.247.0`.
 
 Setting this up takes three steps: create an identity for CI, grant it the role, and package its credentials as a kubeconfig your CI can use.
 
@@ -121,7 +121,7 @@ metadata:
 type: kubernetes.io/service-account-token
 ```
 
-From operator `3.245.0`, on a multi-cluster Primary that is not the [Default cluster](../using-mirrord/multi-cluster.md#default-cluster), also apply this on the Primary, or on every workload cluster when the Primary sets `operator.multiCluster.preview.creatorCheck` to `eachCluster` or runs operator `3.245.0` to `3.247.0`, so `preview start` can print the preview's pod output and `preview logs` can read it. When the workload clusters check it, every one that holds a copy of the preview does, and one refusal fails the read. The binding names the ServiceAccount's namespace on the Primary and needs no ServiceAccount on a workload cluster:
+From operator `3.245.0`, on a multi-cluster Primary that is not the [Default cluster](https://metalbear.com/mirrord/docs/using-mirrord/multi-cluster#default-cluster), also apply this on the Primary, or on every workload cluster when the Primary sets `operator.multiCluster.preview.creatorCheck` to `eachCluster` or runs operator `3.245.0` to `3.247.0`, so `preview start` can print the preview's pod output and `preview logs` can read it. When the workload clusters check it, every one that holds a copy of the preview does, and one refusal fails the read. The binding names the ServiceAccount's namespace on the Primary and needs no ServiceAccount on a workload cluster:
 
 ```yaml
 # Lets the identity read the preview's pod output.
@@ -220,7 +220,7 @@ Post a comment on the PR that includes:
 
 Also include instructions for reviewers:
 
-- Use the [mirrord Browser Extension](../using-mirrord/incoming-traffic/debug-from-browser.md) to set the header for the preview URL, or
+- Use the [mirrord Browser Extension](https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic/debug-from-browser) to set the header for the preview URL, or
 - Use `curl -H "baggage: mirrord-session=pr-123" https://myapp.example.com/api/...`
 
 **Best practice:** Find an existing comment (e.g. by a marker like `## mirrord Preview Environment`) and update it on each push, instead of creating a new comment every time. This keeps the PR tidy.
@@ -230,7 +230,7 @@ Also include instructions for reviewers:
 When your frontend calls a backend, and the backend calls other services (databases, APIs, queues), the preview header must be propagated so downstream traffic is routed correctly. In many stacks, the best first step is to enable W3C context propagation in the observability or tracing library you already use, since most modern frameworks and OpenTelemetry-based integrations can forward `baggage` and `tracestate` automatically.
 
 {% hint style="info" %}
-**Let your AI agent set this up.** The [`mirrord-header-propagation`](https://github.com/metalbear-co/skills/tree/main/skills/mirrord-header-propagation) skill finds every HTTP, gRPC, and queue flow in your services and enables `baggage` propagation in the tracing library you already use (OpenTelemetry, Datadog). If you don't have one, it adds a small propagation layer. It ends with a report of any hop that still drops the header, and it only forwards `baggage` to internal services, never to third-party APIs. [Install the mirrord skills](../using-mirrord-with-ai/ai-skills-plugin.md), then ask your agent to *"propagate the mirrord session header across my services."*
+**Let your AI agent set this up.** The [`mirrord-header-propagation`](https://github.com/metalbear-co/skills/tree/main/skills/mirrord-header-propagation) skill finds every HTTP, gRPC, and queue flow in your services and enables `baggage` propagation in the tracing library you already use (OpenTelemetry, Datadog). If you don't have one, it adds a small propagation layer. It ends with a report of any hop that still drops the header, and it only forwards `baggage` to internal services, never to third-party APIs. [Install the mirrord skills](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/ai-skills-plugin), then ask your agent to *"propagate the mirrord session header across my services."*
 
 To set it up by hand, follow the steps below.
 {% endhint %}
@@ -291,7 +291,7 @@ ctx := metadata.NewOutgoingContext(c, md)
 
 If you (or your observability library) don't propagate the header, downstream services won't know which preview environment the request belongs to, and traffic may not reach the correct preview pods.
 
-For per-language OpenTelemetry setup, custom headers and troubleshooting, see [Header Propagation](../sharing-the-cluster/header-propagation.md).
+For per-language OpenTelemetry setup, custom headers and troubleshooting, see [Header Propagation](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation).
 
 ## Registry Authentication
 
@@ -328,7 +328,7 @@ From CLI 3.233.0, a repeat run with the same key and target replaces the existin
 
 - **TTL:** Set `ttl_mins` comfortably longer than your typical review session. The TTL is a leak guard, not the primary cleanup — the PR-close job is. Each push replaces the preview (see **New pushes** above), which also resets the TTL, but a preview on an untouched PR expires quietly once the TTL elapses; re-run the workflow to bring it back. If you want the preview to live exactly as long as the PR, set `"ttl_mins": "infinite"` and rely on the PR-close job for cleanup — just be aware there's no leak guard if that job ever fails to run.
 
-- **Idle previews:** Tests work against an [idle](preview-environments.md#auto-scaling-idle-mode) preview, but its first requests wait until its pods start. To skip that wait, run `mirrord preview wake` before the tests. It starts the pods and returns when they're ready. See [Waking Idle Previews](preview-environments.md#waking-idle-previews).
+- **Idle previews:** Tests work against an [idle](https://metalbear.com/mirrord/docs/use-cases/preview-environments#auto-scaling-idle-mode) preview, but its first requests wait until its pods start. To skip that wait, run `mirrord preview wake` before the tests. It starts the pods and returns when they're ready. See [Waking Idle Previews](https://metalbear.com/mirrord/docs/use-cases/preview-environments#waking-idle-previews).
   ```bash
   mirrord preview wake -k "pr-${{ github.event.pull_request.number }}"
   ```
@@ -338,7 +338,7 @@ From CLI 3.233.0, a repeat run with the same key and target replaces the existin
   mirrord preview stop -k "pr-${{ github.event.pull_request.number }}" || true
   ```
 
-- **Multiple services:** Use the same key for all preview pods in a PR so they form one logical environment. With a [`mirrord-up.yaml`](../using-mirrord/multiple-concurrent-sessions.md) that defines them, `mirrord preview up` starts all of them in one step, with one `--image` per service you built. Run `mirrord preview down` when the PR closes. See [Previewing Several Services](preview-environments.md#previewing-several-services).
+- **Multiple services:** Use the same key for all preview pods in a PR so they form one logical environment. With a [`mirrord-up.yaml`](https://metalbear.com/mirrord/docs/using-mirrord/multiple-concurrent-sessions) that defines them, `mirrord preview up` starts all of them in one step, with one `--image` per service you built. Run `mirrord preview down` when the PR closes. See [Previewing Several Services](https://metalbear.com/mirrord/docs/use-cases/preview-environments#previewing-several-services).
   ```bash
   mirrord preview up \
     --image user-auth-service=ghcr.io/org/user-auth-service:preview-pr-123-abc1234 \
@@ -358,6 +358,6 @@ From CLI 3.233.0, a repeat run with the same key and target replaces the existin
 | ``... `targets` named ... on this cluster, the multi-cluster primary ...`` when the preview is created | From Operator `3.248.0`, the multi-cluster Primary checks that the CI identity may start a mirrord session on the target there. Bind `mirrord-operator-ci` to the identity with a RoleBinding in the target's namespace on the Primary, which has to exist there to hold it. |
 | `` could not ask the cluster whether ... may use target ... `` | The multi-cluster Primary got no answer to its check of the identity's `targets` access. Run the job again. When it keeps failing, read the Operator's log on the Primary for the cause. |
 | The preview fails or times out and the reason is in the application, not mirrord | `preview start` prints the last output from the preview pods alongside the error, which usually names the cause — a missing config file, a failed connection, a stack trace. If the job's log has scrolled away, `mirrord preview logs --key <key>` prints the same output for as long as the failed session is retained. If `preview start` prints no pod output and `preview logs` fails with `` ... may not get `pods/log` in namespace ... ``, the CI identity needs `get` on `pods/log` on the cluster the message names (the Primary, or a workload cluster), see step 1 of [Cluster Access for CI](#cluster-access-for-ci). |
-| Preview pod never shows `Ready` | Intentional — mirrord inserts a readiness gate that never passes, so the target's Service doesn't route unfiltered traffic to the preview pod. See [Readiness](preview-environments.md#readiness). Use `mirrord preview status` to check the session's actual state. |
-| Preview worked, then disappeared before the PR closed | Two causes look the same from the outside. Either the session's TTL elapsed, or the session failed and the Operator deleted it after `operator.preview.cleanupAfterMins`. While the failed session is still retained, `mirrord preview status --failed` lists it with its failure message. A common one is `no live mirrord-agent`: the target lost all its pods, for example when a spot node was reclaimed, and no replacement was ready within `noPodTargetsSessionTimeoutMillis`; see [What happens to an active session](../managing-mirrord/node-upgrades.md#what-happens-to-an-active-session). If no failed session shows up, the TTL is the cause: re-run the workflow to recreate the preview, and consider a longer `ttl_mins`. |
+| Preview pod never shows `Ready` | Intentional — mirrord inserts a readiness gate that never passes, so the target's Service doesn't route unfiltered traffic to the preview pod. See [Readiness](https://metalbear.com/mirrord/docs/use-cases/preview-environments#readiness). Use `mirrord preview status` to check the session's actual state. |
+| Preview worked, then disappeared before the PR closed | Two causes look the same from the outside. Either the session's TTL elapsed, or the session failed and the Operator deleted it after `operator.preview.cleanupAfterMins`. While the failed session is still retained, `mirrord preview status --failed` lists it with its failure message. A common one is `no live mirrord-agent`: the target lost all its pods, for example when a spot node was reclaimed, and no replacement was ready within `noPodTargetsSessionTimeoutMillis`; see [What happens to an active session](https://metalbear.com/mirrord/docs/managing-mirrord/node-upgrades#what-happens-to-an-active-session). If no failed session shows up, the TTL is the cause: re-run the workflow to recreate the preview, and consider a longer `ttl_mins`. |
 | Requests with the header still hit the regular deployment | The header value must match the running session's key exactly — check `mirrord preview status` and make sure the config's `header_filter` uses the `{{ key }}` template rather than a hardcoded key. For requests made by backends (not the browser), confirm the header is [propagated](#header-propagation-for-backend-testing). The [`mirrord-header-propagation`](https://github.com/metalbear-co/skills/tree/main/skills/mirrord-header-propagation) skill reports which hops drop it. |

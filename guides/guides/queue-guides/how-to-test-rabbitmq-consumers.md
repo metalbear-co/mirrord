@@ -490,7 +490,7 @@ Do not stop a session while your local consumer has unread messages that you nee
 
 When the first session starts, the operator creates two temporary queues: one for the deployed consumer and one for your local consumer. It patches the target workload so that `QUEUE_NAME` holds the name of the deployed consumer's temporary queue. Your local consumer gets the name of its own temporary queue. The operator then reads the original queue and sends each message to the temporary queue whose filter matches. Messages that match no filter go to the deployed consumer's temporary queue. Each new session adds one more temporary queue and one more filter.
 
-![Two RabbitMQ splitting sessions on the orders queue](../../.gitbook/assets/rabbitmq-tutorial.svg)
+![Two RabbitMQ splitting sessions on the orders queue](../.gitbook/assets/rabbitmq-tutorial.svg)
 
 ## Behavior and tradeoffs
 
@@ -514,7 +514,7 @@ To use queue splitting with a real consumer, change these items:
 4. **Exchanges.** If your consumer reads an exchange name from the environment, add `appConfig.exchange`. The operator then gives your local consumer a dummy exchange name, so it does not publish to or bind against the real exchange.
 5. **Broker connection.** In the `MirrordPropertyList`, set `host` or `url`, and the `username` and `password`. For TLS, set `scheme: amqps` and the certificate properties. For a vhost other than `/`, set `vhost`.
 6. **Shared credentials.** To use one `MirrordPropertyList` in many namespaces, put it in the operator's namespace. A list with the same name in the target's namespace takes priority.
-7. **Session key in the messages.** Make your producers send `mirrord-session=<key>` in a header. The W3C `baggage` header from your tracing library is a good choice. See [Header propagation](../../sharing-the-cluster/header-propagation.md).
+7. **Session key in the messages.** Make your producers send `mirrord-session=<key>` in a header. The W3C `baggage` header from your tracing library is a good choice. See [Header propagation](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation).
 
 The consumer code does not change. It reads the same environment variable, connects to the same broker, and consumes the same way.
 
@@ -591,8 +591,8 @@ Yes. Start the session with `mirrord up --key alice --mode mirror`, or set `defa
 
 ## See also
 
-- [RabbitMQ queue splitting reference](../../sharing-the-cluster/queue-splitting/rabbitmq.md)
-- [Queue splitting overview](../../sharing-the-cluster/queue-splitting.md)
-- [Setting a filter for a mirrord run](../../sharing-the-cluster/queue-splitting.md#setting-a-filter-for-a-mirrord-run)
-- [Migrating to MirrordSplitConfig](../../sharing-the-cluster/queue-splitting/migrating-to-mirrordsplitconfig.md)
-- [Header propagation](../../sharing-the-cluster/header-propagation.md)
+- [RabbitMQ queue splitting reference](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/rabbitmq)
+- [Queue splitting overview](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting)
+- [Setting a filter for a mirrord run](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting#setting-a-filter-for-a-mirrord-run)
+- [Migrating to MirrordSplitConfig](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/more/migrating-to-mirrordsplitconfig)
+- [Header propagation](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation)

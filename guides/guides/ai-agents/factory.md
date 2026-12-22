@@ -21,17 +21,17 @@ The Droid reads the instructions in `AGENTS.md`, picks a session key, and starts
 ![How a Factory Droid runs a change against staging with mirrord](../.gitbook/assets/factory-droid-flow.svg)
 
 {% hint style="info" %}
-This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
+This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes).
 {% endhint %}
 
 ## Prerequisites
 
 - The mirrord Operator in the staging cluster. The Operator lets many Droid sessions use the same target at the same time, each with its own session key. It also controls access with Kubernetes RBAC, and it gives queue splitting, DB branching, and CI API keys for machine sessions.
-- A staging service with an HTTP endpoint that the Droid can reach, for example through an ingress. The ingress must forward the [OpenTelemetry `baggage`](https://opentelemetry.io/docs/concepts/signals/baggage/) header to the service. If the requests come through other services, those services must [propagate the header](../sharing-the-cluster/header-propagation.md).
+- A staging service with an HTTP endpoint that the Droid can reach, for example through an ingress. The ingress must forward the [OpenTelemetry `baggage`](https://opentelemetry.io/docs/concepts/signals/baggage/) header to the service. If the requests come through other services, those services must [propagate the header](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation).
 - The source code of the service in the repository that the Droid works on.
 - A Linux or macOS machine with glibc for the Droid. The mirrord Linux binary does not work on Alpine or other musl images.
 
-For Factory cloud computers and CI, you also need the Enterprise plan or the 7-day trial. These Droids use a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md). You also need `kubectl` access to the cluster as a cluster admin, to make the identity in [Give cloud and CI Droids access to staging](#give-cloud-and-ci-droids-access-to-staging). The Droid machines need network access to the Kubernetes API server of the staging cluster.
+For Factory cloud computers and CI, you also need the Enterprise plan or the 7-day trial. These Droids use a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](https://metalbear.com/mirrord/docs/getting-started/quick-start/install-the-operator). You also need `kubectl` access to the cluster as a cluster admin, to make the identity in [Give cloud and CI Droids access to staging](#give-cloud-and-ci-droids-access-to-staging). The Droid machines need network access to the Kubernetes API server of the staging cluster.
 
 ## Add the mirrord files to the repository
 
@@ -56,7 +56,7 @@ services:
 Then add this section to `AGENTS.md` at the root of the repository. Droids read `AGENTS.md` from the current directory up to the git root, and also accept `CLAUDE.md` ([AGENTS.md](https://docs.factory.com/docs/harness/agents-md)).
 
 {% hint style="warning" %}
-If the tests change or delete data that other people need, give each session its own copy of the database with [DB branching](../sharing-the-cluster/db-branching.md). Tests that only add and read their own data can use the shared database.
+If the tests change or delete data that other people need, give each session its own copy of the database with [DB branching](https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching). Tests that only add and read their own data can use the shared database.
 {% endhint %}
 
 ```markdown
@@ -90,7 +90,7 @@ The Droid runs each command in a new shell. A background process stays alive acr
 
 A Droid on a laptop uses the kubeconfig and the mirrord license of the developer.
 
-1. Install the mirrord CLI. See [Install mirrord](../getting-started/install-mirrord.md).
+1. Install the mirrord CLI. See [Install mirrord](https://metalbear.com/mirrord/docs/getting-started/quick-start/install-mirrord).
 2. Install the Droid CLI with `curl -fsSL https://app.factory.ai/cli | sh`. The binary goes to `~/.local/bin`.
 3. Start `droid` in the repository and give it a task.
 
@@ -304,20 +304,20 @@ To pin the Droid CLI version, install it with `npm install -g droid@<version>`. 
 
 ## Use the mirrord MCP server (optional)
 
-The [mirrord MCP server](./mcp-server.md) gives the Droid the mirrord skills for your installed mirrord version and a `validate_config` tool. The Droid works without it, because the `AGENTS.md` section has all the commands. To add the server, run this command where the Droid runs:
+The [mirrord MCP server](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/mcp-server) gives the Droid the mirrord skills for your installed mirrord version and a `validate_config` tool. The Droid works without it, because the `AGENTS.md` section has all the commands. To add the server, run this command where the Droid runs:
 
 ```bash
 droid mcp add mirrord "mirrord mcp"
 ```
 
-To install the skills as files, see [Agent Skills for mirrord](./ai-skills-plugin.md). Droid loads skills from `.factory/skills/` and `.agents/skills/` in the repository, and from `~/.factory/skills/` ([Skills](https://docs.factory.com/docs/harness/skills)). To make the `AGENTS.md` section for many services at once, use the [meta-prompt](./the-meta-prompt.md).
+To install the skills as files, see [Agent Skills for mirrord](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/ai-skills-plugin). Droid loads skills from `.factory/skills/` and `.agents/skills/` in the repository, and from `~/.factory/skills/` ([Skills](https://docs.factory.com/docs/harness/skills)). To make the `AGENTS.md` section for many services at once, use the [meta-prompt](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/the-meta-prompt).
 
 ## Behavior and limits
 
 - **Each Droid session needs its own key.** Sessions with different keys can target the same service at the same time. Sessions with the same key get each other's requests.
 - **The session ends with mirrord.** The session ends when the Droid stops `mirrord up`, or when the instance or the CI job stops.
 - **Nothing is deployed.** The staging target continues to serve all requests without the session key.
-- **Queues and databases need their own setup.** `mirrord up` splits queues with the session key when the Operator has [queue splitting](../sharing-the-cluster/queue-splitting.md) for the target. For databases, use [DB branching](../sharing-the-cluster/db-branching.md).
+- **Queues and databases need their own setup.** `mirrord up` splits queues with the session key when the Operator has [queue splitting](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting) for the target. For databases, use [DB branching](https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching).
 - **Laptop sessions use the seat of the developer.** When `MIRRORD_CI_API_KEY` is set, `mirrord up` starts machine sessions, which do not take up seats.
 
 ## Troubleshooting
@@ -335,7 +335,7 @@ To install the skills as files, see [Agent Skills for mirrord](./ai-skills-plugi
 | `droid exec` passes, but the report says that the test failed. | `droid exec` exits with 0 when the Droid finishes. Check the first line of `droid-report.md` in a later step. |
 | `droid exec` stops with a permission error. | The autonomy level is too low for mirrord. Use `--auto medium`. |
 
-For mirrord logs, see [Collecting logs](../troubleshooting/collecting-logs.md).
+For mirrord logs, see [Collecting logs](https://metalbear.com/mirrord/docs/faq/troubleshooting/collecting-logs).
 
 ## FAQ
 
@@ -365,9 +365,9 @@ The Droid machine needs to reach the Kubernetes API server and the staging endpo
 
 ## See also
 
-- [Using mirrord with Cloud Agents](./cloud-agents.md)
-- [Test Claude Code Changes Against Staging](./claude-code.md)
-- [Configure AI Agents to Use mirrord](./the-meta-prompt.md)
-- [Multiple Concurrent Sessions (`mirrord up`)](../using-mirrord/multiple-concurrent-sessions.md)
-- [CI/CD Integration](../use-cases/mirrord-for-ci.md)
-- [Filtering Incoming Traffic](../using-mirrord/incoming-traffic/filter-incoming-traffic.md)
+- [Using mirrord with Cloud Agents](cloud-agents.md)
+- [Test Claude Code Changes Against Staging](claude-code.md)
+- [Configure AI Agents to Use mirrord](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/the-meta-prompt)
+- [Multiple Concurrent Sessions (`mirrord up`)](https://metalbear.com/mirrord/docs/using-mirrord/multiple-concurrent-sessions)
+- [CI/CD Integration](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci)
+- [Filtering Incoming Traffic](https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic)

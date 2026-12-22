@@ -80,7 +80,7 @@ helm repo add metalbear https://metalbear-co.github.io/charts
 helm install -f values.yaml mirrord-operator metalbear/mirrord-operator
 ```
 
-For the operator license and the cloud API key, follow the [operator installation guide](../../getting-started/install-the-operator.md).
+For the operator license and the cloud API key, follow the [operator installation guide](https://metalbear.com/mirrord/docs/getting-started/quick-start/install-the-operator).
 
 If the operator is already installed, upgrade it and keep your other values:
 
@@ -496,7 +496,7 @@ Redis does not keep messages, so there are no buffered messages to move. A messa
 
 When the first session starts, the operator creates a temporary main channel for the deployed workload. It replaces the pods of the workload with pods whose channel environment variable is that channel. The operator then subscribes to the original channel with the same command as the application (`SUBSCRIBE`, `PSUBSCRIBE`, or `SSUBSCRIBE`). For each message, the operator checks the session filters. A message that matches a filter goes to the temporary channel of that session. All other messages go to the main channel. Redis creates channels when a message is published, so there are no Redis objects to delete after the sessions end.
 
-![Redis Pub/Sub splitting with two sessions](../../.gitbook/assets/redis-pubsub-tutorial.svg)
+![Redis Pub/Sub splitting with two sessions](../.gitbook/assets/redis-pubsub-tutorial.svg)
 
 ## Behavior and tradeoffs
 
@@ -520,7 +520,7 @@ To use queue splitting on a real service, change these items. The consumer code 
    * `channelPattern` for a glob pattern (`PSUBSCRIBE`).
    * `shardChannel` for a sharded channel (`SSUBSCRIBE`). This needs operator `3.234.0` or later.
 
-   Each one takes an `env` reference, or another source such as a mounted config file. See the [reference page](../../sharing-the-cluster/queue-splitting/redis-pubsub.md).
+   Each one takes an `env` reference, or another source such as a mounted config file. See the [reference page](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/redis-pubsub).
 3. **Redis connection.** Put your connection in the `MirrordPropertyList`. Use `url`, or use `host` with `port`, `password`, `tls`, and `db`. To share one property list between namespaces, create it in the operator namespace (operator `3.191.0` or later).
 4. **Session key in the payload.** Make your producers put `mirrord-session=<key>` in a string field of the JSON payload, for example `baggage`.
 5. **Custom filter.** To use your own filter instead of the session key, set `feature.split_queues` in the `config_patch` of the service. A `config_patch` that sets `split_queues` replaces all the queue splits that `mirrord up` makes for that service. This example uses `jq_filter` on a nested field:
@@ -593,11 +593,11 @@ Yes. Use `channelPattern` in the `MirrordSplitConfig` for `PSUBSCRIBE`, and `sha
 
 ### Does this work with Redis Streams or BullMQ?
 
-This page is about Redis Pub/Sub only. For BullMQ, see the [BullMQ queue splitting page](../../sharing-the-cluster/queue-splitting/bullmq.md).
+This page is about Redis Pub/Sub only. For BullMQ, see the [BullMQ queue splitting page](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/bullmq).
 
 ## See also
 
-* [Redis Pub/Sub queue splitting reference](../../sharing-the-cluster/queue-splitting/redis-pubsub.md)
-* [Queue splitting overview](../../sharing-the-cluster/queue-splitting.md)
-* [Setting a filter for a mirrord run](../../sharing-the-cluster/queue-splitting.md#setting-a-filter-for-a-mirrord-run)
-* [Migrating to MirrordSplitConfig](../../sharing-the-cluster/queue-splitting/migrating-to-mirrordsplitconfig.md)
+* [Redis Pub/Sub queue splitting reference](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/redis-pubsub)
+* [Queue splitting overview](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting)
+* [Setting a filter for a mirrord run](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting#setting-a-filter-for-a-mirrord-run)
+* [Migrating to MirrordSplitConfig](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/more/migrating-to-mirrordsplitconfig)

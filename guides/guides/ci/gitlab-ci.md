@@ -14,7 +14,7 @@ This guide shows how to connect GitLab CI/CD pipelines to a shared staging clust
 1. **Merge request tests against staging.** The pipeline starts the changed service in the CI job with `mirrord ci start`. The tests then send requests to the real staging service. mirrord sends only the requests that come from the tests to the CI job.
 2. **A preview environment for each merge request.** The pipeline builds an image and starts a preview pod with `mirrord preview start`. Then it writes the key and header in a merge request comment. When you merge or close the merge request, GitLab stops the preview.
 
-![Without mirrord, each merge request spins up its own copy of the stack. With mirrord, merge requests test against the shared staging cluster, and each gets one thin preview pod.](../../.gitbook/assets/ci-gitlab-why.svg)
+![Without mirrord, each merge request spins up its own copy of the stack. With mirrord, merge requests test against the shared staging cluster, and each gets one thin preview pod.](../.gitbook/assets/ci-gitlab-why.svg)
 
 {% hint style="info" %}
 The setup in this guide needs the mirrord operator. Preview environments need the **Enterprise** plan.
@@ -24,11 +24,11 @@ The setup in this guide needs the mirrord operator. Preview environments need th
 
 In flow 1, `mirrord ci start` starts the service in the runner. It connects the service to the same service in staging, which mirrord calls the target. The tests send requests to the staging service with a header that holds the session key. mirrord compares the header with the filter of each session. It sends the requests that match to the runner. All other requests continue to the staging pods.
 
-![GitLab CI flow 1: the tests send requests with the header, and mirrord sends them to the service on the runner](../../.gitbook/assets/ci-gitlab-flow-1.svg)
+![GitLab CI flow 1: the tests send requests with the header, and mirrord sends them to the service on the runner](../.gitbook/assets/ci-gitlab-flow-1.svg)
 
 In flow 2, `mirrord preview start` makes a preview pod in the cluster from the pod spec of the target and the new image. The pod stays after the job ends, until the stop job or the TTL removes it.
 
-![GitLab CI flow 2: the pipeline starts a preview pod for each merge request, and the stop job removes it](../../.gitbook/assets/ci-gitlab-flow-2.svg)
+![GitLab CI flow 2: the pipeline starts a preview pod for each merge request, and the stop job removes it](../.gitbook/assets/ci-gitlab-flow-2.svg)
 
 ## Prerequisites
 
@@ -36,12 +36,12 @@ In flow 2, `mirrord preview start` makes a preview pod in the cluster from the p
 - A GitLab runner that can reach the Kubernetes API server of the staging cluster.
 - A Linux runner image on `x86_64` or `aarch64` with glibc and `curl`. The mirrord install script needs `curl`. The mirrord binary needs glibc, so it does not run on Alpine (musl) images, also not with `gcompat`. Use a Debian or Ubuntu image, as the examples do.
 - The Maintainer role in the GitLab project, to add CI/CD variables and access tokens.
-- For flow 2: `operator.previewEnv: true` in the Helm values. This is the default. See [Preview Environments](../preview-environments.md#prerequisites).
+- For flow 2: `operator.previewEnv: true` in the Helm values. This is the default. See [Preview Environments](https://metalbear.com/mirrord/docs/use-cases/preview-environments#prerequisites).
 - For flow 2: a runner that can run [Docker-in-Docker with TLS](https://docs.gitlab.com/ci/docker/docker_in_docker/).
 
 ## Cluster access
 
-The CI job needs a kubeconfig. The operator Helm chart includes the `mirrord-operator-ci` ClusterRole for machine sessions such as `mirrord ci` and `mirrord preview`. See [Security](../../managing-mirrord/security.md).
+The CI job needs a kubeconfig. The operator Helm chart includes the `mirrord-operator-ci` ClusterRole for machine sessions such as `mirrord ci` and `mirrord preview`. See [Security](https://metalbear.com/mirrord/docs/managing-mirrord/security).
 
 ### 1. Create a ServiceAccount and a token
 
@@ -161,7 +161,7 @@ GitLab can mask only single-line values, so it cannot mask the kubeconfig. Do no
 
 ### 4. Store the CI API key
 
-On the Enterprise plan, `mirrord ci` commands need a CI API key. On the Free and Team plans, skip this step. See [Using mirrord for CI on the Enterprise tier](../mirrord-for-ci.md#using-mirrord-for-ci-on-the-enterprise-tier).
+On the Enterprise plan, `mirrord ci` commands need a CI API key. On the Free and Team plans, skip this step. See [Using mirrord for CI on the Enterprise tier](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci#using-mirrord-for-ci-on-the-enterprise-tier).
 
 1. In a terminal on a machine with access to the cluster, run `mirrord ci api-key`. Outside a terminal, run `MIRRORD_PROGRESS_MODE=simple mirrord ci api-key`, or the command prints nothing and the key is lost.
 2. In **Settings > CI/CD > Variables**, add a variable with the key `MIRRORD_CI_API_KEY`.
@@ -321,7 +321,7 @@ The same check with `curl`:
 curl -H "baggage: mirrord-session=$MIRRORD_KEY" "$STAGING_URL/orders"
 ```
 
-If the tests call a different service first, and that service calls `orders`, each service must forward the `baggage` header. See [Header Propagation](../../sharing-the-cluster/header-propagation.md).
+If the tests call a different service first, and that service calls `orders`, each service must forward the `baggage` header. See [Header Propagation](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation).
 
 ## Flow 2: A preview environment for each merge request
 
@@ -357,7 +357,7 @@ Commit this file as `.mirrord/preview.json`:
 }
 ```
 
-`idle.sleep_after_secs` scales the preview pod to zero after 10 minutes without requests, and the next request with the header starts it again. Do not set `idle.start_idle`, because then `mirrord preview start` returns before the pod runs, and a bad image does not fail the job. See [Auto Scaling Idle Mode](../preview-environments.md#auto-scaling-idle-mode). The TTL is a guard against preview pods that nobody stops.
+`idle.sleep_after_secs` scales the preview pod to zero after 10 minutes without requests, and the next request with the header starts it again. Do not set `idle.start_idle`, because then `mirrord preview start` returns before the pod runs, and a bad image does not fail the job. See [Auto Scaling Idle Mode](https://metalbear.com/mirrord/docs/use-cases/preview-environments#auto-scaling-idle-mode). The TTL is a guard against preview pods that nobody stops.
 
 ### The merge request comment token
 
@@ -502,7 +502,7 @@ These are the GitLab rules that this pipeline uses:
 
 - **Concurrent sessions.** Without the operator, only one CI session at a time can steal from a target with a filter. With the operator, many pipelines can use the same target at the same time.
 - **Readiness.** A preview pod never shows `Ready`, so the Service does not send unfiltered traffic to it. This does not apply to a Service with `publishNotReadyAddresses: true`. Use `mirrord preview status -n staging` to see the real state.
-- **Several services.** For more than one service in a merge request, use `mirrord preview up` and `mirrord preview down` with `-k "$BRANCH_KEY"`. Without `-k`, they make the key from the Git branch, and a GitLab job checks out a detached HEAD. See [Previewing Several Services](../preview-environments.md#previewing-several-services).
+- **Several services.** For more than one service in a merge request, use `mirrord preview up` and `mirrord preview down` with `-k "$BRANCH_KEY"`. Without `-k`, they make the key from the Git branch, and a GitLab job checks out a detached HEAD. See [Previewing Several Services](https://metalbear.com/mirrord/docs/use-cases/preview-environments#previewing-several-services).
 
 ## Troubleshooting
 
@@ -514,7 +514,7 @@ These are the GitLab rules that this pipeline uses:
 | `forbidden` errors for operator resources or the target | The ServiceAccount is not bound to `mirrord-operator-ci`, or it does not have the `gitlab-ci-target` Role. Check the ClusterRoleBinding and the RoleBinding in the target namespace. |
 | The tests get answers from staging, not from the service in the runner | The header value is not the session key. Make sure the tests send `mirrord-session=$MIRRORD_KEY` and the filter uses `{{ key }}`. If the request passes through other services first, make sure they forward `baggage`. |
 
-For other errors, open the `mirrord-logs/` artifact of the job, and see [Common Issues](../../troubleshooting/common-issues.md).
+For other errors, open the `mirrord-logs/` artifact of the job, and see [Common Issues](https://metalbear.com/mirrord/docs/faq/troubleshooting/common-issues).
 
 ## Frequently asked questions
 
@@ -524,7 +524,7 @@ Yes, for flow 1. Without the operator, the CLI creates the agent Job itself, so 
 
 ### Do GitLab CI jobs that use mirrord take user seats?
 
-No. The operator counts CI sessions and previews as machine sessions. `mirrord preview start` uses the kubeconfig identity, not the key. See [Using mirrord for CI on the Enterprise tier](../mirrord-for-ci.md#using-mirrord-for-ci-on-the-enterprise-tier).
+No. The operator counts CI sessions and previews as machine sessions. `mirrord preview start` uses the kubeconfig identity, not the key. See [Using mirrord for CI on the Enterprise tier](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci#using-mirrord-for-ci-on-the-enterprise-tier).
 
 ### How do I stop a mirrord preview environment when a GitLab merge request is merged?
 
@@ -544,9 +544,9 @@ Yes. The runner needs network access to the Kubernetes API server and the kubeco
 
 ## See also
 
-- [mirrord for CI](../mirrord-for-ci.md)
-- [Preview Environments](../preview-environments.md)
-- [Preview Environments in CI](../preview-environments-in-ci.md)
-- [Security](../../managing-mirrord/security.md)
-- [Filtering Incoming Traffic](../../using-mirrord/incoming-traffic/filter-incoming-traffic.md)
-- [Header Propagation](../../sharing-the-cluster/header-propagation.md)
+- [mirrord for CI](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci)
+- [Preview Environments](https://metalbear.com/mirrord/docs/use-cases/preview-environments)
+- [Preview Environments in CI](preview-environments-in-ci.md)
+- [Security](https://metalbear.com/mirrord/docs/managing-mirrord/security)
+- [Filtering Incoming Traffic](https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic)
+- [Header Propagation](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation)
