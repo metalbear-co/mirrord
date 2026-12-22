@@ -144,7 +144,7 @@ It needs:
 
 A Primary that is not the Default cluster needs no Kafka values for a session. A Primary that is also the Default cluster runs the broker, so it needs the Default cluster's values above. When the Default cluster's operator can't run Kafka branching, the Primary refuses the session before it starts, with an error such as `the mirrord operator in cluster <default> does not support Kafka branching: ...` that says what to change.
 
-A workload cluster with a [`split_queues` policy](../sharing-the-cluster/policies.md) that sets `requireFilter` refuses a Kafka branch session when its target has Kafka queues in a `MirrordSplitConfig` there, though the session doesn't touch that cluster's Kafka.
+A workload cluster other than the Default runs none of the session's Kafka queues, so its [`split_queues` policy](../sharing-the-cluster/policies.md) doesn't ask the session to split Kafka there, `requireFilter` included. An operator older than `3.249.0` on such a cluster still asks, and refuses the session when its target has Kafka queues in a `MirrordSplitConfig` there. Upgrade that cluster's operator, or remove `requireFilter` from its policy.
 
 A session that copies its target can't use Kafka branching in multi-cluster mode. A session runs in a copy when it sets `copy_target` (`mirrord up` sets it for a `replace` service), when its target is a Job or CronJob, or when it splits a queue that the Primary can split only on a copy. The CLI refuses it before the session starts and names the cause. Turn off `copy_target`, drop the queue split, or, for a Job or CronJob target, run the session without `feature.kafka_branch`.
 
