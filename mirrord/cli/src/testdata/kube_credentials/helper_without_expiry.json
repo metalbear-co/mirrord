@@ -1,0 +1,7 @@
+{
+  "apiVersion": "client.authentication.k8s.io/v1",
+  "kind": "ExecCredential",
+  "status": {
+    "token": "helper-token"
+  }
+}

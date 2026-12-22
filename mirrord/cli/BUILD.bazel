@@ -130,6 +130,9 @@ crate.binary(
 # Tests the crate as `:cli` builds it, which reads the layer and the UI from its runfiles, so that a
 # change to either doesn't compile the tests again.
 crate.unit_tests(
+    # The fake credential helpers and the files `kube_credentials`'s tests read.
+    compile_data = glob(["src/testdata/**"]),
+    data = glob(["src/testdata/**"]),
     # A few tests wait for several seconds each, so they run four at a time to fit in a `small`
     # test's timeout.
     test_threads = 4,

@@ -60,7 +60,7 @@ pub struct CredentialStore {
 
 /// Information about user gathered from the local system to be shared with the operator
 /// for better status reporting.
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct UserIdentity {
     /// User's name
     pub name: String,
@@ -69,11 +69,14 @@ pub struct UserIdentity {
 }
 
 impl UserIdentity {
+    /// Reads the identity once per process. Every kube client config carries it, and on a
+    /// domain-joined Windows machine the display name is a directory lookup.
     pub fn load() -> Self {
-        Self {
+        static IDENTITY: LazyLock<UserIdentity> = LazyLock::new(|| UserIdentity {
             name: whoami::realname().unwrap_or_else(|_| "unknown".to_owned()),
             hostname: whoami::hostname().unwrap_or_else(|_| "unknown".to_owned()),
-        }
+        });
+        IDENTITY.clone()
     }
 }
 

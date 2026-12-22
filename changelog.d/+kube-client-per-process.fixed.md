@@ -1,0 +1,1 @@
+mirrord runs the kubeconfig's credential helper, such as `kubelogin`, once per process instead of up to six times, and `mirrord up` runs it first in your terminal. A login prompt from the internal proxy now shows while it starts, instead of after.
