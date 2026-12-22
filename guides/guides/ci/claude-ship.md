@@ -23,20 +23,20 @@ For example, a pull request changes `orders` to read a new field from the respon
 A GitHub Actions workflow starts the services under test with `mirrord up`, sends a test request through staging, and checks that the services on the runner handled it. A ruleset makes the check required, and a `CLAUDE.md` section tells Code Review and PR Steward what the check does. The workflow needs only a kubeconfig, a mirrord CI API key, the mirrord CLI, and your build tools, so the same steps work in other CI systems.
 
 {% hint style="info" %}
-This guide targets services in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
+This guide targets services in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes).
 {% endhint %}
 
 ## What you need
 
 - A Claude Team or Enterprise organization with Claude Ship on the repository. See [Set up Claude Ship](https://code.claude.com/docs/en/claude-ship#set-up-claude-ship). Start PR Steward on **Manual** (`@claude steward`), and set a spend limit for it: each fix that PR Steward pushes starts the check again.
-- The mirrord Operator in the staging cluster, on the Enterprise plan or the 7-day trial. The check needs a CI API key, and both have CI API keys. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md).
+- The mirrord Operator in the staging cluster, on the Enterprise plan or the 7-day trial. The check needs a CI API key, and both have CI API keys. To install the Operator, see [Install the Operator](https://metalbear.com/mirrord/docs/getting-started/quick-start/install-the-operator).
 - A Kubernetes API server that the CI runners can reach. If your API server is private, use self-hosted runners in the cluster network, or allow the addresses of the GitHub-hosted runners. The test reaches the services through a port forward, so the services need no public endpoint.
 
 The examples on this page test two services of a small shop: `orders`, which serves HTTP, and `shipping`, which consumes the Kafka topic `orders`. `stock`, Postgres, and Kafka run as deployed. The examples use the namespace `staging`. Change the names, the namespace, and the commands for your services. For a complete repository with the check in place, see [metalbear-co/claude-ship-demo](https://github.com/metalbear-co/claude-ship-demo). It uses the namespace `shop`.
 
 ## 1. Give the workflow access to staging
 
-1. Make a service account for the workflow, bind it to the `mirrord-operator-ci` ClusterRole, and store a kubeconfig for it, base64-encoded, as the repository secret `KUBECONFIG_DATA`. See [Cluster Access for CI](../use-cases/preview-environments-in-ci.md#cluster-access-for-ci).
+1. Make a service account for the workflow, bind it to the `mirrord-operator-ci` ClusterRole, and store a kubeconfig for it, base64-encoded, as the repository secret `KUBECONFIG_DATA`. See [Cluster Access for CI](preview-environments-in-ci.md#cluster-access-for-ci).
 
 2. Let the service account find the targets and forward a port to the service that the test calls. Change the subject `mirrord-ci` to the name of the service account from the previous step:
 
@@ -84,7 +84,7 @@ The examples on this page test two services of a small shop: `orders`, which ser
 
 The check can only see what your services pass on and print. Make these changes once:
 
-- **Forward the `baggage` header.** Each service must copy the `baggage` header of an incoming request to its HTTP calls and to the queue messages that it sends. Otherwise the session key does not reach the next service: in the shop, the Kafka message of an order never reaches the `shipping` on the runner. See [Header propagation](../sharing-the-cluster/header-propagation.md). The [`mirrord-header-propagation`](https://github.com/metalbear-co/skills/tree/main/skills/mirrord-header-propagation) skill sets this up across your services.
+- **Forward the `baggage` header.** Each service must copy the `baggage` header of an incoming request to its HTTP calls and to the queue messages that it sends. Otherwise the session key does not reach the next service: in the shop, the Kafka message of an order never reaches the `shipping` on the runner. See [Header propagation](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation). The [`mirrord-header-propagation`](https://github.com/metalbear-co/skills/tree/main/skills/mirrord-header-propagation) skill sets this up across your services.
 - **Print a line when the service is ready.** The workflow waits for it before it runs the test.
 - **Log one line for each request or message that the service handles, with the `baggage` value.** The deployed services also pass the test, so the workflow reads these lines to confirm that the services on the runner did the work.
 
@@ -96,7 +96,7 @@ The check can only see what your services pass on and print. Make these changes 
 | `shipping` | `shipping consumes orders as group shipping` | `shipped order 12 (baggage=mirrord-session=<key>)` |
 
 Print lines like these from your services, and change the patterns in the workflow to match them.
-- **Split the queues that a service consumes.** Turn on [queue splitting](../sharing-the-cluster/queue-splitting.md) in the Operator, and add a split config for the consumer. Then the consumer on the runner gets only the messages with the run's key. For Kafka, see [Kafka](../sharing-the-cluster/queue-splitting/kafka.md).
+- **Split the queues that a service consumes.** Turn on [queue splitting](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting) in the Operator, and add a split config for the consumer. Then the consumer on the runner gets only the messages with the run's key. For Kafka, see [Kafka](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/kafka).
 
 ## 3. Add a mirrord up file
 
@@ -233,7 +233,7 @@ Change the services, the ready lines, the port forward, and the log lines for yo
 - The step "Show the output of mirrord up and the services" puts the output of the services in the check's log. PR Steward reads it.
 
 {% hint style="warning" %}
-If the test changes or deletes data that other people need, give each run its own copy of the database with [DB branching](../sharing-the-cluster/db-branching.md). Tests that only add and read their own data can use the shared database.
+If the test changes or deletes data that other people need, give each run its own copy of the database with [DB branching](https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching). Tests that only add and read their own data can use the shared database.
 {% endhint %}
 
 ## 5. Tell Claude what the check does
@@ -289,11 +289,11 @@ Claude Approvals cannot require the check: its policy rules cannot read CI resul
 | Problem | Cause and fix |
 |---------|---------------|
 | The test passes, but the step that checks the logs fails | The services on the runner did not get the request or the message. Check that the test sends the `baggage` header with the exact key, and that every service on the path forwards it. |
-| The queue consumer does not get its messages | The Operator has no split config for the consumer, or queue splitting is off in the Operator. See [Kafka](../sharing-the-cluster/queue-splitting/kafka.md). |
+| The queue consumer does not get its messages | The Operator has no split config for the consumer, or queue splitting is off in the Operator. See [Kafka](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/kafka). |
 | `forbidden` errors from the Operator | The CI identity has no binding to `mirrord-operator-ci`, or no `get` on the target deployments. Check with `kubectl auth can-i --list`. |
 | The sessions take seats | `MIRRORD_CI_API_KEY` is not set in the step that runs `mirrord up`. |
 
-For other errors, see [Common Issues](../troubleshooting/common-issues.md).
+For other errors, see [Common Issues](https://metalbear.com/mirrord/docs/faq/troubleshooting/common-issues).
 
 ## FAQ
 
@@ -304,8 +304,8 @@ Sometimes. Code Review reads the diff and the code around it. It can find a prob
 ## See also
 
 - [metalbear-co/claude-ship-demo](https://github.com/metalbear-co/claude-ship-demo), the complete example repository
-- [mirrord for CI](../use-cases/mirrord-for-ci.md)
-- [Using mirrord with Cloud Agents](./cloud-agents.md)
-- [Test Claude Code Changes Against Staging](./claude-code.md)
-- [mirrord up (multiple concurrent sessions)](../using-mirrord/multiple-concurrent-sessions.md)
-- [Queue Splitting](../sharing-the-cluster/queue-splitting.md)
+- [mirrord for CI](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci)
+- [Using mirrord with Cloud Agents](../ai-agents/cloud-agents.md)
+- [Test Claude Code Changes Against Staging](../ai-agents/claude-code.md)
+- [mirrord up (multiple concurrent sessions)](https://metalbear.com/mirrord/docs/using-mirrord/multiple-concurrent-sessions)
+- [Queue Splitting](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting)

@@ -16,9 +16,9 @@ mirrord runs the code in the sandbox as if it were a pod of a service in your sh
 
 Each platform guide walks you through the whole setup, from cluster access to a Python script that creates a sandbox and checks that requests with the agent's session key reach it:
 
-- [Test E2B Sandbox Code Against Staging](./e2b.md)
-- [Test Modal Sandbox Code Against Staging](./modal.md)
-- [Test Daytona Sandbox Code Against Staging](./daytona.md)
+- [Test E2B Sandbox Code Against Staging](https://metalbear.com/mirrord/docs/guides/ai-sandboxes/e2b)
+- [Test Modal Sandbox Code Against Staging](https://metalbear.com/mirrord/docs/guides/ai-sandboxes/modal)
+- [Test Daytona Sandbox Code Against Staging](https://metalbear.com/mirrord/docs/guides/ai-sandboxes/daytona)
 
 This page explains how it works, and holds the limits, troubleshooting, and FAQ that apply on all platforms.
 
@@ -36,7 +36,7 @@ These guides target a service in Kubernetes. mirrord can also target Amazon ECS 
 
 These limits apply on all platforms. Each platform page adds the limits of that platform.
 
-- **The platform must allow the layer.** mirrord loads its layer into the service with `LD_PRELOAD`. A sandbox with its own Linux kernel, such as an E2B sandbox or a Modal sandbox with `runtime="vm"`, behaves like a Linux VM. A gVisor sandbox, such as a Modal sandbox with the gVisor runtime, implements the Linux system calls itself, and a Python service does not work there. See [Test Modal Sandbox Code Against Staging](./modal.md).
+- **The platform must allow the layer.** mirrord loads its layer into the service with `LD_PRELOAD`. A sandbox with its own Linux kernel, such as an E2B sandbox or a Modal sandbox with `runtime="vm"`, behaves like a Linux VM. A gVisor sandbox, such as a Modal sandbox with the gVisor runtime, implements the Linux system calls itself, and a Python service does not work there. See [Test Modal Sandbox Code Against Staging](https://metalbear.com/mirrord/docs/guides/ai-sandboxes/modal).
 - **The image needs glibc.** The mirrord Linux binary needs glibc. Images based on Alpine or another musl distribution do not work, also with `gcompat`. Use a Debian or Ubuntu image.
 - **mirrord runs on Linux x86_64 and aarch64 only.** The install script stops on other architectures.
 - **The sandbox must reach the Kubernetes API server.** mirrord connects to the Operator through the Kubernetes API, so the sandbox needs no other path into the cluster. If your API server accepts only some source addresses, add the egress addresses of the sandbox platform.
@@ -81,10 +81,10 @@ The sandbox needs to reach the Kubernetes API server. The check script in the pl
 
 ## See also
 
-- [Test E2B Sandbox Code Against Staging](./e2b.md)
-- [Test Modal Sandbox Code Against Staging](./modal.md)
-- [Test Daytona Sandbox Code Against Staging](./daytona.md)
-- [Using mirrord with Cloud Agents](./cloud-agents.md)
+- [Test E2B Sandbox Code Against Staging](https://metalbear.com/mirrord/docs/guides/ai-sandboxes/e2b)
+- [Test Modal Sandbox Code Against Staging](https://metalbear.com/mirrord/docs/guides/ai-sandboxes/modal)
+- [Test Daytona Sandbox Code Against Staging](https://metalbear.com/mirrord/docs/guides/ai-sandboxes/daytona)
+- [Using mirrord with Cloud Agents](https://metalbear.com/mirrord/docs/guides/ai-coding-agents/cloud-agents)
 - [CI/CD Integration](../use-cases/mirrord-for-ci.md)
 - [Filtering Incoming Traffic](../using-mirrord/incoming-traffic/filter-incoming-traffic.md)
 - [Queue Splitting](../sharing-the-cluster/queue-splitting.md)

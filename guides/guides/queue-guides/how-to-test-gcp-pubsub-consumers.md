@@ -111,7 +111,7 @@ kubectl get crd mirrordsplitconfigs.queues.mirrord.metalbear.co
 ```
 
 {% hint style="info" %}
-If your cluster does not use Workload Identity, give the operator a service account JSON key instead. Put the key in a Secret, and add a `credentials_json` property that refers to it in the `MirrordPropertyList` of step 6. See [Option B in the reference page](../../sharing-the-cluster/queue-splitting/gcp-pubsub.md#enabling-gcp-pub-sub-splitting-in-your-cluster).
+If your cluster does not use Workload Identity, give the operator a service account JSON key instead. Put the key in a Secret, and add a `credentials_json` property that refers to it in the `MirrordPropertyList` of step 6. See [Option B in the reference page](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/gcp-pubsub#enabling-gcp-pub-sub-splitting-in-your-cluster).
 
 The deployed consumer then also needs a key. Mount it from a Secret, and set `GOOGLE_APPLICATION_CREDENTIALS` to the path of the file. Your local process gets this variable from the target, but the file is not on your machine. Thus, add `env: {exclude: GOOGLE_APPLICATION_CREDENTIALS}` to the service in `mirrord-up.yaml`, so that the local process uses your own credentials.
 {% endhint %}
@@ -456,7 +456,7 @@ Publish one more message. The deployed consumer gets it from `orders-sub`:
 
 When the first session starts, the operator creates temporary topics and subscriptions: one set for the deployed consumer and one set for each local consumer. It patches the subscription variable of the deployed consumer to read from its temporary subscription, and gives the local process the name of the local temporary subscription. Then the operator drains the original subscription. For each message, it checks the filters of the active sessions, and publishes the message to the temporary topic of the session that matches. Messages that match no filter go to the temporary topic of the deployed consumer.
 
-![Two Pub/Sub splitting sessions on the orders-sub subscription](../../.gitbook/assets/gcp-pubsub-tutorial.svg)
+![Two Pub/Sub splitting sessions on the orders-sub subscription](../.gitbook/assets/gcp-pubsub-tutorial.svg)
 
 ## Behavior and tradeoffs
 
@@ -480,7 +480,7 @@ To use queue splitting with a real service, change these items:
 2. **Subscription and project variables.** Set `appConfig.subscription` and `appConfig.projectId` to the variables that your consumer reads. Use `envLike` for a regex on variable names, `volume` for a name in a mounted file, or `valuePattern` for a name inside a URL.
 3. **Several subscriptions.** Add one entry under `spec.queues` for each subscription, each with its own `id`. Subscriptions can be in different projects.
 4. **Credentials.** Use Workload Identity, or a JSON key in the `MirrordPropertyList`. Put the property list in the operator's namespace to share it across namespaces. If your consumer's IAM permissions name specific subscriptions, extend them to the `mirrord-tmp-` prefix, or change the prefix with `spec.tmpNameTemplate`.
-5. **Session key in the messages.** Make your producers set an attribute with `mirrord-session=<key>`, for example a `baggage` attribute from your tracing library. If your services do not forward message metadata yet, see [Header Propagation](../../sharing-the-cluster/header-propagation.md).
+5. **Session key in the messages.** Make your producers set an attribute with `mirrord-session=<key>`, for example a `baggage` attribute from your tracing library. If your services do not forward message metadata yet, see [Header Propagation](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation).
 
 The consumer code does not change. The consumer reads the subscription name from its environment as before, and the operator supplies a different name during the session.
 
@@ -579,8 +579,8 @@ The operator changes the subscription environment variable of the deployed consu
 
 ## See also
 
-- [Google Cloud Pub/Sub queue splitting reference](../../sharing-the-cluster/queue-splitting/gcp-pubsub.md)
-- [Queue splitting overview](../../sharing-the-cluster/queue-splitting.md)
-- [Set a filter for a mirrord run](../../sharing-the-cluster/queue-splitting.md#setting-a-filter-for-a-mirrord-run)
+- [Google Cloud Pub/Sub queue splitting reference](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/gcp-pubsub)
+- [Queue splitting overview](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting)
+- [Set a filter for a mirrord run](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting#setting-a-filter-for-a-mirrord-run)
 - [`feature.split_queues` configuration reference](https://metalbear.com/mirrord/docs/config/options#feature-split_queues)
-- [Header Propagation](../../sharing-the-cluster/header-propagation.md)
+- [Header Propagation](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation)

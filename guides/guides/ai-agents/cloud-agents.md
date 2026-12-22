@@ -41,12 +41,12 @@ Set the key as an environment variable named `MIRRORD_CI_API_KEY` in the agent e
 
 Install the mirrord CLI in the environment that the agents start from. Then tell the agent when to run its code with mirrord, the same way you do for an agent on a laptop:
 
-- Register the [mirrord MCP server](./mcp-server.md), if the agent platform supports MCP servers.
-- Install the [mirrord agent skills](./ai-skills-plugin.md).
-- Generate an `AGENTS.md` file with the [meta-prompt](./the-meta-prompt.md).
+- Register the [mirrord MCP server](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/mcp-server), if the agent platform supports MCP servers.
+- Install the [mirrord agent skills](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/ai-skills-plugin).
+- Generate an `AGENTS.md` file with the [meta-prompt](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/the-meta-prompt).
 - Point the agent at [metalbear.com/agents.md](https://metalbear.com/agents.md).
 
-The agent then runs mirrord commands as it needs them. When `MIRRORD_CI_API_KEY` is set, every session that the agent starts uses the key, and you don't have to change the commands. mirrord runs `mirrord exec` as a CI session in the foreground. For the `mirrord ci` commands, see [CI/CD Integration](../use-cases/mirrord-for-ci.md).
+The agent then runs mirrord commands as it needs them. When `MIRRORD_CI_API_KEY` is set, every session that the agent starts uses the key, and you don't have to change the commands. mirrord runs `mirrord exec` as a CI session in the foreground. For the `mirrord ci` commands, see [CI/CD Integration](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci).
 
 ## 4. Keep agent sessions apart
 
@@ -54,9 +54,9 @@ Many agent sessions can target the same service at the same time, as long as eac
 
 Then use the session key so that each session gets only its own traffic and data:
 
-- **Incoming traffic:** Use steal mode with an [HTTP filter](../using-mirrord/incoming-traffic/filter-incoming-traffic.md) on a header that carries the session key. Without a filter, one agent session takes all the traffic of the target.
-- **Queues:** Use [queue splitting](../sharing-the-cluster/queue-splitting.md) with a filter on the session key, so that each session gets only its own messages.
-- **Databases:** If you don't want all the agents to write to the same database, use [DB branching](../sharing-the-cluster/db-branching.md). Each session then writes to its own branch.
+- **Incoming traffic:** Use steal mode with an [HTTP filter](https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic) on a header that carries the session key. Without a filter, one agent session takes all the traffic of the target.
+- **Queues:** Use [queue splitting](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting) with a filter on the session key, so that each session gets only its own messages.
+- **Databases:** If you don't want all the agents to write to the same database, use [DB branching](https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching). Each session then writes to its own branch.
 
 Put the filters in a `mirrord.json` file in the repository, and refer to the session key with `{{ key }}`. The header filter is a regular expression, so anchor it at both ends. Without the anchors, the filter for the key `task-1` also matches `task-10`. Use keys that contain only letters, numbers, and dashes. For example:
 
@@ -75,4 +75,4 @@ Put the filters in a `mirrord.json` file in the repository, and refer to the ses
 }
 ```
 
-If the agent runs several services together, use [`mirrord up`](../using-mirrord/multiple-concurrent-sessions.md) with the same session key, for example `mirrord up --key "$AGENT_TASK_ID"`. mirrord makes the HTTP filter and the queue filter of each service from the key. Give the `--key` flag every time. Without it, `mirrord up` uses the OS username as the key. Agent environments usually all have the same username, so all the agents get the same key and receive each other's traffic and messages.
+If the agent runs several services together, use [`mirrord up`](https://metalbear.com/mirrord/docs/using-mirrord/multiple-concurrent-sessions) with the same session key, for example `mirrord up --key "$AGENT_TASK_ID"`. mirrord makes the HTTP filter and the queue filter of each service from the key. Give the `--key` flag every time. Without it, `mirrord up` uses the OS username as the key. Agent environments usually all have the same username, so all the agents get the same key and receive each other's traffic and messages.
