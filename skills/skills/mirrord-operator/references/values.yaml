@@ -794,7 +794,7 @@ operator:
 
   limits:
     cpu: 500m
-    memory: 200Mi
+    memory: 384Mi
 
   ## Allow to specify tolerations for operator deployment
   # tolerations:
