@@ -104,7 +104,9 @@ def _targets(rctx, package_root, manifest):
         directory_path = package_root.get_child(directory)
         entries = []
         if _exists(rctx, directory_path):
-            entries = directory_path.readdir()
+            # Sorted like the members, so that two files that infer the same name pick the same
+            # one on every machine.
+            entries = sorted(directory_path.readdir(), key = lambda entry: entry.basename)
         for entry in entries:
             if entry.is_dir and _exists(rctx, entry.get_child("main.rs")):
                 inferred[entry.basename] = "{}/{}/main.rs".format(directory, entry.basename)
