@@ -1,1 +1,1 @@
-Split SQS queues of serverless targets through a resource manager, not available to users yet.
+Serverless SQS queue splitting through a resource manager.
