@@ -40,7 +40,11 @@ use mirrord_up::{
     SyncEntry, SyncRestart, SyncRunConfig,
 };
 use notify::{RecursiveMode, Watcher};
-use tokio::{io::DuplexStream, sync::mpsc, task::JoinHandle};
+use tokio::{
+    io::DuplexStream,
+    sync::{mpsc, watch},
+    task::JoinHandle,
+};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{Message, protocol::Role},
@@ -256,7 +260,7 @@ fn start(
 ) -> (
     JoinHandle<CliError>,
     mpsc::UnboundedReceiver<Operator>,
-    tokio::sync::watch::Receiver<SyncActivity>,
+    watch::Receiver<SyncActivity>,
 ) {
     start_with(entries, HandledBy::Supervisor, watch)
 }
@@ -269,7 +273,7 @@ fn start_with(
 ) -> (
     JoinHandle<CliError>,
     mpsc::UnboundedReceiver<Operator>,
-    tokio::sync::watch::Receiver<SyncActivity>,
+    watch::Receiver<SyncActivity>,
 ) {
     if watch {
         wait_for_earlier_fs_events();
@@ -297,7 +301,7 @@ fn start_with(
         entries.into(),
         handled_by,
         watch,
-        ProgressTracker::null(),
+        watch::channel(ProgressTracker::null()).1,
     )
     .unwrap();
     (tokio::spawn(driver.run()), operators_rx, activity)
@@ -758,7 +762,7 @@ async fn the_activity_reports_busy_work_and_counts_progress() {
 
     let (sync, mut operators, mut activity) = start(vec![entry(local.path())], false);
     let mut operator = next_connection(&mut operators).await;
-    let next = async |activity: &mut tokio::sync::watch::Receiver<SyncActivity>| {
+    let next = async |activity: &mut watch::Receiver<SyncActivity>| {
         tokio::time::timeout(FRAME_TIMEOUT, activity.changed())
             .await
             .expect("the activity didn't change")
@@ -1462,7 +1466,7 @@ async fn a_broken_connection_is_retried_once_without_watch() {
         vec![entry(local.path())].into(),
         HandledBy::Supervisor,
         false,
-        ProgressTracker::null(),
+        watch::channel(ProgressTracker::null()).1,
     )
     .unwrap();
 
@@ -1568,7 +1572,7 @@ async fn a_start_that_isnt_ready_polls_and_keeps_the_reason() {
         vec![entry(local.path())].into(),
         HandledBy::Supervisor,
         false,
-        ProgressTracker::null(),
+        watch::channel(ProgressTracker::null()).1,
     )
     .unwrap();
     let started = tokio::time::Instant::now();
@@ -1641,7 +1645,7 @@ async fn another_failure_after_a_refusal_drops_the_reason() {
         vec![entry(local.path())].into(),
         HandledBy::Supervisor,
         false,
-        ProgressTracker::null(),
+        watch::channel(ProgressTracker::null()).1,
     )
     .unwrap();
     let sync = tokio::spawn(driver.run());

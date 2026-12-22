@@ -85,7 +85,7 @@ spec:
 
 Add `ignoreDifferences` only when Argo CD shows a field as OutOfSync. For example, queue splitting adds the `kube.kubernetes.io/restartedAt` annotation to the pod template to restart old pods.
 
-To give each pull request a preview environment with an ApplicationSet, see [Argo CD](../use-cases/ci/argo-cd.md).
+To give each pull request a preview environment with an ApplicationSet, see [Argo CD](https://metalbear.com/mirrord/docs/guides/ci-and-preview-environments/argo-cd).
 
 ## Does mirrord support Teleport, Tailscale, or other secure cluster access tools?
 

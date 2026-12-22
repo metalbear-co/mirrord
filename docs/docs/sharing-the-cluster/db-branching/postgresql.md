@@ -2,7 +2,6 @@
 title: PostgreSQL
 description: Spin up an isolated PostgreSQL branch of your remote database with mirrord
 tags:
-  - beta
   - team
   - enterprise
 ---
@@ -59,6 +58,7 @@ Copying large datasets can significantly increase branch creation time and stora
 ### Filtered Data Clone
 
 Developers can customize what gets copied per table. This allows copying only specific rows or subsets of data using SQL query filters.
+For tables outside the `public` schema, use a schema-qualified key in `copy.tables`, such as `schema_a.orders`.
 
 ```Json
 {
@@ -106,6 +106,19 @@ When `dump_args` is set, it **replaces** the defaults entirely. If you want to k
 
 This keeps the PostgreSQL defaults and adds `--exclude-table=audit_logs` so `pg_dump` skips the `audit_logs` table.
 
+### Example - dump only one schema
+
+```json
+{
+  "copy": {
+    "mode": "schema",
+    "dump_args": ["--no-owner", "--no-acl", "--schema=orders"]
+  }
+}
+```
+
+Without `--schema`, `pg_dump` reads every schema in the database. When the connection user can read only its own schema, the branch fails with `permission denied for schema <name>`. `--schema=orders` limits the dump to the `orders` schema.
+
 #### Remove all default dump arguments
 
 ```json
@@ -132,7 +145,7 @@ operator:
 
 `full` recreates roles with their real attributes (`LOGIN`, `CREATEDB`, connection limits) and `GRANT role TO role` memberships, and the copy keeps table ownership and grants. The branch then enforces the same permissions as the source: a table your role cannot read in the source stays unreadable in the branch. This is useful when your flows depend on role membership or you want branch testing to match production permission behavior. In `full` mode, mirrord's env overrides only redirect the connection address, so the app keeps using its own user and password (see the table below for how this interacts with `url`-style connections).
 
-The branch copy runs `pg_dump` as the declared connection user, so that user must be able to read everything the copy includes. If it lacks access to some tables (a common setup with per-schema roles), either grant it read access, or exclude those tables with `dump_args`/`tables` filters. Sequences count too: a `SERIAL` column's sequence follows its table's owner and needs its own `SELECT` grant.
+The branch copy runs `pg_dump` as the declared connection user, so that user must be able to read everything the copy includes. If it lacks access to some tables (a common setup with per-schema roles), either grant it read access, or exclude those tables with `dump_args`/`tables` filters. If it can read only its own schema, [limit the dump to that schema](#example-dump-only-one-schema). Sequences count too: a `SERIAL` column's sequence follows its table's owner and needs its own `SELECT` grant.
 
 ### The source user's password
 

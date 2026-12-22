@@ -12,7 +12,6 @@ weight: 550
 toc: true
 description: "Show the mirrord session time and session count for each Jira issue, inside the issue itself."
 tags:
-  - alpha
   - team
   - enterprise
 ---

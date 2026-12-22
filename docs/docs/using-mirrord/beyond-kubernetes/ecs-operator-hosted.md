@@ -2,7 +2,6 @@
 title: "Connecting ECS to the Operator"
 description: "Connect an Amazon ECS task to the Operator-hosted sessions-manager: map the task role into the EKS cluster, make the API server reachable from ECS, and add the connection variables to the task."
 tags:
-  - alpha
   - enterprise
 ---
 
@@ -41,7 +40,7 @@ This authentication flow is the same on **Fargate and EC2**. On EC2, use the tas
 
 ## Prerequisites
 
-1. The [Operator-hosted sessions-manager](operator-hosted.md) enabled on the EKS cluster.
+1. The [Operator-hosted sessions-manager](operator-hosted.md) enabled on the EKS cluster. From Operator **3.244.0**, a session covers every task of the service; to keep one task per session, set `operator.sessionsManagerMultiReplicaRouting: false` ([Enable sessions-manager](operator-hosted.md#enable-sessions-manager)).
 2. The ECS task definition set up with the [remote bootstrap](ecs.md), up to [Connect to your deployment mode](ecs.md#connect-to-your-deployment-mode).
 3. The cluster's authentication mode set to `API` or `API_AND_CONFIG_MAP`, so access entries can be used. [Map the ECS task role into the cluster](#map-the-ecs-task-role-into-the-cluster) shows how to check and change it.
 4. The ECS VPC and the EKS VPC attached to the same Transit Gateway, unless the tasks reach a public EKS endpoint ([Make the EKS API server reachable from ECS](#make-the-eks-api-server-reachable-from-ecs)).

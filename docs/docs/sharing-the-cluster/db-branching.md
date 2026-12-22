@@ -40,16 +40,16 @@ Pick yours to see the full guide:
 
 | Database | Config `type` | Branch location |
 | --- | --- | --- |
-| [MySQL](db-branching/mysql.md) | `"mysql"` | Remote (k8s) |
-| [MariaDB](db-branching/mariadb.md) | `"mariadb"` | Remote (k8s) |
-| [PostgreSQL](db-branching/postgresql.md) | `"pg"` | Remote (k8s) |
-| [MSSQL](db-branching/mssql.md) | `"mssql"` | Remote (k8s) |
-| [MongoDB](db-branching/mongodb.md) | `"mongodb"` | Remote (k8s) |
-| [Redis](db-branching/redis.md) | `"redis"` | Remote (k8s) or local |
-| [DynamoDB](db-branching/dynamodb.md) | `"dynamodb"` | Remote (k8s) |
 | [ClickHouse](db-branching/clickhouse.md) | `"clickhouse"` | Remote (k8s) |
 | [CockroachDB](db-branching/cockroachdb.md) | `"cockroachdb"` | Remote (k8s) |
+| [DynamoDB](db-branching/dynamodb.md) | `"dynamodb"` | Remote (k8s) |
 | [Google Spanner](db-branching/spanner.md) | `"spanner"` | Remote (k8s) |
+| [MariaDB](db-branching/mariadb.md) | `"mariadb"` | Remote (k8s) |
+| [MongoDB](db-branching/mongodb.md) | `"mongodb"` | Remote (k8s) |
+| [MSSQL](db-branching/mssql.md) | `"mssql"` | Remote (k8s) |
+| [MySQL](db-branching/mysql.md) | `"mysql"` | Remote (k8s) |
+| [PostgreSQL](db-branching/postgresql.md) | `"pg"` | Remote (k8s) |
+| [Redis](db-branching/redis.md) | `"redis"` | Remote (k8s) or local |
 | [S3](db-branching/s3.md) | `"s3"` | Remote (provider) |
 | [turbopuffer](db-branching/turbopuffer.md) | `"turbopuffer"` | Remote (provider) |
 | [Generic](db-branching/generic.md) (any other service, using your own image) | `"generic"` | Remote (k8s) |
@@ -118,7 +118,7 @@ MySQL `8.4` is the default from operator `3.232.0`. On an older operator, a bran
 | `connection` | Describes how to locate the source database connection details. Supports a full connection URL or individual connection parameters. See [Connection Modes](db-branching/connection.md) for details. For DynamoDB, `connection` names the env var that holds the DynamoDB endpoint, usually `AWS_ENDPOINT_URL_DYNAMODB`. See [DynamoDB](db-branching/dynamodb.md#connection). |
 | `copy.mode` | Allows developers to control how the database is cloned when creating a branch. Available modes and filtering options differ per engine - see the Copy Modes section on your [database's page](#choose-your-database). |
 | `copy.dump_args` | (MySQL, MariaDB & PostgreSQL only) Customize the arguments passed to `mysqldump`, `mariadb-dump`, or `pg_dump`. See [MySQL](db-branching/mysql.md#custom-dump-arguments), [MariaDB](db-branching/mariadb.md#custom-dump-arguments), or [PostgreSQL](db-branching/postgresql.md#custom-dump-arguments) for details. |
-| `creation_timeout_secs` | Override for branch creation timeout, in seconds. If the branch isn't ready within this time, the mirrord session fails and returns a timeout error, except while a [copy-on-write](#copy-on-write-branches) branch waits for its snapshot to be built or pulled: the CLI keeps waiting meanwhile, and once that wait ends, the timeout starts over for the rest of the start. Use this field to avoid hanging operations when branch creation takes too long or fails. The default is 60 seconds. Unrecoverable pod failures (for example a bad image reference stuck in `ImagePullBackOff`) fail the branch immediately with the underlying error instead of waiting for this timeout. |
+| `creation_timeout_secs` | Override for branch creation timeout, in seconds. If the branch isn't ready within this time, the mirrord session fails and returns a timeout error, except while a [copy-on-write](#copy-on-write-branches) branch waits for its snapshot to be built or pulled: the CLI keeps waiting meanwhile, and once that wait ends, the timeout starts over for the rest of the start. Use this field to avoid hanging operations when branch creation takes too long or fails. The default is 60 seconds. Unrecoverable pod failures (for example a bad image reference stuck in `ImagePullBackOff`) fail the branch immediately with the underlying error instead of waiting for this timeout. With operator `3.247.1` or newer, so does a branch whose pod the namespace's ResourceQuota can never admit; see [ResourceQuota refusals](#resourcequota-refusals). |
 | `iam_auth` | Optional IAM authentication for AWS RDS or GCP Cloud SQL. See [IAM Authentication](db-branching/iam-authentication.md) for details. For DynamoDB, `iam_auth` is **required** when using copy mode `all`, since DynamoDB has no password-based auth. |
 | `local.port` | Currently only for Local Redis. Sessions that use the same port share a single local Redis database. When a new session starts on that port, it creates a new database instance that replaces the existing one. |
 | `migrations` | (MySQL, MariaDB, CockroachDB, PostgreSQL & MSSQL only) Automatically run schema migrations on the branch so it comes up with the schema your code expects. See [Schema Migrations](db-branching/migrations.md) for details. |
@@ -182,6 +182,58 @@ operator:
 ```
 
 The operator puts them on the branch database pod and, from operator 3.219.0 on, on the pods of the branch's [schema migration](db-branching/migrations.md) and copy Jobs, so the whole branch falls under the same rules; earlier versions set them on the database pod only. Each engine has its own `<engine>BranchConfig` block, and a [profile](#branch-config-profiles) is a complete `dbPod`, so set them again in each profile that needs them. Only branches created after the change pick them up.
+
+## Reaching a Branch From Another Cluster
+
+Apps in a cluster that isn't connected to the branch's cluster in a [multi-cluster setup](../using-mirrord/multi-cluster.md#database-branching-in-multi-cluster) can use a branch through a Service of your own in front of the branch pod, such as an internal load balancer that the other cluster reaches over your network. Connected clusters don't need it: their sessions reach the branch through the operators.
+
+Every branch pod carries the label `db-owner-name`, set to the name of its branch resource. Among the pods the operator creates, only the branch pod carries it, so a Service that selects it reaches that branch's pod and not the pods of the branch's copy and migration Jobs. Don't set `db-owner-name` in `dbPod.labels`. The name comes from the branch's `type`, `id`, and target namespace (for PostgreSQL, `additional_databases` can change it too). So with mirrord CLI `3.267.0` or later and operator `3.150.0` or later on the branch's cluster, a branch created again for the same `id` gets the same name, and the Service reaches the new branch without a change. Use it for branches in the target's namespace: with [`namespace: true`](#a-namespace-per-key), the operator deletes the branch's namespace, and a Service in it, soon after the last branch there is gone.
+
+Run these steps on the cluster where the branch pod runs. In a multi-cluster setup, that's the Default cluster.
+
+1. Start a session with a fixed `id`, so the branch exists. For [branches defined on the workload](#branches-defined-on-the-workload), the id includes the session key, so use a fixed `key`.
+2. Find the branch's name. The pod runs in the target's namespace:
+
+    ```bash
+    kubectl get branchdatabases.dbs.mirrord.metalbear.co -n <target-namespace> -l mirrord-branch-id=<id> \
+      -o 'custom-columns=NAME:.metadata.name,DATABASES:.spec.postgresOptions.additionalDatabases[*].name'
+    ```
+
+    For PostgreSQL branches in a session's own `db_branches`, sessions with the same `id` but different `additional_databases` get different branches, so the list can hold several. Pick the row whose `DATABASES` match your session's `additional_databases`. `<none>` is the branch without them. When two rows show the same databases, compare their `spec.postgresOptions` with `-o yaml`.
+
+3. Create the Service in the target's namespace, with every port the apps use. Most engines serve one port. ClickHouse also serves HTTP on `8123`, CockroachDB its console on `8080`, and the Spanner emulator REST on `9020`. Write the Service yourself rather than with `kubectl expose pod`, which copies the pod's labels onto the Service. Operators `3.220.0` to `3.246.0` can then send sessions to that Service instead of the branch's own. For example, an internal Network Load Balancer on EKS with the AWS Load Balancer Controller:
+
+    ```yaml
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: orders-db-branch
+      namespace: <target-namespace>
+      annotations:
+        service.beta.kubernetes.io/aws-load-balancer-type: external
+        service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+        service.beta.kubernetes.io/aws-load-balancer-scheme: internal
+    spec:
+      type: LoadBalancer
+      loadBalancerSourceRanges:
+        - 10.20.0.0/16 # the other cluster's addresses
+      selector:
+        db-owner-name: mirrord-pg-branch-070081bc40967ac9
+      ports:
+        - port: 5432
+          targetPort: 5432
+    ```
+
+    On GKE, the annotation for an internal load balancer is `networking.gke.io/load-balancer-type: "Internal"`.
+
+4. Point the apps in the other cluster at the load balancer's address, for example with `feature.env.override` in their mirrord config, and leave this database out of their `db_branches`, or they get a branch of their own. A [`mirrord preview up`](../use-cases/preview-environments.md#how-each-preview-is-set-up) preview of a single workload gets the branches of its `MirrordSplitConfig` even without `db_branches`. So does a `mirrord up` service in `split` or `mirror` mode, or whose mode sets `db_branching`. Set `feature.db_branches` in their `config_patch` to `[]`, or to the ids of the other entries. They connect with the same credentials as a session on the branch: `mirrord exec -f mirrord.json -- env` with the branch's config runs a short session on the branch and prints the variables its app connects with, when the branch's connection is set through environment variables.
+
+Keep in mind:
+
+- Connections through the Service don't keep the branch alive. The branch is deleted once no session uses it and its TTL has passed. Keep a session on it running, or create the branch with a longer `ttl_secs` or `ttl_mins` (`ttlSecs` on the `MirrordSplitConfig` entry for branches defined on the workload): the TTL is read when the branch is created. Operators before `3.156.0` cap it at 15 minutes.
+- A branch created again for the same `id` is a new branch. What was written to the deleted branch is gone.
+- The branch holds your data, and its database's admin login is the same on every branch, so the network is what keeps others out. Limit who can reach the load balancer, for example with `loadBalancerSourceRanges`. A branch uses TLS only when its `dbPod` or a [profile](#branch-config-profiles) sets it up, so encrypt the link between the clusters, or set up TLS for the branch.
+- Only branches with a pod in the cluster can be reached this way, not branches in your account with the provider or on the developer's machine. Redis branches with `"cluster": true` don't work either: cluster clients connect to the pod address the branch announces, which the other cluster can't reach.
 
 ## Branch Pod Scheduling
 
@@ -322,6 +374,42 @@ A branch pod can be deleted out from under a branch: a Karpenter consolidation, 
 Sessions reach such a branch through a per-branch Service rather than the pod's address, so a session attached before the replacement stays attached and finds the branch at the same address once it is `Ready`. Branches that cannot be rebuilt (below) keep the pod's address, which reaches every port the image serves. Open database connections do not survive the pod: the application has to reconnect or retry, as it would after any database restart.
 
 Engines whose setup copies the source again on every start (Redis, DynamoDB, CockroachDB, MSSQL, Spanner) and generic branches cannot be rebuilt without losing what the branch holds, so such a branch is marked `Failed` with the reason, and a new session creates a fresh one.
+
+### ResourceQuota refusals
+
+Branch pods and claims count against the namespace's ResourceQuota like any other. With operator `3.247.1` or newer, a refusal plays out by whether waiting can help:
+
+| The quota | A new branch | A running branch whose pod is replaced |
+| --- | --- | --- |
+| can never admit the pod: it asks for more than the quota allows, lacks requests or limits the quota asks for, or no quota covers a resource or a scope, such as a PriorityClass | fails at once with the quota's refusal and what to ask an admin | keeps trying, and the operator logs the refusal at `WARN` every 30 minutes until an admin changes the quota |
+| is full of other pods | waits until some of them end, with the refusal on its `Ready` condition, and fails with it if its `ttl_secs` runs out first | keeps trying until there is room, and the operator logs the refusal at `WARN` every 30 minutes |
+| can never admit a claim, or is full of claims | fails at once with the refusal and what to ask an admin. Older operators failed it too, but retried a refusal for a scope no quota covers until the TTL | fails at once, when the claim has to be made again |
+
+If `creation_timeout_secs` runs out while a new branch waits, mirrord `3.295.0` or newer prints the quota's refusal with the timeout. If the branch's `ttl_secs` runs out first, the branch fails with the refusal, and the CLI prints it. The failed branch is deleted a minute later. With mirrord `3.256.0` or newer, a rerun with the same branch ID within that minute stops with the failure and the command that destroys the branch. After that minute, a rerun starts a new branch. A branch that fails at once stays until its `ttl_secs` runs out, so destroy it to rerun with the same ID sooner.
+
+If the pod gets room but the branch's Service then fails, for example under a full `services` quota, the `Ready` condition shows the Service's failure instead of the refusal. Such a branch is deleted when its `ttl_secs` runs out, without failing first. A Service refused on a branch whose pod got in without a wait leaves no reason on the branch, which stays unstarted until its TTL.
+
+A waiting branch keeps the first refusal for the whole wait. After an admin raises the quota it names, or raises it too little, the CLI still prints that quota and its old amounts.
+
+The clone claim of a [copy-on-write](#copy-on-write-branches) branch fails on a quota's refusal. A refusal for a scope no quota covers is the exception: the claim is tried again until the branch's TTL.
+
+While a replacement pod waits, sessions that reuse the branch cannot connect. A `Ready` branch with no session attached is deleted at its TTL, which ends the wait.
+
+A branch still `Pending` whose pod is gone waits for a replacement only when its volumes can rebuild the pod. That is a copy-on-write branch whose pod is deleted while it pulls its snapshot, or a branch whose earlier replacement has not come back yet. Such a branch waits on any refusal without showing it, since its `Ready` condition keeps its earlier reason, such as the snapshot pull. It is deleted at its TTL without failing, even with sessions attached.
+
+A plain new branch whose pod is lost before it is first ready fails at once, since there is nothing to rebuild the pod from. So does a branch whose engine cannot rebuild from its volumes.
+
+A quota created moments before the branch starts may first answer that its usage is not counted yet. The pod or claim refused that way is tried again until the quota controller counts the usage, and then the quota's real answer applies. If the quota controller can't count at all, the branch keeps trying until its TTL deletes it, with no reason on the branch. The clone claim of a copy-on-write branch fails instead.
+
+The table does not cover the pods of Jobs that run in the branch's namespace. When the quota refuses one, nothing names the refusal on the branch:
+
+- A [migration](db-branching/migrations.md) Job on a new branch: the branch stays Pending until the Job runs or its TTL runs out. mirrord `3.295.0` or newer times out with ``branch database `<name>` is not ready: waiting for the branch database pod to become ready``, and older CLIs with no reason.
+- A migration Job on a reused branch: the branch stays `Ready`, and the session that changed its migrations fails at its timeout.
+- The copy Job of a generic branch: the session fails at its timeout, the branch after the copy deadline (`dbPod.copyDeadlineSecs`, an hour by default) with "copy job did not finish". It keeps its pod and room in the quota for its TTL after that, unless you destroy it.
+
+In the migration line, `<name>` is the BranchDatabase resource's name (such as `mirrord-pg-branch-070081bc40967ac9`), not the id in your config.
+
+The Job's events hold the refusal: `kubectl describe job <job> -n <namespace>`. The `mirrord-operator-user` role cannot read Jobs, so ask an admin if your own roles don't either.
 
 ### Upgrading from older versions
 
