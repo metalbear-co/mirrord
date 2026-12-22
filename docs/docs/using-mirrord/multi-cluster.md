@@ -114,7 +114,7 @@ Access to the Primary operator API grants the ability to target workloads across
 
 ## Session Lifecycle
 
-When the developer runs `mirrord exec`, the CLI connects to the Primary cluster and creates a single parent session. The Primary operator then creates child sessions on each workload cluster. From the perspective of each Workload cluster, each child session behaves like a regular single-cluster session: the operator resolves the target, spawns an agent, and handles the traffic interception. The one difference is queue splitting with a [consumer cluster](#splitting-from-one-cluster) set: a cluster other than the consumer checks the session against its queue splitting policy and then runs it without a split.
+When the developer runs `mirrord exec`, the CLI connects to the Primary cluster and creates a single parent session. The Primary operator then creates child sessions on each workload cluster. From the perspective of each Workload cluster, each child session behaves like a regular single-cluster session: the operator resolves the target, spawns an agent, and handles the traffic interception. Two things differ. With a [consumer cluster](#splitting-from-one-cluster) set, a cluster other than the consumer checks the session against its queue splitting policy and then runs it without a split. With [Kafka branching](#kafka-branching-in-multi-cluster), a cluster other than the Default runs the session without its Kafka queues, and its policy leaves Kafka out.
 
 Once all child sessions are ready, the CLI establishes a unified WebSocket connection to the Primary cluster. Messages are routed automatically based on the type of operation (see [How Operations Are Routed](#how-operations-are-routed)).
 
@@ -134,7 +134,7 @@ Clusters that aren't connected can share a branch through a Service of your own 
 
 ## Kafka Branching in Multi-Cluster
 
-With [Kafka branching](../sharing-the-cluster/queue-splitting/kafka.md#kafka-branching) in multi-cluster mode, the session key's branch broker runs once, on the Default cluster, and the local application gets that broker's address. The other workload clusters start no broker, and their copies of the workload keep reading their cluster's Kafka.
+With [Kafka branching](../sharing-the-cluster/queue-splitting/kafka.md#kafka-branching) in multi-cluster mode, the session key's branch broker runs once, on the Default cluster, and the local application gets that broker's address. The other workload clusters start no broker, and the workload deployed on each of them keeps reading its cluster's Kafka.
 
 It needs:
 
@@ -148,7 +148,7 @@ A workload cluster other than the Default runs none of the session's Kafka queue
 
 A session that copies its target can't use Kafka branching in multi-cluster mode. A session runs in a copy when it sets `copy_target` (`mirrord up` sets it for a `replace` service), when its target is a Job or CronJob, or when it splits a queue that the Primary can split only on a copy. The CLI refuses it before the session starts and names the cause. Turn off `copy_target`, drop the queue split, or, for a Job or CronJob target, run the session without `feature.kafka_branch`.
 
-A [preview environment](../use-cases/preview-environments.md) with Kafka branching needs `operator.kafkaSplitting` and `operator.kafkaBranching` on the Primary's chart too, and runs only with `operator.multiCluster.preview.mode: default-cluster`, the default. Its pods run on the Default cluster next to the broker, and its copies on the other clusters split only its other queues. With `mode: replicas`, the preview fails after it is created, and its status says `Kafka branching is not available in multi-cluster previews with operator.multiCluster.preview.mode: replicas`.
+A [preview environment](../use-cases/preview-environments.md) with Kafka branching needs mirrord operator `3.249.0` or later on the Primary, `operator.kafkaSplitting` and `operator.kafkaBranching` on the Primary's chart too, and runs only with `operator.multiCluster.preview.mode: default-cluster`, the default. Its pods run on the Default cluster next to the broker, and its copies on the other clusters split only its other queues. With `mode: replicas`, the preview fails after it is created, and its status says `Kafka branching is not available in multi-cluster previews with operator.multiCluster.preview.mode: replicas`.
 
 ***
 
