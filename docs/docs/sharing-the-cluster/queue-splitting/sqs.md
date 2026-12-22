@@ -449,7 +449,7 @@ It's possible the target workload's restart is not complete yet, and there are s
 
 ### If all SQS sessions are over but the remote service still didn't change back to read from the original queue
 
-When there are no more queue splitting sessions to a target, the target workload will not immediately be changed to read directly from the original queue. Instead, it will keep reading from the temporary queue until its empty, so that no messages intended for the remote service are lost.
+When there are no more queue splitting sessions to a target, the target workload will not immediately be changed to read directly from the original queue. Instead, it will keep reading from the temporary queue until it is empty, or until `spec.drainTimeout` runs out, so that no messages intended for the remote service are lost.
 
 If the target workload doesn't change back within the expected time, check its logs and make sure it is consuming queue messages.
 
