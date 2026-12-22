@@ -49,6 +49,9 @@ pub struct CockroachdbBranchConfig {
 ///
 ///   Copies both schema and data of all tables. This option shall only be used
 ///   when the data volume of the source database is minimal.
+///
+/// A `tables` key without a schema names a table in the `public` schema, so a table outside it
+/// needs a schema-qualified key, such as `schema_a.orders`.
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
 pub enum CockroachdbBranchCopyConfig {

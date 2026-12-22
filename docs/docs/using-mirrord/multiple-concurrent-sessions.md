@@ -1,7 +1,6 @@
 ---
-title: "mirrord up (multiple concurrent sessions)"
+title: "Running Several Services with mirrord up"
 tags:
-  - alpha
   - oss
   - team
   - enterprise
@@ -16,7 +15,7 @@ weight: 140
 toc: true
 ---
 
-# Multiple concurrent sessions (mirrord up)
+# Running Several Services with mirrord up
 
 ## Introduction
 

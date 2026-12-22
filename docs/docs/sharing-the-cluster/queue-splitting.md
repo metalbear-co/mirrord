@@ -30,16 +30,16 @@ Queue splitting also works when your environment spans several Kubernetes cluste
 Setup and configuration differ per queue service. Pick the one you use to see the full guide:
 
 * [Amazon SQS](queue-splitting/sqs.md)
-* [Kafka](queue-splitting/kafka.md)
-* [RabbitMQ](queue-splitting/rabbitmq.md)
-* [Google Cloud Pub/Sub](queue-splitting/gcp-pubsub.md)
 * [Azure Service Bus](queue-splitting/azure-service-bus.md)
+* [BullMQ](queue-splitting/bullmq.md)
+* [Google Cloud Pub/Sub](queue-splitting/gcp-pubsub.md)
+* [Kafka](queue-splitting/kafka.md)
 * [NATS](queue-splitting/nats.md)
+* [RabbitMQ](queue-splitting/rabbitmq.md)
 * [Redis Pub/Sub](queue-splitting/redis-pubsub.md)
 * [Temporal](queue-splitting/temporal.md)
-* [BullMQ](queue-splitting/bullmq.md)
 
-For a walkthrough with a sample app, see the [queue and workflow tutorials](../tutorials/queues/README.md).
+For a walkthrough with a sample app, see the [queue and workflow tutorials](https://metalbear.com/mirrord/docs/guides/queue-guides/overview).
 
 ## How It Works
 

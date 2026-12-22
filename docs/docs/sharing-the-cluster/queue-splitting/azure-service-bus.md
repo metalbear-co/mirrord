@@ -1,14 +1,13 @@
 ---
 title: Azure Service Bus
 tags:
-  - alpha
   - team
   - enterprise
 ---
 
 This page covers queue splitting for [Azure Service Bus](https://azure.microsoft.com/en-us/products/service-bus). For the general concepts and the message filter reference shared by all queue services, see the [Queue Splitting overview](../queue-splitting.md).
 
-For a walkthrough with a sample app, see the [tutorial](../../tutorials/queues/how-to-test-azure-service-bus-consumers.md).
+For a walkthrough with a sample app, see the [tutorial](https://metalbear.com/mirrord/docs/guides/queue-guides/how-to-test-azure-service-bus-consumers).
 
 {% hint style="info" %}
 Queue splitting for Azure Service Bus requires mirrord operator `3.170.0` or later and mirrord CLI `3.221.0` or later.
