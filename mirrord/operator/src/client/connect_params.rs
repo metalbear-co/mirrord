@@ -195,6 +195,13 @@ pub struct ConnectParams<'a> {
     #[serde(skip_serializing_if = "Not::not")]
     pub kafka_branch: bool,
 
+    /// Multi-cluster: the session's Kafka queues run on the key's branch broker on another
+    /// cluster, so this cluster splits none of them, and its `split_queues` policy does not ask
+    /// for a Kafka split. Never set together with [`Self::kafka_branch`]. Operators that predate
+    /// it ignore it.
+    #[serde(skip_serializing_if = "Not::not")]
+    pub kafka_branch_elsewhere: bool,
+
     /// User's current git branch name - may be an empty string if user is in detached head mode or
     /// another error occurred: this case handled by the operator
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -529,6 +536,7 @@ impl<'a> ConnectParams<'a> {
             queue_filters: queue_filters(split_queues),
             queue_modes: config.feature.split_queues.queue_modes().collect(),
             kafka_branch: config.feature.kafka_branch,
+            kafka_branch_elsewhere: false,
             branch_name,
             pg_branch_names: branch_db_names.pg,
             mysql_branch_names: branch_db_names.mysql,

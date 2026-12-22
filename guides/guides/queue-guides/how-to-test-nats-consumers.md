@@ -517,7 +517,7 @@ order=alice-1 x-user=alice subject=orders.created
 
 When the first session starts, the operator makes a main-output stream and a durable consumer that copy the settings of the originals. It restarts the workload pods with stream and consumer environment variables that point to these copies. For each session, the operator makes one more temporary stream and consumer. Then it reads each message through the original durable consumer and republishes the message to `<temporary stream>.<original subject>`. A message that matches a session filter goes to that session stream. A message that matches no filter goes to the main-output stream. The operator acknowledges a message on the original consumer only after JetStream acknowledges the republish.
 
-![NATS JetStream splitting with two sessions](../../.gitbook/assets/nats-tutorial.svg)
+![NATS JetStream splitting with two sessions](../.gitbook/assets/nats-tutorial.svg)
 
 The operator records each temporary resource in a `MirrordClusterExternalResource`. Thus, it removes the resources even when the operator restarts during a session.
 
@@ -531,16 +531,16 @@ The operator records each temporary resource in a `MirrordClusterExternalResourc
 - **Durable pull consumers only.** Each queue entry in the `MirrordSplitConfig` describes one stream and one durable pull consumer. The operator does not split a push consumer. If a workload reads through several consumers, add one queue entry for each consumer.
 - **The deployed pods restart.** The operator restarts the workload pods with new environment variable values when the first session starts and when the split ends. The workload manifest does not change.
 - **The names must be in environment variables or files.** The operator reads environment variables only when they are set in the pod template (with `value`, or with `valueFrom` from a ConfigMap) or loaded from a ConfigMap with `envFrom`. Names in mounted config files are also supported.
-- **Temporary streams copy the source settings.** They copy retention, acknowledgement wait, and replicas from the source stream and consumer. To change these values, see [Configuring temporary streams](../../sharing-the-cluster/queue-splitting/nats.md#configuring-temporary-streams). A higher `ack_wait_seconds` gives you more time on a breakpoint before JetStream sends the message again.
+- **Temporary streams copy the source settings.** They copy retention, acknowledgement wait, and replicas from the source stream and consumer. To change these values, see [Configuring temporary streams](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/nats#configuring-temporary-streams). A higher `ack_wait_seconds` gives you more time on a breakpoint before JetStream sends the message again.
 
 ## Adapt this to your stack
 
 To use queue splitting with a real service, change these items. The consumer code does not change.
 
 1. **The target.** Set `targetRef` in the `MirrordSplitConfig` to your Deployment, StatefulSet, or Argo Rollout. Set `target` in `mirrord-up.yaml` to the same workload and container.
-2. **The name sources.** Change `appConfig.stream` and `appConfig.consumer` to the environment variables that your service reads. If the names are in a mounted config file, use a `volume` source. See [Queue names in mounted config files](../../sharing-the-cluster/queue-splitting.md#queue-names-in-mounted-config-files).
+2. **The name sources.** Change `appConfig.stream` and `appConfig.consumer` to the environment variables that your service reads. If the names are in a mounted config file, use a `volume` source. See [Queue names in mounted config files](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting#queue-names-in-mounted-config-files).
 3. **The connection and auth.** Add the auth properties that your NATS server needs to the `MirrordPropertyList`: `username` and `password`, `token`, `credentials`, or `nkey`. For TLS, use a `tls://` URL or the `tls`, `ca_cert`, `client_cert`, and `client_key` properties. Keep secrets in a Kubernetes Secret and reference them with `valueFrom`.
-4. **The session key in the messages.** Make your producers send `mirrord-session=<key>` in a header. If your stack propagates `baggage`, the session key can go in it. See [Header propagation](../../sharing-the-cluster/header-propagation.md).
+4. **The session key in the messages.** Make your producers send `mirrord-session=<key>` in a header. If your stack propagates `baggage`, the session key can go in it. See [Header propagation](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation).
 5. **The CRD names.** Give the `MirrordPropertyList` and the `MirrordSplitConfig` names that match your service. To share one property list across namespaces, put it in the operator namespace.
 
 To use your own filter instead of the session key, set `feature.split_queues` in the `config_patch` of the service. A `config_patch` that sets `split_queues` replaces all the queue splits that `mirrord up` makes for that service. This `mirrord-up.yaml` filters on the `x-user` header. `config_patch` needs mirrord CLI `3.251.0` or later:
@@ -648,7 +648,7 @@ The operator deletes your session stream, and the messages that you did not read
 
 ## See also
 
-- [NATS queue splitting reference](../../sharing-the-cluster/queue-splitting/nats.md)
-- [Queue splitting overview](../../sharing-the-cluster/queue-splitting.md)
-- [Setting a filter for a mirrord run](../../sharing-the-cluster/queue-splitting.md#setting-a-filter-for-a-mirrord-run)
-- [Header propagation](../../sharing-the-cluster/header-propagation.md)
+- [NATS queue splitting reference](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/nats)
+- [Queue splitting overview](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting)
+- [Setting a filter for a mirrord run](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting#setting-a-filter-for-a-mirrord-run)
+- [Header propagation](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation)

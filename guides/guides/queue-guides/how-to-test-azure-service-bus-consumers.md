@@ -125,7 +125,7 @@ az role assignment create \
   --scope "$(az servicebus namespace show --resource-group "$RG" --name "$SB_NAMESPACE" --query id --output tsv)"
 ```
 
-Then put only `fully_qualified_namespace` in the `MirrordPropertyList` (see Step 4). The operator uses `DefaultAzureCredential`. A service principal with a client secret is a third option. The [Azure Service Bus reference page](../../sharing-the-cluster/queue-splitting/azure-service-bus.md) shows all three forms.
+Then put only `fully_qualified_namespace` in the `MirrordPropertyList` (see Step 4). The operator uses `DefaultAzureCredential`. A service principal with a client secret is a third option. The [Azure Service Bus reference page](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/azure-service-bus) shows all three forms.
 
 To attach the identity to the operator pod, set `sa.azureClientId` to `$OPERATOR_IDENTITY_CLIENT_ID` in the operator Helm values. The chart then adds the `azure.workload.identity/use` pod label and the `azure.workload.identity/client-id` service account annotation.
 {% endhint %}
@@ -504,20 +504,20 @@ The operator restarts the pods of the Deployment again. Run the `kubectl logs --
 
 The `az servicebus queue list` command from above now shows `orders` and the temporary queues of the two sessions. Azure removes those about 5 minutes after they were last used, and then the command shows only `orders`.
 
-If you do not set `drainTimeout`, the operator waits until the temporary queue of the deployed consumer is empty. If you set `drainTimeout: 0`, the operator deletes the temporary queue of the deployed consumer immediately, and unread messages can be lost. Scheduled messages keep the drain open until they are due and the deployed consumer reads them. Deferred messages do not keep the drain open, except in a queue or subscription that requires sessions (see [Drain timeout](../../sharing-the-cluster/queue-splitting/azure-service-bus.md#drain-timeout)).
+If you do not set `drainTimeout`, the operator waits until the temporary queue of the deployed consumer is empty. If you set `drainTimeout: 0`, the operator deletes the temporary queue of the deployed consumer immediately, and unread messages can be lost. Scheduled messages keep the drain open until they are due and the deployed consumer reads them. Deferred messages do not keep the drain open, except in a queue or subscription that requires sessions (see [Drain timeout](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/azure-service-bus#drain-timeout)).
 
 ## How it works
 
 When the first session starts, the operator creates two temporary queues in your Service Bus namespace: one for the deployed consumer and one for your local consumer. It changes the queue name environment variable in each consumer so that each reads only its own temporary queue. The operator then reads every message from the original `orders` queue, compares its application properties with the filter of each session, and sends it to the temporary queue of the session that matches. Messages that match no filter go to the temporary queue of the deployed consumer. Each new session adds one more temporary queue and one more filter.
 
-![Azure Service Bus queue splitting with two sessions](../../.gitbook/assets/azure-service-bus-queue-splitting.svg)
+![Azure Service Bus queue splitting with two sessions](../.gitbook/assets/azure-service-bus-queue-splitting.svg)
 
 ## Behavior and tradeoffs
 
 - **The filter of `mirrord up` matches application properties.** `mirrord up` makes a `jq_filter` for each session. The filter matches a message when a string value in its application properties contains `mirrord-session=<key>`. The property name does not matter. A key that is the start of a different key, for example `ali` and `alice`, matches the messages of both keys.
 - **Custom filters.** In a `config_patch`, a `message_filter` entry is a property name and a regular expression for its value. Values are compared as plain strings. If you give more than one entry, a message must match all of them.
 - **You can filter on the body.** In a `config_patch`, a `jq_filter` runs on a JSON object with the fields `body`, `application_properties`, `message_id`, `session_id` (mirrord operator `3.241.0` or later), `content_type`, and `subject`. For example, `.body | fromjson | .priority == "high"`. If you set `message_filter` and `jq_filter` together, a message must match both.
-- **The producer must set the property.** If the producers do not put the property on the message, no filter matches and the message goes to the deployed consumer. To carry a value such as `baggage` across services, see [Header Propagation](../../sharing-the-cluster/header-propagation.md).
+- **The producer must set the property.** If the producers do not put the property on the message, no filter matches and the message goes to the deployed consumer. To carry a value such as `baggage` across services, see [Header Propagation](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation).
 - **Overlapping filters give random results.** If two filters match one message, one of the two sessions gets it at random.
 - **The queue model restarts the deployed consumer.** The operator restarts the pods of the workload with a new queue name when the split starts and when it ends. The Topic/Subscription model does not restart the deployed application.
 - **The queue name must come from a place that the operator can read.** This is an environment variable with a direct value or a ConfigMap reference, a ConfigMap loaded with `envFrom`, a mounted ConfigMap or Secret file, or a file that Vault or a CSI driver injects.
@@ -612,8 +612,8 @@ The operator gives the message to one of the two sessions at random. Each develo
 
 ## See also
 
-- [Azure Service Bus queue splitting reference](../../sharing-the-cluster/queue-splitting/azure-service-bus.md)
-- [Queue splitting overview](../../sharing-the-cluster/queue-splitting.md)
-- [Setting a filter for a mirrord run](../../sharing-the-cluster/queue-splitting.md#setting-a-filter-for-a-mirrord-run)
+- [Azure Service Bus queue splitting reference](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/azure-service-bus)
+- [Queue splitting overview](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting)
+- [Setting a filter for a mirrord run](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting#setting-a-filter-for-a-mirrord-run)
 - [`feature.split_queues` configuration option](https://metalbear.com/mirrord/docs/config/options#feature-split_queues)
-- [Header Propagation](../../sharing-the-cluster/header-propagation.md)
+- [Header Propagation](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation)
