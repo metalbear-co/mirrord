@@ -91,12 +91,12 @@ If both are specified, mirrord ignores the `tables` configuration.
 
 From operator `3.249.0`, a filter is refused when it has:
 
-- a `--` or `/*` comment,
-- a token that starts with `$`, other than a dollar quote with no tag (`$$...$$`) or with a tag of letters, digits and `_` that starts with a letter or `_` (so `$1`, `$1$...$1$`, `$€$...$€$` and `$a€$...$a€$` are refused),
+- a `--` or `/*` comment outside a string, including one that an operator runs into: put a space between an operator and a `-` that follows it,
+- a `$` outside a string, except in a dollar quote with no tag (`$$...$$`) or with a tag of letters, digits and `_` that starts with a letter or `_` (so `$1`, `$1$...$1$`, `$€$...$€$` and `$a€$...$a€$` are refused),
 - a `?` or `&>` operator with no space after it,
 - a backslash in a `b'...'`, `x'...'` or `n'...'` string.
 
-The branch then fails when it copies data, with a message that names the entry (``the filter of '<table>' in `copy.tables` ``) and says what to change.
+The branch then fails when it copies data, with a message that names the entry (`the filter of '<table>' in copy.tables`) and says what to change.
 
 {% hint style="info" %}
 The `dump_args` field is not supported for CockroachDB. Only MySQL, MariaDB, and PostgreSQL branches accept custom dump arguments.
