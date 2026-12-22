@@ -3852,6 +3852,7 @@ impl OperatorApi<PreparedClientCert> {
             .ok_or_else(|| KubeApiError::invalid_state(&copied, "no name"))?;
         let api = Api::<CopyTargetCrd>::namespaced(self.client.clone(), namespace);
         let mut wait_subtask: Option<P> = None;
+        let mut last_keep_alive = tokio::time::Instant::now();
         let mut split_progress = copied
             .spec
             .split_queues
@@ -3866,11 +3867,20 @@ impl OperatorApi<PreparedClientCert> {
         loop {
             let phase = copied.status.as_ref().and_then(|status| status.phase());
             match phase {
-                Some(CopyTargetPhase::InProgress) => {
-                    if wait_subtask.is_none() {
+                Some(CopyTargetPhase::InProgress) => match &wait_subtask {
+                    None => {
                         wait_subtask.replace(progress.subtask("waiting for the copy to be ready"));
                     }
-                }
+                    Some(subtask) if last_keep_alive.elapsed() >= KEEP_ALIVE_INTERVAL => {
+                        split_progress
+                            .as_ref()
+                            .and_then(QueueSplitProgress::waiting_task)
+                            .unwrap_or(subtask)
+                            .keep_alive();
+                        last_keep_alive = tokio::time::Instant::now();
+                    }
+                    Some(_) => {}
+                },
                 Some(CopyTargetPhase::Ready) | None => {
                     if let Some(split_progress) = split_progress {
                         split_progress.finish().await;
@@ -3982,7 +3992,8 @@ impl OperatorApi<PreparedClientCert> {
     }
 
     /// [`OperatorApi::connect_to_session`], reporting what the session's queue split waits on
-    /// while the operator starts it.
+    /// while the operator starts it. The operator answers the connect only once it has started
+    /// the session, which can take minutes when it restarts the target or splits its queues.
     async fn connect_reporting_split<P: Progress>(
         &self,
         session: &OperatorSession,
@@ -3990,7 +4001,7 @@ impl OperatorApi<PreparedClientCert> {
         progress: &P,
     ) -> OperatorApiResult<OperatorConnection> {
         if layer_config.feature.split_queues.is_set().not() {
-            return self.connect_to_session(session).await;
+            return keep_alive_while(progress, self.connect_to_session(session)).await;
         }
 
         let namespace = layer_config
