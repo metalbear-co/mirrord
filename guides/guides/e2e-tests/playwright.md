@@ -1,5 +1,5 @@
 ---
-title: Cypress
+title: Playwright
 date: 2026-11-27T00:00:00.000Z
 lastmod: 2026-11-27T00:00:00.000Z
 draft: false
@@ -7,25 +7,25 @@ toc: true
 tags:
   - team
   - enterprise
-description: "Run your Cypress suite against a shared staging cluster, with the services that you changed running on your machine."
+description: "Run your Playwright suite against a shared staging cluster, with the services that you changed running on your machine."
 ---
 
-# Cypress
+# Playwright
 
-Use mirrord to run your Cypress suite against a shared staging cluster before you deploy a change. The services that you changed run on your machine with `mirrord up`, and the rest of the app runs in staging. Cypress adds a header to the requests of the browser, and mirrord sends only the requests with your header to your machine. All other requests go to the deployed services, so other users of staging do not see your change.
+Use mirrord to run your Playwright suite against a shared staging cluster before you deploy a change. The services that you changed run on your machine with `mirrord up`, and the rest of the app runs in staging. Playwright adds a header to the requests of the browser, and mirrord sends only the requests with your header to your machine. All other requests go to the deployed services, so other users of staging do not see your change.
 
 Without mirrord, to run the suite against a change, you deploy the change to staging, where it affects all users, or you spin up a separate environment for it. A separate environment takes time to spin up, costs money, and is different from staging. With mirrord, you run the suite against real staging as soon as you change the code. An AI coding agent can use the same steps to check its own change.
 
-![The test runner opens the staging frontend in a browser. The browser sends requests with the header baggage: mirrord-session=alice, and the frontend propagates the header to the greeting service. The mirrord agent matches the header and sends the request through the operator to the changed greeting service on your machine. Requests from other users have no header, and the deployed greeting service handles them.](../../.gitbook/assets/e2e-tests-header-routing.svg)
+![The test runner opens the staging frontend in a browser. The browser sends requests with the header baggage: mirrord-session=alice, and the frontend propagates the header to the greeting service. The mirrord agent matches the header and sends the request through the operator to the changed greeting service on your machine. Requests from other users have no header, and the deployed greeting service handles them.](../.gitbook/assets/e2e-tests-header-routing.svg)
 
 The examples on this page use a frontend that serves a page. The JavaScript of the page calls `/api/greeting` on the frontend, and the frontend calls the `greeting` service. You change `greeting` so that it returns `hello from my change`. The deployed `greeting` returns `hello from staging`.
 
 ## Prerequisites
 
-* The [mirrord CLI](../../installing-mirrord/cli.md).
-* [Cypress](https://docs.cypress.io/app/get-started/install-cypress) in your project.
+* The [mirrord CLI](https://metalbear.com/mirrord/docs/reference/cli).
+* [Playwright Test](https://playwright.dev/docs/intro) in your project.
 * Access to the staging cluster from your machine or CI runner.
-* The [mirrord operator](../../getting-started/install-the-operator.md), with a Team or Enterprise license. With the operator, many developers and CI jobs can use the same service at the same time.
+* The [mirrord operator](https://metalbear.com/mirrord/docs/getting-started/quick-start/install-the-operator), with a Team or Enterprise license. With the operator, many developers and CI jobs can use the same service at the same time.
 * A frontend that [propagates the header](#propagate-the-header) to the services that you change.
 
 ## Run the changed service with mirrord up
@@ -69,68 +69,77 @@ greeting: Ready!
 When an AI agent or a script starts `mirrord up` with no terminal, set `MIRRORD_PROGRESS_MODE=simple` to get one line for each progress step. Add `--no-ui` if you do not need `mirrord ui`.
 {% endhint %}
 
-See [mirrord up](../multiple-concurrent-sessions.md) for all the options of `mirrord-up.yaml`.
+See [mirrord up](https://metalbear.com/mirrord/docs/using-mirrord/multiple-concurrent-sessions) for all the options of `mirrord-up.yaml`.
 
-## Add the header in Cypress
+## Add the header in Playwright
 
-The header is `baggage: mirrord-session=<key>`. Give the key to Cypress in the `MIRRORD_KEY` environment variable.
+The header is `baggage: mirrord-session=<key>`. Give the key to Playwright in the `MIRRORD_KEY` environment variable.
 
-### Give the key to the tests
+### Add the header to every request
 
-The tests run in the browser, so they cannot read environment variables. Add a task in `cypress.config.js` that returns `MIRRORD_KEY`. A [task](https://docs.cypress.io/api/commands/task) runs in Node, so it can read the variable. This works in all versions of Cypress:
+Set `extraHTTPHeaders` in the `use` section of `playwright.config.ts`. Playwright sends these headers with every request of the page, including requests to other hosts ([`extraHTTPHeaders`](https://playwright.dev/docs/api/class-testoptions#test-options-extra-http-headers)):
 
-```js
-const { defineConfig } = require('cypress');
+```ts
+import { defineConfig } from '@playwright/test';
 
-module.exports = defineConfig({
-  e2e: {
-    baseUrl: process.env.BASE_URL,
-    supportFile: false,
-    setupNodeEvents(on) {
-      on('task', {
-        mirrordKey: () => process.env.MIRRORD_KEY ?? null,
-      });
+export default defineConfig({
+  use: {
+    baseURL: process.env.BASE_URL,
+    extraHTTPHeaders: {
+      baggage: `mirrord-session=${process.env.MIRRORD_KEY}`,
     },
   },
 });
 ```
 
-### Add the header with cy.intercept
+To set the header for one browser context only, pass `extraHTTPHeaders` to [`browser.newContext()`](https://playwright.dev/docs/api/class-browser#browser-new-context).
 
-Use [`cy.intercept()`](https://docs.cypress.io/api/commands/intercept) with a route handler, and set `req.headers['baggage']`. Match the staging host only, so that third-party hosts do not get the header. Set `middleware: true` so that the handler runs before other handlers of the same request:
+The tests do not change. To make a test without the header, clear `extraHTTPHeaders` with `test.use()`:
 
-```js
-const stagingHost = new URL(Cypress.config('baseUrl')).hostname;
+```ts
+import { test, expect } from '@playwright/test';
 
-describe('greeting', () => {
-  it('shows the greeting from my change', () => {
-    cy.task('mirrordKey').then((key) => {
-      cy.intercept({ hostname: stagingHost, middleware: true }, (req) => {
-        req.headers['baggage'] = `mirrord-session=${key}`;
-      });
-    });
-    cy.visit('/');
-    cy.get('#greeting').should('have.text', 'hello from my change');
-  });
+test('shows the greeting from my change', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('#greeting')).toHaveText('hello from my change');
+});
 
-  it('shows the staging greeting without the header', () => {
-    cy.visit('/');
-    cy.get('#greeting').should('have.text', 'hello from staging');
+test.describe('without the header', () => {
+  test.use({ extraHTTPHeaders: {} });
+
+  test('shows the staging greeting', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.locator('#greeting')).toHaveText('hello from staging');
   });
 });
 ```
 
-Cypress removes the intercepts after each test, so the second test sends no header. To add the header in all tests, set `e2e.supportFile` to your support file's path instead of `false`, then put the `cy.task()` and `cy.intercept()` calls in a `beforeEach()` in that file.
+### Add the header to some hosts only
 
-### What gets the header
+When the page also calls third-party hosts, such as an analytics service or a CDN, send the header only to your staging hosts. Use [`page.route()`](https://playwright.dev/docs/api/class-page#page-route) and [`route.continue()`](https://playwright.dev/docs/api/class-route#route-continue) with a URL pattern. Do not set `extraHTTPHeaders` for these tests:
 
-Only the requests that Cypress intercepts get the header. Cypress intercepts the requests of your front-end application: page loads, `fetch`, XHR, and other resources. Some requests do not get the header:
+```ts
+import { test, expect } from '@playwright/test';
 
-* `cy.request()` calls. Cypress does not intercept them. Add the header in the `headers` option of `cy.request()`.
-* Requests to hosts that the route matcher does not match.
-* The `headers` option of `cy.visit()` covers only the first request of the visit. Use `cy.intercept()` for the requests that the page makes after it loads.
+test.use({ extraHTTPHeaders: {} });
 
-The browser network tab does not show a header that `cy.intercept()` adds, because Cypress adds it after the request leaves the browser.
+test.beforeEach(async ({ page, baseURL }) => {
+  await page.route(`${baseURL}/**`, async (route) => {
+    const headers = {
+      ...route.request().headers(),
+      baggage: `mirrord-session=${process.env.MIRRORD_KEY}`,
+    };
+    await route.continue({ headers });
+  });
+});
+
+test('adds the header only to staging requests', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('#greeting')).toHaveText('hello from my change');
+});
+```
+
+See [Modify requests](https://playwright.dev/docs/network#modify-requests) on playwright.dev.
 
 ## Propagate the header
 
@@ -140,10 +149,10 @@ mirrord sees only the request that reaches `greeting`. The browser sends the hea
 * If you use a header other than `baggage`, the frontend must copy that header name.
 
 {% hint style="info" %}
-**Let your AI agent set this up.** The [`mirrord-header-propagation`](https://github.com/metalbear-co/skills/tree/main/skills/mirrord-header-propagation) skill finds the HTTP, gRPC, and queue flows in your services and enables `baggage` propagation. [Install the mirrord skills](../../using-mirrord-with-ai/ai-skills-plugin.md), then ask your agent to *"propagate the mirrord session header across my services."*
+**Let your AI agent set this up.** The [`mirrord-header-propagation`](https://github.com/metalbear-co/skills/tree/main/skills/mirrord-header-propagation) skill finds the HTTP, gRPC, and queue flows in your services and enables `baggage` propagation. [Install the mirrord skills](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/ai-skills-plugin), then ask your agent to *"propagate the mirrord session header across my services."*
 {% endhint %}
 
-For more information, see [Header Propagation](../../sharing-the-cluster/header-propagation.md).
+For more information, see [Header Propagation](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation).
 
 ## Run the suite on your machine
 
@@ -158,26 +167,24 @@ For more information, see [Header Propagation](../../sharing-the-cluster/header-
 3. Run the suite:
 
    ```sh
-   npx cypress run
+   npx playwright test
    ```
 
 4. Stop `mirrord up` with `Ctrl+C`.
 
-The output shows that the test with the header gets the local greeting, and the test without it gets the staging greeting:
+The output shows that the test with the header gets the local greeting, and the tests without it get the staging greeting:
 
 ```
-  Running:  greeting.cy.js                                                  (1 of 1)
-
-  greeting
-    ✓ shows the greeting from my change (175ms)
-    ✓ shows the staging greeting without the header (71ms)
-
-  2 passing (260ms)
+Running 3 tests using 2 workers
+  ✓  1 tests/greeting.spec.ts:3:1 › shows the greeting from my change (545ms)
+  ✓  2 tests/greeting-route.spec.ts:15:1 › adds the header only to staging requests (602ms)
+  ✓  3 tests/greeting.spec.ts:11:3 › without the header › shows the staging greeting (110ms)
+  3 passed (2.1s)
 ```
 
 ## Run the suite in CI
 
-In CI, use `mirrord ci start`. It starts the service in the background and returns, so the next step can run the tests. It uses the CI API key, and the session does not take a seat. See [mirrord for CI](../../use-cases/mirrord-for-ci.md).
+In CI, use `mirrord ci start`. It starts the service in the background and returns, so the next step can run the tests. It uses the CI API key, and the session does not take a seat. See [mirrord for CI](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci).
 
 `mirrord ci start` takes the arguments of `mirrord exec` and reads a `mirrord.json` file. It does not read `mirrord-up.yaml`. Put the same target and filter in a `mirrord.json` file:
 
@@ -228,7 +235,7 @@ if [ "$ready" -ne 1 ]; then
 fi
 
 status=0
-npx cypress run || status=$?
+npx playwright test || status=$?
 mirrord ci stop
 exit $status
 ```
@@ -248,10 +255,10 @@ child pid: 72642
 
 | Symptom | Cause and fix |
 |---------|---------------|
-| The tests with the header get the staging response. A request with the header sent directly to the service gets your response. | The frontend does not propagate the header. See [Propagate the header](#propagate-the-header). To see the headers that reach the service, use [`mirrord dump`](../incoming-traffic/inspect-live-traffic.md). |
-| `cy.request()` calls get the staging response. | Cypress does not intercept `cy.request()`. Add the header in the `headers` option of `cy.request()`. |
+| The tests with the header get the staging response. A request with the header sent directly to the service gets your response. | The frontend does not propagate the header. See [Propagate the header](#propagate-the-header). To see the headers that reach the service, use [`mirrord dump`](https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/inspect-live-traffic). |
 | The first tests in CI get the staging response, and the later tests pass. | `mirrord ci start` returns before the steal is active. Wait until your change answers, then run the tests. |
 | Your session gets the requests of another key, such as `alice-e2e2`. | The filter has no delimiter after the key. End the filter with a delimiter group, as in [the example](#run-the-changed-service-with-mirrord-up). |
+| A call from the page to an API on a different origin fails with a CORS error. | `baggage` is not a CORS-safelisted header, so the browser sends a preflight request. Allow `baggage` in `Access-Control-Allow-Headers` of the API, or add the header only to some hosts with `page.route()`. |
 | The progress output of `mirrord up` or `mirrord ci start` is unclear in a log file. | There is no terminal. Set `MIRRORD_PROGRESS_MODE=simple`. |
 
 ## FAQ
@@ -266,11 +273,11 @@ Yes. Give each run a unique key, and use a filter that ends at a delimiter.
 
 ### Can I use a header other than `baggage`?
 
-Yes. Change `header_filter` and the header name in `req.headers`. The frontend must then propagate that header name. With `baggage`, OpenTelemetry can propagate the header for you.
+Yes. Change `header_filter` and the header name in `extraHTTPHeaders`. The frontend must then propagate that header name. With `baggage`, OpenTelemetry can propagate the header for you.
 
-### Why does the browser network tab not show the header?
+### Does `extraHTTPHeaders` send the header to third-party hosts?
 
-Cypress adds the header after the request leaves the browser. To see the header, wait on the intercept with `cy.wait()` and read `request.headers`, or use [`mirrord dump`](../incoming-traffic/inspect-live-traffic.md) on the service.
+Yes. Playwright sends it with every request of the page. To send it only to your hosts, use [`page.route()`](#add-the-header-to-some-hosts-only).
 
 ### Why do I use `mirrord up` on my machine and `mirrord ci start` in CI?
 
@@ -278,13 +285,13 @@ Cypress adds the header after the request leaves the browser. To see the header,
 
 ### Do I need the mirrord browser extension?
 
-No. Cypress adds the header. To send the header from your own browser, see [Debugging from Browser](../incoming-traffic/debug-from-browser.md).
+No. Playwright adds the header. To send the header from your own browser, see [Debugging from Browser](https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic/debug-from-browser).
 
 ## See also
 
-* [Playwright](playwright.md)
-* [mirrord up](../multiple-concurrent-sessions.md)
-* [Filtering Incoming Traffic](../incoming-traffic/filter-incoming-traffic.md)
-* [Header Propagation](../../sharing-the-cluster/header-propagation.md)
-* [mirrord for CI](../../use-cases/mirrord-for-ci.md)
-* [Preview Environments in CI](../../use-cases/preview-environments-in-ci.md)
+* [Cypress](cypress.md)
+* [mirrord up](https://metalbear.com/mirrord/docs/using-mirrord/multiple-concurrent-sessions)
+* [Filtering Incoming Traffic](https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic)
+* [Header Propagation](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation)
+* [mirrord for CI](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci)
+* [Preview Environments in CI](../ci/preview-environments-in-ci.md)

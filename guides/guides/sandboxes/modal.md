@@ -1,37 +1,37 @@
 ---
-title: Test E2B Sandbox Code Against Staging
-description: Run the code that an AI agent writes in an E2B sandbox against the real services in your shared staging cluster with mirrord.
+title: Test Modal Sandbox Code Against Staging
+description: Run the code that an AI agent writes in a Modal sandbox against the real services in your shared staging cluster with mirrord.
 draft: false
 toc: true
 tags: ["enterprise"]
 ---
 
-# Test E2B Sandbox Code Against Staging
+# Test Modal Sandbox Code Against Staging
 
-E2B gives AI agents an isolated sandbox to run the code they write. The sandbox holds whatever you put in it: the repo, its dependencies, its unit tests. Putting the whole architecture in there too isn't practical, so the sandbox doesn't have the APIs, queues, and databases the code talks to. The agent can check that the code builds and that unit tests pass, but not that the change works against the rest of the system.
+Modal gives AI agents an isolated sandbox to run the code they write. The sandbox holds whatever you put in it: the repo, its dependencies, its unit tests. Putting the whole architecture in there too isn't practical, so the sandbox doesn't have the APIs, queues, and databases the code talks to. The agent can check that the code builds and that unit tests pass, but not that the change works against the rest of the system.
 
 mirrord runs the code in the sandbox as if it were a pod of a service in your shared staging cluster. That service is called the target. Its outgoing traffic reaches the real services through the cluster, and requests to the target that carry the agent's own session key are routed to the sandbox. The agent can then test its change end to end, while other developers and agents keep using staging as usual.
 
 ![Without mirrord, agents in sandboxes take turns deploying to staging or collide. With mirrord, they all test against staging at the same time.](../.gitbook/assets/ai-sandbox-why.svg)
 
-This guide keeps it simple: you work from your own machine and create one E2B sandbox. A Python script creates the sandbox, starts a service under mirrord, sends one request through staging, checks the answer, and stops mirrord. In production, whatever starts your agents creates the sandboxes and runs the same steps for each one.
+This guide keeps it simple: you work from your own machine and create one Modal sandbox. A Python script creates the sandbox, starts a service under mirrord, sends one request through staging, checks the answer, and stops mirrord. In production, whatever starts your agents creates the sandboxes and runs the same steps for each one.
 
 ## How it works
 
-The Python script creates an E2B sandbox from a template that contains mirrord. The sandbox gets a kubeconfig and a CI API key as environment variables. mirrord starts the service in the sandbox and connects it to the target in the staging cluster, through the mirrord Operator. The target continues to serve all requests, except the requests whose `baggage` header carries the session key of the agent. mirrord sends those requests to the service in the sandbox.
+The Python script creates a Modal sandbox from an image that contains mirrord. The sandbox gets a kubeconfig and a CI API key as environment variables. mirrord starts the service in the sandbox and connects it to the target in the staging cluster, through the mirrord Operator. The target continues to serve all requests, except the requests whose `baggage` header carries the session key of the agent. mirrord sends those requests to the service in the sandbox.
 
-![How mirrord connects an E2B sandbox to the staging cluster](../.gitbook/assets/ai-sandbox-flow-e2b.svg)
+![How mirrord connects a Modal sandbox to the staging cluster](../.gitbook/assets/ai-sandbox-flow-modal.svg)
 
 {% hint style="info" %}
-This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](../using-mirrord/beyond-kubernetes/README.md).
+This guide targets a service in Kubernetes. mirrord can also target Amazon ECS tasks. See [Beyond Kubernetes](https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes).
 {% endhint %}
 
 ## What you need
 
-- An E2B account and an API key, and the E2B Python SDK on your machine.
-- A Kubernetes cluster that runs your staging services, with the mirrord Operator installed on the Enterprise plan or the 7-day trial. The sandbox needs a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](../getting-started/install-the-operator.md).
+- A Modal account, and the Modal Python SDK on your machine.
+- A Kubernetes cluster that runs your staging services, with the mirrord Operator installed on the Enterprise plan or the 7-day trial. The sandbox needs a CI API key, and only the Enterprise plan has CI API keys. The trial includes the Enterprise features, so you can follow this guide during the trial. To install the Operator, see [Install the Operator](https://metalbear.com/mirrord/docs/getting-started/quick-start/install-the-operator).
 - `kubectl` access to the cluster as a cluster admin, to make the agent identity.
-- A Kubernetes API server that the sandbox can reach from the internet. E2B must also let the sandbox open outbound connections to it.
+- A Kubernetes API server that the sandbox can reach from the internet. Modal must also let the sandbox open outbound connections to it.
 - A staging service with an HTTP endpoint that the sandbox can reach, for example through an ingress. The ingress must forward the [OpenTelemetry `baggage`](https://opentelemetry.io/docs/concepts/signals/baggage/) header to the service.
 
 ## Give the sandbox access to staging
@@ -223,7 +223,7 @@ fi
 echo "The sandbox got the request with the key, and staging got the request without it."
 ```
 
-## Run the check in an E2B sandbox
+## Run the check in a Modal sandbox
 
 The script reads these environment variables on your machine:
 
@@ -245,16 +245,16 @@ The script also has these constants. Change them to match your service:
 - `APP_PORT`: the port that the service listens on. It must be the port of the target container.
 - `EXPECTED`: a text that only the answer of the changed code contains, for example `"version": "sandbox"`. The answer of staging must not contain it.
 
-1. Install the SDK with `pip install e2b`, and set `E2B_API_KEY`.
-2. Save this script as `run_e2b.py` in the directory with `mirrord-up.yaml` and `check.sh`.
-3. Run `python3 run_e2b.py`.
+1. Install the SDK with `pip install modal`, and run `modal setup`.
+2. Save this script as `run_modal.py` in the directory with `mirrord-up.yaml` and `check.sh`.
+3. Run `python3 run_modal.py`.
 
 ```python
 import base64
 import os
 import uuid
 
-from e2b import Sandbox, Template, default_build_logger
+import modal
 
 APP_REPO = "https://github.com/your-org/orders-api.git"
 APP_CMD = "python3 app.py"
@@ -262,74 +262,103 @@ APP_PORT = "8080"
 EXPECTED = '"version": "sandbox"'
 KEY = f"agent-{uuid.uuid4().hex}"
 
-INSTALL = (
-    "curl -fsSL https://raw.githubusercontent.com/metalbear-co/mirrord/main/scripts/install.sh"
-    " | MIRRORD_INSTALL_DIR=/usr/local/bin bash"
+image = (
+    modal.Image.debian_slim()
+    .apt_install("curl", "ca-certificates", "git")
+    .run_commands(
+        "curl -fsSL https://raw.githubusercontent.com/metalbear-co/mirrord/main/scripts/install.sh"
+        " | MIRRORD_INSTALL_DIR=/usr/local/bin bash"
+    )
 )
-
-# The Debian base image has glibc, curl, git, and Python.
-template = Template().from_base_image().run_cmd(INSTALL, user="root")
-Template.build(template, "mirrord-sandbox", cpu_count=2, memory_mb=2048,
-               on_build_logs=default_build_logger())
 
 with open(os.environ["SANDBOX_KUBECONFIG"], "rb") as f:
     kubeconfig_b64 = base64.b64encode(f.read()).decode()
 
-sandbox = Sandbox.create(
-    template="mirrord-sandbox",
-    timeout=900,
-    envs={
-        "KUBECONFIG_B64": kubeconfig_b64,
-        "MIRRORD_CI_API_KEY": os.environ["MIRRORD_CI_API_KEY"],
+# For a long-lived setup, create a named secret and use modal.Secret.from_name.
+secret = modal.Secret.from_dict({
+    "KUBECONFIG_B64": kubeconfig_b64,
+    "MIRRORD_CI_API_KEY": os.environ["MIRRORD_CI_API_KEY"],
+})
+
+app = modal.App.lookup("mirrord-sandbox", create_if_missing=True)
+sandbox = modal.Sandbox.create(
+    app=app,
+    image=image,
+    secrets=[secret],
+    env={
         "AGENT_KEY": KEY,
         "APP_PORT": APP_PORT,
         "STAGING_URL": os.environ["STAGING_URL"],
         "EXPECTED": EXPECTED,
     },
+    timeout=900,
+    # Under the gVisor runtime, a Python service stops with a segmentation fault.
+    runtime="vm",
 )
 try:
     for name in ("mirrord-up.yaml", "check.sh"):
         with open(name) as f:
-            sandbox.files.write(f"/tmp/{name}", f.read())
-    sandbox.commands.run(f"git clone --depth 1 {APP_REPO} /tmp/app", timeout=120)
-    # commands.run raises an exception when check.sh exits with an error.
-    result = sandbox.commands.run(
-        f"cd /tmp/app && bash /tmp/check.sh {APP_CMD}", timeout=600
+            sandbox.filesystem.write_text(f.read(), f"/tmp/{name}")
+    process = sandbox.exec(
+        "bash", "-c",
+        f"git clone --depth 1 {APP_REPO} /tmp/app"
+        f" && cd /tmp/app && bash /tmp/check.sh {APP_CMD}",
+        timeout=600,
     )
-    print(result.stdout)
+    print(process.stdout.read())
+    print(process.stderr.read())
+    process.wait()
+    if process.returncode != 0:
+        raise SystemExit(f"check.sh failed with exit code {process.returncode}")
 finally:
-    sandbox.kill()
+    sandbox.terminate()
 ```
 
-## E2B behavior and limits
+## Modal behavior and limits
 
-- **Network:** Sandboxes have outbound internet access by default. If you limit egress with `network`, allow the IP address of the Kubernetes API server and of `STAGING_URL` ([Internet access](https://docs.e2b.dev/sandbox/internet-access)).
-- **Egress addresses:** E2B does not publish fixed egress addresses ([E2B egress IP ranges](https://docs.e2b.dev/faq/egress-ip-ranges)).
-- **Secrets:** Give the kubeconfig and the CI API key with `envs` ([Environment variables](https://docs.e2b.dev/sandbox/environment-variables)). These values are visible to all processes in the sandbox. Do not use E2B secrets for them. The environment variable of an E2B secret holds a placeholder, such as `${e2b.secrets.<name>}`, and mirrord needs the real value.
+Create the sandbox with `runtime="vm"`. With `runtime="vm"`, `Sandbox.create` runs the sandbox in a VM with its own Linux kernel, and the mirrord layer works as on other Linux VMs. `Image.debian_slim` is a Debian image, so it has glibc ([Images](https://modal.com/docs/guide/images)).
 
-For the limits on all platforms, see [Behavior and limits](./sandboxes.md#behavior-and-limits).
+- **Network:** `Sandbox.create` does not block the network by default (`block_network=False`). If you set `outbound_cidr_allowlist`, include the CIDR of the Kubernetes API server and of `STAGING_URL` ([modal.Sandbox](https://modal.com/docs/reference/modal.Sandbox)).
+- **Egress addresses:** Modal gives fixed egress addresses with a Proxy on the Team and Enterprise plans ([Proxy IPs](https://modal.com/docs/guide/proxy-ips)).
+- **Secrets:** Modal gives the keys of a secret to the sandbox as environment variables ([Secrets](https://modal.com/docs/guide/secrets)).
+
+{% hint style="warning" %}
+Modal runs containers in an isolated sandbox with "primitives like gVisor or microVMs" ([Security](https://modal.com/docs/guide/security)), and Modal uses gVisor as its container runtime ([Modal and gVisor](https://modal.com/blog/modal-gvisor-maintainer)). gVisor implements the Linux system calls in user space, and some calls have only partial support ([gVisor compatibility](https://gvisor.dev/docs/user_guide/compatibility/linux/amd64/)). Under the gVisor runtime (`runtime="gvisor"`), the mirrord layer has these limits:
+
+- A Python service stops with a segmentation fault (`SIGSEGV`) when it imports the `socket` module, also with all mirrord features off.
+- The sandbox has no IPv6 loopback address. The service must listen on an IPv4 address, such as `0.0.0.0`, not on `::`.
+- With the default `fs` mode, `busybox httpd` stops with `memory allocation of ... bytes failed` when it answers a request. Set `feature.fs` to `local` if your service stops with this error.
+
+A service that is not written in Python, such as `busybox httpd`, listens on `0.0.0.0`, and runs with `feature.fs` set to `local`, gets the stolen requests.
+{% endhint %}
+
+For the limits on all platforms, see [Behavior and limits](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/sandboxes#behavior-and-limits).
 
 ## Troubleshooting
 
 | Problem | Cause and fix |
 |---|---|
-| `` `MIRRORD_CI_API_KEY` is required `` or the key does not decode. | The variable holds the placeholder of an E2B secret. Give the real key with `envs`. |
-| A timeout when mirrord connects to the Kubernetes API. | The `network` setting of the sandbox blocks the API server, or the cluster blocks the sandbox. Allow the IP address of the API server in `network`, and allow the sandbox in the authorized networks of the cluster. |
+| The service stops with a segmentation fault. | The sandbox uses the gVisor runtime, and the service is written in Python. Create the sandbox with `runtime="vm"`. |
+| `Cannot assign requested address (os error 99)` in the answer. | The sandbox uses the gVisor runtime, which has no IPv6 loopback address, and the service listens on `::`. Create the sandbox with `runtime="vm"`, or make the service listen on `0.0.0.0`. |
 
-For the problems on all platforms, see [Troubleshooting](./sandboxes.md#troubleshooting). The check script writes the output of `mirrord up` and the service to `/tmp/mirrord-up.log`.
+For the problems on all platforms, see [Troubleshooting](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/sandboxes#troubleshooting). The check script writes the output of `mirrord up` and the service to `/tmp/mirrord-up.log`.
 
 ## FAQ
 
-### Can I use mirrord in an E2B sandbox?
+### Can I use mirrord in a Modal sandbox?
 
-Yes, as long as the sandbox can reach the Kubernetes API server of your cluster. See [What you need](#what-you-need).
+Yes. Create the sandbox with `runtime="vm"`, and make sure it can reach the Kubernetes API server of your cluster. See [What you need](#what-you-need).
 
-For more questions, see [FAQ](./sandboxes.md#faq).
+### Does mirrord work in a gVisor sandbox?
+
+gVisor implements the Linux system calls in user space. Under gVisor, a Python service stops with a segmentation fault, and the service must listen on IPv4. On Modal, use `runtime="vm"`.
+
+For more questions, see [FAQ](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/sandboxes#faq).
 
 ## See also
 
-- [Run AI Sandbox Code Against Staging](./sandboxes.md)
-- [Test Modal Sandbox Code Against Staging](./modal.md)
-- [Test Daytona Sandbox Code Against Staging](./daytona.md)
-- [Using mirrord with Cloud Agents](./cloud-agents.md)
-- [CI/CD Integration](../use-cases/mirrord-for-ci.md)
+- [Run AI Sandbox Code Against Staging](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/sandboxes)
+- [Test E2B Sandbox Code Against Staging](e2b.md)
+- [Test Daytona Sandbox Code Against Staging](daytona.md)
+- [Using mirrord with Cloud Agents](../ai-agents/cloud-agents.md)
+- [CI/CD Integration](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci)

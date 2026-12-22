@@ -10,11 +10,11 @@ tags: ["oss", "team", "enterprise"]
 
 Claude Code can write a change to a microservice in seconds or minutes. To check that the change works, it needs the things that the service talks to: the other services, the queues, the database, and the configuration of the real environment. On a laptop, those are missing or mocked, so Claude Code can only check that the code compiles and that the unit tests pass.
 
-mirrord closes that gap. Claude Code runs the service on your machine, and mirrord connects the process to a pod in your staging cluster. The process gets the pod's environment variables, DNS, network access, and incoming traffic. Claude Code can then run the service and its tests against the real services in staging, read the real responses, and fix what breaks before you review the change. Nothing is built or deployed. Claude Code can also start the service with mirrord and leave it running, so that you can test the change yourself through staging, for example from the staging frontend with your header. With mirrord for Teams, it can also create a [preview environment](../use-cases/preview-environments.md) for a pull request that you and your colleagues can open.
+mirrord closes that gap. Claude Code runs the service on your machine, and mirrord connects the process to a pod in your staging cluster. The process gets the pod's environment variables, DNS, network access, and incoming traffic. Claude Code can then run the service and its tests against the real services in staging, read the real responses, and fix what breaks before you review the change. Nothing is built or deployed. Claude Code can also start the service with mirrord and leave it running, so that you can test the change yourself through staging, for example from the staging frontend with your header. With mirrord for Teams, it can also create a [preview environment](https://metalbear.com/mirrord/docs/use-cases/preview-environments) for a pull request that you and your colleagues can open.
 
-This also works when many developers and Claude Code sessions test against the same staging cluster at the same time. With the mirrord Operator, each session gets only its own requests, its own queue messages, and its own database branch, so the sessions do not break each other or the deployed services. The exception is Temporal on operator `3.241.0` or later: while the deployed worker's task buffer is full for a task kind, that split stops polling the task queue for that kind, for the deployed worker and every session, until the buffer is below the cap again. On operators `3.241.0` to `3.248.0` a session's full buffer does the same; on operator `3.249.0` or later it drops that session's new tasks instead, see [task buffer cap](../sharing-the-cluster/queue-splitting/temporal.md#task-buffer-cap).
+This also works when many developers and Claude Code sessions test against the same staging cluster at the same time. With the mirrord Operator, each session gets only its own requests, its own queue messages, and its own database branch, so the sessions do not break each other or the deployed services. The exception is Temporal on operator `3.241.0` or later: while the deployed worker's task buffer is full for a task kind, that split stops polling the task queue for that kind, for the deployed worker and every session, until the buffer is below the cap again. On operators `3.241.0` to `3.248.0` a session's full buffer does the same; on operator `3.249.0` or later it drops that session's new tasks instead, see [task buffer cap](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/temporal#task-buffer-cap).
 
-This guide sets this up for one service in about five minutes. To set up many services at once, or to use an agent other than Claude Code, use the [meta-prompt](./the-meta-prompt.md).
+This guide sets this up for one service in about five minutes. To set up many services at once, or to use an agent other than Claude Code, use the [meta-prompt](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/the-meta-prompt).
 
 ## What you need
 
@@ -41,13 +41,13 @@ choco install mirrord
 {% endtab %}
 {% endtabs %}
 
-For other install methods, see [Install mirrord](../getting-started/install-mirrord.md).
+For other install methods, see [Install mirrord](https://metalbear.com/mirrord/docs/getting-started/quick-start/install-mirrord).
 
 Check the install with `mirrord --version`, and check cluster access with `kubectl get pods -n <namespace>`.
 
 ## 2. Add mirrord to Claude Code
 
-Register the [mirrord MCP server](./mcp-server.md), then restart Claude Code:
+Register the [mirrord MCP server](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/mcp-server), then restart Claude Code:
 
 ```sh
 claude mcp add --scope user mirrord -- mirrord mcp
@@ -62,12 +62,12 @@ You can also install the skills as a Claude Code plugin. In Claude Code, run:
 /plugin install mirrord@mirrord-skills
 ```
 
-See [Agent Skills for mirrord](./ai-skills-plugin.md) for the full list of skills.
+See [Agent Skills for mirrord](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/ai-skills-plugin) for the full list of skills.
 
 ## 3. Tell Claude Code how to test in this repository
 
 {% hint style="warning" %}
-If the integration tests write to or delete data in a database that other people use, do not run them against the shared database. Use [DB branching](../sharing-the-cluster/db-branching.md) to give the session its own copy, or leave the test line out.
+If the integration tests write to or delete data in a database that other people use, do not run them against the shared database. Use [DB branching](https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching) to give the session its own copy, or leave the test line out.
 {% endhint %}
 
 Add a short section to the `CLAUDE.md` file at the root of the repository. Claude Code reads this file at the start of each session.
@@ -86,7 +86,7 @@ ALWAYS test changes to <service> against the staging cluster with mirrord before
 
 ## 4. Propagate the header (if requests reach the service through other services)
 
-The header filter in step 5 matches only the requests that reach the target with the header. If those requests come from other services, such as a frontend or an API gateway, those services must copy the `baggage` header onto the calls they make. This is [header propagation](../sharing-the-cluster/header-propagation.md). Many services already propagate `baggage`, because OpenTelemetry and other tracing libraries forward it by default. Skip this step if your services already propagate it, or if you send requests to the service directly.
+The header filter in step 5 matches only the requests that reach the target with the header. If those requests come from other services, such as a frontend or an API gateway, those services must copy the `baggage` header onto the calls they make. This is [header propagation](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation). Many services already propagate `baggage`, because OpenTelemetry and other tracing libraries forward it by default. Skip this step if your services already propagate it, or if you send requests to the service directly.
 
 The `mirrord-header-propagation` skill from step 2 sets it up. Ask Claude Code:
 
@@ -139,24 +139,24 @@ Claude Code runs `mirrord exec`, sends requests with your header, reads the resp
 
 Open-source mirrord works on any cluster. When several developers or several Claude Code sessions test against the same service at the same time, the cluster needs the mirrord Operator, which is part of mirrord for Teams. With the Operator, each session gets only the requests that match its own header filter, and it can also get:
 
-- its own branch of a staging database ([DB branching](../sharing-the-cluster/db-branching.md)), so its writes do not change the shared data
-- only its own messages from a shared queue ([queue splitting](../sharing-the-cluster/queue-splitting.md)) for Kafka, SQS, RabbitMQ, and other brokers
-- a [preview environment](../use-cases/preview-environments.md) that keeps the change running after the session ends, for review
+- its own branch of a staging database ([DB branching](https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching)), so its writes do not change the shared data
+- only its own messages from a shared queue ([queue splitting](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting)) for Kafka, SQS, RabbitMQ, and other brokers
+- a [preview environment](https://metalbear.com/mirrord/docs/use-cases/preview-environments) that keeps the change running after the session ends, for review
 
-If the cluster has no license, Claude Code can start a seven-day Enterprise trial itself with `mirrord operator signup`, install the Operator with `mirrord operator install --from-signup`, and give you a link to claim it. If you already have an organization, it installs with that instead: `mirrord operator install`, run by an organization admin, logs in and creates the key, and `--api-key <key>` uses the key your organization already has. See [Agent-Started Trials](./agent-started-trials.md).
+If the cluster has no license, Claude Code can start a seven-day Enterprise trial itself with `mirrord operator signup`, install the Operator with `mirrord operator install --from-signup`, and give you a link to claim it. If you already have an organization, it installs with that instead: `mirrord operator install`, run by an organization admin, logs in and creates the key, and `--api-key <key>` uses the key your organization already has. See [Agent-Started Trials](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/agent-started-trials).
 
 ## If a session does not start
 
 - **Claude Code cannot connect to the mirrord agent.** Check that `kubectl get pods -n <namespace>` works from the same terminal. Then check that you can create pods in the namespace where mirrord starts its agent. Without the Operator, that is the current namespace of your kubecontext, not the target's namespace, unless you set `agent.namespace` in the config. Tell Claude Code to stop and report the error after two failures, not to retry in a loop.
-- **The requests do not reach the local process.** Check that the requests carry the `baggage` entry that `header_filter` matches. The filter is a regular expression, matched against the request headers. If the requests come through other services, check that those services [propagate the header](../sharing-the-cluster/header-propagation.md).
+- **The requests do not reach the local process.** Check that the requests carry the `baggage` entry that `header_filter` matches. The filter is a regular expression, matched against the request headers. If the requests come through other services, check that those services [propagate the header](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation).
 - **The service reads a file that is not on your machine.** mirrord reads files from the pod by default with `"fs": "read"`. Change the `fs` setting if the service must read local files.
 
-For other errors, see [Common Issues](../troubleshooting/common-issues.md).
+For other errors, see [Common Issues](https://metalbear.com/mirrord/docs/faq/troubleshooting/common-issues).
 
 ## Related
 
-- [mirrord MCP Server](./mcp-server.md)
-- [Agent Skills for mirrord](./ai-skills-plugin.md)
-- [Configure AI agents to use mirrord](./the-meta-prompt.md) (the meta-prompt)
+- [mirrord MCP Server](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/mcp-server)
+- [Agent Skills for mirrord](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/ai-skills-plugin)
+- [Configure AI agents to use mirrord](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/the-meta-prompt) (the meta-prompt)
 - [metalbear.com/agents.md](https://metalbear.com/agents.md), instructions written for agents
 - [mirrord integrations](https://metalbear.com/mirrord/integrations/), setup for Codex, Cursor, GitHub Copilot, and other agents
