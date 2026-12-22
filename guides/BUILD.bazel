@@ -1,6 +1,6 @@
-# The guides that `mirrord mcp` embeds (`//mirrord/mcp:corpus`): the Markdown pages without the
-# hidden directories, such as GitBook's `.gitbook/`. `SUMMARY.md`, GitBook's navigation, comes with
-# them because the URLs of the guides follow from it.
+# The guides that `mirrord mcp` embeds (`//mirrord/mcp:corpus`): the Markdown pages without
+# GitBook's navigation, the hidden directories, such as GitBook's `.gitbook/`, and the notes that
+# aren't in the navigation, which GitBook doesn't publish.
 filegroup(
     name = "pages",
     srcs = glob(
@@ -8,6 +8,8 @@ filegroup(
         exclude = [
             "guides/**/.*",
             "guides/**/.*/**",
+            "guides/SUMMARY.md",
+            "guides/ai-docs-content-to-extract.md",
         ],
     ),
     visibility = ["//mirrord/mcp:__pkg__"],

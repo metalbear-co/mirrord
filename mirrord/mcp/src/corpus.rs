@@ -180,27 +180,18 @@ pub(crate) struct Page {
     pub(crate) body: &'static str,
 }
 
-/// Every page served, keyed by its path in [`FILES`], e.g. `docs/using-mirrord/targetless.md`. A
-/// guide that isn't in the sidebar is left out, because GitBook doesn't publish it.
+/// Every packed file, keyed by its path in the archive, e.g. `docs/using-mirrord/targetless.md`.
 pub(crate) static PAGES: LazyLock<BTreeMap<&'static str, Page>> = LazyLock::new(|| {
-    let guide_urls = FILES
-        .get("guides/SUMMARY.md")
-        .map(|sidebar| guide_urls(sidebar))
-        .unwrap_or_default();
     FILES
         .iter()
-        .filter_map(|(path, body)| {
-            let source_url = match path.strip_prefix("guides/") {
-                Some(guide) => guide_urls.get(guide)?.clone(),
-                None => source_url(path),
-            };
+        .map(|(path, body)| {
             let page = Page {
                 title: title(path, body),
-                source_url,
+                source_url: source_url(path),
                 resource_uri: resource_uri(path),
                 body,
             };
-            Some((path.as_str(), page))
+            (path.as_str(), page)
         })
         .collect()
 });
@@ -229,58 +220,10 @@ fn title(path: &str, body: &str) -> String {
         .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_owned())
 }
 
-/// The published URL of every guide in `sidebar`, the guides' `SUMMARY.md`, keyed by the guide's
-/// path next to it, e.g. `ci/claude-ship.md`.
+/// The URL of a page.
 ///
-/// GitBook builds a page's URL from its place in the sidebar rather than from its directory: the
-/// title of its group, the file names of the pages it is nested under, and its own file name. Docs
-/// don't need this, because the site redirects the URLs that follow from their paths. Those of the
-/// guides return a 404.
-fn guide_urls(sidebar: &str) -> BTreeMap<String, String> {
-    let mut group = String::new();
-    // The indentation and URL segment of the current page and the pages it is nested under.
-    let mut ancestors: Vec<(usize, &str)> = Vec::new();
-    let mut urls = BTreeMap::new();
-    for line in sidebar.lines() {
-        if let Some(title) = line.strip_prefix("## ") {
-            group = title
-                .split(|character: char| character.is_ascii_alphanumeric().not())
-                .filter(|word| word.is_empty().not())
-                .collect::<Vec<_>>()
-                .join("-")
-                .to_lowercase();
-            continue;
-        }
-        // An entry is `* [Title](path.md "Sidebar title")`, with the sidebar title optional.
-        let Some((indentation, page)) = line.split_once("* [").and_then(|(indentation, link)| {
-            let (_, target) = link.split_once("](")?;
-            let page = target.split([' ', ')']).next()?.strip_suffix(".md")?;
-            Some((indentation.len(), page))
-        }) else {
-            continue;
-        };
-        // A directory's `README.md` is published under the directory's name.
-        let segment = page
-            .rsplit('/')
-            .find(|segment| *segment != "README")
-            .unwrap_or_default();
-        ancestors.retain(|(ancestor, _)| *ancestor < indentation);
-        ancestors.push((indentation, segment));
-
-        let url = ["https://metalbear.com/mirrord/docs/guides", group.as_str()]
-            .into_iter()
-            .chain(ancestors.iter().map(|(_, segment)| *segment))
-            .filter(|segment| segment.is_empty().not())
-            .collect::<Vec<_>>()
-            .join("/");
-        urls.insert(format!("{page}.md"), url);
-    }
-    urls
-}
-
-/// The URL of a docs page or a skill file; [`guide_urls`] has those of the guides.
-///
-/// Docs are published on `metalbear.com`, a directory's `README.md` at the directory's URL. Skills
+/// Docs and guides are published on `metalbear.com`, a directory's `README.md` at the directory's
+/// URL. GitBook builds a page's URL from the sidebar, and redirects the page's path to it. Skills
 /// link to their file in `skills/skills` of the mirrord repository, at the release tag of this
 /// version, which holds the files a release binary embeds. A build between releases links to the
 /// last release, whose file may be older, or missing if that release predates `skills/` in the
@@ -288,7 +231,12 @@ fn guide_urls(sidebar: &str) -> BTreeMap<String, String> {
 /// `.git`, and a link to `main` would drift from what the binary serves and break when a file
 /// moves.
 fn source_url(path: &str) -> String {
-    match path.strip_prefix("docs/") {
+    let page = match path.split_once('/') {
+        Some(("docs", page)) => Some(page),
+        Some(("guides", _)) => Some(path),
+        _ => None,
+    };
+    match page {
         Some(page) => {
             let page = page.strip_suffix(".md").unwrap_or(page);
             let page = match page.strip_suffix("README") {

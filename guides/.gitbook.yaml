@@ -4,12 +4,17 @@ structure:
   summary: ./SUMMARY.md
 
 redirects:
-  how-to-debug-a-java-microservice: language-guides/how-to-debug-a-java-microservice
-  how-to-debug-a-go-microservice: language-guides/how-to-debug-a-go-microservice
-  how-to-debug-a-nodejs-microservice: language-guides/how-to-debug-a-nodejs-microservice
-  how-to-debug-a-kotlin-microservice: language-guides/how-to-debug-a-kotlin-microservice
-  how-to-debug-a-ruby-microservice: language-guides/how-to-debug-a-ruby-microservice
-  how-to-debug-a-php-microservice: language-guides/how-to-debug-a-php-microservice
-  how-to-debug-a-dotnet-microservice: language-guides/how-to-debug-a-dotnet-microservice
-  how-to-debug-kafka-consumers: queue-guides/how-to-debug-kafka-consumers
-  how-to-debug-sqs-consumers: queue-guides/how-to-debug-sqs-consumers
+  # Targets are file paths relative to root, with the .md extension.
+  how-to-debug-a-java-microservice: how-to-debug-a-java-microservice.md
+  how-to-debug-a-go-microservice: how-to-debug-a-go-microservice.md
+  how-to-debug-a-nodejs-microservice: how-to-debug-a-nodejs-microservice.md
+  how-to-debug-a-kotlin-microservice: how-to-debug-a-kotlin-microservice.md
+  how-to-debug-a-ruby-microservice: how-to-debug-a-ruby-microservice.md
+  how-to-debug-a-php-microservice: how-to-debug-a-php-microservice.md
+  how-to-debug-a-python-microservice: how-to-debug-a-python-microservice.md
+  how-to-debug-a-dotnet-microservice: how-to-debug-a-dotnet-microservice.md
+  how-to-debug-kafka-consumers: how-to-debug-kafka-consumers.md
+  how-to-debug-sqs-consumers: how-to-debug-sqs-consumers.md
+  testing-ai-generated-code: testing-ai-generated-code.md
+  running-ai-agents-with-mirrord: running-ai-agents-with-mirrord.md
+  setting-up-mirrord-for-ai-tools: setting-up-mirrord-for-ai-tools.md
