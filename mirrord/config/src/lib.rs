@@ -812,9 +812,15 @@ impl LayerConfig {
     pub fn resolve(context: &mut ConfigContext) -> Result<Self, ConfigError> {
         let mut config = if let Ok(path) = context.get_env(Self::FILE_PATH_ENV) {
             LayerFileConfig::from_path(&path, context)
-                .map_err(|error| ConfigError::LoadFile {
-                    path: path.into(),
-                    error: error.into(),
+                .map_err(|error| match error {
+                    FromFileError::Read(error) => ConfigError::ReadFile {
+                        path: path.into(),
+                        error,
+                    },
+                    error => ConfigError::LoadFile {
+                        path: path.into(),
+                        error: error.into(),
+                    },
                 })?
                 .generate_config(context)?
         } else {
@@ -2847,12 +2853,46 @@ mod tests {
             .override_env(LayerConfig::FILE_PATH_ENV, &path)
             .strict_env(true);
 
-        let message = LayerConfig::resolve(&mut context).unwrap_err().to_string();
+        let error = LayerConfig::resolve(&mut context).unwrap_err();
+        let message = error.to_string();
 
         // Unix and Windows both use code 2 for a file that doesn't exist.
         let reason = std::io::Error::from_raw_os_error(2).to_string();
         assert!(message.contains(path.to_str().unwrap()), "{message}");
         assert!(message.contains(&reason), "{message}");
+        // `mirrord ui` prints every source after the message, which would repeat the reason.
+        assert!(
+            std::error::Error::source(&error).is_none(),
+            "{:?}",
+            std::error::Error::source(&error)
+        );
+    }
+
+    /// When a JSON, TOML or YAML file doesn't parse, what the parser says is left out of the
+    /// message, which `mirrord exec` and `mirrord verify-config` show, because it can quote values
+    /// from the file. `mirrord ui` prints the chain of sources, so its users still learn what is
+    /// wrong. Template errors aren't covered, because they keep Tera's causes in the message.
+    #[test]
+    fn invalid_config_file_error_has_parser_detail_only_in_sources() {
+        let mut file = NamedTempFile::with_suffix(".json").unwrap();
+        file.write_all(br#"{"agent": {"ttl": "hunter2"}}"#).unwrap();
+        let mut context = ConfigContext::default()
+            .override_env(LayerConfig::FILE_PATH_ENV, file.path())
+            .strict_env(true);
+
+        let error = LayerConfig::resolve(&mut context).unwrap_err();
+
+        let message = error.to_string();
+        assert!(message.contains(file.path().to_str().unwrap()), "{message}");
+        assert!(message.contains("hunter2").not(), "{message}");
+        let sources =
+            std::iter::successors(std::error::Error::source(&error), |error| error.source())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+        assert!(
+            sources.iter().any(|source| source.contains("line 1")),
+            "{sources:?}"
+        );
     }
 
     /// Related to issue #2936: https://github.com/metalbear-co/mirrord/issues/2936.
