@@ -3,9 +3,9 @@ name: Publish skills
 # Users install the mirrord skills from metalbear-co/skills, not from this repository: the Claude Code and Codex
 # marketplaces, `npx skills add` and that repository's install.sh all read it, and expect the plugin at its root. This
 # workflow copies `skills/` there on every merge to `main` that changes it, so those installs get a skill change without
-# waiting for a release. `npx skills add` and install.sh clone the repository, so they get every merge. Claude Code
-# updates an installed plugin only when the plugin's `version` changes, so the `plan` job of ci.yaml requires a
-# version bump with every change to the files that Claude Code installs. `mirrord mcp` still embeds `skills/skills`
+# waiting for a release. `npx skills add` and install.sh clone the repository, so they get every merge. The plugin sets
+# no `version`, so Claude Code takes the commit of metalbear-co/skills as its version, and each publish is an update
+# for Claude Code users too. `mirrord mcp` still embeds `skills/skills`
 # when it's built, so it gets the change with the next release. The docs and guides need no such workflow, because
 # GitBook syncs `docs/` and `guides/` on `main` itself.
 #

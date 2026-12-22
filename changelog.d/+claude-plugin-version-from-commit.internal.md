@@ -1,0 +1,1 @@
+The Claude Code plugin in `skills/` sets no version, so Claude Code updates it on every publish, and pull requests no longer raise the version or fail the merge queue when two of them raise it to the same number.
