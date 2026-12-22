@@ -29,7 +29,7 @@ Multi-cluster mirrord lets developers intercept traffic from pods running in mul
 
 In single-cluster mirrord, the CLI connects to one operator, which creates one agent that intercepts traffic. In multi-cluster, a **Primary** cluster coordinates sessions across multiple **Workload** clusters.
 
-The developer connects to the Primary cluster. The Primary operator creates child sessions on each workload cluster. Each workload cluster's operator spawns an agent locally. Traffic from all clusters flows back to the developer's local application through a single connection.
+The developer connects to the Primary cluster. The Primary operator creates child sessions on each workload cluster that has the target. Each of those clusters' operators spawns an agent locally. Traffic from all clusters flows back to the developer's local application through a single connection.
 
 ![Multi-cluster architecture: the CLI connects to the Primary cluster, which coordinates child sessions on all workload clusters](../.gitbook/assets/multi-cluster-architecture.svg)
 
@@ -61,7 +61,9 @@ Workload clusters are where your application pods run. Each workload cluster has
 
 Some operations need to return consistent data such as environment variables, file reads, outgoing connections, and database branching. These are called "stateful operations." The Default cluster is the one cluster designated to handle all of them.
 
-When your app reads `DATABASE_URL` for example, the request goes to the Default cluster only. You get one answer, not different answers from different clusters. Traffic operations (mirror/steal) still go to all workload clusters.
+When your app reads `DATABASE_URL` for example, the request goes to the Default cluster only. You get one answer, not different answers from different clusters. Traffic operations (mirror/steal) still go to every workload cluster that has the target.
+
+When the Default cluster doesn't have the target, another cluster takes this part for that session, see [Targets That Run on Some Clusters](#targets-that-run-on-some-clusters).
 
 The default cluster is chosen in the settings of the operator on the primary cluster. Any workload cluster can be set to be the default cluster, including the primary cluster, if it's also a workload cluster.
 
@@ -69,7 +71,7 @@ The default cluster is chosen in the settings of the operator on the primary clu
 
 If the Primary cluster only orchestrates and doesn't run application workloads, set it to management-only mode (`managementOnly: true`). In this case, you must designate a different cluster as the Default, since stateful operations can't run on a cluster with no application pods.
 
-In management-only mode, the Primary resolves multi-cluster targets against the Default cluster, doesn't run [preview environment](../use-cases/preview-environments.md) controllers, and doesn't get the RBAC it needs to tunnel to branch databases locally.
+In management-only mode, the Primary resolves the targets of previews and copied targets against the Default cluster, doesn't run [preview environment](../use-cases/preview-environments.md) controllers, and doesn't get the RBAC it needs to tunnel to branch databases locally.
 
 Set `managementOnly` to `false` if the Primary runs application workloads, even when most sessions run on other clusters. With `managementOnly: false`, sessions started with `multi_cluster: false` run on the Primary as regular single-cluster sessions, using its local queue splitting and database branching controllers. With `managementOnly: true`, `multi_cluster: false` is not supported.
 
@@ -77,20 +79,22 @@ Set `managementOnly` to `false` if the Primary runs application workloads, even 
 
 ## How Operations Are Routed
 
-During a session, the Primary operator routes each operation based on its type. Operations that need one consistent answer go to the Default cluster; operations that depend on where traffic lands go to every workload cluster.
+During a session, the Primary operator routes each operation based on its type. Operations that need one consistent answer go to the Default cluster; operations that depend on where traffic lands go to every workload cluster that has the target.
 
 | Operation                                        | Routed to                                                             |
 | ------------------------------------------------ | --------------------------------------------------------------------- |
-| Incoming traffic (mirror / steal)                | **All** workload clusters                                              |
+| Incoming traffic (mirror / steal)                | **All** workload clusters that have the target                         |
 | Environment variables                            | Default cluster only                                                   |
 | File operations                                  | Default cluster only                                                   |
 | DNS resolution                                   | Default cluster only                                                   |
 | Outgoing traffic (TCP / UDP)                     | Default cluster only                                                   |
 | [Database branching](#database-branching-in-multi-cluster) | Default cluster only (the branch is created once)           |
 | [Kafka branching](#kafka-branching-in-multi-cluster) | Default cluster only (the broker is created once)                   |
-| [Queue splitting](#queue-splitting-in-multi-cluster) | **All** workload clusters \* (each filters messages locally)        |
+| [Queue splitting](#queue-splitting-in-multi-cluster) | **All** workload clusters that have the target \* (each filters messages locally) |
 
 \* One cluster only, when the split config names a [consumer cluster](#splitting-from-one-cluster).
+
+For a target that the Default cluster doesn't have, see [Targets That Run on Some Clusters](#targets-that-run-on-some-clusters).
 
 Responses from all clusters are merged into the single connection back to your local application, so wherever a request or message lands, it reaches your local process the same way.
 
@@ -114,9 +118,31 @@ Access to the Primary operator API grants the ability to target workloads across
 
 ## Session Lifecycle
 
-When the developer runs `mirrord exec`, the CLI connects to the Primary cluster and creates a single parent session. The Primary operator then creates child sessions on each workload cluster. From the perspective of each Workload cluster, each child session behaves like a regular single-cluster session: the operator resolves the target, spawns an agent, and handles the traffic interception. Two things differ. With a [consumer cluster](#splitting-from-one-cluster) set, a cluster other than the consumer checks the session against its queue splitting policy and then runs it without a split. With [Kafka branching](#kafka-branching-in-multi-cluster), a cluster other than the Default runs the session without its Kafka queues, and its policy leaves Kafka out.
+When the developer runs `mirrord exec`, the CLI connects to the Primary cluster and creates a single parent session. The Primary operator then creates child sessions on each workload cluster that has the target. From the perspective of each of those clusters, each child session behaves like a regular single-cluster session: the operator resolves the target, spawns an agent, and handles the traffic interception. Two things differ. With a [consumer cluster](#splitting-from-one-cluster) set, a cluster other than the consumer checks the session against its queue splitting policy and then runs it without a split. With [Kafka branching](#kafka-branching-in-multi-cluster), a cluster other than the Default runs the session without its Kafka queues, and its policy leaves Kafka out.
 
 Once all child sessions are ready, the CLI establishes a unified WebSocket connection to the Primary cluster. Messages are routed automatically based on the type of operation (see [How Operations Are Routed](#how-operations-are-routed)).
+
+***
+
+## Targets That Run on Some Clusters
+
+A target doesn't have to run on every workload cluster. This is useful when your clusters run different services, for example `orders` on one cluster and `scanner` on another. It needs operator `3.249.0` or later on the Primary.
+
+When a session starts, the Primary asks every workload cluster for the target and starts the session only on the clusters that have it. If the Default cluster has the target, nothing else changes. If it doesn't, the first cluster by name that has the target handles environment variables, files, DNS and outgoing traffic for that session.
+
+| The Primary finds | The session |
+| --- | --- |
+| the target on every workload cluster | runs on all of them |
+| the target on some workload clusters | runs on those only |
+| the target on no workload cluster | fails, and the error names the clusters that were asked |
+| a workload cluster that doesn't answer within 10 seconds or refuses the read | fails, and the error names that cluster |
+
+The clusters are picked when the session starts. If you deploy the target to another cluster later, start a new session to include it.
+
+For a target that the Default cluster doesn't have:
+
+* [Database branching](#database-branching-in-multi-cluster), [Kafka branching](#kafka-branching-in-multi-cluster) and [queue splitting](#queue-splitting-in-multi-cluster) are not supported, and the Primary refuses a session that asks for them. `mirrord up` starts the service without the queue splitting it turns on by itself.
+* `copy_target` and [preview environments](#preview-environments-in-multi-cluster) are not supported.
 
 ***
 
@@ -264,7 +290,7 @@ If the annotation looks stale, the Primary operator's log names any workload clu
 
 * [Targetless mode](targetless.md) is not supported in multi-cluster sessions — a target is required so the operator can resolve it on each Workload cluster.
 * Multi-cluster sessions only start when connecting to the Primary cluster. Connecting directly to a downstream cluster starts a regular single-cluster session there.
-* Every workload cluster must run the target. A multi-cluster session starts a child session on each workload cluster and fails if any of them cannot resolve the target, so clusters that run different services are not supported.
+* With a Primary older than operator `3.249.0`, every workload cluster must run the target, and a session fails if one of them doesn't. From `3.249.0`, some features still need the target on the Default cluster, see [Targets That Run on Some Clusters](#targets-that-run-on-some-clusters).
 * `multi_cluster: false` is not supported with `managementOnly: true`. See [Management-Only Mode](#management-only-mode).
 * [Kafka branching](#kafka-branching-in-multi-cluster) is not supported in sessions that copy their target (`copy_target`, Job and CronJob targets, queue splits the Primary runs only on a copy), in previews with `operator.multiCluster.preview.mode: replicas`, or while logged in to the operator.
 * The per-target RBAC check does not apply to sessions, only to preview environments on a cluster that checks their creator itself — see [Access Control](#access-control) and use [MirrordPolicy](../sharing-the-cluster/policies.md) to restrict operations per target.
