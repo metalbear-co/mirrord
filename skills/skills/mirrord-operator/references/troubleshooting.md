@@ -88,7 +88,7 @@ Raise resources if the cluster is large (defaults suit ~200 concurrent sessions)
 ```yaml helm-values
 operator:
   requests: { cpu: 100m, memory: 100Mi }
-  limits:   { cpu: 500m, memory: 384Mi }   # increase for more sessions
+  limits:   { cpu: 500m, memory: 384Mi }   # increase for more sessions; 200Mi before operator 3.247.0
 ```
 
 ## Port 443 conflict or unavailable
