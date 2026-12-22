@@ -3,7 +3,7 @@ name: mirrord-db-branching
 description: Helps users configure mirrord.json for database branching, enabling isolated database copies for safe development and testing. Use when the user wants to set up MySQL, MariaDB, PostgreSQL, MSSQL, MongoDB, Redis, DynamoDB, ClickHouse, Google Spanner, Amazon S3, turbopuffer, or generic branches, configure copy modes, connection sources, schema migrations, IAM authentication, or manage database branches.
 metadata:
   author: MetalBear
-  version: "2.13"
+  version: "2.14"
 ---
 
 # Mirrord DB Branching Skill
@@ -120,7 +120,7 @@ If neither is available, validate against `references/schema.json` in the mirror
 | `provider` | s3 | Storage service hosting the branch bucket. Only `"AWS"` (default). |
 | `source` | s3, turbopuffer | Where to read the source's identity from (`connection` is accepted as an alias). S3 takes a single param, `bucket` — see [Amazon S3](#amazon-s3). turbopuffer takes `namespace`/`api_key`/`region`/`base_url` — see [turbopuffer](#turbopuffer). |
 | `ttl_secs` / `ttl_mins` | all | Branch time-to-live, counted from when no session is using it. Default 5 minutes; operators before 3.156.0 cap it at 15 minutes. The two are mutually exclusive. |
-| `creation_timeout_secs` | all | How long to wait for the branch to become ready. Default 60. Unrecoverable pod failures (e.g. `ImagePullBackOff`, `OOMKilled`) fail immediately instead of waiting. |
+| `creation_timeout_secs` | all | How long to wait for the branch to become ready. Default 60. Unrecoverable pod failures (e.g. `ImagePullBackOff`, `OOMKilled`) fail immediately instead of waiting, and with operator **3.247.1+** so does a branch pod that the namespace's ResourceQuota can never admit (a quota that is merely full makes the branch wait until its `ttl_secs` runs out). A [copy-on-write](#copy-on-write-branches) branch waiting for its snapshot to be built or pulled doesn't count against the timeout. |
 | `copy` | all except generic | How the branch is cloned. See [Copy Modes](#copy-modes). |
 | `iam_auth` | mysql, mariadb, pg, dynamodb | IAM auth for AWS RDS / GCP Cloud SQL. See [IAM Authentication](#iam-authentication). |
 | `migrations` | mysql, mariadb, pg, mssql | Run schema migrations on the branch at creation. See [Schema Migrations](#schema-migrations). |
@@ -159,6 +159,8 @@ Enable the matching Helm value on the operator chart, and meet the minimum versi
 | `additional_databases` (pg only) | 3.214.0 | 3.267.0 | 3.214.0 | `operator.pgBranching: true` |
 | Branch pod inherits target's `imagePullSecrets` for a custom `image` | 3.216.0 | — | 3.216.0 | (per engine above) |
 | Branch pod scheduling (`dbPod.tolerations`/`nodeSelector`/`affinity`) | 3.230.0 | — | 3.230.0 | (per engine above) |
+| Branch pod security contexts (`dbPod.podSecurityContext`/`securityContext`) | 3.240.0 | — | 3.240.0 | (per engine above) |
+| Copy-on-write branches (`cowDbBranching`) | 3.243.0 | 3.295.0 | 3.243.0 | (per engine above) |
 | ConfigMap connection source | 3.205.0 | 3.255.0 | 3.205.0 | (per engine above) |
 | MySQL/MariaDB copy carries over views, triggers, routines & server settings | 3.210.0 | — | — | (per engine above) |
 | MySQL/MariaDB `roles: full` (accounts, grants, definers) | 3.220.0 | — | — | (per engine above) |
@@ -219,6 +221,18 @@ operator:
 ```
 
 The operator applies all five to the branch database pod and, for labels/annotations since operator 3.219.0 and always for the scheduling fields, to the pods of the branch's schema migration and copy Jobs too, so the whole branch (not just the database pod) is covered. Each engine has its own `<engine>BranchConfig` block, and a [profile](https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching#branch-config-profiles) is a complete `dbPod` that needs its own copy of these. Only branches created after the change pick it up. Older operators log `branch config contains a key the operator does not recognize; it has no effect` for `tolerations`/`nodeSelector`/`affinity` and schedule branch pods without them.
+
+### Branch Pod Security
+
+Also cluster-admin Helm config. The operator's own containers in a branch pod (the `copy-binary` init container and the Redis, DynamoDB and Spanner setup containers) run non-root, with all capabilities dropped, the `RuntimeDefault` seccomp profile and a read-only root filesystem. To run branches in a namespace that enforces the `restricted` Pod Security Standard, set `dbPod.podSecurityContext` (on the branch pod and the pods of its migration and copy Jobs) and `dbPod.securityContext` (on every container of those pods) in the engine's `<engine>BranchConfig`. A field you set wins; unset fields keep the operator's values. Engines need their image's own uid (PostgreSQL `999`, MSSQL `10001` plus `NET_BIND_SERVICE`), and `readOnlyRootFilesystem: true` breaks PostgreSQL. A [profile](https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching#branch-config-profiles) that leaves them out inherits them whole from the default `dbPod`; one that sets them replaces them whole. Requires operator/Helm chart **3.240.0+**; see the [DB branching docs](https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/) for the per-engine details.
+
+### Copy-on-Write Branches
+
+Also cluster-admin Helm config (`cowDbBranching` plus `dbPod.cow: true` per engine). The first branch of a configuration copies the source into a snapshot kept in an S3 bucket, and later branches with the same configuration start on a copy-on-write clone of it within seconds. It supports PostgreSQL, MySQL, MariaDB, MongoDB and ClickHouse, and needs nodes with a raw block device and the `dm_thin_pool` kernel module, a privileged snapshot driver (so no EKS Fargate or GKE Autopilot) and a cluster-wide operator install. Requires operator/Helm chart **3.243.0+** and CLI **3.295.0+**. A copy-on-write branch with its own `image` fails unless `dbPod.allowedImages` lists it. Source it reads with IAM authentication or from a secret manager can't be snapshotted. Point the admin at the DB branching docs for the full setup.
+
+### Reaching a Branch From Another Cluster
+
+Apps in a cluster that isn't connected in a multi-cluster setup can use a branch through a Service the user writes in front of the branch pod (for example an internal load balancer). Every branch pod carries the label `db-owner-name` set to its `BranchDatabase` resource's name, which the Service selects. The branch isn't kept alive by those connections, so keep a session on it or give it a longer `ttl_secs`. Redis branches with `"cluster": true` don't work this way. See "Reaching a Branch From Another Cluster" in the DB branching docs.
 
 ## Connection Modes
 
