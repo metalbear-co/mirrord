@@ -2984,14 +2984,25 @@ impl OperatorApi<PreparedClientCert> {
         // where the target is resolved and the session is created
 
         if layer_config.feature.kafka_branch {
-            let reason = if self.through_login() {
-                "Kafka branching is not available while logged in to the operator; run `mirrord \
-                 logout` and use a kubeconfig for this session"
-            } else {
-                "Kafka branching is not available in multi-cluster sessions; set `multi_cluster` \
-                 to false to run the session on the primary cluster"
-            };
-            return Err(OperatorApiError::UnsupportedTargetConfig(reason.to_owned()));
+            if self.through_login() {
+                return Err(OperatorApiError::UnsupportedTargetConfig(
+                    "Kafka branching is not available while logged in to the operator; run \
+                     `mirrord logout` and use a kubeconfig for this session"
+                        .to_owned(),
+                ));
+            }
+            // The primary hands the branch to the Default cluster and checks that cluster's
+            // operator itself, so only the primary's support is checked here.
+            if let Err(error) = self
+                .operator
+                .spec
+                .require_feature(NewOperatorFeature::MultiClusterKafkaBranching)
+            {
+                if let OperatorApiError::LocalFeatureNotLicensed { feature, .. } = &error {
+                    self.cli_gated_feature(*feature).await;
+                }
+                return Err(error);
+            }
         }
 
         // Owned: branch preparation below edits the config while the target is still needed.
@@ -3027,6 +3038,28 @@ impl OperatorApi<PreparedClientCert> {
         );
 
         let do_copy_target = self.should_copy_target_mc(layer_config, auto_queue_splitting)?;
+        // Refused before any branch or copy exists, so nothing is left behind.
+        if do_copy_target && layer_config.feature.kafka_branch {
+            let cause = if layer_config
+                .target
+                .path
+                .as_ref()
+                .is_some_and(Target::requires_copy)
+            {
+                "a Job or CronJob target always runs in a copy; run the session without \
+                 `feature.kafka_branch`"
+            } else if layer_config.feature.copy_target.enabled {
+                "it sets `copy_target`, as `mirrord up` does for a `replace` service; turn off \
+                 `copy_target`, or run the session without `feature.kafka_branch`"
+            } else {
+                "this primary runs its queue splits only on a copy; drop the queue split, or run \
+                 the session without `feature.kafka_branch`"
+            };
+            return Err(OperatorApiError::UnsupportedTargetConfig(format!(
+                "Kafka branching is not available in multi-cluster sessions that copy the target, \
+                 and this one copies it: {cause}"
+            )));
+        }
 
         let use_proxy_api = self
             .operator
@@ -3625,6 +3658,7 @@ impl OperatorApi<PreparedClientCert> {
             queue_filters: Default::default(),
             queue_modes: Default::default(),
             kafka_branch: false,
+            kafka_branch_elsewhere: false,
             branch_name,
             pg_branch_names: branch_db_names.pg,
             mysql_branch_names: branch_db_names.mysql,
@@ -4641,6 +4675,7 @@ mod test {
             startup_retry: None,
             queue_modes: Default::default(),
             kafka_branch: false,
+            kafka_branch_elsewhere: false,
         };
 
         let produced = OperatorApi::target_connect_url(use_proxy, &target, &params);
@@ -4789,6 +4824,7 @@ mod test {
             startup_retry: None,
             queue_modes: Default::default(),
             kafka_branch: false,
+            kafka_branch_elsewhere: false,
         };
         let produced =
             OperatorApi::target_connect_url_from_config(use_proxy, &target, namespace, &params);
