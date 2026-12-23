@@ -201,9 +201,7 @@ pub struct ConnectParams<'a> {
     /// operators that predate it ignore it. With [`Self::kafka_branch`], the session's Kafka
     /// queues run on the branch from this cluster, which reaches the broker through the primary;
     /// the primary sends both only to an operator that advertises
-    /// [`MultiClusterKafkaBranchRelay`].
-    ///
-    /// [`MultiClusterKafkaBranchRelay`]: crate::crd::NewOperatorFeature::MultiClusterKafkaBranchRelay
+    /// `MultiClusterKafkaBranchRelay`.
     #[serde(skip_serializing_if = "Not::not")]
     pub kafka_branch_elsewhere: bool,
 
