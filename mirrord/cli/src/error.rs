@@ -540,18 +540,29 @@ pub(crate) enum CliError {
 
     #[error(
         "The mirrord operator is a management-only multi-cluster Primary and cannot run a \
-         single-cluster session on itself ({cause})."
+         single-cluster session on itself (`multi_cluster: false` is set)."
     )]
     #[diagnostic(help(
         "A management-only Primary links the workload clusters but runs no workloads, so a session \
          forced onto it has nothing to target. Remove `multi_cluster: false` from your mirrord \
          config, and unset `MIRRORD_MULTI_CLUSTER` (or set it to `true`) since the environment \
-         variable overrides the file, so the session spans the workload clusters. If neither is \
-         set and the target is a label target, ask your cluster administrator to upgrade the \
-         operator on the Primary to 3.249.0 or later, or name the target instead. If the Primary does run workloads, ask them to set \
+         variable overrides the file, so the session spans the workload clusters. If the Primary \
+         does run workloads, ask your cluster administrator to set \
          `operator.multiCluster.managementOnly=false` in the operator Helm values.{GENERAL_HELP}"
     ))]
-    ManagementOnlyPrimarySingleClusterSession { cause: &'static str },
+    ManagementOnlyPrimarySingleClusterSession,
+
+    #[error(
+        "The mirrord operator is a management-only multi-cluster Primary, and its version cannot \
+         run a session with a label target on the workload clusters."
+    )]
+    #[diagnostic(help(
+        "Name the target instead, or ask your cluster administrator to upgrade the operator on the \
+         Primary to 3.249.0 or later. If the Primary does run workloads, ask your cluster \
+         administrator to set `operator.multiCluster.managementOnly=false` in the operator Helm \
+         values, and the session runs on the Primary alone.{GENERAL_HELP}"
+    ))]
+    ManagementOnlyPrimaryLabelTarget,
 
     #[error("mirrord operator does not serve the operator-hosted sessions-manager.")]
     #[diagnostic(help(

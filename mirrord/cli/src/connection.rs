@@ -358,13 +358,11 @@ where
     if is_multi_cluster.not()
         && supported_features.contains(&NewOperatorFeature::MultiClusterManagementOnly)
     {
-        let cause = if layer_config.multi_cluster == Some(false) {
-            "`multi_cluster: false` is set"
+        return Err(if layer_config.multi_cluster == Some(false) {
+            CliError::ManagementOnlyPrimarySingleClusterSession
         } else {
-            "the target is a label target, which this operator does not run on the workload \
-             clusters"
-        };
-        return Err(CliError::ManagementOnlyPrimarySingleClusterSession { cause });
+            CliError::ManagementOnlyPrimaryLabelTarget
+        });
     }
 
     // What happens to unmatched requests on a filtered copy target depends on the operator, so the
