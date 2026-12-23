@@ -189,7 +189,7 @@ Apps in a cluster that isn't connected to the branch's cluster in a [multi-clust
 
 Every branch pod carries the label `db-owner-name`, set to the name of its branch resource. Among the pods the operator creates, only the branch pod carries it, so a Service that selects it reaches that branch's pod and not the pods of the branch's copy and migration Jobs. Don't set `db-owner-name` in `dbPod.labels`. The name comes from the branch's `type`, `id`, and target namespace (for PostgreSQL, `additional_databases` can change it too). So with mirrord CLI `3.267.0` or later and operator `3.150.0` or later on the branch's cluster, a branch created again for the same `id` gets the same name, and the Service reaches the new branch without a change. Use it for branches in the target's namespace: with [`namespace: true`](#a-namespace-per-key), the operator deletes the branch's namespace, and a Service in it, soon after the last branch there is gone.
 
-Run these steps on the cluster where the branch pod runs. In a multi-cluster setup, that's the Default cluster.
+Run these steps on the cluster where the branch pod runs. In a multi-cluster setup, that's the Default cluster, unless the Primary's chart sets [`dbBranches.location`](../using-mirrord/multi-cluster.md#where-branches-are-built) to `target-cluster`.
 
 1. Start a session with a fixed `id`, so the branch exists. For [branches defined on the workload](#branches-defined-on-the-workload), the id includes the session key, so use a fixed `key`.
 2. Find the branch's name. The pod runs in the target's namespace:
