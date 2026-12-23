@@ -138,9 +138,10 @@ jobs:
     # curl, and brew through it, print "returned error: <code>" or a connection error code. git,
     # which brew clones the tap with, prints "unable to access '<url>': <reason>" when it can't
     # reach GitHub or gets an HTTP error, and "RPC failed; curl <code>" when a clone breaks off.
-    # A 5xx or no answer means GitHub itself is down. A 4xx means something the release should
-    # have is missing, and a certificate error means the runner is set up wrong, so either one is
-    # a failure even in a log that also matches GITHUB_DOWN_PATTERN.
+    # A 5xx or no answer counts as GitHub being down. So would most proxy failures on the runner,
+    # but the Blacksmith runners use no proxy. A 4xx means something the release should have is
+    # missing, and a certificate error means the runner is set up wrong, so either one is a failure
+    # even in a log that also matches GITHUB_DOWN_PATTERN.
     env:
       GITHUB_DOWN_PATTERN: 'returned error: 5[0-9][0-9]|curl: \((6|7|28|35|52|56)\)|RPC failed; curl |unable to access ''https://'
       FAILURE_PATTERN: 'returned error: 4[0-9][0-9]|curl: \((60|77)\)|unable to access .*cert'
