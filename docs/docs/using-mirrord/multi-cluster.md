@@ -172,7 +172,7 @@ From operator `3.249.0`, `operator.multiCluster.dbBranches.location` in the Prim
 | `default-cluster` (the default) | The Default cluster |
 | `target-cluster` | The Default cluster when it has the branch's target, otherwise the first cluster by name that has it |
 
-With `target-cluster`, turn on the branching value of the database's engine, such as `operator.pgBranching`, in the chart of the Primary, of the Default cluster and of every cluster that can build branches. The cluster that builds a branch must be able to reach the source database.
+With `target-cluster`, turn on the branching value of the database's engine, such as `operator.pgBranching`, in the chart of the Primary, of the Default cluster and of every cluster that can build branches. The cluster that builds a branch must be able to reach the source database. When a branch's connection values are written literally in the config, the target's namespace must exist on the Default cluster too, which receives those values first.
 
 A session reads and writes its branch from the cluster that built it, so that cluster must have the session's target too. The Primary refuses a session whose target doesn't run there, and one whose branches are on different clusters. A branch stays on its cluster after the value changes.
 

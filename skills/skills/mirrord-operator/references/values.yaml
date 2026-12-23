@@ -491,8 +491,9 @@ operator:
       # Where a preview's pods run.
       #
       #   default-cluster (default) - pods on the DEFAULT cluster only
-      #   replicas                  - a full replica on EVERY workload cluster: own pods,
-      #                               own local HTTP steal, own local queue split
+      #   replicas                  - a full replica on EVERY workload cluster that has the
+      #                               target: own pods, own local HTTP steal, own local
+      #                               queue split
       #
       # Queue-splitting previews apply their splits on every cluster in BOTH modes - so
       # matched messages from anywhere keep reaching the preview either way; the modes only
