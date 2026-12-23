@@ -8,7 +8,8 @@ use rstest::rstest;
 #[allow(dead_code)]
 use mirrord_layer_tests::*;
 
-/// Validate that Python's socketpair works under mirrord on Windows.
+/// Validate that Python's socketpair works under mirrord on Windows, and that a non-blocking
+/// connect to a local listener is reported as pending.
 #[rstest]
 #[tokio::test]
 async fn python_socketpair_windows() {

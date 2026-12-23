@@ -23,7 +23,7 @@ use tracing::error;
 use tracing::{debug, trace};
 /// Platform-specific connect function types
 #[cfg(windows)]
-use winapi::um::winsock2::{WSA_IO_PENDING, WSAEINPROGRESS, WSAEINTR, WSAEWOULDBLOCK};
+use winapi::um::winsock2::{WSA_IO_PENDING, WSAEINPROGRESS, WSAEINTR};
 
 use crate::{
     detour::{Bypass, Detour, DetourError},
@@ -51,30 +51,6 @@ pub struct ConnectResult {
 impl ConnectResult {
     pub fn new(result: i32, error: Option<i32>) -> Self {
         Self { result, error }
-    }
-
-    #[cfg(windows)]
-    pub fn from_with_addr_and_error(result: i32, addr: SockAddr, last_error: Option<i32>) -> Self {
-        let res = Self::new(result, last_error);
-        Self::adjust_for_local(addr, res)
-    }
-
-    #[cfg(windows)]
-    fn adjust_for_local(addr: SockAddr, res: Self) -> Self {
-        // For local loopback connects (socketpair emulation), a non-blocking connect can
-        // report WSAEWOULDBLOCK even when the listener is ready. Treat it as success.
-        if res.error() == Some(WSAEWOULDBLOCK)
-            && let Some(addr) = addr.as_socket()
-            && (addr.ip().is_loopback() || addr.ip().is_unspecified())
-        {
-            tracing::debug!(
-                ?res,
-                "ConnectResult to local target is not a failure, reporting success"
-            );
-            Self::new(0, None)
-        } else {
-            res
-        }
     }
 
     pub fn is_failure(&self) -> bool {

@@ -694,7 +694,7 @@ unsafe extern "system" fn connect_detour(s: SOCKET, name: *const SOCKADDR, namel
         };
 
         log_connection_result(result, "connect_detour", &addr);
-        ConnectResult::from_with_addr_and_error(result, addr, last_error)
+        ConnectResult::new(result, last_error)
     };
 
     match ops::connect(s, name, namelen, "connect_detour", connect_fn) {
@@ -1287,7 +1287,7 @@ unsafe extern "system" fn wsa_connect_detour(
         };
 
         log_connection_result(result, "wsa_connect_detour", &addr);
-        ConnectResult::from_with_addr_and_error(result, addr, last_error)
+        ConnectResult::new(result, last_error)
     };
 
     let socket_addr = match unsafe { SocketAddr::try_from_raw(name, namelen) } {
@@ -1323,13 +1323,12 @@ unsafe extern "system" fn wsa_connect_detour(
             );
         }
         Ok(connect_result) => {
-            return connect_result.result();
+            return connect_result.into();
         }
     }
 
     // Fallback to original function
-    let connect_res = connect_fn(raw_addr);
-    connect_res.result()
+    connect_fn(raw_addr).into()
 }
 
 /// Windows socket hook for WSASendTo (asynchronous UDP send)
