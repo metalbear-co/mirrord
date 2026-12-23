@@ -174,9 +174,9 @@ If you bind your own roles instead, give SSO users both rules in every namespace
 
 A role that grants every resource in `operator.metalbear.co` covers only the second rule, so its users still need the `dbs.mirrord.metalbear.co` one.
 
-The Operator builds a branch with its own permissions, so before it creates one for an SSO user, it checks that the user may `get` the target workload. The same goes for each ConfigMap and Secret the target's pod template or the branch names. The chart's user roles grant none of these, so give them where SSO users branch. When a multi-cluster primary builds branches on a separate default cluster in another namespace than the request names, the user also needs `create` on `branchdatabases` in that namespace there.
+The Operator builds a branch with its own permissions, so before it creates one for an SSO user, it checks that the user may `get` the target workload. The same goes for each ConfigMap and Secret the target's pod template or the branch names. The chart's user roles grant none of these, so give them where SSO users branch. When a multi-cluster primary builds branches on another cluster, in another namespace than the request names, the user also needs `create` on `branchdatabases` in that namespace there. That cluster is the default cluster, or with [`dbBranches.location: target-cluster`](../using-mirrord/multi-cluster.md#where-branches-are-built) one that has the branch's target.
 
-That primary reads the target on the default cluster with the role the member chart gives it. A Job or CronJob target needs the Operator chart `3.244.0` or later on that member, with a branching flag on there.
+That primary reads the target on the cluster that builds the branch, with the role the member chart gives it. A Job or CronJob target needs the Operator chart `3.244.0` or later on that member, with a branching flag on there.
 
 ## Preview environments
 

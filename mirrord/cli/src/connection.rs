@@ -341,19 +341,25 @@ where
 
     if layer_config.multi_cluster == Some(true)
         && let Err(error @ OperatorApiError::LocalFeatureNotLicensed { .. }) = api
-            .operator()
-            .spec
-            .require_feature(NewOperatorFeature::MultiClusterPrimary)
+            .require_feature_or_report(NewOperatorFeature::MultiClusterPrimary)
+            .await
     {
-        api.cli_gated_feature(NewOperatorFeature::MultiClusterPrimary)
-            .await;
         return Err(error.into());
     }
 
     let supported_features = api.operator().spec.supported_features();
-    let is_multi_cluster = supported_features.contains(&NewOperatorFeature::MultiClusterPrimary)
-        && layer_config.multi_cluster != Some(false)
-        && matches!(layer_config.target.path, Some(Target::Label(_))).not();
+    let is_label_target = matches!(layer_config.target.path, Some(Target::Label(_)));
+    if is_label_target
+        && layer_config.multi_cluster == Some(true)
+        && supported_features.contains(&NewOperatorFeature::MultiClusterPrimary)
+    {
+        api.require_feature_or_report(NewOperatorFeature::MultiClusterLabelTarget)
+            .await?;
+    }
+    let is_multi_cluster = api.operator().spec.runs_multi_cluster(
+        layer_config.multi_cluster,
+        layer_config.target.path.as_ref(),
+    );
 
     // A management-only Primary links the workload clusters but runs none itself, so a session
     // forced onto it would fail resolving the target here with a bare "not found", or, when the
@@ -362,12 +368,11 @@ where
     if is_multi_cluster.not()
         && supported_features.contains(&NewOperatorFeature::MultiClusterManagementOnly)
     {
-        let cause = if layer_config.multi_cluster == Some(false) {
-            "`multi_cluster: false` is set"
+        return Err(if layer_config.multi_cluster == Some(false) {
+            CliError::ManagementOnlyPrimarySingleClusterSession
         } else {
-            "the target is a label target"
-        };
-        return Err(CliError::ManagementOnlyPrimarySingleClusterSession { cause });
+            CliError::ManagementOnlyPrimaryLabelTarget
+        });
     }
 
     // What happens to unmatched requests on a filtered copy target depends on the operator, so the
