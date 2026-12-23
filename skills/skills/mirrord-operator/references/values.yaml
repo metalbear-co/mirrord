@@ -299,17 +299,29 @@ operator:
   # Requires the `mirrord-share-ingress` chart deployed with a matching `shareDomain`. Previews
   # also require `previewEnv: true`.
   shareIngress:
-    # Domain that preview and local share hosts are minted under, as `<slug>.<shareDomain>`,
-    # entered without a leading "*." wildcard. When empty, no share host is minted and neither
-    # previews nor local sessions are shareable by link.
+    # Domain that preview and local share hosts are minted under, entered without a leading "*."
+    # wildcard. Every shareable preview gets a per-service host
+    # `<service>--<key>-<random>.<shareDomain>` (or `<service>--<key>.<shareDomain>` with
+    # `stableSlugs: true`), where `<service>` is the target workload's sanitized `metadata.name`.
+    # The key's first shareable session also receives the key-level global host
+    # `<key>-<random>.<shareDomain>` (or `<key>.<shareDomain>`) for its lifetime and across
+    # replacements; when that session stops or expires, existing siblings (even when replaced) do
+    # not take it over, and the next brand-new session started under the key without a carried host
+    # claims it. When empty, no share host is minted and neither previews nor local sessions are
+    # shareable by link.
     shareDomain: ""
-    # Mint share hosts without the random suffix, as `<sanitized key>.<shareDomain>` (the key
-    # lowercased, other characters turned into "-"), so a link can be built from the session key
-    # alone - for example by a PR bot from the PR number. One live session per host on the
-    # cluster: a second session whose key gives the same host fails at creation, naming the
-    # session that holds it. Sessions that already have a host keep it. The links become
-    # guessable, so only enable this when the ingress in front of `mirrord-share-ingress`
-    # authenticates every request.
+    # Mint preview share hosts without the random suffix, as `<service>--<key>.<shareDomain>`
+    # (plus `<key>.<shareDomain>` on the key's first shareable session, where `<service>` is the
+    # target workload's sanitized `metadata.name`), so links can be built from the service name and
+    # session key before the preview starts - for example by a PR bot. Short names stay
+    # `<service>--<key>.<shareDomain>`; DNS labels are capped at 63 characters, and when
+    # `<service>--<key>` exceeds that limit the operator truncates the combined label and appends a
+    # short deterministic 6-character hash suffix to prevent collisions on shared prefixes. One
+    # live session per host on the cluster: a second session targeting a workload with the same
+    # `metadata.name` under the same key (or with two keys that sanitize identically) fails at
+    # creation, naming the session that holds it. Sessions that already have a host keep it. The
+    # links become guessable, so only enable this when the ingress in front of
+    # `mirrord-share-ingress` authenticates every request.
     # Local share hosts always get the random suffix, whatever this is set to.
     stableSlugs: false
     # Address the operator uses to ask `mirrord-share-ingress` whether it can route local share
