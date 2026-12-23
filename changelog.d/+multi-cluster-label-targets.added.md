@@ -1,1 +1,1 @@
-Supported label targets in multi-cluster sessions: with operator `3.249.0` on the Primary, the session runs on every workload cluster that has a pod with the labels. Before, it ran on the Primary cluster only, and a management-only Primary refused it. Set `multi_cluster` to `false` to keep a session on the Primary cluster.
+Supported label targets in multi-cluster sessions: with operator `3.249.0` or later on the Primary, the session runs on every workload cluster that has a pod with the labels.

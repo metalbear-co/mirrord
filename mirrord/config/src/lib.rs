@@ -468,10 +468,13 @@ pub struct LayerConfig {
     ///
     /// Controls multi-cluster session behavior when connecting to a multi-cluster Primary
     /// operator. When set to `false`, forces a single-cluster session on the Primary cluster
-    /// instead of creating a multi-cluster session that spans all workload clusters. The Primary
+    /// instead of creating a multi-cluster session that spans the workload clusters. The Primary
     /// has to run workloads itself for that: a management-only Primary
     /// (`operator.multiCluster.managementOnly=true`) rejects the session.
     /// When `true` or unset, multi-cluster sessions are used when the operator supports them.
+    /// The two differ for a [label target](https://metalbear.com/mirrord/docs/using-mirrord/targeting-pods-by-label)
+    /// on a Primary with an operator older than `3.249.0`: unset runs the session on the Primary
+    /// cluster, `true` is refused.
     #[config(env = "MIRRORD_MULTI_CLUSTER", plan = Enterprise)]
     pub multi_cluster: Option<bool>,
 

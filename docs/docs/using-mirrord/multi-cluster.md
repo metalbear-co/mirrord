@@ -130,7 +130,7 @@ Once all child sessions are ready, the CLI establishes a unified WebSocket conne
 
 A target doesn't have to run on every workload cluster. This is useful when your clusters run different services, for example `orders` on one cluster and `scanner` on another. It needs operator `3.249.0` or later on the Primary.
 
-When a session starts, the Primary asks every workload cluster for the target and starts the session only on the clusters that have it. If the Default cluster has the target, nothing else changes. If it doesn't, the first cluster by name that has the target handles environment variables, files, DNS and outgoing traffic for that session.
+When a session starts, the Primary asks every connected workload cluster for the target and starts the session only on the clusters that have it. A session with `copy_target` is the exception, see below. If the Default cluster has the target, it handles environment variables, files, DNS and outgoing traffic as usual. If it doesn't, the first cluster by name that has the target handles them for that session.
 
 | The Primary finds | The session |
 | --- | --- |
@@ -138,26 +138,27 @@ When a session starts, the Primary asks every workload cluster for the target an
 | the target on some workload clusters | runs on those only |
 | the target on no workload cluster | fails, and the error names the clusters that were asked |
 | a Service or a [label target](targeting-pods-by-label.md) that matches no pod on a cluster | leaves that cluster out |
+| a target that it can't use on a cluster, such as a label target whose pods there all fail to start | fails, and the error names that cluster |
 | a workload cluster that doesn't answer within 10 seconds or refuses the read | fails, and the error names that cluster |
 
 The clusters are picked when the session starts. If you deploy the target to another cluster later, start a new session to include it.
 
 For a target that the Default cluster doesn't have:
 
-* [Queue splitting](#queue-splitting-in-multi-cluster) works. The cluster that takes the Default cluster's part creates the temporary resources that the Default cluster creates otherwise. While a session splits the target's queues, later sessions on the same target use the same cluster for that part, also when the target reaches the Default cluster in the meantime.
-* `copy_target` makes the copy on the cluster that takes the Default cluster's part. With `scale_down`, the target is scaled down on every cluster that has it.
-* [Database branching](#where-branches-are-built) needs `dbBranches.location` set to `target-cluster`. Otherwise the Primary refuses the session.
+* [Queue splitting](#queue-splitting-in-multi-cluster) works. The cluster that takes the Default cluster's part creates the temporary resources that the Default cluster creates otherwise. While a session splits the target's queues, later sessions that split queues of the same target use the same cluster for that part, also when the target reaches the Default cluster in the meantime.
+* `copy_target` makes the copy on the cluster that takes the Default cluster's part, and the session runs on that cluster alone. With `scale_down`, the target is scaled down on every cluster that has it. To copy a Job or CronJob, that cluster needs the `3.249.0` chart or later too.
+* [Database branching](#where-branches-are-built) needs `dbBranches.location` set to `target-cluster`. Otherwise the session doesn't start.
 * [Kafka branching](#kafka-branching-in-multi-cluster) and [preview environments](#preview-environments-in-multi-cluster) are not supported.
 
 ***
 
 ## Database Branching in Multi-Cluster
 
-[Database branching](../sharing-the-cluster/db-branching.md) in multi-cluster mode behaves the same from the developer’s perspective, but may execute on a different cluster internally. The developer connects to the Primary cluster, but the branch is created on the Default cluster.
+[Database branching](../sharing-the-cluster/db-branching.md) in multi-cluster mode behaves the same from the developer’s perspective, but may execute on a different cluster internally. The developer connects to the Primary cluster, but the branch is created on the Default cluster, unless the Primary's chart says [otherwise](#where-branches-are-built).
 
-If the Primary cluster is not the Default cluster, a synchronization controller (`DbBranchSyncController`) runs on the Primary. It mirrors branch resources to the Default cluster and syncs the branch status back to the Primary. The CLI waits for the branch to be ready, then passes the branch name via connection parameters when creating the session, same flow as single-cluster.
+If the branch is created on another cluster than the Primary, a synchronization controller (`DbBranchSyncController`) on the Primary mirrors the branch resource to that cluster and syncs the branch status back to the Primary. The CLI waits for the branch to be ready, then passes the branch name via connection parameters when creating the session, same flow as single-cluster.
 
-If the Primary cluster is also the Default cluster, no synchronization is required. The branching controllers operate locally on the Primary, and the flow is identical to single-cluster behavior.
+If the branch is created on the Primary cluster itself, no synchronization is required. The branching controllers operate locally on the Primary, and the flow is identical to single-cluster behavior.
 
 ### Where Branches Are Built
 
@@ -205,7 +206,7 @@ The flow is the same as single-cluster, applied in every cluster (or in [one clu
 1. **One config, synced everywhere.** You create your `MirrordSplitConfig` (and any `MirrordPropertyList` client configs) on the **Primary cluster** only. The operator automatically syncs them to all Workload clusters.
 2. **One filter, applied everywhere.** When you start a session with [`feature.split_queues`](../sharing-the-cluster/queue-splitting.md#setting-a-filter-for-a-mirrord-run), the Primary pushes your message filter to every child session, so every cluster applies the exact same filter.
 3. **Messages are filtered where they land.** In each cluster, that cluster's operator splits the queue locally, just like single-cluster: the deployed workload is patched to read from a temporary queue, and the operator evaluates your filter on every incoming message.
-4. **Matches go to your session, the rest flows on.** Messages that match your filter are routed to the temporary session queue that your local application (or preview environment) reads from. Everything that doesn't match keeps flowing to the deployed consumers. (For Temporal on operator `3.241.0` or later, a session queue that reaches the [task buffer cap](../sharing-the-cluster/queue-splitting/temporal.md#task-buffer-cap) stops that cluster's split from polling the task queue for that task kind, so the deployed worker it serves waits too, until the session's worker takes tasks or the session ends. A local session's worker and a `default-cluster` preview read the session queue on the Default cluster only, so on any other cluster that splits the queue, that hold lasts until the session ends.)
+4. **Matches go to your session, the rest flows on.** Messages that match your filter are routed to the temporary session queue that your local application (or preview environment) reads from. Everything that doesn't match keeps flowing to the deployed consumers. (For Temporal on operator `3.241.0` or later, a session queue that reaches the [task buffer cap](../sharing-the-cluster/queue-splitting/temporal.md#task-buffer-cap) stops that cluster's split from polling the task queue for that task kind, so the deployed worker it serves waits too, until the session's worker takes tasks or the session ends. A local session's worker and a `default-cluster` preview read the session queue on the Default cluster only, or on the cluster that [takes its part](#targets-that-run-on-some-clusters) for the session, so on any other cluster that splits the queue, that hold lasts until the session ends.)
 
 ![Multi-cluster queue splitting: each cluster's operator filters messages locally and routes matches to the session queue your local app reads from](../.gitbook/assets/multi-cluster-queue-splitting.svg)
 
@@ -225,12 +226,12 @@ To monitor active splits across all clusters, run `mirrord queues status -A` (or
 
 When only one cluster's copy of the workload consumes the queue, set `spec.consumerCluster` on the `MirrordSplitConfig` to that cluster's name. Only that cluster's operator then splits the queue for sessions going through the Primary (`mirrord exec`, `mirrord up`, `mirrord ci`, the IDE extensions): it runs the forwarder, creates the temporary queues and patches its copy of the workload. The other clusters' child sessions leave their copy of the workload and its queues untouched.
 
-The consumer cluster can be any cluster the session spans, the [Default cluster](#default-cluster) or another one. Your local application still reads its environment variables and files from the Default cluster: when the consumer is another cluster, the Primary connects to it first, copies the split queue names its operator produced onto the Default cluster's child session, and the Default cluster's operator writes them into the environment variables and files it serves, as it does for a split of its own. Only the split queue names come from the consumer cluster. Every other environment variable and file (broker endpoint, region, credentials, reply queues) comes from the Default cluster's copy of the workload, and DNS and outgoing traffic stay on the Default cluster too. So the Default cluster's copy of the workload has to point at the same broker with the same settings as the consumer cluster's copy, and the queues the consumer cluster splits have to be reachable from the Default cluster's network. Each `MirrordSplitConfig` names its own consumer, so two workloads can consume their queues in two different clusters.
+The consumer cluster can be any cluster the session spans, the [Default cluster](#default-cluster) or another one. Your local application still reads its environment variables and files from the Default cluster, or from the one that [takes its part](#targets-that-run-on-some-clusters): when the consumer is another cluster, the Primary connects to it first, copies the split queue names its operator produced onto the Default cluster's child session, and the Default cluster's operator writes them into the environment variables and files it serves, as it does for a split of its own. Only the split queue names come from the consumer cluster. Every other environment variable and file (broker endpoint, region, credentials, reply queues) comes from the Default cluster's copy of the workload, and DNS and outgoing traffic stay on the Default cluster too. So the Default cluster's copy of the workload has to point at the same broker with the same settings as the consumer cluster's copy, and the queues the consumer cluster splits have to be reachable from the Default cluster's network. Each `MirrordSplitConfig` names its own consumer, so two workloads can consume their queues in two different clusters.
 
 [`MirrordPolicy`](../sharing-the-cluster/policies.md) rules for queue splitting still apply on every cluster: each child session is checked against its own cluster's `splitQueues` policy with the filter you asked for, and only then does a cluster that is not the consumer run a plain session. Keep a policy on each cluster, as [above](#access-control).
 
 {% hint style="warning" %}
-`consumerCluster` does not apply to preview environments. Previews still split on every cluster. A multi-cluster copy target session spans only the cluster that runs the copy: the Default cluster, or the one that [takes its part](#targets-that-run-on-some-clusters). It honors `consumerCluster` only when it names that cluster and is refused otherwise.
+`consumerCluster` does not apply to preview environments. Previews still split on every cluster. A multi-cluster copy target session spans only the cluster that runs the copy: the Default cluster, or the one that [takes its part](#targets-that-run-on-some-clusters). When it splits queues, a `consumerCluster` that names another cluster makes the Primary refuse it.
 {% endhint %}
 
 ```yaml

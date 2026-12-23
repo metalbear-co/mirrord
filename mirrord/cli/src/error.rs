@@ -546,9 +546,9 @@ pub(crate) enum CliError {
         "A management-only Primary links the workload clusters but runs no workloads, so a session \
          forced onto it has nothing to target. Remove `multi_cluster: false` from your mirrord \
          config, and unset `MIRRORD_MULTI_CLUSTER` (or set it to `true`) since the environment \
-         variable overrides the file, so the session spans the workload clusters. For a label \
-         target, ask your cluster administrator to upgrade the operator on the Primary, or name \
-         the target instead. If the Primary does run workloads, ask them to set \
+         variable overrides the file, so the session spans the workload clusters. If neither is \
+         set and the target is a label target, ask your cluster administrator to upgrade the \
+         operator on the Primary to 3.249.0 or later, or name the target instead. If the Primary does run workloads, ask them to set \
          `operator.multiCluster.managementOnly=false` in the operator Helm values.{GENERAL_HELP}"
     ))]
     ManagementOnlyPrimarySingleClusterSession { cause: &'static str },

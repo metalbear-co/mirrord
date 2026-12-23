@@ -2810,6 +2810,10 @@ impl OperatorApi<PreparedClientCert> {
                 layer_config.key.as_str(),
             );
             params.startup_retry = self.connect_startup_retry(layer_config);
+            params.multi_cluster = self.operator.spec.multi_cluster_param(
+                layer_config.multi_cluster,
+                layer_config.target.path.as_ref(),
+            );
             let connect_url = Self::target_connect_url(use_proxy_api, &target, &params);
 
             let session = self.make_operator_session(
@@ -3176,16 +3180,10 @@ impl OperatorApi<PreparedClientCert> {
                 layer_config.key.as_str(),
             );
             params.startup_retry = self.connect_startup_retry(layer_config);
-            // Any other target spans the clusters without being asked to, see
-            // `NewOperatorFeature::MultiClusterLabelTarget`.
-            if matches!(target, Target::Label(_))
-                && self
-                    .operator
-                    .spec
-                    .runs_multi_cluster(layer_config.multi_cluster, Some(&target))
-            {
-                params.multi_cluster = Some(true);
-            }
+            params.multi_cluster = self
+                .operator
+                .spec
+                .multi_cluster_param(layer_config.multi_cluster, Some(&target));
 
             let namespace = namespace
                 .as_deref()

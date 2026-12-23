@@ -257,7 +257,10 @@ pub struct ConnectParams<'a> {
     )]
     pub rmq_output_queues: HashMap<String, String>,
 
-    /// When set to `false`, forces a single-cluster session on a multi-cluster Primary.
+    /// When set to `false`, forces a single-cluster session on a multi-cluster Primary. With
+    /// [`Self::label_target`], `true` asks a Primary to run the session on its workload clusters,
+    /// and unset means a single-cluster session. For any other target `true` and unset are the
+    /// same.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub multi_cluster: Option<bool>,
     /// Multi-cluster: prefilled temporary resource names from the default cluster.

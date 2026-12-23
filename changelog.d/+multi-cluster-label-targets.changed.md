@@ -1,0 +1,1 @@
+Changed where a session with a label target runs when `multi_cluster` is unset and the Primary runs operator `3.249.0` or later: on every workload cluster with a matching pod, instead of on the Primary cluster only. Set `multi_cluster` to `false` to keep it on the Primary cluster.

@@ -361,8 +361,8 @@ where
         let cause = if layer_config.multi_cluster == Some(false) {
             "`multi_cluster: false` is set"
         } else {
-            "the target is a label target, which this operator's version does not run on the \
-             workload clusters"
+            "the target is a label target, which this operator does not run on the workload \
+             clusters"
         };
         return Err(CliError::ManagementOnlyPrimarySingleClusterSession { cause });
     }

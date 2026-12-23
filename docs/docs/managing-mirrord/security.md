@@ -86,7 +86,7 @@ A developer who can use mirrord on a target gets what the target's process has: 
 Grant access through RBAC on the `targets` resource, per namespace or per target with `resourceNames` (see [How do I limit user access to a specific target?](#how-do-i-limit-user-access-to-a-specific-target)).
 
 * In [multi-cluster](../using-mirrord/multi-cluster.md#access-control) mode, the Operator doesn't check `get` on the workload for sessions: `targets` access on the Primary cluster decides, and it covers that target on every connected cluster. To block operations on a specific cluster, use policies on that cluster. From Operator and chart `3.248.0` on the Primary and the workload clusters, the Primary also decides for a preview's copies on the other clusters, unless the chart of that cluster or of the Primary sets `operator.multiCluster.preview.creatorCheck` to `eachCluster` (see [Previews](#previews)).
-* Label targets check `list` on pods instead of `get` on a workload, and a `label` grant covers every label selector in the namespace. In a multi-cluster session, the `label` grant on the Primary decides alone, for the pods of every connected cluster.
+* Label targets check `list` on pods instead of `get` on a workload, and a `label` grant covers every label selector in the namespace. When a label target runs on several clusters, from Operator `3.249.0` on the Primary, the `label` grant there decides alone, for the pods of every connected cluster.
 
 ### Targetless sessions
 

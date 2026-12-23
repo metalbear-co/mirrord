@@ -341,6 +341,26 @@ impl MirrordOperatorSpec {
             && features.contains(&NewOperatorFeature::MultiClusterPrimary)
     }
 
+    /// What the `multi_cluster` connect param says for a session of `target`, given the user's
+    /// setting. A label target spans the clusters only when the param is `true`, and an operator
+    /// that would not run it there gets no `true`, whatever the user set: older operators,
+    /// single-cluster ones included, refuse the two together. Any other target spans the clusters
+    /// without the param, so the user's setting goes out as it is.
+    pub fn multi_cluster_param(
+        &self,
+        multi_cluster: Option<bool>,
+        target: Option<&Target>,
+    ) -> Option<bool> {
+        if matches!(target, Some(Target::Label(_))).not() {
+            return multi_cluster;
+        }
+        if self.runs_multi_cluster(multi_cluster, target) {
+            Some(true)
+        } else {
+            multi_cluster.filter(|on| on.not())
+        }
+    }
+
     /// The first operator version with [`NewOperatorFeature::LabelTargeting`], the minimum that the
     /// docs give. Operators from this version advertise it with no Helm value to turn it off, and
     /// only a Free plan license withholds it, so `require_feature` reports it as unlicensed when
@@ -1225,8 +1245,8 @@ pub enum NewOperatorFeature {
     /// This multi-cluster primary runs a session with a label target on every workload cluster
     /// that has a pod with the labels. The CLI asks for that with the `multi_cluster` connect
     /// param, since the primary runs a label session without the param on its own cluster alone,
-    /// as older CLIs expect. To a primary that doesn't advertise this the CLI sends no param,
-    /// because older primaries refuse it together with a label target.
+    /// as older CLIs expect. To an operator that doesn't advertise this the CLI never sends
+    /// `true` with a label target, because older ones refuse the two together.
     MultiClusterLabelTarget,
 
     /// This variant is what a client sees when the operator includes a feature the client is not
@@ -2195,6 +2215,43 @@ mod tests {
             "license": {"name": "test", "organization": "test", "expire_at": "2099-01-01"}
         }))
         .unwrap()
+    }
+
+    /// Only an operator that runs a label target on the clusters gets `multi_cluster=true` with
+    /// one, since every other operator refuses the two together, also when it links no clusters.
+    /// A user who turned multi-cluster off is always heard, and other targets keep the setting.
+    #[rstest]
+    #[case::unset(None, None)]
+    #[case::asked_for(Some(true), None)]
+    #[case::turned_off(Some(false), Some(false))]
+    fn a_label_target_asks_for_the_clusters_only_where_it_can_run_there(
+        #[case] multi_cluster: Option<bool>,
+        #[case] on_other_operators: Option<bool>,
+    ) {
+        let deployment = "deployment/api".parse::<Target>().unwrap();
+        let label = "label/app=api".parse::<Target>().unwrap();
+        let sent = |features: &[NewOperatorFeature], target: &Target| {
+            MirrordOperatorSpec {
+                supported_features: Some(features.to_vec()),
+                ..spec_without_disabled_features()
+            }
+            .multi_cluster_param(multi_cluster, Some(target))
+        };
+
+        let current = [
+            NewOperatorFeature::MultiClusterPrimary,
+            NewOperatorFeature::MultiClusterLabelTarget,
+        ];
+        assert_eq!(sent(&current, &label), Some(multi_cluster != Some(false)),);
+        assert_eq!(sent(&current, &deployment), multi_cluster);
+
+        for other in [
+            NewOperatorFeature::MultiClusterPrimary,
+            NewOperatorFeature::LabelTargeting,
+        ] {
+            assert_eq!(sent(&[other], &label), on_other_operators);
+            assert_eq!(sent(&[other], &deployment), multi_cluster);
+        }
     }
 
     /// A label target spans the clusters only on a primary that advertises it, so that a primary
