@@ -3,7 +3,11 @@
 // `offsetof(sockaddr_un, sun_path) + strlen(path)` form that omits the NUL,
 // and libuv >= 1.53's zero-padded 255-byte buffer, larger than `sockaddr_storage`.
 // The layer is expected to send the same complete pathname to the agent.
+//
+// Before that, calls `bind(2)` and `connect(2)` with a null address, which must fail with `EFAULT`
+// like they do without mirrord.
 
+#include <errno.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -35,7 +39,27 @@ static void try_connect(socklen_t addrlen, const char *label) {
     close(fd);
 }
 
+static int null_address_fails(int (*call)(int, const struct sockaddr *, socklen_t),
+                              const char *label) {
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) {
+        perror("socket");
+        return 0;
+    }
+
+    int ret = call(fd, NULL, sizeof(struct sockaddr_un));
+    int err = errno;
+    printf("[%s] null address ret=%d errno=%d\n", label, ret, err);
+
+    close(fd);
+    return ret == -1 && err == EFAULT;
+}
+
 int main(void) {
+    if (!null_address_fails(bind, "bind") || !null_address_fails(connect, "connect")) {
+        return 1;
+    }
+
     socklen_t exact = (socklen_t)(offsetof(struct sockaddr_un, sun_path)
                                   + strlen(SOCKET_PATH) + 1);
     try_connect(exact, "exact");
