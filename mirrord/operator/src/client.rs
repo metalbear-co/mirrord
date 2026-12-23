@@ -3176,6 +3176,16 @@ impl OperatorApi<PreparedClientCert> {
                 layer_config.key.as_str(),
             );
             params.startup_retry = self.connect_startup_retry(layer_config);
+            // Any other target spans the clusters without being asked to, see
+            // `NewOperatorFeature::MultiClusterLabelTarget`.
+            if matches!(target, Target::Label(_))
+                && self
+                    .operator
+                    .spec
+                    .runs_multi_cluster(layer_config.multi_cluster, Some(&target))
+            {
+                params.multi_cluster = Some(true);
+            }
 
             let namespace = namespace
                 .as_deref()

@@ -71,7 +71,7 @@ The default cluster is chosen in the settings of the operator on the primary clu
 
 If the Primary cluster only orchestrates and doesn't run application workloads, set it to management-only mode (`managementOnly: true`). In this case, you must designate a different cluster as the Default, since stateful operations can't run on a cluster with no application pods.
 
-In management-only mode, the Primary resolves the targets of previews and copied targets against the Default cluster, doesn't run [preview environment](../use-cases/preview-environments.md) controllers, and doesn't get the RBAC it needs to tunnel to branch databases locally.
+In management-only mode, the Primary resolves the targets of previews against the Default cluster, doesn't run [preview environment](../use-cases/preview-environments.md) controllers, and doesn't get the RBAC it needs to tunnel to branch databases locally.
 
 Set `managementOnly` to `false` if the Primary runs application workloads, even when most sessions run on other clusters. With `managementOnly: false`, sessions started with `multi_cluster: false` run on the Primary as regular single-cluster sessions, using its local queue splitting and database branching controllers. With `managementOnly: true`, `multi_cluster: false` is not supported.
 
@@ -88,11 +88,13 @@ During a session, the Primary operator routes each operation based on its type. 
 | File operations                                  | Default cluster only                                                   |
 | DNS resolution                                   | Default cluster only                                                   |
 | Outgoing traffic (TCP / UDP)                     | Default cluster only                                                   |
-| [Database branching](#database-branching-in-multi-cluster) | Default cluster only (the branch is created once)           |
+| [Database branching](#database-branching-in-multi-cluster) | Default cluster only (the branch is created once) \*\* |
 | [Kafka branching](#kafka-branching-in-multi-cluster) | Default cluster only (the broker is created once)                   |
 | [Queue splitting](#queue-splitting-in-multi-cluster) | **All** workload clusters that have the target \* (each filters messages locally) |
 
 \* One cluster only, when the split config names a [consumer cluster](#splitting-from-one-cluster).
+
+\*\* A cluster that has the target, with [`dbBranches.location`](#where-branches-are-built) set to `target-cluster`.
 
 For a target that the Default cluster doesn't have, see [Targets That Run on Some Clusters](#targets-that-run-on-some-clusters).
 
@@ -135,14 +137,17 @@ When a session starts, the Primary asks every workload cluster for the target an
 | the target on every workload cluster | runs on all of them |
 | the target on some workload clusters | runs on those only |
 | the target on no workload cluster | fails, and the error names the clusters that were asked |
+| a Service or a [label target](targeting-pods-by-label.md) that matches no pod on a cluster | leaves that cluster out |
 | a workload cluster that doesn't answer within 10 seconds or refuses the read | fails, and the error names that cluster |
 
 The clusters are picked when the session starts. If you deploy the target to another cluster later, start a new session to include it.
 
 For a target that the Default cluster doesn't have:
 
-* [Database branching](#database-branching-in-multi-cluster), [Kafka branching](#kafka-branching-in-multi-cluster) and [queue splitting](#queue-splitting-in-multi-cluster) are not supported, and the Primary refuses a session that asks for them. `mirrord up` starts the service without queue splitting, and is refused only when the target's `MirrordSplitConfig` lists databases to branch.
-* `copy_target` and [preview environments](#preview-environments-in-multi-cluster) are not supported.
+* [Queue splitting](#queue-splitting-in-multi-cluster) works. The cluster that takes the Default cluster's part creates the temporary resources that the Default cluster creates otherwise. While a session splits the target's queues, later sessions on the same target use the same cluster for that part, also when the target reaches the Default cluster in the meantime.
+* `copy_target` makes the copy on the cluster that takes the Default cluster's part. With `scale_down`, the target is scaled down on every cluster that has it.
+* [Database branching](#where-branches-are-built) needs `dbBranches.location` set to `target-cluster`. Otherwise the Primary refuses the session.
+* [Kafka branching](#kafka-branching-in-multi-cluster) and [preview environments](#preview-environments-in-multi-cluster) are not supported.
 
 ***
 
@@ -153,6 +158,19 @@ For a target that the Default cluster doesn't have:
 If the Primary cluster is not the Default cluster, a synchronization controller (`DbBranchSyncController`) runs on the Primary. It mirrors branch resources to the Default cluster and syncs the branch status back to the Primary. The CLI waits for the branch to be ready, then passes the branch name via connection parameters when creating the session, same flow as single-cluster.
 
 If the Primary cluster is also the Default cluster, no synchronization is required. The branching controllers operate locally on the Primary, and the flow is identical to single-cluster behavior.
+
+### Where Branches Are Built
+
+From operator `3.249.0`, `operator.multiCluster.dbBranches.location` in the Primary's chart decides which cluster builds a branch:
+
+| Value | The branch is built on |
+| --- | --- |
+| `default-cluster` (the default) | The Default cluster |
+| `target-cluster` | The Default cluster when it has the branch's target, otherwise the first cluster by name that has it |
+
+With `target-cluster`, turn on the branching value of the database's engine, such as `operator.pgBranching`, in the chart of the Primary, of the Default cluster and of every cluster that can build branches. The cluster that builds a branch must be able to reach the source database.
+
+A session reads and writes its branch from the cluster that built it, so that cluster must have the session's target too. The Primary refuses a session whose target doesn't run there, and one whose branches are on different clusters. A branch stays on its cluster after the value changes.
 
 Clusters that aren't connected can share a branch through a Service of your own in front of the branch pod. See [Reaching a Branch From Another Cluster](../sharing-the-cluster/db-branching.md#reaching-a-branch-from-another-cluster).
 
@@ -212,7 +230,7 @@ The consumer cluster can be any cluster the session spans, the [Default cluster]
 [`MirrordPolicy`](../sharing-the-cluster/policies.md) rules for queue splitting still apply on every cluster: each child session is checked against its own cluster's `splitQueues` policy with the filter you asked for, and only then does a cluster that is not the consumer run a plain session. Keep a policy on each cluster, as [above](#access-control).
 
 {% hint style="warning" %}
-`consumerCluster` does not apply to preview environments. Previews still split on every cluster. Multi-cluster copy target sessions span only the Default cluster, so they honor `consumerCluster` only when it names the Default cluster and are refused otherwise.
+`consumerCluster` does not apply to preview environments. Previews still split on every cluster. A multi-cluster copy target session spans only the cluster that runs the copy: the Default cluster, or the one that [takes its part](#targets-that-run-on-some-clusters). It honors `consumerCluster` only when it names that cluster and is refused otherwise.
 {% endhint %}
 
 ```yaml

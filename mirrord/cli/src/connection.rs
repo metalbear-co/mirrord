@@ -337,9 +337,19 @@ where
     }
 
     let supported_features = api.operator().spec.supported_features();
-    let is_multi_cluster = supported_features.contains(&NewOperatorFeature::MultiClusterPrimary)
-        && layer_config.multi_cluster != Some(false)
-        && matches!(layer_config.target.path, Some(Target::Label(_))).not();
+    let is_label_target = matches!(layer_config.target.path, Some(Target::Label(_)));
+    if is_label_target
+        && layer_config.multi_cluster == Some(true)
+        && supported_features.contains(&NewOperatorFeature::MultiClusterPrimary)
+    {
+        api.operator()
+            .spec
+            .require_feature(NewOperatorFeature::MultiClusterLabelTarget)?;
+    }
+    let is_multi_cluster = api.operator().spec.runs_multi_cluster(
+        layer_config.multi_cluster,
+        layer_config.target.path.as_ref(),
+    );
 
     // A management-only Primary links the workload clusters but runs none itself, so a session
     // forced onto it would fail resolving the target here with a bare "not found", or, when the
@@ -351,7 +361,8 @@ where
         let cause = if layer_config.multi_cluster == Some(false) {
             "`multi_cluster: false` is set"
         } else {
-            "the target is a label target"
+            "the target is a label target, which this operator's version does not run on the \
+             workload clusters"
         };
         return Err(CliError::ManagementOnlyPrimarySingleClusterSession { cause });
     }

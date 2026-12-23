@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
     fmt::{Display, Formatter},
+    ops::Not,
     time::Duration,
 };
 
@@ -325,6 +326,19 @@ impl MirrordOperatorSpec {
             // Convert `None` to empty vector since we don't expect this to often be
             // `None` (although it's ok if it is) and that way the return type is simpler.
             .unwrap_or_default()
+    }
+
+    /// Whether a session of `target` runs on the workload clusters behind this operator, rather
+    /// than on the operator's own cluster. `multi_cluster` is the user's setting: unset, a
+    /// session spans the clusters whenever this operator is a primary that can take its target.
+    pub fn runs_multi_cluster(&self, multi_cluster: Option<bool>, target: Option<&Target>) -> bool {
+        let features = self.supported_features();
+        let takes_target = matches!(target, Some(Target::Label(_))).not()
+            || features.contains(&NewOperatorFeature::MultiClusterLabelTarget);
+
+        multi_cluster != Some(false)
+            && takes_target
+            && features.contains(&NewOperatorFeature::MultiClusterPrimary)
     }
 
     /// The first operator version with [`NewOperatorFeature::LabelTargeting`], the minimum that the
@@ -1070,7 +1084,8 @@ pub enum NewOperatorFeature {
     MultiClusterSubscribe,
 
     /// This primary is management-only: it links the workload clusters but runs none itself, so a
-    /// session forced onto it (`multi_cluster: false`, a label target) has nothing to run against.
+    /// session forced onto it (`multi_cluster: false`, or a label target when the primary doesn't
+    /// advertise [`Self::MultiClusterLabelTarget`]) has nothing to run against.
     /// Lets the CLI refuse such a session with the cause instead of failing on target resolution.
     MultiClusterManagementOnly,
 
@@ -1207,6 +1222,13 @@ pub enum NewOperatorFeature {
     /// branching when the primary doesn't advertise it, since an older primary refuses it too.
     MultiClusterKafkaBranching,
 
+    /// This multi-cluster primary runs a session with a label target on every workload cluster
+    /// that has a pod with the labels. The CLI asks for that with the `multi_cluster` connect
+    /// param, since the primary runs a label session without the param on its own cluster alone,
+    /// as older CLIs expect. To a primary that doesn't advertise this the CLI sends no param,
+    /// because older primaries refuse it together with a label target.
+    MultiClusterLabelTarget,
+
     /// This variant is what a client sees when the operator includes a feature the client is not
     /// yet aware of, because it was introduced in a version newer than the client's.
     #[schemars(skip)]
@@ -1293,7 +1315,8 @@ impl NewOperatorFeature {
             | Self::MultiClusterSubscribe
             | Self::MultiClusterManagementOnly
             | Self::MultiClusterQueueSplitRole
-            | Self::MultiClusterKafkaBranching => Some("multi_cluster"),
+            | Self::MultiClusterKafkaBranching
+            | Self::MultiClusterLabelTarget => Some("multi_cluster"),
             Self::ProxyApi
             | Self::SessionManagement
             | Self::LayerReconnect
@@ -1409,6 +1432,9 @@ impl Display for NewOperatorFeature {
             }
             NewOperatorFeature::MultiClusterKafkaBranching => {
                 "Kafka branching in multi-cluster sessions"
+            }
+            NewOperatorFeature::MultiClusterLabelTarget => {
+                "label targets in multi-cluster sessions"
             }
             NewOperatorFeature::DbBranchConfigMapSource => {
                 "DB branching ConfigMap connection sources"
@@ -1567,6 +1593,7 @@ impl NewOperatorFeature {
             | NewOperatorFeature::MultiClusterSubscribe
             | NewOperatorFeature::MultiClusterQueueSplitRole
             | NewOperatorFeature::MultiClusterKafkaBranching
+            | NewOperatorFeature::MultiClusterLabelTarget
             | NewOperatorFeature::MultiClusterManagementOnly
             | NewOperatorFeature::UnifiedBranchDbCrd
             | NewOperatorFeature::ConnectParamsInHeader
@@ -2036,6 +2063,7 @@ mod tests {
     use std::{fs, path::Path};
 
     use kube::CustomResourceExt;
+    use rstest::rstest;
 
     use super::{
         db_branching::{
@@ -2167,6 +2195,42 @@ mod tests {
             "license": {"name": "test", "organization": "test", "expire_at": "2099-01-01"}
         }))
         .unwrap()
+    }
+
+    /// A label target spans the clusters only on a primary that advertises it, so that a primary
+    /// from before that keeps running it on its own cluster. Other targets need the primary only.
+    #[rstest]
+    #[case::unset(None, true)]
+    #[case::asked_for(Some(true), true)]
+    #[case::turned_off(Some(false), false)]
+    fn multi_cluster_sessions_follow_the_setting_and_the_target(
+        #[case] multi_cluster: Option<bool>,
+        #[case] spans: bool,
+    ) {
+        let deployment = "deployment/api".parse::<Target>().unwrap();
+        let label = "label/app=api".parse::<Target>().unwrap();
+        let operator = |features: &[NewOperatorFeature]| MirrordOperatorSpec {
+            supported_features: Some(features.to_vec()),
+            ..spec_without_disabled_features()
+        };
+        let runs = |features: &[NewOperatorFeature], target: &Target| {
+            operator(features).runs_multi_cluster(multi_cluster, Some(target))
+        };
+
+        let current = [
+            NewOperatorFeature::MultiClusterPrimary,
+            NewOperatorFeature::MultiClusterLabelTarget,
+        ];
+        assert_eq!(runs(&current, &deployment), spans);
+        assert_eq!(runs(&current, &label), spans);
+
+        let older = [NewOperatorFeature::MultiClusterPrimary];
+        assert_eq!(runs(&older, &deployment), spans);
+        assert!(runs(&older, &label).not());
+
+        let single_cluster = [NewOperatorFeature::LabelTargeting];
+        assert!(runs(&single_cluster, &deployment).not());
+        assert!(runs(&single_cluster, &label).not());
     }
 
     /// Preview environments off in the chart used to read as "operator 3.200.0 does not support
