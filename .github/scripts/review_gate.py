@@ -1,12 +1,17 @@
 """The rules of the review gate; .github/workflows/review-gate.yaml says what the gate does.
 
 `collect` reads the pull request through the GitHub API, `judge` turns what it read into the list of
-reasons a human review is needed (empty means cleared), and `gate` posts the check.
+reasons a human review is needed (empty means cleared), and `gate` posts the check, withdraws
+approvals and names the commit to approve. `approve` is the workflow's last step.
 """
 
+import http.client
 import json
 import os
 import re
+import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -37,10 +42,14 @@ QODO_SKIPPED = re.compile(
 # The severity badge on a finding: Greptile uses P0 to P3 plus security, Qodo High to Low.
 BLOCKING = re.compile(r'alt="(P0|P1|security)"|/badge/(?!Low-)')
 HARMLESS = re.compile(r'alt="P[23]"|/badge/Low-')
+# The gate approves as the cubby-mb app, which other workflows may use too, so its texts start with this.
+PREFIX = "Review gate:"
 
 
 def gate():
-    """Judges the pull request of the workflow's event and posts the verdict as a check."""
+    """Judges the pull request of the workflow's event, takes a pull request that the gate had approved
+    out of the merge queue if its reviews would no longer let it in, withdraws the gate's approvals that
+    no longer hold, names the commit to approve, if any, and posts the verdict as a check."""
     number = pull_request_number()
     pr = get(f"/pulls/{number}")
     if pr["state"] != "open":
@@ -53,6 +62,15 @@ def gate():
         return
     head = pr["head"]["sha"]
 
+    # Outside the try: without this list the gate cannot withdraw an approval, so the run must fail.
+    reviews = graphql(
+        """query($id: ID!) { node(id: $id) { ... on PullRequest {
+          reviews(last: 100, author: "cubby-mb[bot]", states: [APPROVED, DISMISSED]) {
+            nodes { fullDatabaseId state body lastEditedAt commit { oid } }
+          }
+        } } }""",
+        pr,
+    )["node"]["reviews"]
     try:
         policy = json.loads((Path(__file__).parent.parent / "review-gate.json").read_bytes())
         read = collect(pr, policy)
@@ -64,8 +82,53 @@ def gate():
         # Whatever went wrong, the pull request needs a person.
         reasons = [f"the gate could not evaluate it: {error}"]
     cleared = not reasons
-    # Neutral never blocks a merge. The title is the same for every verdict, so the check steers no
-    # reviewer; the verdict is on the details page and in the external id.
+
+    enforce = os.environ.get("REVIEW_GATE_MODE") == "enforce"
+    should_approve = enforce and cleared
+    # Anyone with write access can edit a review's text, so an edited one counts as the gate's.
+    own = [review for review in reviews["nodes"] if review["body"].startswith(PREFIX) or review["lastEditedAt"]]
+    approvals = [review for review in own if review["state"] == "APPROVED"]
+
+    def holds(review):
+        return should_approve and (review["commit"] or {}).get("oid") == head
+
+    approved = any(holds(review) for review in approvals)
+    withdrawn = [review["fullDatabaseId"] for review in approvals if not holds(review)]
+    # GitHub checks reviews only when a pull request enters the merge queue, so one that the gate
+    # approved has to be taken out when its reviews would no longer let it in. That comes first, so
+    # that a run that fails while it withdraws cannot leave the pull request in the queue.
+    if own and not approved:
+        queue = graphql(
+            """query($id: ID!) { node(id: $id) { ... on PullRequest {
+              isInMergeQueue latestOpinionatedReviews(first: 100, writersOnly: true) { nodes { fullDatabaseId state } }
+            } } }""",
+            pr,
+        )["node"]
+        # The approvals that this run is about to withdraw do not count.
+        states = [
+            review["state"]
+            for review in queue["latestOpinionatedReviews"]["nodes"]
+            if review["fullDatabaseId"] not in withdrawn
+        ]
+        if queue["isInMergeQueue"] and ("APPROVED" not in states or "CHANGES_REQUESTED" in states):
+            graphql("mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }", pr)
+    # With the workflow token, so that withdrawing never depends on the app.
+    for review_id in withdrawn:
+        send(
+            "PUT",
+            repo_url(f"/pulls/{number}/reviews/{quote(review_id)}/dismissals"),
+            {"message": f"{PREFIX} this approval no longer holds, see the Review gate check."},
+        )
+    if should_approve and not approved:
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            output.write(f"approve={head}\n")
+
+    # Neutral never blocks a merge. In shadow mode the title is the same for every verdict, so the
+    # check steers no reviewer; the verdict is on the details page and in the external id.
+    if not enforce:
+        title = "shadow mode, see details"
+    else:
+        title = "cleared on the AI reviews" if cleared else "needs a human review"
     if cleared:
         summary = "This pull request could be approved on the AI reviews alone."
     else:
@@ -78,8 +141,26 @@ def gate():
             "head_sha": head,
             "conclusion": "neutral",
             "external_id": f"pr={number};cleared={1 if cleared else 0}",
-            "output": {"title": "shadow mode, see details", "summary": summary},
+            "output": {"title": title, "summary": summary},
         },
+    )
+
+
+def approve():
+    """Approves the commit that `gate` named, as the app whose token the step holds."""
+    send(
+        "POST",
+        repo_url(f"/pulls/{pull_request_number()}/reviews"),
+        {
+            "commit_id": os.environ["COMMIT"],
+            "event": "APPROVE",
+            "body": f"{PREFIX} approved on the AI reviews alone. Greptile and Qodo reviewed this commit and the"
+            " pull request meets every rule of the gate.",
+        },
+        # Sent once: sent again after an answer that was lost, it would add a second approval. The gate's
+        # other writes are sent again, because a repeat changes nothing: a review is dismissed and a pull
+        # request leaves the merge queue only once, and a second check only repeats the first.
+        retries=0,
     )
 
 
@@ -284,6 +365,12 @@ def judge(
     def happened(event, also=lambda e: True):
         return any(e["event"] == event and also(e) for e in events)
 
+    # The gate's own dismissals do not count: a bot made them, with a message that starts with `PREFIX`.
+    def by_a_person(e):
+        if (e["actor"] or {}).get("type") != "Bot":
+            return True
+        return not (e["dismissed_review"]["dismissal_message"] or "").startswith(PREFIX)
+
     reasons = []
 
     def rule(broken, reason):
@@ -306,7 +393,10 @@ def judge(
         happened("labeled", lambda e: e["label"]["name"] == policy["humanLabel"]),
         f"someone asked for a human review with the `{policy['humanLabel']}` label",
     )
-    rule(changes_requested or happened("review_dismissed"), "someone requested changes or dismissed a review")
+    rule(
+        changes_requested or happened("review_dismissed", by_a_person),
+        "someone requested changes or dismissed a review",
+    )
     rule(tampered or happened("comment_deleted"), "someone deleted a comment on it or edited one by the bots")
     rule(
         not complete,
@@ -384,15 +474,20 @@ def pages(path, **query):
 
 
 def graphql(query, pr):
-    """The data that GitHub's GraphQL API answers a query about the pull request with."""
+    """The data that GitHub's GraphQL API answers a query or mutation about the pull request with."""
     answer = send("POST", os.environ["GITHUB_GRAPHQL_URL"], {"query": query, "variables": {"id": pr["node_id"]}})[0]
     if "errors" in answer:
         raise RuntimeError("GitHub's GraphQL API answered with errors")
     return answer["data"]
 
 
-def send(method, url, body=None):
-    """Sends one request to GitHub's API and returns the JSON and the headers of the answer."""
+def send(method, url, body=None, retries=3):
+    """Sends one request to GitHub's API and returns the JSON and the headers of the answer.
+
+    A request that fails on the network, whose answer is cut short or is not JSON, or that fails with
+    a status other than those that blame the request itself, is sent again up to `retries` times,
+    after 1, 4 and 9 seconds.
+    """
     request = urllib.request.Request(
         url,
         data=None if body is None else json.dumps(body).encode(),
@@ -405,10 +500,26 @@ def send(method, url, body=None):
     )
     # The token is set apart from the headers above, which urllib repeats to wherever an answer redirects.
     request.add_unredirected_header("Authorization", f"Bearer {os.environ['GITHUB_TOKEN']}")
-    # The time limit keeps a stalled request from hanging until the job's own limit.
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return json.load(response), response.headers
+    attempt = 0
+    while True:
+        try:
+            # The time limit keeps a request that stalls on every attempt well inside the job's own limit.
+            with urllib.request.urlopen(request, timeout=60) as response:
+                answer = json.load(response)
+                # GraphQL answers with status 200 when GitHub fails to run a query, which counts as a 500.
+                errors = answer.get("errors") if isinstance(answer, dict) else None
+                if errors and "Something went wrong while executing your query" in errors[0]["message"]:
+                    raise urllib.error.HTTPError(url, 500, "GitHub failed to run the query", response.headers, None)
+                return answer, response.headers
+        except urllib.error.HTTPError as error:
+            if attempt == retries or error.code in (400, 401, 403, 404, 422):
+                raise
+        except (OSError, http.client.HTTPException, ValueError):
+            if attempt == retries:
+                raise
+        attempt += 1
+        time.sleep(attempt**2)
 
 
 if __name__ == "__main__":
-    gate()
+    {"gate": gate, "approve": approve}[sys.argv[1]]()
