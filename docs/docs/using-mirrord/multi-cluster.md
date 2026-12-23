@@ -130,7 +130,7 @@ Once all child sessions are ready, the CLI establishes a unified WebSocket conne
 
 A target doesn't have to run on every workload cluster. This is useful when your clusters run different services, for example `orders` on one cluster and `scanner` on another. It needs operator `3.249.0` or later on the Primary.
 
-When a session starts, the Primary asks every connected workload cluster for the target and starts the session only on the clusters that have it. A session with `copy_target` is the exception, see below. If the Default cluster has the target, it handles environment variables, files, DNS and outgoing traffic as usual. If it doesn't, the first cluster by name that has the target handles them for that session.
+When a session starts, the Primary asks every connected workload cluster for the target and starts the session only on the clusters that have it. A session with `copy_target` runs on one cluster only: the Default cluster when it has the target. If the Default cluster has the target, it handles environment variables, files, DNS and outgoing traffic as usual. If it doesn't, the first cluster by name that has the target handles them for that session. A session with a database branch uses the cluster that [built the branch](#where-branches-are-built) for them instead.
 
 | The Primary finds | The session |
 | --- | --- |

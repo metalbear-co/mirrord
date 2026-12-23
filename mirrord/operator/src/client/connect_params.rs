@@ -260,7 +260,7 @@ pub struct ConnectParams<'a> {
     /// When set to `false`, forces a single-cluster session on a multi-cluster Primary. With
     /// [`Self::label_target`], `true` asks a Primary to run the session on its workload clusters,
     /// and unset means a single-cluster session. For any other target `true` and unset are the
-    /// same.
+    /// same on a Primary whose license includes multi-cluster.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub multi_cluster: Option<bool>,
     /// Multi-cluster: prefilled temporary resource names from the default cluster.

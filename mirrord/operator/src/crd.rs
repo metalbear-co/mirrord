@@ -2218,7 +2218,7 @@ mod tests {
     }
 
     /// Only an operator that runs a label target on the clusters gets `multi_cluster=true` with
-    /// one, since every other operator refuses the two together, also when it links no clusters.
+    /// one, since older operators refuse the two together, also when they link no clusters.
     /// A user who turned multi-cluster off is always heard, and other targets keep the setting.
     #[rstest]
     #[case::unset(None, None)]

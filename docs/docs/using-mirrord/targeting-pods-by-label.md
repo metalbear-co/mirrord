@@ -70,7 +70,7 @@ Label targeting requires a mirrord Team or Enterprise plan, and isn't available 
 
 In a [multi-cluster](multi-cluster.md) setup, the session runs on every workload cluster that has a pod with the labels. Environment variables, files and outgoing connections go through one pod on the Default cluster, or on the first cluster by name that has a matching pod when the Default cluster has none.
 
-This needs operator `3.249.0` or later on the Primary, operator `3.192.0` or later on the workload clusters and mirrord `3.301.0` or later. With an older operator on the Primary or an older mirrord, the session runs on the Primary cluster only. A management-only Primary refuses it then, and so does any Primary when `multi_cluster` is `true`. Set `multi_cluster` to `false` to keep a session on the Primary cluster.
+This needs operator `3.249.0` or later on the Primary, operator `3.192.0` or later on the workload clusters and mirrord `3.301.0` or later. With an older operator on the Primary or an older mirrord, the session runs on the Primary cluster only. The session is refused instead when the Primary is management-only or `multi_cluster` is `true`. Set `multi_cluster` to `false` to keep a session on the Primary cluster.
 
 ### Limitations
 
