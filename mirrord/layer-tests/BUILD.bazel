@@ -333,6 +333,10 @@ TESTS = {
             "up-sleeper",
         ],
     },
+    "win_file_attributes": {
+        "apps": ["win-file-attributes"],
+        "target_compatible_with": WINDOWS_ONLY,
+    },
 }
 
 # Each test runs `//mirrord/cli`, which loads the layer from its runfiles.
