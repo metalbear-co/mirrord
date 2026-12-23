@@ -196,10 +196,10 @@ Sessions and previews with the same key share the broker, also when they run on 
 
 That is what happens for a session whose target [doesn't run on the Default cluster](#targets-that-run-on-some-clusters), and for preview pods on another cluster. It needs mirrord operator and Helm chart `3.249.0` or later on the Primary, on the Default cluster and on the cluster with the target, with `operator.kafkaSplitting` and `operator.kafkaBranching` turned on in the charts of the last two. The Primary refuses the session, or fails the preview, when one of them can't share the branch, and names the cluster and what to change.
 
-* The operator has to be installed in a namespace of the same name on both clusters, since the broker's address contains it.
+* The operator has to be installed in a namespace of the same name on both clusters.
 * The relay pod runs the operator's image, takes the `labels` and `annotations` of `operator.kafkaBranchConfig.brokerPod` in its cluster's chart, and is deleted with the last session or preview that uses the branch on that cluster.
 * While the Primary is down, clients on the other clusters can't reach the broker, and reconnect once it is back. The Default cluster keeps the broker for up to an hour without the Primary, then deletes it if nothing on the Default cluster uses it.
-* Use one key either through the Primary or directly on a workload cluster, not both at once: the cluster refuses the second one, since a direct session starts a broker on that cluster.
+* Use one key either through the Primary or directly on a workload cluster, not both at once: that cluster refuses the second one.
 
 When the session runs from the Default cluster, the other workload clusters run none of its Kafka queues, so [`split_queues` policies](../sharing-the-cluster/policies.md) don't ask the session to split Kafka there, `requireFilter` included. An operator older than `3.249.0` on such a cluster still asks, and refuses the session when its target has Kafka queues in a `MirrordSplitConfig` there. Upgrade that cluster's operator, or remove `requireFilter` from its policy.
 
