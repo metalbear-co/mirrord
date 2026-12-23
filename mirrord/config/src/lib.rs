@@ -41,7 +41,7 @@ use feature::{
         filter::{AddressFilter, ProtocolAndAddressFilter},
         incoming::{
             IncomingMode,
-            http_filter::{BodyFilter, InnerFilter},
+            http_filter::{BodyFilter, InnerFilter, session_key_header_filter},
         },
         outgoing::OutgoingFilterConfig,
     },
@@ -1750,8 +1750,8 @@ impl LayerConfig {
             && !branch_only
         {
             context.add_warning(format!(
-                "using default http header filter: '^baggage: .*mirrord-session={}.*$'.",
-                self.key.as_str(),
+                "using default http header filter: '^{}'.",
+                session_key_header_filter(self.key.as_str()),
             ));
         }
 

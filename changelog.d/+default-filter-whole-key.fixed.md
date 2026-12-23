@@ -1,0 +1,1 @@
+The default HTTP filter of `mirrord preview` and `mirrord up` no longer accepts requests of a session whose key starts with your key, such as `pr-12` when your key is `pr-1`. It matches the `baggage` entry `mirrord-session=<key>` as a whole, and special characters in the key, such as `.`, only match themselves.

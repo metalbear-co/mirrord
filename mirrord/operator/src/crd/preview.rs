@@ -19,7 +19,10 @@ use mirrord_config::feature::preview::PreviewLabelsConfig;
 use mirrord_config::{
     feature::{
         env::EnvConfig,
-        network::incoming::{IncomingConfig, IncomingMode, http_filter::HttpFilterConfig},
+        network::incoming::{
+            IncomingConfig, IncomingMode,
+            http_filter::{HttpFilterConfig, session_key_header_filter},
+        },
         preview::{ConfigMount, ConfigMountType, PreviewTtl},
         split_queues::{QueueId, QueueKind, QueueMode, QueueSplit, SplitQueuesConfig},
     },
@@ -1044,7 +1047,7 @@ impl PreviewIncomingConfig {
 
     fn default_http_filter(key: &str) -> HttpFilterConfig {
         HttpFilterConfig {
-            header_filter: Some(format!("^baggage: .*mirrord-session={key}.*$")),
+            header_filter: Some(format!("^{}", session_key_header_filter(key))),
             ..Default::default()
         }
     }
@@ -1181,7 +1184,7 @@ mod tests {
 
         assert_eq!(
             filter.header_filter.as_deref(),
-            Some("^baggage: .*mirrord-session=pr-123.*$"),
+            Some(r"^baggage: (?:.*,)?\s*mirrord-session=pr-123\s*(?:$|[,;])"),
         );
     }
 

@@ -694,7 +694,7 @@
           }
         },
         "http_filter": {
-          "description": "HTTP filter that selects which requests reach the local service in `split` and `mirror`\nmodes.\n\nWhen not set, requests with a header matching the regex\n`baggage: .*mirrord-session={key}.*` are selected, where `{key}` is the session key.\nIgnored in `replace` mode. For example:\n\n```yaml\nhttp_filter:\n  header_filter: \"^x-debug: true$\"\n```",
+          "description": "HTTP filter that selects which requests reach the local service in `split` and `mirror`\nmodes.\n\nWhen not set, requests whose `baggage` header has the entry `mirrord-session={key}` are\nselected, where `{key}` is the session key.\nIgnored in `replace` mode. For example:\n\n```yaml\nhttp_filter:\n  header_filter: \"^x-debug: true$\"\n```",
           "type": "object",
           "properties": {
             "all_of": {
@@ -857,7 +857,7 @@
       "description": "A built-in mode. Also the `incoming` of a custom mode: how the service handles incoming traffic.",
       "oneOf": [
         {
-          "description": "Incoming traffic is split between the local and the original service using HTTP filtering.\n\nUses the service's `http_filter` if set. Otherwise, requests with a header matching the\nregex `baggage: .*mirrord-session={key}.*` go to the local service, where `{key}` is the\nsession key.",
+          "description": "Incoming traffic is split between the local and the original service using HTTP filtering.\n\nUses the service's `http_filter` if set. Otherwise, requests whose `baggage` header has\nthe entry `mirrord-session={key}` go to the local service, where `{key}` is the session key.",
           "type": "string",
           "const": "split"
         },
@@ -868,7 +868,7 @@
           "x-mirrord-plan": "team"
         },
         {
-          "description": "Incoming traffic is mirrored to the local service, leaving traffic to the original service\nunaltered.\n\nUses the service's `http_filter` if set. Otherwise, requests with a header matching the\nregex `baggage: .*mirrord-session={key}.*` are mirrored, where `{key}` is the session key.",
+          "description": "Incoming traffic is mirrored to the local service, leaving traffic to the original service\nunaltered.\n\nUses the service's `http_filter` if set. Otherwise, requests whose `baggage` header has\nthe entry `mirrord-session={key}` are mirrored, where `{key}` is the session key.",
           "type": "string",
           "const": "mirror"
         }
