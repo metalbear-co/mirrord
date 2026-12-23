@@ -71,7 +71,7 @@ The default cluster is chosen in the settings of the operator on the primary clu
 
 If the Primary cluster only orchestrates and doesn't run application workloads, set it to management-only mode (`managementOnly: true`). In this case, you must designate a different cluster as the Default, since stateful operations can't run on a cluster with no application pods.
 
-In management-only mode, the Primary resolves the targets of previews against the Default cluster, doesn't run [preview environment](../use-cases/preview-environments.md) controllers, and doesn't get the RBAC it needs to tunnel to branch databases locally.
+In management-only mode, the Primary looks for the targets of previews on the workload clusters, doesn't run [preview environment](../use-cases/preview-environments.md) controllers, and doesn't get the RBAC it needs to tunnel to branch databases locally.
 
 Set `managementOnly` to `false` if the Primary runs application workloads, even when most sessions run on other clusters. With `managementOnly: false`, sessions started with `multi_cluster: false` run on the Primary as regular single-cluster sessions, using its local queue splitting and database branching controllers. With `managementOnly: true`, `multi_cluster: false` is not supported.
 
@@ -132,6 +132,8 @@ A target doesn't have to run on every workload cluster. This is useful when your
 
 When a session starts, the Primary asks every connected workload cluster for the target and starts the session only on the clusters that have it. A session with `copy_target` runs on one cluster only: the Default cluster when it has the target. If the Default cluster has the target, it handles environment variables, files, DNS and outgoing traffic as usual. If it doesn't, the first cluster by name that has the target handles them for that session. A session with a database branch uses the cluster that [built the branch](#where-branches-are-built) for them instead.
 
+For a session without `copy_target`:
+
 | The Primary finds | The session |
 | --- | --- |
 | the target on every workload cluster | runs on all of them |
@@ -148,7 +150,8 @@ For a target that the Default cluster doesn't have:
 * [Queue splitting](#queue-splitting-in-multi-cluster) works. The cluster that takes the Default cluster's part creates the temporary resources that the Default cluster creates otherwise. While a session splits the target's queues, later sessions that split queues of the same target use the same cluster for that part, also when the target reaches the Default cluster in the meantime.
 * `copy_target` makes the copy on the cluster that takes the Default cluster's part, and the session runs on that cluster alone. With `scale_down`, the target is scaled down on every cluster that has it. To copy a Job or CronJob, that cluster needs the `3.249.0` chart or later too.
 * [Database branching](#where-branches-are-built) needs `dbBranches.location` set to `target-cluster`. Otherwise the session doesn't start.
-* [Kafka branching](#kafka-branching-in-multi-cluster) and [preview environments](#preview-environments-in-multi-cluster) are not supported.
+* [Preview environments](#previews-of-targets-that-run-on-some-clusters) run on the clusters that have the target.
+* [Kafka branching](#kafka-branching-in-multi-cluster) is not supported in sessions.
 
 ***
 
@@ -193,7 +196,7 @@ A workload cluster other than the Default runs none of the session's Kafka queue
 
 A session that copies its target can't use Kafka branching in multi-cluster mode. A session runs in a copy when it sets `copy_target` (`mirrord up` sets it for a `replace` service), when its target is a Job or CronJob, or when it splits a queue that the Primary can split only on a copy. The CLI refuses it before the session starts and names the cause. Turn off `copy_target`, drop the queue split, or, for a Job or CronJob target, run the session without `feature.kafka_branch`.
 
-A [preview environment](../use-cases/preview-environments.md) with Kafka branching needs mirrord operator `3.249.0` or later on the Primary, `operator.kafkaSplitting` and `operator.kafkaBranching` on the Primary's chart too, and runs only with `operator.multiCluster.preview.mode: default-cluster`, the default. Its pods run on the Default cluster next to the broker, and its copies on the other clusters split only its other queues. With `mode: replicas`, the preview fails after it is created, and its status says `Kafka branching is not available in multi-cluster previews with operator.multiCluster.preview.mode: replicas`.
+A [preview environment](../use-cases/preview-environments.md) with Kafka branching needs mirrord operator `3.249.0` or later on the Primary, `operator.kafkaSplitting` and `operator.kafkaBranching` on the Primary's chart too, and runs only with `operator.multiCluster.preview.mode: default-cluster`, the default. Its pods run on the Default cluster next to the broker, or both on the cluster that [takes its part](#previews-of-targets-that-run-on-some-clusters), and its copies on the other clusters split only its other queues. With `mode: replicas`, the preview fails after it is created, and its status says `Kafka branching is not available in multi-cluster previews with operator.multiCluster.preview.mode: replicas`.
 
 ***
 
@@ -226,7 +229,7 @@ To monitor active splits across all clusters, run `mirrord queues status -A` (or
 
 When only one cluster's copy of the workload consumes the queue, set `spec.consumerCluster` on the `MirrordSplitConfig` to that cluster's name. Only that cluster's operator then splits the queue for sessions going through the Primary (`mirrord exec`, `mirrord up`, `mirrord ci`, the IDE extensions): it runs the forwarder, creates the temporary queues and patches its copy of the workload. The other clusters' child sessions leave their copy of the workload and its queues untouched.
 
-The consumer cluster can be any cluster the session spans, the [Default cluster](#default-cluster) or another one. Your local application still reads its environment variables and files from the Default cluster, or from the one that [takes its part](#targets-that-run-on-some-clusters): when the consumer is another cluster, the Primary connects to it first, copies the split queue names its operator produced onto the Default cluster's child session, and the Default cluster's operator writes them into the environment variables and files it serves, as it does for a split of its own. Only the split queue names come from the consumer cluster. Every other environment variable and file (broker endpoint, region, credentials, reply queues) comes from the Default cluster's copy of the workload, and DNS and outgoing traffic stay on the Default cluster too. So the Default cluster's copy of the workload has to point at the same broker with the same settings as the consumer cluster's copy, and the queues the consumer cluster splits have to be reachable from the Default cluster's network. Each `MirrordSplitConfig` names its own consumer, so two workloads can consume their queues in two different clusters.
+The consumer cluster can be any cluster the session spans, the [Default cluster](#default-cluster) or another one. Your local application still reads its environment variables and files from the Default cluster, or from the one that [takes its part](#targets-that-run-on-some-clusters), which the rest of this section calls the Default cluster too: when the consumer is another cluster, the Primary connects to it first, copies the split queue names its operator produced onto the Default cluster's child session, and the Default cluster's operator writes them into the environment variables and files it serves, as it does for a split of its own. Only the split queue names come from the consumer cluster. Every other environment variable and file (broker endpoint, region, credentials, reply queues) comes from the Default cluster's copy of the workload, and DNS and outgoing traffic stay on the Default cluster too. So the Default cluster's copy of the workload has to point at the same broker with the same settings as the consumer cluster's copy, and the queues the consumer cluster splits have to be reachable from the Default cluster's network. Each `MirrordSplitConfig` names its own consumer, so two workloads can consume their queues in two different clusters.
 
 [`MirrordPolicy`](../sharing-the-cluster/policies.md) rules for queue splitting still apply on every cluster: each child session is checked against its own cluster's `splitQueues` policy with the filter you asked for, and only then does a cluster that is not the consumer run a plain session. Keep a policy on each cluster, as [above](#access-control).
 
@@ -276,7 +279,7 @@ Most services behave identically everywhere, with small differences in where tem
 
 | | `default-cluster` (the default) | `replicas` |
 | --- | --- | --- |
-| Preview pods run on | The Default cluster | Every workload cluster |
+| Preview pods run on | The Default cluster | Every workload cluster that has the target |
 | HTTP reaches the preview from | The Default cluster only | Every cluster |
 | Queue messages reach the preview from | Every cluster (Temporal tasks: the Default cluster only) | Every cluster |
 | [Kafka branching](#kafka-branching-in-multi-cluster) | Supported | Not supported: the preview fails |
@@ -288,6 +291,17 @@ Replicas on other clusters reach the branch database through a tunnel between th
 ![Preview replicas: every workload cluster serves its own traffic, and replicas reach the shared branch database through the operator tunnel](../.gitbook/assets/preview-h2.svg)
 
 Use `replicas` when preview traffic enters through a load balancer spanning your clusters, or when previews should survive a cluster outage, and none of your previews uses Kafka branching. Stay on `default-cluster` when traffic enters one cluster anyway (share links, steered requests) or when queue splitting is the main feature and none of the split queues is Temporal - for other queues its coverage is identical in both modes. Setup: [Preview Environment Replicas](multi-cluster-setup.md#preview-environment-replicas).
+
+### Previews of Targets That Run on Some Clusters
+
+From operator `3.249.0` on the Primary, a preview's target doesn't have to run on every workload cluster. The preview's pods, copies and queue splits go only to the clusters that have the target.
+
+When the Default cluster doesn't have the target, the first cluster by name that has it takes the Default cluster's part for that preview. Wherever this page says that something of a preview happens on the Default cluster, such as running its pod or receiving its synced code, it happens there instead. The `mirrord preview` commands still go to the Primary, which reaches that cluster for you.
+
+* The cluster is picked when the preview starts and doesn't change. The `operator.metalbear.co/preview-home-cluster` annotation of the preview's `PreviewSession` on the Primary names it.
+* `operator.previewEnv` has to be on in the chart of every cluster that has the target.
+* A preview with database branches runs where its branches were built, so it needs [`dbBranches.location`](#where-branches-are-built) set to `target-cluster`.
+* A preview with [Kafka branching](#kafka-branching-in-multi-cluster) starts its broker on that cluster, whose chart then needs the Default cluster's Kafka values.
 
 ### Code Sync in Multi-Cluster
 

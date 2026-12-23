@@ -26,7 +26,7 @@ This feature is available to users on the Enterprise pricing plan.
 * A target other than a CronJob.
 * On a [multi-cluster](../using-mirrord/multi-cluster-setup.md) operator, mirrord `3.297.0` or later. The Primary and the Default cluster need the mirrord operator and its Helm chart `3.244.0` or later.
 
-On a multi-cluster operator, the Default cluster runs the preview pod that your code is synced to. The requirements above apply to that cluster, and so do the `operator.preview.codeSync` values of [Operator Setup](#operator-setup): set them in the Default cluster's Helm values, not the Primary's. In the `replicas` preview mode, the preview's pods on the other workload clusters get the code from that pod. [Code Sync in Multi-Cluster](../using-mirrord/multi-cluster.md#code-sync-in-multi-cluster) lists what those clusters need, Helm values included.
+On a multi-cluster operator, the Default cluster runs the preview pod that your code is synced to, or [another cluster](../using-mirrord/multi-cluster.md#previews-of-targets-that-run-on-some-clusters) when the Default cluster doesn't have the target. The requirements above apply to that cluster, and so do the `operator.preview.codeSync` values of [Operator Setup](#operator-setup): set them in the Default cluster's Helm values, not the Primary's. In the `replicas` preview mode, the preview's pods on the other workload clusters get the code from that pod. [Code Sync in Multi-Cluster](../using-mirrord/multi-cluster.md#code-sync-in-multi-cluster) lists what those clusters need, Helm values included.
 
 ## Examples
 
