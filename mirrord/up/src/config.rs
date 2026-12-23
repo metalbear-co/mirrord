@@ -1108,9 +1108,8 @@ impl ServiceConfig {
         let autoscale_origin = self.autoscale_origin(base.feature.preview.autoscale);
         let mut cfg = self.unpatched_config(base, mode, &key, kube_context.clone());
 
-        // `PreviewIncomingConfig` falls back to the anchored `^baggage: ...$` filter only when
-        // none is set, and share ingress only serves sessions with exactly that filter, so up's
-        // own default must not get in the way.
+        // `PreviewIncomingConfig` writes a preview's default filter, and only when none is set
+        // here, so up's own default must not get in the way.
         if preview && self.http_filter.is_filter_set().not() {
             cfg.feature.network.incoming.http_filter = HttpFilterConfig::default();
         }

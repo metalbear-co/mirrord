@@ -886,3 +886,5 @@ Operators older than `3.247.1` wait until `feature.preview.creation_timeout_secs
 If you start a local `mirrord exec` session against the same target and with the same Environment Key as an active Preview Environment, the local session takes precedence.
 
 In that case, mirrord temporarily pauses the conflicting Preview Environment so the local session can receive the matching traffic. When the local session ends, the Preview Environment is resumed automatically.
+
+Both sessions conflict when their HTTP filters select the requests of that key. An operator older than `3.249.0` compares the text of the filters instead. With such an operator, give both sessions the same `http_filter`.

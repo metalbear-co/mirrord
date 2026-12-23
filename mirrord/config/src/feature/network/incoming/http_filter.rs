@@ -208,16 +208,20 @@ pub struct HttpFilterConfig {
     pub ports: Option<VecOrSingle<u16>>,
 }
 
-/// The `header_filter` of a session that sets no filter of its own: selects the requests whose
+/// The default `header_filter` of `mirrord preview` and `mirrord up`: selects the requests whose
 /// `baggage` header has the entry `mirrord-session=<key>`, among any other entries.
 ///
 /// The entry has to match as a whole. Teams derive keys from pull request numbers and branch
 /// names, so one key often starts with another (`pr-1` and `pr-12`), and a session must not take
 /// the requests of the other one.
+///
+/// Has no `^` in front, because a `MirrordPolicy` header filter such as `^baggage: .+` is matched
+/// against the text of this pattern.
 pub fn session_key_header_filter(key: &str) -> String {
     let key = fancy_regex::escape(key);
     // The browser extension injects a header it generates from this pattern, taking the first
-    // alternative of every group. With `$` last it would send `mirrord-session=<key>,`.
+    // alternative of every group. With `$` last it would send `mirrord-session=<key>,`. It cannot
+    // read `(?-i:...)`, so keys that differ only in case match each other.
     format!(r"baggage: (?:.*,)?\s*mirrord-session={key}\s*(?:$|[,;])")
 }
 

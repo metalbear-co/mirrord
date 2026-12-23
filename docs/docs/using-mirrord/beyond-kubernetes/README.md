@@ -171,7 +171,7 @@ The [VS Code](../../installing-mirrord/vscode.md) and [IntelliJ](../../installin
       "incoming": {
         "mode": "steal",
         "http_filter": {
-          "header_filter": "^baggage: .*mirrord-session={{ key }}.*$"
+          "header_filter": "^baggage:\\s*(.*,\\s*)?mirrord-session={{ key }}\\s*([,;].*)?$"
         }
       }
     }
