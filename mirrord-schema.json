@@ -148,7 +148,7 @@
     },
     "multi_cluster": {
       "title": "multi_cluster {#root-multi_cluster}",
-      "description": "Controls multi-cluster session behavior when connecting to a multi-cluster Primary\noperator. When set to `false`, forces a single-cluster session on the Primary cluster\ninstead of creating a multi-cluster session that spans the workload clusters. The Primary\nhas to run workloads itself for that: a management-only Primary\n(`operator.multiCluster.managementOnly=true`) rejects the session.\nWhen `true` or unset, multi-cluster sessions are used when the operator supports them.\nThe two differ for a [label target](https://metalbear.com/mirrord/docs/using-mirrord/targeting-pods-by-label)\non a Primary with an operator older than `3.249.0`: unset runs the session on the Primary\ncluster, `true` is refused.",
+      "description": "Controls multi-cluster session behavior when connecting to a multi-cluster Primary\noperator. When set to `false`, forces a single-cluster session on the Primary cluster\ninstead of creating a multi-cluster session that spans the workload clusters. The Primary\nhas to run workloads itself for that: a management-only Primary\n(`operator.multiCluster.managementOnly=true`) rejects the session.\nWhen `true` or unset, multi-cluster sessions are used when the operator supports them.\nThe two differ for a label target on a Primary with an operator older than `3.249.0`: unset\nruns the session on the Primary cluster, `true` is refused.",
       "type": [
         "boolean",
         "null"
