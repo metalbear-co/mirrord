@@ -143,7 +143,7 @@ jobs:
     # a failure even in a log that also matches GITHUB_DOWN_PATTERN.
     env:
       GITHUB_DOWN_PATTERN: 'returned error: 5[0-9][0-9]|curl: \((6|7|28|35|52|56)\)|RPC failed; curl |unable to access ''https://'
-      FAILURE_PATTERN: 'returned error: 4[0-9][0-9]|unable to access .*cert'
+      FAILURE_PATTERN: 'returned error: 4[0-9][0-9]|curl: \((60|77)\)|unable to access .*cert'
     # One output per OS, since matrix legs overwrite each other's outputs of the same name.
     # Every leg evaluates both, but each is empty except on its own OS when that install
     # failed, and the runner never sets empty outputs, so a leg cannot clear the other's
