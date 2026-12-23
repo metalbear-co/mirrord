@@ -138,11 +138,12 @@ jobs:
     # curl, and brew through it, print "returned error: <code>" or a connection error code. git,
     # which brew clones the tap with, prints "unable to access '<url>': <reason>" when it can't
     # reach GitHub or gets an HTTP error, and "RPC failed; curl <code>" when a clone breaks off.
-    # A 5xx or no answer means GitHub itself is down; a 4xx means something the release should
-    # have is missing.
+    # A 5xx or no answer means GitHub itself is down. A 4xx means something the release should
+    # have is missing, and a certificate error means the runner is set up wrong, so either one is
+    # a failure even in a log that also matches GITHUB_DOWN_PATTERN.
     env:
       GITHUB_DOWN_PATTERN: 'returned error: 5[0-9][0-9]|curl: \((6|7|28|35|52|56)\)|RPC failed; curl |unable to access ''https://'
-      MISSING_PATTERN: 'returned error: 4[0-9][0-9]'
+      FAILURE_PATTERN: 'returned error: 4[0-9][0-9]|unable to access .*cert'
     # One output per OS, since matrix legs overwrite each other's outputs of the same name.
     # Every leg evaluates both, but each is empty except on its own OS when that install
     # failed, and the runner never sets empty outputs, so a leg cannot clear the other's
@@ -176,7 +177,7 @@ jobs:
             fi
             echo "----- installer output (attempt ${attempt}/3) -----"
             cat /tmp/install_sh.log || true
-            if grep -qE "$MISSING_PATTERN" /tmp/install_sh.log || ! grep -qE "$GITHUB_DOWN_PATTERN" /tmp/install_sh.log; then
+            if grep -qE "$FAILURE_PATTERN" /tmp/install_sh.log || ! grep -qE "$GITHUB_DOWN_PATTERN" /tmp/install_sh.log; then
               only_github_down=false
             fi
             if [ "$attempt" -eq 3 ] && [ "$only_github_down" = true ]; then
@@ -285,7 +286,7 @@ jobs:
             fi
             echo "----- brew output (attempt ${attempt}) -----"
             cat /tmp/brew_install.log || true
-            if grep -qE "$MISSING_PATTERN" /tmp/brew_install.log || ! grep -qE "$GITHUB_DOWN_PATTERN" /tmp/brew_install.log; then
+            if grep -qE "$FAILURE_PATTERN" /tmp/brew_install.log || ! grep -qE "$GITHUB_DOWN_PATTERN" /tmp/brew_install.log; then
               only_github_down=false
             fi
             # Reset any partial install left behind by the aborted attempt.
