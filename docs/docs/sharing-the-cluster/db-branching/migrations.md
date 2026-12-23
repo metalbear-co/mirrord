@@ -113,9 +113,9 @@ Mind the interaction with `copy.mode`: Flyway refuses to migrate a schema that a
 | --- | --- |
 | `path` | Local directory of migration files, resolved relative to your working directory. In [`services.<name>.migrations`](../db-branching.md#branches-defined-on-the-workload) of `mirrord-up.yaml`, resolved relative to the directory of that file, and in a service's `config_patch`, relative to its `run.directory` when set in `mirrord up`, or to the directory you run `mirrord preview up` or `mirrord preview sync` from, since they don't use `run`. Mutually exclusive with `locations`. |
 | `locations` | Flyway locations inside `image` holding the migration files, for images with the SQL baked in. Mutually exclusive with `path`, and requires `image`. |
-| `image` | Migration runner image. Optional with `path` (defaults to `ghcr.io/metalbear-co/mirrord-flyway` tagged with the operator's version from operator `3.249.0`, `flyway/flyway:13` on `3.232.0` through `3.248.0`, `flyway/flyway:12` on `3.182.0` through `3.231.0`), required with `locations`. |
+| `image` | Migration runner image. Optional with `path` (defaults to `ghcr.io/metalbear-co/mirrord-flyway` tagged with the operator's version from operator `3.248.0`, `flyway/flyway:13` on `3.232.0` through `3.247.0`, `flyway/flyway:12` on `3.182.0` through `3.231.0`), required with `locations`. |
 
-Exactly one of `path` or `locations` is required. From operator `3.249.0` the default image carries the PostgreSQL, MariaDB and SQL Server drivers, and Flyway reaches MySQL branches over `jdbc:mysql://` with the MariaDB driver; a custom `image` must carry the driver for your dialect.
+Exactly one of `path` or `locations` is required. From operator `3.248.0` the default image carries the PostgreSQL, MariaDB and SQL Server drivers, and Flyway reaches MySQL branches over `jdbc:mysql://` with the MariaDB driver; a custom `image` must carry the driver for your dialect.
 
 ### From a local directory
 
@@ -167,11 +167,11 @@ Liquibase starts from a single root changelog rather than scanning a directory, 
 | `changelog_file` | Root changelog file, resolved inside the search root. Recorded in `DATABASECHANGELOG`, so changing it re-runs every changeset. |
 | `path` | Local directory of changelog files, resolved relative to your working directory. In [`services.<name>.migrations`](../db-branching.md#branches-defined-on-the-workload) of `mirrord-up.yaml`, resolved relative to the directory of that file, and in a service's `config_patch`, relative to its `run.directory` when set in `mirrord up`, or to the directory you run `mirrord preview up` or `mirrord preview sync` from, since they don't use `run`. Mutually exclusive with `search_path`. |
 | `search_path` | Liquibase search path inside `image`. Mutually exclusive with `path`, and requires `image`. |
-| `image` | Migration runner image. Optional with `path` (defaults to `ghcr.io/metalbear-co/mirrord-liquibase` tagged with the operator's version from operator `3.249.0`, `liquibase/liquibase:4.33` before), required with `search_path`. |
+| `image` | Migration runner image. Optional with `path` (defaults to `ghcr.io/metalbear-co/mirrord-liquibase` tagged with the operator's version from operator `3.248.0`, `liquibase/liquibase:4.33` before), required with `search_path`. |
 
 Exactly one of `path` or `search_path` is required. The default image runs Liquibase 4.33 with the PostgreSQL, MariaDB and SQL Server drivers; a custom `image` must carry the driver for your dialect, and MySQL branches are reached over `jdbc:mariadb://`.
 
-From operator `3.249.0` the default image prints `License service not loaded, cannot determine Liquibase Pro license status` at start. It has no Liquibase Pro jars, so the warning is expected and the migration goes on.
+From operator `3.248.0` the default image prints `License service not loaded, cannot determine Liquibase Pro license status` at start. It has no Liquibase Pro jars, so the warning is expected and the migration goes on.
 
 Mind the interaction with `copy.mode`: if your source database isn't itself Liquibase-managed, use `"copy": { "mode": "empty" }` and let the changelogs build the branch schema from scratch. If the source is Liquibase-managed, `all` brings both history tables across with everything else, and `schema` needs [special configuration](#carrying-migration-history-onto-the-branch).
 
@@ -345,13 +345,13 @@ The flavor defaults are not matched against the list; `dbPod.migrationImages.<to
 
 ## Serving your own migration images
 
-From operator `3.249.0` the default migration images come from `ghcr.io`, where earlier operators pulled them from Docker Hub. A cluster that can't pull from `ghcr.io` fails every Flyway and Liquibase migration with `ImagePullBackOff` after that upgrade, unless it mirrors the images first as below.
+From operator `3.248.0` the default migration images come from `ghcr.io`, where earlier operators pulled them from Docker Hub. A cluster that can't pull from `ghcr.io` fails every Flyway and Liquibase migration with `ImagePullBackOff` after that upgrade, unless it mirrors the images first as below.
 
-Point the chart at a registry that holds a mirror of the default runners, or your own build of one. `migrationImages.<tool>.registry` replaces the repository, and the operator pulls `<registry>:<tag>`. Without `migrationImages.<tool>.tag`, a setting of operator `3.249.0` and later, the tag is the upstream image's: `4.33` for Liquibase, `13` for Flyway from operator `3.232.0` and `12` on `3.182.0` through `3.231.0`. Without a `registry`, `tag` replaces the operator's version on the default image.
+Point the chart at a registry that holds a mirror of the default runners, or your own build of one. `migrationImages.<tool>.registry` replaces the repository, and the operator pulls `<registry>:<tag>`. Without `migrationImages.<tool>.tag`, a setting of operator `3.248.0` and later, the tag is the upstream image's: `4.33` for Liquibase, `13` for Flyway from operator `3.232.0` and `12` on `3.182.0` through `3.231.0`. Without a `registry`, `tag` replaces the operator's version on the default image.
 
 For a mirror of the upstream images, leave `tag` unset.
 
-From operator `3.249.0` the defaults are MetalBear's own images, tagged with the operator's version. To mirror them, copy `ghcr.io/metalbear-co/mirrord-flyway:<operator version>` and `ghcr.io/metalbear-co/mirrord-liquibase:<operator version>` under that version before each upgrade, and set `migrationImages.<tool>.tag` to it in the same upgrade; each release's new tag reaches every node without `imagePullPolicy: Always`. An older operator ignores `tag` in the default `dbPod` and pulls the upstream tag, and refuses branches that use a profile setting it. The [image table](../../managing-mirrord/operator.md#feature-specific-images) lists the current defaults. A private registry also needs `imagePullSecrets`:
+From operator `3.248.0` the defaults are MetalBear's own images, tagged with the operator's version. To mirror them, copy `ghcr.io/metalbear-co/mirrord-flyway:<operator version>` and `ghcr.io/metalbear-co/mirrord-liquibase:<operator version>` under that version before each upgrade, and set `migrationImages.<tool>.tag` to it in the same upgrade; each release's new tag reaches every node without `imagePullPolicy: Always`. An older operator ignores `tag` in the default `dbPod` and pulls the upstream tag, and refuses branches that use a profile setting it. The [image table](../../managing-mirrord/operator.md#feature-specific-images) lists the current defaults. A private registry also needs `imagePullSecrets`:
 
 ```yaml
 operator:
@@ -360,10 +360,10 @@ operator:
       migrationImages:
         flyway:
           registry: registry.example.com/flyway
-          tag: "3.249.0" # the operator's version; change it on each upgrade. Omit for a mirror of the upstream images
+          tag: "3.248.0" # the operator's version; change it on each upgrade. Omit for a mirror of the upstream images
         liquibase:
           registry: registry.example.com/liquibase
-          tag: "3.249.0" # the operator's version; change it on each upgrade. Omit for a mirror of the upstream images
+          tag: "3.248.0" # the operator's version; change it on each upgrade. Omit for a mirror of the upstream images
       imagePullSecrets:
         - name: migration-registry-secret
 ```
