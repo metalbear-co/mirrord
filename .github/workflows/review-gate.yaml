@@ -1,27 +1,42 @@
-# Review gate, shadow mode: reports as a neutral "Review gate" check whether a pull
-# request would qualify for approval on the AI reviews alone. It approves nothing.
-# The rules are in .github/scripts/review_gate.py and the policy (limits, contributors,
-# generated files, eligible kinds and files, and protected paths) in .github/review-gate.json.
+# Review gate: reports as a neutral "Review gate" check whether a pull request
+# qualifies for approval on the AI reviews alone. The rules are in
+# .github/scripts/review_gate.py and the policy (limits, contributors, generated files,
+# eligible kinds and files, and protected paths) in .github/review-gate.json.
 #
-# A comment runs this file, the script and the policy from the default branch, so a pull
-# request cannot change the rules that judge it. Nothing from the pull request is checked
-# out or executed.
+# The repository variable REVIEW_GATE_MODE selects the mode. Unset or `shadow`: the
+# check only. `enforce`: a cleared pull request is also approved by the cubby-mb app.
+# Every run, in both modes, withdraws an approval by the gate that no longer holds, and
+# takes a pull request that the gate had approved out of the merge queue if its reviews
+# would no longer let it in. The gate never merges.
+#
+# The job checks out the script and the policy from the default branch, so a pull
+# request cannot change the rules that judge it, and nothing from the pull request is
+# checked out or executed. A comment runs this file from the default branch too; the
+# other triggers run it from the pull request's merge commit, and a pull request that
+# changes it is never cleared, because .github is a protected path.
 name: Review gate
 
 on:
   # Greptile and Qodo sum up each review in a comment.
   issue_comment:
-    types: [created, edited]
+    types: [created, edited, deleted]
+  # What else can change the verdict, and a last check on entering the merge queue.
+  pull_request:
+    types: [synchronize, edited, labeled, converted_to_draft, ready_for_review, reopened, enqueued]
+  pull_request_review:
+    types: [submitted, dismissed]
+  pull_request_review_comment:
+    types: [edited, deleted]
 
 permissions:
-  contents: read
+  contents: write # to take a pull request out of the merge queue
   checks: write
   issues: read
-  pull-requests: read
+  pull-requests: write
 
 jobs:
   gate:
-    if: github.event.issue.pull_request
+    if: github.event.pull_request || github.event.issue.pull_request
     runs-on: ubuntu-24.04
     # A hung run would hold up every run that waits behind it.
     timeout-minutes: 10
@@ -29,15 +44,33 @@ jobs:
     # waiting run when another arrives. The space keeps the group apart from those that other
     # workflows name after a branch.
     concurrency:
-      group: review-gate ${{ github.event.issue.number }}
+      group: review-gate ${{ github.event.pull_request.number || github.event.issue.number }}
       queue: max
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
           sparse-checkout: .github
 
-      - env:
+      - id: gate
+        env:
           GITHUB_TOKEN: ${{ github.token }}
+          REVIEW_GATE_MODE: ${{ vars.REVIEW_GATE_MODE }}
         # -I keeps the script's folder, with other files of the default branch, and PYTHON* off the search path.
-        run: python3 -I .github/scripts/review_gate.py
+        run: python3 -I .github/scripts/review_gate.py gate
+
+      # The app's token exists only in these two steps, and only when there is a commit to approve.
+      - id: app
+        if: steps.gate.outputs.approve
+        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3.0.0
+        with:
+          app-id: ${{ secrets.CUBBY_CLIENT_ID }}
+          private-key: ${{ secrets.CUBBY_PRIVATE_KEY }}
+          permission-pull-requests: write
+
+      - if: steps.gate.outputs.approve
+        env:
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+          COMMIT: ${{ steps.gate.outputs.approve }}
+        run: python3 -I .github/scripts/review_gate.py approve
