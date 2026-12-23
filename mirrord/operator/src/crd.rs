@@ -1249,6 +1249,13 @@ pub enum NewOperatorFeature {
     /// `true` with a label target, because older ones refuse the two together.
     MultiClusterLabelTarget,
 
+    /// Shares one Kafka branch broker between the clusters of a multi-cluster setup. The broker
+    /// runs on the Default cluster. On another cluster, this operator serves the broker's address
+    /// itself and passes the traffic to the primary, which reaches the broker. A primary starts a
+    /// session or a preview that needs the branch away from the Default cluster only when both
+    /// that cluster and the Default one advertise it.
+    MultiClusterKafkaBranchRelay,
+
     /// This variant is what a client sees when the operator includes a feature the client is not
     /// yet aware of, because it was introduced in a version newer than the client's.
     #[schemars(skip)]
@@ -1336,7 +1343,8 @@ impl NewOperatorFeature {
             | Self::MultiClusterManagementOnly
             | Self::MultiClusterQueueSplitRole
             | Self::MultiClusterKafkaBranching
-            | Self::MultiClusterLabelTarget => Some("multi_cluster"),
+            | Self::MultiClusterLabelTarget
+            | Self::MultiClusterKafkaBranchRelay => Some("multi_cluster"),
             Self::ProxyApi
             | Self::SessionManagement
             | Self::LayerReconnect
@@ -1455,6 +1463,9 @@ impl Display for NewOperatorFeature {
             }
             NewOperatorFeature::MultiClusterLabelTarget => {
                 "label targets in multi-cluster sessions"
+            }
+            NewOperatorFeature::MultiClusterKafkaBranchRelay => {
+                "one Kafka branch shared between clusters"
             }
             NewOperatorFeature::DbBranchConfigMapSource => {
                 "DB branching ConfigMap connection sources"
@@ -1614,6 +1625,7 @@ impl NewOperatorFeature {
             | NewOperatorFeature::MultiClusterQueueSplitRole
             | NewOperatorFeature::MultiClusterKafkaBranching
             | NewOperatorFeature::MultiClusterLabelTarget
+            | NewOperatorFeature::MultiClusterKafkaBranchRelay
             | NewOperatorFeature::MultiClusterManagementOnly
             | NewOperatorFeature::UnifiedBranchDbCrd
             | NewOperatorFeature::ConnectParamsInHeader

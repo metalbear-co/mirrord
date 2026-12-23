@@ -195,10 +195,13 @@ pub struct ConnectParams<'a> {
     #[serde(skip_serializing_if = "Not::not")]
     pub kafka_branch: bool,
 
-    /// Multi-cluster: the session's Kafka queues run on the key's branch broker on another
-    /// cluster, so this cluster splits none of them, and its `split_queues` policy does not ask
-    /// for a Kafka split. Never set together with [`Self::kafka_branch`]. Operators that predate
-    /// it ignore it.
+    /// Multi-cluster: the key's branch broker runs on another cluster. Without
+    /// [`Self::kafka_branch`], that cluster runs the session's Kafka queues too, so this one
+    /// splits none of them, and its `split_queues` policy does not ask for a Kafka split;
+    /// operators that predate it ignore it. With [`Self::kafka_branch`], the session's Kafka
+    /// queues run on the branch from this cluster, which reaches the broker through the primary;
+    /// the primary sends both only to an operator that advertises
+    /// [`NewOperatorFeature::MultiClusterKafkaBranchRelay`](crate::crd::NewOperatorFeature::MultiClusterKafkaBranchRelay).
     #[serde(skip_serializing_if = "Not::not")]
     pub kafka_branch_elsewhere: bool,
 
