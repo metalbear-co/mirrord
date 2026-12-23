@@ -354,17 +354,11 @@ where
     if is_multi_cluster.not()
         && supported_features.contains(&NewOperatorFeature::MultiClusterManagementOnly)
     {
-        if layer_config.multi_cluster == Some(false) {
-            return Err(CliError::ManagementOnlyPrimarySingleClusterSession);
-        }
-        // When the license withholds label targets here, an operator upgrade doesn't help.
-        if let Err(error @ OperatorApiError::LocalFeatureNotLicensed { .. }) = api
-            .require_feature_or_report(NewOperatorFeature::MultiClusterLabelTarget)
-            .await
-        {
-            return Err(error.into());
-        }
-        return Err(CliError::ManagementOnlyPrimaryLabelTarget);
+        return Err(if layer_config.multi_cluster == Some(false) {
+            CliError::ManagementOnlyPrimarySingleClusterSession
+        } else {
+            CliError::ManagementOnlyPrimaryLabelTarget
+        });
     }
 
     // What happens to unmatched requests on a filtered copy target depends on the operator, so the

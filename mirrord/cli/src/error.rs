@@ -553,12 +553,13 @@ pub(crate) enum CliError {
     ManagementOnlyPrimarySingleClusterSession,
 
     #[error(
-        "The mirrord operator is a management-only multi-cluster Primary, and its version cannot \
-         run a session with a label target on the workload clusters."
+        "The mirrord operator is a management-only multi-cluster Primary, and it cannot run a \
+         session with a label target on the workload clusters."
     )]
     #[diagnostic(help(
-        "Name the target instead, or ask your cluster administrator to upgrade the operator on the \
-         Primary to 3.249.0 or later. If the Primary does run workloads, ask your cluster \
+        "Name the target instead, or ask your cluster administrator to check the operator on the \
+         Primary: it needs version 3.249.0 or later, and a license that includes label targets in \
+         multi-cluster sessions. If the Primary does run workloads, ask your cluster \
          administrator to set `operator.multiCluster.managementOnly=false` in the operator Helm \
          values, and the session runs on the Primary alone.{GENERAL_HELP}"
     ))]

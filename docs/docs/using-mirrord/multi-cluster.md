@@ -120,7 +120,7 @@ Access to the Primary operator API grants the ability to target workloads across
 
 ## Session Lifecycle
 
-When the developer runs `mirrord exec`, the CLI connects to the Primary cluster and creates a single parent session. The Primary operator then creates child sessions on each workload cluster that has the target. From the perspective of each of those clusters, each child session behaves like a regular single-cluster session: the operator resolves the target, spawns an agent, and handles the traffic interception. Two things differ. With a [consumer cluster](#splitting-from-one-cluster) set, a cluster other than the consumer checks the session against its queue splitting policy and then runs it without a split. With [Kafka branching](#kafka-branching-in-multi-cluster), a cluster other than the Default runs the session without its Kafka queues, and its policy leaves Kafka out.
+When the developer runs `mirrord exec`, the CLI connects to the Primary cluster and creates a single parent session. The Primary operator then creates child sessions on each workload cluster that has the target. From the perspective of each of those clusters, each child session behaves like a regular single-cluster session: the operator resolves the target, spawns an agent, and handles the traffic interception. Two things differ. With a [consumer cluster](#splitting-from-one-cluster) set, a cluster other than the consumer checks the session against its queue splitting policy and then runs it without a split. With [Kafka branching](#kafka-branching-in-multi-cluster), only the Default cluster, or the cluster that [takes its part](#targets-that-run-on-some-clusters), runs the session's Kafka queues. The others run the session without them, and their policies leave Kafka out.
 
 Once all child sessions are ready, the CLI establishes a unified WebSocket connection to the Primary cluster. Messages are routed automatically based on the type of operation (see [How Operations Are Routed](#how-operations-are-routed)).
 
@@ -176,6 +176,8 @@ With `target-cluster`, turn on the branching value of the database's engine, suc
 
 A session reads and writes its branch from the cluster that built it, so that cluster must have the session's target too. The Primary refuses a session whose target doesn't run there, and one whose branches are on different clusters. A branch stays on its cluster after the value changes.
 
+A Primary that runs workloads and isn't the Default cluster can't build a branch. When the branch would be built there, it fails, and the error says to deploy the target to the Default cluster too.
+
 Clusters that aren't connected can share a branch through a Service of your own in front of the branch pod. See [Reaching a Branch From Another Cluster](../sharing-the-cluster/db-branching.md#reaching-a-branch-from-another-cluster).
 
 ***
@@ -190,7 +192,7 @@ It needs:
 * mirrord operator `3.249.0` or later on the Primary
 * mirrord operator `3.222.0` or later on the Default cluster, with `operator.kafkaSplitting` and `operator.kafkaBranching` turned on in that cluster's chart, and a license there that includes Kafka branching. A session whose other queues split on a `consumerCluster` that isn't the Default cluster needs `3.249.0` or later on the Default cluster
 
-A Primary that is not the Default cluster needs no Kafka values for a session. A Primary that is also the Default cluster runs the broker, so it needs the Default cluster's values above. When the Default cluster's operator can't run Kafka branching, the Primary refuses the session before it starts, with an error such as `the mirrord operator in cluster <default> does not support Kafka branching: ...` that says what to change.
+A Primary that is not the Default cluster needs no Kafka values for a session, unless it is the cluster that takes the Default cluster's part. A Primary that is also the Default cluster runs the broker, so it needs the Default cluster's values above. When the Default cluster's operator can't run Kafka branching, the Primary refuses the session before it starts, with an error such as `the mirrord operator in cluster <default> does not support Kafka branching: ...` that says what to change.
 
 Sessions and previews with the same key share the broker, also when they run on different workload clusters. A message that one of them produces on the branch reaches the others on every cluster. The operator of a cluster other than the Default starts a relay pod in its own namespace, behind a Service with the broker's address, and the traffic goes from there through the Primary to the broker. The workload clusters need no route to each other.
 
@@ -317,6 +319,7 @@ When the Default cluster doesn't have the target, the first cluster by name that
 
 * The cluster is picked when the preview starts and doesn't change. The `operator.metalbear.co/preview-home-cluster` annotation of the preview's `PreviewSession` on the Primary names it.
 * `operator.previewEnv` has to be on in the chart of every cluster that has the target.
+* A Primary that runs workloads and isn't the Default cluster can't run a preview. When the preview would run there, it fails, and the error says to deploy the target to the Default cluster too.
 * A preview with database branches runs where its branches were built, so it needs [`dbBranches.location`](#where-branches-are-built) set to `target-cluster`.
 * A preview with [Kafka branching](#kafka-branching-in-multi-cluster) still has its broker on the Default cluster and reaches it from there, so both clusters' charts need the Kafka values.
 

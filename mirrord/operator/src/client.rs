@@ -3036,16 +3036,8 @@ impl OperatorApi<PreparedClientCert> {
             }
             // The primary hands the branch to the Default cluster and checks that cluster's
             // operator itself, so only the primary's support is checked here.
-            if let Err(error) = self
-                .operator
-                .spec
-                .require_feature(NewOperatorFeature::MultiClusterKafkaBranching)
-            {
-                if let OperatorApiError::LocalFeatureNotLicensed { feature, .. } = &error {
-                    self.cli_gated_feature(*feature).await;
-                }
-                return Err(error);
-            }
+            self.require_feature_or_report(NewOperatorFeature::MultiClusterKafkaBranching)
+                .await?;
         }
 
         // Owned: branch preparation below edits the config while the target is still needed.

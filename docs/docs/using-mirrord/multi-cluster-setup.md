@@ -704,7 +704,7 @@ EKS IAM, AKS Workload Identity and GKE clusters do not need a Secret at all. The
 
 ## Preview Environment Replicas
 
-To run previews as replicas on every workload cluster (see [Preview Environments in Multi-Cluster](multi-cluster.md#preview-environments-in-multi-cluster)), you need the operator and chart `3.193.0` or later on every cluster, and mirrord `3.247.0` or later. Set the mode on **every** operator - the Primary and all workload clusters:
+To run previews as replicas on every workload cluster that has the target (see [Preview Environments in Multi-Cluster](multi-cluster.md#preview-environments-in-multi-cluster)), you need the operator and chart `3.193.0` or later on every cluster, and mirrord `3.247.0` or later. Set the mode on **every** operator - the Primary and all workload clusters:
 
 ```yaml
 operator:
