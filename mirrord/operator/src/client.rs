@@ -2564,6 +2564,22 @@ fn disable_unsupported_auto_splits(
 }
 
 impl OperatorApi<PreparedClientCert> {
+    /// Requires `feature` like [`MirrordOperatorSpec::require_feature`], and reports a refusal by
+    /// the operator's license to the operator, which never sees the request that stops here.
+    pub async fn require_feature_or_report(
+        &self,
+        feature: NewOperatorFeature,
+    ) -> Result<(), OperatorApiError> {
+        let result = self.operator.spec.require_feature(feature);
+        if matches!(
+            result,
+            Err(OperatorApiError::LocalFeatureNotLicensed { .. })
+        ) {
+            self.cli_gated_feature(feature).await;
+        }
+        result
+    }
+
     /// Requests stopped by discovery checks never reach the operator's refusal telemetry.
     /// Reporting fills that gap without delaying the paid diagnosis indefinitely or authorizing
     /// a resource action.

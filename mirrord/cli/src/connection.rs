@@ -327,12 +327,9 @@ where
 
     if layer_config.multi_cluster == Some(true)
         && let Err(error @ OperatorApiError::LocalFeatureNotLicensed { .. }) = api
-            .operator()
-            .spec
-            .require_feature(NewOperatorFeature::MultiClusterPrimary)
+            .require_feature_or_report(NewOperatorFeature::MultiClusterPrimary)
+            .await
     {
-        api.cli_gated_feature(NewOperatorFeature::MultiClusterPrimary)
-            .await;
         return Err(error.into());
     }
 
@@ -342,9 +339,8 @@ where
         && layer_config.multi_cluster == Some(true)
         && supported_features.contains(&NewOperatorFeature::MultiClusterPrimary)
     {
-        api.operator()
-            .spec
-            .require_feature(NewOperatorFeature::MultiClusterLabelTarget)?;
+        api.require_feature_or_report(NewOperatorFeature::MultiClusterLabelTarget)
+            .await?;
     }
     let is_multi_cluster = api.operator().spec.runs_multi_cluster(
         layer_config.multi_cluster,
@@ -358,11 +354,17 @@ where
     if is_multi_cluster.not()
         && supported_features.contains(&NewOperatorFeature::MultiClusterManagementOnly)
     {
-        return Err(if layer_config.multi_cluster == Some(false) {
-            CliError::ManagementOnlyPrimarySingleClusterSession
-        } else {
-            CliError::ManagementOnlyPrimaryLabelTarget
-        });
+        if layer_config.multi_cluster == Some(false) {
+            return Err(CliError::ManagementOnlyPrimarySingleClusterSession);
+        }
+        // When the license withholds label targets here, an operator upgrade doesn't help.
+        if let Err(error @ OperatorApiError::LocalFeatureNotLicensed { .. }) = api
+            .require_feature_or_report(NewOperatorFeature::MultiClusterLabelTarget)
+            .await
+        {
+            return Err(error.into());
+        }
+        return Err(CliError::ManagementOnlyPrimaryLabelTarget);
     }
 
     // What happens to unmatched requests on a filtered copy target depends on the operator, so the

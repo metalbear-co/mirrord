@@ -151,7 +151,7 @@ For a target that the Default cluster doesn't have:
 * `copy_target` makes the copy on the cluster that takes the Default cluster's part, and the session runs on that cluster alone. With `scale_down`, the target is scaled down on every cluster that has it. To copy a Job or CronJob, that cluster needs the `3.249.0` chart or later too.
 * [Database branching](#where-branches-are-built) needs `dbBranches.location` set to `target-cluster`. Otherwise the session doesn't start.
 * [Preview environments](#previews-of-targets-that-run-on-some-clusters) run on the clusters that have the target.
-* [Kafka branching](#kafka-branching-in-multi-cluster) is not supported in sessions.
+* [Kafka branching](#kafka-branching-in-multi-cluster) works through a relay. That section lists what each cluster needs.
 
 ***
 
