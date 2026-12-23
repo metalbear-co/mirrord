@@ -434,9 +434,9 @@ all: they wait in the environment's split queue/topic until the preview consumes
 nothing is lost either way. Temporal tasks for the preview wait in the operator, up to the
 [task buffer cap](../sharing-the-cluster/queue-splitting/temporal.md#task-buffer-cap) on
 operator `3.241.0` or later, and their Temporal timeouts keep running while the preview is idle.
-On operator `3.249.0` or later, once the preview's queue is at the cap, the operator drops the
+On operator `3.248.0` or later, once the preview's queue is at the cap, the operator drops the
 preview's new tasks of that kind, and the target's deployed worker keeps getting its own tasks.
-Operators `3.241.0` to `3.248.0` instead stop polling that task queue for that task kind, so the
+Operators `3.241.0` to `3.247.0` instead stop polling that task queue for that task kind, so the
 deployed worker gets none of those tasks either until the preview takes tasks again or ends.
 With [Kafka branching](../sharing-the-cluster/queue-splitting/kafka.md#kafka-branching),
 a message waiting on a branch topic the preview consumes starts the preview pods.
