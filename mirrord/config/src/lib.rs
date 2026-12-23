@@ -468,10 +468,12 @@ pub struct LayerConfig {
     ///
     /// Controls multi-cluster session behavior when connecting to a multi-cluster Primary
     /// operator. When set to `false`, forces a single-cluster session on the Primary cluster
-    /// instead of creating a multi-cluster session that spans all workload clusters. The Primary
+    /// instead of creating a multi-cluster session that spans the workload clusters. The Primary
     /// has to run workloads itself for that: a management-only Primary
     /// (`operator.multiCluster.managementOnly=true`) rejects the session.
     /// When `true` or unset, multi-cluster sessions are used when the operator supports them.
+    /// `true` is refused when the Primary can't run the session on its workload clusters, for
+    /// example a label target with an operator older than `3.249.0`.
     #[config(env = "MIRRORD_MULTI_CLUSTER", plan = Enterprise)]
     pub multi_cluster: Option<bool>,
 
@@ -1213,15 +1215,6 @@ impl LayerConfig {
             if self.feature.copy_target.enabled {
                 return Err(ConfigError::Conflict(
                     "The copy target feature is not yet supported with label targets.".to_owned(),
-                ));
-            }
-
-            if self.multi_cluster == Some(true) {
-                return Err(ConfigError::Conflict(
-                    "Label targets are not yet supported in multi-cluster sessions. Set \
-                     `multi_cluster = false` to use the primary cluster only, which needs a \
-                     primary that runs workloads itself (not management-only)."
-                        .to_owned(),
                 ));
             }
 
@@ -3410,15 +3403,6 @@ mod tests {
         "#,
         |error| matches!(error, ConfigError::Conflict(message) if message.contains("copy target"))
     )]
-    #[case(
-        r#"
-        multi_cluster = true
-
-        [target]
-        labels = { app = "api" }
-        "#,
-        |error| matches!(error, ConfigError::Conflict(message) if message.contains("multi-cluster"))
-    )]
     fn rejects_unsupported_label_target_config(
         #[case] input: &str,
         #[case] expected: fn(ConfigError) -> bool,
@@ -3482,6 +3466,25 @@ mod tests {
             matches!(&error, ConfigError::TargetRequiresOperator),
             "unexpected error: {error}"
         );
+    }
+
+    /// Whether a primary runs a label target on its workload clusters is the operator's to say,
+    /// so the config takes one with either value of `multi_cluster`.
+    #[rstest]
+    fn label_target_is_accepted_with_multi_cluster(#[values(true, false)] multi_cluster: bool) {
+        let config = ConfigType::Json.parse(&format!(
+            r#"{{
+                "target": {{ "path": {{ "labels": {{ "app": "checkout" }} }} }},
+                "multi_cluster": {multi_cluster}
+            }}"#,
+        ));
+
+        let mut context = ConfigContext::default();
+        config
+            .generate_config(&mut context)
+            .expect("config generation should succeed before verification")
+            .verify(&mut context)
+            .expect("a label target should be accepted");
     }
 
     /// A preview can target a label selector: one session takes traffic from every pod the

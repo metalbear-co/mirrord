@@ -2564,6 +2564,22 @@ fn disable_unsupported_auto_splits(
 }
 
 impl OperatorApi<PreparedClientCert> {
+    /// Requires `feature` like [`MirrordOperatorSpec::require_feature`], and reports a refusal by
+    /// the operator's license to the operator, which never sees the request that stops here.
+    pub async fn require_feature_or_report(
+        &self,
+        feature: NewOperatorFeature,
+    ) -> Result<(), OperatorApiError> {
+        let result = self.operator.spec.require_feature(feature);
+        if matches!(
+            result,
+            Err(OperatorApiError::LocalFeatureNotLicensed { .. })
+        ) {
+            self.cli_gated_feature(feature).await;
+        }
+        result
+    }
+
     /// Requests stopped by discovery checks never reach the operator's refusal telemetry.
     /// Reporting fills that gap without delaying the paid diagnosis indefinitely or authorizing
     /// a resource action.
@@ -2810,6 +2826,10 @@ impl OperatorApi<PreparedClientCert> {
                 layer_config.key.as_str(),
             );
             params.startup_retry = self.connect_startup_retry(layer_config);
+            params.multi_cluster = self.operator.spec.multi_cluster_param(
+                layer_config.multi_cluster,
+                layer_config.target.path.as_ref(),
+            );
             let connect_url = Self::target_connect_url(use_proxy_api, &target, &params);
 
             let session = self.make_operator_session(
@@ -3016,16 +3036,8 @@ impl OperatorApi<PreparedClientCert> {
             }
             // The primary hands the branch to the Default cluster and checks that cluster's
             // operator itself, so only the primary's support is checked here.
-            if let Err(error) = self
-                .operator
-                .spec
-                .require_feature(NewOperatorFeature::MultiClusterKafkaBranching)
-            {
-                if let OperatorApiError::LocalFeatureNotLicensed { feature, .. } = &error {
-                    self.cli_gated_feature(*feature).await;
-                }
-                return Err(error);
-            }
+            self.require_feature_or_report(NewOperatorFeature::MultiClusterKafkaBranching)
+                .await?;
         }
 
         // Owned: branch preparation below edits the config while the target is still needed.
@@ -3176,6 +3188,10 @@ impl OperatorApi<PreparedClientCert> {
                 layer_config.key.as_str(),
             );
             params.startup_retry = self.connect_startup_retry(layer_config);
+            params.multi_cluster = self
+                .operator
+                .spec
+                .multi_cluster_param(layer_config.multi_cluster, Some(&target));
 
             let namespace = namespace
                 .as_deref()
