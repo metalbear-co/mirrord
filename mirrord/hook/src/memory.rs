@@ -711,11 +711,60 @@ fn os_make_rx(addr: usize, size: usize) -> Result<()> {
 fn os_patch_page_group(start_page: usize, len: usize, group: &[&PendingPatch]) -> Result<()> {
     let task = darwin::task_self();
 
-    // Always prefer atomic RX -> RX replacement via `mach_vm_remap` over in-place `mach_vm_protect`
-    // to `RW`: on Apple Silicon (16 KiB pages), hooked `libsystem_kernel.dylib` stubs such as
+    // On macOS x86_64 (including Rosetta 2 on Apple Silicon), `mach_vm_remap` does not invalidate
+    // Rosetta's already-translated code cache, while `mach_vm_protect(RWX | VM_PROT_COPY)` ->
+    // write -> `mach_vm_protect(RX)` both keeps `mach_vm_protect`'s own page executable and
+    // triggers Rosetta cache invalidation.
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: `start_page` and `len` are page-aligned.
+        let rwx_kr = unsafe {
+            darwin::mach_vm_protect(
+                task,
+                start_page as u64,
+                len as u64,
+                0,
+                darwin::VM_PROT_READ
+                    | darwin::VM_PROT_WRITE
+                    | darwin::VM_PROT_EXECUTE
+                    | darwin::VM_PROT_COPY,
+            )
+        };
+        if rwx_kr == darwin::KERN_SUCCESS {
+            for patch in group {
+                // SAFETY: `[start_page, start_page + len)` is now a private RWX copy.
+                unsafe {
+                    write_code_bytes(patch.addr, patch.as_slice());
+                }
+            }
+            let restore_kr = unsafe {
+                darwin::mach_vm_protect(
+                    task,
+                    start_page as u64,
+                    len as u64,
+                    0,
+                    darwin::VM_PROT_READ | darwin::VM_PROT_EXECUTE,
+                )
+            };
+            if restore_kr != darwin::KERN_SUCCESS {
+                return Err(Error::MemoryProtectFailed {
+                    addr: start_page,
+                    len,
+                    code: restore_kr,
+                });
+            }
+            for patch in group {
+                flush_icache(patch.addr, patch.len);
+            }
+            return Ok(());
+        }
+    }
+
+    // On Apple Silicon (16 KiB pages, W^X enforced), hooked `libsystem_kernel.dylib` stubs such as
     // `close`, `read`, `write`, `connect`, and `socket` share pages with `mach_msg2_trap` and
     // `mach_vm_protect` itself, so removing `VM_PROT_EXECUTE` from the live page causes an
-    // immediate `SIGBUS` when restoring permissions.
+    // immediate `SIGBUS`. Atomic RX -> RX replacement via `mach_vm_remap` keeps the page
+    // executable throughout.
     let mut temp_addr: u64 = 0;
     let alloc_kr = unsafe {
         darwin::mach_vm_allocate(task, &mut temp_addr, len as u64, darwin::VM_FLAGS_ANYWHERE)
