@@ -41,7 +41,7 @@ use feature::{
         filter::{AddressFilter, ProtocolAndAddressFilter},
         incoming::{
             IncomingMode,
-            http_filter::{BodyFilter, InnerFilter, session_key_header_filter},
+            http_filter::{BodyFilter, InnerFilter},
         },
         outgoing::OutgoingFilterConfig,
     },
@@ -1750,8 +1750,9 @@ impl LayerConfig {
             && !branch_only
         {
             context.add_warning(format!(
-                "using default http header filter: '^{}'.",
-                session_key_header_filter(self.key.as_str()),
+                "using the default HTTP filter: the preview gets the requests whose `baggage` \
+                 header has the entry `mirrord-session={}`.",
+                self.key.as_str(),
             ));
         }
 
@@ -3638,7 +3639,7 @@ mod tests {
     }
 
     /// A branch-only preview with `incoming: steal` and no filter sends no incoming at all, so
-    /// the "using default http header filter" warning would contradict the "`feature.network.incoming`
+    /// the "using the default HTTP filter" warning would contradict the "`feature.network.incoming`
     /// is ignored" one the start check adds right after it.
     #[test]
     fn branch_only_preview_does_not_warn_about_the_default_header_filter() {
@@ -3666,7 +3667,7 @@ mod tests {
         assert!(
             warnings
                 .iter()
-                .all(|warning| !warning.contains("default http header filter")),
+                .all(|warning| !warning.contains("using the default HTTP filter")),
             "a filter nothing uses was warned about: {warnings:?}"
         );
     }

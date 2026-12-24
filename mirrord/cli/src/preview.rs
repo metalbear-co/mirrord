@@ -41,8 +41,10 @@ use mirrord_config::{
     config::{ConfigContext, ConfigError, EnvKey},
     feature::{
         database_branches::DatabaseBranchConfig,
-        network::incoming::tls_delivery::{
-            LocalTlsDelivery, TlsClientCertSource, TlsDeliveryProtocol,
+        network::incoming::{
+            IncomingMode,
+            http_filter::{HttpFilterConfig, session_key_header_filter},
+            tls_delivery::{LocalTlsDelivery, TlsClientCertSource, TlsDeliveryProtocol},
         },
         preview::{ConfigMount, ConfigMountType, PreviewHelmConfig},
         split_queues::{QueueKind, QueueMode, SplitQueuesConfig},
@@ -588,10 +590,7 @@ impl PreparedPreview {
         } else if targetless {
             (None, None)
         } else {
-            let mut incoming = PreviewIncomingConfig::from_config(
-                &layer_config.feature.network.incoming,
-                layer_config.key.as_str(),
-            );
+            let mut incoming = preview_incoming(&layer_config, &operator_api.operator().spec);
 
             if let Some(incoming) = incoming.as_mut() {
                 let tls_config = layer_config
@@ -2540,6 +2539,30 @@ fn preview_branch_feature(branch: &DatabaseBranchConfig) -> Option<NewOperatorFe
         .then_some(NewOperatorFeature::PreviewGenericDbBranches)
 }
 
+/// The incoming part of the preview's spec, `None` when the config turns incoming off.
+///
+/// A steal preview without a filter of its own gets a default one, and which one depends on the
+/// operator, see [`MirrordOperatorSpec::pauses_preview_by_key`].
+fn preview_incoming(
+    layer_config: &LayerConfig,
+    spec: &MirrordOperatorSpec,
+) -> Option<PreviewIncomingConfig> {
+    let key = layer_config.key.as_str();
+    let mut incoming = layer_config.feature.network.incoming.clone();
+
+    if matches!(incoming.mode, IncomingMode::Steal)
+        && incoming.http_filter.is_filter_set().not()
+        && spec.pauses_preview_by_key()
+    {
+        incoming.http_filter = HttpFilterConfig {
+            header_filter: Some(format!("^{}", session_key_header_filter(key))),
+            ..Default::default()
+        };
+    }
+
+    PreviewIncomingConfig::from_config(&incoming, key)
+}
+
 /// Fails with [`MirrordOperatorSpec::require_feature`]'s error for the first of `branches` the
 /// operator can't carry in a preview (see [`preview_branch_feature`]).
 fn require_preview_branch_features(
@@ -3186,6 +3209,7 @@ mod tests {
         SessionAuthMethod,
         preview::{PreviewSessionOwner, PreviewSyncConfig, PreviewSyncEntry},
     };
+    use rstest::rstest;
 
     use super::*;
 
@@ -3546,6 +3570,38 @@ mod tests {
         } else {
             operator_with(&[])
         }
+    }
+
+    /// The strict default filter goes only to operators that still pause the preview with it. An
+    /// older one gets the documented filter, whose text it compares with the local session's.
+    #[rstest]
+    #[case::old_operator("3.247.0", None, "^baggage: .*mirrord-session=pr-1.*$")]
+    #[case::new_operator(
+        "3.249.0",
+        None,
+        r"^baggage: (?:.*,)?\s*mirrord-session=pr-1\s*(?:$|[,;])"
+    )]
+    #[case::own_filter_old_operator("3.247.0", Some("^x-user: me$"), "^x-user: me$")]
+    #[case::own_filter_new_operator("3.249.0", Some("^x-user: me$"), "^x-user: me$")]
+    fn default_filter_depends_on_the_operator_version(
+        #[case] operator_version: &str,
+        #[case] own_filter: Option<&str>,
+        #[case] expected: &str,
+    ) {
+        let mut spec = operator_with(&[]);
+        spec.operator_version = operator_version.parse().unwrap();
+        let mut config = LayerConfig::resolve(&mut ConfigContext::default()).unwrap();
+        config.key = EnvKey::Provided("pr-1".to_owned());
+        config.feature.network.incoming.mode = IncomingMode::Steal;
+        config.feature.network.incoming.http_filter.header_filter =
+            own_filter.map(ToOwned::to_owned);
+
+        let filter = preview_incoming(&config, &spec)
+            .and_then(|incoming| incoming.http_filter)
+            .expect("a steal preview always has a filter");
+        let filter: HttpFilterConfig = serde_json::from_str(&filter).unwrap();
+
+        assert_eq!(filter.header_filter.as_deref(), Some(expected));
     }
 
     /// An operator supporting previews plus the given features.

@@ -19,10 +19,7 @@ use mirrord_config::feature::preview::PreviewLabelsConfig;
 use mirrord_config::{
     feature::{
         env::EnvConfig,
-        network::incoming::{
-            IncomingConfig, IncomingMode,
-            http_filter::{HttpFilterConfig, session_key_header_filter},
-        },
+        network::incoming::{IncomingConfig, IncomingMode, http_filter::HttpFilterConfig},
         preview::{ConfigMount, ConfigMountType, PreviewTtl},
         split_queues::{QueueId, QueueKind, QueueMode, QueueSplit, SplitQueuesConfig},
     },
@@ -1045,9 +1042,12 @@ impl PreviewIncomingConfig {
         }
     }
 
+    /// The filter for operators that need a local session's documented filter to be this same text
+    /// to pause the preview for it. For newer ones the CLI sets a filter that keeps longer keys
+    /// out, see [`MirrordOperatorSpec::pauses_preview_by_key`](super::MirrordOperatorSpec).
     fn default_http_filter(key: &str) -> HttpFilterConfig {
         HttpFilterConfig {
-            header_filter: Some(format!("^{}", session_key_header_filter(key))),
+            header_filter: Some(format!("^baggage: .*mirrord-session={key}.*$")),
             ..Default::default()
         }
     }
@@ -1184,7 +1184,7 @@ mod tests {
 
         assert_eq!(
             filter.header_filter.as_deref(),
-            Some(r"^baggage: (?:.*,)?\s*mirrord-session=pr-123\s*(?:$|[,;])"),
+            Some("^baggage: .*mirrord-session=pr-123.*$"),
         );
     }
 

@@ -368,6 +368,18 @@ impl MirrordOperatorSpec {
     /// `require_feature` checks first.
     const LABEL_TARGETING_MIN_OPERATOR_VERSION: Version = Version::new(3, 192, 0);
 
+    /// The first operator version that pauses a preview for a local session with the same key
+    /// whenever both HTTP filters select that key. Older operators pause it only when the two
+    /// filters are the same text.
+    const PAUSES_PREVIEW_BY_KEY_MIN_OPERATOR_VERSION: Version = Version::new(3, 249, 0);
+
+    /// Whether a preview's default HTTP filter can differ from the documented
+    /// `^baggage: .*mirrord-session=<key>.*$`, which local sessions use, and still be paused for
+    /// them.
+    pub fn pauses_preview_by_key(&self) -> bool {
+        self.operator_version >= Self::PAUSES_PREVIEW_BY_KEY_MIN_OPERATOR_VERSION
+    }
+
     /// Checks license gates before advertised support, so a license denial takes precedence over
     /// operator configuration. Otherwise, a feature listed as disabled needs its Helm value
     /// switched on, and a feature not advertised needs an operator upgrade.
