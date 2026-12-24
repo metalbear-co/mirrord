@@ -8,6 +8,24 @@ This project uses [*towncrier*](https://towncrier.readthedocs.io/) and the chang
 
 <!-- towncrier release notes start -->
 
+## [3.300.1](https://github.com/metalbear-co/mirrord/tree/3.300.1) - 2026-12-24
+
+
+### Fixed
+
+- Fixed mirrord crashing under `gVisor` with syscall patching enabled, by
+  upgrading Frida to 17.32.3.
+  [#5532](https://github.com/metalbear-co/mirrord/issues/5532)
+- The default HTTP filter of `mirrord preview` and `mirrord up` no longer
+  accepts requests of a session whose key starts with your key, such as `pr-12`
+  when your key is `pr-1`. It matches the `baggage` entry
+  `mirrord-session=<key>` as a whole, and special characters in the key, such
+  as `.`, only match themselves. For previews this needs operator `3.250.0` or
+  newer on every cluster, and a running preview keeps its old filter until you
+  start it again. A policy whose `headerFilter` spells out the `.*` parts of
+  the old default literally now refuses these sessions. Change it before you
+  upgrade mirrord, for example to `baggage: .*mirrord-session=.+`.
+
 ## [3.300.0](https://github.com/metalbear-co/mirrord/tree/3.300.0) - 2026-12-23
 
 
