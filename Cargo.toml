@@ -180,10 +180,11 @@ faccess = "0.2"
 fancy-regex = { version = "0.14" }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Our fork, for Frida core 17.32.3, which works under gVisor's syscall patching. Go back to the
-# crates.io release once one ships this Frida core: https://github.com/frida/frida-rust/pull/253.
+# crates.io release once one ships this Frida core (https://github.com/frida/frida-rust/pull/253) and
+# `replace_fast_with_options` (https://github.com/frida/frida-rust/pull/254).
 # frida-gum-sys decides the Frida core version (its `FRIDA_VERSION` file).
-frida-gum = { git = "https://github.com/metalbear-co/frida-rust.git", rev = "57d2970b447338bf47dd736c6e6f05f14bd62177", features = ["auto-download", "std", "invocation-listener"] }
-frida-gum-sys = { git = "https://github.com/metalbear-co/frida-rust.git", rev = "57d2970b447338bf47dd736c6e6f05f14bd62177" }
+frida-gum = { git = "https://github.com/metalbear-co/frida-rust.git", rev = "2aa5668a657978a8930a8503b935c4472b9cb8d3", features = ["auto-download", "std", "invocation-listener"] }
+frida-gum-sys = { git = "https://github.com/metalbear-co/frida-rust.git", rev = "2aa5668a657978a8930a8503b935c4472b9cb8d3" }
 fs4 = { version = "0.13", features = ["tokio", "sync"], default-features = false }
 futures = "0.3"
 futures-util = "0.3"
