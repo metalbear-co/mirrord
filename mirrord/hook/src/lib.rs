@@ -148,7 +148,7 @@ impl HookManager {
         on_hit: fn(&ProbeContext, *mut c_void),
         user_data: *mut c_void,
     ) -> Result<()> {
-        let target_addr = target as usize;
+        let target_addr = arch::strip_code_pointer(target as usize);
         if target_addr == 0 {
             return Err(Error::NullTarget);
         }
@@ -338,6 +338,8 @@ impl HookManager {
         replacement_addr: usize,
         build_trampoline: bool,
     ) -> Result<usize> {
+        let target_addr = arch::strip_code_pointer(target_addr);
+        let replacement_addr = arch::strip_code_pointer(replacement_addr);
         if target_addr == 0 || replacement_addr == 0 {
             return Err(Error::NullTarget);
         }
@@ -361,7 +363,11 @@ impl HookManager {
         self.hooked_targets.insert(target_addr);
         self.hooked_targets.insert(resolved);
         self.hooked_targets.insert(patch_addr);
-        Ok(original)
+        Ok(if original != 0 {
+            arch::sign_code_pointer(original)
+        } else {
+            0
+        })
     }
 }
 

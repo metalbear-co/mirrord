@@ -1251,7 +1251,20 @@ pub(crate) unsafe extern "C" fn dlopen_detour(
     mode: c_int,
 ) -> *const c_void {
     let handle = unsafe { FN_DLOPEN(raw_path, mode) };
+    if handle.is_null() || raw_path.is_null() {
+        return handle;
+    }
     let _guard = DetourGuard::new();
+
+    static HOOKED_DLOPEN_HANDLES: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashSet<usize>>,
+    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    let Ok(mut hooked) = HOOKED_DLOPEN_HANDLES.lock() else {
+        return handle;
+    };
+    if !hooked.insert(handle as usize) {
+        return handle;
+    }
 
     let mut hook_manager =
         HookManager::new(setup().experimental().native_hooks.unwrap_or_default());

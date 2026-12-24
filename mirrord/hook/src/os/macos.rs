@@ -4,6 +4,7 @@ use std::{
 };
 
 const MH_MAGIC_64: u32 = 0xfeed_facf;
+const LC_SYMTAB: u32 = 0x02;
 const LC_SEGMENT_64: u32 = 0x19;
 const LC_DYLD_INFO: u32 = 0x22;
 const LC_DYLD_INFO_ONLY: u32 = 0x8000_0022;
@@ -16,8 +17,15 @@ const LC_LOAD_UPWARD_DYLIB: u32 = 0x8000_0023;
 
 const EXPORT_SYMBOL_FLAGS_KIND_MASK: u64 = 0x03;
 const EXPORT_SYMBOL_FLAGS_KIND_REGULAR: u64 = 0x00;
+const EXPORT_SYMBOL_FLAGS_KIND_ABSOLUTE: u64 = 0x02;
 const EXPORT_SYMBOL_FLAGS_REEXPORT: u64 = 0x08;
 const EXPORT_SYMBOL_FLAGS_STUB_AND_RESOLVER: u64 = 0x10;
+
+const N_STAB: u8 = 0xe0;
+const N_TYPE: u8 = 0x0e;
+const N_ABS: u8 = 0x02;
+const N_SECT: u8 = 0x0e;
+const N_EXT: u8 = 0x01;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -92,6 +100,29 @@ struct DylibCommand {
     compatibility_version: u32,
 }
 
+#[allow(dead_code)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SymtabCommand {
+    cmd: u32,
+    cmdsize: u32,
+    symoff: u32,
+    nsyms: u32,
+    stroff: u32,
+    strsize: u32,
+}
+
+#[allow(dead_code)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Nlist64 {
+    n_strx: u32,
+    n_type: u8,
+    n_sect: u8,
+    n_desc: u16,
+    n_value: u64,
+}
+
 unsafe extern "C" {
     fn _dyld_image_count() -> u32;
     fn _dyld_get_image_header(image_index: u32) -> *const MachHeader64;
@@ -142,6 +173,7 @@ impl Module {
         let mut linkedit_base: Option<usize> = None;
         let mut export_off: u32 = 0;
         let mut export_size: u32 = 0;
+        let mut symtab_cmd: Option<SymtabCommand> = None;
         let mut dylib_deps: Vec<String> = Vec::new();
 
         let cmds_start = self.header.wrapping_add(size_of::<MachHeader64>());
@@ -172,6 +204,10 @@ impl Module {
                             as usize;
                         linkedit_base = Some(base);
                     }
+                }
+                LC_SYMTAB if (lc.cmdsize as usize) >= size_of::<SymtabCommand>() => {
+                    let symtab = unsafe { (cmd_addr as *const SymtabCommand).read() };
+                    symtab_cmd = Some(symtab);
                 }
                 LC_DYLD_EXPORTS_TRIE
                     if (lc.cmdsize as usize) >= size_of::<LinkeditDataCommand>() =>
@@ -216,10 +252,35 @@ impl Module {
         }
 
         let linkedit = linkedit_base?;
-        if export_size == 0 {
-            return None;
+        if export_size > 0
+            && let Some(addr) = self.lookup_export_trie(
+                linkedit,
+                export_off,
+                export_size,
+                &dylib_deps,
+                symbol,
+                depth,
+            )
+        {
+            return Some(addr);
         }
 
+        if let Some(symtab) = symtab_cmd {
+            return self.lookup_symtab(linkedit, symtab, symbol);
+        }
+
+        None
+    }
+
+    fn lookup_export_trie(
+        &self,
+        linkedit: usize,
+        export_off: u32,
+        export_size: u32,
+        dylib_deps: &[String],
+        symbol: &str,
+        depth: u8,
+    ) -> Option<usize> {
         let trie_addr = linkedit.wrapping_add(export_off as usize);
         // SAFETY: `LC_DYLD_EXPORTS_TRIE` / `LC_DYLD_INFO` specifies a valid mapped slice in
         // `__LINKEDIT`.
@@ -247,16 +308,25 @@ impl Module {
         }
 
         let kind = flags & EXPORT_SYMBOL_FLAGS_KIND_MASK;
+        let sym_offset = usize::try_from(read_uleb128(&mut cur)?).ok()?;
+
+        if kind == EXPORT_SYMBOL_FLAGS_KIND_ABSOLUTE {
+            return if sym_offset == 0 {
+                None
+            } else {
+                Some(sym_offset)
+            };
+        }
         if kind != EXPORT_SYMBOL_FLAGS_KIND_REGULAR {
             return None;
         }
 
-        let sym_offset = usize::try_from(read_uleb128(&mut cur)?).ok()?;
         if (flags & EXPORT_SYMBOL_FLAGS_STUB_AND_RESOLVER) != 0 {
             let resolver_offset = usize::try_from(read_uleb128(&mut cur)?).ok()?;
-            let resolver_addr = self.header.wrapping_add(resolver_offset);
+            let resolver_addr =
+                crate::arch::sign_code_pointer(self.header.wrapping_add(resolver_offset));
             // SAFETY: Mach-O stub-and-resolver points to a zero-arg C resolver returning the
-            // target function pointer.
+            // target function pointer (PAC-signed on arm64e).
             let resolved = unsafe {
                 let resolver: unsafe extern "C" fn() -> usize = std::mem::transmute(resolver_addr);
                 resolver()
@@ -265,6 +335,49 @@ impl Module {
         }
 
         Some(self.header.wrapping_add(sym_offset))
+    }
+
+    fn lookup_symtab(&self, linkedit: usize, symtab: SymtabCommand, symbol: &str) -> Option<usize> {
+        if symtab.nsyms == 0 || symtab.strsize == 0 {
+            return None;
+        }
+        let syms_addr = linkedit.wrapping_add(symtab.symoff as usize);
+        let strs_addr = linkedit.wrapping_add(symtab.stroff as usize);
+        // SAFETY: `LC_SYMTAB` describes mapped `Nlist64` and string tables in `__LINKEDIT`.
+        let syms = unsafe {
+            std::slice::from_raw_parts(syms_addr as *const Nlist64, symtab.nsyms as usize)
+        };
+        let strs =
+            unsafe { std::slice::from_raw_parts(strs_addr as *const u8, symtab.strsize as usize) };
+        let target = symbol.as_bytes();
+
+        for sym in syms {
+            if (sym.n_type & N_STAB) != 0 || (sym.n_type & N_EXT) == 0 {
+                continue;
+            }
+            let kind = sym.n_type & N_TYPE;
+            if kind != N_SECT && kind != N_ABS {
+                continue;
+            }
+            let strx = sym.n_strx as usize;
+            let Some(tail) = strs.get(strx..) else {
+                continue;
+            };
+            let Some(nul) = tail.iter().position(|&b| b == 0) else {
+                continue;
+            };
+            if tail.get(..nul) == Some(target) {
+                let addr = if kind == N_ABS {
+                    sym.n_value as usize
+                } else {
+                    (sym.n_value as isize).wrapping_add(self.slide) as usize
+                };
+                if addr != 0 {
+                    return Some(addr);
+                }
+            }
+        }
+        None
     }
 }
 

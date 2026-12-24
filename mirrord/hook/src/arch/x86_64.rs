@@ -1,14 +1,15 @@
 use std::ptr;
 
 use iced_x86::{
-    BlockEncoder, BlockEncoderOptions, Code, Decoder, DecoderOptions, Instruction, InstructionBlock,
+    BlockEncoder, BlockEncoderOptions, Code, Decoder, DecoderOptions, Instruction,
+    InstructionBlock, OpKind, Register,
 };
 
 use crate::{
     ProbeContext,
     error::{Error, Result},
     invoke_probe,
-    memory::{CodeAllocator, PendingPatch},
+    memory::{CodeAllocator, MAX_PATCH_LEN, PendingPatch},
 };
 
 /// Safely inside signed `i32` ±2 GiB range for `JMP rel32` and RIP-relative displacements.
@@ -16,11 +17,26 @@ const NEAR_RANGE_X64: usize = 0x7000_0000;
 const NEAR_JMP_LEN: usize = 5;
 const FAR_JMP_LEN: usize = 14;
 const ENDBR64: [u8; 4] = [0xf3, 0x0f, 0x1e, 0xfa];
-const TRAMPOLINE_SLOT_SIZE: usize = 256;
+const TRAMPOLINE_SLOT_SIZE: usize = 384;
 const RELAY_SLOT_SIZE: usize = 16;
 const PROBE_STUB_SLOT_SIZE: usize = 320;
 
-/// Follows tiny direct short-jump thunks (`jmp rel8`, 2 bytes) that cannot hold a 5-byte patch.
+/// Identity on x86_64 (no pointer authentication bits).
+#[inline]
+pub(crate) fn strip_code_pointer(addr: usize) -> usize {
+    addr
+}
+
+/// Identity on x86_64 (no pointer authentication bits).
+#[inline]
+pub(crate) fn sign_code_pointer(addr: usize) -> usize {
+    addr
+}
+
+/// Follows direct relative jump thunks (`jmp rel8`, `jmp rel32`) at function entry.
+///
+/// Indirect `jmp [rip + disp32]` / `jmp [disp32]` stubs (lazy PLT entries and gVisor's `ff 24 25`
+/// patched syscalls) are intentionally left unfollowed.
 pub(crate) fn resolve_target(mut addr: usize) -> usize {
     for _ in 0..4 {
         let mut buf = [0u8; 16];
@@ -35,9 +51,12 @@ pub(crate) fn resolve_target(mut addr: usize) -> usize {
         let ip = addr.wrapping_add(skip) as u64;
         let mut decoder = Decoder::with_ip(64, slice, ip, DecoderOptions::NONE);
         let insn = decoder.decode();
-        if insn.code() == Code::Jmp_rel8_64 {
-            addr = insn.near_branch_target() as usize;
-            continue;
+        if matches!(insn.code(), Code::Jmp_rel8_64 | Code::Jmp_rel32_64) {
+            let next = insn.near_branch_target() as usize;
+            if next != addr && next != 0 {
+                addr = next;
+                continue;
+            }
         }
         break;
     }
@@ -81,10 +100,10 @@ pub(crate) fn prepare_replace(
     };
 
     if let Some((trampoline_slot, relay_addr)) = near_alloc {
-        let original = if let Some(tramp_addr) = trampoline_slot {
+        let (original, stolen_len) = if let Some(tramp_addr) = trampoline_slot {
             build_original_trampoline(patch_addr, NEAR_JMP_LEN, had_endbr64, tramp_addr)?
         } else {
-            0
+            (0, NEAR_JMP_LEN)
         };
 
         // Write 14-byte far jump relay -> `replacement`.
@@ -95,21 +114,27 @@ pub(crate) fn prepare_replace(
             ptr::copy_nonoverlapping(relay_bytes.as_ptr(), relay_addr as *mut u8, FAR_JMP_LEN);
         }
 
-        let patch_bytes = encode_near_jmp(patch_addr, relay_addr)?;
-        return Ok((original, PendingPatch::new(patch_addr, &patch_bytes)));
+        let jmp_bytes = encode_near_jmp(patch_addr, relay_addr)?;
+        return Ok((
+            original,
+            make_padded_patch(patch_addr, &jmp_bytes, stolen_len),
+        ));
     }
 
     // Far fallback: 14-byte indirect jump directly at `patch_addr`.
-    let original = if build_trampoline {
+    let (original, stolen_len) = if build_trampoline {
         let tramp_addr = allocator.alloc_any(TRAMPOLINE_SLOT_SIZE, 16)?;
         build_original_trampoline(patch_addr, FAR_JMP_LEN, had_endbr64, tramp_addr)?
     } else {
-        0
+        (0, FAR_JMP_LEN)
     };
 
     let mut patch_bytes = [0u8; FAR_JMP_LEN];
     encode_far_jmp(replacement, &mut patch_bytes);
-    Ok((original, PendingPatch::new(patch_addr, &patch_bytes)))
+    Ok((
+        original,
+        make_padded_patch(patch_addr, &patch_bytes, stolen_len),
+    ))
 }
 
 /// Prepares a stateless pre-entry probe at `target`.
@@ -134,21 +159,33 @@ pub(crate) fn prepare_probe(
     if let Some(base) = allocator.alloc_near(patch_addr, NEAR_RANGE_X64, total_size, 16) {
         let tramp_addr = base;
         let stub_addr = base.wrapping_add(TRAMPOLINE_SLOT_SIZE);
-        let original =
+        let (original, stolen_len) =
             build_original_trampoline(patch_addr, NEAR_JMP_LEN, had_endbr64, tramp_addr)?;
-        write_probe_stub(stub_addr, on_hit as usize, user_data, original)?;
-        let patch_bytes = encode_near_jmp(patch_addr, stub_addr)?;
-        return Ok(PendingPatch::new(patch_addr, &patch_bytes));
+        write_probe_stub(stub_addr, had_endbr64, on_hit as usize, user_data, original)?;
+        let jmp_bytes = encode_near_jmp(patch_addr, stub_addr)?;
+        return Ok(make_padded_patch(patch_addr, &jmp_bytes, stolen_len));
     }
 
     let base = allocator.alloc_any(total_size, 16)?;
     let tramp_addr = base;
     let stub_addr = base.wrapping_add(TRAMPOLINE_SLOT_SIZE);
-    let original = build_original_trampoline(patch_addr, FAR_JMP_LEN, had_endbr64, tramp_addr)?;
-    write_probe_stub(stub_addr, on_hit as usize, user_data, original)?;
+    let (original, stolen_len) =
+        build_original_trampoline(patch_addr, FAR_JMP_LEN, had_endbr64, tramp_addr)?;
+    write_probe_stub(stub_addr, had_endbr64, on_hit as usize, user_data, original)?;
     let mut patch_bytes = [0u8; FAR_JMP_LEN];
     encode_far_jmp(stub_addr, &mut patch_bytes);
-    Ok(PendingPatch::new(patch_addr, &patch_bytes))
+    Ok(make_padded_patch(patch_addr, &patch_bytes, stolen_len))
+}
+
+/// NOP-pads any trailing overwritten instruction bytes in `[patch.len() .. stolen_len]` so
+/// disassemblers and debuggers see clean instructions after the redirect.
+fn make_padded_patch(addr: usize, patch: &[u8], stolen_len: usize) -> PendingPatch {
+    let total_len = stolen_len.max(patch.len()).min(MAX_PATCH_LEN);
+    let mut buf = [0x90u8; MAX_PATCH_LEN];
+    if let Some(dst) = buf.get_mut(..patch.len()) {
+        dst.copy_from_slice(patch);
+    }
+    PendingPatch::new(addr, buf.get(..total_len).unwrap_or(patch))
 }
 
 fn build_original_trampoline(
@@ -156,7 +193,7 @@ fn build_original_trampoline(
     patch_len: usize,
     had_endbr64: bool,
     tramp_addr: usize,
-) -> Result<usize> {
+) -> Result<(usize, usize)> {
     let mut raw = [0u8; 48];
     // SAFETY: reading the target function prologue bytes.
     unsafe {
@@ -194,8 +231,6 @@ fn build_original_trampoline(
     }
 
     if stolen_len < patch_len {
-        // Function ended early (`ret` or `jmp`). Check whether the trailing bytes up to
-        // `patch_len` are alignment padding (`0x90` NOP / `0xCC` INT3 / multi-byte NOP).
         let pad_slice = raw.get(stolen_len..patch_len).unwrap_or(&[]);
         if !is_padding(pad_slice) {
             return Err(Error::FunctionTooSmall {
@@ -210,17 +245,18 @@ fn build_original_trampoline(
     let prefix_len = if had_endbr64 { ENDBR64.len() } else { 0 };
     let code_start = tramp_addr.wrapping_add(prefix_len);
 
+    // Fast path: let `iced-x86::BlockEncoder` relocate everything directly (succeeds whenever
+    // `tramp_addr` is within ±2 GiB of `patch_addr` and no short-only `LOOP`/`JRCXZ` leaves the
+    // stolen block).
     let block = InstructionBlock::new(&stolen, code_start as u64);
-    let encoded = BlockEncoder::encode(64, block, BlockEncoderOptions::NONE).map_err(|err| {
-        Error::UnsupportedInstruction {
-            addr: patch_addr,
-            detail: format!("iced-x86 BlockEncoder failed: {err}"),
-        }
-    })?;
+    let code_buffer = match BlockEncoder::encode(64, block, BlockEncoderOptions::NONE) {
+        Ok(encoded) => encoded.code_buffer,
+        Err(_) => encode_far_instructions(&stolen, patch_addr, stolen_len, code_start)?,
+    };
 
     let epilogue_len = if terminated { 0 } else { FAR_JMP_LEN };
     let total_len = prefix_len
-        .saturating_add(encoded.code_buffer.len())
+        .saturating_add(code_buffer.len())
         .saturating_add(epilogue_len);
     if total_len > TRAMPOLINE_SLOT_SIZE {
         return Err(Error::UnsupportedInstruction {
@@ -236,12 +272,8 @@ fn build_original_trampoline(
             ptr::copy_nonoverlapping(ENDBR64.as_ptr(), cursor, ENDBR64.len());
             cursor = cursor.add(ENDBR64.len());
         }
-        ptr::copy_nonoverlapping(
-            encoded.code_buffer.as_ptr(),
-            cursor,
-            encoded.code_buffer.len(),
-        );
-        cursor = cursor.add(encoded.code_buffer.len());
+        ptr::copy_nonoverlapping(code_buffer.as_ptr(), cursor, code_buffer.len());
+        cursor = cursor.add(code_buffer.len());
 
         if !terminated {
             let mut jmp_back = [0u8; FAR_JMP_LEN];
@@ -250,7 +282,259 @@ fn build_original_trampoline(
         }
     }
 
-    Ok(tramp_addr)
+    Ok((tramp_addr, stolen_len))
+}
+
+/// Far-trampoline relocation fallback for when `tramp_addr` is outside ±2 GiB of `patch_addr`
+/// (re-encoding `[rip + disp32]` operands via a SysV red-zone scratch spill) or when a stolen
+/// instruction is a short-only branch (`LOOP*` / `JRCXZ`) targeting outside the trampoline.
+fn encode_far_instructions(
+    stolen: &[Instruction],
+    patch_addr: usize,
+    stolen_len: usize,
+    code_start: usize,
+) -> Result<Vec<u8>> {
+    let block_end = patch_addr.wrapping_add(stolen_len);
+    let mut out: Vec<u8> = Vec::with_capacity(TRAMPOLINE_SLOT_SIZE);
+
+    for &insn in stolen {
+        let cur_ip = code_start.wrapping_add(out.len()) as u64;
+        let code = insn.code();
+
+        // Direct `CALL rel32` -> `call +2; jmp +14; <far_jmp target>`.
+        if code == Code::Call_rel32_64 {
+            let target = insn.near_branch_target() as usize;
+            out.extend_from_slice(&[0xe8, 0x02, 0x00, 0x00, 0x00]); // call +2
+            out.extend_from_slice(&[0xeb, 0x0e]); // jmp short +14
+            let mut jmp = [0u8; FAR_JMP_LEN];
+            encode_far_jmp(target, &mut jmp);
+            out.extend_from_slice(&jmp);
+            continue;
+        }
+
+        // Direct `JMP rel8` / `JMP rel32` targeting outside the stolen block.
+        if matches!(code, Code::Jmp_rel8_64 | Code::Jmp_rel32_64) {
+            let target = insn.near_branch_target() as usize;
+            if target >= patch_addr && target < block_end {
+                return Err(Error::UnsupportedInstruction {
+                    addr: insn.ip() as usize,
+                    detail: "internal jump inside far-relocated x86_64 prologue".to_owned(),
+                });
+            }
+            let mut jmp = [0u8; FAR_JMP_LEN];
+            encode_far_jmp(target, &mut jmp);
+            out.extend_from_slice(&jmp);
+            continue;
+        }
+
+        // Conditional branch (`Jcc`, `LOOP*`, `JRCXZ`, `JECXZ`) targeting outside the stolen block.
+        if insn.op0_kind() == OpKind::NearBranch64 {
+            let target = insn.near_branch_target() as usize;
+            if target >= patch_addr && target < block_end {
+                return Err(Error::UnsupportedInstruction {
+                    addr: insn.ip() as usize,
+                    detail: "internal conditional branch inside far-relocated x86_64 prologue"
+                        .to_owned(),
+                });
+            }
+            // Emit `<short_cond_branch +2>; jmp short +14; <far_jmp target>`.
+            let mut probe = insn;
+            probe.set_near_branch64(cur_ip.wrapping_add(16));
+            let short_len = encode_single(&probe, cur_ip)?.len();
+            let mut short_br = insn;
+            short_br.set_near_branch64(cur_ip.wrapping_add(short_len as u64 + 2));
+            let encoded_br = encode_single(&short_br, cur_ip)?;
+            if encoded_br.len() != short_len {
+                return Err(Error::UnsupportedInstruction {
+                    addr: insn.ip() as usize,
+                    detail: "conditional branch changed size during far relocation".to_owned(),
+                });
+            }
+            out.extend_from_slice(&encoded_br);
+            out.extend_from_slice(&[0xeb, 0x0e]); // jmp short +14
+            let mut jmp = [0u8; FAR_JMP_LEN];
+            encode_far_jmp(target, &mut jmp);
+            out.extend_from_slice(&jmp);
+            continue;
+        }
+
+        // RIP-relative memory operand beyond ±2 GiB.
+        if insn.is_ip_rel_memory_operand() {
+            let abs_addr = insn.ip_rel_memory_address();
+
+            if code == Code::Jmp_rm64 {
+                // `push rax; movabs rax, abs_addr; mov rax, [rax]; xchg [rsp], rax; ret`
+                out.push(0x50); // push rax
+                out.extend_from_slice(&[0x48, 0xb8]); // movabs rax, abs_addr
+                out.extend_from_slice(&abs_addr.to_le_bytes());
+                out.extend_from_slice(&[0x48, 0x8b, 0x00]); // mov rax, [rax]
+                out.extend_from_slice(&[0x48, 0x87, 0x04, 0x24]); // xchg [rsp], rax
+                out.push(0xc3); // ret
+                continue;
+            }
+
+            if code == Code::Call_rm64 {
+                // Push return address pointing right after `ret`, then indirect jump via slot.
+                out.push(0x50); // push rax
+                out.extend_from_slice(&[0x48, 0x8d, 0x05]); // lea rax, [rip + disp32]
+                let disp_pos = out.len();
+                out.extend_from_slice(&[0, 0, 0, 0]);
+                let lea_end = out.len();
+                out.extend_from_slice(&[0x48, 0x87, 0x04, 0x24]); // xchg [rsp], rax
+                out.push(0x50); // push rax
+                out.extend_from_slice(&[0x48, 0xb8]); // movabs rax, abs_addr
+                out.extend_from_slice(&abs_addr.to_le_bytes());
+                out.extend_from_slice(&[0x48, 0x8b, 0x00]); // mov rax, [rax]
+                out.extend_from_slice(&[0x48, 0x87, 0x04, 0x24]); // xchg [rsp], rax
+                out.push(0xc3); // ret
+                let disp = (out.len().saturating_sub(lea_end)) as i32;
+                if let Some(dst) = out.get_mut(disp_pos..disp_pos + 4) {
+                    dst.copy_from_slice(&disp.to_le_bytes());
+                }
+                continue;
+            }
+
+            if matches!(code, Code::Push_rm64 | Code::Pop_rm64) || uses_rsp(&insn) {
+                return Err(Error::UnsupportedInstruction {
+                    addr: insn.ip() as usize,
+                    detail: "RIP-relative stack instruction outside ±2 GiB".to_owned(),
+                });
+            }
+
+            let Some(scratch) = pick_unused_gpr(&insn) else {
+                return Err(Error::UnsupportedInstruction {
+                    addr: insn.ip() as usize,
+                    detail: "no free scratch register for far RIP-relative instruction".to_owned(),
+                });
+            };
+
+            let mut rewritten = insn;
+            rewritten.set_memory_base(scratch);
+            rewritten.set_memory_displacement64(0);
+            rewritten.set_memory_displ_size(0);
+
+            // Spill below the 128-byte SysV red zone using `lea` (preserves EFLAGS).
+            out.extend_from_slice(&[0x48, 0x8d, 0xa4, 0x24, 0x80, 0xff, 0xff, 0xff]); // lea rsp, [rsp - 128]
+            emit_push_gpr(&mut out, scratch);
+            emit_movabs_gpr(&mut out, scratch, abs_addr);
+            let rw_ip = code_start.wrapping_add(out.len()) as u64;
+            out.extend_from_slice(&encode_single(&rewritten, rw_ip)?);
+            emit_pop_gpr(&mut out, scratch);
+            out.extend_from_slice(&[0x48, 0x8d, 0xa4, 0x24, 0x80, 0x00, 0x00, 0x00]); // lea rsp, [rsp + 128]
+            continue;
+        }
+
+        out.extend_from_slice(&encode_single(&insn, cur_ip)?);
+    }
+
+    Ok(out)
+}
+
+fn encode_single(insn: &Instruction, ip: u64) -> Result<Vec<u8>> {
+    let slice = std::slice::from_ref(insn);
+    let block = InstructionBlock::new(slice, ip);
+    BlockEncoder::encode(64, block, BlockEncoderOptions::NONE)
+        .map(|enc| enc.code_buffer)
+        .map_err(|err| Error::UnsupportedInstruction {
+            addr: insn.ip() as usize,
+            detail: format!("iced-x86 BlockEncoder failed: {err}"),
+        })
+}
+
+fn full_gpr(reg: Register) -> Option<Register> {
+    match reg {
+        Register::AL | Register::AH | Register::AX | Register::EAX | Register::RAX => {
+            Some(Register::RAX)
+        }
+        Register::CL | Register::CH | Register::CX | Register::ECX | Register::RCX => {
+            Some(Register::RCX)
+        }
+        Register::DL | Register::DH | Register::DX | Register::EDX | Register::RDX => {
+            Some(Register::RDX)
+        }
+        Register::SPL | Register::SP | Register::ESP | Register::RSP => Some(Register::RSP),
+        Register::R8L | Register::R8W | Register::R8D | Register::R8 => Some(Register::R8),
+        Register::R9L | Register::R9W | Register::R9D | Register::R9 => Some(Register::R9),
+        Register::R10L | Register::R10W | Register::R10D | Register::R10 => Some(Register::R10),
+        Register::R11L | Register::R11W | Register::R11D | Register::R11 => Some(Register::R11),
+        _ => None,
+    }
+}
+
+fn uses_rsp(insn: &Instruction) -> bool {
+    if full_gpr(insn.memory_base()) == Some(Register::RSP)
+        || full_gpr(insn.memory_index()) == Some(Register::RSP)
+    {
+        return true;
+    }
+    for i in 0..insn.op_count() {
+        if insn.op_kind(i) == OpKind::Register
+            && full_gpr(insn.op_register(i)) == Some(Register::RSP)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn pick_unused_gpr(insn: &Instruction) -> Option<Register> {
+    const CANDIDATES: [Register; 7] = [
+        Register::RAX,
+        Register::RCX,
+        Register::RDX,
+        Register::R10,
+        Register::R11,
+        Register::R8,
+        Register::R9,
+    ];
+    'outer: for cand in CANDIDATES {
+        if full_gpr(insn.memory_index()) == Some(cand) {
+            continue;
+        }
+        for i in 0..insn.op_count() {
+            if insn.op_kind(i) == OpKind::Register && full_gpr(insn.op_register(i)) == Some(cand) {
+                continue 'outer;
+            }
+        }
+        return Some(cand);
+    }
+    None
+}
+
+fn gpr_encoding(reg: Register) -> (bool, u8) {
+    match reg {
+        Register::RAX => (false, 0),
+        Register::RCX => (false, 1),
+        Register::RDX => (false, 2),
+        Register::R8 => (true, 0),
+        Register::R9 => (true, 1),
+        Register::R10 => (true, 2),
+        Register::R11 => (true, 3),
+        _ => (false, 0),
+    }
+}
+
+fn emit_push_gpr(out: &mut Vec<u8>, reg: Register) {
+    let (ext, code) = gpr_encoding(reg);
+    if ext {
+        out.push(0x41);
+    }
+    out.push(0x50 + code);
+}
+
+fn emit_pop_gpr(out: &mut Vec<u8>, reg: Register) {
+    let (ext, code) = gpr_encoding(reg);
+    if ext {
+        out.push(0x41);
+    }
+    out.push(0x58 + code);
+}
+
+fn emit_movabs_gpr(out: &mut Vec<u8>, reg: Register, val: u64) {
+    let (ext, code) = gpr_encoding(reg);
+    out.push(if ext { 0x49 } else { 0x48 });
+    out.push(0xb8 + code);
+    out.extend_from_slice(&val.to_le_bytes());
 }
 
 fn is_terminator(code: Code) -> bool {
@@ -320,15 +604,19 @@ fn encode_far_jmp(target: usize, out: &mut [u8; FAR_JMP_LEN]) {
 /// Emits a stateless SysV x86_64 pre-entry probe stub at `stub_addr`.
 ///
 /// Saves integer argument/scratch registers and `xmm0..xmm7` on the stack, calls
-/// `invoke_probe(args_ptr, on_hit)`, restores (possibly modified) argument registers, and jumps to
-/// `original_trampoline`.
+/// `invoke_probe(args_ptr, on_hit, user_data)`, restores (possibly modified) argument registers,
+/// and jumps to `original_trampoline`.
 fn write_probe_stub(
     stub_addr: usize,
+    had_endbr64: bool,
     on_hit: usize,
     user_data: usize,
     original_trampoline: usize,
 ) -> Result<()> {
     let mut code: Vec<u8> = Vec::with_capacity(PROBE_STUB_SLOT_SIZE);
+    if had_endbr64 {
+        code.extend_from_slice(&ENDBR64);
+    }
 
     // Entry rsp % 16 == 8. Subtract 0xc8 (200 = 16*12 + 8) so rsp % 16 == 0 before `call`.
     code.extend_from_slice(&[0x48, 0x81, 0xec, 0xc8, 0x00, 0x00, 0x00]); // sub rsp, 0xc8

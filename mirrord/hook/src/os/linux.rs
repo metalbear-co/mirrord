@@ -44,6 +44,8 @@ struct Elf64Sym {
 pub struct Module {
     name: String,
     path: String,
+    /// Whether this module is the process's main executable (for `/proc/self/exe` symbol reads).
+    is_main: bool,
     /// Load bias (`dlpi_addr`). Add to link-time virtual addresses to get runtime addresses.
     base: usize,
     /// Runtime address of the module's `PT_DYNAMIC` table, if present.
@@ -95,11 +97,21 @@ impl Module {
 
     fn load_disk_symbols(&self) -> HashMap<String, usize> {
         let mut map = HashMap::new();
-        if self.path.is_empty() || self.path.starts_with('[') || self.path.starts_with("linux-vdso")
+        let bytes = if self.is_main {
+            // Reading `/proc/self/exe` directly works even when the executable was unlinked,
+            // replaced, or launched via `memfd_create`.
+            std::fs::read("/proc/self/exe")
+                .or_else(|_| std::fs::read(&self.path))
+                .ok()
+        } else if self.path.is_empty()
+            || self.path.starts_with('[')
+            || self.path.starts_with("linux-vdso")
         {
-            return map;
-        }
-        let Ok(bytes) = std::fs::read(&self.path) else {
+            None
+        } else {
+            std::fs::read(&self.path).ok()
+        };
+        let Some(bytes) = bytes else {
             return map;
         };
         let Ok(file) = object::File::parse(&*bytes) else {
@@ -385,7 +397,8 @@ unsafe extern "C" fn dl_phdr_callback(
             .into_owned()
     };
 
-    let path = if raw_name.is_empty() && modules.is_empty() {
+    let is_main = raw_name.is_empty() && modules.is_empty();
+    let path = if is_main {
         std::fs::read_link("/proc/self/exe")
             .ok()
             .map(|p| p.to_string_lossy().into_owned())
@@ -423,6 +436,7 @@ unsafe extern "C" fn dl_phdr_callback(
     modules.push(Module {
         name,
         path,
+        is_main,
         base,
         dynamic_addr,
         load_ranges,

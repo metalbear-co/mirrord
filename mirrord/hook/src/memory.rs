@@ -2,8 +2,9 @@ use std::{collections::BTreeMap, ptr};
 
 use crate::error::{Error, Result};
 
-/// Maximum inline patch size (16 bytes for aarch64 far jump, 14 for x86_64 far jump).
-pub(crate) const MAX_PATCH_LEN: usize = 16;
+/// Maximum inline patch size (up to 16 bytes for aarch64 far jump, or up to 32 bytes for x86_64
+/// far jump plus NOP-padded tail bytes).
+pub(crate) const MAX_PATCH_LEN: usize = 32;
 
 /// A staged inline code patch to apply at `addr`.
 #[derive(Clone)]
@@ -258,9 +259,12 @@ pub(crate) fn flush_icache(addr: usize, len: usize) {
 
     #[cfg(target_os = "macos")]
     {
-        // Always call `sys_icache_invalidate` on macOS (both arm64 and x86_64/Rosetta 2).
-        // SAFETY: `sys_icache_invalidate` is a standard Darwin libSystem symbol.
+        // Flush data cache before invalidating instruction cache on macOS (both arm64 and
+        // x86_64/Rosetta 2).
+        // SAFETY: `sys_dcache_flush` and `sys_icache_invalidate` are standard Darwin libSystem
+        // symbols.
         unsafe {
+            darwin::sys_dcache_flush(addr as *mut libc::c_void, len);
             darwin::sys_icache_invalidate(addr as *mut libc::c_void, len);
         }
     }
@@ -444,7 +448,44 @@ fn os_make_rx(addr: usize, size: usize) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+fn linux_query_page_prot(addr: usize) -> libc::c_int {
+    let default_prot = libc::PROT_READ | libc::PROT_EXEC;
+    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else {
+        return default_prot;
+    };
+    for line in maps.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(range), Some(perms)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let Some((s, e)) = range.split_once('-') else {
+            continue;
+        };
+        let (Ok(start), Ok(end)) = (usize::from_str_radix(s, 16), usize::from_str_radix(e, 16))
+        else {
+            continue;
+        };
+        if addr >= start && addr < end {
+            let mut prot = 0;
+            if perms.contains('r') {
+                prot |= libc::PROT_READ;
+            }
+            if perms.contains('w') {
+                prot |= libc::PROT_WRITE;
+            }
+            if perms.contains('x') {
+                prot |= libc::PROT_EXEC;
+            }
+            return if prot == 0 { default_prot } else { prot };
+        }
+    }
+    default_prot
+}
+
+#[cfg(target_os = "linux")]
 fn os_patch_page_group(start_page: usize, len: usize, group: &[&PendingPatch]) -> Result<()> {
+    let orig_prot = linux_query_page_prot(start_page);
+
     // Prefer temporary RWX so concurrent threads executing other functions on the same code page
     // don't fault; fall back to RW if the kernel/SELinux forbids RWX.
     // SAFETY: `start_page` and `len` are page-aligned.
@@ -480,15 +521,9 @@ fn os_patch_page_group(start_page: usize, len: usize, group: &[&PendingPatch]) -
         }
     }
 
-    // Restore RX.
+    // Restore original page permissions (typically RX, preserving W if the page was already RWX).
     // SAFETY: `start_page` and `len` are page-aligned.
-    let restore = unsafe {
-        libc::mprotect(
-            start_page as *mut libc::c_void,
-            len,
-            libc::PROT_READ | libc::PROT_EXEC,
-        )
-    };
+    let restore = unsafe { libc::mprotect(start_page as *mut libc::c_void, len, orig_prot) };
     if restore != 0 {
         let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
         return Err(Error::MemoryProtectFailed {
@@ -522,8 +557,29 @@ mod darwin {
     pub(super) const VM_PROT_EXECUTE: i32 = 0x04;
     pub(super) const VM_PROT_COPY: i32 = 0x10;
     pub(super) const VM_INHERIT_COPY: i32 = 1;
-    pub(super) const VM_REGION_BASIC_INFO_64: i32 = 9;
-    pub(super) const VM_REGION_BASIC_INFO_COUNT_64: u32 = 9;
+    pub(super) const VM_REGION_SUBMAP_SHORT_INFO_COUNT_64: u32 =
+        (size_of::<VmRegionSubmapShortInfo64>() / size_of::<u32>()) as u32;
+
+    /// Matches Darwin's `#pragma pack(push, 4)` `vm_region_submap_short_info_64` (48 bytes).
+    #[allow(dead_code)]
+    #[repr(C, packed(4))]
+    #[derive(Clone, Copy, Default)]
+    pub(super) struct VmRegionSubmapShortInfo64 {
+        pub(super) protection: i32,
+        pub(super) max_protection: i32,
+        pub(super) inheritance: u32,
+        pub(super) offset: u64,
+        pub(super) user_tag: u32,
+        pub(super) ref_count: u32,
+        pub(super) shadow_depth: u16,
+        pub(super) external_pager: u8,
+        pub(super) share_mode: u8,
+        pub(super) is_submap: i32,
+        pub(super) behavior: i32,
+        pub(super) object_id: u32,
+        pub(super) user_wired_count: u16,
+        pub(super) flags: u16,
+    }
 
     unsafe extern "C" {
         pub(super) static mach_task_self_: u32;
@@ -541,14 +597,13 @@ mod darwin {
             set_maximum: i32,
             new_protection: i32,
         ) -> i32;
-        pub(super) fn mach_vm_region(
+        pub(super) fn mach_vm_region_recurse(
             target: u32,
             address: *mut u64,
             size: *mut u64,
-            flavor: i32,
-            info: *mut i32,
+            nesting_depth: *mut u32,
+            info: *mut VmRegionSubmapShortInfo64,
             info_cnt: *mut u32,
-            object_name: *mut u32,
         ) -> i32;
         pub(super) fn mach_vm_remap(
             target_task: u32,
@@ -563,6 +618,7 @@ mod darwin {
             max_protection: *mut i32,
             inheritance: i32,
         ) -> i32;
+        pub(super) fn sys_dcache_flush(start: *mut c_void, len: usize);
         pub(super) fn sys_icache_invalidate(start: *mut c_void, len: usize);
     }
 
@@ -602,27 +658,31 @@ fn os_alloc_near(target: usize, max_dist: usize, size: usize) -> Option<usize> {
     let task = darwin::task_self();
     let mut regions: Vec<(usize, usize)> = Vec::new();
     let mut cursor: u64 = min_addr as u64;
+    let mut depth: u32 = 0;
 
     while (cursor as usize) < max_addr {
         let mut reg_addr = cursor;
         let mut reg_size: u64 = 0;
-        let mut info = [0i32; 16];
-        let mut info_cnt = darwin::VM_REGION_BASIC_INFO_COUNT_64;
-        let mut obj_name: u32 = 0;
-        // SAFETY: `info` has 16 `i32`s (>= 9 required by `VM_REGION_BASIC_INFO_COUNT_64`).
+        let mut info = darwin::VmRegionSubmapShortInfo64::default();
+        let mut info_cnt = darwin::VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
+        // SAFETY: `info` matches `VM_REGION_SUBMAP_SHORT_INFO_COUNT_64`.
         let kr = unsafe {
-            darwin::mach_vm_region(
+            darwin::mach_vm_region_recurse(
                 task,
                 &mut reg_addr,
                 &mut reg_size,
-                darwin::VM_REGION_BASIC_INFO_64,
-                info.as_mut_ptr(),
+                &mut depth,
+                &mut info,
                 &mut info_cnt,
-                &mut obj_name,
             )
         };
         if kr != darwin::KERN_SUCCESS {
             break;
+        }
+        if info.is_submap != 0 {
+            depth = depth.saturating_add(1);
+            cursor = reg_addr.max(cursor);
+            continue;
         }
         let start = reg_addr as usize;
         let end = start.saturating_add(reg_size as usize);
