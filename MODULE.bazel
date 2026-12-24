@@ -286,7 +286,7 @@ pull(
     name = "debian",
     registry = "index.docker.io",
     repository = "library/debian",
-    digest = "sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2",
+    digest = "sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c",
     platforms = [
         "linux/amd64",
         "linux/arm64",
@@ -328,7 +328,7 @@ apt.sources_list(
         "trixie-updates",
     ],
     types = ["deb"],
-    uris = ["https://snapshot.debian.org/archive/debian/20261214T024603Z"],
+    uris = ["https://snapshot.debian.org/archive/debian/20261221T023053Z"],
 )
 
 # trixie's security updates, which Debian publishes in an archive of their own.
@@ -341,7 +341,7 @@ apt.sources_list(
     components = ["main"],
     suites = ["trixie-security"],
     types = ["deb"],
-    uris = ["https://snapshot.debian.org/archive/debian-security/20261213T221547Z"],
+    uris = ["https://snapshot.debian.org/archive/debian-security/20261221T050428Z"],
 )
 
 # The `debian` base image has no trust store, and the CLI's HTTP clients need one, so
