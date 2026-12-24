@@ -1,7 +1,7 @@
 ---
 title: Configuration Options
 date: 2023-05-17T12:59:39.000Z
-lastmod: 2026-12-17T00:00:00.000Z
+lastmod: 2026-12-24T00:00:00.000Z
 draft: false
 images: []
 menu:
@@ -1128,7 +1128,7 @@ Mirrord operator starts counting the TTL when a branch is no longer used by any 
 The time-to-live (TTL) for the branch database is set to 300 seconds by default.
 Users can set `ttl_secs` to customize this value according to their need. Please note
 that longer TTL paired with frequent mirrord session turnover can result in increased
-resource usage. For this reason, branch database TTL caps out at 15 min.
+resource usage. Operators before 3.156.0 cap it at 15 minutes.
 
 Mutually exclusive with [`ttl_mins`](#feature-db_branches-sql-ttl_mins).
 
@@ -1390,6 +1390,9 @@ Users can choose from the following copy mode to bootstrap their CockroachDB bra
 
   Copies both schema and data of all tables. This option shall only be used
   when the data volume of the source database is minimal.
+
+A `tables` key without a schema names a table in the `public` schema, so a table outside it
+needs a schema-qualified key, such as `schema_a.orders`.
 
 When configuring a branch for DynamoDB, set `type` to `dynamodb`.
 
@@ -1981,6 +1984,9 @@ overriding if you want to preserve the default behavior. An empty list means no 
 
   Copies both schema and data of all tables. This option shall only be used when the data volume
   of the source database is minimal.
+
+A `tables` key without a schema names a table in the `public` schema, so a table outside it
+needs a schema-qualified key, such as `schema_a.orders`.
 
 #### feature.db_branches[].iam_auth (type: pg) {#feature-db_branches-pg-iam_auth}
 
@@ -5071,10 +5077,12 @@ the in-cluster config.
 
 Controls multi-cluster session behavior when connecting to a multi-cluster Primary
 operator. When set to `false`, forces a single-cluster session on the Primary cluster
-instead of creating a multi-cluster session that spans all workload clusters. The Primary
+instead of creating a multi-cluster session that spans the workload clusters. The Primary
 has to run workloads itself for that: a management-only Primary
 (`operator.multiCluster.managementOnly=true`) rejects the session.
 When `true` or unset, multi-cluster sessions are used when the operator supports them.
+`true` is refused when the Primary can't run the session on its workload clusters, for
+example a label target with an operator older than `3.249.0`.
 
 ## operator {#root-operator}
 
