@@ -41,8 +41,10 @@ use mirrord_config::{
     config::{ConfigContext, ConfigError, EnvKey},
     feature::{
         database_branches::DatabaseBranchConfig,
-        network::incoming::tls_delivery::{
-            LocalTlsDelivery, TlsClientCertSource, TlsDeliveryProtocol,
+        network::incoming::{
+            IncomingMode,
+            http_filter::{HttpFilterConfig, session_key_header_filter},
+            tls_delivery::{LocalTlsDelivery, TlsClientCertSource, TlsDeliveryProtocol},
         },
         preview::{ConfigMount, ConfigMountType, PreviewHelmConfig},
         split_queues::{QueueKind, QueueMode, SplitQueuesConfig},
@@ -57,7 +59,8 @@ use mirrord_operator::{
         split_config_branches::entries_from_response, temporal_mirror_warning,
     },
     crd::{
-        MirrordOperatorSpec, NewOperatorFeature, TARGET_NAMESPACE_ANNOTATION, TargetCrd,
+        MirrordOperatorCrd, MirrordOperatorSpec, NewOperatorFeature, TARGET_NAMESPACE_ANNOTATION,
+        TargetCrd,
         preview::{
             PreviewAutoscaleConfig, PreviewAutoscalingStatus, PreviewCronJobConfig,
             PreviewDbBranchingConfig, PreviewEnvVarsConfig, PreviewIdleConfig,
@@ -74,6 +77,7 @@ use mirrord_operator::{
 use mirrord_progress::{Progress, ProgressTracker};
 use mirrord_up::{PreviewRun, SyncEntry};
 use prettytable::{Table, row};
+use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::Level;
 
@@ -587,10 +591,7 @@ impl PreparedPreview {
         } else if targetless {
             (None, None)
         } else {
-            let mut incoming = PreviewIncomingConfig::from_config(
-                &layer_config.feature.network.incoming,
-                layer_config.key.as_str(),
-            );
+            let mut incoming = preview_incoming(&layer_config, operator_api.operator());
 
             if let Some(incoming) = incoming.as_mut() {
                 let tls_config = layer_config
@@ -1129,6 +1130,10 @@ async fn wait_until_started(
 
     let mut last_known_phase: &str = "unknown";
     let mut previous_phase = None;
+    // What the operator last said the preview waits for, the message of its `Ready` condition,
+    // such as the namespace's ResourceQuota refusing the preview pod. The timeout alone says
+    // nothing of it.
+    let mut ready_reason: Option<String> = None;
 
     // Fails the start with `error`. Deletes the session only if this run created it, and the
     // session still exists and is of use: another CLI that took over its sync uses it now, and a
@@ -1157,6 +1162,8 @@ async fn wait_until_started(
             handled_by,
             api: sync_api,
         }) => {
+            let (progress_tx, progress_rx) =
+                watch::channel(progress.subtask("syncing the local code"));
             // The driver creates the watcher of `--watch`, which can fail after this run created
             // the session, such as when the user has no inotify instances left.
             let (driver, activity) = match sync::SyncDriver::new(
@@ -1166,7 +1173,7 @@ async fn wait_until_started(
                 entries,
                 handled_by,
                 watch_files,
-                progress.subtask("syncing the local code"),
+                progress_rx,
             ) {
                 Ok(driver) => driver,
                 Err(error) => return Err(fail(error, &mut subtask).await),
@@ -1178,7 +1185,11 @@ async fn wait_until_started(
                 let error = driver.run().await;
                 sync_end(&api, &client, &namespace, &name, error).await
             };
-            (Some(SyncTask::new(tokio::spawn(task))), Some(activity))
+            let sync_task = SyncTask {
+                handle: AbortOnDropHandle::new(tokio::spawn(task)),
+                progress_tx,
+            };
+            (Some(sync_task), Some(activity))
         }
     };
 
@@ -1218,7 +1229,7 @@ async fn wait_until_started(
         tokio::select! {
             result = async {
                 match &mut sync_task {
-                    Some(task) => task.await,
+                    Some(task) => (&mut task.handle).await,
                     None => std::future::pending().await,
                 }
             } => {
@@ -1248,7 +1259,10 @@ async fn wait_until_started(
                 } else if let Some(reason) = not_ready {
                     CliError::PreviewSyncNotReady { reason, logs }
                 } else {
-                    CliError::PreviewTimeout { logs }
+                    CliError::PreviewTimeout {
+                        ready_reason,
+                        logs,
+                    }
                 };
                 return Err(fail(error, &mut subtask).await);
             }
@@ -1263,6 +1277,14 @@ async fn wait_until_started(
                 match event {
                     Some(Ok(Event::Apply(current) | Event::InitApply(current))) => {
                         if let Some(status) = &current.status {
+                            ready_reason = status
+                                .conditions
+                                .iter()
+                                .find(|condition| {
+                                    condition.type_ == "Ready" && condition.status == "False"
+                                })
+                                .map(|condition| condition.message.clone())
+                                .filter(|message| message.is_empty().not());
                             // A new phase is progress too, for a session with `sync`, whose
                             // timeout counts time without progress. The timeout of any other
                             // session counts from its start.
@@ -1339,15 +1361,18 @@ async fn wait_until_started(
         }
     };
 
-    // Without `--watch`, nothing needs the sync once the session is ready, and dropping the
-    // task stops it.
-    let sync_task = sync_task.filter(|_| watch_files);
-
     subtask.success(Some(if idle {
         "preview session is idle (pods will boot on first traffic)"
     } else {
         "preview session is ready"
     }));
+
+    // With `--watch`, the driver keeps reporting on the sync until every service has started.
+    if watch_files.not()
+        && let Some(task) = sync_task.take()
+    {
+        task.finish_sync(None);
+    }
 
     Ok(Started {
         share_host,
@@ -1443,7 +1468,30 @@ async fn create_session(
 /// The task of a session's code sync, which ends only with the error that ended the sync (see
 /// [`sync::SyncDriver::run`] and [`sync_end`]). Dropping it stops the sync, so a start that fails
 /// or a run that ends leaves no sync running.
-pub(crate) type SyncTask = AbortOnDropHandle<CliError>;
+struct SyncTask {
+    handle: AbortOnDropHandle<CliError>,
+    /// Preview startup — active progress task for driver messages → sync driver.
+    progress_tx: watch::Sender<ProgressTracker>,
+}
+
+impl SyncTask {
+    /// Switch the driver's messages to the watch before a later push can overwrite the
+    /// completed sync line.
+    fn finish_sync(&self, watch: Option<(&ProgressTracker, &str)>) {
+        self.progress_tx.send_modify(|progress| {
+            progress.success(Some("synced the local code"));
+            *progress = match watch {
+                Some((root, name)) => root.subtask("watching for changes").prefixed(name),
+                None => ProgressTracker::null(),
+            };
+        });
+    }
+
+    /// A watch that ended on its own must keep its final message when Ctrl-C stops the others.
+    fn take_progress(&self) -> ProgressTracker {
+        self.progress_tx.send_replace(ProgressTracker::null())
+    }
+}
 
 /// The error that ended a code sync task. A panic of the task becomes
 /// [`CliError::PreviewSyncFailed`].
@@ -2492,6 +2540,30 @@ fn preview_branch_feature(branch: &DatabaseBranchConfig) -> Option<NewOperatorFe
         .then_some(NewOperatorFeature::PreviewGenericDbBranches)
 }
 
+/// The incoming part of the preview's spec, `None` when the config turns incoming off.
+///
+/// A steal preview without a filter of its own gets a default one, and which one depends on the
+/// operator, see [`MirrordOperatorCrd::pauses_preview_by_key`].
+fn preview_incoming(
+    layer_config: &LayerConfig,
+    operator: &MirrordOperatorCrd,
+) -> Option<PreviewIncomingConfig> {
+    let key = layer_config.key.as_str();
+    let mut incoming = layer_config.feature.network.incoming.clone();
+
+    if matches!(incoming.mode, IncomingMode::Steal)
+        && incoming.http_filter.is_filter_set().not()
+        && operator.pauses_preview_by_key()
+    {
+        incoming.http_filter = HttpFilterConfig {
+            header_filter: Some(format!("^{}", session_key_header_filter(key))),
+            ..Default::default()
+        };
+    }
+
+    PreviewIncomingConfig::from_config(&incoming, key)
+}
+
 /// Fails with [`MirrordOperatorSpec::require_feature`]'s error for the first of `branches` the
 /// operator can't carry in a preview (see [`preview_branch_feature`]).
 fn require_preview_branch_features(
@@ -3138,6 +3210,7 @@ mod tests {
         SessionAuthMethod,
         preview::{PreviewSessionOwner, PreviewSyncConfig, PreviewSyncEntry},
     };
+    use rstest::rstest;
 
     use super::*;
 
@@ -3499,6 +3572,78 @@ mod tests {
             operator_with(&[])
         }
     }
+
+    /// The strict default filter goes only to operators that still pause the preview with it. An
+    /// older one, on any cluster, gets the documented filter, whose text it compares with the
+    /// local session's.
+    #[rstest]
+    #[case::old_operator("3.249.0", None, None, OLD_DEFAULT_FILTER)]
+    #[case::new_operator("3.250.0", None, None, STRICT_DEFAULT_FILTER)]
+    #[case::new_clusters("3.250.0", Some(vec![Some("3.250.0")]), None, STRICT_DEFAULT_FILTER)]
+    #[case::one_old_cluster(
+        "3.250.0",
+        Some(vec![Some("3.250.0"), Some("3.249.0")]),
+        None,
+        OLD_DEFAULT_FILTER
+    )]
+    #[case::unreachable_cluster("3.250.0", Some(vec![None]), None, OLD_DEFAULT_FILTER)]
+    #[case::clusters_not_checked_yet("3.250.0", Some(vec![]), None, OLD_DEFAULT_FILTER)]
+    #[case::own_filter_old_operator("3.249.0", None, Some("^x-user: me$"), "^x-user: me$")]
+    #[case::own_filter_new_operator("3.250.0", None, Some("^x-user: me$"), "^x-user: me$")]
+    fn default_filter_depends_on_the_operator_version(
+        #[case] operator_version: &str,
+        #[case] clusters: Option<Vec<Option<&str>>>,
+        #[case] own_filter: Option<&str>,
+        #[case] expected: &str,
+    ) {
+        let mut spec = operator_with(if clusters.is_some() {
+            &[NewOperatorFeature::MultiClusterPrimary]
+        } else {
+            &[]
+        });
+        spec.operator_version = operator_version.parse().unwrap();
+        let mut operator = MirrordOperatorCrd::new("operator", spec);
+        operator.status = clusters.map(|clusters| {
+            let clusters = clusters
+                .iter()
+                .enumerate()
+                .map(|(index, version)| {
+                    let (result, details) = match version {
+                        Some(version) => {
+                            ("connected", serde_json::json!({"operatorVersion": version}))
+                        }
+                        None => ("error", serde_json::json!({"message": "timed out"})),
+                    };
+                    serde_json::json!({
+                        "name": format!("cluster-{index}"),
+                        "lastCheck": "2026-01-01T00:00:00.000000Z",
+                        result: details,
+                    })
+                })
+                .collect::<Vec<_>>();
+            serde_json::from_value(serde_json::json!({
+                "sessions": [],
+                "connected_clusters": clusters,
+            }))
+            .unwrap()
+        });
+        let mut config = LayerConfig::resolve(&mut ConfigContext::default()).unwrap();
+        config.key = EnvKey::Provided("pr-1".to_owned());
+        config.feature.network.incoming.mode = IncomingMode::Steal;
+        config.feature.network.incoming.http_filter.header_filter =
+            own_filter.map(ToOwned::to_owned);
+
+        let filter = preview_incoming(&config, &operator)
+            .and_then(|incoming| incoming.http_filter)
+            .expect("a steal preview always has a filter");
+        let filter: HttpFilterConfig = serde_json::from_str(&filter).unwrap();
+
+        assert_eq!(filter.header_filter.as_deref(), Some(expected));
+    }
+
+    /// The default filters of a preview with the key `pr-1`.
+    const OLD_DEFAULT_FILTER: &str = "^baggage: .*mirrord-session=pr-1.*$";
+    const STRICT_DEFAULT_FILTER: &str = r"^baggage: (?:.*,)?\s*mirrord-session=pr-1\s*(?:$|[,;])";
 
     /// An operator supporting previews plus the given features.
     fn operator_with(extra_features: &[NewOperatorFeature]) -> MirrordOperatorSpec {

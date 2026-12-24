@@ -307,7 +307,10 @@ pub(super) struct SyncDriver<S> {
     watcher: Option<TreeWatcher>,
 
     activity: watch::Sender<SyncActivity>,
-    progress: ProgressTracker,
+
+    /// The CLI gives the driver the initial sync task for its messages. With `--watch`, it
+    /// switches to the service's watch task once all previews have started.
+    progress_rx: watch::Receiver<ProgressTracker>,
 
     /// What tells the CLI that the preview pod is done with a push.
     handled_by: HandledBy,
@@ -476,7 +479,7 @@ impl SyncDriver<UpgradedConnection> {
         entries: Vec<SyncEntry>,
         handled_by: HandledBy,
         watch_files: bool,
-        progress: ProgressTracker,
+        progress_rx: watch::Receiver<ProgressTracker>,
     ) -> CliResult<(Self, watch::Receiver<SyncActivity>)> {
         let connect: Connect<UpgradedConnection> = Box::new(move || {
             let operator_api = operator_api.clone();
@@ -490,7 +493,13 @@ impl SyncDriver<UpgradedConnection> {
             })
         });
 
-        Self::with_connect(connect, entries.into(), handled_by, watch_files, progress)
+        Self::with_connect(
+            connect,
+            entries.into(),
+            handled_by,
+            watch_files,
+            progress_rx,
+        )
     }
 }
 
@@ -500,7 +509,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
         entries: Arc<[SyncEntry]>,
         handled_by: HandledBy,
         watch_files: bool,
-        progress: ProgressTracker,
+        progress_rx: watch::Receiver<ProgressTracker>,
     ) -> CliResult<(Self, watch::Receiver<SyncActivity>)> {
         // `mirrord-up.yaml` can name an entry's directory through `..` or a symlink, but the
         // FSEvents watcher of macOS reports each path as it is on disk, and `Changes::merge`
@@ -525,7 +534,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             connect,
             watcher,
             activity,
-            progress,
+            progress_rx,
             handled_by,
             next_push_id: rand::random(),
             applied_pushes: 0,
@@ -588,7 +597,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                     self.wait_until_ready(&error).await;
                 }
                 Stop::Disconnected(error) if self.watcher.is_some() => {
-                    self.progress.warning(&format!(
+                    self.progress_rx.borrow().warning(&format!(
                         "{}; reconnecting in {} seconds to sync the code again",
                         with_causes(&error),
                         reconnect_delay.as_secs()
@@ -598,7 +607,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                 }
                 Stop::Disconnected(error) | Stop::Transient(error) if may_retry => {
                     may_retry = false;
-                    self.progress.warning(&format!(
+                    self.progress_rx.borrow().warning(&format!(
                         "{}; reconnecting to sync the code again",
                         with_causes(&error)
                     ));
@@ -624,7 +633,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             true
         });
         if changed {
-            self.progress.warning(&format!(
+            self.progress_rx.borrow().warning(&format!(
                 "{reason}; asking again every {} seconds until the operator takes the sync",
                 NOT_READY_POLL.as_secs()
             ));
@@ -678,7 +687,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                         }
                         Pairing::Idle if pending.is_empty().not() => {
                             self.pairing = Pairing::Waking;
-                            self.progress.info("waking the idle preview to sync the change");
+                            self.progress_rx.borrow().info("waking the idle preview to sync the change");
                             connection.wake().await.map_err(Stop::from)
                         }
                         // The next `Paired` brings a full push, which holds these changes.
@@ -801,7 +810,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
     ) -> Result<(), Stop> {
         match pending {
             Some(pending) => {
-                self.progress.warning(&with_causes(&error));
+                self.progress_rx.borrow().warning(&with_causes(&error));
                 pending.full = true;
                 Ok(())
             }
@@ -847,7 +856,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             // A change touched the rules.
             Ok(None) => return self.full_push(connection, Some(pending)).await,
             Err(error) => {
-                self.progress.warning(&with_causes(&error));
+                self.progress_rx.borrow().warning(&with_causes(&error));
                 pending.full = true;
                 return Ok(());
             }
@@ -933,7 +942,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             Err(error) => return Err(error.into()),
         };
 
-        self.progress
+        self.progress_rx
+            .borrow()
             .info(&format!("synced the local code (generation {generation})"));
 
         Ok(Pushed::Applied(generation))
@@ -952,7 +962,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
         self.activity
             .send_modify(|activity| activity.first_push = None);
         self.publish(false);
-        self.progress
+        self.progress_rx
+            .borrow()
             .info(&format!("waiting to sync again: {reason}"));
     }
 
@@ -963,7 +974,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                 if self.sidecar.as_ref() == Some(state) {
                     return;
                 }
-                self.progress.info(&format!("sync sidecar: {state}"));
+                self.progress_rx
+                    .borrow()
+                    .info(&format!("sync sidecar: {state}"));
                 self.sidecar = Some(state.clone());
 
                 // The supervisor's last report described a pod that may be gone.
@@ -980,10 +993,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                     && let Some(message) =
                         describe_prepare(&report.prepare, report.prepare.error.as_deref())
                 {
-                    self.progress.info(&message);
+                    self.progress_rx.borrow().info(&message);
                 }
                 if report.app.state != self.supervisor.app.state {
-                    self.progress
+                    self.progress_rx
+                        .borrow()
                         .info(&format!("app: {}", describe_app(&report.app)));
                 }
 

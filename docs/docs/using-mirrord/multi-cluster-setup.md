@@ -2,7 +2,6 @@
 title: "Multi-Cluster Setup"
 description: "Step-by-step guide to setting up multi-cluster mirrord: install the operator on every cluster, choose an authentication method, and connect them."
 tags:
-  - alpha
   - enterprise
 ---
 
@@ -594,6 +593,11 @@ operator:
     # Default cluster for stateful operations (env vars, files, db branching)
     defaultCluster: "us-east-1"
 
+    # Which cluster builds database branches (operator 3.249.0 or later): the Default cluster
+    # (`default-cluster`, the default), or one that has the target (`target-cluster`)
+    # dbBranches:
+    #   location: target-cluster
+
     # Set to true if the Primary cluster has no workloads
     managementOnly: false
 
@@ -705,7 +709,7 @@ EKS IAM, AKS Workload Identity and GKE clusters do not need a Secret at all. The
 
 ## Preview Environment Replicas
 
-To run previews as replicas on every workload cluster (see [Preview Environments in Multi-Cluster](multi-cluster.md#preview-environments-in-multi-cluster)), you need the operator and chart `3.193.0` or later on every cluster, and mirrord `3.247.0` or later. Set the mode on **every** operator - the Primary and all workload clusters:
+To run previews as replicas on every workload cluster that has the target (see [Preview Environments in Multi-Cluster](multi-cluster.md#preview-environments-in-multi-cluster)), you need the operator and chart `3.193.0` or later on every cluster, and mirrord `3.247.0` or later. Set the mode on **every** operator - the Primary and all workload clusters:
 
 ```yaml
 operator:
@@ -719,11 +723,13 @@ For previews that use database branching:
 * **Each workload cluster needs Kubernetes `1.29` or later.** The operator adds a native sidecar container to the preview replicas. Older versions of Kubernetes do not run it correctly.
 * **Upgrade the Primary and workload operators together.** Mismatched versions refuse to establish the branch tunnel; non-branching previews are unaffected.
 
-`operator.multiCluster.preview.maxTunnelStreams` (default `256`) limits how many database connections all the preview replicas in one workload cluster can hold open to branch databases at the same time. It does not limit previews or branches - only open connections. A connection is one entry in an app's database pool: 20 running previews whose apps each pool 10 connections hold 200, and an idle preview holds none because its pods are gone. The default is sized well above what typical setups hold open at once; raise it if you run more. At the limit, new connections fail and the database driver retries; running connections are unaffected. The stream that each running code sync replica holds to get its code doesn't count toward it.
+`operator.multiCluster.preview.maxTunnelStreams` (default `256`) limits how many database connections all the preview replicas in one workload cluster can hold open to branch databases at the same time. It does not limit previews or branches - only open connections. A connection is one entry in an app's database pool: 20 running previews whose apps each pool 10 connections hold 200, and an idle preview holds none because its pods are gone. The default is sized well above what typical setups hold open at once; raise it if you run more. At the limit, new connections fail and the database driver retries; running connections are unaffected. The stream that each running code sync replica holds to get its code doesn't count toward it. In both modes, from operator `3.249.0`, the connections that apps on a workload cluster hold to the broker of a [Kafka branch](multi-cluster.md#kafka-branching-in-multi-cluster) on the Default cluster count toward it too, those of sessions included.
 
 Previews that use [code sync](../use-cases/preview-environments-code-sync.md) in this mode need newer versions than the ones above. With an older operator on a workload cluster, they run on the Default cluster only. A workload cluster that doesn't meet the code sync requirements fails the preview: see [Code Sync in Multi-Cluster](multi-cluster.md#code-sync-in-multi-cluster).
 
-If your workload namespaces restrict egress, **allow traffic to the operator's namespace on port `4980`** (the `db-tunnel` port on the operator Service). Previews that use database branching need it, and so do the replicas of previews that use code sync. Without it, those replicas never get the code and never start.
+If your workload namespaces restrict egress, **allow traffic to the operator's namespace on port `4980`** (the `db-tunnel` port on the operator Service). Previews that use database branching need it, and so do the replicas of previews that use code sync. Without it, those replicas never get the code and never start. From operator `3.249.0`, the relay of a Kafka branch, which runs in the operator's namespace, needs that port too, for sessions as well as previews: if a network policy limits traffic inside that namespace, allow it there.
+
+`operator.multiCluster.preview.creatorCheck` (default `primary`, Operator chart `3.248.0` or later) says which cluster checks that a preview's creator may preview its target, whatever the mode. Each cluster reads its own value: set `eachCluster` on a cluster that should check the creator against its own RBAC. Set on the Primary, it makes every workload cluster check, and `mirrord preview logs` then checks `pods/log` on each of them. An Operator `3.248.0` image under an older chart checks on its own cluster. See [Multi-cluster previews](../managing-mirrord/sso.md#multi-cluster-previews).
 
 ## RBAC — How Permissions Work
 
@@ -736,7 +742,7 @@ The chart creates two ClusterRoles (permission definitions):
 | `mirrord-operator-envoy` | General operations: listing targets, managing parent sessions, syncing database branches, reading pods/deployments, health checks | All member clusters |
 | `mirrord-operator-envoy-remote` | Creating and managing child sessions, and passing `mirrord preview sync` and `mirrord preview wake` on to the clusters that run the preview | Member clusters only (not Primary) |
 
-These multi-cluster roles are separate from the Operator API roles used by mirrord clients. Interactive users are usually bound to `mirrord-operator-user`, while CI runner identities for machine sessions such as `mirrord ci` and `mirrord preview` should be bound to the CI-specific `mirrord-operator-ci` role. A preview's creator also needs reads of the target on every workload cluster, which no chart role grants: see [Preview environments](../managing-mirrord/sso.md#preview-environments).
+These multi-cluster roles are separate from the Operator API roles used by mirrord clients. Interactive users are usually bound to `mirrord-operator-user`, while CI runner identities for machine sessions such as `mirrord ci` and `mirrord preview` should be bound to the CI-specific `mirrord-operator-ci` role. With the Primary set to `primary`, the default, a preview's creator also needs `get` and `proxy` on the target in `targets` on the Primary. On every workload cluster that checks the creator itself, they need that grant and the reads of the target that no chart role grants: see [Multi-cluster previews](../managing-mirrord/sso.md#multi-cluster-previews).
 
 A ClusterRole by itself doesn't grant anything — it only defines what actions are possible. ClusterRoleBindings connect the ClusterRole to an identity (a ServiceAccount or a group).
 
@@ -808,7 +814,7 @@ Each connected cluster should show `license_fingerprint` and `operator_version`.
 ## FAQ
 
 **Q: Do developers need to know about multi-cluster?**
-A: Mostly no. The developer experience is the same as single-cluster, except for preview environments: their creators and readers may need permissions on each workload cluster, see [Access Control](multi-cluster.md#access-control). Developers run `mirrord exec` as usual and the operator handles everything. Note that multi-cluster sessions only work when the developer connects to the Primary cluster — connecting directly to a downstream cluster will start a regular single-cluster session on that cluster.
+A: Mostly no. The developer experience is the same as single-cluster, except for preview environments: their creators need `targets` access on the Primary and may need permissions on each workload cluster that checks the creator itself, and their readers may need `pods/log` on the Primary, in the target's namespace, or on each workload cluster when the Primary sets `operator.multiCluster.preview.creatorCheck` to `eachCluster` or runs an Operator older than `3.248.0`, see [Access Control](multi-cluster.md#access-control). Developers run `mirrord exec` as usual and the operator handles everything. Note that multi-cluster sessions only work when the developer connects to the Primary cluster — connecting directly to a downstream cluster will start a regular single-cluster session on that cluster.
 
 **Q: Can the Primary cluster also run workloads?**
 A: Yes. Set `managementOnly: false` (the Helm chart default is `true`) so the Primary participates as a workload cluster, and set `managementOnly: true` only if the Primary has no application pods. See [Management-Only Mode](multi-cluster.md#management-only-mode) for what the setting changes.

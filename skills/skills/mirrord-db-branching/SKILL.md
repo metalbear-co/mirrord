@@ -119,7 +119,7 @@ If neither is available, validate against `references/schema.json` in the mirror
 | `version` | all except generic, s3 | Engine image version (e.g. `"8.0"`, `"16"`). For generic, the tag lives in `image` and `version` is not allowed. Not accepted for S3 — there's no container to run. |
 | `provider` | s3 | Storage service hosting the branch bucket. Only `"AWS"` (default). |
 | `source` | s3, turbopuffer | Where to read the source's identity from (`connection` is accepted as an alias). S3 takes a single param, `bucket` — see [Amazon S3](#amazon-s3). turbopuffer takes `namespace`/`api_key`/`region`/`base_url` — see [turbopuffer](#turbopuffer). |
-| `ttl_secs` / `ttl_mins` | all | Branch time-to-live, counted from when no session is using it. Default 5 minutes; **caps at 15 minutes**. The two are mutually exclusive. |
+| `ttl_secs` / `ttl_mins` | all | Branch time-to-live, counted from when no session is using it. Default 5 minutes; operators before 3.156.0 cap it at 15 minutes. The two are mutually exclusive. |
 | `creation_timeout_secs` | all | How long to wait for the branch to become ready. Default 60. Unrecoverable pod failures (e.g. `ImagePullBackOff`, `OOMKilled`) fail immediately instead of waiting. |
 | `copy` | all except generic | How the branch is cloned. See [Copy Modes](#copy-modes). |
 | `iam_auth` | mysql, mariadb, pg, dynamodb | IAM auth for AWS RDS / GCP Cloud SQL. See [IAM Authentication](#iam-authentication). |
@@ -159,6 +159,7 @@ Enable the matching Helm value on the operator chart, and meet the minimum versi
 | `additional_databases` (pg only) | 3.214.0 | 3.267.0 | 3.214.0 | `operator.pgBranching: true` |
 | Branch pod inherits target's `imagePullSecrets` for a custom `image` | 3.216.0 | — | 3.216.0 | (per engine above) |
 | Branch pod scheduling (`dbPod.tolerations`/`nodeSelector`/`affinity`) | 3.230.0 | — | 3.230.0 | (per engine above) |
+| MetalBear migration images by default, `dbPod.migrationImages.<tool>.tag` | 3.248.0 | — | 3.248.0 | (per engine above) |
 | ConfigMap connection source | 3.205.0 | 3.255.0 | 3.205.0 | (per engine above) |
 | MySQL/MariaDB copy carries over views, triggers, routines & server settings | 3.210.0 | — | — | (per engine above) |
 | MySQL/MariaDB `roles: full` (accounts, grants, definers) | 3.220.0 | — | — | (per engine above) |
@@ -390,9 +391,9 @@ operator:
 
 The declared user can also log into the branch with its real password hash in either mode (never the plaintext). Accounts other than the declared user are recreated without a password and can't log in. Accounts are fixed at branch creation — changing the Helm value or rotating a source password affects only new branches. Accounts the server or cloud provider owns (`root`, `mysql.sys`/`mariadb.sys`, `rdsadmin`, `cloudsqladmin`, …) are always skipped. See the MySQL/MariaDB docs pages for the full login-plugin and TLS/X.509 caveats.
 
-### Filtered clone (SQL engines: MySQL, MariaDB, PostgreSQL, MSSQL, ClickHouse, Spanner)
+### Filtered clone (SQL engines: MySQL, MariaDB, PostgreSQL, CockroachDB, MSSQL, ClickHouse, Spanner)
 
-Copy schema plus filtered rows per table. Combine with `"empty"` to copy **only** the listed tables. **Not compatible with `"all"`** (the `tables` map is ignored if `mode` is `all`).
+Copy schema plus filtered rows per table. Combine with `"empty"` to copy **only** the listed tables. **Not compatible with `"all"`** (the `tables` map is ignored if `mode` is `all`). On PostgreSQL and CockroachDB, a key without a schema names a table in `public`, so a table in another schema needs a schema-qualified key, such as `schema_a.orders`.
 
 ```json mirrord=feature.db_branches[]
 {
@@ -462,15 +463,14 @@ Liquibase keeps two history tables, and both have to come across:
 {
   "migrations": {
     "flavor": "flyway",
-    "path": "./migrations",
-    "image": "flyway/flyway:12"
+    "path": "./migrations"
   }
 }
 ```
 
 - `path`: local directory of migration files, relative to the working directory. Mutually exclusive with `locations`.
 - `locations`: Flyway locations inside `image` holding the migration files, for images with the SQL baked in. Mutually exclusive with `path`, and requires `image`.
-- `image`: optional runner image override (default `flyway/flyway:12`; required with `locations`).
+- `image`: optional runner image override (default `ghcr.io/metalbear-co/mirrord-flyway` at the operator's version from operator 3.248.0, `flyway/flyway:13` on 3.232.0 through 3.247.0 and `flyway/flyway:12` on 3.182.0 through 3.231.0; required with `locations`). From 3.248.0 the default carries only the PostgreSQL, MariaDB and SQL Server drivers, MySQL going through the MariaDB driver; a custom `image` needs its dialect's driver.
 
 Exactly one of `path` or `locations` is required.
 
@@ -491,7 +491,7 @@ Runs [Liquibase](https://docs.liquibase.com) changelogs (XML, YAML, JSON, or for
 - `changelog_file`: root changelog file, resolved inside the search root. Recorded in `DATABASECHANGELOG`, so changing it re-runs every changeset.
 - `path`: local directory of changelog files, relative to the working directory. Mutually exclusive with `search_path`.
 - `search_path`: Liquibase search path inside `image`, joined into `LIQUIBASE_SEARCH_PATH`. Mutually exclusive with `path`, and requires `image`.
-- `image`: optional runner image override (default `liquibase/liquibase:4.33`; required with `search_path`). The default image bundles the PostgreSQL, MariaDB, and SQL Server drivers; a custom image needs the driver for your dialect, and MySQL branches are reached over `jdbc:mariadb://`.
+- `image`: optional runner image override (default `ghcr.io/metalbear-co/mirrord-liquibase` at the operator's version from operator 3.248.0, `liquibase/liquibase:4.33` before; required with `search_path`). From 3.248.0 the default carries only the PostgreSQL, MariaDB and SQL Server drivers; a custom image needs the driver for your dialect, and MySQL branches are reached over `jdbc:mariadb://`.
 
 Exactly one of `path` or `search_path` is required.
 
@@ -856,7 +856,7 @@ A session asks for every entry with `"*"`, or for specific ones by id, under the
 | Connection timeouts | Branch DBs disable SSL by default; verify the client isn't forcing SSL |
 | GCP Cloud SQL fails | Ensure the connection URL includes `sslmode=require` (source only — the branch connection is `sslmode=disable` by default, override via `query_params` if the branch itself needs TLS) |
 | Branch creation slow | `"mode": "all"` on a large DB; switch to `"schema"`/`"empty"` or filter |
-| Branch not reused | Set a matching `id` and ensure TTL (≤15 min) hasn't expired |
+| Branch not reused | Set a matching `id` and ensure the TTL hasn't expired |
 | Wrong database connected | Verify the `connection` variable(s) match the app's actual env vars |
 | DynamoDB `all` fails | `iam_auth` is required for `copy.mode: all` |
 | Filters silently dropped | Table/collection filters are incompatible with `"mode": "all"` |

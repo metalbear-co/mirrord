@@ -540,19 +540,30 @@ pub(crate) enum CliError {
 
     #[error(
         "The mirrord operator is a management-only multi-cluster Primary and cannot run a \
-         single-cluster session on itself ({cause})."
+         single-cluster session on itself (`multi_cluster: false` is set)."
     )]
     #[diagnostic(help(
         "A management-only Primary links the workload clusters but runs no workloads, so a session \
          forced onto it has nothing to target. Remove `multi_cluster: false` from your mirrord \
          config, and unset `MIRRORD_MULTI_CLUSTER` (or set it to `true`) since the environment \
-         variable overrides the file, so the session spans the workload clusters; label targets \
-         are not yet supported \
-         in multi-cluster sessions, so name the target instead. If the Primary does run \
-         workloads, ask your cluster administrator to set \
+         variable overrides the file, so the session spans the workload clusters. If the Primary \
+         does run workloads, ask your cluster administrator to set \
          `operator.multiCluster.managementOnly=false` in the operator Helm values.{GENERAL_HELP}"
     ))]
-    ManagementOnlyPrimarySingleClusterSession { cause: &'static str },
+    ManagementOnlyPrimarySingleClusterSession,
+
+    #[error(
+        "The mirrord operator is a management-only multi-cluster Primary, and it cannot run a \
+         session with a label target on the workload clusters."
+    )]
+    #[diagnostic(help(
+        "Name the target instead, or ask your cluster administrator to check the operator on the \
+         Primary: it needs version 3.249.0 or later, and a license that includes label targets in \
+         multi-cluster sessions. If the Primary does run workloads, ask your cluster \
+         administrator to set `operator.multiCluster.managementOnly=false` in the operator Helm \
+         values, and the session runs on the Primary alone.{GENERAL_HELP}"
+    ))]
+    ManagementOnlyPrimaryLabelTarget,
 
     #[error("mirrord operator does not serve the operator-hosted sessions-manager.")]
     #[diagnostic(help(
@@ -1193,13 +1204,27 @@ pub(crate) enum CliError {
     #[diagnostic(help("{GENERAL_BUG}"))]
     PreviewWatchFailed(String),
 
-    #[error("Preview environment creation timed out{}", format_preview_logs(logs))]
+    #[error(
+        "Preview environment creation timed out{}{}",
+        ready_reason
+            .as_deref()
+            .map(|reason| format!(": the preview is not ready: {reason}"))
+            .unwrap_or_default(),
+        format_preview_logs(logs)
+    )]
     #[diagnostic(help(
         "The preview pod did not become ready within the configured timeout. \
-        You can increase the timeout with `feature.preview.creation_timeout_secs` in your config file. \
+        The reason above, when there is one, is what the preview was waiting for. \
+        You can increase the timeout with `--timeout` or with \
+        `feature.preview.creation_timeout_secs` in your config file. If the reason is a \
+        ResourceQuota refusal, start the preview again once other pods in its namespace end or \
+        an admin raises the quota. \
         Check the operator logs for more details.{GENERAL_HELP}"
     ))]
     PreviewTimeout {
+        /// What the operator last said the preview waits for: the message of the session's
+        /// `Ready` condition while it is `False`, such as a ResourceQuota's refusal.
+        ready_reason: Option<String>,
         /// Output of the preview's pods as of the moment the CLI gave up.
         logs: Vec<PreviewPodLogs>,
     },

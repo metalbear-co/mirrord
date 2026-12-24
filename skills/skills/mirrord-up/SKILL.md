@@ -54,7 +54,7 @@ Trigger on questions like:
 - One **`mirrord-up.yaml`** defines all sessions under `services`.
 - Each `services` entry is a mirrord process started as part of the `mirrord up` session.
 - Services run **in parallel**. The overall session stops on interrupt (`ctrl-c`) or when **any** child mirrord session shuts down.
-- Each service has a **mode**: `split` (default) steals incoming traffic matching an `http_filter`. If no filter is set, mirrord generates one from the session key: `baggage: .*mirrord-session={key}.*`. `replace` hands the local process the whole service instead, and `mirror` copies matching traffic to the local process while the deployed service keeps serving it — see [Service modes](#service-modes) below. For a request to reach every service in the session, not just the first one it hits, each service must forward `baggage` to the next — see the `mirrord-header-propagation` skill, which sets this up across a codebase.
+- Each service has a **mode**: `split` (default) steals incoming traffic matching an `http_filter`. If no filter is set, mirrord generates one from the session key that matches requests whose `baggage` header has the entry `mirrord-session={key}`. `replace` hands the local process the whole service instead, and `mirror` copies matching traffic to the local process while the deployed service keeps serving it — see [Service modes](#service-modes) below. For a request to reach every service in the session, not just the first one it hits, each service must forward `baggage` to the next — see the `mirrord-header-propagation` skill, which sets this up across a codebase.
 - The whole `mirrord-up.yaml` file is rendered through Tera templating before it's parsed, so it can reference the session key or environment variables — see [Templating](#templating) below.
 
 ## Critical first steps
@@ -69,7 +69,15 @@ mirrord up init -o path/to/mirrord-up.yaml
 
 **Step 2:** Or write / edit `mirrord-up.yaml` by hand using only fields from the official docs (below).
 
-**Step 3:** Run from the directory that contains the file (or pass `-f`):
+**Step 3:** Validate every `mirrord-up.yaml` you generate or change before you present it. If the mirrord MCP server is connected, call `validate_config` on the complete file, with the absolute path of the directory the user runs `mirrord up` from as `directory`. Otherwise, if the mirrord CLI (3.282.0 or later) is installed, save the file and list its services, which parses and checks the file without contacting the cluster or starting anything:
+
+```bash
+mirrord up list -f path/to/mirrord-up.yaml
+```
+
+Fix every issue reported and validate again until it passes. `mirrord up list` doesn't check what is inside a `config_patch`: an unknown key or a bad value in a patch fails only when `mirrord up` starts the service. When you validated with the CLI and the file has a `config_patch`, tell the user the patches weren't validated.
+
+**Step 4:** Run from the directory that contains the file (or pass `-f`):
 
 ```bash
 mirrord up
@@ -114,7 +122,7 @@ services:
       command: ["node", "app.js"]
 ```
 
-- **`split`** (default) — local process and the deployed service both keep serving traffic; only requests matching the service's `http_filter` are stolen to your machine. No filter set → mirrord generates one from the session key: `baggage: .*mirrord-session={key}.*`.
+- **`split`** (default) — local process and the deployed service both keep serving traffic; only requests matching the service's `http_filter` are stolen to your machine. No filter set → mirrord generates one from the session key that matches requests whose `baggage` header has the entry `mirrord-session={key}`.
 - **`replace`** — local process takes over the service entirely. mirrord creates a copy of the target workload and scales the original down to zero for the duration of the session (restored when the session ends). Requires the target to be a **deployment, statefulset, or replicaset**. Any `http_filter` set on a `replace`-mode service is ignored.
 - **`mirror`** — traffic matching the service's `http_filter` is mirrored to the local process while the deployed service keeps serving it unmodified. No filter set → the same session-key-derived filter as `split`. Requires mirrord **3.258.0+**.
 

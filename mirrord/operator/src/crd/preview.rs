@@ -1042,6 +1042,9 @@ impl PreviewIncomingConfig {
         }
     }
 
+    /// The filter for operators that need a local session's documented filter to be this same text
+    /// to pause the preview for it. For newer ones the CLI sets a filter that keeps longer keys
+    /// out, see [`MirrordOperatorCrd::pauses_preview_by_key`](super::MirrordOperatorCrd).
     fn default_http_filter(key: &str) -> HttpFilterConfig {
         HttpFilterConfig {
             header_filter: Some(format!("^baggage: .*mirrord-session={key}.*$")),

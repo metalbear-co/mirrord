@@ -4,7 +4,6 @@ description: >-
   Run a service locally while it takes over the network and environment of a
   workload running outside Kubernetes, such as an Amazon ECS task.
 tags:
-  - alpha
   - team
   - enterprise
 ---
@@ -172,7 +171,7 @@ The [VS Code](../../installing-mirrord/vscode.md) and [IntelliJ](../../installin
       "incoming": {
         "mode": "steal",
         "http_filter": {
-          "header_filter": "^baggage: .*mirrord-session={{ key }}.*$"
+          "header_filter": "^baggage:\\s*(.*,\\s*)?mirrord-session={{ key }}\\s*([,;].*)?$"
         }
       }
     }
