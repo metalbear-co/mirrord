@@ -593,6 +593,11 @@ operator:
     # Default cluster for stateful operations (env vars, files, db branching)
     defaultCluster: "us-east-1"
 
+    # Which cluster builds database branches (operator 3.249.0 or later): the Default cluster
+    # (`default-cluster`, the default), or one that has the target (`target-cluster`)
+    # dbBranches:
+    #   location: target-cluster
+
     # Set to true if the Primary cluster has no workloads
     managementOnly: false
 

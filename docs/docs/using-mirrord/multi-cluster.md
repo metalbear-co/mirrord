@@ -145,6 +145,13 @@ For a session without `copy_target`:
 
 The clusters are picked when the session starts. If you deploy the target to another cluster later, start a new session to include it.
 
+To see the clusters of each running session, list the sessions on the Primary. `STATEFUL` is the cluster that handles environment variables, files, DNS and outgoing traffic. The chart's user roles don't grant this read, so it takes an admin:
+
+```bash
+kubectl get mirrordmulticlustersessions.operator.metalbear.co \
+  -o custom-columns='USER:.spec.owner.username,TARGET:.spec.targetAlias,CLUSTERS:.spec.clusters,STATEFUL:.spec.defaultCluster'
+```
+
 For a target that the Default cluster doesn't have:
 
 * [Queue splitting](#queue-splitting-in-multi-cluster) works. The cluster that takes the Default cluster's part creates the temporary resources that the Default cluster creates otherwise. While a session splits the target's queues, later sessions that split queues of the same target use the same cluster for that part, also when the target reaches the Default cluster in the meantime.
@@ -208,6 +215,8 @@ When the session runs from the Default cluster, the other workload clusters run 
 A session that copies its target can't use Kafka branching in multi-cluster mode. A session runs in a copy when it sets `copy_target` (`mirrord up` sets it for a `replace` service), when its target is a Job or CronJob, or when it splits a queue that the Primary can split only on a copy. The CLI refuses it before the session starts and names the cause. Turn off `copy_target`, drop the queue split, or, for a Job or CronJob target, run the session without `feature.kafka_branch`.
 
 A [preview environment](../use-cases/preview-environments.md) with Kafka branching needs mirrord operator `3.248.0` or later on the Primary, `operator.kafkaSplitting` and `operator.kafkaBranching` on the Primary's chart too. With `operator.multiCluster.preview.mode: default-cluster`, the default, its pods run on one cluster, and its copies on the other clusters split only its other queues. With `mode: replicas`, its pods on every cluster read the same branch. That needs mirrord operator and Helm chart `3.249.0` or later on the Primary, on the Default cluster, and on every other cluster that runs its pods. On a `3.248.0` Primary the preview fails. A cluster that can't share the branch gets no pods, its copy splits only the preview's other queues, and the `operator.metalbear.co/preview-replicas-degraded` annotation of the preview's `PreviewSession` on the Primary says why.
+
+Clusters that aren't connected can share a Kafka branch through the broker's external listener. See [Reaching the broker from another cluster](../sharing-the-cluster/queue-splitting/kafka.md#reaching-the-broker-from-another-cluster).
 
 ***
 
