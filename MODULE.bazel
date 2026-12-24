@@ -225,6 +225,13 @@ crate.annotation_select(
     ]
 ]
 
+# Our frida-rust fork doesn't list `frida-build` in its workspace members, so rules_rs can't find
+# the crate's directory by itself.
+crate.annotation(
+    crate = "frida-build",
+    strip_prefix = "frida-build",
+)
+
 # `frida-gum-sys`'s build script is off, and the targets of `frida_gum_sys` do its work with Frida's
 # devkit (see the devkit's archives below). The macro runs in the crate's own BUILD file, which only
 # has to see `@mirrord`.
