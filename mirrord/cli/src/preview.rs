@@ -3608,17 +3608,17 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(index, version)| {
-                    let mut cluster = serde_json::json!({
+                    let (result, details) = match version {
+                        Some(version) => {
+                            ("connected", serde_json::json!({"operatorVersion": version}))
+                        }
+                        None => ("error", serde_json::json!({"message": "timed out"})),
+                    };
+                    serde_json::json!({
                         "name": format!("cluster-{index}"),
                         "lastCheck": "2026-01-01T00:00:00.000000Z",
-                    });
-                    match version {
-                        Some(version) => {
-                            cluster["connected"] = serde_json::json!({"operatorVersion": version})
-                        }
-                        None => cluster["error"] = serde_json::json!({"message": "timed out"}),
-                    }
-                    cluster
+                        result: details,
+                    })
                 })
                 .collect::<Vec<_>>();
             serde_json::from_value(serde_json::json!({
