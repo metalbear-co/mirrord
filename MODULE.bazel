@@ -435,7 +435,7 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 # Frida's devkit for each platform, which `//bazel/third_party/frida` selects from.
 #
 # The version must match `FRIDA_VERSION` in the `frida-gum-sys` crate.
-FRIDA_VERSION = "17.5.1"
+FRIDA_VERSION = "17.32.3"
 
 [
     http_archive(
@@ -458,10 +458,10 @@ cc_library(
         ),
     )
     for platform, sha256 in {
-        "linux-arm64": "e233a1d8a5021c40a5848008f781bd38e4a0dfe5b320b4b3bbbdb528d9d0989c",
-        "linux-x86_64": "541d4196242127273fd034bc10e775c0bf13b61049bed860556c6d85dd886ac9",
-        "macos-arm64": "895d7f285a99a4c28ed1a029a26190787f7764dc60c7e5deb18139db4193325c",
-        "macos-x86_64": "3a4db936782175f3cfe4f3c680c4520b133cb64fa804789f395486b8b162e54f",
+        "linux-arm64": "d9b18c1543afa60b1b42f3973ceac858153e4caa3fd74d277a002a18f777f6ae",
+        "linux-x86_64": "219ee93855a9b3d7355b69ac811848d42d5a07d93ac0c5ca735545b37210b4d3",
+        "macos-arm64": "bfae6c61696c7d523d448f12df8068f97f2903b8c1a00e6cba242c36ade93686",
+        "macos-x86_64": "fa1b857e779a9163fb9813bf7d4ed509c20a19d3798c2274b2476e16e0c50c4d",
     }.items()
 ]
 
