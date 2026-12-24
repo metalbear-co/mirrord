@@ -208,6 +208,16 @@ pub struct ExperimentalConfig {
     #[config(default = None)]
     pub go_asmcgocall: Option<bool>,
 
+    /// ### _experimental_ native_hooks {#experimental-native_hooks}
+    ///
+    /// Use mirrord's pure-Rust inline hooking backend (`mirrord-hook`) instead of Frida on Unix
+    /// platforms (Linux and macOS, x86-64 and aarch64).
+    ///
+    /// Defaults to `true` in OSS.
+    /// Defaults to `false` in mfT.
+    #[config(default = None)]
+    pub native_hooks: Option<bool>,
+
     /// ### _experimental_ guard_std_fds {#experimental-guard_std_fds}
     ///
     /// Ensures the standard fds (0-2) are open when the layer initializes, pointing any closed
@@ -248,6 +258,9 @@ impl CollectAnalytics for &ExperimentalConfig {
         analytics.add("sip_utils", self.sip_utils);
         if let Some(go_asmcgocall) = self.go_asmcgocall {
             analytics.add("go_asmcgocall", go_asmcgocall);
+        }
+        if let Some(native_hooks) = self.native_hooks {
+            analytics.add("native_hooks", native_hooks);
         }
         analytics.add("guard_std_fds", self.guard_std_fds);
     }

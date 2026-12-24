@@ -1,0 +1,838 @@
+use std::{collections::BTreeMap, ptr};
+
+use crate::error::{Error, Result};
+
+/// Maximum inline patch size (16 bytes for aarch64 far jump, 14 for x86_64 far jump).
+pub(crate) const MAX_PATCH_LEN: usize = 16;
+
+/// A staged inline code patch to apply at `addr`.
+#[derive(Clone)]
+pub(crate) struct PendingPatch {
+    pub addr: usize,
+    pub bytes: [u8; MAX_PATCH_LEN],
+    pub len: usize,
+}
+
+impl PendingPatch {
+    pub(crate) fn new(addr: usize, src: &[u8]) -> Self {
+        let mut bytes = [0u8; MAX_PATCH_LEN];
+        let len = src.len().min(MAX_PATCH_LEN);
+        if let (Some(dst), Some(slice)) = (bytes.get_mut(..len), src.get(..len)) {
+            dst.copy_from_slice(slice);
+        }
+        Self { addr, bytes, len }
+    }
+
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or(&[])
+    }
+}
+
+pub(crate) fn page_size() -> usize {
+    static PAGE_SIZE: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+        // SAFETY: `sysconf(_SC_PAGESIZE)` has no preconditions.
+        let sz = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        usize::try_from(sz)
+            .ok()
+            .filter(|&v| v >= 4096)
+            .unwrap_or(4096)
+    });
+    *PAGE_SIZE
+}
+
+fn align_down(addr: usize, align: usize) -> usize {
+    addr & !(align.saturating_sub(1))
+}
+
+fn align_up(addr: usize, align: usize) -> usize {
+    let mask = align.saturating_sub(1);
+    addr.saturating_add(mask) & !mask
+}
+
+/// An executable slab holding trampolines and relay stubs.
+///
+/// Once sealed to `RX` via `seal()`, a slab is never flipped back to `RW` so concurrent threads
+/// executing trampolines on it can never hit an NX fault.
+struct Slab {
+    base: usize,
+    size: usize,
+    used: usize,
+    sealed: bool,
+}
+
+impl Slab {
+    fn alloc(&mut self, len: usize, align: usize) -> Option<usize> {
+        if self.sealed {
+            return None;
+        }
+        let start = align_up(self.used, align);
+        let end = start.checked_add(len)?;
+        if end <= self.size {
+            self.used = end;
+            Some(self.base.wrapping_add(start))
+        } else {
+            None
+        }
+    }
+
+    fn is_within(&self, target: usize, max_dist: usize) -> bool {
+        let start = self.base;
+        let end = self.base.saturating_add(self.size);
+        start.abs_diff(target) <= max_dist && end.abs_diff(target) <= max_dist
+    }
+}
+
+/// Allocator for writable-then-RX trampoline/relay slabs with optional near-address placement.
+pub(crate) struct CodeAllocator {
+    slabs: Vec<Slab>,
+}
+
+impl CodeAllocator {
+    pub(crate) fn new() -> Self {
+        Self { slabs: Vec::new() }
+    }
+
+    /// Allocates `len` bytes (aligned to `align`) within `max_dist` bytes of `target`, if a free
+    /// virtual memory region exists in range.
+    pub(crate) fn alloc_near(
+        &mut self,
+        target: usize,
+        max_dist: usize,
+        len: usize,
+        align: usize,
+    ) -> Option<usize> {
+        for slab in &mut self.slabs {
+            if !slab.sealed
+                && slab.is_within(target, max_dist)
+                && let Some(addr) = slab.alloc(len, align)
+            {
+                return Some(addr);
+            }
+        }
+
+        let slab_size = align_up(len.max(page_size()), page_size());
+        let base = os_alloc_near(target, max_dist, slab_size)?;
+        let mut slab = Slab {
+            base,
+            size: slab_size,
+            used: 0,
+            sealed: false,
+        };
+        let addr = slab.alloc(len, align)?;
+        self.slabs.push(slab);
+        Some(addr)
+    }
+
+    /// Allocates `len` bytes (aligned to `align`) at any virtual address.
+    pub(crate) fn alloc_any(&mut self, len: usize, align: usize) -> Result<usize> {
+        for slab in &mut self.slabs {
+            if !slab.sealed
+                && let Some(addr) = slab.alloc(len, align)
+            {
+                return Ok(addr);
+            }
+        }
+
+        let slab_size = align_up(len.max(page_size()), page_size());
+        let base = os_alloc_any(slab_size)?;
+        let mut slab = Slab {
+            base,
+            size: slab_size,
+            used: 0,
+            sealed: false,
+        };
+        let addr = slab
+            .alloc(len, align)
+            .ok_or(Error::MemoryAllocFailed { code: -1 })?;
+        self.slabs.push(slab);
+        Ok(addr)
+    }
+
+    /// Flips every unsealed slab from `RW` to `RX` and flushes its instruction cache.
+    pub(crate) fn seal_all(&mut self) -> Result<()> {
+        for slab in &mut self.slabs {
+            if !slab.sealed {
+                os_make_rx(slab.base, slab.size)?;
+                flush_icache(slab.base, slab.size);
+                slab.sealed = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Applies all staged code patches, grouped by OS page so protection transitions happen once per
+/// page.
+pub(crate) fn apply_patches(patches: &[PendingPatch]) -> Result<()> {
+    let ps = page_size();
+    // Group patches by the range of pages they touch. Most patches fit inside a single page, but a
+    // patch may straddle a page boundary, in which case we unprotect both pages together.
+    let mut by_start_page: BTreeMap<usize, (usize, Vec<&PendingPatch>)> = BTreeMap::new();
+
+    for patch in patches {
+        if patch.len == 0 {
+            continue;
+        }
+        let start_page = align_down(patch.addr, ps);
+        let end_page = align_up(patch.addr.saturating_add(patch.len), ps);
+        let entry = by_start_page
+            .entry(start_page)
+            .or_insert_with(|| (end_page, Vec::new()));
+        if end_page > entry.0 {
+            entry.0 = end_page;
+        }
+        entry.1.push(patch);
+    }
+
+    // Merge overlapping page ranges (possible when a patch straddles a boundary).
+    let mut merged: Vec<(usize, usize, Vec<&PendingPatch>)> = Vec::new();
+    for (start, (end, list)) in by_start_page {
+        if let Some(last) = merged.last_mut()
+            && start < last.1
+        {
+            if end > last.1 {
+                last.1 = end;
+            }
+            last.2.extend(list);
+            continue;
+        }
+        merged.push((start, end, list));
+    }
+
+    for (start_page, end_page, group) in merged {
+        let range_len = end_page.saturating_sub(start_page);
+        os_patch_page_group(start_page, range_len, &group)?;
+    }
+
+    Ok(())
+}
+
+/// Writes `bytes` to `addr` using an atomic word store when possible (4-byte aarch64 `B`, or any
+/// patch fitting within a single naturally aligned 8-byte word).
+unsafe fn write_code_bytes(addr: usize, bytes: &[u8]) {
+    if bytes.len() == 4
+        && addr.is_multiple_of(4)
+        && let Ok(arr) = <[u8; 4]>::try_from(bytes)
+    {
+        let val = u32::from_ne_bytes(arr);
+        // SAFETY: caller made the page writable and `addr` is 4-byte aligned.
+        unsafe {
+            let atomic = &*(addr as *const std::sync::atomic::AtomicU32);
+            atomic.store(val, std::sync::atomic::Ordering::Release);
+        }
+        return;
+    }
+
+    let word_base = addr & !7;
+    let offset = addr - word_base;
+    if offset + bytes.len() <= 8 {
+        // SAFETY: caller made the page writable and `word_base` is 8-byte aligned within the same
+        // page.
+        unsafe {
+            let atomic = &*(word_base as *const std::sync::atomic::AtomicU64);
+            let mut word = atomic
+                .load(std::sync::atomic::Ordering::Acquire)
+                .to_ne_bytes();
+            if let Some(dst) = word.get_mut(offset..offset + bytes.len()) {
+                dst.copy_from_slice(bytes);
+            }
+            atomic.store(
+                u64::from_ne_bytes(word),
+                std::sync::atomic::Ordering::Release,
+            );
+        }
+        return;
+    }
+
+    // SAFETY: caller made `[addr, addr + bytes.len())` writable.
+    unsafe {
+        ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len());
+    }
+}
+
+/// Flushes the CPU instruction cache for `[addr, addr + len)`.
+pub(crate) fn flush_icache(addr: usize, len: usize) {
+    if len == 0 {
+        return;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        // Always call `sys_icache_invalidate` on macOS (both arm64 and x86_64/Rosetta 2).
+        // SAFETY: `sys_icache_invalidate` is a standard Darwin libSystem symbol.
+        unsafe {
+            darwin::sys_icache_invalidate(addr as *mut libc::c_void, len);
+        }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        // Flush data cache to Point of Unification, then invalidate instruction cache.
+        // Cache line step of 16 bytes is a conservative lower bound (CTR_EL0 minimum is 4 bytes,
+        // practical ARMv8 cores use 32-64 bytes; query CTR_EL0 for exact line sizes).
+        let (dcache_step, icache_step) = unsafe {
+            let ctr: u64;
+            std::arch::asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack, preserves_flags));
+            let dmin = ((ctr >> 16) & 0xf) as u32;
+            let imin = (ctr & 0xf) as u32;
+            (4usize << dmin, 4usize << imin)
+        };
+        let end = addr.saturating_add(len);
+
+        let mut p = align_down(addr, dcache_step);
+        while p < end {
+            unsafe {
+                std::arch::asm!("dc cvau, {}", in(reg) p, options(nostack, preserves_flags));
+            }
+            p = p.saturating_add(dcache_step);
+        }
+        unsafe {
+            std::arch::asm!("dsb ish", options(nostack, preserves_flags));
+        }
+
+        let mut p = align_down(addr, icache_step);
+        while p < end {
+            unsafe {
+                std::arch::asm!("ic ivau, {}", in(reg) p, options(nostack, preserves_flags));
+            }
+            p = p.saturating_add(icache_step);
+        }
+        unsafe {
+            std::arch::asm!("dsb ish", "isb", options(nostack, preserves_flags));
+        }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        let _ = (addr, len);
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Linux memory operations
+// ---------------------------------------------------------------------------
+
+#[cfg(target_os = "linux")]
+fn os_alloc_any(size: usize) -> Result<usize> {
+    // SAFETY: anonymous private RW mapping.
+    let ptr = unsafe {
+        libc::mmap(
+            ptr::null_mut(),
+            size,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    if ptr == libc::MAP_FAILED {
+        let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
+        return Err(Error::MemoryAllocFailed { code });
+    }
+    Ok(ptr as usize)
+}
+
+#[cfg(target_os = "linux")]
+fn os_alloc_near(target: usize, max_dist: usize, size: usize) -> Option<usize> {
+    let ps = page_size();
+    // Avoid mapping near address 0 (`mmap_min_addr`).
+    let min_addr = align_up(target.saturating_sub(max_dist).max(0x10000), ps);
+    let max_addr = align_down(target.saturating_add(max_dist), ps);
+    if min_addr.saturating_add(size) > max_addr {
+        return None;
+    }
+
+    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+    let mut regions: Vec<(usize, usize)> = Vec::new();
+    for line in maps.lines() {
+        let Some(range) = line.split_whitespace().next() else {
+            continue;
+        };
+        let Some((s, e)) = range.split_once('-') else {
+            continue;
+        };
+        let (Ok(start), Ok(end)) = (usize::from_str_radix(s, 16), usize::from_str_radix(e, 16))
+        else {
+            continue;
+        };
+        if end > min_addr && start < max_addr {
+            regions.push((start, end));
+        }
+    }
+    regions.sort_unstable_by_key(|r| r.0);
+
+    // Collect candidate free gaps within `[min_addr, max_addr]`, preferring ones closest to
+    // `target`.
+    let mut candidates: Vec<usize> = Vec::new();
+    let mut cursor = min_addr;
+    for (start, end) in regions {
+        if start > cursor {
+            let gap_start = align_up(cursor, ps);
+            let gap_end = align_down(start.min(max_addr), ps);
+            if gap_end.saturating_sub(gap_start) >= size {
+                // Pick the edge of the gap closest to `target`.
+                let pick = if gap_end <= target {
+                    gap_end.saturating_sub(size)
+                } else {
+                    gap_start
+                };
+                candidates.push(pick);
+            }
+        }
+        if end > cursor {
+            cursor = end;
+        }
+    }
+    if max_addr > cursor {
+        let gap_start = align_up(cursor, ps);
+        if max_addr.saturating_sub(gap_start) >= size {
+            candidates.push(gap_start);
+        }
+    }
+
+    candidates.sort_unstable_by_key(|&addr| addr.abs_diff(target));
+
+    for hint in candidates {
+        // SAFETY: hint-only anonymous RW mmap; we verify the returned address is in range.
+        let ptr = unsafe {
+            libc::mmap(
+                hint as *mut libc::c_void,
+                size,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            continue;
+        }
+        let addr = ptr as usize;
+        let end = addr.saturating_add(size);
+        if addr.abs_diff(target) <= max_dist && end.abs_diff(target) <= max_dist {
+            return Some(addr);
+        }
+        // SAFETY: `ptr` was just returned by `mmap`.
+        unsafe {
+            libc::munmap(ptr, size);
+        }
+    }
+
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn os_make_rx(addr: usize, size: usize) -> Result<()> {
+    // SAFETY: `addr` and `size` are page-aligned from `mmap`.
+    let rc = unsafe {
+        libc::mprotect(
+            addr as *mut libc::c_void,
+            size,
+            libc::PROT_READ | libc::PROT_EXEC,
+        )
+    };
+    if rc != 0 {
+        let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
+        return Err(Error::MemoryProtectFailed {
+            addr,
+            len: size,
+            code,
+        });
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn os_patch_page_group(start_page: usize, len: usize, group: &[&PendingPatch]) -> Result<()> {
+    // Prefer temporary RWX so concurrent threads executing other functions on the same code page
+    // don't fault; fall back to RW if the kernel/SELinux forbids RWX.
+    // SAFETY: `start_page` and `len` are page-aligned.
+    let mut rc = unsafe {
+        libc::mprotect(
+            start_page as *mut libc::c_void,
+            len,
+            libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+        )
+    };
+    if rc != 0 {
+        rc = unsafe {
+            libc::mprotect(
+                start_page as *mut libc::c_void,
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+            )
+        };
+    }
+    if rc != 0 {
+        let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
+        return Err(Error::MemoryProtectFailed {
+            addr: start_page,
+            len,
+            code,
+        });
+    }
+
+    for patch in group {
+        // SAFETY: `[start_page, start_page + len)` is now writable and covers every patch.
+        unsafe {
+            write_code_bytes(patch.addr, patch.as_slice());
+        }
+    }
+
+    // Restore RX.
+    // SAFETY: `start_page` and `len` are page-aligned.
+    let restore = unsafe {
+        libc::mprotect(
+            start_page as *mut libc::c_void,
+            len,
+            libc::PROT_READ | libc::PROT_EXEC,
+        )
+    };
+    if restore != 0 {
+        let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
+        return Err(Error::MemoryProtectFailed {
+            addr: start_page,
+            len,
+            code,
+        });
+    }
+
+    for patch in group {
+        flush_icache(patch.addr, patch.len);
+    }
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// macOS (Darwin) memory operations
+// ---------------------------------------------------------------------------
+
+#[cfg(target_os = "macos")]
+mod darwin {
+    use libc::c_void;
+
+    pub(super) const KERN_SUCCESS: i32 = 0;
+    pub(super) const VM_FLAGS_FIXED: i32 = 0x0000;
+    pub(super) const VM_FLAGS_ANYWHERE: i32 = 0x0001;
+    pub(super) const VM_FLAGS_OVERWRITE: i32 = 0x4000;
+    pub(super) const VM_PROT_READ: i32 = 0x01;
+    pub(super) const VM_PROT_WRITE: i32 = 0x02;
+    pub(super) const VM_PROT_EXECUTE: i32 = 0x04;
+    pub(super) const VM_PROT_COPY: i32 = 0x10;
+    pub(super) const VM_INHERIT_COPY: i32 = 1;
+    pub(super) const VM_REGION_BASIC_INFO_64: i32 = 9;
+    pub(super) const VM_REGION_BASIC_INFO_COUNT_64: u32 = 9;
+
+    unsafe extern "C" {
+        pub(super) static mach_task_self_: u32;
+        pub(super) fn mach_vm_allocate(
+            target: u32,
+            address: *mut u64,
+            size: u64,
+            flags: i32,
+        ) -> i32;
+        pub(super) fn mach_vm_deallocate(target: u32, address: u64, size: u64) -> i32;
+        pub(super) fn mach_vm_protect(
+            target: u32,
+            address: u64,
+            size: u64,
+            set_maximum: i32,
+            new_protection: i32,
+        ) -> i32;
+        pub(super) fn mach_vm_region(
+            target: u32,
+            address: *mut u64,
+            size: *mut u64,
+            flavor: i32,
+            info: *mut i32,
+            info_cnt: *mut u32,
+            object_name: *mut u32,
+        ) -> i32;
+        pub(super) fn mach_vm_remap(
+            target_task: u32,
+            target_address: *mut u64,
+            size: u64,
+            mask: u64,
+            flags: i32,
+            src_task: u32,
+            src_address: u64,
+            copy: i32,
+            cur_protection: *mut i32,
+            max_protection: *mut i32,
+            inheritance: i32,
+        ) -> i32;
+        pub(super) fn sys_icache_invalidate(start: *mut c_void, len: usize);
+    }
+
+    pub(super) fn task_self() -> u32 {
+        // SAFETY: `mach_task_self_` is initialized by libSystem before any constructor runs.
+        unsafe { mach_task_self_ }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn os_alloc_any(size: usize) -> Result<usize> {
+    let mut addr: u64 = 0;
+    // SAFETY: `mach_vm_allocate` with `VM_FLAGS_ANYWHERE` allocates fresh RW pages.
+    let kr = unsafe {
+        darwin::mach_vm_allocate(
+            darwin::task_self(),
+            &mut addr,
+            size as u64,
+            darwin::VM_FLAGS_ANYWHERE,
+        )
+    };
+    if kr != darwin::KERN_SUCCESS {
+        return Err(Error::MemoryAllocFailed { code: kr });
+    }
+    Ok(addr as usize)
+}
+
+#[cfg(target_os = "macos")]
+fn os_alloc_near(target: usize, max_dist: usize, size: usize) -> Option<usize> {
+    let ps = page_size();
+    let min_addr = align_up(target.saturating_sub(max_dist).max(0x1_0000_0000), ps);
+    let max_addr = align_down(target.saturating_add(max_dist), ps);
+    if min_addr.saturating_add(size) > max_addr {
+        return None;
+    }
+
+    let task = darwin::task_self();
+    let mut regions: Vec<(usize, usize)> = Vec::new();
+    let mut cursor: u64 = min_addr as u64;
+
+    while (cursor as usize) < max_addr {
+        let mut reg_addr = cursor;
+        let mut reg_size: u64 = 0;
+        let mut info = [0i32; 16];
+        let mut info_cnt = darwin::VM_REGION_BASIC_INFO_COUNT_64;
+        let mut obj_name: u32 = 0;
+        // SAFETY: `info` has 16 `i32`s (>= 9 required by `VM_REGION_BASIC_INFO_COUNT_64`).
+        let kr = unsafe {
+            darwin::mach_vm_region(
+                task,
+                &mut reg_addr,
+                &mut reg_size,
+                darwin::VM_REGION_BASIC_INFO_64,
+                info.as_mut_ptr(),
+                &mut info_cnt,
+                &mut obj_name,
+            )
+        };
+        if kr != darwin::KERN_SUCCESS {
+            break;
+        }
+        let start = reg_addr as usize;
+        let end = start.saturating_add(reg_size as usize);
+        if start >= max_addr {
+            break;
+        }
+        regions.push((start, end));
+        if end <= cursor as usize {
+            break;
+        }
+        cursor = end as u64;
+    }
+
+    let mut candidates: Vec<usize> = Vec::new();
+    let mut gap_cursor = min_addr;
+    for (start, end) in regions {
+        if start > gap_cursor {
+            let gap_start = align_up(gap_cursor, ps);
+            let gap_end = align_down(start.min(max_addr), ps);
+            if gap_end.saturating_sub(gap_start) >= size {
+                let pick = if gap_end <= target {
+                    gap_end.saturating_sub(size)
+                } else {
+                    gap_start
+                };
+                candidates.push(pick);
+            }
+        }
+        if end > gap_cursor {
+            gap_cursor = end;
+        }
+    }
+    if max_addr > gap_cursor {
+        let gap_start = align_up(gap_cursor, ps);
+        if max_addr.saturating_sub(gap_start) >= size {
+            candidates.push(gap_start);
+        }
+    }
+
+    candidates.sort_unstable_by_key(|&addr| addr.abs_diff(target));
+
+    for candidate in candidates {
+        let mut addr = candidate as u64;
+        // SAFETY: `VM_FLAGS_FIXED` without `VM_FLAGS_OVERWRITE` fails cleanly if occupied.
+        let kr = unsafe {
+            darwin::mach_vm_allocate(task, &mut addr, size as u64, darwin::VM_FLAGS_FIXED)
+        };
+        if kr == darwin::KERN_SUCCESS {
+            let allocated = addr as usize;
+            let end = allocated.saturating_add(size);
+            if allocated.abs_diff(target) <= max_dist && end.abs_diff(target) <= max_dist {
+                return Some(allocated);
+            }
+            unsafe {
+                darwin::mach_vm_deallocate(task, addr, size as u64);
+            }
+        }
+    }
+
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn os_make_rx(addr: usize, size: usize) -> Result<()> {
+    // SAFETY: `addr` and `size` are page-aligned from `mach_vm_allocate`.
+    let kr = unsafe {
+        darwin::mach_vm_protect(
+            darwin::task_self(),
+            addr as u64,
+            size as u64,
+            0,
+            darwin::VM_PROT_READ | darwin::VM_PROT_EXECUTE,
+        )
+    };
+    if kr != darwin::KERN_SUCCESS {
+        return Err(Error::MemoryProtectFailed {
+            addr,
+            len: size,
+            code: kr,
+        });
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn os_patch_page_group(start_page: usize, len: usize, group: &[&PendingPatch]) -> Result<()> {
+    let task = darwin::task_self();
+
+    // First try in-place COW via `VM_PROT_COPY` (standard way to patch dyld shared cache pages).
+    // SAFETY: `start_page` and `len` are page-aligned.
+    let kr = unsafe {
+        darwin::mach_vm_protect(
+            task,
+            start_page as u64,
+            len as u64,
+            0,
+            darwin::VM_PROT_READ | darwin::VM_PROT_WRITE | darwin::VM_PROT_COPY,
+        )
+    };
+
+    if kr == darwin::KERN_SUCCESS {
+        for patch in group {
+            // SAFETY: `[start_page, start_page + len)` is now a private writable copy.
+            unsafe {
+                write_code_bytes(patch.addr, patch.as_slice());
+            }
+        }
+
+        // Restore RX.
+        // SAFETY: `start_page` and `len` are page-aligned.
+        let restore_kr = unsafe {
+            darwin::mach_vm_protect(
+                task,
+                start_page as u64,
+                len as u64,
+                0,
+                darwin::VM_PROT_READ | darwin::VM_PROT_EXECUTE,
+            )
+        };
+        if restore_kr != darwin::KERN_SUCCESS {
+            return Err(Error::MemoryProtectFailed {
+                addr: start_page,
+                len,
+                code: restore_kr,
+            });
+        }
+
+        for patch in group {
+            flush_icache(patch.addr, patch.len);
+        }
+        return Ok(());
+    }
+
+    // Fallback (Frida's Darwin remap strategy): allocate a scratch copy, apply patches there,
+    // protect it RX, and atomically remap it over `start_page` with `VM_FLAGS_OVERWRITE`.
+    let mut temp_addr: u64 = 0;
+    let alloc_kr = unsafe {
+        darwin::mach_vm_allocate(task, &mut temp_addr, len as u64, darwin::VM_FLAGS_ANYWHERE)
+    };
+    if alloc_kr != darwin::KERN_SUCCESS {
+        return Err(Error::MemoryProtectFailed {
+            addr: start_page,
+            len,
+            code: kr,
+        });
+    }
+
+    // SAFETY: both `start_page` and `temp_addr` are valid readable/writable ranges of `len` bytes.
+    unsafe {
+        ptr::copy_nonoverlapping(start_page as *const u8, temp_addr as *mut u8, len);
+        for patch in group {
+            let rel = patch.addr.saturating_sub(start_page);
+            let dst = (temp_addr as usize).saturating_add(rel);
+            ptr::copy_nonoverlapping(patch.as_slice().as_ptr(), dst as *mut u8, patch.len);
+        }
+    }
+
+    let rx_kr = unsafe {
+        darwin::mach_vm_protect(
+            task,
+            temp_addr,
+            len as u64,
+            0,
+            darwin::VM_PROT_READ | darwin::VM_PROT_EXECUTE,
+        )
+    };
+    if rx_kr != darwin::KERN_SUCCESS {
+        unsafe {
+            darwin::mach_vm_deallocate(task, temp_addr, len as u64);
+        }
+        return Err(Error::MemoryProtectFailed {
+            addr: start_page,
+            len,
+            code: rx_kr,
+        });
+    }
+
+    let mut target_addr = start_page as u64;
+    let mut cur_prot: i32 = 0;
+    let mut max_prot: i32 = 0;
+    let remap_kr = unsafe {
+        darwin::mach_vm_remap(
+            task,
+            &mut target_addr,
+            len as u64,
+            0,
+            darwin::VM_FLAGS_FIXED | darwin::VM_FLAGS_OVERWRITE,
+            task,
+            temp_addr,
+            1, // copy
+            &mut cur_prot,
+            &mut max_prot,
+            darwin::VM_INHERIT_COPY,
+        )
+    };
+
+    unsafe {
+        darwin::mach_vm_deallocate(task, temp_addr, len as u64);
+    }
+
+    if remap_kr != darwin::KERN_SUCCESS {
+        return Err(Error::MemoryProtectFailed {
+            addr: start_page,
+            len,
+            code: remap_kr,
+        });
+    }
+
+    for patch in group {
+        flush_icache(patch.addr, patch.len);
+    }
+    Ok(())
+}

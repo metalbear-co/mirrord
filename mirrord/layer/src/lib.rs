@@ -604,7 +604,7 @@ fn sip_only_layer_start(
 ) {
     load_only_layer_start(&config);
 
-    let mut hook_manager = HookManager::default();
+    let mut hook_manager = HookManager::new(config.experimental.native_hooks.unwrap_or_default());
 
     unsafe {
         exec_utils::enable_macos_hooks(&mut hook_manager, patch_binaries, skip_patch_binaries)
@@ -643,7 +643,7 @@ fn enable_hooks(state: &LayerSetup) {
     let enabled_file_ops = state.fs_config().is_active();
     let enabled_remote_dns = state.remote_dns_enabled();
 
-    let mut hook_manager = HookManager::default();
+    let mut hook_manager = HookManager::new(state.experimental().native_hooks.unwrap_or_default());
 
     unsafe {
         replace!(&mut hook_manager, "close", close_detour, FnClose, FN_CLOSE);
@@ -1242,7 +1242,8 @@ pub(crate) unsafe extern "C" fn dlopen_detour(
     let handle = unsafe { FN_DLOPEN(raw_path, mode) };
     let _guard = DetourGuard::new();
 
-    let mut hook_manager = HookManager::default();
+    let mut hook_manager =
+        HookManager::new(setup().experimental().native_hooks.unwrap_or_default());
     let path_str = unsafe {
         std::ffi::CStr::from_ptr(raw_path)
             .to_string_lossy()

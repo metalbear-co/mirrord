@@ -3682,6 +3682,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "iced-x86"
+version = "1.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c23ad4d19dca41180e835ef6fbd2c1ee655777eca086ad80dd517e0513322879"
+dependencies = [
+ "lazy_static",
+]
+
+[[package]]
 name = "icu_collections"
 version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5340,6 +5349,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mirrord-hook"
+version = "3.296.0"
+dependencies = [
+ "iced-x86",
+ "libc",
+ "object 0.36.7",
+ "thiserror 2.0.20",
+ "tracing",
+]
+
+[[package]]
 name = "mirrord-intproxy"
 version = "3.296.0"
 dependencies = [
@@ -5502,6 +5522,7 @@ dependencies = [
  "frida-gum",
  "frida-gum-sys",
  "libc",
+ "mirrord-hook",
  "mirrord-layer-lib",
  "tracing",
 ]
@@ -5534,6 +5555,7 @@ dependencies = [
  "mirrord-config",
  "mirrord-console",
  "mirrord-debug-hold",
+ "mirrord-hook",
  "mirrord-intproxy-protocol",
  "mirrord-layer-macro",
  "mirrord-progress",
