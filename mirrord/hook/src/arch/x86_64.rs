@@ -1,8 +1,7 @@
 use std::ptr;
 
 use iced_x86::{
-    BlockEncoder, BlockEncoderOptions, Code, Decoder, DecoderOptions, FlowControl, Instruction,
-    InstructionBlock,
+    BlockEncoder, BlockEncoderOptions, Code, Decoder, DecoderOptions, Instruction, InstructionBlock,
 };
 
 use crate::{
@@ -185,16 +184,10 @@ fn build_original_trampoline(
             });
         }
         stolen_len = stolen_len.saturating_add(insn.len());
-        let flow = insn.flow_control();
+        let code = insn.code();
         stolen.push(insn);
 
-        if matches!(
-            flow,
-            FlowControl::Return
-                | FlowControl::UnconditionalBranch
-                | FlowControl::IndirectBranch
-                | FlowControl::Exception
-        ) {
+        if is_terminator(code) {
             terminated = true;
             break;
         }
@@ -258,6 +251,20 @@ fn build_original_trampoline(
     }
 
     Ok(tramp_addr)
+}
+
+fn is_terminator(code: Code) -> bool {
+    matches!(
+        code,
+        Code::Retnq
+            | Code::Retnq_imm16
+            | Code::Jmp_rel8_64
+            | Code::Jmp_rel32_64
+            | Code::Jmp_rm64
+            | Code::Ud0
+            | Code::Ud2
+            | Code::Int3
+    )
 }
 
 fn is_padding(bytes: &[u8]) -> bool {
