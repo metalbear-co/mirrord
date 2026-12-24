@@ -78,9 +78,10 @@ pub fn read_object_attributes_name(object_attributes: POBJECT_ATTRIBUTES) -> Str
         let name_ustr = (*object_attributes).ObjectName;
 
         let buf = (*name_ustr).Buffer;
-        let len = (*name_ustr).Length;
+        // `Length` counts bytes, and no NUL has to follow them.
+        let len = usize::from((*name_ustr).Length) / size_of::<u16>();
 
-        let name = &*std::ptr::slice_from_raw_parts(buf, len as _);
+        let name = &*std::ptr::slice_from_raw_parts(buf, len);
         u16_buffer_to_string(name)
     }
 }
@@ -265,5 +266,30 @@ pub fn is_nt_path_disk_path<T: AsRef<str>>(path: T) -> bool {
 
         let prefix = DEVICE_HARDDISK.to_owned().to_lowercase();
         path.starts_with(&prefix)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use winapi::shared::ntdef::{OBJECT_ATTRIBUTES, UNICODE_STRING};
+
+    use super::*;
+
+    /// The name ends after `Length` bytes, whatever follows it in memory.
+    #[test]
+    fn object_name_ends_at_its_length() {
+        let name = r"\??\C:\app\file";
+        let mut wide = format!("{name}.not-the-name").encode_utf16().collect::<Vec<_>>();
+        let bytes = u16::try_from(name.len() * size_of::<u16>()).expect("the test path is short");
+        let mut object_name = UNICODE_STRING {
+            Length: bytes,
+            MaximumLength: bytes,
+            Buffer: wide.as_mut_ptr(),
+        };
+        // SAFETY: all-zero is a valid `OBJECT_ATTRIBUTES`: no root directory and null pointers.
+        let mut attributes: OBJECT_ATTRIBUTES = unsafe { std::mem::zeroed() };
+        attributes.ObjectName = &mut object_name;
+
+        assert_eq!(read_object_attributes_name(&mut attributes), name);
     }
 }

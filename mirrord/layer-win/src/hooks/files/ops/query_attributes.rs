@@ -15,7 +15,13 @@
 //! - The agent sends no usable timestamps, so every remote file has the time of the first query.
 //!   It stays the same so that a program polling for changes doesn't see one on every query.
 
-use std::{path::PathBuf, sync::LazyLock};
+use std::{
+    path::PathBuf,
+    sync::{
+        LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use mirrord_layer_lib::proxy_connection::make_proxy_request_with_response;
 use mirrord_protocol::file::{MetadataInternal, XstatRequest};
@@ -43,6 +49,10 @@ const DIRECTORY: u32 = 0o040000;
 /// The timestamp of every remote file.
 static FILE_TIME: LazyLock<i64> = LazyLock::new(|| WindowsTime::current().as_file_time_i64());
 
+/// Set while remote queries get no answer from the proxy at all, so that each period of failures is
+/// one warning rather than one per query.
+static REMOTE_QUERY_UNREACHABLE: AtomicBool = AtomicBool::new(false);
+
 /// Who answers a query.
 enum Answer {
     Original,
@@ -62,6 +72,12 @@ fn query(object_attributes: POBJECT_ATTRIBUTES) -> Answer {
         fd: None,
         follow_symlink: true,
     });
+
+    // Any answer means the request went through, and ends a period of failures to get one.
+    if response.is_ok() && REMOTE_QUERY_UNREACHABLE.swap(false, Ordering::Relaxed) {
+        tracing::info!("query_attributes: remote queries get an answer from the proxy again");
+    }
+
     match response {
         Ok(Ok(response)) if response.metadata.mode & FILE_TYPE_MASK != DIRECTORY => {
             Answer::Remote(response.metadata)
@@ -72,12 +88,24 @@ fn query(object_attributes: POBJECT_ATTRIBUTES) -> Answer {
             tracing::debug!(?error, unix_path, "query_attributes: remote stat failed");
             Answer::Original
         }
+        // No answer at all: the connection or the protocol failed, and the program is about to be
+        // told about this machine's file instead of the remote one.
         Err(error) => {
-            tracing::debug!(
-                ?error,
-                unix_path,
-                "query_attributes: no answer from the proxy"
-            );
+            if REMOTE_QUERY_UNREACHABLE.swap(true, Ordering::Relaxed) {
+                tracing::debug!(
+                    ?error,
+                    unix_path,
+                    "query_attributes: no answer from the proxy"
+                );
+            } else {
+                tracing::warn!(
+                    ?error,
+                    unix_path,
+                    "query_attributes: a remote query got no answer from the proxy, so it checks \
+                     the local file. Later failures like it are logged at debug until one gets \
+                     through"
+                );
+            }
             Answer::Original
         }
     }
@@ -91,6 +119,7 @@ pub(in crate::hooks::files) unsafe fn basic(
     unsafe {
         match query(object_attributes) {
             Answer::Original => {
+                // `apply_hook!` stores the original before the hook is enabled.
                 let original = NT_QUERY_ATTRIBUTES_FILE_ORIGINAL.get().unwrap();
                 original(object_attributes, file_information)
             }
@@ -118,6 +147,7 @@ pub(in crate::hooks::files) unsafe fn full(
     unsafe {
         match query(object_attributes) {
             Answer::Original => {
+                // `apply_hook!` stores the original before the hook is enabled.
                 let original = NT_QUERY_FULL_ATTRIBUTES_FILE_ORIGINAL.get().unwrap();
                 original(object_attributes, file_information)
             }

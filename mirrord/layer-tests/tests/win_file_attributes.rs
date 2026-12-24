@@ -24,11 +24,19 @@ async fn win_file_attributes() {
         ..Default::default()
     };
 
+    let local_dir = tempfile::tempdir().unwrap();
+    let local_file = local_dir.path().join("mirrord-local-file");
+    std::fs::write(&local_file, b"local").unwrap();
+
     let (mut test_process, mut intproxy) = Application::PythonWinFileAttributes
         .start_process(
             vec![
                 ("MIRRORD_FILE_MODE", "localwithoverrides"),
-                ("MIRRORD_FILE_READ_ONLY_PATTERN", "^/app/"),
+                (
+                    "MIRRORD_FILE_READ_ONLY_PATTERN",
+                    "^/app/;/mirrord-local-file$",
+                ),
+                ("LOCAL_FILE", local_file.to_str().unwrap()),
             ],
             None,
         )
@@ -41,19 +49,25 @@ async fn win_file_attributes() {
             .await;
     }
 
-    assert_eq!(
-        intproxy.recv().await,
-        ClientMessage::FileRequest(FileRequest::Xstat(XstatRequest {
-            path: Some(PathBuf::from("/app/missing")),
+    // One query for a file that this machine doesn't have either, and two for one that it has.
+    for expected in ["missing", "mirrord-local-file", "mirrord-local-file"] {
+        let message = intproxy.recv().await;
+        let ClientMessage::FileRequest(FileRequest::Xstat(XstatRequest {
+            path: Some(path),
             fd: None,
             follow_symlink: true,
-        }))
-    );
-    intproxy
-        .send(DaemonMessage::File(FileResponse::Xstat(Err(
-            ResponseError::NotFound(0),
-        ))))
-        .await;
+        })) = &message
+        else {
+            panic!("expected a stat of {expected}, got {message:?}");
+        };
+        assert!(path.ends_with(expected), "{path:?} is not {expected}");
+
+        intproxy
+            .send(DaemonMessage::File(FileResponse::Xstat(Err(
+                ResponseError::NotFound(0),
+            ))))
+            .await;
+    }
 
     intproxy
         .expect_xstat_with_metadata(

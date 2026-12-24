@@ -3,6 +3,7 @@ Check files on Windows the way `java.io.File` does, without opening them.
 """
 
 import ctypes
+import os
 from ctypes import wintypes
 
 FILE_ATTRIBUTE_NORMAL = 0x80
@@ -42,6 +43,12 @@ def main():
 
     # Neither the remote nor this machine has the file.
     assert kernel32.GetFileAttributesW("/app/missing") == INVALID_FILE_ATTRIBUTES
+
+    # The remote doesn't have this file, but this machine does.
+    local_file = os.environ["LOCAL_FILE"]
+    assert kernel32.GetFileAttributesW(local_file) != INVALID_FILE_ATTRIBUTES
+    assert kernel32.GetFileAttributesExW(local_file, GET_FILE_EX_INFO_STANDARD, ctypes.byref(data))
+    assert (data.size_high, data.size_low) == (0, len(b"local"))
 
     # A remote directory is not reported, and this machine doesn't have it.
     assert kernel32.GetFileAttributesW("/app/dir") == INVALID_FILE_ATTRIBUTES
