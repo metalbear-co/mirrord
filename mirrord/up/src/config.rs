@@ -1108,8 +1108,8 @@ impl ServiceConfig {
         let autoscale_origin = self.autoscale_origin(base.feature.preview.autoscale);
         let mut cfg = self.unpatched_config(base, mode, &key, kube_context.clone());
 
-        // `PreviewIncomingConfig` writes a preview's default filter, and only when none is set
-        // here, so up's own default must not get in the way.
+        // A preview gets its default filter when it starts, since that depends on the operator,
+        // and only when none is set here, so up's own default must not get in the way.
         if preview && self.http_filter.is_filter_set().not() {
             cfg.feature.network.incoming.http_filter = HttpFilterConfig::default();
         }

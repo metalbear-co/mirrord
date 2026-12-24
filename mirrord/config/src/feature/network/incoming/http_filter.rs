@@ -208,7 +208,8 @@ pub struct HttpFilterConfig {
     pub ports: Option<VecOrSingle<u16>>,
 }
 
-/// The default `header_filter` of `mirrord preview` and `mirrord up`: selects the requests whose
+/// The default `header_filter` of `mirrord up`, and with a leading `^` of `mirrord preview` when
+/// the operator is new enough to pause such a preview: selects the requests whose
 /// `baggage` header has the entry `mirrord-session=<key>`, among any other entries.
 ///
 /// The entry has to match as a whole. Teams derive keys from pull request numbers and branch
