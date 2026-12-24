@@ -242,28 +242,6 @@ TESTS = {
         "configs": ["fs.json"],
         "target_compatible_with": UNIX_ONLY,
     },
-    "native_hooks": {
-        "apps": [
-            "dns-resolve",
-            "fileops/rust",
-            "fork",
-            "outgoing",
-            "read-go",
-        ],
-        "data": select({
-            "@platforms//os:linux": [
-                "//mirrord/layer-tests/apps/dlopen-cgo",
-                "//mirrord/layer-tests/apps/node-stat",
-                "//mirrord/layer-tests/apps/posix-spawn-shared-sockets",
-            ],
-            "@platforms//os:macos": [
-                "//mirrord/layer-tests/apps/dns-sd",
-                "//mirrord/layer-tests/apps/nothing",
-            ],
-            "//conditions:default": [],
-        }),
-        "target_compatible_with": UNIX_ONLY,
-    },
     "node_copyfile": {
         "apps": ["node-copyfile"],
         "target_compatible_with": UNIX_ONLY,

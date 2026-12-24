@@ -20,6 +20,7 @@ members = [
     "mirrord/config/derive",
     "mirrord/console",
     "mirrord/debug-hold",
+    "mirrord/hook",
     "mirrord/intproxy",
     "mirrord/intproxy/protocol",
     "mirrord/jaq",
