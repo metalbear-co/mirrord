@@ -8,23 +8,20 @@
 
 mod arch;
 mod error;
-mod manager;
 mod memory;
 mod os;
 
-use std::{
-    collections::HashSet,
-    ffi::c_void,
-    sync::{LazyLock, Mutex},
-};
+use std::{collections::HashSet, ffi::c_void};
+
+use tracing::trace;
 
 pub use crate::{
     error::{Error, Result},
-    manager::HookManager,
     os::{Module, Process},
 };
 
-/// Context passed to a probe callback installed via [`Interceptor::attach_probe`].
+/// Context passed to a probe callback installed via [`HookManager::attach_probe`] or
+/// [`HookManager::probe_export_or_any`].
 ///
 /// Allows reading and replacing the first six integer/pointer arguments passed to the probed
 /// function before the original function executes.
@@ -70,16 +67,36 @@ pub(crate) unsafe extern "C" fn invoke_probe(
     callback(&ctx, user_data as *mut c_void);
 }
 
-struct InterceptorState {
-    hooked_targets: HashSet<usize>,
+/// RAII inline hook manager owning a process module snapshot and a hooking batch.
+///
+/// All state lives directly on the manager (no global singleton or mutex), so there are no global
+/// locks that could stall across `fork()`. Trampolines stay writable while hooks are staged, and
+/// [`Self::commit`] (invoked automatically on [`Drop`]) seals all executable trampoline slabs as
+/// `RX` before applying the staged code patches grouped by page.
+///
+/// Installed hooks are permanent for the lifetime of the process and carry no per-thread
+/// invocation state, making them safe across `vfork` / `posix_spawn` and `fork`.
+pub struct HookManager {
+    process: Process,
     allocator: memory::CodeAllocator,
     pending_patches: Vec<memory::PendingPatch>,
+    hooked_targets: HashSet<usize>,
 }
 
-impl InterceptorState {
-    fn commit(&mut self) -> Result<()> {
-        // First seal all newly allocated trampoline/relay pages as RX + flush their icache so no
-        // target patch can ever jump into a non-executable page.
+impl HookManager {
+    /// Creates a new [`HookManager`] and snapshots the currently loaded modules.
+    pub fn new() -> Self {
+        Self {
+            process: Process::current(),
+            allocator: memory::CodeAllocator::new(),
+            pending_patches: Vec::new(),
+            hooked_targets: HashSet::new(),
+        }
+    }
+
+    /// Seals newly allocated trampoline pages as `RX` (flushing icache) and applies all staged
+    /// inline code patches grouped by page.
+    pub fn commit(&mut self) -> Result<()> {
         self.allocator.seal_all()?;
         if !self.pending_patches.is_empty() {
             let patches = std::mem::take(&mut self.pending_patches);
@@ -87,79 +104,22 @@ impl InterceptorState {
         }
         Ok(())
     }
-}
-
-static STATE: LazyLock<Mutex<InterceptorState>> = LazyLock::new(|| {
-    Mutex::new(InterceptorState {
-        hooked_targets: HashSet::new(),
-        allocator: memory::CodeAllocator::new(),
-        pending_patches: Vec::new(),
-    })
-});
-
-/// Inline function hook installer.
-///
-/// Mirrors the subset of Frida's `Interceptor` API used by `mirrord-layer-core`:
-/// - [`Self::begin_transaction`] / [`Self::end_transaction`]
-/// - [`Self::replace`] (full replacement returning a callable original trampoline)
-/// - [`Self::replace_fast`] (entry-only redirect without requiring an original trampoline)
-/// - [`Self::attach_probe`] (stateless pre-entry callback that may inspect/mutate arguments)
-///
-/// Hooks are permanent for the lifetime of the process and carry no per-thread invocation state,
-/// making them safe across `vfork` / `posix_spawn` and `fork`.
-pub struct Interceptor {
-    in_transaction: bool,
-}
-
-impl Interceptor {
-    /// Obtains an [`Interceptor`] handle backed by the process-global hook registry.
-    pub fn obtain() -> Self {
-        Self {
-            in_transaction: false,
-        }
-    }
-
-    /// Starts a hooking transaction.
-    ///
-    /// Code patches are staged and trampoline pages stay writable until [`Self::end_transaction`],
-    /// which seals trampolines as `RX` first and then applies all staged patches grouped by page.
-    pub fn begin_transaction(&mut self) {
-        self.in_transaction = true;
-    }
-
-    /// Ends a hooking transaction, finalizing trampolines and applying all staged patches.
-    pub fn end_transaction(&mut self) {
-        if !self.in_transaction {
-            return;
-        }
-        self.in_transaction = false;
-        let Ok(mut state) = STATE.lock() else {
-            return;
-        };
-        if let Err(err) = state.commit() {
-            tracing::warn!(?err, "failed to commit native hook transaction");
-        }
-    }
 
     /// Replaces `target` with `replacement`, returning a callable pointer to the original function
     /// trampoline.
     ///
-    /// Fails with [`Error::AlreadyReplaced`] if `target` (or the resolved thunk destination) was
-    /// already hooked.
+    /// Fails with [`Error::AlreadyReplaced`] if `target` (or its resolved thunk destination) was
+    /// already staged in this manager.
     pub fn replace(
         &mut self,
         target: *mut c_void,
         replacement: *mut c_void,
     ) -> Result<*mut c_void> {
-        let mut state = STATE.lock().map_err(|_| Error::LockPoisoned)?;
-        let res = self.stage_replace(&mut state, target as usize, replacement as usize, true)?;
-        if !self.in_transaction {
-            state.commit()?;
-        }
-        Ok(res as *mut c_void)
+        self.stage_replace(target as usize, replacement as usize, true)
+            .map(|ptr| ptr as *mut c_void)
     }
 
-    /// Replaces `target` with `replacement` without requiring a callable original trampoline.
+    /// Replaces `target` with `replacement` without building an original trampoline.
     ///
     /// Used for Go runtime syscall hooks where the original function is never called.
     pub fn replace_fast(
@@ -167,19 +127,11 @@ impl Interceptor {
         target: *mut c_void,
         replacement: *mut c_void,
     ) -> Result<*mut c_void> {
-        let mut state = STATE.lock().map_err(|_| Error::LockPoisoned)?;
-        let res = self.stage_replace(&mut state, target as usize, replacement as usize, false)?;
-        if !self.in_transaction {
-            state.commit()?;
-        }
-        Ok(res as *mut c_void)
+        self.stage_replace(target as usize, replacement as usize, false)
+            .map(|ptr| ptr as *mut c_void)
     }
 
     /// Attaches a stateless pre-entry probe to `target`.
-    ///
-    /// `on_hit` runs before `target` with access to its integer/pointer arguments and then
-    /// transfers control directly to the original function trampoline without keeping any
-    /// per-thread state.
     pub fn attach_probe(&mut self, target: *mut c_void, on_hit: fn(&ProbeContext)) -> Result<()> {
         fn plain(ctx: &ProbeContext, data: *mut c_void) {
             // SAFETY: `data` was produced by casting a `fn(&ProbeContext)` pointer.
@@ -196,37 +148,192 @@ impl Interceptor {
         on_hit: fn(&ProbeContext, *mut c_void),
         user_data: *mut c_void,
     ) -> Result<()> {
-        let mut state = STATE.lock().map_err(|_| Error::LockPoisoned)?;
         let target_addr = target as usize;
         if target_addr == 0 {
             return Err(Error::NullTarget);
         }
 
         let resolved = arch::resolve_target(target_addr);
-        if state.hooked_targets.contains(&resolved) || state.hooked_targets.contains(&target_addr) {
+        if self.hooked_targets.contains(&resolved) || self.hooked_targets.contains(&target_addr) {
             return Err(Error::AlreadyReplaced(resolved));
         }
 
-        let patch =
-            arch::prepare_probe(&mut state.allocator, resolved, on_hit, user_data as usize)?;
-        if state.hooked_targets.contains(&patch.addr) {
+        let patch = arch::prepare_probe(&mut self.allocator, resolved, on_hit, user_data as usize)?;
+        if self.hooked_targets.contains(&patch.addr) {
             return Err(Error::AlreadyReplaced(patch.addr));
         }
         let patch_addr = patch.addr;
-        state.pending_patches.push(patch);
-        state.hooked_targets.insert(target_addr);
-        state.hooked_targets.insert(resolved);
-        state.hooked_targets.insert(patch_addr);
-
-        if !self.in_transaction {
-            state.commit()?;
-        }
+        self.pending_patches.push(patch);
+        self.hooked_targets.insert(target_addr);
+        self.hooked_targets.insert(resolved);
+        self.hooked_targets.insert(patch_addr);
         Ok(())
     }
 
+    /// Hooks the first exported `symbol` in a loaded library whose name starts with `filter`
+    /// (defaulting to `"lib"`) that succeeds.
+    pub fn hook_any_lib_export(
+        &mut self,
+        symbol: &str,
+        detour: *mut c_void,
+        filter: Option<&str>,
+    ) -> Result<*mut c_void> {
+        let prefix = filter.unwrap_or("lib");
+        let candidates: Vec<(String, *mut c_void)> = self
+            .process
+            .modules()
+            .iter()
+            .filter(|m| m.name().starts_with(prefix))
+            .filter_map(|m| {
+                m.find_export_by_name(symbol)
+                    .map(|ptr| (m.name().to_owned(), ptr))
+            })
+            .collect();
+
+        for (module_name, function) in candidates {
+            trace!("found {symbol:?} in {module_name:?}, hooking (native)");
+            match self.replace(function, detour) {
+                Ok(original) => return Ok(original),
+                Err(err) => {
+                    trace!("native hook {symbol:?} in {module_name:?} failed: {err:?}");
+                }
+            }
+        }
+        Err(Error::NoExportName(symbol.to_owned()))
+    }
+
+    /// Hooks an exported `symbol`, trying the default global export first and falling back to
+    /// [`Self::hook_any_lib_export`] if lookup or patching fails.
+    pub fn hook_export_or_any(&mut self, symbol: &str, detour: *mut c_void) -> Result<*mut c_void> {
+        match Module::find_global_export_by_name(symbol) {
+            Some(func) => self
+                .replace(func, detour)
+                .or_else(|_| self.hook_any_lib_export(symbol, detour, None)),
+            None => self.hook_any_lib_export(symbol, detour, None),
+        }
+    }
+
+    /// Attaches a stateless pre-entry probe to the exported `symbol`, trying the global export
+    /// first and falling back to `lib*` modules.
+    pub fn probe_export_or_any(&mut self, symbol: &str, on_hit: fn(&ProbeContext)) -> Result<()> {
+        fn plain(ctx: &ProbeContext, data: *mut c_void) {
+            // SAFETY: `data` was produced by casting a `fn(&ProbeContext)` pointer.
+            let cb: fn(&ProbeContext) = unsafe { std::mem::transmute(data) };
+            cb(ctx);
+        }
+        self.probe_export_or_any_with_data(symbol, plain, on_hit as *mut c_void)
+    }
+
+    /// Same as [`Self::probe_export_or_any`], forwarding an opaque `user_data` pointer to
+    /// `on_hit` on every hit.
+    pub fn probe_export_or_any_with_data(
+        &mut self,
+        symbol: &str,
+        on_hit: fn(&ProbeContext, *mut c_void),
+        user_data: *mut c_void,
+    ) -> Result<()> {
+        if let Some(function) = Module::find_global_export_by_name(symbol)
+            && self
+                .attach_probe_with_data(function, on_hit, user_data)
+                .is_ok()
+        {
+            trace!("probed {symbol:?} (native)");
+            return Ok(());
+        }
+
+        let candidates: Vec<(String, *mut c_void)> = self
+            .process
+            .modules()
+            .iter()
+            .filter(|m| m.name().starts_with("lib"))
+            .filter_map(|m| {
+                m.find_export_by_name(symbol)
+                    .map(|ptr| (m.name().to_owned(), ptr))
+            })
+            .collect();
+
+        for (module_name, function) in candidates {
+            trace!("found {symbol:?} in {module_name:?}, probing (native)");
+            match self.attach_probe_with_data(function, on_hit, user_data) {
+                Ok(()) => {
+                    trace!("probed {symbol:?} (native)");
+                    return Ok(());
+                }
+                Err(err) => {
+                    trace!("native probe {symbol:?} in {module_name:?} failed: {err:?}");
+                }
+            }
+        }
+        Err(Error::NoExportName(symbol.to_owned()))
+    }
+
+    /// Hooks a symbol (including non-exported ELF `.symtab` symbols) in the main executable using
+    /// `replace_fast` (no original trampoline).
+    #[cfg(target_os = "linux")]
+    pub fn hook_symbol_main_module(
+        &mut self,
+        symbol: &str,
+        detour: *mut c_void,
+    ) -> Result<*mut c_void> {
+        let function = self
+            .process
+            .main_module()
+            .and_then(|m| m.find_symbol_by_name(symbol))
+            .ok_or_else(|| Error::NoSymbolName(symbol.to_owned()))?;
+
+        self.replace_fast(function, detour)
+    }
+
+    /// Resolves a symbol (including non-exported ELF `.symtab` symbols) in the main executable.
+    #[cfg(target_os = "linux")]
+    pub fn resolve_symbol_main_module(&self, symbol: &str) -> Option<*mut c_void> {
+        self.process
+            .main_module()
+            .and_then(|m| m.find_symbol_by_name(symbol))
+    }
+
+    /// Resolves a symbol (including non-exported ELF `.symtab` symbols) in the named module.
+    #[cfg(target_os = "linux")]
+    pub fn resolve_symbol_in_module(&self, module_name: &str, symbol: &str) -> Option<*mut c_void> {
+        let Some(module) = self
+            .process
+            .modules()
+            .iter()
+            .find(|m| m.name() == module_name)
+        else {
+            trace!(module_name, "Module not found");
+            return None;
+        };
+        module.find_symbol_by_name(symbol)
+    }
+
+    /// Hooks a symbol (including non-exported ELF `.symtab` symbols) in the named module using
+    /// `replace_fast` (no original trampoline).
+    #[cfg(target_os = "linux")]
+    pub fn hook_symbol_in_module(
+        &mut self,
+        module_name: &str,
+        symbol: &str,
+        detour: *mut c_void,
+    ) -> Result<*mut c_void> {
+        let Some(module) = self
+            .process
+            .modules()
+            .iter()
+            .find(|m| m.name() == module_name)
+        else {
+            return Err(Error::NoModuleName(module_name.to_owned()));
+        };
+
+        let function = module
+            .find_symbol_by_name(symbol)
+            .ok_or_else(|| Error::NoSymbolName(symbol.to_owned()))?;
+
+        self.replace_fast(function, detour)
+    }
+
     fn stage_replace(
-        &self,
-        state: &mut InterceptorState,
+        &mut self,
         target_addr: usize,
         replacement_addr: usize,
         build_trampoline: bool,
@@ -236,30 +343,38 @@ impl Interceptor {
         }
 
         let resolved = arch::resolve_target(target_addr);
-        if state.hooked_targets.contains(&resolved) || state.hooked_targets.contains(&target_addr) {
+        if self.hooked_targets.contains(&resolved) || self.hooked_targets.contains(&target_addr) {
             return Err(Error::AlreadyReplaced(resolved));
         }
 
         let (original, patch) = arch::prepare_replace(
-            &mut state.allocator,
+            &mut self.allocator,
             resolved,
             replacement_addr,
             build_trampoline,
         )?;
-        if state.hooked_targets.contains(&patch.addr) {
+        if self.hooked_targets.contains(&patch.addr) {
             return Err(Error::AlreadyReplaced(patch.addr));
         }
         let patch_addr = patch.addr;
-        state.pending_patches.push(patch);
-        state.hooked_targets.insert(target_addr);
-        state.hooked_targets.insert(resolved);
-        state.hooked_targets.insert(patch_addr);
+        self.pending_patches.push(patch);
+        self.hooked_targets.insert(target_addr);
+        self.hooked_targets.insert(resolved);
+        self.hooked_targets.insert(patch_addr);
         Ok(original)
     }
 }
 
-impl Drop for Interceptor {
+impl Default for HookManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for HookManager {
     fn drop(&mut self) {
-        self.end_transaction();
+        if let Err(err) = self.commit() {
+            tracing::warn!(?err, "failed to commit native hook batch");
+        }
     }
 }

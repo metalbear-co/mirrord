@@ -38,7 +38,4 @@ pub enum Error {
     #[cfg(target_os = "linux")]
     #[error("failed to find module for name `{0}`")]
     NoModuleName(String),
-
-    #[error("internal hook registry mutex poisoned")]
-    LockPoisoned,
 }
