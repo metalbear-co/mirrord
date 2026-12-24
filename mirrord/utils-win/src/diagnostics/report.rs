@@ -17,7 +17,8 @@
 //! Every reportable incident in a session is written to disk; nothing is coalesced away. The one
 //! file to attach is a single per-session archive, `mirrord-crash-session_<stamp>.zip`, rebuilt as
 //! each incident lands and finalized when the session ends. It bundles every incident's report,
-//! record, module list, and minidump, plus the session's layer logs (deduplicated). The minidumps
+//! record, module list, and minidump, plus the session's logs (deduplicated): the layers', the
+//! CLI's and the internal proxy's. The minidumps
 //! live only there — their loose files are removed once the session is over.
 //!
 //! The report text and the console output are always written, so a dismissed dialog loses nothing.
@@ -135,12 +136,12 @@ pub struct ProcessNode {
     pub exit_code: Option<u32>,
 }
 
-/// A registered layer log, held open from the moment the monitor accepted it.
+/// A session's log file, held open from the moment the monitor took it.
 ///
-/// The monitor opens the file by its name inside the session directory, refusing links, and the
-/// session archive reads this same open file. Reopening it by name would read whatever the name
-/// leads to by then: a process that can write inside the session directory could have replaced
-/// the file with a link to somewhere else.
+/// A layer's log is registered by its process. The monitor opens it by its name inside the
+/// session directory, refusing links, and the session archive reads this same open file.
+/// Reopening it by name would read whatever the name leads to by then: a process that can write
+/// inside the session directory could have replaced the file with a link to somewhere else.
 #[derive(Debug, Clone)]
 pub struct SessionLog {
     /// The file's name, which names its entry in the archive.
@@ -148,13 +149,40 @@ pub struct SessionLog {
     /// The file itself. Opened for reading, sharing read, write and delete, so the process that
     /// writes it and the session's cleanup are not held up by it.
     pub file: Arc<File>,
+    /// Where the session's part of the file starts: `0` for a file the session made, or the
+    /// length it had before the session for a file every run appends to, such as a fixed
+    /// `internal_proxy.log_destination`.
+    pub start: u64,
+    /// Which of the session's processes wrote it.
+    pub writer: LogWriter,
+}
+
+/// Which of a session's processes wrote a [`SessionLog`]. Each kind has its own folder in the
+/// session archive.
+#[derive(Debug, Clone, Copy)]
+pub enum LogWriter {
+    /// A layer, in one of the session's processes.
+    Layer,
+    /// mirrord itself: the CLI, whose crash monitor writes to the same file, or the internal
+    /// proxy.
+    Mirrord,
+}
+
+impl LogWriter {
+    /// The folder in the session archive that holds this kind of log.
+    fn archive_folder(self) -> &'static str {
+        match self {
+            LogWriter::Layer => "layer-logs",
+            LogWriter::Mirrord => "mirrord-logs",
+        }
+    }
 }
 
 impl SessionLog {
-    /// Everything the file holds, read from its start.
+    /// Everything the session wrote to the file, read from [`SessionLog::start`].
     pub fn contents(&self) -> io::Result<Vec<u8>> {
         let mut file = &*self.file;
-        file.seek(SeekFrom::Start(0))?;
+        file.seek(SeekFrom::Start(self.start))?;
         let mut contents = Vec::new();
         file.read_to_end(&mut contents)?;
         Ok(contents)
@@ -607,9 +635,9 @@ fn report_text(report: &CrashReport) -> String {
     let _ = writeln!(
         out,
         "The crash report .zip (and the memory dumps inside it) can contain sensitive information: \
-         layer logs, environment values, tokens, request and response bodies, file paths, and host \
-         names. Please share the full .zip only with a MetalBear employee. This short report, \
-         however, is fine to include in public.",
+         mirrord's logs, command lines, environment values, tokens, request and response bodies, \
+         file paths, and host names. Please share the full .zip only with a MetalBear employee. \
+         This short report, however, is fine to include in public.",
     );
     let _ = writeln!(out);
 
@@ -707,8 +735,8 @@ fn report_text(report: &CrashReport) -> String {
     let _ = writeln!(
         out,
         "Attach the session .zip next to this report when you reach out — one file collects every \
-         crash in this run: each report, crash record, and memory dump, plus the session's layer \
-         logs. Look for mirrord-crash-session_*.zip in the crash directory.",
+         crash in this run: each report, crash record, and memory dump, plus the session's logs. \
+         Look for mirrord-crash-session_*.zip in the crash directory.",
     );
 
     out
@@ -872,8 +900,11 @@ fn build_session_archive(archive: &SessionArchive) -> io::Result<Option<PathBuf>
     // The session logs, once each.
     for log in logs {
         if let Ok(data) = log.contents() {
-            zip.start_file(format!("layer-logs/{}", log.name), options)
-                .map_err(to_io)?;
+            zip.start_file(
+                format!("{}/{}", log.writer.archive_folder(), log.name),
+                options,
+            )
+            .map_err(to_io)?;
             zip.write_all(&data)?;
         }
     }
@@ -989,6 +1020,8 @@ mod tests {
         let log = SessionLog {
             name: "mirrord-layer_shared.log".to_owned(),
             file: Arc::new(File::open(&log).unwrap()),
+            start: 0,
+            writer: LogWriter::Layer,
         };
 
         let incidents = [
@@ -1063,6 +1096,87 @@ mod tests {
         drop(dump);
         drop(archive);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The bundle carries mirrord's own logs in a folder of their own. Of a log that every run
+    /// appends to, it carries only what this session wrote.
+    #[test]
+    fn session_archive_bundles_mirrord_logs_from_where_the_session_started() {
+        use std::io::Read as _;
+
+        let dir = std::env::temp_dir().join(format!(
+            "mirrord-session-archive-mirrord-logs-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+
+        // Two incidents, as many as the other archive test: a process that ran it first leaves
+        // the archive refusing smaller rebuilds (see `ARCHIVE_HWM`).
+        let incidents = ["mirrord-crash_a_app_pid100", "mirrord-crash_b_app_pid200"].map(|stem| {
+            std::fs::write(dir.join(format!("{stem}.report.txt")), "report")
+                .expect("an incident's report");
+            Incident {
+                name: "app".to_owned(),
+                pid: 100,
+                stem: stem.to_owned(),
+            }
+        });
+
+        let earlier = "an earlier session's line\n";
+        let proxy_log = dir.join("mirrord.log");
+        std::fs::write(&proxy_log, format!("{earlier}this session's line\n"))
+            .expect("the internal proxy log");
+        let cli_log = dir.join("mirrord-cli_x_pid1.log");
+        std::fs::write(&cli_log, "the CLI's line\n").expect("the CLI log");
+        let mirrord_log = |path: &Path, start: usize| SessionLog {
+            name: path
+                .file_name()
+                .expect("a file name")
+                .to_string_lossy()
+                .into_owned(),
+            file: Arc::new(File::open(path).expect("the log opens")),
+            start: start as u64,
+            writer: LogWriter::Mirrord,
+        };
+        let logs = [
+            mirrord_log(&cli_log, 0),
+            mirrord_log(&proxy_log, earlier.len()),
+        ];
+
+        let path = build_session_archive(&SessionArchive {
+            directory: &dir,
+            incidents: &incidents,
+            logs: &logs,
+            session_id: "mirrord-logs",
+        })
+        .expect("the archive builds")
+        .expect("logs are worth an archive");
+
+        let mut archive =
+            zip::ZipArchive::new(File::open(&path).expect("the archive opens")).expect("a zip");
+        let mut entry = |name: &str| {
+            let mut text = String::new();
+            archive
+                .by_name(name)
+                .unwrap_or_else(|error| panic!("{name} is in the archive: {error}"))
+                .read_to_string(&mut text)
+                .expect("the entry reads");
+            text
+        };
+        assert_eq!(
+            entry("mirrord-logs/mirrord-cli_x_pid1.log"),
+            "the CLI's line\n",
+            "the CLI log is bundled whole"
+        );
+        assert_eq!(
+            entry("mirrord-logs/mirrord.log"),
+            "this session's line\n",
+            "only this session's part of an appended log is bundled"
+        );
+
+        drop(archive);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
