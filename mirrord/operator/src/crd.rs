@@ -496,7 +496,7 @@ pub struct MirrordOperatorStatus {
 impl MirrordOperatorCrd {
     /// The first operator version that pauses a preview for a local session with the same key
     /// whenever both header filters select that key. Older operators compare the filters' text.
-    const PAUSES_PREVIEW_BY_KEY_MIN_OPERATOR_VERSION: Version = Version::new(3, 249, 0);
+    const PAUSES_PREVIEW_BY_KEY_MIN_OPERATOR_VERSION: Version = Version::new(3, 250, 0);
 
     /// Whether a preview's default HTTP filter can differ from the documented
     /// `^baggage: .*mirrord-session=<key>.*$`, which local sessions use, and still be paused for

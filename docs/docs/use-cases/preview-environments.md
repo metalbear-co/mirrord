@@ -887,4 +887,4 @@ If you start a local `mirrord exec` session against the same target and with the
 
 In that case, mirrord temporarily pauses the conflicting Preview Environment so the local session can receive the matching traffic. When the local session ends, the Preview Environment is resumed automatically.
 
-This happens when both sessions steal traffic, and either the local one has no `http_filter` or both have a `header_filter` that selects the requests of that key. An operator older than `3.249.0` compares the text of the filters, so with such an operator, give both sessions the same `header_filter`. In a multi-cluster setup, the operator of the cluster that runs the preview's pods decides.
+This happens when both sessions steal traffic, and either the local one has no `http_filter` or both have a `header_filter` that selects the requests of that key. An operator older than `3.250.0` compares the text of the filters, so with such an operator, give both sessions the same `header_filter`. In a multi-cluster setup, the operator of the cluster that runs the preview's pods decides.

@@ -3577,19 +3577,19 @@ mod tests {
     /// older one, on any cluster, gets the documented filter, whose text it compares with the
     /// local session's.
     #[rstest]
-    #[case::old_operator("3.247.0", None, None, OLD_DEFAULT_FILTER)]
-    #[case::new_operator("3.249.0", None, None, STRICT_DEFAULT_FILTER)]
-    #[case::new_clusters("3.249.0", Some(vec![Some("3.249.0")]), None, STRICT_DEFAULT_FILTER)]
+    #[case::old_operator("3.249.0", None, None, OLD_DEFAULT_FILTER)]
+    #[case::new_operator("3.250.0", None, None, STRICT_DEFAULT_FILTER)]
+    #[case::new_clusters("3.250.0", Some(vec![Some("3.250.0")]), None, STRICT_DEFAULT_FILTER)]
     #[case::one_old_cluster(
-        "3.249.0",
-        Some(vec![Some("3.249.0"), Some("3.248.0")]),
+        "3.250.0",
+        Some(vec![Some("3.250.0"), Some("3.249.0")]),
         None,
         OLD_DEFAULT_FILTER
     )]
-    #[case::unreachable_cluster("3.249.0", Some(vec![None]), None, OLD_DEFAULT_FILTER)]
-    #[case::clusters_not_checked_yet("3.249.0", Some(vec![]), None, OLD_DEFAULT_FILTER)]
-    #[case::own_filter_old_operator("3.247.0", None, Some("^x-user: me$"), "^x-user: me$")]
-    #[case::own_filter_new_operator("3.249.0", None, Some("^x-user: me$"), "^x-user: me$")]
+    #[case::unreachable_cluster("3.250.0", Some(vec![None]), None, OLD_DEFAULT_FILTER)]
+    #[case::clusters_not_checked_yet("3.250.0", Some(vec![]), None, OLD_DEFAULT_FILTER)]
+    #[case::own_filter_old_operator("3.249.0", None, Some("^x-user: me$"), "^x-user: me$")]
+    #[case::own_filter_new_operator("3.250.0", None, Some("^x-user: me$"), "^x-user: me$")]
     fn default_filter_depends_on_the_operator_version(
         #[case] operator_version: &str,
         #[case] clusters: Option<Vec<Option<&str>>>,
