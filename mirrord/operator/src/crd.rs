@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
     fmt::{Display, Formatter},
+    ops::Not,
     time::Duration,
 };
 
@@ -21,9 +22,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use strum_macros::{EnumDiscriminants, EnumIter};
 
-#[cfg(feature = "client")]
 use crate::client::error::OperatorApiError;
-#[cfg(feature = "client")]
 use crate::types::{PaidFeatureGate, RequiredPlan};
 use crate::{
     crd::{copy_target::CopyTargetCrd, kafka::MirrordKafkaEphemeralTopicSpec},
@@ -329,12 +328,44 @@ impl MirrordOperatorSpec {
             .unwrap_or_default()
     }
 
+    /// Whether a session of `target` runs on the workload clusters behind this operator, rather
+    /// than on the operator's own cluster. `multi_cluster` is the user's setting: unset, a
+    /// session spans the clusters whenever this operator is a primary that can take its target.
+    pub fn runs_multi_cluster(&self, multi_cluster: Option<bool>, target: Option<&Target>) -> bool {
+        let features = self.supported_features();
+        let takes_target = matches!(target, Some(Target::Label(_))).not()
+            || features.contains(&NewOperatorFeature::MultiClusterLabelTarget);
+
+        multi_cluster != Some(false)
+            && takes_target
+            && features.contains(&NewOperatorFeature::MultiClusterPrimary)
+    }
+
+    /// What the `multi_cluster` connect param says for a session of `target`, given the user's
+    /// setting. A label target spans the clusters only when the param is `true`, and an operator
+    /// that would not run it there gets no `true`, whatever the user set: older operators,
+    /// single-cluster ones included, refuse the two together. Any other target spans the clusters
+    /// without the param, so the user's setting goes out as it is.
+    pub fn multi_cluster_param(
+        &self,
+        multi_cluster: Option<bool>,
+        target: Option<&Target>,
+    ) -> Option<bool> {
+        if matches!(target, Some(Target::Label(_))).not() {
+            return multi_cluster;
+        }
+        if self.runs_multi_cluster(multi_cluster, target) {
+            Some(true)
+        } else {
+            multi_cluster.filter(|on| on.not())
+        }
+    }
+
     /// The first operator version with [`NewOperatorFeature::LabelTargeting`], the minimum that the
     /// docs give. Operators from this version advertise it with no Helm value to turn it off, and
     /// only a Free plan license withholds it, so `require_feature` reports it as unlicensed when
     /// it isn't advertised. Operators from 3.227.0 send a license gate for it instead, which
     /// `require_feature` checks first.
-    #[cfg(feature = "client")]
     const LABEL_TARGETING_MIN_OPERATOR_VERSION: Version = Version::new(3, 192, 0);
 
     /// Checks license gates before advertised support, so a license denial takes precedence over
@@ -346,7 +377,6 @@ impl MirrordOperatorSpec {
     /// Free plan, and operators before 3.227.0 send no gate that says so. When such an operator
     /// neither gates nor advertises label targeting, the user gets the license error with its
     /// billing link rather than advice to upgrade an operator that already supports it.
-    #[cfg(feature = "client")]
     pub fn require_feature(&self, feature: NewOperatorFeature) -> Result<(), OperatorApiError> {
         let required_plan = if let Some(gated) = self
             .gated_features
@@ -461,6 +491,44 @@ pub struct MirrordOperatorStatus {
     /// Active preview environments.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preview_sessions: Vec<PreviewSessionInfo>,
+}
+
+impl MirrordOperatorCrd {
+    /// The first operator version that pauses a preview for a local session with the same key
+    /// whenever both header filters select that key. Older operators compare the filters' text.
+    const PAUSES_PREVIEW_BY_KEY_MIN_OPERATOR_VERSION: Version = Version::new(3, 250, 0);
+
+    /// Whether a preview's default HTTP filter can differ from the documented
+    /// `^baggage: .*mirrord-session=<key>.*$`, which local sessions use, and still be paused for
+    /// them.
+    ///
+    /// The operator of the cluster that runs the preview's pods decides that, so behind a
+    /// multi-cluster primary every connected cluster has to be new enough. An unreachable cluster
+    /// counts as too old, and so does an empty list: the primary has checked no cluster yet.
+    pub fn pauses_preview_by_key(&self) -> bool {
+        let pauses =
+            |version: &Version| *version >= Self::PAUSES_PREVIEW_BY_KEY_MIN_OPERATOR_VERSION;
+        let clusters = self
+            .status
+            .as_ref()
+            .and_then(|status| status.connected_clusters.as_deref())
+            .unwrap_or_default();
+        let is_primary = self
+            .spec
+            .supported_features()
+            .contains(&NewOperatorFeature::MultiClusterPrimary);
+
+        pauses(&self.spec.operator_version)
+            && (is_primary && clusters.is_empty()).not()
+            && clusters.iter().all(|cluster| match &cluster.result {
+                ClusterCheckResult::Connected {
+                    operator_version, ..
+                } => operator_version
+                    .parse::<Version>()
+                    .is_ok_and(|version| pauses(&version)),
+                ClusterCheckResult::Error { .. } => false,
+            })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -647,6 +715,17 @@ pub struct Session {
     /// view of the session, such as [`MirrordOperatorStatus::sessions`] and the `sessions` list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share: Option<SessionShare>,
+    /// Why the operator couldn't start this session's agents or connect to them: the latest
+    /// error since the last time an agent loaded for the session. Each failure replaces the one
+    /// before, because the latest failure is the one that still keeps the session from starting.
+    /// Absent once an agent loads.
+    ///
+    /// Only a `get` of one session by its owner carries it, because the error can name cluster
+    /// objects and policies. The operator leaves it out of every other view of the session, such
+    /// as [`MirrordOperatorStatus::sessions`] and the `sessions` list. Operators that advertise
+    /// [`NewOperatorFeature::SessionStartupError`] fill it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_error: Option<SessionStartupError>,
     /// How the developer who opened the session proved who they are. Absent from operators that
     /// predate the field and from sessions another operator opened on the developer's behalf.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -698,6 +777,23 @@ pub struct SessionShare {
     /// The port of the target that the link opens. The local application listens on it, or on
     /// the local port that `feature.network.incoming.port_mapping` maps it to.
     pub entry_port: u16,
+}
+
+/// Why the operator couldn't start or connect to an agent for a session, as it serves it to the
+/// session's owner in [`Session::startup_error`].
+///
+/// The operator retries a failed agent without telling the client, and the client's handshake
+/// waits for an agent without a reason, so the session's owner reads it from the session
+/// instead, while it waits.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStartupError {
+    /// The agent target the error is about, as the operator names it, for example
+    /// `pod/<namespace>/<pod>/<container>`.
+    pub target: String,
+    /// Why one start of that agent, or one connection to it, failed, such as the API server's
+    /// reason for denying the agent pod.
+    pub message: String,
 }
 
 /// Resource used to access the operator's session management routes.
@@ -937,6 +1033,11 @@ pub enum NewOperatorFeature {
     /// assuming it is ready the moment it was created.
     SessionReadyCondition,
 
+    /// This operator fills [`Session::startup_error`] on a `get` of one session by its owner, so
+    /// the CLI reads it while its handshake waits for an agent. An older operator never fills it,
+    /// so the CLI doesn't read it there.
+    SessionStartupError,
+
     /// This operator can perform queue splitting on NATS JetStream consumers
     NatsQueueSplitting,
 
@@ -1041,7 +1142,8 @@ pub enum NewOperatorFeature {
     MultiClusterSubscribe,
 
     /// This primary is management-only: it links the workload clusters but runs none itself, so a
-    /// session forced onto it (`multi_cluster: false`, a label target) has nothing to run against.
+    /// session forced onto it (`multi_cluster: false`, or a label target when the primary doesn't
+    /// advertise [`Self::MultiClusterLabelTarget`]) has nothing to run against.
     /// Lets the CLI refuse such a session with the cause instead of failing on target resolution.
     MultiClusterManagementOnly,
 
@@ -1171,6 +1273,27 @@ pub enum NewOperatorFeature {
     /// the preview's pod runs on the Default cluster only.
     PreviewCodeSyncReplicas,
 
+    /// This multi-cluster primary takes `feature.kafka_branch` in a multi-cluster session: it
+    /// sends the `kafka_branch` connect param to the Default cluster only, which creates the
+    /// session key's branch broker and hands its address to the local application, whose outgoing
+    /// traffic and DNS go through that cluster. The CLI refuses a multi-cluster session with Kafka
+    /// branching when the primary doesn't advertise it, since an older primary refuses it too.
+    MultiClusterKafkaBranching,
+
+    /// This multi-cluster primary runs a session with a label target on every workload cluster
+    /// that has a pod with the labels. The CLI asks for that with the `multi_cluster` connect
+    /// param, since the primary runs a label session without the param on its own cluster alone,
+    /// as older CLIs expect. To an operator that doesn't advertise this the CLI never sends
+    /// `true` with a label target, because older ones refuse the two together.
+    MultiClusterLabelTarget,
+
+    /// Shares one Kafka branch broker between the clusters of a multi-cluster setup. The broker
+    /// runs on the Default cluster. On another cluster, this operator serves the broker's address
+    /// itself and passes the traffic to the primary, which reaches the broker. A primary starts a
+    /// session or a preview that needs the branch away from the Default cluster only when both
+    /// that cluster and the Default one advertise it.
+    MultiClusterKafkaBranchRelay,
+
     /// This variant is what a client sees when the operator includes a feature the client is not
     /// yet aware of, because it was introduced in a version newer than the client's.
     #[schemars(skip)]
@@ -1256,7 +1379,10 @@ impl NewOperatorFeature {
             | Self::MultiClusterRemote
             | Self::MultiClusterSubscribe
             | Self::MultiClusterManagementOnly
-            | Self::MultiClusterQueueSplitRole => Some("multi_cluster"),
+            | Self::MultiClusterQueueSplitRole
+            | Self::MultiClusterKafkaBranching
+            | Self::MultiClusterLabelTarget
+            | Self::MultiClusterKafkaBranchRelay => Some("multi_cluster"),
             Self::ProxyApi
             | Self::SessionManagement
             | Self::LayerReconnect
@@ -1265,6 +1391,7 @@ impl NewOperatorFeature {
             | Self::ConnectParamsInHeader
             | Self::DiagnosticPing
             | Self::SessionReadyCondition
+            | Self::SessionStartupError
             | Self::SubscribeEventOptions
             | Self::KeylessCi
             | Self::LicenseGateReporting
@@ -1340,6 +1467,7 @@ impl Display for NewOperatorFeature {
                 "generic db branch profile defaults"
             }
             NewOperatorFeature::SessionReadyCondition => "session readiness reporting",
+            NewOperatorFeature::SessionStartupError => "session start-up error reporting",
             NewOperatorFeature::NatsQueueSplitting => "NATS queue splitting",
             NewOperatorFeature::NatsPubSubQueueSplitting => "NATS pub/sub queue splitting",
             NewOperatorFeature::ProfileRoutes => "mirrord profiles served by the operator API",
@@ -1367,6 +1495,15 @@ impl Display for NewOperatorFeature {
             }
             NewOperatorFeature::MultiClusterQueueSplitRole => {
                 "one consumer cluster for multi-cluster queue splitting"
+            }
+            NewOperatorFeature::MultiClusterKafkaBranching => {
+                "Kafka branching in multi-cluster sessions"
+            }
+            NewOperatorFeature::MultiClusterLabelTarget => {
+                "label targets in multi-cluster sessions"
+            }
+            NewOperatorFeature::MultiClusterKafkaBranchRelay => {
+                "one Kafka branch shared between clusters"
             }
             NewOperatorFeature::DbBranchConfigMapSource => {
                 "DB branching ConfigMap connection sources"
@@ -1524,6 +1661,9 @@ impl NewOperatorFeature {
             | NewOperatorFeature::MultiClusterPrimary
             | NewOperatorFeature::MultiClusterSubscribe
             | NewOperatorFeature::MultiClusterQueueSplitRole
+            | NewOperatorFeature::MultiClusterKafkaBranching
+            | NewOperatorFeature::MultiClusterLabelTarget
+            | NewOperatorFeature::MultiClusterKafkaBranchRelay
             | NewOperatorFeature::MultiClusterManagementOnly
             | NewOperatorFeature::UnifiedBranchDbCrd
             | NewOperatorFeature::ConnectParamsInHeader
@@ -1533,6 +1673,7 @@ impl NewOperatorFeature {
             | NewOperatorFeature::DbBranchProfiles
             | NewOperatorFeature::DiagnosticPing
             | NewOperatorFeature::SessionReadyCondition
+            | NewOperatorFeature::SessionStartupError
             | NewOperatorFeature::DbBranchConfigMapSource
             | NewOperatorFeature::DbBranchUrlParam
             | NewOperatorFeature::LiquibaseMigrations
@@ -1992,6 +2133,7 @@ mod tests {
     use std::{fs, path::Path};
 
     use kube::CustomResourceExt;
+    use rstest::rstest;
 
     use super::{
         db_branching::{
@@ -2125,11 +2267,83 @@ mod tests {
         .unwrap()
     }
 
+    /// Only an operator that runs a label target on the clusters gets `multi_cluster=true` with
+    /// one, since older operators refuse the two together, also when they link no clusters.
+    /// A user who turned multi-cluster off is always heard, and other targets keep the setting.
+    #[rstest]
+    #[case::unset(None, None)]
+    #[case::asked_for(Some(true), None)]
+    #[case::turned_off(Some(false), Some(false))]
+    fn a_label_target_asks_for_the_clusters_only_where_it_can_run_there(
+        #[case] multi_cluster: Option<bool>,
+        #[case] on_other_operators: Option<bool>,
+    ) {
+        let deployment = "deployment/api".parse::<Target>().unwrap();
+        let label = "label/app=api".parse::<Target>().unwrap();
+        let sent = |features: &[NewOperatorFeature], target: &Target| {
+            MirrordOperatorSpec {
+                supported_features: Some(features.to_vec()),
+                ..spec_without_disabled_features()
+            }
+            .multi_cluster_param(multi_cluster, Some(target))
+        };
+
+        let current = [
+            NewOperatorFeature::MultiClusterPrimary,
+            NewOperatorFeature::MultiClusterLabelTarget,
+        ];
+        assert_eq!(sent(&current, &label), Some(multi_cluster != Some(false)),);
+        assert_eq!(sent(&current, &deployment), multi_cluster);
+
+        for other in [
+            NewOperatorFeature::MultiClusterPrimary,
+            NewOperatorFeature::LabelTargeting,
+        ] {
+            assert_eq!(sent(&[other], &label), on_other_operators);
+            assert_eq!(sent(&[other], &deployment), multi_cluster);
+        }
+    }
+
+    /// A label target spans the clusters only on a primary that advertises it, so that a primary
+    /// from before that keeps running it on its own cluster. Other targets need the primary only.
+    #[rstest]
+    #[case::unset(None, true)]
+    #[case::asked_for(Some(true), true)]
+    #[case::turned_off(Some(false), false)]
+    fn multi_cluster_sessions_follow_the_setting_and_the_target(
+        #[case] multi_cluster: Option<bool>,
+        #[case] spans: bool,
+    ) {
+        let deployment = "deployment/api".parse::<Target>().unwrap();
+        let label = "label/app=api".parse::<Target>().unwrap();
+        let operator = |features: &[NewOperatorFeature]| MirrordOperatorSpec {
+            supported_features: Some(features.to_vec()),
+            ..spec_without_disabled_features()
+        };
+        let runs = |features: &[NewOperatorFeature], target: &Target| {
+            operator(features).runs_multi_cluster(multi_cluster, Some(target))
+        };
+
+        let current = [
+            NewOperatorFeature::MultiClusterPrimary,
+            NewOperatorFeature::MultiClusterLabelTarget,
+        ];
+        assert_eq!(runs(&current, &deployment), spans);
+        assert_eq!(runs(&current, &label), spans);
+
+        let older = [NewOperatorFeature::MultiClusterPrimary];
+        assert_eq!(runs(&older, &deployment), spans);
+        assert!(runs(&older, &label).not());
+
+        let single_cluster = [NewOperatorFeature::LabelTargeting];
+        assert!(runs(&single_cluster, &deployment).not());
+        assert!(runs(&single_cluster, &label).not());
+    }
+
     /// Preview environments off in the chart used to read as "operator 3.200.0 does not support
     /// preview environments", sending users to upgrade an operator that only needed
     /// `operator.previewEnv=true`. The operator now lists what it switched off, and the client
     /// reports that as disabled; anything not advertised either way still means an upgrade.
-    #[cfg(feature = "client")]
     #[test]
     fn require_feature_tells_disabled_from_unsupported() {
         let spec = spec_without_disabled_features()
@@ -2153,7 +2367,6 @@ mod tests {
 
     /// Older operators never send `disabled_features`; the client must keep reading their spec
     /// and fall back to the unsupported-by-version error.
-    #[cfg(feature = "client")]
     #[test]
     fn missing_disabled_features_means_unsupported() {
         let spec = spec_without_disabled_features();

@@ -15,7 +15,6 @@ use kube::{
     Api, Client, CustomResource,
     api::{Patch, PatchParams},
 };
-#[cfg(feature = "client")]
 use mirrord_config::feature::preview::PreviewLabelsConfig;
 use mirrord_config::{
     feature::{
@@ -41,7 +40,6 @@ pub use sync_config::{
 use uuid::Uuid;
 
 use super::{SessionAuthMethod, db_branching::core::ConnectionSource, session::SessionTarget};
-#[cfg(feature = "client")]
 use crate::client::connect_params::BranchDbNames;
 use crate::sync::{AppReport, PrepareReport, SidecarState};
 
@@ -187,13 +185,16 @@ pub struct PreviewSessionSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<PreviewSyncConfig>,
 
-    /// Who created the session, written by the operator's `previewsessions` route
-    /// (`operator.metalbear.co/v1alpha1`) from the request's identity, never from the body.
+    /// Who created the session, written from the request's identity: by the operator's
+    /// `previewsessions` route (`operator.metalbear.co/v1alpha1`), and for a session created
+    /// straight through the Kubernetes API, as older CLIs do, by the operator's admission webhook.
+    /// The webhook replaces the owner a request names, unless the caller may `create`
+    /// `mirrordclustersessions` cluster-wide (the operator, a multi-cluster primary or a cluster
+    /// admin): such a caller keeps the owner it names, on create and on update.
     ///
-    /// When the creator logged in through SSO, the operator checks the ConfigMaps and Secrets
-    /// the preview's pods use against this user's RBAC. Only this user may post the session's
-    /// secret mounts. Not set on sessions created straight through the Kubernetes API, as
-    /// older CLIs do.
+    /// The operator checks the target and the ConfigMaps and Secrets the preview's pods use
+    /// against this user's RBAC, and refuses a session without one. Only this user may post the
+    /// session's secret mounts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<PreviewSessionOwner>,
 }
@@ -225,7 +226,8 @@ pub fn preview_sessions_route_path(path: &str) -> Option<String> {
     names_the_resource.then(|| format!("/apis/{PREVIEW_SESSIONS_ROUTE_GROUP_VERSION}/{rest}"))
 }
 
-/// The user a [`PreviewSession`] was created by, as the operator's preview session route saw it.
+/// The user a [`PreviewSession`] was created by, as the operator's preview session route or its
+/// admission webhook saw them.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewSessionOwner {
@@ -236,17 +238,15 @@ pub struct PreviewSessionOwner {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,
 
+    /// The extra attributes the API server authenticated the creator with, such as the scopes of
+    /// a scoped token. Access reviews about the creator carry them, so an authorizer that reads
+    /// them answers as it would for the creator's own requests.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Vec<String>>,
+
     /// How the creator proved who they are. `None` when the operator could not tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_method: Option<SessionAuthMethod>,
-}
-
-impl PreviewSessionOwner {
-    /// Whether the creator logged in through SSO, the only kind of owner whose mounted
-    /// ConfigMaps and Secrets the operator checks.
-    pub fn logged_in_through_sso(&self) -> bool {
-        self.auth_method == Some(SessionAuthMethod::Sso)
-    }
 }
 
 /// The user's versions of the target and the ConfigMaps and Secrets its pod uses.
@@ -1042,6 +1042,9 @@ impl PreviewIncomingConfig {
         }
     }
 
+    /// The filter for operators that need a local session's documented filter to be this same text
+    /// to pause the preview for it. For newer ones the CLI sets a filter that keeps longer keys
+    /// out, see [`MirrordOperatorCrd::pauses_preview_by_key`](super::MirrordOperatorCrd).
     fn default_http_filter(key: &str) -> HttpFilterConfig {
         HttpFilterConfig {
             header_filter: Some(format!("^baggage: .*mirrord-session={key}.*$")),
@@ -1099,21 +1102,8 @@ mod tests {
             );
         let spec: PreviewSessionSpec = serde_json::from_value(stamped).unwrap();
         let owner = spec.owner.expect("the stamped owner parses");
-        assert!(owner.logged_in_through_sso());
+        assert_eq!(owner.auth_method, Some(SessionAuthMethod::Sso));
         assert_eq!(owner.groups, vec!["developers".to_owned()]);
-    }
-
-    /// An auth method a newer operator writes reads as unknown, never as SSO, so the access check
-    /// never runs on a guess.
-    #[test]
-    fn an_unknown_auth_method_is_not_sso() {
-        let owner: PreviewSessionOwner = serde_json::from_value(serde_json::json!({
-            "username": "dev@example.com",
-            "authMethod": "workload-identity",
-        }))
-        .unwrap();
-        assert_eq!(owner.auth_method, Some(SessionAuthMethod::Unknown));
-        assert!(owner.logged_in_through_sso().not());
     }
 
     /// The operator writes the status with a merge patch, which keeps a field that the patch
@@ -1805,7 +1795,6 @@ impl PreviewDbBranchingConfig {
     ///
     /// [`BranchDbNames`] is unpacked field by field on purpose: a dialect added there then fails
     /// to compile here until it is carried into the preview, instead of silently going missing.
-    #[cfg(feature = "client")]
     pub fn from_db_names(branch_db_names: BranchDbNames) -> Option<Self> {
         if branch_db_names.is_empty() {
             return None;
@@ -1917,7 +1906,6 @@ pub struct PreviewLabelFilter {
 
 impl PreviewLabelFilter {
     /// Converts from the user's preview label config. Returns `None` when no filters are set.
-    #[cfg(feature = "client")]
     pub fn from_config(value: &PreviewLabelsConfig) -> Option<Self> {
         let include = value.include.clone().map(Vec::from);
         let exclude = value.exclude.clone().map(Vec::from).unwrap_or_default();

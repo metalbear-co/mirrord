@@ -13,9 +13,7 @@ use mirrord_protocol::{
 };
 use rstest::rstest;
 
-mod common;
-
-pub use common::*;
+use mirrord_layer_tests::*;
 
 /// On Linux, libuv's `copyfile` sizes the copy with `fstat`, which official Node.js builds call
 /// as `__fxstat64`, and closes both files through libc's `syscall`. The layer hooks both by
@@ -146,6 +144,7 @@ async fn node_copyfile() {
             ..
         }))
     );
+    intproxy.answer_file_close().await;
     assert_matches!(
         intproxy.recv().await,
         ClientMessage::FileRequest(FileRequest::Close(CloseFileRequest {
@@ -153,6 +152,7 @@ async fn node_copyfile() {
             ..
         }))
     );
+    intproxy.answer_file_close().await;
 
     test_process.wait_assert_success().await;
     test_process.assert_no_error_in_stdout().await;

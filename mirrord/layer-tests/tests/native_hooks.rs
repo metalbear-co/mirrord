@@ -10,6 +10,12 @@
 use std::net::{IpAddr, SocketAddr};
 
 use libc::pid_t;
+use mirrord_layer_tests::*;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+use mirrord_protocol::tcp::LayerTcpSteal;
 use mirrord_protocol::{
     ClientMessage, DaemonMessage, DnsLookupError, FileRequest, FileResponse,
     ResolveErrorKindInternal::NoRecordsFound,
@@ -26,9 +32,6 @@ use nix::{
 };
 use rstest::rstest;
 use tempfile::TempDir;
-
-mod common;
-pub use common::*;
 
 async fn write_config(
     dir: &TempDir,
@@ -467,8 +470,6 @@ async fn oracle_posix_spawn_shared_sockets() {
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 async fn run_dlopen_cgo_once(use_native: bool) -> mirrord_protocol::tcp::StealType {
-    use mirrord_protocol::tcp::LayerTcpSteal;
-
     let dir = tempfile::tempdir().unwrap();
     let config_path = write_config(
         &dir,

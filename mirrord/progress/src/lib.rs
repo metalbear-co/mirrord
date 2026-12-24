@@ -1,11 +1,9 @@
 #![deny(unused_crate_dependencies)]
 
-#[cfg(feature = "implementations")]
 pub mod implementations;
 mod json;
 pub mod messages;
 
-#[cfg(feature = "implementations")]
 pub use implementations::*;
 
 use crate::json::ProgressMessage;
@@ -101,7 +99,7 @@ pub fn utm_medium() -> String {
 /// mix it (e.g. calling `progress.info`) with regular [`println!`], as the IDE may fail to parse
 /// the output (intellij will fail with `"failed to parse a message from mirrord
 /// binary"`), and we end up displaying an error instead.
-#[cfg_attr(feature = "implementations", enum_dispatch::enum_dispatch)]
+#[enum_dispatch::enum_dispatch]
 pub trait Progress: Sized + Send + Sync {
     /// Create a subtask report from this task.
     fn subtask(&self, text: &str) -> Self;
@@ -122,6 +120,14 @@ pub trait Progress: Sized + Send + Sync {
     ///
     /// You may use this to pass additional context to the IDE through the `value` object.
     fn ide(&self, _: serde_json::Value) {}
+
+    /// Tells the IDEs that this task still waits on something, so they don't give up on a session
+    /// that prints nothing for a while. Only `JsonProgress` prints it.
+    ///
+    /// Call it only from a wait that ends on its own, with a timeout or with a resource that the
+    /// operator fails: the IDEs take it as progress, so a wait that can hang forever would keep
+    /// them waiting forever too.
+    fn keep_alive(&self) {}
 
     /// When you want to print a message, cli only.
     fn print(&self, _: &str) {}
@@ -153,7 +159,6 @@ impl Progress for NullProgress {
 }
 
 /// [`ProgressTracker`] determines the way progress is reported.
-#[cfg(feature = "implementations")]
 #[derive(Debug)]
 #[enum_dispatch::enum_dispatch(Progress)]
 pub enum ProgressTracker {
@@ -173,7 +178,6 @@ pub enum ProgressTracker {
     PrefixedProgress(PrefixedProgress),
 }
 
-#[cfg(feature = "implementations")]
 impl ProgressTracker {
     /// Get the progress tracker from environment or return a default ([`SpinnerProgress`]).
     ///

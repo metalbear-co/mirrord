@@ -30,16 +30,16 @@ Queue splitting also works when your environment spans several Kubernetes cluste
 Setup and configuration differ per queue service. Pick the one you use to see the full guide:
 
 * [Amazon SQS](queue-splitting/sqs.md)
-* [Kafka](queue-splitting/kafka.md)
-* [RabbitMQ](queue-splitting/rabbitmq.md)
-* [Google Cloud Pub/Sub](queue-splitting/gcp-pubsub.md)
 * [Azure Service Bus](queue-splitting/azure-service-bus.md)
+* [BullMQ](queue-splitting/bullmq.md)
+* [Google Cloud Pub/Sub](queue-splitting/gcp-pubsub.md)
+* [Kafka](queue-splitting/kafka.md)
 * [NATS](queue-splitting/nats.md)
+* [RabbitMQ](queue-splitting/rabbitmq.md)
 * [Redis Pub/Sub](queue-splitting/redis-pubsub.md)
 * [Temporal](queue-splitting/temporal.md)
-* [BullMQ](queue-splitting/bullmq.md)
 
-For a walkthrough with a sample app, see the [queue and workflow tutorials](../tutorials/queues/README.md).
+For a walkthrough with a sample app, see the [queue and workflow tutorials](https://metalbear.com/mirrord/docs/guides/queue-guides/overview).
 
 ## How It Works
 
@@ -58,7 +58,7 @@ Each message routed to a mirrord session also produces a [`Message Processing` f
 
 Each queue service has its own way of creating temporary queues and routing messages. The per-service pages above walk through the exact behavior, including the diagrams for the first and second concurrent sessions.
 
-Temporary queues are managed by the mirrord operator and garbage collected in the background. After all queue splitting sessions end, the operator promptly deletes the allocated resources. On Azure Service Bus, a session's own queue or subscription gets an idle expiry instead, and Azure removes it shortly after nothing uses it any more (see [Temporary subscription and queue cleanup](queue-splitting/azure-service-bus.md#temporary-subscription-and-queue-cleanup)).
+Temporary queues are managed by the mirrord operator and garbage collected in the background. After all queue splitting sessions end, the operator promptly deletes the allocated resources. On SQS and NATS, the temporary queue or stream the target reads is kept instead while it still holds messages or they can't be counted, and deleted once it is empty (mirrord operator `3.248.0` or later, see the [SQS](queue-splitting/sqs.md) and [NATS](queue-splitting/nats.md) pages). On Azure Service Bus, a session's own queue or subscription gets an idle expiry instead, and Azure removes it shortly after nothing uses it any more (see [Temporary subscription and queue cleanup](queue-splitting/azure-service-bus.md#temporary-subscription-and-queue-cleanup)).
 
 Please note that:
 1. Temporary queues created for the deployed targets will not be deleted as long as there are any targets' pods that use them.
@@ -163,7 +163,7 @@ A source entry whose `volume` names a `secret` volume has these rules:
 * It must set `valueSelector` or `valuePattern`. A session against a target whose split config leaves both out fails to start.
 * Whatever the selector matches, or the capture group of the pattern, becomes a queue name. Keep it narrow: `.[]` over an object that also holds a password makes the password a queue name.
 * A value that spans several lines or is longer than 260 bytes is refused, whatever the broker. The session fails to start with an error that names the file but not the value. Read a longer Redis Pub/Sub, BullMQ or Temporal name from a `configMap` volume, a `podFile` source or an env var.
-* In a multi-cluster setup, the split's `consumerCluster` can only be the default cluster. A session whose split config names another cluster fails to start. Upgrade the primary operator to `3.233.0` before the other clusters, as for `podFile` sources below.
+* In a multi-cluster setup, the split's `consumerCluster` can only be the default cluster, or from operator `3.249.0` the one that [takes its part](../using-mirrord/multi-cluster.md#targets-that-run-on-some-clusters) when it doesn't have the target. A session whose split config names another cluster fails to start. Upgrade the primary operator to `3.233.0` before the other clusters, as for `podFile` sources below.
 
 If both a `volume` source and an `env`/`envLike` source are set on the same entry, `env`/`envLike` takes precedence and `volume` is ignored. `fallback` does not apply to `volume`. A `containerNames` list is not needed either - the file is shared by every container that mounts the volume.
 
@@ -181,7 +181,7 @@ Things to know:
 * Your local application must read the mounted path through mirrord's remote file system. If your mirrord config marks that path as local (`feature.fs` local patterns), the local app reads its own file and never sees the session queue names.
 * The session file content is served for reads that open the file by its full path. Reads that go through a directory file descriptor with a relative path (`openat` after opening the directory) bypass the override, and the local application then sees the copy's fallback names instead of its session names. Most applications open config files by full path and are unaffected.
 * Editing the original ConfigMap or Secret while a split is running does not update the copy. Content changes are picked up when the next split starts.
-* With operator `3.242.0` or later, a deploy that points the volume at another ConfigMap or Secret, such as a new name kustomize or Helm generates from the content, ends the sessions and previews on that target with an error that names the volume and both objects. Start the sessions and restart the previews: the new split copies the object the deploy mounts. In a multi-cluster setup this holds for the default cluster only; on another cluster the sessions keep running, and that cluster's new pods read the original queue names until its split ends, after the last session there and its reattach window, or until the operator restarts.
+* With operator `3.242.0` or later, a deploy that points the volume at another ConfigMap or Secret, such as a new name kustomize or Helm generates from the content, ends the sessions and previews on that target with an error that names the volume and both objects. Start the sessions and restart the previews: the new split copies the object the deploy mounts. In a multi-cluster setup this holds only for the default cluster, or from operator `3.249.0` the one that [takes its part](../using-mirrord/multi-cluster.md#targets-that-run-on-some-clusters); on another cluster the sessions keep running, and that cluster's new pods read the original queue names until its split ends, after the last session there and its reattach window, or until the operator restarts.
 * The copy holds every key of the Secret as it was when the split started, and every target pod moves onto the copy when the split starts. If the Secret also carries values that rotate, such as credentials, the pods keep reading the values from the start of the split, and an application that hot-reloads the Secret misses every rotation until the split ends.
 * The Secret with the session's version of the file holds its full text and is deleted with the session. Limit who can read it the way you limit access to your original Secret.
 
@@ -281,7 +281,7 @@ Things to know:
 * If both a `podFile` source and an `env`/`envLike` or `volume` source are set on the same entry, the other source takes precedence and `podFile` is ignored. `fallback` does not apply to `podFile`.
 * A `containerNames` list on the entry limits which containers get the overriding mount. Without one, every application container gets it.
 * The remote file system and directory file descriptor notes for `volume` sources apply here as well.
-* In a multi-cluster setup, the split's `consumerCluster` can only be the default cluster. A session whose split config names another cluster fails to start. The primary operator is the one that refuses it, so upgrade the primary to `3.233.0` before the other clusters: with an older primary, a split on another cluster starts and your local application reads the original queue names.
+* In a multi-cluster setup, the split's `consumerCluster` can only be the default cluster, or from operator `3.249.0` the one that [takes its part](../using-mirrord/multi-cluster.md#targets-that-run-on-some-clusters) when it doesn't have the target. A session whose split config names another cluster fails to start. The primary operator is the one that refuses it, so upgrade the primary to `3.233.0` before the other clusters: with an older primary, a split on another cluster starts and your local application reads the original queue names.
 
 ## Autoscaled Targets with KEDA
 
@@ -407,7 +407,8 @@ Filter definition contains the following fields:
   * For **Temporal**, it runs a jq program on a JSON document the operator builds for each task. See the [Temporal page](queue-splitting/temporal.md#setting-a-filter) for the document shape.
   * For **BullMQ**, it runs a jq program on the parsed JSON value of the job's `data` field.
   * For **NATS** and **NATS pub/sub**, the JSON object has `subject`, `headers`, and `payload` fields. `payload` is the message body parsed as JSON when the body is JSON, and a string otherwise.
-  * A message matches if the jq program outputs `true`.
+  * A message matches if the jq program outputs `true`. From mirrord operator `3.244.0`, a message doesn't match if the program raises an error before its first `true` or `false`. Add `?` to a step that can fail, for example `.items[] | .sku? == "A1"`.
+  * From mirrord operator `3.244.0`, a message whose JSON representation is larger than 1 MiB doesn't match. Kafka with the Java client is the exception: it runs the program on messages of any size (see [jq with the Java client](queue-splitting/kafka.md#jq-with-the-java-client)).
 * `payload_protobuf` - optional, `Kafka` only. Decodes record values that carry plain protobuf instead of JSON with a schema you provide, and exposes the decoded message to `jq_filter` as a `payload_decoded` field. See [Filtering on protobuf payloads](queue-splitting/kafka.md#filtering-on-protobuf-payloads).
 
 If a `filter` (or `message_filter`) and a `jq_filter` are specified for the same queue, both must match for a message to be matched.
@@ -513,6 +514,8 @@ To stop sessions from setting their own filter on a queue, add `enforceFilter: t
 
 `keyJqFilter` is a jq filter, so what applies to a session's `jq_filter` applies here too: a queue filter policy rule that covers the queue rejects it, and with the Kafka Java client it runs on jq 1.6, see [jq with the Java client](queue-splitting/kafka.md#jq-with-the-java-client).
 
+From mirrord operator `3.244.0`, a jq program can be at most 4 KiB. For a session, the operator wraps `keyJqFilter` in a program that compares its result with the session's `key`, and the 4 KiB limit applies to that whole program: `keyJqFilter`, the `key` written as a JSON string, and about 70 more bytes. A `keyJqFilter` that fits the limit on its own is accepted on the split config, but a session whose `key` makes the whole program too long fails at start. Leave room for your longest `key`.
+
 {% hint style="warning" %}
 Filters in the split config require mirrord `3.283.0` or later, and mirrord operator `3.230.0` or later. Against an older operator the CLI refuses to start a session whose entry has no filter and names the missing feature.
 {% endhint %}
@@ -566,7 +569,7 @@ To have your AI agent do this, use the [`mirrord-header-propagation`](https://gi
 {% endhint %}
 
 {% hint style="info" %}
-An entry with no `filter`, no `message_filter` and no `jq_filter` uses the `keyJqFilter` of its split config queue entry (see [Filters in the split config](#filters-in-the-split-config)). When the split config has none either, the entry matches nothing. An empty `message_filter: {}` is a filter of the entry's own and matches nothing.
+An entry with no `filter`, no `message_filter` and no `jq_filter` uses the `keyJqFilter` of its split config queue entry (see [Filters in the split config](#filters-in-the-split-config)). When the split config has none either, as with a queue from a legacy `MirrordWorkloadQueueRegistry` or `MirrordKafkaTopicsConsumer`, the entry matches nothing, and mirrord warns at session start, naming the queue and its broker type as `mirrord queues status` shows it (mirrord `3.298.0` or later, and mirrord operator `3.245.0` or later). An empty `message_filter: {}` is a filter of the entry's own and matches nothing.
 {% endhint %}
 
 For complete, copy-pasteable filter examples, see the "Setting a filter" section on each queue service page.

@@ -559,3 +559,18 @@ For example, when both `WRITE_SERVER` and `READ_SERVER ` hold a `host:port` pair
 ```
 
 The same rule applies: `WRITE_SERVER` (the first entry) is used to extract the source connection. During the session, all entries - `WRITE_SERVER`, `READ_SERVER`, both user vars, and both password vars - are rewritten to point at the branch.
+
+## Branch Values and Excluded Variables
+
+[`feature.env.exclude`](../../using-mirrord/environment-variables.md#excluding-specific-variables) leaves out the variables your local process would copy from the target, not the values mirrord sets for a branch. With `"exclude": ["*PASSWORD*"]`, the variable of a `password` param still reaches your process, set to the branch's password, while the target's own passwords stay out. A branch that accepts your app's own credentials (see [PostgreSQL](postgresql.md#roles-permissions-and-credentials) and [MySQL](mysql.md#roles-permissions-and-credentials)) gets no password from mirrord, so there the target's password stays out too.
+
+`exclude` still drops a branch value that mirrord builds from the target's own value:
+
+* a [`value_pattern`](#composite-environment-variables) source, which replaces one part of the target's value;
+* a `url` that mirrord rewrites from your app's URL, which happens when the operator can read that URL: an env var whose value is written directly in the pod spec, or a [`configmap`](#configmap-source) source. The rewritten URL keeps the query params of your app's URL that the branch does not set. A `url` under `params` also keeps its user and password when the branch accepts your app's own credentials.
+
+A `url` the operator can't read is built from the branch alone, so `exclude` keeps it. That covers a Secret, a literal `value` (which the CLI stores in a Secret), a cloud secret manager or parameter store source, and an env var set through `secretKeyRef`, `configMapKeyRef` or `envFrom`. With several `url` entries, the first one decides for all of them.
+
+An `exclude` in an [env policy](../policies.md#env-policy) drops every variable it matches, branch values included. With `feature.env` set to `false`, or an `exclude` of `*`, your process gets no branch values either: both reach the operator as one `*` pattern.
+
+This needs operator `3.247.0` or later. An older operator drops every branch value that an `exclude` pattern matches.

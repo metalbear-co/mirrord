@@ -8,6 +8,192 @@ This project uses [*towncrier*](https://towncrier.readthedocs.io/) and the chang
 
 <!-- towncrier release notes start -->
 
+## [3.300.0](https://github.com/metalbear-co/mirrord/tree/3.300.0) - 2026-12-23
+
+
+### Added
+
+- Supported `feature.kafka_branch` in multi-cluster sessions (operator
+  `3.249.0` on the Primary).
+- Supported label targets in multi-cluster sessions: with operator `3.249.0` or
+  later on the Primary, the session runs on every workload cluster that has a
+  pod with the labels.
+
+
+### Changed
+
+- Changed where a session with a label target runs when `multi_cluster` is
+  unset and the Primary runs operator `3.249.0` or later: on every workload
+  cluster with a matching pod, instead of on the Primary cluster only. Its
+  environment variables, files, DNS and outgoing traffic then use the Default
+  cluster when that has a matching pod, and otherwise the first cluster by name
+  that does. Set `multi_cluster` to `false` to keep it on the Primary cluster.
+- On Windows, mirrord reads files under `\Windows`, `\Users`, `\Temp` and
+  `\ProgramData` from the local machine by default on every drive.
+- The `mirrord-up`, `mirrord-beyond`, `mirrord-kafka`, `mirrord-temporal` and
+  `mirrord-propagation-discovery` skills tell AI agents to validate each
+  mirrord config they write before presenting it: with the `validate_config`
+  tool of `mirrord mcp` when it's connected, otherwise with `mirrord up list -f
+  <file>` for a `mirrord-up.yaml` and `mirrord verify-config <file>` for a
+  `mirrord.json`.
+- `mirrord preview start`, `mirrord preview up` and `mirrord preview sync`
+  print why a timed-out preview was not ready.
+
+
+### Fixed
+
+- A session started from VS Code or JetBrains reports that it's still starting
+  every 20 seconds while it waits for branch databases, a target copy, or the
+  operator to restart the target or split its queues, so plugin releases that
+  time out only on silence no longer cut such a start off after 2 minutes.
+- Closing a listening socket whose port `feature.network.incoming.port_mapping`
+  maps to another port of the target stops mirrord from stealing or mirroring
+  that port, instead of leaving it in place until the process exits.
+- Fixed a Kubernetes API request that could hang behind an open watch, by
+  updating `hyper` to 1.13.1.
+- On Windows, `fs.mode: localwithoverrides` reads the pod's service account
+  tokens under `/var/run/secrets` and `/run/secrets` from the target by
+  default, as on Linux and macOS, so the app authenticates as the target
+  workload instead of failing to find the token locally.
+- On Windows, mirrord reuses the pod hostname after the first successful lookup
+  in each process, avoiding repeated requests to the cluster.
+- The config docs of `ttl_secs` now say that only operators before 3.156.0 cap
+  a database branch TTL at 15 minutes.
+- The configuration reference for PostgreSQL and CockroachDB database branches
+  now says when a `copy.tables` key needs the schema name, such as
+  `schema_a.orders`.
+- When mirrord can't load its config file, the error names the file, and when
+  it can't read the file, it also gives the reason. For example, for a `C:\`
+  path that mirrord can't open when it runs in WSL, `mirrord verify-config` and
+  `mirrord exec -f` report ``failed to read config from file
+  `C:\cfg\mirrord.json`: No such file or directory (os error 2)`` instead of
+  only "failed to read the file".
+- `close()` on a remote file returns the error the target's filesystem reports
+  on close, such as `ENOSPC` from a filesystem that writes data out on close,
+  instead of always succeeding. This needs an agent from this release or later.
+  With an older agent, `close()` keeps reporting success. `dup2()` or `dup3()`
+  of a local file descriptor over one that refers to a remote file no longer
+  leaves mirrord treating it as the remote file.
+- `dup2()` or `dup3()` over the last file descriptor of a listening socket
+  stops mirrord from stealing or mirroring the socket's port, instead of
+  leaving it in place until the process exits.
+- `mirrord preview sync` marks the code sync step as done when the preview is
+  ready or idle.
+  Pressing Ctrl-C during `--watch` also marks the watch step as done.
+
+## [3.299.0](https://github.com/metalbear-co/mirrord/tree/3.299.0) - 2026-12-17
+
+
+### Changed
+
+- jq filters (`header_jq` HTTP filters and queue splitting's `jq_filter`) are
+  now checked and run with jaq 3, which can change whether some filters match:
+
+  - Indexing `null` produces `null` instead of an error, so `.missing.field ==
+  null` is `true`. `null | has("key")` is `false` instead of an error.
+  - `fromjson` reads every JSON value in a string, so a string holding two or
+  more values produces one output per value instead of an error.
+  - `f as $x | g` binds with the same precedence as in jq.
+  - A filter that raises an error before its first `true` or `false` doesn't
+  match, as jq stops at the first error. Before, mirrord skipped the error and
+  a later `true` matched. Add `?` to a step that can fail: `.items[] | .sku? ==
+  "A1"` instead of `.items[] | .sku == "A1"`.
+  - A `header_filter_jq` filter can be at most 4 KiB. The agent refuses a
+  longer one when the app listens on the port, and ends the session with an
+  error.
+  - The agent runs `header_filter_jq` filters in separate processes. A filter
+  that uses more than 250 milliseconds of CPU time or 16 MiB of memory on a
+  header, or recurses too deep, doesn't match the request, and neither does one
+  that runs past `agent.jaq_time_limit`.
+
+  See the [jaq 3.0.0 release
+  notes](https://github.com/01mf02/jaq/releases/tag/v3.0.0) for the full list.
+
+
+### Fixed
+
+- Updated the base images and the Debian packages of the agent's and the CLI's
+  images to their latest versions.
+
+## [3.298.0](https://github.com/metalbear-co/mirrord/tree/3.298.0) - 2026-12-16
+
+
+### Added
+
+- Warn at session start about a `split_queues` entry that receives nothing
+  because neither it nor the target's split config gives it a filter, and list
+  such queues in the detail view of `mirrord queues status <NAME>` and in the
+  TUI (requires operator 3.246.0).
+- When the operator can't start or connect to a session's agent, for example
+  because an admission policy denies the agent pod or the agent image can't be
+  pulled, the CLI now shows the operator's reason while it waits, and fails
+  with that reason instead of only timing out. This needs an operator that
+  reports agent start-up errors.
+
+## [3.297.0](https://github.com/metalbear-co/mirrord/tree/3.297.0) - 2026-12-14
+
+
+### Removed
+
+- Removed the `MIRRORD_LAYER_FILE` override: the CLI always loads its own
+  layer. To run a layer that you built, run the CLI from the same checkout with
+  `bazel run //mirrord/cli`, which builds both.
+
+
+### Added
+
+- `mirrord preview sync` runs against a multi-cluster operator that advertises
+  relayed code sync, instead of refusing every multi-cluster primary.
+
+
+### Changed
+
+- A target that does not resolve, such as one that does not exist, is logged at
+  DEBUG instead of ERROR when mirrord looks it up or checks it; the error still
+  goes back to whoever named the target.
+- `mirrord preview sync` asks again every 2 seconds while the operator answers
+  that the preview isn't ready for the sync yet, as a multi-cluster primary
+  does for a moment after the session is created, and a start that times out
+  meanwhile says what the operator answered.
+
+
+### Fixed
+
+- Fixed `mirrord container` failing with an unsupported platform when
+  `container.platform` names a variant, like `linux/arm64/v8`.
+- Fixed a SIP error on macOS when several mirrord sessions started at once
+  while extracting the bundled Apple utilities.
+- Fixed a program sometimes failing to load mirrord's layer when several
+  mirrord commands started at the same time.
+- Fixed database branching sending no migrations when the migration files are
+  symbolic links, as in a Nix store or a Bazel build.
+- Fixed mirrord not loading into macOS programs whose
+  `allow-dyld-environment-variables` entitlement is set to `false`, like
+  `/usr/bin/aa` on recent macOS versions. mirrord took the entitlement's
+  presence to mean that the program keeps `DYLD_INSERT_LIBRARIES`, so it didn't
+  patch the program, and macOS removed the variable.
+- Fixed mirrord panicking on macOS when it ran a script without a shebang while
+  the `SHELL` environment variable wasn't set. It runs such a script with
+  `/bin/sh` now, as a shell would.
+- On Linux, `sendfile` from a local socket into a local pipe leaves unsent
+  bytes in the socket. When either descriptor is remote, copying data requires
+  a regular file or block device as input.
+- When the operator's license is on the mirrord Free plan, the error for label
+  targeting now says that the Free plan doesn't include it. With operators from
+  3.192.0 to 3.226.x, the error asked you to upgrade the operator instead.
+  Operators before 3.192.0 don't have label targeting, so with them the error
+  still asks you to upgrade. License errors for other paid features now name
+  the feature, not only its config key.
+- `mirrord db-branches` and sessions reach database branches while logged in to
+  an operator through SSO.
+- `mirrord up` and `mirrord preview up` look up a service's workload the way
+  its session connects: with the `kubeconfig`, `kube_context` and
+  `accept_invalid_certificates` its `config_patch` sets, and with
+  `MIRRORD_ACCEPT_INVALID_CERTIFICATES`.
+- mirrord no longer logs a `Protocol not supported` error when a Go 1.24 or
+  later app starts listening on a Linux machine whose kernel doesn't support
+  Multipath TCP.
+
 ## [3.296.0](https://github.com/metalbear-co/mirrord/tree/3.296.0) - 2026-12-09
 
 

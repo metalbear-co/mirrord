@@ -9,11 +9,6 @@ use tokio::{net::TcpListener, time::timeout};
 #[cfg(windows)]
 use winapi::um::winbase::CREATE_NO_WINDOW;
 
-const MISSING_TARGET: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/testdata/up-missing-target.yaml"
-);
-
 /// Answers every request as a cluster with no workloads.
 async fn empty_list() -> Json<Value> {
     Json(json!({"apiVersion": "v1", "kind": "List", "metadata": {}, "items": []}))
@@ -23,6 +18,7 @@ async fn empty_list() -> Json<Value> {
 /// when there's no terminal, instead of waiting on a prompt nobody can answer.
 #[tokio::test]
 async fn up_without_a_terminal_fails_on_a_missing_target_instead_of_prompting() {
+    let missing_target = mirrord_runfiles::runfile("cli/tests/testdata/up-missing-target.yaml");
     let directory = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -47,20 +43,15 @@ async fn up_without_a_terminal_fails_on_a_missing_target_instead_of_prompting() 
     )
     .unwrap();
 
-    let mut command = resolve_tokio_command(env!("CARGO_BIN_EXE_mirrord"));
+    let mut command = resolve_tokio_command(mirrord_runfiles::runfile_program("cli/mirrord"));
     command
         .current_dir(directory.path())
         .env("KUBECONFIG", &kubeconfig)
         .env("MIRRORD_PROGRESS_MODE", "off")
         .env_remove("MIRRORD_CI_API_KEY")
-        .args([
-            "up",
-            "-f",
-            MISSING_TARGET,
-            "--no-ui",
-            "--context",
-            "fixture",
-        ])
+        .args(["up", "-f"])
+        .arg(&missing_target)
+        .args(["--no-ui", "--context", "fixture"])
         .stdin(Stdio::null())
         .kill_on_drop(true);
     // An IDE's `up` has a console that no one sees, and a prompt would wait on it.

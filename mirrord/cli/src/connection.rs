@@ -31,8 +31,8 @@ use mirrord_progress::{
     utm_medium,
 };
 use mirrord_sessions_manager_client::{
-    AgentSelector, EndpointSource, LoginTokenCredentials, ServiceScope, SessionsManagerClientError,
-    SessionsManagerConnectInfo, SessionsManagerEndpoint,
+    AgentSelector, CloudTokenCredentials, EndpointSource, LoginTokenCredentials, ServiceScope,
+    SessionsManagerClientError, SessionsManagerConnectInfo, SessionsManagerEndpoint,
 };
 use tracing::Level;
 
@@ -327,19 +327,25 @@ where
 
     if layer_config.multi_cluster == Some(true)
         && let Err(error @ OperatorApiError::LocalFeatureNotLicensed { .. }) = api
-            .operator()
-            .spec
-            .require_feature(NewOperatorFeature::MultiClusterPrimary)
+            .require_feature_or_report(NewOperatorFeature::MultiClusterPrimary)
+            .await
     {
-        api.cli_gated_feature(NewOperatorFeature::MultiClusterPrimary)
-            .await;
         return Err(error.into());
     }
 
     let supported_features = api.operator().spec.supported_features();
-    let is_multi_cluster = supported_features.contains(&NewOperatorFeature::MultiClusterPrimary)
-        && layer_config.multi_cluster != Some(false)
-        && matches!(layer_config.target.path, Some(Target::Label(_))).not();
+    let is_label_target = matches!(layer_config.target.path, Some(Target::Label(_)));
+    if is_label_target
+        && layer_config.multi_cluster == Some(true)
+        && supported_features.contains(&NewOperatorFeature::MultiClusterPrimary)
+    {
+        api.require_feature_or_report(NewOperatorFeature::MultiClusterLabelTarget)
+            .await?;
+    }
+    let is_multi_cluster = api.operator().spec.runs_multi_cluster(
+        layer_config.multi_cluster,
+        layer_config.target.path.as_ref(),
+    );
 
     // A management-only Primary links the workload clusters but runs none itself, so a session
     // forced onto it would fail resolving the target here with a bare "not found", or, when the
@@ -348,12 +354,11 @@ where
     if is_multi_cluster.not()
         && supported_features.contains(&NewOperatorFeature::MultiClusterManagementOnly)
     {
-        let cause = if layer_config.multi_cluster == Some(false) {
-            "`multi_cluster: false` is set"
+        return Err(if layer_config.multi_cluster == Some(false) {
+            CliError::ManagementOnlyPrimarySingleClusterSession
         } else {
-            "the target is a label target"
-        };
-        return Err(CliError::ManagementOnlyPrimarySingleClusterSession { cause });
+            CliError::ManagementOnlyPrimaryLabelTarget
+        });
     }
 
     // What happens to unmatched requests on a filtered copy target depends on the operator, so the
@@ -591,7 +596,7 @@ pub(crate) async fn create_and_connect<R: Reporter>(
             tag_filter: config.target.tag_filter.clone(),
             jq_filter: config.target.jq_filter.clone(),
         });
-        let connect_info = SessionsManagerConnectInfo {
+        let mut connect_info = SessionsManagerConnectInfo {
             scope: serverless_scope(config, target)?,
             user_session_id,
             replica_filter: agent_replica_filter.map(Into::into),
@@ -601,6 +606,7 @@ pub(crate) async fn create_and_connect<R: Reporter>(
             // Captured now, so a `mirrord login --url` elsewhere during the run does not move
             // the reconnect to another operator.
             login_url: active_operator_login().await?.map(|login| login.url),
+            api_key_client: false,
         };
         let standalone =
             standalone_sessions_manager(config).map_err(CliError::SessionsManagerUrl)?;
@@ -625,7 +631,16 @@ pub(crate) async fn create_and_connect<R: Reporter>(
                 operator_sessions_manager_client(config, progress, analytics).await?,
             ),
             Some(endpoint) => {
-                warn_without_login_token(progress, &endpoint).await?;
+                // Read here, so that a malformed key fails the session before it connects.
+                // `mirrord_for_ci` is also set for a `mirrord port-forward` with
+                // `MIRRORD_CI_API_KEY`, which runs in CI as well and has no login either.
+                connect_info.api_key_client = mirrord_for_ci.is_some()
+                    && CloudTokenCredentials::from_env()
+                        .map_err(CliError::SessionsManagerConnect)?
+                        .is_some();
+                if connect_info.api_key_client.not() {
+                    warn_without_login_token(progress, &endpoint).await?;
+                }
                 SessionsManagerRoute::Standalone(endpoint)
             }
         };

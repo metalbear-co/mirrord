@@ -2,7 +2,6 @@
 title: "Connecting ECS to MetalBear Cloud"
 description: "Connect an Amazon ECS task to the MetalBear Cloud sessions-manager: store the API key in AWS Secrets Manager, allow outbound HTTPS, and add the connection variables to the task."
 tags:
-  - alpha
   - team
   - enterprise
 ---

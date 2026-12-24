@@ -36,7 +36,10 @@ use uuid::Uuid;
 use walkdir::WalkDir;
 
 use crate::{
-    client::error::{OperatorApiError, OperatorOperation},
+    client::{
+        error::{OperatorApiError, OperatorOperation},
+        keep_alive_while,
+    },
     crd::db_branching::{
         branch_database::{
             BranchDatabase, BranchDatabaseSpec, ClickhouseOptions, CockroachdbOptions,
@@ -133,11 +136,14 @@ pub async fn create_mysql_branches<P: Progress>(
         .collect::<Vec<_>>();
 
     subtask.info("waiting for readiness");
-    let results = tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed))
-        .await
-        .map_err(|_| OperatorApiError::OperationTimeout {
-            operation: OperatorOperation::MysqlBranching,
-        })?;
+    let results = keep_alive_while(
+        &subtask,
+        tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed)),
+    )
+    .await
+    .map_err(|_| OperatorApiError::OperationTimeout {
+        operation: OperatorOperation::MysqlBranching,
+    })?;
 
     // Check if any branch failed
     for result in results {
@@ -293,11 +299,14 @@ pub async fn create_pg_branches<P: Progress>(
         .collect::<Vec<_>>();
 
     subtask.info("waiting for readiness");
-    let results = tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed))
-        .await
-        .map_err(|_| OperatorApiError::OperationTimeout {
-            operation: OperatorOperation::PgBranching,
-        })?;
+    let results = keep_alive_while(
+        &subtask,
+        tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed)),
+    )
+    .await
+    .map_err(|_| OperatorApiError::OperationTimeout {
+        operation: OperatorOperation::PgBranching,
+    })?;
 
     // Check if any branch failed
     for result in results {
@@ -452,11 +461,14 @@ pub async fn create_mongodb_branches<P: Progress>(
         .collect::<Vec<_>>();
 
     subtask.info("waiting for readiness");
-    let results = tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed))
-        .await
-        .map_err(|_| OperatorApiError::OperationTimeout {
-            operation: OperatorOperation::MongodbBranching,
-        })?;
+    let results = keep_alive_while(
+        &subtask,
+        tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed)),
+    )
+    .await
+    .map_err(|_| OperatorApiError::OperationTimeout {
+        operation: OperatorOperation::MongodbBranching,
+    })?;
 
     // Check if any branch failed
     for result in results {
@@ -672,7 +684,6 @@ impl AsRef<str> for BranchDatabaseId {
 /// them into `values_out` keyed by variable name. Each extracted value is removed
 /// from the source kind so that `replace_values_with_secret_refs` can fill in the
 /// Secret reference afterwards.
-#[cfg(feature = "client")]
 /// Collects literal `value` fields from `ParamSource::Env` entries in the config
 pub fn extract_literal_values(
     source: &mut ConfigConnectionSource,
@@ -701,7 +712,6 @@ pub fn extract_literal_values(
 
 /// [`extract_literal_values`] for a branch that declares its source as params only, with no
 /// [`ConfigConnectionSource`] wrapping them (S3).
-#[cfg(feature = "client")]
 pub fn extract_literal_param_values(
     config: &mut ConnectionParamsConfig,
     values_out: &mut std::collections::HashMap<String, String>,
@@ -747,7 +757,6 @@ pub fn extract_literal_param_values(
 /// Replaces `Env` source kinds whose variable name matches a key in `extracted_keys`
 /// with `Secret { name, key }` source kinds. Called after the operator has created
 /// the Secret and returned its name.
-#[cfg(feature = "client")]
 pub fn replace_values_with_secret_refs(
     source: &mut CrdConnectionSource,
     secret_name: &str,
@@ -804,7 +813,6 @@ pub fn replace_values_with_secret_refs(
 /// [`replace_values_with_secret_refs`] over every connection a branch spec carries: its own and
 /// those of a PostgreSQL branch's additional databases. The CLI extracted literal values from
 /// all of them into the same Secret.
-#[cfg(feature = "client")]
 pub fn replace_spec_values_with_secret_refs(
     spec: &mut BranchDatabaseSpec,
     secret_name: &str,
@@ -1447,6 +1455,7 @@ async fn wait_allowing_snapshot_builds<F: std::future::Future>(
     subtask: &mut impl Progress,
     wait: F,
 ) -> Result<F::Output, OperatorApiError> {
+    let wait = keep_alive_while(&*subtask, wait);
     tokio::pin!(wait);
     let mut deadline = tokio::time::Instant::now() + timeout;
     let mut told = false;
@@ -2114,8 +2123,19 @@ pub(crate) fn read_migration_archive(
 fn build_migration_archive(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     let mut files = Vec::new();
 
-    for entry in WalkDir::new(path) {
-        let entry = entry.map_err(std::io::Error::from)?;
+    for entry in WalkDir::new(path).follow_links(true) {
+        let entry = match entry {
+            Ok(entry) => entry,
+            // Editors leave broken links as lock files, like Emacs's `.#V1__init.sql`, and a
+            // link can point back at a directory above it. Neither holds a migration.
+            Err(error)
+                if error.depth() > 0 && error.path().is_some_and(|link| link.is_symlink()) =>
+            {
+                tracing::warn!(%error, "Skipping a migration link that can't be followed");
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
 
         if !entry.file_type().is_file() {
             continue;
@@ -2252,7 +2272,8 @@ pub async fn ensure_branch_migrations<P: Progress>(
         }
     };
 
-    let Ok(applied) = tokio::time::timeout(timeout, applied).await else {
+    let Ok(applied) = keep_alive_while(&subtask, tokio::time::timeout(timeout, applied)).await
+    else {
         // The branch holding another session's set at the timeout means that session replaced
         // this one's, even when no run of that set has finished yet.
         let holds_other_set = match &own_set {

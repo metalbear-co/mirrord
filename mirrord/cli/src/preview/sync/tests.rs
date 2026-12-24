@@ -39,7 +39,12 @@ use mirrord_up::{
     PrepareConfig, RequestOrigin, RunConfig, RunType, ServiceMode, SubprocessCfg, SyncConfig,
     SyncEntry, SyncRestart, SyncRunConfig,
 };
-use tokio::{io::DuplexStream, sync::mpsc, task::JoinHandle};
+use notify::{RecursiveMode, Watcher};
+use tokio::{
+    io::DuplexStream,
+    sync::{mpsc, watch},
+    task::JoinHandle,
+};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{Message, protocol::Role},
@@ -255,7 +260,7 @@ fn start(
 ) -> (
     JoinHandle<CliError>,
     mpsc::UnboundedReceiver<Operator>,
-    tokio::sync::watch::Receiver<SyncActivity>,
+    watch::Receiver<SyncActivity>,
 ) {
     start_with(entries, HandledBy::Supervisor, watch)
 }
@@ -268,8 +273,12 @@ fn start_with(
 ) -> (
     JoinHandle<CliError>,
     mpsc::UnboundedReceiver<Operator>,
-    tokio::sync::watch::Receiver<SyncActivity>,
+    watch::Receiver<SyncActivity>,
 ) {
+    if watch {
+        wait_for_earlier_fs_events();
+    }
+
     let (operators, operators_rx) = mpsc::unbounded_channel();
     let connect: Connect<DuplexStream> = Box::new(move || {
         let operators = operators.clone();
@@ -292,10 +301,47 @@ fn start_with(
         entries.into(),
         handled_by,
         watch,
-        ProgressTracker::null(),
+        watch::channel(ProgressTracker::null()).1,
     )
     .unwrap();
     (tokio::spawn(driver.run()), operators_rx, activity)
+}
+
+/// Waits until a file-system watcher has reported every change that the test made so far, so that
+/// the driver's watcher, which starts later, doesn't see them.
+///
+/// FSEvents on macOS can report a change from shortly before a watch started. The driver would then
+/// take the entry's new directory for a replaced one, and push it in full where the test expects an
+/// incremental push or none.
+fn wait_for_earlier_fs_events() {
+    let marker_dir = tempfile::tempdir().unwrap();
+    let (events_tx, events_rx) = std::sync::mpsc::channel();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        let _ = events_tx.send(event);
+    })
+    .unwrap();
+    watcher
+        .watch(marker_dir.path(), RecursiveMode::NonRecursive)
+        .unwrap();
+    // FSEvents reports a volume's changes in order, so once the watcher reports this file, it has
+    // reported every earlier change too.
+    write(marker_dir.path(), "marker", "");
+
+    loop {
+        let event = events_rx
+            .recv_timeout(FRAME_TIMEOUT)
+            .expect("the watcher didn't report the marker file in time")
+            .unwrap();
+        // The watcher resolves symlinks, and macOS's temporary directory is behind one, so only the
+        // file name matches.
+        if event
+            .paths
+            .iter()
+            .any(|path| path.file_name().is_some_and(|name| name == "marker"))
+        {
+            break;
+        }
+    }
 }
 
 /// The next connection that the driver opens.
@@ -716,7 +762,7 @@ async fn the_activity_reports_busy_work_and_counts_progress() {
 
     let (sync, mut operators, mut activity) = start(vec![entry(local.path())], false);
     let mut operator = next_connection(&mut operators).await;
-    let next = async |activity: &mut tokio::sync::watch::Receiver<SyncActivity>| {
+    let next = async |activity: &mut watch::Receiver<SyncActivity>| {
         tokio::time::timeout(FRAME_TIMEOUT, activity.changed())
             .await
             .expect("the activity didn't change")
@@ -1420,7 +1466,7 @@ async fn a_broken_connection_is_retried_once_without_watch() {
         vec![entry(local.path())].into(),
         HandledBy::Supervisor,
         false,
-        ProgressTracker::null(),
+        watch::channel(ProgressTracker::null()).1,
     )
     .unwrap();
 
@@ -1526,7 +1572,7 @@ async fn a_start_that_isnt_ready_polls_and_keeps_the_reason() {
         vec![entry(local.path())].into(),
         HandledBy::Supervisor,
         false,
-        ProgressTracker::null(),
+        watch::channel(ProgressTracker::null()).1,
     )
     .unwrap();
     let started = tokio::time::Instant::now();
@@ -1599,7 +1645,7 @@ async fn another_failure_after_a_refusal_drops_the_reason() {
         vec![entry(local.path())].into(),
         HandledBy::Supervisor,
         false,
-        ProgressTracker::null(),
+        watch::channel(ProgressTracker::null()).1,
     )
     .unwrap();
     let sync = tokio::spawn(driver.run());

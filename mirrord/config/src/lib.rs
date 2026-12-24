@@ -2,11 +2,9 @@
 #![deny(unused_crate_dependencies)]
 
 //! <!--${internal}-->
-//! To generate the `mirrord-schema.json` file see
-//! `tests::check_schema_file_exists_and_is_valid_or_create_it`.
-//!
-//! Remember to re-generate the `mirrord-schema.json` if you make **ANY** changes to this lib,
-//! including if you only made documentation changes.
+//! Remember to regenerate `mirrord-schema.json` with `bazel run //mirrord/config:write_schema` if
+//! you make **ANY** changes to this lib, including if you only made documentation changes, or
+//! `//mirrord/config:write_schema_test` fails.
 pub mod agent;
 pub mod ci;
 pub mod config;
@@ -470,10 +468,12 @@ pub struct LayerConfig {
     ///
     /// Controls multi-cluster session behavior when connecting to a multi-cluster Primary
     /// operator. When set to `false`, forces a single-cluster session on the Primary cluster
-    /// instead of creating a multi-cluster session that spans all workload clusters. The Primary
+    /// instead of creating a multi-cluster session that spans the workload clusters. The Primary
     /// has to run workloads itself for that: a management-only Primary
     /// (`operator.multiCluster.managementOnly=true`) rejects the session.
     /// When `true` or unset, multi-cluster sessions are used when the operator supports them.
+    /// `true` is refused when the Primary can't run the session on its workload clusters, for
+    /// example a label target with an operator older than `3.249.0`.
     #[config(env = "MIRRORD_MULTI_CLUSTER", plan = Enterprise)]
     pub multi_cluster: Option<bool>,
 
@@ -813,7 +813,18 @@ impl LayerConfig {
     /// [`LayerConfig::decode`]. It resolves the config from scratch.
     pub fn resolve(context: &mut ConfigContext) -> Result<Self, ConfigError> {
         let mut config = if let Ok(path) = context.get_env(Self::FILE_PATH_ENV) {
-            LayerFileConfig::from_path(path, context)?.generate_config(context)?
+            LayerFileConfig::from_path(&path, context)
+                .map_err(|error| match error {
+                    FromFileError::Read(error) => ConfigError::ReadFile {
+                        path: path.into(),
+                        error,
+                    },
+                    error => ConfigError::LoadFile {
+                        path: path.into(),
+                        error: error.into(),
+                    },
+                })?
+                .generate_config(context)?
         } else {
             LayerFileConfig::default().generate_config(context)?
         };
@@ -1204,15 +1215,6 @@ impl LayerConfig {
             if self.feature.copy_target.enabled {
                 return Err(ConfigError::Conflict(
                     "The copy target feature is not yet supported with label targets.".to_owned(),
-                ));
-            }
-
-            if self.multi_cluster == Some(true) {
-                return Err(ConfigError::Conflict(
-                    "Label targets are not yet supported in multi-cluster sessions. Set \
-                     `multi_cluster = false` to use the primary cluster only, which needs a \
-                     primary that runs workloads itself (not management-only)."
-                        .to_owned(),
                 ));
             }
 
@@ -1748,7 +1750,8 @@ impl LayerConfig {
             && !branch_only
         {
             context.add_warning(format!(
-                "using default http header filter: '^baggage: .*mirrord-session={}.*$'.",
+                "using the default HTTP filter: the preview gets the requests whose `baggage` \
+                 header has the entry `mirrord-session={}`.",
                 self.key.as_str(),
             ));
         }
@@ -2179,12 +2182,28 @@ impl LayerFileConfig {
     }
 }
 
+/// Returns the JSON schema of `T` as the text of a schema file, such as `mirrord-schema.json` for
+/// [`LayerFileConfig`] or `mirrord-up-schema.json` for `mirrord-up`'s `UpConfig`.
+///
+/// The keys of every object are sorted, so that the text doesn't depend on whether the build
+/// turns on `serde_json`'s `preserve_order` feature, which keeps the keys in the order that they
+/// were inserted, that is, in the order of the fields. Bazel turns it on, because `rules_rs`
+/// unifies a crate's features across the whole workspace, and the build script of `tree-sitter`
+/// needs it.
+///
+/// The text comes from serializing a [`Schema`](schemars::Schema) rather than a
+/// [`serde_json::Value`], because a `Schema` writes some keywords, such as `$schema`, `title`
+/// and `description`, before the others.
+pub fn schema_file_text<T: JsonSchema>() -> String {
+    let mut schema = schemars::schema_for!(T).to_value();
+    schema.sort_all_objects();
+    let schema = schemars::Schema::try_from(schema).expect("sorting keeps the schema an object");
+    serde_json::to_string_pretty(&schema).expect("a schema always serializes")
+}
+
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs::{File, OpenOptions},
-        io::{Read, Write},
-    };
+    use std::io::Write;
 
     use k8s_openapi::api::core::v1::{Container, VolumeMount};
     use rstest::*;
@@ -2624,76 +2643,6 @@ mod tests {
         assert!(error.contains("unknown field"));
     }
 
-    /// <!--${internal}-->
-    /// Helper for printing the config schema.
-    ///
-    /// Run it with:
-    ///
-    /// ```sh
-    /// cargo test -p mirrord-config print_schema -- --ignored --nocapture
-    /// ```
-    #[test]
-    #[ignore]
-    fn print_schema() {
-        let schema = schemars::schema_for!(LayerFileConfig);
-        println!("{}", serde_json::to_string_pretty(&schema).unwrap());
-    }
-
-    const SCHEMA_FILE_PATH: &str = "../../mirrord-schema.json";
-
-    /// <!--${internal}-->
-    /// Writes the config schema to a file (uploaded to the schema store).
-    fn write_schema_to_file(schema: &Schema) -> File {
-        println!("Writing schema to file.");
-
-        let content = serde_json::to_string_pretty(schema).expect("Failed generating schema!");
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .read(true)
-            .open(SCHEMA_FILE_PATH)
-            .expect("Failed to create schema file!");
-
-        let _ = file
-            .write(content.as_bytes())
-            .expect("Failed writing schema to file!");
-
-        file
-    }
-
-    /// <!--${internal}-->
-    /// Checks if a schema file already exists, otherwise generates the schema and creates the file.
-    ///
-    /// It also checks and updates when the schema file is outdated.
-    ///
-    /// Use this function to generate a mirrord config schema file.
-    ///
-    /// ```sh
-    /// cargo test -p mirrord-config check_schema_file_exists_and_is_valid_or_create_it -- --ignored --nocapture
-    /// ```
-    #[test]
-    #[ignore]
-    fn check_schema_file_exists_and_is_valid_or_create_it() {
-        let fresh_schema = schemars::schema_for!(LayerFileConfig);
-        let fresh_content =
-            serde_json::to_string_pretty(&fresh_schema).expect("Failed generating schema!");
-
-        println!("Checking for an existing schema file!");
-        let mut existing_content = String::with_capacity(fresh_content.len());
-        if File::open(SCHEMA_FILE_PATH)
-            .and_then(|mut file| file.read_to_string(&mut existing_content))
-            .is_ok()
-        {
-            if existing_content != fresh_content {
-                println!("Schema is outdated, preparing updated version!");
-                write_schema_to_file(&fresh_schema);
-            }
-        } else {
-            write_schema_to_file(&fresh_schema);
-        }
-    }
-
     /// Every kind of HTTP filter counts towards the one allowed at a time, or the layer would hit
     /// an unexpected combination when converting the filter.
     #[rstest]
@@ -2844,25 +2793,6 @@ mod tests {
             .unwrap();
     }
 
-    #[test]
-    fn schema_file_exists() {
-        let _ = File::open(SCHEMA_FILE_PATH).expect("Schema file doesn't exist!");
-    }
-
-    #[test]
-    fn schema_file_is_up_to_date() {
-        let compare_schema = schemars::schema_for!(LayerFileConfig);
-        let compare_content =
-            serde_json::to_string_pretty(&compare_schema).expect("Failed generating schema!");
-
-        let mut existing_content = String::new();
-        let _ = File::open(SCHEMA_FILE_PATH)
-            .unwrap()
-            .read_to_string(&mut existing_content);
-
-        assert_eq!(existing_content.replace("\r\n", "\n"), compare_content);
-    }
-
     /// Users copy parts of the config examples in the docs into their own config, so each example
     /// must pass the same checks as `mirrord verify-config`.
     ///
@@ -2905,6 +2835,58 @@ mod tests {
             .empty_target_final(!ide);
         let config = LayerConfig::resolve(&mut context).unwrap();
         config.verify(&mut context).unwrap();
+    }
+
+    /// An IDE can pass a config file that mirrord can't see, and this message is all that its user
+    /// gets to find out which file and why.
+    #[test]
+    fn missing_config_file_error_has_path_and_reason() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("missing.json");
+        let mut context = ConfigContext::default()
+            .override_env(LayerConfig::FILE_PATH_ENV, &path)
+            .strict_env(true);
+
+        let error = LayerConfig::resolve(&mut context).unwrap_err();
+        let message = error.to_string();
+
+        // Unix and Windows both use code 2 for a file that doesn't exist.
+        let reason = std::io::Error::from_raw_os_error(2).to_string();
+        assert!(message.contains(path.to_str().unwrap()), "{message}");
+        assert!(message.contains(&reason), "{message}");
+        // `mirrord ui` prints every source after the message, which would repeat the reason.
+        assert!(
+            std::error::Error::source(&error).is_none(),
+            "{:?}",
+            std::error::Error::source(&error)
+        );
+    }
+
+    /// When a JSON, TOML or YAML file doesn't parse, what the parser says is left out of the
+    /// message, which `mirrord exec` and `mirrord verify-config` show, because it can quote values
+    /// from the file. `mirrord ui` prints the chain of sources, so its users still learn what is
+    /// wrong. Template errors aren't covered, because they keep Tera's causes in the message.
+    #[test]
+    fn invalid_config_file_error_has_parser_detail_only_in_sources() {
+        let mut file = NamedTempFile::with_suffix(".json").unwrap();
+        file.write_all(br#"{"agent": {"ttl": "hunter2"}}"#).unwrap();
+        let mut context = ConfigContext::default()
+            .override_env(LayerConfig::FILE_PATH_ENV, file.path())
+            .strict_env(true);
+
+        let error = LayerConfig::resolve(&mut context).unwrap_err();
+
+        let message = error.to_string();
+        assert!(message.contains(file.path().to_str().unwrap()), "{message}");
+        assert!(message.contains("hunter2").not(), "{message}");
+        let sources =
+            std::iter::successors(std::error::Error::source(&error), |error| error.source())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+        assert!(
+            sources.iter().any(|source| source.contains("line 1")),
+            "{sources:?}"
+        );
     }
 
     /// Related to issue #2936: https://github.com/metalbear-co/mirrord/issues/2936.
@@ -3422,15 +3404,6 @@ mod tests {
         "#,
         |error| matches!(error, ConfigError::Conflict(message) if message.contains("copy target"))
     )]
-    #[case(
-        r#"
-        multi_cluster = true
-
-        [target]
-        labels = { app = "api" }
-        "#,
-        |error| matches!(error, ConfigError::Conflict(message) if message.contains("multi-cluster"))
-    )]
     fn rejects_unsupported_label_target_config(
         #[case] input: &str,
         #[case] expected: fn(ConfigError) -> bool,
@@ -3494,6 +3467,25 @@ mod tests {
             matches!(&error, ConfigError::TargetRequiresOperator),
             "unexpected error: {error}"
         );
+    }
+
+    /// Whether a primary runs a label target on its workload clusters is the operator's to say,
+    /// so the config takes one with either value of `multi_cluster`.
+    #[rstest]
+    fn label_target_is_accepted_with_multi_cluster(#[values(true, false)] multi_cluster: bool) {
+        let config = ConfigType::Json.parse(&format!(
+            r#"{{
+                "target": {{ "path": {{ "labels": {{ "app": "checkout" }} }} }},
+                "multi_cluster": {multi_cluster}
+            }}"#,
+        ));
+
+        let mut context = ConfigContext::default();
+        config
+            .generate_config(&mut context)
+            .expect("config generation should succeed before verification")
+            .verify(&mut context)
+            .expect("a label target should be accepted");
     }
 
     /// A preview can target a label selector: one session takes traffic from every pod the
@@ -3647,7 +3639,7 @@ mod tests {
     }
 
     /// A branch-only preview with `incoming: steal` and no filter sends no incoming at all, so
-    /// the "using default http header filter" warning would contradict the "`feature.network.incoming`
+    /// the "using the default HTTP filter" warning would contradict the "`feature.network.incoming`
     /// is ignored" one the start check adds right after it.
     #[test]
     fn branch_only_preview_does_not_warn_about_the_default_header_filter() {
@@ -3675,7 +3667,7 @@ mod tests {
         assert!(
             warnings
                 .iter()
-                .all(|warning| !warning.contains("default http header filter")),
+                .all(|warning| !warning.contains("using the default HTTP filter")),
             "a filter nothing uses was warned about: {warnings:?}"
         );
     }

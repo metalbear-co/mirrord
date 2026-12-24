@@ -336,17 +336,87 @@ mod tests {
     #[rstest]
     #[case::c(PatternPath { path: "/Windows/System32/kernel32.dll", with_drive: Some("C:/Windows/System32/kernel32.dll") })]
     #[case::d(PatternPath { path: "/Windows/System32/kernel32.dll", with_drive: Some("D:/Windows/System32/kernel32.dll") })]
+    #[case::windows_root(PatternPath { path: "/Windows/py.exe", with_drive: Some("C:/Windows/py.exe") })]
+    #[case::users_c(PatternPath { path: "/Users/me/app.json", with_drive: Some("C:/Users/me/app.json") })]
+    #[case::users_d(PatternPath { path: "/Users/me/app.json", with_drive: Some("D:/Users/me/app.json") })]
+    #[case::temp_c(PatternPath { path: "/Temp/x.txt", with_drive: Some("C:/Temp/x.txt") })]
+    #[case::temp_d(PatternPath { path: "/Temp/x.txt", with_drive: Some("D:/Temp/x.txt") })]
+    #[case::program_data(PatternPath { path: "/ProgramData/miniconda3/python.exe", with_drive: Some("C:/ProgramData/miniconda3/python.exe") })]
+    #[case::lowercase(PatternPath { path: "/users/me/app.json", with_drive: Some("C:/users/me/app.json") })]
     fn default_local_patterns_apply_on_every_drive(#[case] path: PatternPath) {
         let filter = FileFilter::default();
 
         assert_eq!(filter.check(path), Some(FileMode::Local(true)));
     }
 
+    /// The folder defaults end at a separator, so they don't catch the pod's paths.
+    #[cfg(windows)]
+    #[rstest]
+    #[case::pod_file(PatternPath { path: "/etc/hosts", with_drive: Some("C:/etc/hosts") })]
+    #[case::shared_prefix(PatternPath { path: "/Usersfoo/app.json", with_drive: Some("C:/Usersfoo/app.json") })]
+    fn default_local_patterns_leave_other_paths_remote(#[case] path: PatternPath) {
+        let filter = FileFilter::default();
+
+        assert_eq!(filter.check(path), None);
+    }
+
+    /// The mode the default `localwithoverrides` filter gives `nt_path`, in the forms the Windows
+    /// open hook matches.
+    #[cfg(windows)]
+    fn check_localwithoverrides(nt_path: &str) -> Option<FileMode> {
+        let filter = FileFilter::try_new(FsConfig {
+            mode: FsModeConfig::LocalWithOverrides,
+            ..Default::default()
+        })
+        .expect("the default configuration has no patterns");
+        let file = mirrord_str_win::path_to_unix_path(nt_path).expect("the test paths are rooted");
+        let with_drive = file.with_drive();
+
+        filter.check(PatternPath {
+            path: &file.path,
+            with_drive: with_drive.as_deref(),
+        })
+    }
+
+    /// The pod's service-account tokens are read from the pod by default, on any drive, as on
+    /// Unix, so the app authenticates as the target workload rather than as the developer.
+    #[cfg(windows)]
+    #[rstest]
+    // A projected token, where Azure workload identity mounts it.
+    #[case::projected_token(r"\??\C:\var\run\secrets\azure\tokens\azure-identity-token")]
+    // The default service-account token, opened from another drive.
+    #[case::other_drive(r"\??\D:\var\run\secrets\kubernetes.io\serviceaccount\token")]
+    // `/run/secrets`, which `/var/run/secrets` points to on most Linux images.
+    #[case::run_secrets(r"\??\C:\run\secrets\kubernetes.io\serviceaccount\token")]
+    fn service_account_tokens_are_read_remotely_by_default(#[case] nt_path: &str) {
+        assert_eq!(
+            check_localwithoverrides(nt_path),
+            Some(FileMode::ReadOnly(true)),
+            "the token belongs to the pod, so the defaults send it to the remote"
+        );
+    }
+
+    /// Only the secrets folders go to the remote by default: the rest of the disk stays local.
+    #[cfg(windows)]
+    #[rstest]
+    // An ordinary file in a user's profile.
+    #[case::user_file(r"\??\C:\Users\x\file")]
+    // A sibling whose name only starts with `secrets`: the patterns end at a separator.
+    #[case::shared_prefix(r"\??\C:\var\run\secrets-old\token")]
+    fn other_paths_stay_local_under_localwithoverrides(#[case] nt_path: &str) {
+        assert_eq!(
+            check_localwithoverrides(nt_path),
+            Some(FileMode::Local(true)),
+            "no default sends this path to the remote, so the mode keeps it local"
+        );
+    }
+
     /// A file in `%TEMP%`, in the forms the Windows layer matches.
     #[cfg(windows)]
-    fn in_temp() -> str_win::UnixPath {
+    fn in_temp() -> mirrord_str_win::UnixPath {
         let temp = std::env::var("TEMP").expect("Windows sets TEMP");
-        str_win::path_to_unix_path(format!(r"{temp}\cor-1467.txt")).expect("TEMP is a rooted path")
+        mirrord_str_win::path_to_unix_path(format!(r"{temp}\cor-1467.txt"))
+            .expect("TEMP is a rooted path")
     }
 
     /// `%TEMP%` is read locally unless a config says otherwise.

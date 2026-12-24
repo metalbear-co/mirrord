@@ -2,7 +2,6 @@
 title: MariaDB
 description: Spin up an isolated MariaDB branch of your remote database with mirrord
 tags:
-  - beta
   - team
   - enterprise
 ---

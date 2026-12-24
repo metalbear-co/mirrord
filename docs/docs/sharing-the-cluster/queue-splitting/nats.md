@@ -1,14 +1,13 @@
 ---
 title: NATS
 tags:
-  - alpha
   - team
   - enterprise
 ---
 
 This page covers queue splitting for [NATS](https://nats.io). Most of it describes [JetStream](https://docs.nats.io/nats-concepts/jetstream) (persisted streams consumed through a durable pull consumer); [core NATS pub/sub](#core-nats-pubsub-no-jetstream) (plain subject subscriptions) is covered in its own section. For the general concepts and the message filter reference shared by all queue services, see the [Queue Splitting overview](../queue-splitting.md).
 
-For a walkthrough with a sample app, see the [tutorial](../../tutorials/queues/how-to-test-nats-consumers.md).
+For a walkthrough with a sample app, see the [tutorial](https://metalbear.com/mirrord/docs/guides/queue-guides/how-to-test-nats-consumers).
 
 Unless the [core pub/sub](#core-nats-pubsub-no-jetstream) section says otherwise, "queue" on this page refers to a JetStream stream consumed through a durable pull consumer.
 
@@ -31,7 +30,15 @@ In the default `steal` mode a matched message goes only to the session's tempora
 
 Delivery is at-least-once: a message is acknowledged on the original consumer only after the JetStream server has acknowledged the republish, so a message can be redelivered but never silently dropped.
 
-When sessions end, their temporary streams are deleted. When the whole split ends, the deployed workload first drains the main-output stream (capped by [`drainTimeout`](kafka.md#configuring-workload-restart)), then the operator unpatches the pods and deletes the main-output stream. Cleanup is crash-safe: every temporary resource is tracked in a `MirrordClusterExternalResource`, so it is removed even if the operator restarts mid-session.
+When sessions end, their temporary streams are deleted. When the whole split ends, the deployed workload first drains the main-output stream (capped by [`drainTimeout`](kafka.md#configuring-workload-restart); for NATS, a stream with messages left when the drain ends is kept, as the next paragraph says), then the operator unpatches the pods and deletes the main-output stream once its consumer has nothing left to process.
+
+A main-output stream whose consumer still has messages to process, or whose backlog the operator can't read, is kept with its messages (mirrord operator `3.248.0` or later; earlier operators delete it whatever it holds). The `Drained` condition in the status of the `MirrordSplitConfig` names it with its message count, or says the count is unknown, and the operator deletes the stream once its temporary consumer has processed the messages, or once that consumer is deleted, with whatever the stream still holds, as long as the `MirrordPropertyList` the split used still exists. If the list is deleted first, delete the stream yourself. Once every pod of the workload is restored, nothing reads it (if some pods could not be replaced, the condition says they may still read it), so process the messages through the stream's temporary consumer (the stream's name followed by `-consumer`), purge the stream, or delete it yourself; messages read through any other consumer still count as unprocessed. The operator checks a kept stream at least every 2 minutes; after the first hour, it checks once an hour.
+
+A split that was already running when the operator was upgraded gets the same handling once the new operator resumes it. A split an older operator started that ends while no operator is running is never resumed. For that split, the operator goes by the stream's name, and keeps the stream only when it has the default name (`mirrord-tmp-<10 letters>-main-...`).
+
+With a `tmpNameTemplate` that has no `{{RANDOM}}`, every split and session of the config gets the same stream names. While a kept stream exists, the next split of that config fails to start with an error that includes ``temporary stream `<name>` already exists``. A second session of one split fails the same way while the first session runs, since both want the same stream. Add `{{RANDOM}}` to the template, or process or remove the kept stream's messages.
+
+Cleanup is crash-safe: every temporary resource is tracked in a `MirrordClusterExternalResource`, so it is cleaned up even if the operator restarts mid-session, and a main-output stream with messages left is kept as described above.
 
 ## Enabling NATS Splitting in Your Cluster
 

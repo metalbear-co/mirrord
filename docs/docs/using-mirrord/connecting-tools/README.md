@@ -40,3 +40,4 @@ Once the proxy is running, choose your tool below to configure the connection:
 
 * [Web Browsing](./web-browsing.md) - Using mirrord to browse using cluster networking.
 * [Postman](./postman.md) - Send API requests via postman to kubernetes services.
+* [Playwright](https://metalbear.com/mirrord/docs/guides/end-to-end-tests/playwright) and [Cypress](https://metalbear.com/mirrord/docs/guides/end-to-end-tests/cypress) - Run E2E tests against shared staging with a header filter. These guides do not use the proxy.

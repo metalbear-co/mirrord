@@ -65,6 +65,8 @@ macro_rules! windows_unsupported {
 
 #[derive(Debug, Parser)]
 #[command(
+    // Otherwise clap names the command after the package, `mirrord-cli`, which `--version` shows.
+    name = "mirrord",
     author,
     version,
     about,
@@ -119,7 +121,7 @@ pub(super) enum Commands {
     ///
     /// Extracts mirrord-layer lib (which is compiled into the mirrord CLI binary)
     /// to a file, so that it can be used with
-    /// [`INJECTION_ENV_VAR`](crate::execution::INJECTION_ENV_VAR).
+    /// `INJECTION_ENV_VAR`.
     #[command(hide = true)]
     Extract { path: String },
 
@@ -2199,8 +2201,8 @@ pub(super) struct UpArgs {
     /// `modes` in the config file.
     ///
     /// - `split`: incoming traffic is split between the local and original services using HTTP
-    ///   filtering. If no filter is provided, a header filter matching the regex `baggage:
-    ///   .*mirrord-session={session key}.*` is used.
+    ///   filtering. If no filter is provided, requests whose `baggage` header has the entry
+    ///   `mirrord-session={session key}` go to the local service.
     ///
     /// - `replace`: the local service replaces the original one: the target workload is copied and
     ///   scaled down to zero, so all incoming traffic reaches your local process. Any configured

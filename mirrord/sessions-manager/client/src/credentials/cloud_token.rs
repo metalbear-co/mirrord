@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{sync::Mutex, time::Instant};
 use url::Url;
 
-use super::{CredentialProvider, ready_headers};
+use super::{CredentialProvider, LoginToken, LoginTokenSource, ready_headers};
 use crate::{error::SessionsManagerClientError, tls};
 
 /// Long-lived MetalBear API key, exchanged for the short-lived token sessions-manager verifies.
@@ -142,7 +142,7 @@ impl CloudTokenCredentials {
         }
 
         let mut endpoint = Url::parse(cloud_url)?;
-        if !is_secure_cloud_url(&endpoint, cfg!(debug_assertions)) {
+        if !is_secure_cloud_url(&endpoint, cfg!(any(debug_assertions, test))) {
             return Err(SessionsManagerClientError::InsecureCloudUrl(endpoint));
         }
         endpoint
@@ -288,8 +288,10 @@ pub fn cloud_url_from_env() -> Result<String, SessionsManagerClientError> {
 /// so anything but TLS exposes it to the network.
 ///
 /// `allow_http` is set only in debug builds, so a developer can point a locally-built agent at a
-/// test endpoint or an app-server reachable only over plain HTTP. Release builds, the only ones
-/// that ship, require HTTPS without exception, loopback included.
+/// test endpoint or an app-server reachable only over plain HTTP. This crate's unit tests set it
+/// too, because their stand-in token endpoints serve plain HTTP on loopback, and they also run in
+/// optimized builds. `cfg(test)` is never set for a build that links this crate. Release builds,
+/// the only ones that ship, require HTTPS without exception, loopback included.
 fn is_secure_cloud_url(url: &Url, allow_http: bool) -> bool {
     !url.cannot_be_a_base()
         && match url.scheme() {
@@ -316,6 +318,27 @@ impl CredentialProvider for CloudTokenCredentials {
     /// occupies this same header name.
     fn data_plane_headers(&self) -> BoxFuture<'_, Result<HeaderMap, SessionsManagerClientError>> {
         ready_headers(HeaderMap::new())
+    }
+}
+
+/// Stands in for a `mirrord login` in a CI session, where nobody can log in. Only a
+/// sessions-manager that admits API-key clients accepts the exchanged token from an intproxy.
+impl LoginTokenSource for CloudTokenCredentials {
+    fn login_token(&self) -> BoxFuture<'_, Result<Option<LoginToken>, SessionsManagerClientError>> {
+        async move {
+            let header = self.authorization().await?;
+            let token = header
+                .to_str()
+                .ok()
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .ok_or(SessionsManagerClientError::TokenNotHeaderValue)?;
+            Ok(Some(LoginToken::from(token.to_owned())))
+        }
+        .boxed()
+    }
+
+    fn rejected(&self) -> SessionsManagerClientError {
+        SessionsManagerClientError::ApiKeyClientRejected
     }
 }
 

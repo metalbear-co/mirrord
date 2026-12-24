@@ -17,10 +17,11 @@ edition.workspace = true
 workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-apple-codesign.workspace = true
+mirrord-apple-codesign.workspace = true
 hex.workspace = true
 libc.workspace = true
 object.workspace = true
+plist.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true

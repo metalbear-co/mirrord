@@ -1,7 +1,6 @@
 ---
-title: "mirrord up (multiple concurrent sessions)"
+title: "Running Several Services with mirrord up"
 tags:
-  - alpha
   - oss
   - team
   - enterprise
@@ -16,7 +15,7 @@ weight: 140
 toc: true
 ---
 
-# Multiple concurrent sessions (mirrord up)
+# Running Several Services with mirrord up
 
 ## Introduction
 
@@ -59,7 +58,7 @@ mirrord up
 
 This will start all defined services, and they will run in parallel. The `mirrord up` session will be stopped once it's interrupted (`ctrl-c`) or one of the running mirrord sessions shuts down.
 
-Services default to `split` mode, which steals incoming traffic matching an `http_filter`. When no filter is provided, mirrord generates one based on the session key: `baggage: .*mirrord-session={key}.*`. For requests to reach every service in the session, each service has to forward the `baggage` header to the next one. The [`mirrord-header-propagation`](https://github.com/metalbear-co/skills/tree/main/skills/mirrord-header-propagation) skill sets this up across your services.
+Services default to `split` mode, which steals incoming traffic matching an `http_filter`. When no filter is provided, mirrord generates one from the session key that matches requests whose `baggage` header has the entry `mirrord-session={key}`, among any other entries. In mirrord older than `3.301.0`, this filter also matches longer keys that start with yours: the key `pr-1` also gets the requests of `pr-12`. For requests to reach every service in the session, each service has to forward the `baggage` header to the next one. The [`mirrord-header-propagation`](https://github.com/metalbear-co/skills/tree/main/skills/mirrord-header-propagation) skill sets this up across your services.
 
 If you'd rather have your local process take over a service completely, use `replace` mode — see [Service modes](#service-modes).
 
@@ -89,7 +88,7 @@ To override the mode for every service in a run, use `mirrord up --mode replace`
 
 #### `split`
 
-If none is given, every service uses `split` mode by default. Your local process and the deployed service both keep serving traffic, and only requests matching the service's `http_filter` are stolen to your machine. When no filter is provided, mirrord generates one from the session key: `baggage: .*mirrord-session={key}.*`.
+If none is given, every service uses `split` mode by default. Your local process and the deployed service both keep serving traffic, and only requests matching the service's `http_filter` are stolen to your machine. When no filter is provided, mirrord generates one from the session key that matches requests whose `baggage` header has the entry `mirrord-session={key}`.
 
 #### `replace`
 
@@ -111,7 +110,7 @@ Any `http_filter` set on a service in `replace` mode is ignored.
 This feature requires at least mirrord version 3.258.0.
 {% endhint %}
 
-Traffic is mirrored to your local process, and the deployed service runs uninterrupted. Only requests matching the service's `http_filter` are mirrored to your machine. When no filter is provided, mirrord generates one from the session key: `baggage: .*mirrord-session={key}.*`.
+Traffic is mirrored to your local process, and the deployed service runs uninterrupted. Only requests matching the service's `http_filter` are mirrored to your machine. When no filter is provided, mirrord generates one from the session key that matches requests whose `baggage` header has the entry `mirrord-session={key}`.
 
 #### Custom modes
 
@@ -268,7 +267,7 @@ A task-driven service:
 * can't be named by `mirrord up --debug`;
 * is refused by `mirrord preview up` and `mirrord preview sync`.
 
-Only filters in the service's own `target` make it task-driven. A filter set only through `config_patch` runs one session, which attaches to one matching task, as `mirrord exec` does. See [AWS Batch](beyond-kubernetes/aws-batch.md#selecting-jobs-by-their-tags) for how the filters match.
+Only filters in the service's own `target` make it task-driven. A filter set only through `config_patch` runs one session, which attaches as `mirrord exec` does ([Attaching to a job](beyond-kubernetes/aws-batch.md#attaching-to-a-job)). See [AWS Batch](beyond-kubernetes/aws-batch.md#selecting-jobs-by-their-tags) for how the filters match.
 
 ### Context
 
@@ -304,6 +303,8 @@ While you are logged in to an Operator with `mirrord login --url`, contexts have
 | any            | set             | unset       | service context           |
 | set            | unset           | unset       | common context            |
 | unset          | unset           | unset       | default (current context) |
+
+A `kube_context` in a service's `config_patch` takes precedence over all of these for that service.
 
 ### Config file (`mirrord-up.yaml`)
 

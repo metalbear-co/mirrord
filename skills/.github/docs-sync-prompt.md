@@ -35,9 +35,6 @@ date. Don't use them as the source of truth either: the current config schemas a
 - `skills/skills/mirrord-operator/references/values.yaml`
 - `skills/skills/mirrord-up/references/schema.json`
 
-Don't change `skills/.claude-plugin/plugin.json`. The workflow raises the plugin's version itself after you finish,
-when you changed a skill.
-
 ## Fence tags
 
 Every fenced `json` or `yaml` block that you add or edit needs a tag after the language in the fence info string:

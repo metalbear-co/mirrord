@@ -9,7 +9,6 @@ menu:
 toc: true
 description: "How to use the mirrord ci commands to run CI jobs against a shared staging cluster."
 tags:
-  - beta
   - oss
   - team
   - enterprise
@@ -22,6 +21,8 @@ mirrord can be used to greatly speed up CI runs by enabling testing against a sh
 ![How mirrord ci works](../.gitbook/assets/mirrord-ci-diagram.svg)
 
 While running regular `mirrord exec` can be made to work for this purpose, it requires some finagling to get right, such as wrapping `mirrord exec` in some other command that would start it as a background process. The `mirrord ci start` command is more appropriate for this use case, since it starts your app and mirrord as background processes, allowing you to then run tests while your app is running in the background and connected to the cluster.
+
+For step-by-step setups, see the guides for [GitLab CI](https://metalbear.com/mirrord/docs/guides/ci-and-preview-environments/gitlab-ci) and [Jenkins](https://metalbear.com/mirrord/docs/guides/ci-and-preview-environments/jenkins).
 
 ## Prerequisites
 
