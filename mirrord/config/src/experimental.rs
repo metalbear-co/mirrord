@@ -215,7 +215,7 @@ pub struct ExperimentalConfig {
     ///
     /// Defaults to `true` in OSS.
     /// Defaults to `false` in mfT.
-    #[config(default = None)]
+    #[config(env = "MIRRORD_EXPERIMENTAL_NATIVE_HOOKS", default = None)]
     pub native_hooks: Option<bool>,
 
     /// ### _experimental_ guard_std_fds {#experimental-guard_std_fds}
