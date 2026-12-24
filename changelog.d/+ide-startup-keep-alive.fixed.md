@@ -1,1 +1,0 @@
-A session started from VS Code or JetBrains reports that it's still starting every 20 seconds while it waits for branch databases, a target copy, or the operator to restart the target or split its queues, so plugin releases that time out only on silence no longer cut such a start off after 2 minutes.

@@ -466,7 +466,7 @@ operator:
     # clusterName: "primary"
 
     # DEFAULT CLUSTER: Where stateful operations happen (REQUIRED when multi-cluster enabled)
-    # - DB branches are created here
+    # - DB branches are created here, unless `dbBranches.location` below says otherwise
     # - File operations read/write from here
     # - Outgoing traffic originates from here
     # Must match the `name` of one of your cluster Secrets
@@ -498,13 +498,34 @@ operator:
     # deletes its child sessions on every cluster, so this must outlast setup.
     # sessionSetupDeadlineSeconds: 180
 
+    # Database branches across the fleet. Set on the primary only.
+    dbBranches:
+      # Which cluster builds a branch.
+      #
+      #   default-cluster (default) - always the DEFAULT cluster, so only a target that runs
+      #                               there can use a branch
+      #   target-cluster            - a cluster that has the target: the DEFAULT cluster when it
+      #                               does, else the first one by name
+      #
+      # Use `target-cluster` when some services with a database run only on clusters other than
+      # the default one. The branching values, such as `pgBranching`, then have to be on in the
+      # chart of the default cluster, which first receives a branch's literal connection values,
+      # and of every cluster whose targets use branches. The target's namespace has to exist on
+      # the default cluster too for a branch with literal values. The clusters that build branches
+      # also need to reach the source database. A session runs from the cluster of its branches, so
+      # services that share a branch `id` have to run on one cluster.
+      #
+      # A branch stays on the cluster that built it when this value changes.
+      location: default-cluster
+
     # Preview environment behavior across the fleet.
     preview:
       # Where a preview's pods run.
       #
       #   default-cluster (default) - pods on the DEFAULT cluster only
-      #   replicas                  - a full replica on EVERY workload cluster: own pods,
-      #                               own local HTTP steal, own local queue split
+      #   replicas                  - a full replica on EVERY workload cluster that has the
+      #                               target: own pods, own local HTTP steal, own local
+      #                               queue split
       #
       # Queue-splitting previews apply their splits on every cluster in BOTH modes - so
       # matched messages from anywhere keep reaching the preview either way; the modes only
