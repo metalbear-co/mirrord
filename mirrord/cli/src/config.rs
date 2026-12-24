@@ -7,6 +7,7 @@ use std::{
     collections::HashMap,
     ffi::{OsStr, OsString},
     net::{IpAddr, Ipv4Addr, SocketAddr},
+    num::NonZeroU16,
     ops::Not,
     path::PathBuf,
     str::FromStr,
@@ -278,6 +279,10 @@ pub(super) enum Commands {
 
     /// Run mirrord sessions for services defined in `mirrord-up.yaml`.
     Up(Box<UpArgs>),
+
+    /// Run AWS Lambda handlers locally for a Lambda target (unstable).
+    #[command(hide = true)] // the Lambda layer that delivers invocations isn't released yet
+    Lambda(Box<LambdaArgs>),
 
     /// Fix issues related to mirrord.
     Fix(FixArgs),
@@ -1494,6 +1499,39 @@ pub(super) enum DbBranchesConnectionsFormat {
     #[default]
     Pretty,
     Json,
+}
+
+#[derive(Args, Debug)]
+pub(super) struct LambdaArgs {
+    #[command(subcommand)]
+    pub command: LambdaCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub(super) enum LambdaCommand {
+    /// Run a Lambda runtime interface client against the invocations that a session steals from a
+    /// Lambda function.
+    ///
+    /// `mirrord exec` runs the command under it by itself when the target is a Lambda function with
+    /// the mirrord layer. It listens on the invocation port, serves the Lambda Runtime API to the
+    /// command at `AWS_LAMBDA_RUNTIME_API`, and exits with the command's status.
+    Runtime(LambdaRuntimeArgs),
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct LambdaRuntimeArgs {
+    /// Port the layer delivers invocations to, which the session steals.
+    #[arg(long, default_value = "8080")]
+    pub invocation_port: NonZeroU16,
+
+    /// The runtime interface client to run, with its arguments.
+    #[arg(
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        required = true,
+        num_args = 1..
+    )]
+    pub command: Vec<OsString>,
 }
 
 #[derive(Args, Debug)]
