@@ -20,7 +20,7 @@ description: "Steal only the Restate invocations whose client sent the header yo
 mirrord can steal the [Restate](https://restate.dev) invocations meant for you from a Restate deployment that runs in the cluster, and leave the rest to the deployment. Target the deployment's workload and filter on a header that your client sends to the Restate ingress, such as `baggage`.
 
 {% hint style="info" %}
-This feature is available in mirrord version `3.300.0` and onwards. With the mirrord Operator, the agent comes with the operator: use an operator release whose changelog updates mirrord to `3.300.0` or later.
+This feature is available in mirrord version `3.301.0` and onwards. With the mirrord Operator, the agent comes with the operator: use an operator release whose changelog updates mirrord to that version or later.
 {% endhint %}
 
 ```json
