@@ -711,7 +711,92 @@ fn os_make_rx(addr: usize, size: usize) -> Result<()> {
 fn os_patch_page_group(start_page: usize, len: usize, group: &[&PendingPatch]) -> Result<()> {
     let task = darwin::task_self();
 
-    // First try in-place COW via `VM_PROT_COPY` (standard way to patch dyld shared cache pages).
+    // Always prefer atomic RX -> RX replacement via `mach_vm_remap` over in-place `mach_vm_protect`
+    // to `RW`: on Apple Silicon (16 KiB pages), hooked `libsystem_kernel.dylib` stubs such as
+    // `close`, `read`, `write`, `connect`, and `socket` share pages with `mach_msg2_trap` and
+    // `mach_vm_protect` itself, so removing `VM_PROT_EXECUTE` from the live page causes an
+    // immediate `SIGBUS` when restoring permissions.
+    let mut temp_addr: u64 = 0;
+    let alloc_kr = unsafe {
+        darwin::mach_vm_allocate(task, &mut temp_addr, len as u64, darwin::VM_FLAGS_ANYWHERE)
+    };
+    if alloc_kr == darwin::KERN_SUCCESS {
+        // SAFETY: `start_page` is readable code and `temp_addr` is fresh writable memory of `len`
+        // bytes.
+        unsafe {
+            ptr::copy_nonoverlapping(start_page as *const u8, temp_addr as *mut u8, len);
+            for patch in group {
+                let rel = patch.addr.saturating_sub(start_page);
+                let dst = (temp_addr as usize).saturating_add(rel);
+                ptr::copy_nonoverlapping(patch.as_slice().as_ptr(), dst as *mut u8, patch.len);
+            }
+        }
+
+        let rx_kr = unsafe {
+            darwin::mach_vm_protect(
+                task,
+                temp_addr,
+                len as u64,
+                0,
+                darwin::VM_PROT_READ | darwin::VM_PROT_EXECUTE,
+            )
+        };
+        if rx_kr == darwin::KERN_SUCCESS {
+            let mut target_addr = start_page as u64;
+            let mut cur_prot: i32 = 0;
+            let mut max_prot: i32 = 0;
+            let mut remap_kr = unsafe {
+                darwin::mach_vm_remap(
+                    task,
+                    &mut target_addr,
+                    len as u64,
+                    0,
+                    darwin::VM_FLAGS_FIXED | darwin::VM_FLAGS_OVERWRITE,
+                    task,
+                    temp_addr,
+                    0,
+                    &mut cur_prot,
+                    &mut max_prot,
+                    darwin::VM_INHERIT_COPY,
+                )
+            };
+            if remap_kr != darwin::KERN_SUCCESS {
+                target_addr = start_page as u64;
+                remap_kr = unsafe {
+                    darwin::mach_vm_remap(
+                        task,
+                        &mut target_addr,
+                        len as u64,
+                        0,
+                        darwin::VM_FLAGS_FIXED | darwin::VM_FLAGS_OVERWRITE,
+                        task,
+                        temp_addr,
+                        1,
+                        &mut cur_prot,
+                        &mut max_prot,
+                        darwin::VM_INHERIT_COPY,
+                    )
+                };
+            }
+
+            unsafe {
+                darwin::mach_vm_deallocate(task, temp_addr, len as u64);
+            }
+
+            if remap_kr == darwin::KERN_SUCCESS {
+                for patch in group {
+                    flush_icache(patch.addr, patch.len);
+                }
+                return Ok(());
+            }
+        } else {
+            unsafe {
+                darwin::mach_vm_deallocate(task, temp_addr, len as u64);
+            }
+        }
+    }
+
+    // Fallback: in-place COW via `VM_PROT_COPY` -> write -> restore `RX`.
     // SAFETY: `start_page` and `len` are page-aligned.
     let kr = unsafe {
         darwin::mach_vm_protect(
@@ -722,47 +807,7 @@ fn os_patch_page_group(start_page: usize, len: usize, group: &[&PendingPatch]) -
             darwin::VM_PROT_READ | darwin::VM_PROT_WRITE | darwin::VM_PROT_COPY,
         )
     };
-
-    if kr == darwin::KERN_SUCCESS {
-        for patch in group {
-            // SAFETY: `[start_page, start_page + len)` is now a private writable copy.
-            unsafe {
-                write_code_bytes(patch.addr, patch.as_slice());
-            }
-        }
-
-        // Restore RX.
-        // SAFETY: `start_page` and `len` are page-aligned.
-        let restore_kr = unsafe {
-            darwin::mach_vm_protect(
-                task,
-                start_page as u64,
-                len as u64,
-                0,
-                darwin::VM_PROT_READ | darwin::VM_PROT_EXECUTE,
-            )
-        };
-        if restore_kr != darwin::KERN_SUCCESS {
-            return Err(Error::MemoryProtectFailed {
-                addr: start_page,
-                len,
-                code: restore_kr,
-            });
-        }
-
-        for patch in group {
-            flush_icache(patch.addr, patch.len);
-        }
-        return Ok(());
-    }
-
-    // Fallback (Frida's Darwin remap strategy): allocate a scratch copy, apply patches there,
-    // protect it RX, and atomically remap it over `start_page` with `VM_FLAGS_OVERWRITE`.
-    let mut temp_addr: u64 = 0;
-    let alloc_kr = unsafe {
-        darwin::mach_vm_allocate(task, &mut temp_addr, len as u64, darwin::VM_FLAGS_ANYWHERE)
-    };
-    if alloc_kr != darwin::KERN_SUCCESS {
+    if kr != darwin::KERN_SUCCESS {
         return Err(Error::MemoryProtectFailed {
             addr: start_page,
             len,
@@ -770,64 +815,28 @@ fn os_patch_page_group(start_page: usize, len: usize, group: &[&PendingPatch]) -
         });
     }
 
-    // SAFETY: both `start_page` and `temp_addr` are valid readable/writable ranges of `len` bytes.
-    unsafe {
-        ptr::copy_nonoverlapping(start_page as *const u8, temp_addr as *mut u8, len);
-        for patch in group {
-            let rel = patch.addr.saturating_sub(start_page);
-            let dst = (temp_addr as usize).saturating_add(rel);
-            ptr::copy_nonoverlapping(patch.as_slice().as_ptr(), dst as *mut u8, patch.len);
+    for patch in group {
+        // SAFETY: `[start_page, start_page + len)` is now a private writable copy.
+        unsafe {
+            write_code_bytes(patch.addr, patch.as_slice());
         }
     }
 
-    let rx_kr = unsafe {
+    // SAFETY: `start_page` and `len` are page-aligned.
+    let restore_kr = unsafe {
         darwin::mach_vm_protect(
             task,
-            temp_addr,
+            start_page as u64,
             len as u64,
             0,
             darwin::VM_PROT_READ | darwin::VM_PROT_EXECUTE,
         )
     };
-    if rx_kr != darwin::KERN_SUCCESS {
-        unsafe {
-            darwin::mach_vm_deallocate(task, temp_addr, len as u64);
-        }
+    if restore_kr != darwin::KERN_SUCCESS {
         return Err(Error::MemoryProtectFailed {
             addr: start_page,
             len,
-            code: rx_kr,
-        });
-    }
-
-    let mut target_addr = start_page as u64;
-    let mut cur_prot: i32 = 0;
-    let mut max_prot: i32 = 0;
-    let remap_kr = unsafe {
-        darwin::mach_vm_remap(
-            task,
-            &mut target_addr,
-            len as u64,
-            0,
-            darwin::VM_FLAGS_FIXED | darwin::VM_FLAGS_OVERWRITE,
-            task,
-            temp_addr,
-            1, // copy
-            &mut cur_prot,
-            &mut max_prot,
-            darwin::VM_INHERIT_COPY,
-        )
-    };
-
-    unsafe {
-        darwin::mach_vm_deallocate(task, temp_addr, len as u64);
-    }
-
-    if remap_kr != darwin::KERN_SUCCESS {
-        return Err(Error::MemoryProtectFailed {
-            addr: start_page,
-            len,
-            code: remap_kr,
+            code: restore_kr,
         });
     }
 
