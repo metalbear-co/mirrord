@@ -503,8 +503,8 @@ impl MirrordOperatorCrd {
     /// them.
     ///
     /// The operator of the cluster that runs the preview's pods decides that, so behind a
-    /// multi-cluster primary every connected cluster has to be new enough. A cluster whose version
-    /// the primary doesn't know counts as too old.
+    /// multi-cluster primary every connected cluster has to be new enough. An unreachable cluster
+    /// counts as too old, and so does an empty list: the primary has checked no cluster yet.
     pub fn pauses_preview_by_key(&self) -> bool {
         let pauses =
             |version: &Version| *version >= Self::PAUSES_PREVIEW_BY_KEY_MIN_OPERATOR_VERSION;
