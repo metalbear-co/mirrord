@@ -493,6 +493,44 @@ pub struct MirrordOperatorStatus {
     pub preview_sessions: Vec<PreviewSessionInfo>,
 }
 
+impl MirrordOperatorCrd {
+    /// The first operator version that pauses a preview for a local session with the same key
+    /// whenever both header filters select that key. Older operators compare the filters' text.
+    const PAUSES_PREVIEW_BY_KEY_MIN_OPERATOR_VERSION: Version = Version::new(3, 250, 0);
+
+    /// Whether a preview's default HTTP filter can differ from the documented
+    /// `^baggage: .*mirrord-session=<key>.*$`, which local sessions use, and still be paused for
+    /// them.
+    ///
+    /// The operator of the cluster that runs the preview's pods decides that, so behind a
+    /// multi-cluster primary every connected cluster has to be new enough. An unreachable cluster
+    /// counts as too old, and so does an empty list: the primary has checked no cluster yet.
+    pub fn pauses_preview_by_key(&self) -> bool {
+        let pauses =
+            |version: &Version| *version >= Self::PAUSES_PREVIEW_BY_KEY_MIN_OPERATOR_VERSION;
+        let clusters = self
+            .status
+            .as_ref()
+            .and_then(|status| status.connected_clusters.as_deref())
+            .unwrap_or_default();
+        let is_primary = self
+            .spec
+            .supported_features()
+            .contains(&NewOperatorFeature::MultiClusterPrimary);
+
+        pauses(&self.spec.operator_version)
+            && (is_primary && clusters.is_empty()).not()
+            && clusters.iter().all(|cluster| match &cluster.result {
+                ClusterCheckResult::Connected {
+                    operator_version, ..
+                } => operator_version
+                    .parse::<Version>()
+                    .is_ok_and(|version| pauses(&version)),
+                ClusterCheckResult::Error { .. } => false,
+            })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewSessionInfo {
