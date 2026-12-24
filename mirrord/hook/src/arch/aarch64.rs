@@ -104,18 +104,20 @@ pub(crate) fn prepare_replace(
         target
     };
 
-    if let Some(res) = try_prepare_replace_near(
+    // Tier 1 (4-byte `B`, ±120 MiB): only overwrites 1 instruction, so it works even on a 4-byte
+    // `B` thunk without needing to follow it.
+    if let Some(res) = try_prepare_replace_tier1(
         allocator,
         patch_addr,
         had_bti,
         replacement,
         build_trampoline,
-        FAR_PATCH_LEN,
     )? {
         return Ok(res);
     }
 
-    // Far fallback: follow 1-instruction `B` thunks or 12-byte macOS dyld stubs first.
+    // Multi-instruction patches (8-byte `ADRP+BR` or 16-byte far branch): follow 1-instruction `B`
+    // thunks and 12-byte macOS dyld stubs first so we don't overwrite past a 4-byte thunk.
     let followed = follow_short_thunk(patch_addr);
     let (effective_patch, effective_bti) = if followed != patch_addr {
         let bti = is_bti(read_u32(followed));
@@ -131,23 +133,34 @@ pub(crate) fn prepare_replace(
         (patch_addr, had_bti)
     };
 
-    let safe_bytes = max_safe_patch_bytes(effective_patch, FAR_PATCH_LEN);
-
-    // If following the thunk landed in another module (or if a backward branch shrinks the safe
-    // patch window below 16 bytes), try 4-byte `B` / 8-byte `ADRP+BR` at `effective_patch`.
     if followed != patch_addr
-        && let Some(res) = try_prepare_replace_near(
+        && let Some(res) = try_prepare_replace_tier1(
             allocator,
             effective_patch,
             effective_bti,
             replacement,
             build_trampoline,
-            safe_bytes,
         )?
     {
         return Ok(res);
     }
 
+    let safe_bytes = max_safe_patch_bytes(effective_patch, FAR_PATCH_LEN);
+
+    // Tier 2 (8-byte `ADRP+BR`, ±3.75 GiB).
+    if safe_bytes >= ADRP_PATCH_LEN
+        && let Some(res) = try_prepare_replace_tier2(
+            allocator,
+            effective_patch,
+            effective_bti,
+            replacement,
+            build_trampoline,
+        )?
+    {
+        return Ok(res);
+    }
+
+    // Tier 3 (16-byte `LDR+BR[AAZ]+.quad`, anywhere).
     if safe_bytes < FAR_PATCH_LEN {
         return Err(Error::FunctionTooSmall {
             addr: effective_patch,
@@ -170,16 +183,14 @@ pub(crate) fn prepare_replace(
     Ok((original, PendingPatch::new(effective_patch, &patch_bytes)))
 }
 
-/// Attempts Tier 1 (4-byte `B`, ±120 MiB) then Tier 2 (8-byte `ADRP+BR`, ±3.75 GiB).
-fn try_prepare_replace_near(
+/// Tier 1: 4-byte `B rel26` to a relay stub within ±120 MiB.
+fn try_prepare_replace_tier1(
     allocator: &mut CodeAllocator,
     patch_addr: usize,
     had_bti: bool,
     replacement: usize,
     build_trampoline: bool,
-    max_allowed_bytes: usize,
 ) -> Result<Option<(usize, PendingPatch)>> {
-    // Tier 1: 4-byte `B rel26` to a relay stub within ±120 MiB.
     let tier1_alloc = if build_trampoline {
         allocator
             .alloc_near(
@@ -209,12 +220,17 @@ fn try_prepare_replace_near(
         )));
     }
 
-    // Tier 2: 8-byte `ADRP Xscratch, relay_page; BR Xscratch` within ±3.75 GiB.
-    let safe_bytes = max_safe_patch_bytes(patch_addr, max_allowed_bytes.min(ADRP_PATCH_LEN));
-    if safe_bytes < ADRP_PATCH_LEN {
-        return Ok(None);
-    }
+    Ok(None)
+}
 
+/// Tier 2: 8-byte `ADRP Xscratch, relay_page; BR Xscratch` within ±3.75 GiB.
+fn try_prepare_replace_tier2(
+    allocator: &mut CodeAllocator,
+    patch_addr: usize,
+    had_bti: bool,
+    replacement: usize,
+    build_trampoline: bool,
+) -> Result<Option<(usize, PendingPatch)>> {
     // Place `relay_addr` at the 4 KiB-aligned base so `ADRP` directly yields `relay_addr`.
     let relay_stride = align_up_16(RELAY_SLOT_SIZE);
     let tier2_alloc = if build_trampoline {
@@ -287,14 +303,9 @@ pub(crate) fn prepare_probe(
         target
     };
 
-    if let Some(patch) = try_prepare_probe_near(
-        allocator,
-        patch_addr,
-        had_bti,
-        on_hit as usize,
-        user_data,
-        FAR_PATCH_LEN,
-    )? {
+    if let Some(patch) =
+        try_prepare_probe_tier1(allocator, patch_addr, had_bti, on_hit as usize, user_data)?
+    {
         return Ok(patch);
     }
 
@@ -313,15 +324,26 @@ pub(crate) fn prepare_probe(
         (patch_addr, had_bti)
     };
 
-    let safe_bytes = max_safe_patch_bytes(effective_patch, FAR_PATCH_LEN);
     if followed != patch_addr
-        && let Some(patch) = try_prepare_probe_near(
+        && let Some(patch) = try_prepare_probe_tier1(
             allocator,
             effective_patch,
             effective_bti,
             on_hit as usize,
             user_data,
-            safe_bytes,
+        )?
+    {
+        return Ok(patch);
+    }
+
+    let safe_bytes = max_safe_patch_bytes(effective_patch, FAR_PATCH_LEN);
+    if safe_bytes >= ADRP_PATCH_LEN
+        && let Some(patch) = try_prepare_probe_tier2(
+            allocator,
+            effective_patch,
+            effective_bti,
+            on_hit as usize,
+            user_data,
         )?
     {
         return Ok(patch);
@@ -355,17 +377,15 @@ pub(crate) fn prepare_probe(
     Ok(PendingPatch::new(effective_patch, &patch_bytes))
 }
 
-fn try_prepare_probe_near(
+fn try_prepare_probe_tier1(
     allocator: &mut CodeAllocator,
     patch_addr: usize,
     had_bti: bool,
     on_hit: usize,
     user_data: usize,
-    max_allowed_bytes: usize,
 ) -> Result<Option<PendingPatch>> {
     let total_size = TRAMPOLINE_SLOT_SIZE + PROBE_STUB_SLOT_SIZE;
 
-    // Tier 1: 4-byte `B` within ±120 MiB.
     if let Some(base) = allocator.alloc_near(patch_addr, NEAR_RANGE_ARM64, total_size, 16) {
         let tramp_addr = base;
         let stub_addr = base.wrapping_add(TRAMPOLINE_SLOT_SIZE);
@@ -375,11 +395,17 @@ fn try_prepare_probe_near(
         return Ok(Some(PendingPatch::new(patch_addr, &b_insn.to_le_bytes())));
     }
 
-    // Tier 2: 8-byte `ADRP + BR` within ±3.75 GiB (`stub_addr` placed at 4 KiB-aligned base).
-    let safe_bytes = max_safe_patch_bytes(patch_addr, max_allowed_bytes.min(ADRP_PATCH_LEN));
-    if safe_bytes < ADRP_PATCH_LEN {
-        return Ok(None);
-    }
+    Ok(None)
+}
+
+fn try_prepare_probe_tier2(
+    allocator: &mut CodeAllocator,
+    patch_addr: usize,
+    had_bti: bool,
+    on_hit: usize,
+    user_data: usize,
+) -> Result<Option<PendingPatch>> {
+    let total_size = TRAMPOLINE_SLOT_SIZE + PROBE_STUB_SLOT_SIZE;
 
     if let Some(base) = allocator.alloc_near(patch_addr, NEAR_RANGE_ADRP, total_size, 4096)
         && base.is_multiple_of(4096)
