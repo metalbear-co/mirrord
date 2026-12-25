@@ -86,6 +86,7 @@ From operator `3.249.2`, filtering can also be combined with `"mode": "empty"`, 
 
 - A key that matches no table fails the branch.
 - The source user needs the same access as in `schema` mode, also to the tables you don't list. Leave out what it can't read with [`dump_args`](#custom-dump-arguments).
+- The branch image needs the extensions of the source, as in `schema` mode.
 - The branch gets no views, and no foreign keys that reference a table you didn't list.
 - A listed partition or `INHERITS` child brings its parent tables, without their other rows.
 - If a row-level security policy or a rule on a listed table uses another table, list that table too, or the branch fails to start. If it uses a view, use `schema` mode.
