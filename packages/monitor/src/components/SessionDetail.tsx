@@ -45,7 +45,7 @@ export default function SessionDetail({
   const [seenHosts, setSeenHosts] = useState<string[]>([])
   const [paneTab, setPaneTab] = useState<SidePaneTab>('config')
   const [formRequest, setFormRequest] = useState<ChaosFormRequest | null>(null)
-  const chaos = useChaosRules(session.session_id)
+  const chaos = useChaosRules(session.session_id, paneTab === 'chaos')
   const replay = useReplay(session.session_id, paneTab === 'replay')
 
   useEffect(() => {
