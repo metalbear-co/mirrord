@@ -116,7 +116,7 @@ This works without changing the application or the cluster, as long as the code 
 
 To avoid copying the URL into the config, point `connection.url` at the same parameter your application reads instead, with an [AWS SSM Parameter Store source](connection.md#aws-ssm-parameter-store-source). The branch init container then reads the parameter with the target pod's service account. In that case `name` is required, because mirrord never sees the URL.
 
-When the branch copies data (`copy.mode` `schema` or `all`), use `sslmode=require` in `value`, even when the application uses `verify-full`. The branch init container has no copy of the RDS certificate authority to verify against, so `verify-full` fails the copy. `require` still encrypts it. An empty branch reads nothing from the source, so any `sslmode` works there.
+When the branch copies from the source (`copy.mode` `schema`, `all`, or, from operator `3.249.2`, `empty` with `tables`), use `sslmode=require` in `value`, even when the application uses `verify-full`. The branch init container has no copy of the RDS certificate authority to verify against, so `verify-full` fails the copy. `require` still encrypts it. An empty branch without `tables` copies nothing from the source, so any `sslmode` works there.
 
 {% hint style="warning" %}
 Without the switch, the application keeps building its own URL and connects to the real database, not the branch. Check which database your code reaches before you run migrations through mirrord.
