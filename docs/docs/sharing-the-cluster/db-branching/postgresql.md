@@ -82,9 +82,15 @@ The schema for all tables is cloned.
 The `users` table copy includes only rows for `alice` and `bob`.
 The `orders` table copy includes only rows created after a certain timestamp.
 
-From operator `3.249.2`, filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded. A key that matches no table fails the branch. An earlier operator ignores `tables` in this mode and creates an empty database.
+From operator `3.249.2`, filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded. An earlier operator ignores `tables` in this mode and creates an empty database. In this mode:
 
-In this mode, the branch also gets the source's types, functions, sequences, and extensions, and the parents of a listed partition or `INHERITS` child without their other rows. It gets no views, and no foreign keys that reference a table you didn't list. If a row-level security policy or a rule on a listed table reads another table, list that table too, or the branch fails to start.
+- A key that matches no table fails the branch.
+- The source user needs the same access as in `schema` mode, also to the tables you don't list. Leave out what it can't read with [`dump_args`](#custom-dump-arguments).
+- The branch gets no views, and no foreign keys that reference a table you didn't list.
+- A listed partition or `INHERITS` child brings its parent tables, without their other rows.
+- If a row-level security policy or a rule on a listed table uses another table, list that table too, or the branch fails to start. If it uses a view, use `schema` mode.
+- Triggers of a listed table come along, but not the other tables they use. List those tables too.
+- If your application or its migrations create the listed tables, remove `tables` to keep starting from an empty database.
 
 Note: Filtering is not compatible with `"mode": "all"`.
 If both are specified, mirrord ignores the `tables` configuration.
@@ -100,7 +106,11 @@ The branch then fails when it copies data, with a message that names the entry (
 
 From operator `3.248.0`, a filtered copy of a table that other tables inherit from with `INHERITS` (not a partitioned table) copies only that table's own rows. Add each child table to `copy.tables` to copy its rows too, and each child of a child as well. A branch that an earlier operator created keeps the children's rows in the parent until it is recreated.
 
-From operator `3.249.2`, a partitioned table listed without a filter is copied with the rows of all its partitions. An earlier operator copies none of them unless the entry has a filter, such as `"filter": "true"`. If you also list one of the partitions, that partition's own entry decides which of its rows are copied.
+From operator `3.249.2`, a partitioned table listed without a filter is copied with the rows of its partitions. An earlier operator copies none of them unless the entry has a filter, such as `"filter": "true"`. Rows of a foreign partition are not copied: the branch's foreign table reads them from their own server.
+
+From operator `3.249.2`, a row that several `copy.tables` entries cover is copied once. An earlier operator can copy it once per entry. An entry that names one partition decides over the entry of its partitioned table. Between two names for one table, such as `users` and `public.users`, a filter wins over no filter, and two filters copy the rows that match either. A filter with an `ORDER BY` or `LIMIT` is refused when another entry or a foreign partition holds some of that table's rows.
+
+A branch that an earlier operator created keeps its rows until it is recreated.
 
 ## Custom Dump Arguments
 
@@ -160,7 +170,7 @@ operator:
 
 `full` recreates roles with their real attributes (`LOGIN`, `CREATEDB`, connection limits) and `GRANT role TO role` memberships, and the copy keeps table ownership and grants. The branch then enforces the same permissions as the source: a table your role cannot read in the source stays unreadable in the branch. This is useful when your flows depend on role membership or you want branch testing to match production permission behavior. In `full` mode, mirrord's env overrides only redirect the connection address, so the app keeps using its own user and password (see the table below for how this interacts with `url`-style connections).
 
-The branch copy runs `pg_dump` as the declared connection user, so that user must be able to read everything the copy includes. If it lacks access to some tables (a common setup with per-schema roles), either grant it read access, or exclude those tables with `dump_args`/`tables` filters. If it can read only its own schema, [limit the dump to that schema](#example-dump-only-one-schema). Sequences count too: a `SERIAL` column's sequence follows its table's owner and needs its own `SELECT` grant.
+The branch copy runs `pg_dump` as the declared connection user, so that user must be able to read everything the copy includes. If it lacks access to some tables (a common setup with per-schema roles), either grant it read access, or exclude those tables with `dump_args`. If it can read only its own schema, [limit the dump to that schema](#example-dump-only-one-schema). Sequences count too: a `SERIAL` column's sequence follows its table's owner and needs its own `SELECT` grant.
 
 ### The source user's password
 
