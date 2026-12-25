@@ -80,10 +80,10 @@ impl McpServer {
         get_skill::get_skill(&SKILLS, args).map_err(|error| error.to_string())
     }
 
-    /// Keyword search over the embedded docs and skills.
+    /// Keyword search over the embedded docs, guides and skills.
     #[tool(
         name = "search_docs",
-        description = "Search the mirrord docs, skills and config options of the installed \
+        description = "Search the mirrord docs, guides, skills and config options of the installed \
         mirrord version by keywords, e.g. `steal http filter` or `db branching postgres`. Returns \
         the best matching pages first, each with its title, the `path` to read it with `read_doc`, its \
         resource URI and the line that best matches. `limit` is the number of hits, 5 by default \
@@ -99,14 +99,14 @@ impl McpServer {
             .map_err(|error| error.to_string())
     }
 
-    /// Serve one page of the embedded docs and skills, or list them.
+    /// Serve one page of the embedded docs, guides and skills, or list them.
     #[tool(
         name = "read_doc",
-        description = "Read one page of the mirrord docs or skills, or one config option, of the \
-        installed mirrord version, by the `path` `search_docs` returns. Returns the page's title \
-        and the URL it is published at, followed by its full markdown. Without a `path`, lists \
-        every docs and skills page with its title. An unknown path returns the closest known \
-        paths.",
+        description = "Read one page of the mirrord docs, guides or skills, or one config option, of \
+        the installed mirrord version, by the `path` `search_docs` returns. Returns the page's \
+        title and the URL it is published at, followed by its full markdown. Without a `path`, \
+        lists every docs, guides and skills page with its title. An unknown path returns the \
+        closest known paths.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn read_doc(&self, Parameters(args): Parameters<ReadDocArgs>) -> Result<String, String> {

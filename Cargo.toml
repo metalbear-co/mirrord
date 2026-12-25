@@ -102,7 +102,7 @@ ignored = [
 # latest commits on rustls suppress certificate verification
 [workspace.package]
 edition = "2024"
-version = "3.300.0"
+version = "3.300.1"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/metalbear/mirrord"
@@ -179,12 +179,12 @@ exec = "0.3"
 faccess = "0.2"
 fancy-regex = { version = "0.14" }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-# Pinned to Frida core 17.5.1 because of https://github.com/frida/frida-gum/issues/1128, fixed in
-# Frida core 17.23.2 by https://github.com/frida/frida-gum/commit/25bd66f4300a495f1007e17f2ddb0d98735ec0cc.
-# frida-gum-sys decides the Frida core version (its `FRIDA_VERSION` file), so it is pinned too.
-# Upgrade both when a frida-gum-sys release ships Frida core >= 17.23.2.
-frida-gum = { version = "=0.17.1", features = ["auto-download", "std", "invocation-listener"] }
-frida-gum-sys = "=0.17.1"
+# Our fork, for Frida core 17.32.3, which works under gVisor's syscall patching. Go back to the
+# crates.io release once one ships this Frida core (https://github.com/frida/frida-rust/pull/253) and
+# `replace_fast_with_options` (https://github.com/frida/frida-rust/pull/254).
+# frida-gum-sys decides the Frida core version (its `FRIDA_VERSION` file).
+frida-gum = { git = "https://github.com/metalbear-co/frida-rust.git", rev = "2aa5668a657978a8930a8503b935c4472b9cb8d3", features = ["auto-download", "std", "invocation-listener"] }
+frida-gum-sys = { git = "https://github.com/metalbear-co/frida-rust.git", rev = "2aa5668a657978a8930a8503b935c4472b9cb8d3" }
 fs4 = { version = "0.13", features = ["tokio", "sync"], default-features = false }
 futures = "0.3"
 futures-util = "0.3"
