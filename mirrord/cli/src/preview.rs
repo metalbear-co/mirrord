@@ -213,7 +213,8 @@ struct PreviewSummary {
     key: String,
     namespace: String,
     session_name: String,
-    share_host: Option<String>,
+    preview_url_host: Option<String>,
+    global_url_host: Option<String>,
     /// The session started idle, its pods boot on first traffic.
     idle: bool,
     /// The session's target, as the user named it.
@@ -261,7 +262,7 @@ impl PreviewSummary {
         }
     }
 
-    /// Reports the session's key, namespace, name and preview URL on `progress`, one task each.
+    /// Reports the session's key, namespace, name and preview URL(s) on `progress`, one task each.
     fn report(&self, progress: &ProgressTracker) {
         // These lines are parsed by the github action to generate its outputs, so please update
         // it as well if you're gonna change them. We're doing this weird .subtask().success()
@@ -276,9 +277,15 @@ impl PreviewSummary {
             .subtask(&format!("session: {}", self.session_name))
             .success(None);
 
-        if let Some(share_host) = &self.share_host {
+        if let Some(preview_host) = &self.preview_url_host {
             progress
-                .subtask(&format!("preview URL: https://{share_host}"))
+                .subtask(&format!("preview URL: https://{preview_host}"))
+                .success(None);
+        }
+
+        if let Some(global_host) = &self.global_url_host {
+            progress
+                .subtask(&format!("global URL: https://{global_host}"))
                 .success(None);
         }
     }
@@ -1007,7 +1014,8 @@ impl PreparedPreview {
         let session_name = session.name_any();
 
         let Started {
-            share_host,
+            preview_url_host,
+            global_url_host,
             idle,
             autoscaling,
             sync_task,
@@ -1068,7 +1076,8 @@ impl PreparedPreview {
             key: layer_config.key.as_str().to_owned(),
             namespace: namespace.to_owned(),
             session_name,
-            share_host,
+            preview_url_host,
+            global_url_host,
             idle,
             target: config_target.to_string(),
             autoscaling,
@@ -1082,8 +1091,12 @@ impl PreparedPreview {
 
 /// A session that [`wait_until_started`] saw start.
 struct Started {
-    /// The host that the session is shared on.
-    share_host: Option<String>,
+    /// Host for this session's `preview URL:`, when minted by the operator.
+    preview_url_host: Option<String>,
+
+    /// Key-level global host for this session's `global URL:`, when distinct from
+    /// `preview_url_host`.
+    global_url_host: Option<String>,
 
     /// Whether the session started idle, see `feature.preview.idle.start_idle`.
     idle: bool,
@@ -1193,11 +1206,11 @@ async fn wait_until_started(
         }
     };
 
-    // The session's `share_host` and whether it is idle, once it is `Ready` or `Idle`. The
+    // The session's share hosts and whether it is idle, once it is `Ready` or `Idle`. The
     // session can turn `Ready` before the supervisor in the preview pod is done with the first
     // push, so the loop also waits for that, which the creation timeout bounds too.
     let mut started = None;
-    let (share_host, idle, autoscaling) = loop {
+    let (preview_url_host, global_url_host, idle, autoscaling) = loop {
         // The `Ready` of a reused session predates the push, and the volume holds the push
         // before the supervisor ran `prepare` and restarted the app, so the first push only
         // counts once the preview pod is done with it, as `SyncActivity::handled` says: once the
@@ -1307,7 +1320,8 @@ async fn wait_until_started(
                                 }
                                 PreviewSessionPhase::Ready => {
                                     started = Some((
-                                        status.share_host.clone(),
+                                        status.primary_share_host().map(str::to_owned),
+                                        status.global_share_host().map(str::to_owned),
                                         false,
                                         status.autoscaling,
                                     ));
@@ -1317,7 +1331,8 @@ async fn wait_until_started(
                                 // success state (pods boot on first traffic).
                                 PreviewSessionPhase::Idle => {
                                     started = Some((
-                                        status.share_host.clone(),
+                                        status.primary_share_host().map(str::to_owned),
+                                        status.global_share_host().map(str::to_owned),
                                         true,
                                         status.autoscaling,
                                     ));
@@ -1375,7 +1390,8 @@ async fn wait_until_started(
     }
 
     Ok(Started {
-        share_host,
+        preview_url_host,
+        global_url_host,
         idle,
         autoscaling,
         sync_task,

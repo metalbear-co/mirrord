@@ -1018,12 +1018,14 @@ fn card_content(session: &PreviewSession, expanded: bool) -> Vec<Line<'static>> 
                 session.spec.target.container().to_owned(),
             ));
         }
-        if let Some(share_host) = session
-            .status
-            .as_ref()
-            .and_then(|status| status.share_host.as_deref())
-        {
-            lines.push(field_line("SHARE URL", format!("https://{share_host}")));
+        if let Some(status) = &session.status {
+            if let Some(host) = status.primary_share_host() {
+                lines.push(field_line("SHARE URL", format!("https://{host}")));
+            }
+
+            if let Some(global_host) = status.global_share_host() {
+                lines.push(field_line("GLOBAL URL", format!("https://{global_host}")));
+            }
         }
         if let Some(incoming) = &session.spec.incoming {
             let mode = if incoming.steal { "steal" } else { "mirror" };
