@@ -332,11 +332,6 @@ impl IncomingProxy {
             );
 
             if is_steal {
-                tracing::info!(
-                    port = request.port,
-                    listeners = ?self.subscriptions.listeners().collect::<Vec<_>>(),
-                    "Answering a request for a port the application doesn't listen on",
-                );
                 // Sorted, since the order of the subscriptions' `HashMap` differs from one
                 // session to the next and can change when the application subscribes to
                 // another port.
@@ -346,25 +341,31 @@ impl IncomingProxy {
                     .map(|(port, _)| port)
                     .collect::<Vec<_>>();
                 listening_ports.sort_unstable();
-                let listening_ports_text = listening_ports
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ");
+
+                tracing::info!(
+                    port = request.port,
+                    ?listening_ports,
+                    "Answering a request for a port the application doesn't listen on",
+                );
 
                 // The ports let a share-link visitor tell a wrong port from an application that
                 // isn't up yet. Only the port numbers are listed, because anyone the share domain
                 // lets in reads the page. A steal session's cluster clients read it too, so the
                 // wording fits both.
+                let listens_on = if listening_ports.is_empty() {
+                    "no port".to_owned()
+                } else {
+                    listening_ports
+                        .iter()
+                        .map(u16::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
                 let message = format!(
-                    "the application isn't listening on port {}; it listens on {}",
+                    "the application isn't listening on port {}; it listens on {listens_on}",
                     request.port,
-                    if listening_ports_text.is_empty() {
-                        "no port"
-                    } else {
-                        &listening_ports_text
-                    },
                 );
+
                 let response = http::mirrord_error_response(
                     message,
                     request.version(),

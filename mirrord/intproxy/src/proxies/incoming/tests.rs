@@ -356,6 +356,33 @@ async fn call_api(api: &axum::Router, method: Method, uri: &str) -> Bytes {
     response.into_body().collect().await.unwrap().to_bytes()
 }
 
+/// Starts an [`IncomingProxy`] without subscriptions.
+async fn start_proxy(
+    monitor_tx: MonitorTx,
+) -> (
+    TaskSender<IncomingProxy>,
+    BackgroundTasks<(), ProxyMessage, IncomingProxyError>,
+    ConnectionOutput<Client>,
+) {
+    let (conn, _, out) = Connection::dummy();
+    let proxy = IncomingProxy::new(
+        Duration::from_secs(3),
+        LocalTlsSetup::from_config(Default::default()),
+        monitor_tx,
+    );
+    let mut background_tasks: BackgroundTasks<(), ProxyMessage, IncomingProxyError> =
+        BackgroundTasks::new(conn.tx_handle());
+    let proxy = background_tasks.register(proxy, (), 8);
+
+    proxy
+        .send(IncomingProxyMessage::AgentProtocolVersion(
+            mirrord_protocol::VERSION.clone(),
+        ))
+        .await;
+
+    (proxy, background_tasks, out)
+}
+
 /// Starts an [`IncomingProxy`] with a `Mirror` subscription of port 80 for a local HTTP server
 /// that answers `hi`, as a shared session in `mirror` mode has.
 async fn proxy_with_mirror_subscription(
@@ -364,7 +391,6 @@ async fn proxy_with_mirror_subscription(
     TaskSender<IncomingProxy>,
     BackgroundTasks<(), ProxyMessage, IncomingProxyError>,
     ConnectionOutput<Client>,
-    SocketAddr,
 ) {
     let local_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let local_addr = local_listener.local_addr().unwrap();
@@ -382,21 +408,8 @@ async fn proxy_with_mirror_subscription(
         }
     });
 
-    let (conn, _, out) = Connection::dummy();
-    let proxy = IncomingProxy::new(
-        Duration::from_secs(3),
-        LocalTlsSetup::from_config(Default::default()),
-        monitor_tx,
-    );
-    let mut background_tasks: BackgroundTasks<(), ProxyMessage, IncomingProxyError> =
-        BackgroundTasks::new(conn.tx_handle());
-    let proxy = background_tasks.register(proxy, (), 8);
+    let (proxy, mut background_tasks, out) = start_proxy(monitor_tx).await;
 
-    proxy
-        .send(IncomingProxyMessage::AgentProtocolVersion(
-            mirrord_protocol::VERSION.clone(),
-        ))
-        .await;
     proxy
         .send(IncomingProxyMessage::LayerRequest(
             0,
@@ -418,7 +431,7 @@ async fn proxy_with_mirror_subscription(
         .await;
     background_tasks.next().await.unwrap();
 
-    (proxy, background_tasks, out, local_addr)
+    (proxy, background_tasks, out)
 }
 
 /// A request the agent or the operator sends for `port`, on connection `connection_id`.
@@ -449,7 +462,7 @@ fn http_request(connection_id: ConnectionId, port: Port) -> DaemonTcp {
 /// application must still never answer the traffic it only mirrors.
 #[tokio::test]
 async fn shared_mirror_session_answers_only_injected_requests() {
-    let (proxy, _background_tasks, out, _) =
+    let (proxy, _background_tasks, out) =
         proxy_with_mirror_subscription(MonitorTx::disabled()).await;
 
     proxy
@@ -490,10 +503,33 @@ async fn shared_mirror_session_answers_only_injected_requests() {
 /// 502 that names the ports it does listen on, so a wrong port is told apart from an
 /// application that isn't up yet. Anyone the share domain lets in reads that page, so it names
 /// the port numbers only, never the addresses the application listens on.
+///
+/// The ports are listed in ascending order, or their order would differ between sessions.
+#[rstest]
+#[case::no_ports(&[], "no port")]
+#[case::one_port(&[80], "80")]
+#[case::several_ports(&[8080, 80, 9000], "80, 8080, 9000")]
 #[tokio::test]
-async fn shared_session_names_the_listening_ports_for_an_unknown_port() {
-    let (proxy, _background_tasks, out, local_addr) =
-        proxy_with_mirror_subscription(MonitorTx::disabled()).await;
+async fn shared_session_names_the_listening_ports_for_an_unknown_port(
+    #[case] listening_ports: &[Port],
+    #[case] listed: &str,
+) {
+    let (proxy, mut background_tasks, out) = start_proxy(MonitorTx::disabled()).await;
+
+    let listening_on: SocketAddr = "10.1.2.3:4567".parse().unwrap();
+    for (message_id, port) in (0..).zip(listening_ports) {
+        proxy
+            .send(IncomingProxyMessage::LayerRequest(
+                message_id,
+                LayerId(0),
+                IncomingRequest::PortSubscribe(PortSubscribe {
+                    listening_on: listening_on.into(),
+                    subscription: PortSubscription::ShareOnly(*port),
+                }),
+            ))
+            .await;
+        background_tasks.next().await.unwrap();
+    }
 
     proxy
         .send(IncomingProxyMessage::AgentSteal(http_request(0, 81)))
@@ -506,13 +542,14 @@ async fn shared_session_names_the_listening_ports_for_an_unknown_port() {
     assert_eq!(response.internal_response.status, StatusCode::BAD_GATEWAY);
     let body = String::from_utf8(response.internal_response.body.to_vec()).unwrap();
     assert!(
-        body.trim_end()
-            .ends_with("the application isn't listening on port 81; it listens on 80"),
+        body.trim_end().ends_with(&format!(
+            "the application isn't listening on port 81; it listens on {listed}"
+        )),
         "{body}"
     );
     assert!(
-        body.contains(&local_addr.ip().to_string()).not()
-            && body.contains(&local_addr.port().to_string()).not(),
+        body.contains(&listening_on.ip().to_string()).not()
+            && body.contains(&listening_on.port().to_string()).not(),
         "{body}"
     );
 }
@@ -525,8 +562,7 @@ async fn shared_session_names_the_listening_ports_for_an_unknown_port() {
 async fn share_visitor_keeps_the_mirror_mode_in_the_session_monitor() {
     let (monitor_tx, mut monitor_rx) = tokio::sync::broadcast::channel(64);
     let monitor_tx = MonitorTx::from_sender(monitor_tx);
-    let (proxy, _background_tasks, out, _) =
-        proxy_with_mirror_subscription(monitor_tx.clone()).await;
+    let (proxy, _background_tasks, out) = proxy_with_mirror_subscription(monitor_tx.clone()).await;
 
     proxy
         .send(IncomingProxyMessage::AgentSteal(http_request(0, 80)))
