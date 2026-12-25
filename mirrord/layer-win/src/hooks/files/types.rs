@@ -12,7 +12,8 @@
 use std::{ffi::c_void, sync::OnceLock};
 
 use phnt::ffi::{
-    _IO_STATUS_BLOCK, FILE_INFORMATION_CLASS, FSINFOCLASS, PFILE_BASIC_INFORMATION, PIO_APC_ROUTINE,
+    _IO_STATUS_BLOCK, FILE_INFORMATION_CLASS, FSINFOCLASS, PFILE_BASIC_INFORMATION,
+    PFILE_NETWORK_OPEN_INFORMATION, PIO_APC_ROUTINE,
 };
 use winapi::{
     shared::ntdef::{
@@ -100,6 +101,11 @@ pub(super) static NT_QUERY_INFORMATION_FILE_ORIGINAL: OnceLock<&NtQueryInformati
 pub(super) type NtQueryAttributesFileType =
     unsafe extern "system" fn(POBJECT_ATTRIBUTES, PFILE_BASIC_INFORMATION) -> NTSTATUS;
 pub(super) static NT_QUERY_ATTRIBUTES_FILE_ORIGINAL: OnceLock<&NtQueryAttributesFileType> =
+    OnceLock::new();
+
+pub(super) type NtQueryFullAttributesFileType =
+    unsafe extern "system" fn(POBJECT_ATTRIBUTES, PFILE_NETWORK_OPEN_INFORMATION) -> NTSTATUS;
+pub(super) static NT_QUERY_FULL_ATTRIBUTES_FILE_ORIGINAL: OnceLock<&NtQueryFullAttributesFileType> =
     OnceLock::new();
 
 pub(super) type NtQueryVolumeInformationFileType =

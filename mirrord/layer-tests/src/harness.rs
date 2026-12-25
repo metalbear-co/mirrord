@@ -142,6 +142,7 @@ pub enum Application {
     PythonFlaskHTTP,
     PythonSelfConnect,
     PythonSocketPair,
+    PythonWinFileAttributes,
     PythonCor1401Seqpacket,
     PythonDontLoad,
     PythonListen,
@@ -240,6 +241,7 @@ impl Application {
             Application::PythonFlaskHTTP
             | Application::PythonSelfConnect
             | Application::PythonSocketPair
+            | Application::PythonWinFileAttributes
             | Application::PythonCor1401Seqpacket
             | Application::PythonDontLoad
             | Application::PythonListen
@@ -401,6 +403,12 @@ impl Application {
             }
             Application::PythonSocketPair => {
                 vec![String::from("-u"), app_script("socketpair/main.py")]
+            }
+            Application::PythonWinFileAttributes => {
+                vec![
+                    String::from("-u"),
+                    app_script("win-file-attributes/main.py"),
+                ]
             }
             Application::PythonCor1401Seqpacket => {
                 vec![
@@ -571,6 +579,7 @@ impl Application {
             | Application::DoubleListen
             | Application::PosixSpawnSharedSockets
             | Application::PythonSocketPair
+            | Application::PythonWinFileAttributes
             | Application::PythonCor1401Seqpacket
             | Application::UnixConnectAddrlen
             | Application::Connectx

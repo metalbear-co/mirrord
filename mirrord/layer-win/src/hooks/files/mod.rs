@@ -38,7 +38,8 @@ use std::ffi::c_void;
 use minhook_detours_rs::guard::DetourGuard;
 use mirrord_layer_lib::LayerResult;
 use phnt::ffi::{
-    _IO_STATUS_BLOCK, FILE_INFORMATION_CLASS, FSINFOCLASS, PFILE_BASIC_INFORMATION, PIO_APC_ROUTINE,
+    _IO_STATUS_BLOCK, FILE_INFORMATION_CLASS, FSINFOCLASS, PFILE_BASIC_INFORMATION,
+    PFILE_NETWORK_OPEN_INFORMATION, PIO_APC_ROUTINE,
 };
 use winapi::{
     shared::ntdef::{
@@ -234,7 +235,15 @@ unsafe extern "system" fn nt_query_attributes_file_hook(
     object_attributes: POBJECT_ATTRIBUTES,
     file_basic_info: PFILE_BASIC_INFORMATION,
 ) -> NTSTATUS {
-    unsafe { ops::stubs::query_attributes(object_attributes, file_basic_info) }
+    unsafe { ops::query_attributes::basic(object_attributes, file_basic_info) }
+}
+
+#[mirrord_layer_macro::internal_bypass(NT_QUERY_FULL_ATTRIBUTES_FILE_ORIGINAL)]
+unsafe extern "system" fn nt_query_full_attributes_file_hook(
+    object_attributes: POBJECT_ATTRIBUTES,
+    file_information: PFILE_NETWORK_OPEN_INFORMATION,
+) -> NTSTATUS {
+    unsafe { ops::query_attributes::full(object_attributes, file_information) }
 }
 
 #[mirrord_layer_macro::internal_bypass(
@@ -476,6 +485,24 @@ pub(super) fn initialize_hooks(guard: &mut DetourGuard<'static>) -> LayerResult<
         NT_QUERY_VOLUME_INFORMATION_FILE_ORIGINAL
     )?;
 
+    apply_hook!(
+        guard,
+        "ntdll",
+        "NtQueryAttributesFile",
+        nt_query_attributes_file_hook,
+        NtQueryAttributesFileType,
+        NT_QUERY_ATTRIBUTES_FILE_ORIGINAL
+    )?;
+
+    apply_hook!(
+        guard,
+        "ntdll",
+        "NtQueryFullAttributesFile",
+        nt_query_full_attributes_file_hook,
+        NtQueryFullAttributesFileType,
+        NT_QUERY_FULL_ATTRIBUTES_FILE_ORIGINAL
+    )?;
+
     // Read hooks
     apply_hook!(
         guard,
@@ -519,15 +546,6 @@ pub(super) fn initialize_hooks(guard: &mut DetourGuard<'static>) -> LayerResult<
         nt_set_quota_information_file_hook,
         NtSetQuotaInformationFileType,
         NT_SET_QUOTA_INFORMATION_FILE_ORIGINAL
-    )?;
-
-    apply_hook!(
-        guard,
-        "ntdll",
-        "NtQueryAttributesFile",
-        nt_query_attributes_file_hook,
-        NtQueryAttributesFileType,
-        NT_QUERY_ATTRIBUTES_FILE_ORIGINAL
     )?;
 
     apply_hook!(
