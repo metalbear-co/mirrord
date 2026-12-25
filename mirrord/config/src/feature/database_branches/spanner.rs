@@ -15,8 +15,9 @@ pub fn default_spanner_emulator_host_var() -> String {
 /// The branch runs the Cloud Spanner emulator. mirrord redirects the app to it by injecting
 /// `SPANNER_EMULATOR_HOST`, so the app's own `project`/`instance`/`database` values keep working
 /// and now resolve against the emulator. The branch init sidecar recreates the matching instance
-/// and database in the emulator and, for `schema`/`all`, copies from the real Spanner using the
-/// target pod's Google service account (Workload Identity / Application Default Credentials).
+/// and database in the emulator and, for `schema`/`all` and for `empty` with `tables`, copies from
+/// the real Spanner using the target pod's Google service account (Workload Identity / Application
+/// Default Credentials).
 ///
 /// Spanner's source identifiers live flat under `connection.params`: `project`, `instance`, and
 /// `database_id` each name the env var (on the target pod) that holds the value. They are read
@@ -77,6 +78,9 @@ pub struct SpannerBranchConfig {
 ///   Creates an empty database. The instance and database matching the app's configuration are
 ///   created in the emulator, but no schema or data is copied. Useful when the app runs its own
 ///   migrations.
+///
+///   With `tables`, copies only the listed tables, with the rows their filters match. Requires
+///   operator 3.249.2 or later: an earlier one ignores `tables` and creates an empty database.
 ///
 /// - Schema
 ///

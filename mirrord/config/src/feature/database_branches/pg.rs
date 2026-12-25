@@ -315,6 +315,9 @@ impl PgBranchConfig {
 ///   operator looks for the `name` field from the branch DB config object. This option is useful
 ///   for users that run DB migrations themselves before starting the application.
 ///
+///   With `tables`, copies only the listed tables, with the rows their filters match. Requires
+///   operator 3.249.2 or later: an earlier one ignores `tables` and creates an empty database.
+///
 /// - Schema
 ///
 ///   Creates an empty database and copies schema of all tables.
