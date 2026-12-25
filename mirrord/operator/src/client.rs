@@ -254,7 +254,7 @@ pub struct OperatorSession {
     /// The namespace of the session's target, which the operator files the session's
     /// [`SessionCrd`] view under, so [`SessionShareReader`] can read the view with the
     /// namespaced route. `None` for sessions that can't be shared, such as copied targets and
-    /// multi-cluster sessions.
+    /// multi-cluster sessions from a kubeconfig.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     namespace: Option<String>,
     /// Base64-encoded connect query string, sent in the [`CONNECT_PARAMS_HEADER`] header.
@@ -463,9 +463,9 @@ impl SessionStartupErrorReader {
     /// handshake.
     ///
     /// `None` for a session without a target namespace, such as a copied target or a
-    /// multi-cluster session. The operator serves the error on its owner's `get` through either
-    /// route, but the reader uses the namespaced one, because namespaced roles can't `get` the
-    /// cluster-wide path, so it needs the session's namespace.
+    /// multi-cluster session from a kubeconfig. The operator serves the error on its owner's `get`
+    /// through either route, but the reader uses the namespaced one, because namespaced roles can't
+    /// `get` the cluster-wide path, so it needs the session's namespace.
     ///
     /// Don't build one for a targetless session. Such a session has a namespace, but the operator
     /// serves its view only on the cluster-wide route, so every read would get a 404.
@@ -3026,7 +3026,8 @@ impl OperatorApi<PreparedClientCert> {
     ///
     /// Sessions under an operator login take this path too, whatever the cluster layout: the
     /// login reaches only the operator's own API group, so the workload cannot be read from the
-    /// CLI and the operator resolves it.
+    /// CLI and the operator resolves it. Such a session still carries its target's namespace,
+    /// because the operator serves its share link and start-up error under it.
     ///
     /// This method skips:
     /// - `assert_valid_mirrord_target` (operator validates on workload cluster)
@@ -3225,7 +3226,7 @@ impl OperatorApi<PreparedClientCert> {
             self.make_operator_session(
                 None,
                 connect_url,
-                None,
+                self.through_login().then(|| namespace.to_owned()),
                 layer_config.traceparent.clone(),
                 layer_config.baggage.clone(),
             )
@@ -5255,14 +5256,9 @@ mod test {
         assert_eq!(params.contains_key("startup_retry"), sent, "{params:?}");
     }
 
-    /// Only a session the intproxy marked sends [`SHARE_SINK_HEADER`]. A mark on every connection
-    /// would let the operator pick one that can't answer visitors.
-    #[rstest]
-    #[case::marked_by_the_intproxy(true)]
-    #[case::unmarked(false)]
-    #[tokio::test]
-    async fn only_a_marked_session_connects_as_the_share_sink(#[case] marked: bool) {
-        let mut session: OperatorSession = serde_json::from_str(
+    /// A session as the CLI hands it to the intproxy.
+    fn handed_off_session() -> OperatorSession {
+        serde_json::from_str(
             r#"{
                 "id": 1,
                 "connect_url": "/apis/operator.metalbear.co/v1/namespaces/default/targets/deployment.app?connect=true",
@@ -5275,7 +5271,62 @@ mod test {
                 "baggage": null
             }"#,
         )
-        .expect("the session the CLI hands to the intproxy decodes");
+        .expect("the session the CLI hands to the intproxy decodes")
+    }
+
+    /// The operator resolves the target of a session under an operator login, but the session
+    /// must still carry the target's namespace, or [`SessionShareReader`](super::SessionShareReader)
+    /// refuses to read its share link, and `mirrord exec --share` fails after connecting.
+    #[rstest]
+    #[case::steal(IncomingMode::Steal)]
+    #[case::off(IncomingMode::Off)]
+    #[tokio::test]
+    async fn shared_session_under_a_login_keeps_its_target_namespace(#[case] mode: IncomingMode) {
+        let spec = serde_json::from_value(serde_json::json!({
+            "operator_version": "3.296.0",
+            "default_namespace": "default",
+            "supported_features": ["LocalShare", "LocalShareViaOperator"],
+            "license": {"name": "test", "organization": "test", "expire_at": "2099-01-01"}
+        }))
+        .unwrap();
+        let api = OperatorApi {
+            client: Client::new(
+                tower_test::mock::pair::<Request<Body>, Response<Body>>().0,
+                "default",
+            ),
+            client_cert: PreparedClientCert {
+                cert: handed_off_session().client_cert,
+            },
+            operator: MirrordOperatorCrd::new("operator", spec),
+            kube_context: None,
+            machine_id: None,
+            login_url: Some("https://operator.example.com".to_owned()),
+            cluster_url: "https://operator.example.com/".to_owned(),
+        };
+        let mut layer_config = LayerFileConfig::default()
+            .generate_config(&mut ConfigContext::default().strict_env(true))
+            .unwrap();
+        layer_config.share = true;
+        layer_config.target.path = Some("deployment/app".parse().unwrap());
+        layer_config.target.namespace = Some("staging".to_owned());
+        layer_config.feature.network.incoming.mode = mode;
+
+        let session = api
+            .prepare_multi_cluster_session(&mut layer_config, &NullProgress, None, None, None)
+            .await
+            .expect("the shared session is prepared");
+
+        assert_eq!(session.namespace.as_deref(), Some("staging"));
+    }
+
+    /// Only a session the intproxy marked sends [`SHARE_SINK_HEADER`]. A mark on every connection
+    /// would let the operator pick one that can't answer visitors.
+    #[rstest]
+    #[case::marked_by_the_intproxy(true)]
+    #[case::unmarked(false)]
+    #[tokio::test]
+    async fn only_a_marked_session_connects_as_the_share_sink(#[case] marked: bool) {
+        let mut session = handed_off_session();
         if marked {
             session.mark_share_sink();
         }
