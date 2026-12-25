@@ -350,6 +350,12 @@ impl LayerSetup {
 
     /// Prints to stderr, not `tracing`: the layer logs nothing unless `MIRRORD_LOG` is set.
     pub fn warn_if_port_not_in_target(&self, local_port: Port, remote_port: Port) {
+        // Nothing subscribes to the target's port here, so it doesn't matter whether the target
+        // declares it. The CLI prints the one port that the share link needs.
+        if matches!(self.incoming_mode.kind, SubscriptionKind::ShareOnly) {
+            return;
+        }
+
         let Some(example_port) = self.target_container_ports.first() else {
             return;
         };
