@@ -195,6 +195,16 @@ pub struct ConnectParams<'a> {
     #[serde(skip_serializing_if = "Not::not")]
     pub kafka_branch: bool,
 
+    /// Multi-cluster: the key's branch broker runs on another cluster. Without
+    /// [`Self::kafka_branch`], that cluster runs the session's Kafka queues too, so this one
+    /// splits none of them, and its `split_queues` policy does not ask for a Kafka split;
+    /// operators that predate it ignore it. With [`Self::kafka_branch`], the session's Kafka
+    /// queues run on the branch from this cluster, which reaches the broker through the primary;
+    /// the primary sends both only to an operator that advertises
+    /// `MultiClusterKafkaBranchRelay`.
+    #[serde(skip_serializing_if = "Not::not")]
+    pub kafka_branch_elsewhere: bool,
+
     /// User's current git branch name - may be an empty string if user is in detached head mode or
     /// another error occurred: this case handled by the operator
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -250,7 +260,10 @@ pub struct ConnectParams<'a> {
     )]
     pub rmq_output_queues: HashMap<String, String>,
 
-    /// When set to `false`, forces a single-cluster session on a multi-cluster Primary.
+    /// When set to `false`, forces a single-cluster session on a multi-cluster Primary. With
+    /// [`Self::label_target`], `true` asks a Primary to run the session on its workload clusters,
+    /// and unset means a single-cluster session. For any other target `true` and unset are the
+    /// same on a Primary whose license includes multi-cluster.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub multi_cluster: Option<bool>,
     /// Multi-cluster: prefilled temporary resource names from the default cluster.
@@ -529,6 +542,7 @@ impl<'a> ConnectParams<'a> {
             queue_filters: queue_filters(split_queues),
             queue_modes: config.feature.split_queues.queue_modes().collect(),
             kafka_branch: config.feature.kafka_branch,
+            kafka_branch_elsewhere: false,
             branch_name,
             pg_branch_names: branch_db_names.pg,
             mysql_branch_names: branch_db_names.mysql,

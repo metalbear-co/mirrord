@@ -54,7 +54,7 @@ Trigger on questions like:
 - One **`mirrord-up.yaml`** defines all sessions under `services`.
 - Each `services` entry is a mirrord process started as part of the `mirrord up` session.
 - Services run **in parallel**. The overall session stops on interrupt (`ctrl-c`) or when **any** child mirrord session shuts down.
-- Each service has a **mode**: `split` (default) steals incoming traffic matching an `http_filter`. If no filter is set, mirrord generates one from the session key: `baggage: .*mirrord-session={key}.*`. `replace` hands the local process the whole service instead, and `mirror` copies matching traffic to the local process while the deployed service keeps serving it — see [Service modes](#service-modes) below. For a request to reach every service in the session, not just the first one it hits, each service must forward `baggage` to the next — see the `mirrord-header-propagation` skill, which sets this up across a codebase.
+- Each service has a **mode**: `split` (default) steals incoming traffic matching an `http_filter`. If no filter is set, mirrord generates one from the session key that matches requests whose `baggage` header has the entry `mirrord-session={key}`. `replace` hands the local process the whole service instead, and `mirror` copies matching traffic to the local process while the deployed service keeps serving it — see [Service modes](#service-modes) below. For a request to reach every service in the session, not just the first one it hits, each service must forward `baggage` to the next — see the `mirrord-header-propagation` skill, which sets this up across a codebase.
 - The whole `mirrord-up.yaml` file is rendered through Tera templating before it's parsed, so it can reference the session key or environment variables — see [Templating](#templating) below.
 
 ## Critical first steps
@@ -122,7 +122,7 @@ services:
       command: ["node", "app.js"]
 ```
 
-- **`split`** (default) — local process and the deployed service both keep serving traffic; only requests matching the service's `http_filter` are stolen to your machine. No filter set → mirrord generates one from the session key: `baggage: .*mirrord-session={key}.*`.
+- **`split`** (default) — local process and the deployed service both keep serving traffic; only requests matching the service's `http_filter` are stolen to your machine. No filter set → mirrord generates one from the session key that matches requests whose `baggage` header has the entry `mirrord-session={key}`.
 - **`replace`** — local process takes over the service entirely. mirrord creates a copy of the target workload and scales the original down to zero for the duration of the session (restored when the session ends). Requires the target to be a **deployment, statefulset, or replicaset**. Any `http_filter` set on a `replace`-mode service is ignored.
 - **`mirror`** — traffic matching the service's `http_filter` is mirrored to the local process while the deployed service keeps serving it unmodified. No filter set → the same session-key-derived filter as `split`. Requires mirrord **3.258.0+**.
 

@@ -2201,8 +2201,8 @@ pub(super) struct UpArgs {
     /// `modes` in the config file.
     ///
     /// - `split`: incoming traffic is split between the local and original services using HTTP
-    ///   filtering. If no filter is provided, a header filter matching the regex `baggage:
-    ///   .*mirrord-session={session key}.*` is used.
+    ///   filtering. If no filter is provided, requests whose `baggage` header has the entry
+    ///   `mirrord-session={session key}` go to the local service.
     ///
     /// - `replace`: the local service replaces the original one: the target workload is copied and
     ///   scaled down to zero, so all incoming traffic reaches your local process. Any configured

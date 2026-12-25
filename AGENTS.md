@@ -219,6 +219,21 @@ every log line, span field and error message, at every level.
   an error. `#[tracing::instrument]` records every argument it doesn't skip, so skip those arguments, or use `skip_all`
   and add fields by name.
 
+## Long Waits in a Session's Start
+
+The IDE plugins start a session with `mirrord ext`, read its JSON progress lines, and give up on a start that prints
+nothing for two minutes, the default of JetBrains' task timeout setting. A step that waits on the cluster, such as for a
+branch database, a target copy or the operator's answer to the connect, can stay silent for longer, so it must tell the
+IDEs that it still waits.
+
+- Wrap a new wait that can last longer than a few seconds in `keep_alive_while` (`mirrord/operator/src/client.rs`). A
+  loop that polls should instead call `Progress::keep_alive` every `KEEP_ALIVE_INTERVAL`. Call it on the task that
+  shows what the wait is for, because older plugins show that task's name as the progress text.
+- Only keep a wait alive when it ends on its own, with a timeout or with a resource that the operator marks as
+  failed. The IDEs take a keep-alive as progress, so a wait that can hang forever would keep them waiting forever.
+- `keep_alive_while` is private to `mirrord-operator`. A wait in another crate needs it moved to a crate that both
+  depend on, and that crate can't be `mirrord-progress`, because `mirrord-layer-win` depends on it without tokio.
+
 ## Stack Usage
 
 The CLI polls its whole runtime on the main thread, and on Windows that thread only gets the `/STACK` linked in

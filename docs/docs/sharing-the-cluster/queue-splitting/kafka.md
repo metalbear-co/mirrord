@@ -426,7 +426,7 @@ Then enable it in the mirrord configuration of each session. The branch broker a
 
 The session reads only messages produced on the branch: nothing from the cluster's Kafka reaches it, so Kafka branching takes no filter. mirrord refuses a session that sets `feature.kafka_branch` and lists Kafka queues under `feature.split_queues`. Queues of other kinds can still be split with filters in the same session.
 
-The broker is deleted when the last session with its key ends. It keeps its data inside its pod, so a broker pod that is replaced, for example after an eviction, starts empty. Kafka branching is not available in multi-cluster sessions.
+The broker is deleted when the last session with its key ends. It keeps its data inside its pod, so a broker pod that is replaced, for example after an eviction, starts empty. With a mirrord CLI older than `3.300.0` or an operator older than `3.248.0` on the Primary, Kafka branching is not available in multi-cluster sessions. From those versions, the broker runs on the Default cluster, see [Kafka Branching in Multi-Cluster](../../using-mirrord/multi-cluster.md#kafka-branching-in-multi-cluster).
 
 Cluster administrators can configure the broker with the `operator.kafkaBranchConfig` Helm chart value:
 
