@@ -37,14 +37,14 @@ pub struct LocalShareRequest {
     /// links.
     #[serde(default)]
     pub http_filter_ports: Option<Vec<u16>>,
-    /// Whether the client takes share links through the operator
-    /// ([`NewOperatorFeature::LocalShareViaOperator`]). Set for every shared session, in every
-    /// incoming mode. `false` from older clients, which the operator never refuses for an old
-    /// share-ingress.
+    /// The paths to the session that the client accepts for its link. Older clients don't send it,
+    /// which decodes as [`LocalShareDelivery::Service`]. Older operators ignore it and use the
+    /// target's Service, so a client that can't use the Service must check for
+    /// [`NewOperatorFeature::LocalShareViaOperator`] first.
     ///
     /// [`NewOperatorFeature::LocalShareViaOperator`]: crate::crd::NewOperatorFeature::LocalShareViaOperator
     #[serde(default)]
-    pub via_operator: bool,
+    pub delivery: LocalShareDelivery,
 }
 
 impl LocalShareRequest {
@@ -71,66 +71,90 @@ impl LocalShareRequest {
             allowed_ports: incoming.ports.clone(),
             ignored_ports,
             http_filter_ports,
-            via_operator: true,
+            delivery: if incoming.is_steal() {
+                LocalShareDelivery::OperatorPreferred
+            } else {
+                LocalShareDelivery::OperatorOnly
+            },
         })
     }
 }
 
+/// The paths that requests to a share link may take to the session, as the client that asks for
+/// the link accepts them.
+///
+/// share-ingress either sends a request to the target's Service, where the session has to steal
+/// it, or to the operator, which injects it into the session
+/// ([`NewOperatorFeature::LocalShareViaOperator`]). share-ingress is installed separately from the
+/// operator and may be too old for the second path, and the operator doesn't know the session's
+/// incoming mode, so the client says which paths work. The operator records the path it picked in
+/// [`SessionShare::via_operator`].
+///
+/// [`NewOperatorFeature::LocalShareViaOperator`]: crate::crd::NewOperatorFeature::LocalShareViaOperator
+/// [`SessionShare::via_operator`]: crate::crd::SessionShare::via_operator
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalShareDelivery {
+    /// Through the target's Service, whatever share-ingress supports. Older clients only know
+    /// this path. They tell their users that the target answers the requests that the session
+    /// doesn't steal, so the operator must keep their links on it.
+    #[default]
+    Service,
+
+    /// Through the operator, or through the target's Service when share-ingress is too old. A
+    /// session that steals sends this, because its link works on both paths.
+    OperatorPreferred,
+
+    /// Through the operator only, so the operator refuses the link when share-ingress is too old.
+    /// A session that doesn't steal sends this, because on the other path the target would answer
+    /// every request.
+    ///
+    /// A value from a newer client that this version doesn't know decodes as this one too,
+    /// because it is the only one that can't expose the target to the link's visitors.
+    #[serde(other)]
+    OperatorOnly,
+}
+
 #[cfg(test)]
 mod tests {
-    use std::ops::Not;
-
-    #[cfg(feature = "client")]
     use mirrord_config::{
         LayerFileConfig,
         config::{ConfigContext, MirrordConfig},
         feature::network::incoming::IncomingMode,
     };
 
-    use super::LocalShareRequest;
+    use super::{LocalShareDelivery, LocalShareRequest};
 
-    /// A request from a client that predates `via_operator` must still decode, as `false`, or the
-    /// operator would refuse every older CLI's link.
+    /// A request from a client that predates `delivery` must still decode, and keep its link on the
+    /// target's Service. With any other value the operator could refuse the link, or serve error
+    /// pages where that client told its user that the target answers.
     #[test]
-    fn request_from_an_older_client_decodes_without_via_operator() {
+    fn request_from_an_older_client_decodes_as_service_delivery() {
         let request: LocalShareRequest = serde_json::from_str(
             r#"{"allowed_ports":[8080],"ignored_ports":[],"http_filter_ports":null}"#,
         )
         .expect("an older client's request must decode");
 
-        assert!(request.via_operator.not());
-    }
-
-    /// A shared session sends `via_operator: true`, so the operator can refuse an old
-    /// share-ingress instead of letting visitors reach the target.
-    #[cfg(feature = "client")]
-    #[test]
-    fn shared_session_asks_for_visitors_through_the_operator() {
-        let mut config = LayerFileConfig::default()
-            .generate_config(&mut ConfigContext::default().strict_env(true))
-            .expect("the default config is valid");
-        config.share = true;
-
-        let request = LocalShareRequest::from_config(&config).expect("the session is shared");
-
-        let request = serde_json::to_value(request).expect("the request serializes");
-        assert_eq!(
-            request.get("via_operator"),
-            Some(&serde_json::Value::Bool(true))
-        );
+        assert_eq!(request.delivery, LocalShareDelivery::Service);
     }
 
     /// The operator only opens a port in `http_filter_ports`. A session that doesn't steal gets
     /// its share-link requests from the operator whatever its filter covers, so sending the
-    /// filter's ports would keep the link off a port it can serve.
-    #[cfg(feature = "client")]
+    /// filter's ports would keep the link off a port it can serve. Such a session must also refuse
+    /// the target's Service, where the target would answer its visitors, while a session that
+    /// steals must accept it, or an older share-ingress couldn't share it.
     #[rstest::rstest]
-    #[case::mirror(IncomingMode::Mirror, None)]
-    #[case::off(IncomingMode::Off, None)]
-    #[case::steal(IncomingMode::Steal, Some(vec![9000]))]
-    fn http_filter_ports_limit_the_link_only_when_stealing(
+    #[case::mirror(IncomingMode::Mirror, None, LocalShareDelivery::OperatorOnly)]
+    #[case::off(IncomingMode::Off, None, LocalShareDelivery::OperatorOnly)]
+    #[case::steal(
+        IncomingMode::Steal,
+        Some(vec![9000]),
+        LocalShareDelivery::OperatorPreferred
+    )]
+    fn only_a_stealing_session_sends_filter_ports_and_accepts_the_service_path(
         #[case] mode: IncomingMode,
-        #[case] expected: Option<Vec<u16>>,
+        #[case] http_filter_ports: Option<Vec<u16>>,
+        #[case] delivery: LocalShareDelivery,
     ) {
         let mut config = LayerFileConfig::default()
             .generate_config(&mut ConfigContext::default().strict_env(true))
@@ -141,6 +165,7 @@ mod tests {
 
         let request = LocalShareRequest::from_config(&config).expect("the session is shared");
 
-        assert_eq!(request.http_filter_ports, expected);
+        assert_eq!(request.http_filter_ports, http_filter_ports);
+        assert_eq!(request.delivery, delivery);
     }
 }

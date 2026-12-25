@@ -777,6 +777,13 @@ pub struct SessionShare {
     /// The port of the target that the link opens. The local application listens on it, or on
     /// the local port that `feature.network.incoming.port_mapping` maps it to.
     pub entry_port: u16,
+    /// Whether requests to the link go through the operator
+    /// ([`NewOperatorFeature::LocalShareViaOperator`]), so that they never reach the target. The
+    /// CLI tells the user what visitors get while the application isn't listening, and only the
+    /// operator knows which path it picked. Absent from older operators, whose links go through
+    /// the target's Service.
+    #[serde(default)]
+    pub via_operator: bool,
 }
 
 /// Why the operator couldn't start or connect to an agent for a session, as it serves it to the
@@ -1275,20 +1282,24 @@ pub enum NewOperatorFeature {
 
     /// Share links through the operator.
     ///
-    /// share-ingress sends each share-link request to the operator instead of the target's
-    /// Service. The operator injects it into the shared session as a stolen HTTP request, on the
-    /// intproxy's connection, which carries [`SHARE_SINK_HEADER`](crate::types::SHARE_SINK_HEADER).
-    /// The intproxy passes it to the application's listener in every incoming mode, so sessions
-    /// in `mirror` and `off` mode can be shared too, and visitors never reach the target.
+    /// The operator records on each link whether share-ingress sends its requests to the operator
+    /// or to the target's Service. It injects a request it gets into the shared session as a
+    /// stolen HTTP request, on the intproxy's connection, which carries
+    /// [`SHARE_SINK_HEADER`](crate::types::SHARE_SINK_HEADER). The intproxy passes it to the
+    /// application's listener in every incoming mode, so sessions in `mirror` and `off` mode can
+    /// be shared too, and visitors of such a link never reach the target.
     ///
-    /// Clients that take requests this way say so with
-    /// [`LocalShareRequest::via_operator`](crate::share::LocalShareRequest::via_operator). The
-    /// operator refuses their link when the installed share-ingress is too old to send requests
-    /// to it, because visitors would otherwise reach the target.
+    /// The client says which of the two paths its link accepts with
+    /// [`LocalShareRequest::delivery`](crate::share::LocalShareRequest::delivery), because the
+    /// installed share-ingress can be too old to send requests to the operator. The link of a
+    /// session that steals then goes through the Service, and the operator refuses a session that
+    /// doesn't steal. The operator reports the path of a session's link in
+    /// [`SessionShare::via_operator`], and the path of a preview's link in
+    /// [`PreviewSessionStatus::share_via_operator`](preview::PreviewSessionStatus::share_via_operator).
     ///
-    /// Without this feature, share-ingress sends the requests to the target's Service, where only
-    /// a session that steals them answers, so the CLI refuses to share a session in `mirror` or
-    /// `off` mode.
+    /// Without this feature, every link goes through the target's Service, where only a session
+    /// that steals the requests answers them, so the CLI refuses to share a session in `mirror`
+    /// or `off` mode.
     LocalShareViaOperator,
 
     /// This multi-cluster primary takes `feature.kafka_branch` in a multi-cluster session: it
