@@ -22,7 +22,7 @@ use mirrord_layer_tests::*;
 /// the layer's stack.
 ///
 /// Before those, the app checks that `bind(2)` and `connect(2)` with a null address fail with
-/// `EFAULT` instead of crashing in the layer.
+/// the same error as without mirrord instead of crashing in the layer.
 #[rstest]
 #[tokio::test]
 async fn unix_connect_addrlen_normalizes_pathname(

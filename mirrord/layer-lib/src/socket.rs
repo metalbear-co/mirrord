@@ -272,7 +272,8 @@ pub trait SocketAddrExt {
     /// Bypasses when `raw_address` is null, so that the original call reports the error.
     ///
     /// # Safety
-    /// Unless it is null, `raw_address` must point to at least `address_length` readable bytes.
+    /// Unless it is null, `raw_address` must point to at least `address_length` readable bytes that
+    /// contain a valid `sockaddr`.
     unsafe fn try_from_raw(raw_address: *const sockaddr, address_length: socklen_t) -> Detour<Self>
     where
         Self: Sized;

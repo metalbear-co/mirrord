@@ -4,8 +4,8 @@
 // and libuv >= 1.53's zero-padded 255-byte buffer, larger than `sockaddr_storage`.
 // The layer is expected to send the same complete pathname to the agent.
 //
-// Before that, calls `bind(2)` and `connect(2)` with a null address, which must fail with `EFAULT`
-// like they do without mirrord.
+// Before that, calls `bind(2)` and `connect(2)` with a null address, which must fail with the same
+// error as without mirrord: `EFAULT` on Linux, `EDESTADDRREQ` and `EINVAL` on macOS.
 
 #include <errno.h>
 #include <stddef.h>
@@ -14,6 +14,14 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+#ifdef __APPLE__
+#define BIND_NULL_ERRNO EDESTADDRREQ
+#define CONNECT_NULL_ERRNO EINVAL
+#else
+#define BIND_NULL_ERRNO EFAULT
+#define CONNECT_NULL_ERRNO EFAULT
+#endif
 
 static const char SOCKET_PATH[] = "/tmp/mirrord_test_uds_addrlen.sock";
 
@@ -40,7 +48,7 @@ static void try_connect(socklen_t addrlen, const char *label) {
 }
 
 static int null_address_fails(int (*call)(int, const struct sockaddr *, socklen_t),
-                              const char *label) {
+                              int expected_errno, const char *label) {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) {
         perror("socket");
@@ -52,11 +60,12 @@ static int null_address_fails(int (*call)(int, const struct sockaddr *, socklen_
     printf("[%s] null address ret=%d errno=%d\n", label, ret, err);
 
     close(fd);
-    return ret == -1 && err == EFAULT;
+    return ret == -1 && err == expected_errno;
 }
 
 int main(void) {
-    if (!null_address_fails(bind, "bind") || !null_address_fails(connect, "connect")) {
+    if (!null_address_fails(bind, BIND_NULL_ERRNO, "bind")
+        || !null_address_fails(connect, CONNECT_NULL_ERRNO, "connect")) {
         return 1;
     }
 
