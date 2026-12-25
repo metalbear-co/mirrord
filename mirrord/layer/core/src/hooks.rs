@@ -1,5 +1,7 @@
 use std::{ptr::null_mut, sync::LazyLock};
 
+#[cfg(target_os = "linux")]
+use frida_gum::interceptor::{InterceptorOptions, InterceptorScenario};
 use frida_gum::{
     Gum, Module, NativePointer, Process,
     interceptor::{Interceptor, InvocationContext, ProbeListener},
@@ -235,16 +237,41 @@ impl<'a> HookManager<'a> {
                 ..
             } => {
                 let function = process
-                    .main_module
+                    .main_module()
                     .find_symbol_by_name(symbol)
                     .ok_or_else(|| LayerError::NoSymbolName(symbol.to_owned()))?;
 
-                // on Go we use `replace_fast` since we don't use the original function.
-                interceptor
-                    .replace_fast(function, NativePointer(detour))
-                    .map_err(Into::into)
+                Self::frida_replace_go_function(interceptor, function, detour)
             }
         }
+    }
+
+    /// Replaces a Go function via Frida. Uses `replace_fast` since we don't use the original
+    /// function.
+    #[cfg(target_os = "linux")]
+    fn frida_replace_go_function(
+        interceptor: &mut Interceptor,
+        function: NativePointer,
+        detour: *mut libc::c_void,
+    ) -> Result<NativePointer> {
+        // On x86-64, frida's long jump overwrites Go's `Syscall6` past its `syscall` instruction.
+        // Frida refuses that by default, because a thread that returns from the syscall would run
+        // the overwritten bytes. The main binary is hooked before the Go runtime starts, so no
+        // thread is there yet. A library is hooked right after `dlopen`, when a thread of its
+        // runtime could be, but without the hook mirrord would miss the library's syscalls.
+        let scenario = if cfg!(target_arch = "x86_64") {
+            InterceptorScenario::Offline
+        } else {
+            InterceptorScenario::Default
+        };
+
+        interceptor
+            .replace_fast_with_options(
+                function,
+                NativePointer(detour),
+                InterceptorOptions::default().with_scenario(scenario),
+            )
+            .map_err(Into::into)
     }
 
     /// Resolve symbol in main module
@@ -257,7 +284,7 @@ impl<'a> HookManager<'a> {
             HookBackend::Native(native) => {
                 native.resolve_symbol_main_module(symbol).map(NativePointer)
             }
-            HookBackend::Frida { process, .. } => process.main_module.find_symbol_by_name(symbol),
+            HookBackend::Frida { process, .. } => process.main_module().find_symbol_by_name(symbol),
         }
     }
 
@@ -313,10 +340,7 @@ impl<'a> HookManager<'a> {
                     .find_symbol_by_name(symbol)
                     .ok_or_else(|| LayerError::NoSymbolName(symbol.to_owned()))?;
 
-                // on Go we use `replace_fast` since we don't use the original function.
-                interceptor
-                    .replace_fast(function, NativePointer(detour))
-                    .map_err(Into::into)
+                Self::frida_replace_go_function(interceptor, function, detour)
             }
         }
     }
