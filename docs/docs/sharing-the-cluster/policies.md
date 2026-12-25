@@ -338,7 +338,7 @@ spec:
       - schema
 ```
 
-Copy modes don't cover the tables listed in `copy.tables`: on the SQL engines, a branch with copy mode `empty` or `schema` also gets the rows of the tables it lists. To keep source rows out of branches, block the database instead.
+Copy modes don't cover what a branch lists in `copy.tables`, or in `copy.collections` for MongoDB: with copy mode `empty` or `schema`, it still gets the rows or documents it lists. For `empty` on PostgreSQL, CockroachDB, MSSQL and Spanner, this starts with operator `3.249.2`. To keep source rows out of branches, block the database instead.
 
 To block all database branching for the selected targets, add `db-branching` to [`block`](#blockable-features).
 

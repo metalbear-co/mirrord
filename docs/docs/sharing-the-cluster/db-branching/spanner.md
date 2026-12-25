@@ -107,12 +107,13 @@ The schema for all tables is cloned.
 The `Users` table copy includes only rows with `Id` 1 or 2.
 The `Orders` table copy includes only rows with `Total` greater than 100.
 
-From operator `3.249.2`, filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded. An earlier operator ignores `tables` in this mode and creates an empty database. In this mode:
+From operator `3.249.2`, filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded. An earlier operator ignores `tables` in this mode and creates an empty database, which stays empty until the branch is recreated. In this mode:
 
-- A key that matches no table fails the branch. Write it in the same upper and lower case as the table.
+- A key that matches no table fails the branch, with the message `` `copy.tables` entries that match no table on the source ``. Write it in the same upper and lower case as the table.
 - Tables of a named schema can't be listed.
 - The target pod's identity needs the same access to the source as in `schema` mode.
 - If a listed table is interleaved in another one, list that one too, or the branch fails.
+- If a filter leaves out a row that a copied row references or is interleaved in, the branch fails. Filter both tables to match.
 - The branch gets no views, change streams, property graphs or roles, and no foreign keys that reference a table you didn't list.
 - If your application or its migrations create the listed tables, remove `tables` to keep starting from an empty database.
 

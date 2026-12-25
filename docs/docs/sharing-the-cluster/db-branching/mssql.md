@@ -85,14 +85,14 @@ The schema for all tables is cloned.
 The `users` table copy includes only rows for `alice` and `bob`.
 The `orders` table copy includes only rows created after a certain timestamp.
 
-From operator `3.249.2`, filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded. An earlier operator ignores `tables` in this mode and creates an empty database. In this mode:
+From operator `3.249.2`, filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded. An earlier operator ignores `tables` in this mode and creates an empty database, which stays empty until the branch is recreated. In this mode:
 
-- A key that matches no table fails the branch. Keys name tables of the `dbo` schema.
+- A key that matches no table the source user can see fails the branch, with the message `` `copy.tables` entries that match no table on the source ``. Keys name tables of the `dbo` schema, without the schema in front. Tables of another schema can't be listed.
 - The source user needs the same access as in `schema` mode, also to the tables you don't list.
 - The branch gets no views, no foreign keys that reference a table you didn't list, and no function or procedure created `WITH SCHEMABINDING` that uses a view or such a table.
 - A listed system-versioned table brings its history table, without rows.
-- If a security policy, check constraint or computed column of a listed table reads another table through a function, list that table too, or the branch fails to start.
-- Triggers and procedures stay as they are on the source. If a trigger on a listed table writes to another table, list that table too, or your application's writes fail.
+- If a security policy, constraint or computed column of a listed table uses a function that reads another table, list that table too. Otherwise the branch fails to start, or, if the function isn't schema-bound, queries on the listed table fail. If the function uses a view or a table outside `dbo`, use `schema` mode.
+- Other procedures, and the triggers on listed tables, are copied unchanged. If a trigger uses another table, list that table too, or your application's writes fail. If it uses a view, use `schema` mode.
 - If your application or its migrations create the listed tables, remove `tables` to keep starting from an empty database.
 
 Note: Filtering is not compatible with `"mode": "all"`.
