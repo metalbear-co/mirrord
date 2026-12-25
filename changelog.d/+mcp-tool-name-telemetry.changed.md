@@ -1,0 +1,1 @@
+The anonymous usage event that `mirrord mcp` sends for a tool call now has the name of the tool, so that calls to new tools are counted. See `TELEMETRY.md` for what the events contain and how to disable them.
