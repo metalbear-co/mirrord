@@ -318,8 +318,11 @@ impl IncomingProxy {
 
         let subscription = self.subscriptions.get(request.port).filter(|subscription| {
             match &subscription.subscription {
-                PortSubscription::Mirror(..) => is_steal.not(),
-                PortSubscription::Steal(..) => is_steal,
+                // A session that mirrors has no steal subscription, so a request on its steal
+                // channel can only be a share-link request, which the operator delivers there in
+                // every incoming mode.
+                PortSubscription::Mirror(..) => true,
+                PortSubscription::Steal(..) | PortSubscription::ShareOnly(..) => is_steal,
             }
         });
         let Some(subscription) = subscription else {
@@ -329,8 +332,42 @@ impl IncomingProxy {
             );
 
             if is_steal {
+                // Sorted, since the order of the subscriptions' `HashMap` differs from one
+                // session to the next and can change when the application subscribes to
+                // another port.
+                let mut listening_ports = self
+                    .subscriptions
+                    .listeners()
+                    .map(|(port, _)| port)
+                    .collect::<Vec<_>>();
+                listening_ports.sort_unstable();
+
+                tracing::info!(
+                    port = request.port,
+                    ?listening_ports,
+                    "Answering a request for a port the application doesn't listen on",
+                );
+
+                // The ports let a share-link visitor tell a wrong port from an application that
+                // isn't up yet. Only the port numbers are listed, because anyone the share domain
+                // lets in reads the page. A steal session's cluster clients read it too, so the
+                // wording fits both.
+                let listens_on = if listening_ports.is_empty() {
+                    "no port".to_owned()
+                } else {
+                    listening_ports
+                        .iter()
+                        .map(u16::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let message = format!(
+                    "the application isn't listening on port {}; it listens on {listens_on}",
+                    request.port,
+                );
+
                 let response = http::mirrord_error_response(
-                    "port no longer subscribed with an HTTP filter",
+                    message,
                     request.version(),
                     request.connection_id,
                     request.request_id,
@@ -355,16 +392,18 @@ impl IncomingProxy {
             version: request.version(),
         };
         let listening_on = subscription.listening_on.clone();
+        // The subscription's mode and not the channel's: a share-link visitor arrives on the
+        // steal channel even when the session only mirrors this port.
+        let mode = subscription.subscription.monitor_mode();
         let capture = self.monitor_tx.replay_store().and_then(|store| {
             store.capture(
                 &request,
                 body_tx.is_none(),
-                is_steal,
+                mode,
                 &self.client_store,
                 &transport,
             )
         });
-        let mode = if is_steal { "steal" } else { "mirror" };
         let hit_count = self
             .subscriptions
             .count_hit(request.port)
@@ -433,8 +472,10 @@ impl IncomingProxy {
             .subscriptions
             .get(destination_port)
             .filter(|subscription| match &subscription.subscription {
+                // Share-link requests reach the session as HTTP requests only.
                 PortSubscription::Mirror(..) => is_steal.not(),
                 PortSubscription::Steal(..) => is_steal,
+                PortSubscription::ShareOnly(..) => false,
             });
         let Some(subscription) = subscription else {
             tracing::debug!(
@@ -455,7 +496,7 @@ impl IncomingProxy {
         };
 
         let listening_on = subscription.listening_on.clone();
-        let mode = if is_steal { "steal" } else { "mirror" };
+        let mode = subscription.subscription.monitor_mode();
         let hit_count = self
             .subscriptions
             .count_hit(destination_port)
@@ -796,10 +837,7 @@ impl IncomingProxy {
             IncomingProxyMessage::LayerRequest(message_id, layer_id, req) => match req {
                 IncomingRequest::PortSubscribe(subscribe) => {
                     let port = subscribe.subscription.port();
-                    let mode = match &subscribe.subscription {
-                        PortSubscription::Steal(..) => "steal",
-                        PortSubscription::Mirror(..) => "mirror",
-                    };
+                    let mode = subscribe.subscription.monitor_mode();
                     let msg = self.subscriptions.layer_subscribed(
                         layer_id,
                         message_id,
@@ -868,13 +906,14 @@ impl IncomingProxy {
 
                 if self.restore_subscriptions_on_protocol_version_switch {
                     for subscription in self.subscriptions.iter_mut() {
+                        let Some(message) =
+                            subscription.resubscribe_message(self.protocol_version.as_ref())
+                        else {
+                            continue;
+                        };
                         tracing::info!(?subscription, "Resubscribing after connection refresh");
 
-                        message_bus
-                            .send_agent(
-                                subscription.resubscribe_message(self.protocol_version.as_ref()),
-                            )
-                            .await
+                        message_bus.send_agent(message).await
                     }
                     self.restore_subscriptions_on_protocol_version_switch = false;
                 }

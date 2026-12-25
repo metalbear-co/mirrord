@@ -1,0 +1,1 @@
+With an operator and a share-ingress that deliver share-link requests to your session itself, a request through a share link gets an error page while your app isn't listening on the link's port, instead of the response of the service running in the cluster. While mirrord runs, the page names the ports your app listens on.

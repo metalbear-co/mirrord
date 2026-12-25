@@ -231,6 +231,7 @@ TESTS = {
         "target_compatible_with": LINUX_ONLY,
     },
     "local_share": {
+        "apps": ["app-go"],
         "target_compatible_with": LINUX_ONLY,
     },
     "low_fd_reuse": {

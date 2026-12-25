@@ -37,7 +37,7 @@ use mirrord_operator::{
 };
 use mirrord_progress::{
     IdeAction, IdeMessage, LineMode, NotificationLevel, Progress, ProgressTracker,
-    messages::LOCAL_SHARE_NOTE,
+    messages::{LOCAL_SHARE_NOTE, LOCAL_SHARE_VIA_OPERATOR_NOTE},
 };
 use mirrord_protocol::{EnvVars, GetEnvVarsRequest};
 use mirrord_protocol_api::client::{MirrordClient, MirrordClientRetry};
@@ -192,14 +192,19 @@ impl std::fmt::Debug for RemoteArgs {
 }
 
 /// The share link that the operator recorded for this session when it connected. Requests to it
-/// reach the application while the application listens on the port that the link opens, and the
-/// target's own service otherwise.
+/// reach the application while the application listens on the port that the link opens. When
+/// they don't, they get an error page if the link goes through the operator
+/// ([`Self::via_operator`]), and the target's own service otherwise.
 #[derive(Debug)]
 pub(crate) struct LocalShareLink {
     /// The URL that share-ingress routes to the session.
     pub url: String,
     /// The port of the target that the link opens.
     pub entry_port: u16,
+    /// Whether the link goes through the operator, so it never reaches the target. The operator
+    /// picks the path, because it depends on the installed share-ingress, so its features alone
+    /// don't tell.
+    pub via_operator: bool,
 }
 
 /// How long [`read_share_link`] reads a link that the operator doesn't serve yet before it fails.
@@ -244,6 +249,7 @@ async fn read_share_link(
     Ok(LocalShareLink {
         url: share.url,
         entry_port: share.entry_port,
+        via_operator: share.via_operator,
     })
 }
 
@@ -379,11 +385,21 @@ pub(crate) fn report_share_link<P: Progress>(
         .get_by_right(&link.entry_port)
         .copied()
         .unwrap_or(link.entry_port);
+    let (otherwise, note) = if link.via_operator {
+        (
+            ", and get an error page otherwise",
+            LOCAL_SHARE_VIA_OPERATOR_NOTE,
+        )
+    } else {
+        (
+            ", and the service running in the cluster otherwise",
+            LOCAL_SHARE_NOTE,
+        )
+    };
     let text = format!(
         "Share link: {url}\nRequests to it reach your application while it listens on port \
-{local_port}, and the service running in the cluster otherwise. The link lasts as long as this \
-session. If the session fails, mirrord stops your application and writes why to the internal \
-proxy log at {log}.\n{LOCAL_SHARE_NOTE}",
+{local_port}{otherwise}. The link lasts as long as this session. If the session fails, mirrord \
+stops your application and writes why to the internal proxy log at {log}.\n{note}",
         url = link.url,
         log = config.internal_proxy.log_destination.display(),
     );

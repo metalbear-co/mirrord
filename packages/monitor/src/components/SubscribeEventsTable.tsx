@@ -65,6 +65,7 @@ const TYPE_TONES: Record<string, keyof typeof TONES> = {
 const ROUTING_TONES: Record<string, keyof typeof TONES> = {
   stolen: 'emerald',
   mirrored: 'sky',
+  shared: 'violet',
   filtered: 'neutral',
 }
 

@@ -39,8 +39,11 @@ pub struct Subscription {
 
 impl Subscription {
     /// Creates a new subscription from the given [`Source`].
-    /// Additionally returns a message to be sent to the agent.
-    fn new(source: Source, protocol_version: Option<&Version>) -> (Self, ClientMessage) {
+    /// Additionally returns a message to be sent to the agent, [`None`] for a
+    /// [`PortSubscription::ShareOnly`](mirrord_intproxy_protocol::PortSubscription::ShareOnly).
+    /// Such a subscription starts confirmed, because the agent never hears of it, so no
+    /// `SubscribeResult` will confirm it later.
+    fn new(source: Source, protocol_version: Option<&Version>) -> (Self, Option<ClientMessage>) {
         let message = source
             .request
             .subscription
@@ -50,7 +53,7 @@ impl Subscription {
             Self {
                 queued_sources: Default::default(),
                 active_source: source,
-                confirmed: false,
+                confirmed: message.is_none(),
                 hit_count: 0,
             },
             message,
@@ -123,41 +126,47 @@ impl Subscription {
         Ok(responses)
     }
 
-    /// Removed a source from this subscription.
-    /// If this source is the last one, returns [`Err`] with a message to be sent to the agent.
-    fn remove_source(mut self, listening_on: &ListeningOn) -> Result<Self, Box<ClientMessage>> {
+    /// Removes a source from this subscription.
+    fn remove_source(mut self, listening_on: &ListeningOn) -> SourceRemoval {
         let queue_size = self.queued_sources.len();
         self.queued_sources
             .retain(|source| source.request.listening_on != *listening_on);
         if queue_size != self.queued_sources.len() {
-            return Ok(self);
+            return SourceRemoval::Kept(self);
         }
 
         if self.active_source.request.listening_on != *listening_on {
-            return Ok(self);
+            return SourceRemoval::Kept(self);
         }
 
         match self.queued_sources.pop() {
             Some(next_in_queue) => {
                 self.active_source = next_in_queue;
-                Ok(self)
+                SourceRemoval::Kept(self)
             }
-            None => Err(Box::new(
+            None => SourceRemoval::Last(
                 self.active_source
                     .request
                     .subscription
                     .wrap_agent_unsubscribe(),
-            )),
+            ),
         }
     }
 
-    pub fn resubscribe_message(&mut self, protocol_version: Option<&Version>) -> ClientMessage {
-        self.confirmed = false;
-
-        self.active_source
+    /// The message that subscribes this port in a new agent connection. It marks the
+    /// subscription unconfirmed until the agent answers. [`None`] for a share-only subscription,
+    /// which stays confirmed because the agent never had it.
+    pub fn resubscribe_message(
+        &mut self,
+        protocol_version: Option<&Version>,
+    ) -> Option<ClientMessage> {
+        let message = self
+            .active_source
             .request
             .subscription
-            .agent_subscribe(protocol_version)
+            .agent_subscribe(protocol_version)?;
+        self.confirmed = false;
+        Some(message)
     }
 
     pub fn add_new_hit(&mut self) -> u64 {
@@ -168,6 +177,15 @@ impl Subscription {
     pub fn hit_count(&self) -> u64 {
         self.hit_count
     }
+}
+
+/// What is left of a [`Subscription`] after [`Subscription::remove_source`].
+enum SourceRemoval {
+    /// The subscription still has a source.
+    Kept(Subscription),
+    /// The subscription lost its last source. Holds the message that unsubscribes the port in the
+    /// agent, [`None`] for a share-only subscription, which the agent never had.
+    Last(Option<ClientMessage>),
 }
 
 /// Manages port subscriptions across all connected layers.
@@ -243,7 +261,17 @@ impl SubscriptionsManager {
             Entry::Vacant(e) => {
                 let (subscription, message) = Subscription::new(source, protocol_version);
                 e.insert(subscription);
-                Some(Either::Right(message))
+
+                Some(match message {
+                    Some(message) => Either::Right(message),
+                    None => Either::Left(ProxyMessage::ToLayer(ToLayer {
+                        message_id,
+                        layer_id,
+                        message: ProxyToLayerMessage::Incoming(IncomingResponse::PortSubscribe(
+                            Ok(()),
+                        )),
+                    })),
+                })
             }
         }
     }
@@ -266,11 +294,11 @@ impl SubscriptionsManager {
         let subscription = self.subscriptions.remove(&request.port)?;
 
         match subscription.remove_source(&request.listening_on) {
-            Ok(subscription) => {
+            SourceRemoval::Kept(subscription) => {
                 self.subscriptions.insert(request.port, subscription);
                 None
             }
-            Err(message) => Some(*message),
+            SourceRemoval::Last(message) => message,
         }
     }
 
@@ -350,11 +378,11 @@ impl SubscriptionsManager {
             .filter_map(|(port, listening_on)| {
                 let subscription = self.subscriptions.remove(&port)?;
                 match subscription.remove_source(&listening_on) {
-                    Ok(subscription) => {
+                    SourceRemoval::Kept(subscription) => {
                         self.subscriptions.insert(port, subscription);
                         None
                     }
-                    Err(message) => Some(*message),
+                    SourceRemoval::Last(message) => message,
                 }
             })
             .collect()
@@ -583,5 +611,84 @@ mod test {
             .agent_responded(Err(ResponseError::PortAlreadyStolen(80)))
             .unwrap();
         assert!(responses.is_empty(), "{responses:?}");
+    }
+
+    /// A share-only listener's port is never subscribed in the agent, so no `SubscribeResult`
+    /// will confirm it: the layer gets its confirmation at once, a reconnect doesn't subscribe it
+    /// in the new agent connection and leaves it confirmed, and nothing reaches the agent when it
+    /// goes away. Otherwise the layer's `listen` would wait forever, or the target's traffic on
+    /// the port would be stolen or mirrored.
+    #[test]
+    fn share_only_never_reaches_the_agent() {
+        let listener = |address: &str| -> ListeningOn {
+            address.parse::<std::net::SocketAddr>().unwrap().into()
+        };
+        let confirmed = |response: Option<Either<ProxyMessage, ClientMessage>>, id: MessageId| {
+            assert!(
+                matches!(
+                    &response,
+                    Some(Either::Left(ProxyMessage::ToLayer(ToLayer {
+                        message: ProxyToLayerMessage::Incoming(IncomingResponse::PortSubscribe(
+                            Ok(())
+                        )),
+                        message_id,
+                        ..
+                    }))) if *message_id == id
+                ),
+                "{response:?}"
+            );
+        };
+        let mut manager = SubscriptionsManager::default();
+
+        let response = manager.layer_subscribed(
+            LayerId(0),
+            0,
+            PortSubscribe {
+                listening_on: listener("127.0.0.1:1111"),
+                subscription: PortSubscription::ShareOnly(80),
+            },
+            None,
+        );
+        confirmed(response, 0);
+        let response = manager.layer_subscribed(
+            LayerId(1),
+            1,
+            PortSubscribe {
+                listening_on: listener("127.0.0.1:2222"),
+                subscription: PortSubscription::ShareOnly(81),
+            },
+            None,
+        );
+        confirmed(response, 1);
+
+        for subscription in manager.iter_mut() {
+            let message = subscription.resubscribe_message(Some(&mirrord_protocol::VERSION));
+            assert!(message.is_none(), "{message:?}");
+        }
+        let response = manager.layer_subscribed(
+            LayerId(0),
+            2,
+            PortSubscribe {
+                listening_on: listener("127.0.0.1:3333"),
+                subscription: PortSubscription::ShareOnly(80),
+            },
+            None,
+        );
+        confirmed(response, 2);
+
+        for listening_on in ["127.0.0.1:3333", "127.0.0.1:1111"] {
+            let response = manager.layer_unsubscribed(
+                LayerId(0),
+                PortUnsubscribe {
+                    port: 80,
+                    listening_on: listener(listening_on),
+                },
+            );
+            assert!(response.is_none(), "{response:?}");
+        }
+        let responses = manager.layer_closed(LayerId(1));
+        assert!(responses.is_empty(), "{responses:?}");
+        assert!(manager.get(80).is_none());
+        assert!(manager.get(81).is_none());
     }
 }
