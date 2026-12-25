@@ -49,7 +49,7 @@ The `copy` field controls what data gets cloned when creating an MSSQL branch.
 
 | Mode | What gets cloned | Best for |
 | --- | --- | --- |
-| `"empty"` (default) | Nothing - an empty database with no schema or data | Workflows where your application initializes the schema or runs migrations as part of startup |
+| `"empty"` (default) | Nothing - an empty database with no schema or data, unless you [list tables](#filtered-data-clone) | Workflows where your application initializes the schema or runs migrations as part of startup |
 | `"schema"` | Only the table structures (schemas) from the source database, without any data | Testing schema changes or local development where structure is needed but data is not |
 | `"all"` | Everything from the source database - both schema and data | A full clone of your environment data for debugging or reproducing production-like scenarios |
 
@@ -85,7 +85,14 @@ The schema for all tables is cloned.
 The `users` table copy includes only rows for `alice` and `bob`.
 The `orders` table copy includes only rows created after a certain timestamp.
 
-Filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded.
+From operator `3.249.2`, filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded. An earlier operator ignores `tables` in this mode and creates an empty database. In this mode:
+
+- A key that matches no table fails the branch. Keys name tables of the `dbo` schema.
+- The source user needs the same access as in `schema` mode, also to the tables you don't list.
+- The branch gets no views, no foreign keys that reference a table you didn't list, and no function or procedure created `WITH SCHEMABINDING` that uses a view or such a table.
+- A listed system-versioned table brings its history table, without rows.
+- If a security policy on a listed table reads another table, list that table too, or the branch fails to start.
+- If your application or its migrations create the listed tables, remove `tables` to keep starting from an empty database.
 
 Note: Filtering is not compatible with `"mode": "all"`.
 If both are specified, mirrord ignores the `tables` configuration.
