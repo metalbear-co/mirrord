@@ -45,7 +45,7 @@ The `copy` field controls what data gets cloned when creating a PostgreSQL branc
 
 | Mode | What gets cloned | Best for |
 | --- | --- | --- |
-| `"empty"` (default) | Nothing - an empty database with no schema or data, unless you [list tables](#filtered-data-clone) | Workflows where your application initializes the schema or runs migrations as part of startup |
+| `"empty"` (default) | Nothing - an empty database with no schema or data, unless you [list tables](#filtered-data-clone) (operator `3.249.2` or later) | Workflows where your application initializes the schema or runs migrations as part of startup |
 | `"schema"` | Only the table structures (schemas) from the source database, without any data | Testing schema changes or local development where structure is needed but data is not |
 | `"all"` | Everything from the source database - both schema and data | A full clone of your environment data for debugging or reproducing production-like scenarios |
 
