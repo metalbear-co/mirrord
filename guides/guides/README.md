@@ -15,9 +15,9 @@ Use mirrord to test AI-generated code and run AI coding agents against your Kube
 
 | Guide | Description |
 |-------|-------------|
-| **[How to Set Up AI Tools with mirrord](setting-up-mirrord-for-ai-tools.md)** | Configure Cursor, Claude Code, Copilot, Codex, and Windsurf |
-| **[How to Test AI-Generated Code with mirrord](testing-ai-generated-code.md)** | Validate AI-generated code against your Kubernetes cluster |
-| **[Autonomous AI Workflows with mirrord](running-ai-agents-with-mirrord.md)** | Set up E2E guardrails so agents validate their own changes |
+| **[How to Set Up AI Tools with mirrord](ai-guides/setting-up-mirrord-for-ai-tools.md)** | Configure Cursor, Claude Code, Copilot, Codex, and Windsurf |
+| **[How to Test AI-Generated Code with mirrord](ai-guides/testing-ai-generated-code.md)** | Validate AI-generated code against your Kubernetes cluster |
+| **[Autonomous AI Workflows with mirrord](ai-guides/running-ai-agents-with-mirrord.md)** | Set up E2E guardrails so agents validate their own changes |
 
 ## AI Coding Agents
 
@@ -66,11 +66,11 @@ Test queue consumers and workflow workers against a shared staging queue. Start 
 
 | Queue | Guide |
 |-------|-------|
-| **Amazon SQS** | [How to Debug SQS Consumers](how-to-debug-sqs-consumers.md) |
+| **Amazon SQS** | [How to Debug SQS Consumers](queue-guides/how-to-debug-sqs-consumers.md) |
 | **Azure Service Bus** | [How to Test Azure Service Bus Consumers](queue-guides/how-to-test-azure-service-bus-consumers.md) |
 | **BullMQ** | [How to Test BullMQ Workers](queue-guides/how-to-test-bullmq-workers.md) |
 | **Google Cloud Pub/Sub** | [How to Test GCP Pub/Sub Consumers](queue-guides/how-to-test-gcp-pubsub-consumers.md) |
-| **Kafka** | [How to Debug Kafka Consumers](how-to-debug-kafka-consumers.md) |
+| **Kafka** | [How to Debug Kafka Consumers](queue-guides/how-to-debug-kafka-consumers.md) |
 | **NATS** | [How to Test NATS Consumers](queue-guides/how-to-test-nats-consumers.md) |
 | **RabbitMQ** | [How to Test RabbitMQ Consumers](queue-guides/how-to-test-rabbitmq-consumers.md) |
 | **Redis Pub/Sub** | [How to Test Redis Pub/Sub Consumers](queue-guides/how-to-test-redis-pubsub-consumers.md) |
@@ -82,14 +82,14 @@ Debug microservices written in your language of choice, with IDE integration and
 
 | Language | IDE | Guide |
 |----------|-----|-------|
-| **Java** | IntelliJ IDEA | [How to Debug Java Microservices](how-to-debug-a-java-microservice.md) |
-| **Go** | GoLand | [How to Debug Go Microservices](how-to-debug-a-go-microservice.md) |
-| **Node.js** | VS Code | [How to Debug Node.js Microservices](how-to-debug-a-nodejs-microservice.md) |
-| **Kotlin** | IntelliJ IDEA | [How to Debug Kotlin Microservices](how-to-debug-a-kotlin-microservice.md) |
-| **Ruby** | RubyMine | [How to Debug Ruby Microservices](how-to-debug-a-ruby-microservice.md) |
-| **PHP** | CLI | [How to Debug PHP Microservices](how-to-debug-a-php-microservice.md) |
-| **Python** | VS Code | [How to Debug Python Microservices](how-to-debug-a-python-microservice.md) |
-| **.NET** | VS Code | [How to Debug .NET Microservices](how-to-debug-a-dotnet-microservice.md) |
+| **Java** | IntelliJ IDEA | [How to Debug Java Microservices](language-guides/how-to-debug-a-java-microservice.md) |
+| **Go** | GoLand | [How to Debug Go Microservices](language-guides/how-to-debug-a-go-microservice.md) |
+| **Node.js** | VS Code | [How to Debug Node.js Microservices](language-guides/how-to-debug-a-nodejs-microservice.md) |
+| **Kotlin** | IntelliJ IDEA | [How to Debug Kotlin Microservices](language-guides/how-to-debug-a-kotlin-microservice.md) |
+| **Ruby** | RubyMine | [How to Debug Ruby Microservices](language-guides/how-to-debug-a-ruby-microservice.md) |
+| **PHP** | CLI | [How to Debug PHP Microservices](language-guides/how-to-debug-a-php-microservice.md) |
+| **Python** | VS Code | [How to Debug Python Microservices](language-guides/how-to-debug-a-python-microservice.md) |
+| **.NET** | VS Code | [How to Debug .NET Microservices](language-guides/how-to-debug-a-dotnet-microservice.md) |
 
 ***
 

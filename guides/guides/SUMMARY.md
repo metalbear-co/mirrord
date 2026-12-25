@@ -4,9 +4,9 @@
 
 ## AI Guides
 
-* [Test AI-Generated Code](testing-ai-generated-code.md)
-* [Autonomous AI Workflows](running-ai-agents-with-mirrord.md)
-* [Configure Agents to Use mirrord](setting-up-mirrord-for-ai-tools.md)
+* [Test AI-Generated Code](ai-guides/testing-ai-generated-code.md)
+* [Autonomous AI Workflows](ai-guides/running-ai-agents-with-mirrord.md)
+* [Configure Agents to Use mirrord](ai-guides/setting-up-mirrord-for-ai-tools.md)
 
 ## AI Coding Agents
 
@@ -36,11 +36,11 @@
 ## Queue Guides
 
 * [Queue and Workflow Guides](queue-guides/overview.md "Overview")
-* [How to Debug SQS Consumers](how-to-debug-sqs-consumers.md "Amazon SQS")
+* [How to Debug SQS Consumers](queue-guides/how-to-debug-sqs-consumers.md "Amazon SQS")
 * [How to Test Azure Service Bus Consumers in Kubernetes with Queue Splitting](queue-guides/how-to-test-azure-service-bus-consumers.md "Azure Service Bus")
 * [How to Test BullMQ Workers in Kubernetes with Queue Splitting](queue-guides/how-to-test-bullmq-workers.md "BullMQ")
 * [How to Test GCP Pub/Sub Consumers in Kubernetes with Queue Splitting](queue-guides/how-to-test-gcp-pubsub-consumers.md "Google Cloud Pub/Sub")
-* [How to Debug Kafka Consumers](how-to-debug-kafka-consumers.md "Kafka")
+* [How to Debug Kafka Consumers](queue-guides/how-to-debug-kafka-consumers.md "Kafka")
 * [How to Test NATS Consumers in Kubernetes with Queue Splitting](queue-guides/how-to-test-nats-consumers.md "NATS")
 * [How to Test RabbitMQ Consumers in Kubernetes with Queue Splitting](queue-guides/how-to-test-rabbitmq-consumers.md "RabbitMQ")
 * [How to Test Redis Pub/Sub Consumers in Kubernetes with Queue Splitting](queue-guides/how-to-test-redis-pubsub-consumers.md "Redis Pub/Sub")
@@ -48,11 +48,11 @@
 
 ## Language Guides
 
-* [How to Debug a Java Microservice](how-to-debug-a-java-microservice.md "Java")
-* [How to Debug a Go Microservice](how-to-debug-a-go-microservice.md "Go")
-* [How to Debug a Node.js Microservice](how-to-debug-a-nodejs-microservice.md "Node.js")
-* [How to Debug a Kotlin Microservice](how-to-debug-a-kotlin-microservice.md "Kotlin")
-* [How to Debug a Ruby Microservice](how-to-debug-a-ruby-microservice.md "Ruby")
-* [How to Debug a PHP Microservice](how-to-debug-a-php-microservice.md "PHP")
-* [How to Debug a Python Microservice](how-to-debug-a-python-microservice.md "Python")
-* [How to Debug a .NET Microservice](how-to-debug-a-dotnet-microservice.md ".NET")
+* [How to Debug a Java Microservice](language-guides/how-to-debug-a-java-microservice.md "Java")
+* [How to Debug a Go Microservice](language-guides/how-to-debug-a-go-microservice.md "Go")
+* [How to Debug a Node.js Microservice](language-guides/how-to-debug-a-nodejs-microservice.md "Node.js")
+* [How to Debug a Kotlin Microservice](language-guides/how-to-debug-a-kotlin-microservice.md "Kotlin")
+* [How to Debug a Ruby Microservice](language-guides/how-to-debug-a-ruby-microservice.md "Ruby")
+* [How to Debug a PHP Microservice](language-guides/how-to-debug-a-php-microservice.md "PHP")
+* [How to Debug a Python Microservice](language-guides/how-to-debug-a-python-microservice.md "Python")
+* [How to Debug a .NET Microservice](language-guides/how-to-debug-a-dotnet-microservice.md ".NET")
