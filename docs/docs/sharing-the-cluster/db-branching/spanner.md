@@ -58,7 +58,7 @@ These identifiers are read-only: the operator resolves them from the target pod 
 
 ## Authentication
 
-The `empty` mode copies nothing, so it needs no credentials. For `schema` and `all`, the branch reads the source Spanner over the Google API and authenticates as the **target pod's own Google identity** through Application Default Credentials - the same credential detection used for GCP Cloud SQL. There is no `iam_auth` block, and nothing GCP-related is configured on the operator: it inherits whatever identity your workload already uses. Make sure that identity has read access (for example `roles/spanner.databaseReader`) to the source database.
+The `empty` mode without `tables` copies nothing, so it needs no credentials. For `schema` and `all`, and for `empty` with `tables`, the branch reads the source Spanner over the Google API and authenticates as the **target pod's own Google identity** through Application Default Credentials - the same credential detection used for GCP Cloud SQL. There is no `iam_auth` block, and nothing GCP-related is configured on the operator: it inherits whatever identity your workload already uses. Make sure that identity has read access (for example `roles/spanner.databaseReader`) to the source database.
 
 mirrord picks up the identity from the target pod in one of two ways:
 
@@ -71,7 +71,7 @@ The `copy` field controls what gets cloned when creating a Spanner branch.
 
 | Mode | What gets cloned | Best for |
 | --- | --- | --- |
-| `"empty"` (default) | Nothing - the instance and database are created in the emulator, but no schema or data | Workflows where your application creates its own schema or runs migrations as part of startup |
+| `"empty"` (default) | Nothing - the instance and database are created in the emulator, but no schema or data, unless you [list tables](#filtered-data-clone) (operator `3.249.2` or later) | Workflows where your application creates its own schema or runs migrations as part of startup |
 | `"schema"` | Only the table structures (DDL) of the source database, without any data | Testing schema changes or local development where structure is needed but data is not |
 | `"all"` | Everything from the source database - both schema and data | A full clone of your environment data for debugging or reproducing production-like scenarios |
 
@@ -107,7 +107,15 @@ The schema for all tables is cloned.
 The `Users` table copy includes only rows with `Id` 1 or 2.
 The `Orders` table copy includes only rows with `Total` greater than 100.
 
-Filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded.
+From operator `3.249.2`, filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded. An earlier operator ignores `tables` in this mode and creates an empty database, which stays empty until the branch is recreated. In this mode:
+
+- A key that matches no table fails the branch, with the message `` `copy.tables` entries that match no table on the source ``. Write it in the same upper and lower case as the table.
+- Tables of a named schema can't be listed.
+- The target pod's identity needs the same access to the source as in `schema` mode.
+- If a listed table is interleaved in another one, list that one too, or the branch fails.
+- If a filter leaves out a row that a copied row references or is interleaved in, the branch fails. Filter both tables to match.
+- The branch gets no views, change streams, property graphs or roles, and no foreign keys that reference a table you didn't list.
+- If your application or its migrations create the listed tables, remove `tables` to keep starting from an empty database.
 
 Note: Filtering is not compatible with `"mode": "all"`.
 If both are specified, mirrord ignores the `tables` configuration.

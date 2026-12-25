@@ -47,7 +47,7 @@ The `copy` field controls what data gets cloned when creating a CockroachDB bran
 
 | Mode | What gets cloned | Best for |
 | --- | --- | --- |
-| `"empty"` (default) | Nothing - an empty database with no schema or data | Workflows where your application initializes the schema or runs migrations as part of startup |
+| `"empty"` (default) | Nothing - an empty database with no schema or data, unless you [list tables](#filtered-data-clone) (operator `3.249.2` or later) | Workflows where your application initializes the schema or runs migrations as part of startup |
 | `"schema"` | Only the table structures (schemas) from the source database, without any data | Testing schema changes or local development where structure is needed but data is not |
 | `"all"` | Everything from the source database - both schema and data | A full clone of your environment data for debugging or reproducing production-like scenarios |
 
@@ -84,7 +84,13 @@ The schema for all tables is cloned.
 The `users` table copy includes only rows for `alice` and `bob`.
 The `orders` table copy includes only rows created after a certain timestamp.
 
-Filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded.
+From operator `3.249.2`, filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded. An earlier operator ignores `tables` in this mode and creates an empty database, which stays empty until the branch is recreated. In this mode:
+
+- A key that matches no table the source user can see fails the branch, with the message `` `copy.tables` entries that match no table on the source ``. Write it in the same upper and lower case as the table.
+- The branch reads the source, so it needs the same access and [TLS setup](#source-tls-and-mutual-tls) as in `schema` mode.
+- The branch gets no views, and no foreign keys that reference a table you didn't list.
+- If a filter leaves out a row that a copied row references, the branch fails. Filter both tables to match.
+- If your application or its migrations create the listed tables, remove `tables` to keep starting from an empty database.
 
 Note: Filtering is not compatible with `"mode": "all"`.
 If both are specified, mirrord ignores the `tables` configuration.
@@ -104,7 +110,7 @@ The `dump_args` field is not supported for CockroachDB. Only MySQL, MariaDB, and
 
 ## Source TLS and mutual TLS
 
-With `"schema"` and `"all"` copy modes, the operator connects to your source database to copy from it. If the source's certificate is signed by a private CA (`sslmode=verify-ca`/`verify-full`), or the source requires mutual TLS (the client must present a certificate, as with CockroachDB's certificate authentication), the copy needs certificate files - otherwise it fails with `x509: certificate signed by unknown authority`.
+With `"schema"` and `"all"` copy modes, and with `"empty"` when it lists `tables`, the operator connects to your source database to copy from it. If the source's certificate is signed by a private CA (`sslmode=verify-ca`/`verify-full`), or the source requires mutual TLS (the client must present a certificate, as with CockroachDB's certificate authentication), the copy needs certificate files - otherwise it fails with `x509: certificate signed by unknown authority`.
 
 Provide them in a `MirrordPropertyList` named `cockroachdb-source-tls` (the name can be changed cluster-wide with the operator Helm value `operator.cockroachdbBranchConfig.dbPod.sourceTlsPropertyList`), in the same namespace as the target workload. Keep certificate material in a Kubernetes `Secret` and reference it with `secretKeyRef` rather than inlining it:
 
@@ -178,4 +184,4 @@ To read the mode from the target pod's environment instead, use a plain string: 
 
 Cluster admins can set a default mode for all branches with the operator Helm value `operator.cockroachdbBranchConfig.dbPod.sourceSslmode`; an explicit `sslmode` in a session's URL or params still wins over it.
 
-The certificates are only used for the copy connection to the source. The branch itself runs in insecure mode and the connection URL handed to your application carries `sslmode=disable`, so neither the branch nor your locally running process needs any certificates. `"empty"` mode never contacts the source and works without this setup entirely.
+The certificates are only used for the copy connection to the source. The branch itself runs in insecure mode and the connection URL handed to your application carries `sslmode=disable`, so neither the branch nor your locally running process needs any certificates. `"empty"` mode without `tables` never contacts the source and works without this setup entirely.
