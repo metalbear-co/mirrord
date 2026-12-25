@@ -41,6 +41,8 @@ impl Subscription {
     /// Creates a new subscription from the given [`Source`].
     /// Additionally returns a message to be sent to the agent, [`None`] for a
     /// [`PortSubscription::ShareOnly`](mirrord_intproxy_protocol::PortSubscription::ShareOnly).
+    /// Such a subscription starts confirmed, because the agent never hears of it, so no
+    /// `SubscribeResult` will confirm it later.
     fn new(source: Source, protocol_version: Option<&Version>) -> (Self, Option<ClientMessage>) {
         let message = source
             .request
@@ -51,7 +53,7 @@ impl Subscription {
             Self {
                 queued_sources: Default::default(),
                 active_source: source,
-                confirmed: false,
+                confirmed: message.is_none(),
                 hit_count: 0,
             },
             message,
@@ -124,35 +126,30 @@ impl Subscription {
         Ok(responses)
     }
 
-    /// Removed a source from this subscription.
-    /// If this source is the last one, returns [`Err`] with a message to be sent to the agent,
-    /// which is [`None`] for a share-only subscription.
-    fn remove_source(
-        mut self,
-        listening_on: &ListeningOn,
-    ) -> Result<Self, Option<Box<ClientMessage>>> {
+    /// Removes a source from this subscription.
+    fn remove_source(mut self, listening_on: &ListeningOn) -> SourceRemoval {
         let queue_size = self.queued_sources.len();
         self.queued_sources
             .retain(|source| source.request.listening_on != *listening_on);
         if queue_size != self.queued_sources.len() {
-            return Ok(self);
+            return SourceRemoval::Kept(self);
         }
 
         if self.active_source.request.listening_on != *listening_on {
-            return Ok(self);
+            return SourceRemoval::Kept(self);
         }
 
         match self.queued_sources.pop() {
             Some(next_in_queue) => {
                 self.active_source = next_in_queue;
-                Ok(self)
+                SourceRemoval::Kept(self)
             }
-            None => Err(self
-                .active_source
-                .request
-                .subscription
-                .wrap_agent_unsubscribe()
-                .map(Box::new)),
+            None => SourceRemoval::Last(
+                self.active_source
+                    .request
+                    .subscription
+                    .wrap_agent_unsubscribe(),
+            ),
         }
     }
 
@@ -180,6 +177,15 @@ impl Subscription {
     pub fn hit_count(&self) -> u64 {
         self.hit_count
     }
+}
+
+/// What is left of a [`Subscription`] after [`Subscription::remove_source`].
+enum SourceRemoval {
+    /// The subscription still has a source.
+    Kept(Subscription),
+    /// The subscription lost its last source. Holds the message that unsubscribes the port in the
+    /// agent, [`None`] for a share-only subscription, which the agent never had.
+    Last(Option<ClientMessage>),
 }
 
 /// Manages port subscriptions across all connected layers.
@@ -254,16 +260,18 @@ impl SubscriptionsManager {
                 .map(|m| Either::Left(ProxyMessage::ToLayer(m))),
             Entry::Vacant(e) => {
                 let (subscription, message) = Subscription::new(source, protocol_version);
-                let subscription = e.insert(subscription);
-                match message {
-                    Some(message) => Some(Either::Right(message)),
-                    // The agent never hears of a share-only subscription, so no
-                    // `SubscribeResult` will confirm it later.
-                    None => subscription
-                        .confirm()
-                        .pop()
-                        .map(|m| Either::Left(ProxyMessage::ToLayer(m))),
-                }
+                e.insert(subscription);
+
+                Some(match message {
+                    Some(message) => Either::Right(message),
+                    None => Either::Left(ProxyMessage::ToLayer(ToLayer {
+                        message_id,
+                        layer_id,
+                        message: ProxyToLayerMessage::Incoming(IncomingResponse::PortSubscribe(
+                            Ok(()),
+                        )),
+                    })),
+                })
             }
         }
     }
@@ -286,11 +294,11 @@ impl SubscriptionsManager {
         let subscription = self.subscriptions.remove(&request.port)?;
 
         match subscription.remove_source(&request.listening_on) {
-            Ok(subscription) => {
+            SourceRemoval::Kept(subscription) => {
                 self.subscriptions.insert(request.port, subscription);
                 None
             }
-            Err(message) => message.map(|message| *message),
+            SourceRemoval::Last(message) => message,
         }
     }
 
@@ -370,11 +378,11 @@ impl SubscriptionsManager {
             .filter_map(|(port, listening_on)| {
                 let subscription = self.subscriptions.remove(&port)?;
                 match subscription.remove_source(&listening_on) {
-                    Ok(subscription) => {
+                    SourceRemoval::Kept(subscription) => {
                         self.subscriptions.insert(port, subscription);
                         None
                     }
-                    Err(message) => message.map(|message| *message),
+                    SourceRemoval::Last(message) => message,
                 }
             })
             .collect()
