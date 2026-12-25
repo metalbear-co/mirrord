@@ -98,6 +98,10 @@ export const strings = {
     title: 'Kubernetes access was lost',
     help: 'Check your Kubernetes credentials. You may need to re-authenticate. mirrord will retry automatically.',
   },
+  staleToken: {
+    title: 'mirrord ui no longer accepts this tab',
+    help: 'mirrord ui issues a new access token every time it starts, so a tab kept open across a restart still sends the previous one. Open the address that mirrord ui printed to load the monitor again. Reloading this tab is not enough.',
+  },
   session: {
     kill: 'Stop session',
     operator: 'Operator',
