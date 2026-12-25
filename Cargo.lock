@@ -4691,7 +4691,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-hook"
-version = "3.300.0"
+version = "3.300.1"
 dependencies = [
  "iced-x86",
  "libc",

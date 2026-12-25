@@ -254,6 +254,7 @@ mirrord-config = { path = "mirrord/config" }
 mirrord-config-derive = { path = "mirrord/config/derive" }
 mirrord-console = { path = "mirrord/console" }
 mirrord-debug-hold = { path = "mirrord/debug-hold" }
+mirrord-hook = { path = "mirrord/hook" }
 mirrord-intproxy = { path = "mirrord/intproxy" }
 mirrord-intproxy-protocol = { path = "mirrord/intproxy/protocol" }
 mirrord-jaq = { path = "mirrord/jaq" }
