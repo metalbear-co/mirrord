@@ -393,7 +393,7 @@ The declared user can also log into the branch with its real password hash in ei
 
 ### Filtered clone (SQL engines: MySQL, MariaDB, PostgreSQL, CockroachDB, MSSQL, ClickHouse, Spanner)
 
-Copy schema plus filtered rows per table. Combine with `"empty"` to copy **only** the listed tables. **Not compatible with `"all"`** (the `tables` map is ignored if `mode` is `all`). On PostgreSQL and CockroachDB, a key without a schema names a table in `public`, so a table in another schema needs a schema-qualified key, such as `schema_a.orders`.
+Copy schema plus filtered rows per table. Combine with `"empty"` to copy **only** the listed tables (on PostgreSQL from operator **3.249.2**; an earlier one creates an empty database). **Not compatible with `"all"`** (the `tables` map is ignored if `mode` is `all`). On PostgreSQL and CockroachDB, a key without a schema names a table in `public`, so a table in another schema needs a schema-qualified key, such as `schema_a.orders`. A PostgreSQL partitioned table listed without a filter brings the rows of its partitions from operator **3.249.2**; on an earlier one, add `"filter": "true"`.
 
 ```json mirrord=feature.db_branches[]
 {

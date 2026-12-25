@@ -45,7 +45,7 @@ The `copy` field controls what data gets cloned when creating a PostgreSQL branc
 
 | Mode | What gets cloned | Best for |
 | --- | --- | --- |
-| `"empty"` (default) | Nothing - an empty database with no schema or data | Workflows where your application initializes the schema or runs migrations as part of startup |
+| `"empty"` (default) | Nothing - an empty database with no schema or data, unless you [list tables](#filtered-data-clone) | Workflows where your application initializes the schema or runs migrations as part of startup |
 | `"schema"` | Only the table structures (schemas) from the source database, without any data | Testing schema changes or local development where structure is needed but data is not |
 | `"all"` | Everything from the source database - both schema and data | A full clone of your environment data for debugging or reproducing production-like scenarios |
 
@@ -82,7 +82,9 @@ The schema for all tables is cloned.
 The `users` table copy includes only rows for `alice` and `bob`.
 The `orders` table copy includes only rows created after a certain timestamp.
 
-Filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded.
+From operator `3.249.2`, filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded. A key that matches no table fails the branch. An earlier operator ignores `tables` in this mode and creates an empty database.
+
+In this mode, the branch also gets the source's types, functions, sequences, and extensions, and the parents of a listed partition or `INHERITS` child without their other rows. It gets no views, and no foreign keys that reference a table you didn't list. If a row-level security policy or a rule on a listed table reads another table, list that table too, or the branch fails to start.
 
 Note: Filtering is not compatible with `"mode": "all"`.
 If both are specified, mirrord ignores the `tables` configuration.
@@ -97,6 +99,8 @@ From operator `3.248.0`, a filter is refused when it has:
 The branch then fails when it copies data, with a message that names the entry (``the filter of '<table>' in `copy.tables` ``) and says what to change. When `connection_settings` or the source sets `standard_conforming_strings` to `off`, a plain string with a backslash and a `U&'...'` string are refused too. Write the string as `E'...'`, which reads a backslash as an escape (a `U&'...'` string's `\XXXX` becomes `\uXXXX` there), or set `standard_conforming_strings` to `on` in `connection_settings`, which reads every backslash in a plain string as a plain character.
 
 From operator `3.248.0`, a filtered copy of a table that other tables inherit from with `INHERITS` (not a partitioned table) copies only that table's own rows. Add each child table to `copy.tables` to copy its rows too, and each child of a child as well. A branch that an earlier operator created keeps the children's rows in the parent until it is recreated.
+
+From operator `3.249.2`, a partitioned table listed without a filter is copied with the rows of all its partitions. An earlier operator copies none of them unless the entry has a filter, such as `"filter": "true"`. If you also list one of the partitions, that partition's own entry decides which of its rows are copied.
 
 ## Custom Dump Arguments
 
@@ -228,7 +232,7 @@ Setting it through `connection_settings` makes the copy read past the policy:
 
 These settings only apply while mirrord reads from the source, they are never written into the branch itself.
 
-The schema dump and each filtered data copy run in a transaction on the source, so a source behind PgBouncer in `statement` pool mode can't be copied in `schema` or `all` mode. Connect through a `session` pool or to the server directly: `pg_dump` also runs `SET` statements before its transaction, which a `transaction` pool can send to another server connection.
+The schema dump and each filtered data copy run in a transaction on the source, so a source behind PgBouncer in `statement` pool mode can't be copied in `schema` or `all` mode, or in `empty` mode with `tables`. Connect through a `session` pool or to the server directly: `pg_dump` also runs `SET` statements before its transaction, which a `transaction` pool can send to another server connection.
 
 ## Several Databases in One Branch
 
