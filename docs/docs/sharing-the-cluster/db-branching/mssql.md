@@ -91,7 +91,8 @@ From operator `3.249.2`, filtering can also be combined with `"mode": "empty"`, 
 - The source user needs the same access as in `schema` mode, also to the tables you don't list.
 - The branch gets no views, no foreign keys that reference a table you didn't list, and no function or procedure created `WITH SCHEMABINDING` that uses a view or such a table.
 - A listed system-versioned table brings its history table, without rows.
-- If a security policy on a listed table reads another table, list that table too, or the branch fails to start.
+- If a security policy, check constraint or computed column of a listed table reads another table through a function, list that table too, or the branch fails to start.
+- Triggers and procedures stay as they are on the source. If a trigger on a listed table writes to another table, list that table too, or your application's writes fail.
 - If your application or its migrations create the listed tables, remove `tables` to keep starting from an empty database.
 
 Note: Filtering is not compatible with `"mode": "all"`.
