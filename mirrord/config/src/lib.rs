@@ -707,17 +707,18 @@ pub struct LayerConfig {
     /// list is set. mirrord prints the link before your application starts. The link lasts as long
     /// as the session; starting the session again creates a different link.
     ///
-    /// With an operator that delivers share-link requests to the session itself, the link works
-    /// in every `feature.network.incoming.mode`, and its requests never reach the target. They
-    /// reach your application while it listens on the link's port, and get an error page
-    /// otherwise: before your application listens, after it stops listening, and until the
-    /// session ends after mirrord exits. While mirrord runs, the error page names the ports your
-    /// application listens on.
+    /// With an operator and a share-ingress that deliver share-link requests to the session
+    /// itself, the link works in every `feature.network.incoming.mode`, and its requests never
+    /// reach the target. They reach your application while it listens on the link's port, and get
+    /// an error page otherwise: before your application listens, after it stops listening, and
+    /// until the session ends after mirrord exits. While mirrord runs, the error page names the
+    /// ports your application listens on.
     ///
-    /// With an older operator, the link needs `feature.network.incoming.mode` set to `"steal"`,
-    /// and its requests reach the service running in the cluster whenever they don't reach your
-    /// application: in the cases above, and on target pods that the session's agent doesn't run
-    /// on. The cluster's access rules for share links then protect that service too.
+    /// With an older operator or share-ingress, the link needs `feature.network.incoming.mode`
+    /// set to `"steal"`, and its requests reach the service running in the cluster whenever they
+    /// don't reach your application: in the cases above, and on target pods that the session's
+    /// agent doesn't run on. The cluster's access rules for share links then protect that service
+    /// too.
     ///
     /// `mirrord exec --share` turns it on, and so does the environment variable
     /// `MIRRORD_SHARE=true`. Other commands, such as `mirrord dump` and `mirrord port-forward`,

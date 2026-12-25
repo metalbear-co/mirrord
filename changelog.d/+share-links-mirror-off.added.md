@@ -1,1 +1,1 @@
-`mirrord exec --share` works with `feature.network.incoming.mode` set to `"mirror"` or `"off"`, so you can share a session without stealing the target's traffic.
+`mirrord exec --share` works with `feature.network.incoming.mode` set to `"mirror"` or `"off"`, so you can share a session without stealing the target's traffic. This needs an operator and a share-ingress that deliver share-link requests to your session itself. With an older one, `mirrord exec` exits with an error that says what to upgrade.
