@@ -468,10 +468,12 @@ pub struct LayerConfig {
     ///
     /// Controls multi-cluster session behavior when connecting to a multi-cluster Primary
     /// operator. When set to `false`, forces a single-cluster session on the Primary cluster
-    /// instead of creating a multi-cluster session that spans all workload clusters. The Primary
+    /// instead of creating a multi-cluster session that spans the workload clusters. The Primary
     /// has to run workloads itself for that: a management-only Primary
     /// (`operator.multiCluster.managementOnly=true`) rejects the session.
     /// When `true` or unset, multi-cluster sessions are used when the operator supports them.
+    /// `true` is refused when the Primary can't run the session on its workload clusters, for
+    /// example a label target with an operator older than `3.249.0`.
     #[config(env = "MIRRORD_MULTI_CLUSTER", plan = Enterprise)]
     pub multi_cluster: Option<bool>,
 
@@ -821,7 +823,18 @@ impl LayerConfig {
     /// [`LayerConfig::decode`]. It resolves the config from scratch.
     pub fn resolve(context: &mut ConfigContext) -> Result<Self, ConfigError> {
         let mut config = if let Ok(path) = context.get_env(Self::FILE_PATH_ENV) {
-            LayerFileConfig::from_path(path, context)?.generate_config(context)?
+            LayerFileConfig::from_path(&path, context)
+                .map_err(|error| match error {
+                    FromFileError::Read(error) => ConfigError::ReadFile {
+                        path: path.into(),
+                        error,
+                    },
+                    error => ConfigError::LoadFile {
+                        path: path.into(),
+                        error: error.into(),
+                    },
+                })?
+                .generate_config(context)?
         } else {
             LayerFileConfig::default().generate_config(context)?
         };
@@ -1213,15 +1226,6 @@ impl LayerConfig {
             if self.feature.copy_target.enabled {
                 return Err(ConfigError::Conflict(
                     "The copy target feature is not yet supported with label targets.".to_owned(),
-                ));
-            }
-
-            if self.multi_cluster == Some(true) {
-                return Err(ConfigError::Conflict(
-                    "Label targets are not yet supported in multi-cluster sessions. Set \
-                     `multi_cluster = false` to use the primary cluster only, which needs a \
-                     primary that runs workloads itself (not management-only)."
-                        .to_owned(),
                 ));
             }
 
@@ -1757,7 +1761,8 @@ impl LayerConfig {
             && !branch_only
         {
             context.add_warning(format!(
-                "using default http header filter: '^baggage: .*mirrord-session={}.*$'.",
+                "using the default HTTP filter: the preview gets the requests whose `baggage` \
+                 header has the entry `mirrord-session={}`.",
                 self.key.as_str(),
             ));
         }
@@ -2881,6 +2886,58 @@ mod tests {
         config.verify(&mut context).unwrap();
     }
 
+    /// An IDE can pass a config file that mirrord can't see, and this message is all that its user
+    /// gets to find out which file and why.
+    #[test]
+    fn missing_config_file_error_has_path_and_reason() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("missing.json");
+        let mut context = ConfigContext::default()
+            .override_env(LayerConfig::FILE_PATH_ENV, &path)
+            .strict_env(true);
+
+        let error = LayerConfig::resolve(&mut context).unwrap_err();
+        let message = error.to_string();
+
+        // Unix and Windows both use code 2 for a file that doesn't exist.
+        let reason = std::io::Error::from_raw_os_error(2).to_string();
+        assert!(message.contains(path.to_str().unwrap()), "{message}");
+        assert!(message.contains(&reason), "{message}");
+        // `mirrord ui` prints every source after the message, which would repeat the reason.
+        assert!(
+            std::error::Error::source(&error).is_none(),
+            "{:?}",
+            std::error::Error::source(&error)
+        );
+    }
+
+    /// When a JSON, TOML or YAML file doesn't parse, what the parser says is left out of the
+    /// message, which `mirrord exec` and `mirrord verify-config` show, because it can quote values
+    /// from the file. `mirrord ui` prints the chain of sources, so its users still learn what is
+    /// wrong. Template errors aren't covered, because they keep Tera's causes in the message.
+    #[test]
+    fn invalid_config_file_error_has_parser_detail_only_in_sources() {
+        let mut file = NamedTempFile::with_suffix(".json").unwrap();
+        file.write_all(br#"{"agent": {"ttl": "hunter2"}}"#).unwrap();
+        let mut context = ConfigContext::default()
+            .override_env(LayerConfig::FILE_PATH_ENV, file.path())
+            .strict_env(true);
+
+        let error = LayerConfig::resolve(&mut context).unwrap_err();
+
+        let message = error.to_string();
+        assert!(message.contains(file.path().to_str().unwrap()), "{message}");
+        assert!(message.contains("hunter2").not(), "{message}");
+        let sources =
+            std::iter::successors(std::error::Error::source(&error), |error| error.source())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+        assert!(
+            sources.iter().any(|source| source.contains("line 1")),
+            "{sources:?}"
+        );
+    }
+
     /// Related to issue #2936: https://github.com/metalbear-co/mirrord/issues/2936.
     ///
     /// Verifies that [`LayerConfig`] encoded with [`LayerConfig::encode`]
@@ -3396,15 +3453,6 @@ mod tests {
         "#,
         |error| matches!(error, ConfigError::Conflict(message) if message.contains("copy target"))
     )]
-    #[case(
-        r#"
-        multi_cluster = true
-
-        [target]
-        labels = { app = "api" }
-        "#,
-        |error| matches!(error, ConfigError::Conflict(message) if message.contains("multi-cluster"))
-    )]
     fn rejects_unsupported_label_target_config(
         #[case] input: &str,
         #[case] expected: fn(ConfigError) -> bool,
@@ -3468,6 +3516,25 @@ mod tests {
             matches!(&error, ConfigError::TargetRequiresOperator),
             "unexpected error: {error}"
         );
+    }
+
+    /// Whether a primary runs a label target on its workload clusters is the operator's to say,
+    /// so the config takes one with either value of `multi_cluster`.
+    #[rstest]
+    fn label_target_is_accepted_with_multi_cluster(#[values(true, false)] multi_cluster: bool) {
+        let config = ConfigType::Json.parse(&format!(
+            r#"{{
+                "target": {{ "path": {{ "labels": {{ "app": "checkout" }} }} }},
+                "multi_cluster": {multi_cluster}
+            }}"#,
+        ));
+
+        let mut context = ConfigContext::default();
+        config
+            .generate_config(&mut context)
+            .expect("config generation should succeed before verification")
+            .verify(&mut context)
+            .expect("a label target should be accepted");
     }
 
     /// A preview can target a label selector: one session takes traffic from every pod the
@@ -3621,7 +3688,7 @@ mod tests {
     }
 
     /// A branch-only preview with `incoming: steal` and no filter sends no incoming at all, so
-    /// the "using default http header filter" warning would contradict the "`feature.network.incoming`
+    /// the "using the default HTTP filter" warning would contradict the "`feature.network.incoming`
     /// is ignored" one the start check adds right after it.
     #[test]
     fn branch_only_preview_does_not_warn_about_the_default_header_filter() {
@@ -3649,7 +3716,7 @@ mod tests {
         assert!(
             warnings
                 .iter()
-                .all(|warning| !warning.contains("default http header filter")),
+                .all(|warning| !warning.contains("using the default HTTP filter")),
             "a filter nothing uses was warned about: {warnings:?}"
         );
     }
