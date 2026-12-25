@@ -46,7 +46,7 @@ services:
 
 The service uses the default `split` mode. mirrord steals only the requests that match `header_filter`, and the deployed `greeting` handles all other requests. `{{ key }}` is the session key that you give with `--key`.
 
-The filter matches `mirrord-session` only at the start of the header value or after a comma. Thus a baggage member such as `other-mirrord-session=alice-e2e` does not match. The filter ends at a delimiter: a comma, a semicolon, a space, or the end of the header. Thus the key `alice-e2e` does not match the header of the key `alice-e2e2`. In mirrord older than `3.301.0`, the default filter of `mirrord up` has no delimiters, so set your own filter.
+The filter matches `mirrord-session` only at the start of the header value or after a comma. Thus a baggage member such as `other-mirrord-session=alice-e2e` does not match. The filter ends at a delimiter: a comma, a semicolon, a space, or the end of the header. Thus the key `alice-e2e` does not match the header of the key `alice-e2e2`. In mirrord older than `3.300.1`, the default filter of `mirrord up` has no delimiters, so set your own filter.
 
 Use only lowercase letters, digits, `-`, and `_` in the key. mirrord puts the key into the filter as regular expression text, so other characters, such as `+` or `.`, can change the match.
 
