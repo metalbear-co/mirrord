@@ -58,7 +58,7 @@ mirrord up
 
 This will start all defined services, and they will run in parallel. The `mirrord up` session will be stopped once it's interrupted (`ctrl-c`) or one of the running mirrord sessions shuts down.
 
-Services default to `split` mode, which steals incoming traffic matching an `http_filter`. When no filter is provided, mirrord generates one from the session key that matches requests whose `baggage` header has the entry `mirrord-session={key}`, among any other entries. In mirrord older than `3.301.0`, this filter also matches longer keys that start with yours: the key `pr-1` also gets the requests of `pr-12`. For requests to reach every service in the session, each service has to forward the `baggage` header to the next one. The [`mirrord-header-propagation`](https://github.com/metalbear-co/skills/tree/main/skills/mirrord-header-propagation) skill sets this up across your services.
+Services default to `split` mode, which steals incoming traffic matching an `http_filter`. When no filter is provided, mirrord generates one from the session key that matches requests whose `baggage` header has the entry `mirrord-session={key}`, among any other entries. In mirrord older than `3.300.1`, this filter also matches longer keys that start with yours: the key `pr-1` also gets the requests of `pr-12`. For requests to reach every service in the session, each service has to forward the `baggage` header to the next one. The [`mirrord-header-propagation`](https://github.com/metalbear-co/skills/tree/main/skills/mirrord-header-propagation) skill sets this up across your services.
 
 If you'd rather have your local process take over a service completely, use `replace` mode — see [Service modes](#service-modes).
 
