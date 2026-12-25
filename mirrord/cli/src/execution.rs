@@ -194,16 +194,17 @@ impl std::fmt::Debug for RemoteArgs {
 /// The share link that the operator recorded for this session when it connected. Requests to it
 /// reach the application while the application listens on the port that the link opens. When
 /// they don't, they get an error page if the link goes through the operator
-/// ([`Self::delivered_by_operator`]), and the target's own service otherwise.
+/// ([`Self::via_operator`]), and the target's own service otherwise.
 #[derive(Debug)]
 pub(crate) struct LocalShareLink {
     /// The URL that share-ingress routes to the session.
     pub url: String,
     /// The port of the target that the link opens.
     pub entry_port: u16,
-    /// Whether the link goes through the operator
-    /// ([`NewOperatorFeature::LocalShareViaOperator`]), so it never reaches the target.
-    pub delivered_by_operator: bool,
+    /// Whether the link goes through the operator, so it never reaches the target. The operator
+    /// picks the path, because it depends on the installed share-ingress, so its features alone
+    /// don't tell.
+    pub via_operator: bool,
 }
 
 /// How long [`read_share_link`] reads a link that the operator doesn't serve yet before it fails.
@@ -225,7 +226,6 @@ const SHARE_LINK_MISSING_RETRY: Duration = Duration::from_millis(100);
 async fn read_share_link(
     config: &LayerConfig,
     session: &OperatorSession,
-    delivered_by_operator: bool,
 ) -> CliResult<LocalShareLink> {
     let reader = SessionShareReader::new(config, session).await?;
     let missing_until = tokio::time::Instant::now() + SHARE_LINK_MISSING_GRACE;
@@ -249,7 +249,7 @@ async fn read_share_link(
     Ok(LocalShareLink {
         url: share.url,
         entry_port: share.entry_port,
-        delivered_by_operator,
+        via_operator: share.via_operator,
     })
 }
 
@@ -385,7 +385,7 @@ pub(crate) fn report_share_link<P: Progress>(
         .get_by_right(&link.entry_port)
         .copied()
         .unwrap_or(link.entry_port);
-    let (otherwise, note) = if link.delivered_by_operator {
+    let (otherwise, note) = if link.via_operator {
         (
             ", and get an error page otherwise",
             LOCAL_SHARE_VIA_OPERATOR_NOTE,
@@ -978,16 +978,7 @@ impl MirrordExecution {
 
         let share_link = match &connect_info {
             AgentConnectInfo::Operator(session) if config.share => {
-                let delivered_by_operator = matches!(
-                    &connector,
-                    AgentConnector::Operator(operator) if operator
-                        .api
-                        .operator()
-                        .spec
-                        .require_feature(NewOperatorFeature::LocalShareViaOperator)
-                        .is_ok()
-                );
-                Some(read_share_link(config, session, delivered_by_operator).await?)
+                Some(read_share_link(config, session).await?)
             }
             _ => None,
         };
