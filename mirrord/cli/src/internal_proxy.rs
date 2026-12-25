@@ -451,7 +451,6 @@ pub(crate) async fn proxy(
             process_logging: process_logging_interval,
         },
         &config.experimental,
-        config.share,
         monitor_tx,
         chaos_rx,
     )

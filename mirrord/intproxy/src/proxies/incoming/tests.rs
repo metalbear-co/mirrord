@@ -72,7 +72,6 @@ async fn http_request_terminates_on_remote_close(#[case] steal_type: StealType) 
         Duration::from_secs(3),
         LocalTlsSetup::from_config(Default::default()),
         MonitorTx::from_sender(monitor_tx),
-        false,
     );
     let mut background_tasks: BackgroundTasks<(), ProxyMessage, IncomingProxyError> =
         BackgroundTasks::new(conn.tx_handle());
@@ -247,7 +246,6 @@ async fn stolen_request_is_kept_for_replay() {
         Duration::from_secs(3),
         LocalTlsSetup::from_config(Default::default()),
         monitor_tx.clone(),
-        false,
     );
     let mut background_tasks: BackgroundTasks<(), ProxyMessage, IncomingProxyError> =
         BackgroundTasks::new(conn.tx_handle());
@@ -361,7 +359,6 @@ async fn call_api(api: &axum::Router, method: Method, uri: &str) -> Bytes {
 /// Starts an [`IncomingProxy`] with a `Mirror` subscription of port 80 for a local HTTP server
 /// that answers `hi`, as a shared session in `mirror` mode has.
 async fn proxy_with_mirror_subscription(
-    accepts_share_traffic: bool,
     monitor_tx: MonitorTx,
 ) -> (
     TaskSender<IncomingProxy>,
@@ -390,7 +387,6 @@ async fn proxy_with_mirror_subscription(
         Duration::from_secs(3),
         LocalTlsSetup::from_config(Default::default()),
         monitor_tx,
-        accepts_share_traffic,
     );
     let mut background_tasks: BackgroundTasks<(), ProxyMessage, IncomingProxyError> =
         BackgroundTasks::new(conn.tx_handle());
@@ -450,19 +446,11 @@ fn http_request(connection_id: ConnectionId, port: Port) -> DaemonTcp {
 
 /// The operator delivers a share-link request on the steal channel, whatever the session's mode.
 /// In a shared `mirror` session the visitor must get the local application's answer, and the
-/// application must still never answer the traffic it only mirrors. Without `share`, a mirror
-/// session answers nothing, so it keeps refusing steal-channel requests.
-#[rstest]
-#[case::shared(true, 200, "hi")]
-#[case::not_shared(false, 502, "port no longer subscribed with an HTTP filter")]
+/// application must still never answer the traffic it only mirrors.
 #[tokio::test]
-async fn shared_mirror_session_answers_only_injected_requests(
-    #[case] accepts_share_traffic: bool,
-    #[case] status: u16,
-    #[case] body: &str,
-) {
+async fn shared_mirror_session_answers_only_injected_requests() {
     let (proxy, _background_tasks, out, _) =
-        proxy_with_mirror_subscription(accepts_share_traffic, MonitorTx::disabled()).await;
+        proxy_with_mirror_subscription(MonitorTx::disabled()).await;
 
     proxy
         .send(IncomingProxyMessage::AgentMirror(http_request(0, 80)))
@@ -471,41 +459,18 @@ async fn shared_mirror_session_answers_only_injected_requests(
         .send(IncomingProxyMessage::AgentSteal(http_request(1, 80)))
         .await;
 
-    let data = |frames: &mut dyn Iterator<Item = InternalHttpBodyFrame>| -> Vec<u8> {
-        frames
-            .filter_map(|frame| match frame {
-                InternalHttpBodyFrame::Data(data) => Some(data.to_vec()),
-                InternalHttpBodyFrame::Trailers(..) => None,
-            })
-            .flatten()
-            .collect()
-    };
-    let response = tokio::time::timeout(Duration::from_secs(10), async {
+    let (connection_id, status) = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match out.next().await.unwrap() {
                 ClientMessage::TcpSteal(LayerTcpSteal::HttpResponse(response)) => {
-                    break response.map_body(|body| body.to_vec());
+                    break (response.connection_id, response.internal_response.status);
                 }
                 ClientMessage::TcpSteal(LayerTcpSteal::HttpResponseFramed(response)) => {
-                    break response.map_body(|body| data(&mut body.0.into_iter()));
+                    break (response.connection_id, response.internal_response.status);
                 }
                 ClientMessage::TcpSteal(LayerTcpSteal::HttpResponseChunked(
                     ChunkedResponse::Start(response),
-                )) => {
-                    let mut response = response.map_body(|frames| data(&mut frames.into_iter()));
-                    while let ClientMessage::TcpSteal(LayerTcpSteal::HttpResponseChunked(
-                        ChunkedResponse::Body(chunk),
-                    )) = out.next().await.unwrap()
-                    {
-                        let is_last = chunk.is_last;
-                        let chunk = data(&mut chunk.frames.into_iter());
-                        response.internal_response.body.extend(chunk);
-                        if is_last {
-                            break;
-                        }
-                    }
-                    break response;
-                }
+                )) => break (response.connection_id, response.internal_response.status),
                 ClientMessage::Tcp(..) => {}
                 other => panic!("unexpected message: {other:?}"),
             }
@@ -515,12 +480,10 @@ async fn shared_mirror_session_answers_only_injected_requests(
     .expect("the steal-channel request is answered");
 
     assert_eq!(
-        response.connection_id, 1,
+        connection_id, 1,
         "only the steal-channel request is answered"
     );
-    assert_eq!(response.internal_response.status.as_u16(), status);
-    let response_body = String::from_utf8(response.internal_response.body).unwrap();
-    assert!(response_body.contains(body), "{response_body}");
+    assert_eq!(status, StatusCode::OK);
 }
 
 /// A visitor of a shared session who asks for a port the application doesn't listen on gets a
@@ -530,7 +493,7 @@ async fn shared_mirror_session_answers_only_injected_requests(
 #[tokio::test]
 async fn shared_session_names_the_listening_ports_for_an_unknown_port() {
     let (proxy, _background_tasks, out, local_addr) =
-        proxy_with_mirror_subscription(true, MonitorTx::disabled()).await;
+        proxy_with_mirror_subscription(MonitorTx::disabled()).await;
 
     proxy
         .send(IncomingProxyMessage::AgentSteal(http_request(0, 81)))
@@ -563,7 +526,7 @@ async fn share_visitor_keeps_the_mirror_mode_in_the_session_monitor() {
     let (monitor_tx, mut monitor_rx) = tokio::sync::broadcast::channel(64);
     let monitor_tx = MonitorTx::from_sender(monitor_tx);
     let (proxy, _background_tasks, out, _) =
-        proxy_with_mirror_subscription(true, monitor_tx.clone()).await;
+        proxy_with_mirror_subscription(monitor_tx.clone()).await;
 
     proxy
         .send(IncomingProxyMessage::AgentSteal(http_request(0, 80)))

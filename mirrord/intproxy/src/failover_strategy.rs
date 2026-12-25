@@ -458,7 +458,6 @@ mod tests {
             &ExperimentalFileConfig::default()
                 .generate_config(&mut Default::default())
                 .unwrap(),
-            false,
             MonitorTx::disabled(),
             ChaosWatcherRx::new(chaos_rx),
         );

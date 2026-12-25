@@ -48,20 +48,17 @@ impl TestIntProxy {
         let fake_agent_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let fake_agent_address = fake_agent_listener.local_addr().unwrap();
         let mut context = ConfigContext::default();
-        let (experimental_config, share) = match config {
+        let experimental_config = match config {
             Some(path) => {
-                let config = LayerFileConfig::from_path(path, &mut context)
+                LayerFileConfig::from_path(path, &mut context)
                     .unwrap()
                     .generate_config(&mut context)
-                    .unwrap();
-                (config.experimental, config.share)
+                    .unwrap()
+                    .experimental
             }
-            None => (
-                ExperimentalFileConfig::default()
-                    .generate_config(&mut context)
-                    .unwrap(),
-                false,
-            ),
+            None => ExperimentalFileConfig::default()
+                .generate_config(&mut context)
+                .unwrap(),
         };
 
         let (_, chaos_rx) = watch::channel(Default::default());
@@ -80,7 +77,6 @@ impl TestIntProxy {
                     process_logging: Duration::from_secs(60),
                 },
                 &experimental_config,
-                share,
                 mirrord_intproxy::session_monitor::MonitorTx::disabled(),
                 ChaosWatcherRx::new(chaos_rx),
             );

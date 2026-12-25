@@ -346,8 +346,6 @@ impl IntProxy {
     /// Creates a new [`IntProxy`] using existing [`AgentConnection`].
     /// The returned instance will accept connections from the layers using the given
     /// [`TcpListener`].
-    ///
-    /// `accepts_share_traffic` is set for a shared session (see [`IncomingProxy::new`]).
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_connection(
         agent_conn: AgentConnection,
@@ -356,7 +354,6 @@ impl IntProxy {
         https_delivery: LocalTlsDelivery,
         intervals: IntProxyIntervals,
         experimental: &ExperimentalConfig,
-        accepts_share_traffic: bool,
         monitor_tx: MonitorTx,
         chaos_rx: ChaosWatcherRx,
     ) -> Self {
@@ -411,7 +408,6 @@ impl IntProxy {
                 Duration::from_millis(experimental.idle_local_http_connection_timeout),
                 LocalTlsSetup::from_config(https_delivery),
                 monitor_tx.clone(),
-                accepts_share_traffic,
             ),
             MainTaskId::IncomingProxy,
             Self::CHANNEL_SIZE,
@@ -1201,7 +1197,6 @@ mod test {
             &ExperimentalFileConfig::default()
                 .generate_config(&mut Default::default())
                 .unwrap(),
-            false,
             MonitorTx::disabled(),
             ChaosWatcherRx::new(chaos_rx),
         );
@@ -1348,7 +1343,6 @@ mod test {
             &ExperimentalFileConfig::default()
                 .generate_config(&mut Default::default())
                 .unwrap(),
-            false,
             MonitorTx::disabled(),
             ChaosWatcherRx::new(chaos_rx),
         );
@@ -1453,7 +1447,6 @@ mod test {
             &ExperimentalFileConfig::default()
                 .generate_config(&mut Default::default())
                 .unwrap(),
-            false,
             MonitorTx::disabled(),
             ChaosWatcherRx::new(chaos_rx),
         );
@@ -1616,7 +1609,6 @@ mod test {
             &ExperimentalFileConfig::default()
                 .generate_config(&mut Default::default())
                 .unwrap(),
-            false,
             MonitorTx::disabled(),
             ChaosWatcherRx::new(chaos_rx),
         );
@@ -1680,7 +1672,6 @@ mod test {
                 &ExperimentalFileConfig::default()
                     .generate_config(&mut Default::default())
                     .unwrap(),
-                false,
                 MonitorTx::disabled(),
                 ChaosWatcherRx::new(chaos_rx),
             );
@@ -1790,7 +1781,6 @@ mod test {
             &ExperimentalFileConfig::default()
                 .generate_config(&mut Default::default())
                 .unwrap(),
-            false,
             MonitorTx::from_sender(monitor_events),
             ChaosWatcherRx::new(chaos_rx),
         );
@@ -1962,7 +1952,6 @@ mod test {
             &ExperimentalFileConfig::default()
                 .generate_config(&mut Default::default())
                 .unwrap(),
-            false,
             MonitorTx::disabled(),
             ChaosWatcherRx::new(chaos_rx),
         );
