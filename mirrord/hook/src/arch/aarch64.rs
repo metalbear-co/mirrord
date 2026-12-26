@@ -759,11 +759,29 @@ fn describe_gpr_access(insn: u32) -> (u32, u32) {
     if (insn & 0x1fe0_0c00) == 0x1a80_0000 {
         return (bit(insn >> 5) | bit(insn >> 16), bit(insn));
     }
+    // `MADD` / `MSUB` / `MUL` / `SMADDL` / `UMADDL` (data-processing 3-source)
+    if (insn & 0x1f00_0000) == 0x1b00_0000 {
+        return (
+            bit(insn >> 5) | bit(insn >> 10) | bit(insn >> 16),
+            bit(insn),
+        );
+    }
     // `CCMP` / `CCMN` (reg or imm): S=1 (bit 29), op=0/1 (bit 30), sf=0/1 (bit 31).
     if (insn & 0x3fe0_0410) == 0x3a40_0000 {
         let is_imm = ((insn >> 11) & 1) != 0;
         let rm = if is_imm { 0 } else { bit(insn >> 16) };
         return (bit(insn >> 5) | rm, 0);
+    }
+    // `PAC*` / `AUT*` / `XPAC*` (1-source pointer authentication): reads Rd & Rn (XZR=31 ignored),
+    // writes Rd.
+    if (insn & 0xffff_a000) == 0xdac1_0000 {
+        let rd = bit(insn);
+        return (rd | bit(insn >> 5), rd);
+    }
+    // Pure SIMD modified immediate (`MOVI` / `MVNI` / `ORR` / `BIC` vector imm, e.g. zeroing a
+    // stack struct with `MOVI V0.2D, #0`): touches no GPRs.
+    if (insn & 0x9f00_0400) == 0x0f00_0400 {
+        return (0, 0);
     }
     // `LDR` / `STR` (unsigned immediate) — check bit 26 (`V`) so FP/SIMD loads don't look like GP.
     if (insn & 0x3b00_0000) == 0x3900_0000 {
