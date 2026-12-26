@@ -1,0 +1,129 @@
+{
+  "// maxLines": [
+    "The most lines a pull request may change.",
+    "Lines of generated files do not count."
+  ],
+  "maxLines": 100,
+  "// minGreptileConfidence": [
+    "The lowest confidence score, out of 5, that Greptile may give the latest commit."
+  ],
+  "minGreptileConfidence": 5,
+  "// humanLabel": [
+    "The label that asks for a human review.",
+    "It keeps blocking after it is removed."
+  ],
+  "humanLabel": "needs-human-review",
+  "// contributors": [
+    "GitHub handles of the people whose pull requests can be cleared.",
+    "Whoever opened a pull request and every author, co-author and committer of its commits must be on it and have write access.",
+    "Co-authors may also be the logins claude and cursoragent, for Claude and the agent of Cursor, and any login that ends in [bot], for a GitHub app.",
+    "The committer of a commit made in the web interface of GitHub is GitHub, and does not count."
+  ],
+  "contributors": [
+    "0x00A5",
+    "aviramha",
+    "cristeigabriela",
+    "DmitryDodzin",
+    "eyalb181",
+    "gememma",
+    "giIuis",
+    "hank-metalbear",
+    "iniw",
+    "itsamegraf",
+    "meowjesty",
+    "MintSoup",
+    "Razz4780",
+    "skreborn",
+    "t4lz",
+    "vladrbg"
+  ],
+  "// generatedFiles": [
+    "Whole paths from the repository root, in their exact case, of files that tools write, such as lock files.",
+    "Their lines do not count, and they need no eligible kind, no diff and no person for a protected path.",
+    "A file of the same name in another folder is not generated, and a renamed file is generated only if both of its paths are listed."
+  ],
+  "generatedFiles": [
+    "Cargo.lock",
+    "MODULE.bazel.lock",
+    "flake.lock",
+    "pnpm-lock.yaml",
+    "mirrord-schema.json",
+    "mirrord-up-schema.json",
+    "mirrord/layer-tests/apps/app-go/go.sum",
+    "mirrord/layer-tests/apps/dir-go-bypass/go.sum",
+    "mirrord/layer-tests/apps/dir-go/go.sum",
+    "mirrord/layer-tests/apps/issue834/go.sum",
+    "mirrord/test-utils/requirements.txt",
+    "tests/apps/go-e2e-dir/go.sum",
+    "tests/apps/go-e2e-statfs/go.sum"
+  ],
+  "// eligibleKinds": [
+    "Endings of paths, in their exact case.",
+    "Each file that is not generated must end in one of them or be an eligible file."
+  ],
+  "eligibleKinds": [
+    ".rs",
+    ".md",
+    ".ts",
+    ".tsx"
+  ],
+  "// eligibleFiles": [
+    "Whole paths from the repository root, in their exact case, of other files that can be cleared."
+  ],
+  "eligibleFiles": [
+    ".vale/styles/config/vocabularies/Metalbear/accept.txt"
+  ],
+  "// protected": [
+    "Paths that need a person, except in generated files.",
+    "An entry with a slash is the start of a path from the repository root.",
+    "An entry without one is the name of a file or folder anywhere.",
+    "Case does not count."
+  ],
+  "protected": [
+    ".github",
+    ".cargo/",
+    ".config/",
+    "scripts",
+    "tools/",
+    "bazel/",
+    "bazel-bin/",
+    "bazel-out/",
+    "bazel-testlogs/",
+    "build.rs",
+    "vite.config.ts",
+    "CHANGELOG.md",
+    ".greptile",
+    ".pr_agent.toml",
+    "REVIEW.md",
+    ".claude",
+    "skills",
+    "bazel-mirrord/",
+    "medschool/",
+    "mirrord/cli/wix/",
+    "mirrord/auth/",
+    "mirrord/cluster-auth/",
+    "mirrord/cli/src/login",
+    "mirrord/operator/src/sso.rs",
+    "mirrord/operator/src/preview_template.rs",
+    "mirrord/sessions-manager/client/src/credentials",
+    "mirrord/tls-util/",
+    "credentials.rs",
+    "auth_store.rs",
+    "access.rs",
+    "api_key.rs",
+    "mirrord/macros/",
+    "mirrord/config/derive/",
+    "mirrord/layer/macro/",
+    "mirrord/test-macros/",
+    "mirrord/layer/src/tls.rs",
+    "mirrord/sessions-manager/client/src/tls.rs",
+    "mirrord/agent/src/client_connection.rs",
+    "mirrord/agent/src/incoming/tls.rs",
+    "mirrord/agent/src/incoming/tls/handler.rs",
+    "mirrord/intproxy/src/proxies/incoming/tls.rs",
+    "mirrord/cli/src/ui/server.rs",
+    "mirrord/cli/src/ui/daemon.rs",
+    "mirrord/sessions-manager/protocol/src/data_plane.rs",
+    "mirrord/sessions-manager/client/src/transport/operator.rs"
+  ]
+}
