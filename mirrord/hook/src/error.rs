@@ -28,6 +28,9 @@ pub enum Error {
     #[error("executable memory allocation failed: code {code}")]
     MemoryAllocFailed { code: i32 },
 
+    #[error("a running thread remained inside the patch window at {addr:#x}")]
+    ThreadInPatchRange { addr: usize },
+
     #[error("failed to find export for name `{0}`")]
     NoExportName(String),
 

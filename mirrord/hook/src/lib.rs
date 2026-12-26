@@ -10,6 +10,7 @@ mod arch;
 mod error;
 mod memory;
 mod os;
+mod threads;
 
 use std::{collections::HashSet, ffi::c_void};
 

@@ -9,7 +9,7 @@ use crate::{
     ProbeContext,
     error::{Error, Result},
     invoke_probe,
-    memory::{CodeAllocator, MAX_PATCH_LEN, PendingPatch, page_size},
+    memory::{CodeAllocator, MAX_PATCH_LEN, PcMap, PendingPatch, page_size},
 };
 
 /// Safely inside signed `i32` ±2 GiB range for `JMP rel32` and RIP-relative displacements.
@@ -114,10 +114,10 @@ pub(crate) fn prepare_replace(
     };
 
     if let Some((trampoline_slot, relay_addr)) = near_alloc {
-        let (original, stolen_len) = if let Some(tramp_addr) = trampoline_slot {
+        let (original, stolen_len, pc_map) = if let Some(tramp_addr) = trampoline_slot {
             build_original_trampoline(patch_addr, NEAR_JMP_LEN, had_endbr64, tramp_addr)?
         } else {
-            (0, NEAR_JMP_LEN)
+            (0, NEAR_JMP_LEN, PcMap::empty())
         };
 
         // Write 14-byte far jump relay -> `replacement`.
@@ -131,23 +131,23 @@ pub(crate) fn prepare_replace(
         let jmp_bytes = encode_near_jmp(patch_addr, relay_addr)?;
         return Ok((
             original,
-            make_padded_patch(patch_addr, &jmp_bytes, stolen_len),
+            make_padded_patch(patch_addr, &jmp_bytes, stolen_len, pc_map),
         ));
     }
 
     // Far fallback: 14-byte indirect jump directly at `patch_addr`.
-    let (original, stolen_len) = if build_trampoline {
+    let (original, stolen_len, pc_map) = if build_trampoline {
         let tramp_addr = allocator.alloc_any(TRAMPOLINE_SLOT_SIZE, 16)?;
         build_original_trampoline(patch_addr, FAR_JMP_LEN, had_endbr64, tramp_addr)?
     } else {
-        (0, FAR_JMP_LEN)
+        (0, FAR_JMP_LEN, PcMap::empty())
     };
 
     let mut patch_bytes = [0u8; FAR_JMP_LEN];
     encode_far_jmp(replacement, &mut patch_bytes);
     Ok((
         original,
-        make_padded_patch(patch_addr, &patch_bytes, stolen_len),
+        make_padded_patch(patch_addr, &patch_bytes, stolen_len, pc_map),
     ))
 }
 
@@ -169,22 +169,29 @@ pub(crate) fn prepare_probe(
     if let Some(base) = allocator.alloc_near(patch_addr, NEAR_RANGE_X64, total_size, 16) {
         let tramp_addr = base;
         let stub_addr = base.wrapping_add(TRAMPOLINE_SLOT_SIZE);
-        let (original, stolen_len) =
+        let (original, stolen_len, pc_map) =
             build_original_trampoline(patch_addr, NEAR_JMP_LEN, had_endbr64, tramp_addr)?;
         write_probe_stub(stub_addr, had_endbr64, on_hit as usize, user_data, original)?;
         let jmp_bytes = encode_near_jmp(patch_addr, stub_addr)?;
-        return Ok(make_padded_patch(patch_addr, &jmp_bytes, stolen_len));
+        return Ok(make_padded_patch(
+            patch_addr, &jmp_bytes, stolen_len, pc_map,
+        ));
     }
 
     let base = allocator.alloc_any(total_size, 16)?;
     let tramp_addr = base;
     let stub_addr = base.wrapping_add(TRAMPOLINE_SLOT_SIZE);
-    let (original, stolen_len) =
+    let (original, stolen_len, pc_map) =
         build_original_trampoline(patch_addr, FAR_JMP_LEN, had_endbr64, tramp_addr)?;
     write_probe_stub(stub_addr, had_endbr64, on_hit as usize, user_data, original)?;
     let mut patch_bytes = [0u8; FAR_JMP_LEN];
     encode_far_jmp(stub_addr, &mut patch_bytes);
-    Ok(make_padded_patch(patch_addr, &patch_bytes, stolen_len))
+    Ok(make_padded_patch(
+        patch_addr,
+        &patch_bytes,
+        stolen_len,
+        pc_map,
+    ))
 }
 
 fn starts_with_endbr64(target: usize) -> bool {
@@ -201,13 +208,13 @@ fn starts_with_endbr64(target: usize) -> bool {
 
 /// NOP-pads any trailing overwritten instruction bytes in `[patch.len() .. stolen_len]` so
 /// disassemblers and debuggers see clean instructions after the redirect.
-fn make_padded_patch(addr: usize, patch: &[u8], stolen_len: usize) -> PendingPatch {
+fn make_padded_patch(addr: usize, patch: &[u8], stolen_len: usize, pc_map: PcMap) -> PendingPatch {
     let total_len = stolen_len.max(patch.len()).min(MAX_PATCH_LEN);
     let mut buf = [0x90u8; MAX_PATCH_LEN];
     if let Some(dst) = buf.get_mut(..patch.len()) {
         dst.copy_from_slice(patch);
     }
-    PendingPatch::new(addr, buf.get(..total_len).unwrap_or(patch))
+    PendingPatch::with_pc_map(addr, buf.get(..total_len).unwrap_or(patch), pc_map)
 }
 
 fn build_original_trampoline(
@@ -215,7 +222,7 @@ fn build_original_trampoline(
     patch_len: usize,
     had_endbr64: bool,
     tramp_addr: usize,
-) -> Result<(usize, usize)> {
+) -> Result<(usize, usize, PcMap)> {
     // Decode instruction-by-instruction without unconditionally reading past the end of the
     // current OS page. Only read across a page boundary if the instruction stream itself reaches
     // it before `patch_len` bytes are collected.
@@ -301,12 +308,26 @@ fn build_original_trampoline(
     // table after the last instruction, which a falling-through trampoline would execute into.
     // Route directly to `encode_far_instructions` whenever any branch or RIP-relative operand is
     // outside ±1.75 GiB or a short-only branch (`LOOP*`/`JRCXZ`) leaves the stolen block.
-    let code_buffer = if needs_far_relocation(&stolen, patch_addr, stolen_len, code_start) {
+    let (code_buffer, pc_map) = if needs_far_relocation(&stolen, patch_addr, stolen_len, code_start)
+    {
         encode_far_instructions(&stolen, patch_addr, stolen_len, code_start)?
     } else {
         let block = InstructionBlock::new(&stolen, code_start as u64);
-        match BlockEncoder::encode(64, block, BlockEncoderOptions::NONE) {
-            Ok(encoded) => encoded.code_buffer,
+        match BlockEncoder::encode(
+            64,
+            block,
+            BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS,
+        ) {
+            Ok(encoded) => {
+                let mut pc_map = PcMap::empty();
+                for (insn, &new_off) in stolen.iter().zip(encoded.new_instruction_offsets.iter()) {
+                    if new_off != u32::MAX {
+                        let orig_off = (insn.ip() as usize).saturating_sub(patch_addr);
+                        pc_map.push(orig_off, code_start.wrapping_add(new_off as usize));
+                    }
+                }
+                (encoded.code_buffer, pc_map)
+            }
             Err(_) => encode_far_instructions(&stolen, patch_addr, stolen_len, code_start)?,
         }
     };
@@ -339,7 +360,7 @@ fn build_original_trampoline(
         }
     }
 
-    Ok((tramp_addr, stolen_len))
+    Ok((tramp_addr, stolen_len, pc_map))
 }
 
 /// Scans reachable instructions past `[patch_addr, patch_addr + stolen_len)` within the same OS
@@ -497,13 +518,17 @@ fn encode_far_instructions(
     patch_addr: usize,
     stolen_len: usize,
     code_start: usize,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, PcMap)> {
     let block_end = patch_addr.wrapping_add(stolen_len);
     let mut out: Vec<u8> = Vec::with_capacity(TRAMPOLINE_SLOT_SIZE);
+    let mut pc_map = PcMap::empty();
     let mut info_factory = InstructionInfoFactory::new();
 
     for &insn in stolen {
-        let cur_ip = code_start.wrapping_add(out.len()) as u64;
+        let orig_off = (insn.ip() as usize).saturating_sub(patch_addr);
+        let tramp_insn_addr = code_start.wrapping_add(out.len());
+        pc_map.push(orig_off, tramp_insn_addr);
+        let cur_ip = tramp_insn_addr as u64;
         let code = insn.code();
 
         // Direct `CALL rel32` -> `call +2; jmp +14; <far_jmp target>`.
@@ -645,7 +670,7 @@ fn encode_far_instructions(
         out.extend_from_slice(&encode_single(&insn, cur_ip)?);
     }
 
-    Ok(out)
+    Ok((out, pc_map))
 }
 
 fn encode_single(insn: &Instruction, ip: u64) -> Result<Vec<u8>> {

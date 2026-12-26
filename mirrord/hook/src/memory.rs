@@ -1,10 +1,65 @@
-use std::{collections::BTreeMap, ptr};
+use std::{collections::BTreeMap, ptr, sync::atomic::Ordering};
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    threads,
+};
 
 /// Maximum inline patch size (up to 16 bytes for aarch64 far jump, or up to 32 bytes for x86_64
 /// far jump plus NOP-padded tail bytes).
 pub(crate) const MAX_PATCH_LEN: usize = 32;
+
+/// Maximum number of interior stolen-instruction PC relocation entries per patch.
+pub(crate) const MAX_PC_MAP_ENTRIES: usize = 16;
+
+/// Maps an original instruction offset (`> 0`) inside a patched prologue to its relocated address
+/// in the original trampoline.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PcReloc {
+    pub orig_offset: u8,
+    pub tramp_addr: usize,
+}
+
+/// Inline, allocation-free table of PC relocations for a single [`PendingPatch`].
+#[derive(Clone, Copy)]
+pub(crate) struct PcMap {
+    pub entries: [PcReloc; MAX_PC_MAP_ENTRIES],
+    pub len: usize,
+}
+
+impl PcMap {
+    pub(crate) const fn empty() -> Self {
+        Self {
+            entries: [PcReloc {
+                orig_offset: 0,
+                tramp_addr: 0,
+            }; MAX_PC_MAP_ENTRIES],
+            len: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, orig_offset: usize, tramp_addr: usize) {
+        if orig_offset == 0 || orig_offset > u8::MAX as usize {
+            return;
+        }
+        if let Some(slot) = self.entries.get_mut(self.len) {
+            *slot = PcReloc {
+                orig_offset: orig_offset as u8,
+                tramp_addr,
+            };
+            self.len += 1;
+        }
+    }
+
+    pub(crate) fn lookup(&self, orig_offset: usize) -> Option<usize> {
+        let off = u8::try_from(orig_offset).ok()?;
+        self.entries
+            .get(..self.len)?
+            .iter()
+            .find(|e| e.orig_offset == off)
+            .map(|e| e.tramp_addr)
+    }
+}
 
 /// A staged inline code patch to apply at `addr`.
 #[derive(Clone)]
@@ -12,20 +67,47 @@ pub(crate) struct PendingPatch {
     pub addr: usize,
     pub bytes: [u8; MAX_PATCH_LEN],
     pub len: usize,
+    pub pc_map: PcMap,
 }
 
 impl PendingPatch {
     pub(crate) fn new(addr: usize, src: &[u8]) -> Self {
+        Self::with_pc_map(addr, src, PcMap::empty())
+    }
+
+    pub(crate) fn with_pc_map(addr: usize, src: &[u8], pc_map: PcMap) -> Self {
         let mut bytes = [0u8; MAX_PATCH_LEN];
         let len = src.len().min(MAX_PATCH_LEN);
         if let (Some(dst), Some(slice)) = (bytes.get_mut(..len), src.get(..len)) {
             dst.copy_from_slice(slice);
         }
-        Self { addr, bytes, len }
+        Self {
+            addr,
+            bytes,
+            len,
+            pc_map,
+        }
     }
 
     pub(crate) fn as_slice(&self) -> &[u8] {
         self.bytes.get(..self.len).unwrap_or(&[])
+    }
+
+    /// Returns whether `pc` lies strictly inside the overwritten range `(addr, addr + len)`.
+    ///
+    /// A thread paused right at `addr` (offset 0) will cleanly enter the newly installed redirect
+    /// on resume, so only strictly interior addresses need relocation or backoff.
+    pub(crate) fn contains_interior_pc(&self, pc: usize) -> bool {
+        pc > self.addr && pc < self.addr.saturating_add(self.len)
+    }
+
+    /// Maps an interior PC inside `(addr, addr + len)` to its relocated trampoline instruction
+    /// address, if an original trampoline exists for this patch.
+    pub(crate) fn relocate_pc(&self, pc: usize) -> Option<usize> {
+        if !self.contains_interior_pc(pc) {
+            return None;
+        }
+        self.pc_map.lookup(pc - self.addr)
     }
 }
 
@@ -163,23 +245,23 @@ impl CodeAllocator {
 }
 
 /// Applies all staged code patches, grouped by OS page so protection transitions happen once per
-/// page.
+/// page, with stop-the-world sibling thread coordination when multiple threads are live.
 ///
-/// Snapshots original page protections before modifying any code page (so hooking `open`/`open64`
-/// in an earlier page group cannot intercept subsequent protection queries). Attempts every page
-/// group even if one fails, returning the first error alongside any unapplied patches so the
-/// caller retains them.
+/// All heap-allocating preparation (page-protection snapshot, page-group merging, result buffers)
+/// runs *before* suspending sibling threads so no allocator or libc locks can deadlock while threads
+/// are stopped. Attempts every page group even if one fails, returning the first error alongside
+/// any unapplied or conflicting patches so the caller retains them.
 pub(crate) fn apply_patches(
     patches: &[PendingPatch],
 ) -> std::result::Result<(), (Error, Vec<PendingPatch>)> {
     let ps = page_size();
     let prot_snapshot = os_snapshot_page_prots();
 
-    // Group patches by the range of pages they touch. Most patches fit inside a single page, but a
-    // patch may straddle a page boundary, in which case we unprotect both pages together.
-    let mut by_start_page: BTreeMap<usize, (usize, Vec<&PendingPatch>)> = BTreeMap::new();
+    // Group patch indices by the range of pages they touch. Most patches fit inside a single page,
+    // but a patch may straddle a page boundary, in which case we unprotect both pages together.
+    let mut by_start_page: BTreeMap<usize, (usize, Vec<usize>)> = BTreeMap::new();
 
-    for patch in patches {
+    for (idx, patch) in patches.iter().enumerate() {
         if patch.len == 0 {
             continue;
         }
@@ -191,11 +273,11 @@ pub(crate) fn apply_patches(
         if end_page > entry.0 {
             entry.0 = end_page;
         }
-        entry.1.push(patch);
+        entry.1.push(idx);
     }
 
     // Merge overlapping page ranges (possible when a patch straddles a boundary).
-    let mut merged: Vec<(usize, usize, Vec<&PendingPatch>)> = Vec::new();
+    let mut merged: Vec<(usize, usize, Vec<usize>)> = Vec::new();
     for (start, (end, list)) in by_start_page {
         if let Some(last) = merged.last_mut()
             && start < last.1
@@ -209,15 +291,76 @@ pub(crate) fn apply_patches(
         merged.push((start, end, list));
     }
 
+    // Pre-allocate result slots before entering STW so the stopped critical section performs zero
+    // heap allocations.
+    let mut group_errors: Vec<Option<Error>> = (0..merged.len()).map(|_| None).collect();
+    let mut final_conflicts: Vec<bool> = vec![false; patches.len()];
+
+    threads::with_threads_stopped(patches, |conflicts, applied| {
+        for (dst, &src) in final_conflicts.iter_mut().zip(conflicts.iter()) {
+            *dst = src;
+        }
+
+        for ((start_page, end_page, patch_indices), err_slot) in
+            merged.iter().zip(group_errors.iter_mut())
+        {
+            let has_applicable = patch_indices
+                .iter()
+                .any(|&idx| !conflicts.get(idx).copied().unwrap_or(false));
+            if !has_applicable {
+                continue;
+            }
+
+            let range_len = end_page.saturating_sub(*start_page);
+            match os_patch_page_group(
+                *start_page,
+                range_len,
+                patches,
+                patch_indices,
+                conflicts,
+                &prot_snapshot,
+            ) {
+                Ok(()) => {
+                    for &idx in patch_indices {
+                        if !conflicts.get(idx).copied().unwrap_or(false)
+                            && let Some(flag) = applied.get(idx)
+                        {
+                            flag.store(true, Ordering::Release);
+                        }
+                    }
+                }
+                Err(err) => {
+                    *err_slot = Some(err);
+                }
+            }
+        }
+    });
+
+    // All sibling threads have resumed; collect any group failures or deferred conflicts.
     let mut first_err: Option<Error> = None;
     let mut failed_patches: Vec<PendingPatch> = Vec::new();
-    for (start_page, end_page, group) in merged {
-        let range_len = end_page.saturating_sub(start_page);
-        if let Err(err) = os_patch_page_group(start_page, range_len, &group, &prot_snapshot) {
+
+    for ((_, _, patch_indices), err_opt) in merged.into_iter().zip(group_errors.into_iter()) {
+        if let Some(err) = err_opt {
             if first_err.is_none() {
                 first_err = Some(err);
             }
-            failed_patches.extend(group.into_iter().cloned());
+            for idx in patch_indices {
+                if let Some(p) = patches.get(idx) {
+                    failed_patches.push(p.clone());
+                }
+            }
+        } else {
+            for idx in patch_indices {
+                if final_conflicts.get(idx).copied().unwrap_or(false)
+                    && let Some(p) = patches.get(idx)
+                {
+                    if first_err.is_none() {
+                        first_err = Some(Error::ThreadInPatchRange { addr: p.addr });
+                    }
+                    failed_patches.push(p.clone());
+                }
+            }
         }
     }
 
@@ -228,8 +371,12 @@ pub(crate) fn apply_patches(
     Ok(())
 }
 
-/// Writes `bytes` to `addr` using an atomic word store when possible (4-byte aarch64 `B`, or any
-/// patch fitting within a single naturally aligned 8-byte word).
+/// Writes `bytes` to `addr` using a single atomic word store whenever possible (4-byte aarch64
+/// `B`, or any patch fitting within a single naturally aligned 8-byte word).
+///
+/// For larger or unaligned multi-word patches (already protected by stop-the-world thread
+/// coordination), writes trailing words/bytes before the leading opcode bytes with a `SeqCst`
+/// fence in between so the entry instruction is published last as defense-in-depth.
 unsafe fn write_code_bytes(addr: usize, bytes: &[u8]) {
     if bytes.len() == 4
         && addr.is_multiple_of(4)
@@ -239,7 +386,7 @@ unsafe fn write_code_bytes(addr: usize, bytes: &[u8]) {
         // SAFETY: caller made the page writable and `addr` is 4-byte aligned.
         unsafe {
             let atomic = &*(addr as *const std::sync::atomic::AtomicU32);
-            atomic.store(val, std::sync::atomic::Ordering::Release);
+            atomic.store(val, Ordering::Release);
         }
         return;
     }
@@ -251,23 +398,77 @@ unsafe fn write_code_bytes(addr: usize, bytes: &[u8]) {
         // page.
         unsafe {
             let atomic = &*(word_base as *const std::sync::atomic::AtomicU64);
-            let mut word = atomic
-                .load(std::sync::atomic::Ordering::Acquire)
-                .to_ne_bytes();
+            let mut word = atomic.load(Ordering::Acquire).to_ne_bytes();
             if let Some(dst) = word.get_mut(offset..offset + bytes.len()) {
                 dst.copy_from_slice(bytes);
             }
-            atomic.store(
-                u64::from_ne_bytes(word),
-                std::sync::atomic::Ordering::Release,
-            );
+            atomic.store(u64::from_ne_bytes(word), Ordering::Release);
         }
         return;
     }
 
-    // SAFETY: caller made `[addr, addr + bytes.len())` writable.
-    unsafe {
-        ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len());
+    #[cfg(target_arch = "aarch64")]
+    if addr.is_multiple_of(4) && bytes.len().is_multiple_of(4) && bytes.len() >= 8 {
+        let mut off = 4usize;
+        while off < bytes.len() {
+            if let Some(chunk) = bytes.get(off..off + 4)
+                && let Ok(arr) = <[u8; 4]>::try_from(chunk)
+            {
+                let val = u32::from_ne_bytes(arr);
+                // SAFETY: caller made `[addr, addr + bytes.len())` writable and 4-byte aligned.
+                unsafe {
+                    let atomic = &*(addr.wrapping_add(off) as *const std::sync::atomic::AtomicU32);
+                    atomic.store(val, Ordering::Release);
+                }
+            }
+            off += 4;
+        }
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if let Some(head) = bytes.get(0..4)
+            && let Ok(arr) = <[u8; 4]>::try_from(head)
+        {
+            let val = u32::from_ne_bytes(arr);
+            // SAFETY: caller made `addr` writable and 4-byte aligned.
+            unsafe {
+                let atomic = &*(addr as *const std::sync::atomic::AtomicU32);
+                atomic.store(val, Ordering::Release);
+            }
+        }
+        return;
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if bytes.len() >= 2
+        && addr.is_multiple_of(2)
+        && let (Some(head), Some(tail)) = (bytes.get(0..2), bytes.get(2..))
+        && let Ok(head_arr) = <[u8; 2]>::try_from(head)
+    {
+        // Write displacement/target tail bytes first, then publish the leading 2-byte opcode.
+        // SAFETY: caller made `[addr, addr + bytes.len())` writable.
+        unsafe {
+            ptr::copy_nonoverlapping(tail.as_ptr(), addr.wrapping_add(2) as *mut u8, tail.len());
+        }
+        std::sync::atomic::fence(Ordering::SeqCst);
+        let head_val = u16::from_ne_bytes(head_arr);
+        // SAFETY: `addr` is 2-byte aligned and writable.
+        unsafe {
+            let atomic = &*(addr as *const std::sync::atomic::AtomicU16);
+            atomic.store(head_val, Ordering::Release);
+        }
+        return;
+    }
+
+    if let (Some(&first), Some(rest)) = (bytes.first(), bytes.get(1..)) {
+        // SAFETY: caller made `[addr, addr + bytes.len())` writable.
+        unsafe {
+            ptr::copy_nonoverlapping(rest.as_ptr(), addr.wrapping_add(1) as *mut u8, rest.len());
+        }
+        std::sync::atomic::fence(Ordering::SeqCst);
+        // SAFETY: `addr` is writable.
+        unsafe {
+            let atomic = &*(addr as *const std::sync::atomic::AtomicU8);
+            atomic.store(first, Ordering::Release);
+        }
     }
 }
 
@@ -522,60 +723,64 @@ impl PageProtSnapshot {
 fn os_patch_page_group(
     start_page: usize,
     len: usize,
-    group: &[&PendingPatch],
+    patches: &[PendingPatch],
+    patch_indices: &[usize],
+    conflicts: &[bool],
     prot_snapshot: &PageProtSnapshot,
 ) -> Result<()> {
     let orig_prot = prot_snapshot.prot_for(start_page);
 
-    // Prefer temporary RWX so concurrent threads executing other functions on the same code page
-    // don't fault; fall back to RW if the kernel/SELinux forbids RWX.
+    // Use raw inline-asm `SYS_mprotect` so patching never touches a hooked libc wrapper or `errno`
+    // while sibling threads are parked. Prefer temporary RWX; fall back to RW if forbidden.
     // SAFETY: `start_page` and `len` are page-aligned.
     let mut rc = unsafe {
-        libc::mprotect(
-            start_page as *mut libc::c_void,
+        threads::raw_mprotect(
+            start_page,
             len,
             libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
         )
     };
-    if rc != 0 {
-        rc = unsafe {
-            libc::mprotect(
-                start_page as *mut libc::c_void,
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-            )
-        };
+    if rc < 0 {
+        rc = unsafe { threads::raw_mprotect(start_page, len, libc::PROT_READ | libc::PROT_WRITE) };
     }
-    if rc != 0 {
-        let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
+    if rc < 0 {
         return Err(Error::MemoryProtectFailed {
             addr: start_page,
             len,
-            code,
+            code: (-rc) as i32,
         });
     }
 
-    for patch in group {
-        // SAFETY: `[start_page, start_page + len)` is now writable and covers every patch.
-        unsafe {
-            write_code_bytes(patch.addr, patch.as_slice());
+    for &idx in patch_indices {
+        if conflicts.get(idx).copied().unwrap_or(false) {
+            continue;
+        }
+        if let Some(patch) = patches.get(idx) {
+            // SAFETY: `[start_page, start_page + len)` is now writable and covers every patch.
+            unsafe {
+                write_code_bytes(patch.addr, patch.as_slice());
+            }
         }
     }
 
     // Restore original page permissions (typically RX, preserving W if the page was already RWX).
     // SAFETY: `start_page` and `len` are page-aligned.
-    let restore = unsafe { libc::mprotect(start_page as *mut libc::c_void, len, orig_prot) };
-    if restore != 0 {
-        let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
+    let restore = unsafe { threads::raw_mprotect(start_page, len, orig_prot) };
+    if restore < 0 {
         return Err(Error::MemoryProtectFailed {
             addr: start_page,
             len,
-            code,
+            code: (-restore) as i32,
         });
     }
 
-    for patch in group {
-        flush_icache(patch.addr, patch.len);
+    for &idx in patch_indices {
+        if conflicts.get(idx).copied().unwrap_or(false) {
+            continue;
+        }
+        if let Some(patch) = patches.get(idx) {
+            flush_icache(patch.addr, patch.len);
+        }
     }
 
     Ok(())
@@ -820,7 +1025,9 @@ fn os_snapshot_page_prots() -> PageProtSnapshot {
 fn os_patch_page_group(
     start_page: usize,
     len: usize,
-    group: &[&PendingPatch],
+    patches: &[PendingPatch],
+    patch_indices: &[usize],
+    conflicts: &[bool],
     _prot_snapshot: &PageProtSnapshot,
 ) -> Result<()> {
     let task = darwin::task_self();
@@ -845,10 +1052,15 @@ fn os_patch_page_group(
             )
         };
         if rwx_kr == darwin::KERN_SUCCESS {
-            for patch in group {
-                // SAFETY: `[start_page, start_page + len)` is now a private RWX copy.
-                unsafe {
-                    write_code_bytes(patch.addr, patch.as_slice());
+            for &idx in patch_indices {
+                if conflicts.get(idx).copied().unwrap_or(false) {
+                    continue;
+                }
+                if let Some(patch) = patches.get(idx) {
+                    // SAFETY: `[start_page, start_page + len)` is now a private RWX copy.
+                    unsafe {
+                        write_code_bytes(patch.addr, patch.as_slice());
+                    }
                 }
             }
             let restore_kr = unsafe {
@@ -867,8 +1079,13 @@ fn os_patch_page_group(
                     code: restore_kr,
                 });
             }
-            for patch in group {
-                flush_icache(patch.addr, patch.len);
+            for &idx in patch_indices {
+                if conflicts.get(idx).copied().unwrap_or(false) {
+                    continue;
+                }
+                if let Some(patch) = patches.get(idx) {
+                    flush_icache(patch.addr, patch.len);
+                }
             }
             return Ok(());
         }
@@ -888,10 +1105,15 @@ fn os_patch_page_group(
         // bytes.
         unsafe {
             ptr::copy_nonoverlapping(start_page as *const u8, temp_addr as *mut u8, len);
-            for patch in group {
-                let rel = patch.addr.saturating_sub(start_page);
-                let dst = (temp_addr as usize).saturating_add(rel);
-                ptr::copy_nonoverlapping(patch.as_slice().as_ptr(), dst as *mut u8, patch.len);
+            for &idx in patch_indices {
+                if conflicts.get(idx).copied().unwrap_or(false) {
+                    continue;
+                }
+                if let Some(patch) = patches.get(idx) {
+                    let rel = patch.addr.saturating_sub(start_page);
+                    let dst = (temp_addr as usize).saturating_add(rel);
+                    ptr::copy_nonoverlapping(patch.as_slice().as_ptr(), dst as *mut u8, patch.len);
+                }
             }
         }
 
@@ -947,8 +1169,13 @@ fn os_patch_page_group(
             }
 
             if remap_kr == darwin::KERN_SUCCESS {
-                for patch in group {
-                    flush_icache(patch.addr, patch.len);
+                for &idx in patch_indices {
+                    if conflicts.get(idx).copied().unwrap_or(false) {
+                        continue;
+                    }
+                    if let Some(patch) = patches.get(idx) {
+                        flush_icache(patch.addr, patch.len);
+                    }
                 }
                 return Ok(());
             }
@@ -978,10 +1205,15 @@ fn os_patch_page_group(
         });
     }
 
-    for patch in group {
-        // SAFETY: `[start_page, start_page + len)` is now a private writable copy.
-        unsafe {
-            write_code_bytes(patch.addr, patch.as_slice());
+    for &idx in patch_indices {
+        if conflicts.get(idx).copied().unwrap_or(false) {
+            continue;
+        }
+        if let Some(patch) = patches.get(idx) {
+            // SAFETY: `[start_page, start_page + len)` is now a private writable copy.
+            unsafe {
+                write_code_bytes(patch.addr, patch.as_slice());
+            }
         }
     }
 
@@ -1003,8 +1235,13 @@ fn os_patch_page_group(
         });
     }
 
-    for patch in group {
-        flush_icache(patch.addr, patch.len);
+    for &idx in patch_indices {
+        if conflicts.get(idx).copied().unwrap_or(false) {
+            continue;
+        }
+        if let Some(patch) = patches.get(idx) {
+            flush_icache(patch.addr, patch.len);
+        }
     }
     Ok(())
 }

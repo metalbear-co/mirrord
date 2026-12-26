@@ -4,7 +4,7 @@ use crate::{
     ProbeContext,
     error::{Error, Result},
     invoke_probe,
-    memory::{CodeAllocator, PendingPatch, page_size},
+    memory::{CodeAllocator, PcMap, PendingPatch, page_size},
 };
 
 /// Safely inside ARM64 `B imm26` ±128 MiB range.
@@ -61,7 +61,7 @@ pub(crate) fn strip_code_pointer(addr: usize) -> usize {
 
 /// Returns whether the current process uses IA-signed code pointers (e.g. macOS `arm64e`).
 #[inline]
-fn has_ptrauth() -> bool {
+pub(crate) fn has_ptrauth() -> bool {
     static HAS_PTRAUTH: OnceLock<bool> = OnceLock::new();
     *HAS_PTRAUTH.get_or_init(|| {
         let fn_ptr = has_ptrauth as *const () as usize;
@@ -180,17 +180,20 @@ pub(crate) fn prepare_replace(
             addr: effective_patch,
             detail: "no free scratch register for aarch64 far entry redirect".to_owned(),
         })?;
-    let original = if build_trampoline {
+    let (original, pc_map) = if build_trampoline {
         let tramp_addr = allocator.alloc_any(TRAMPOLINE_SLOT_SIZE, 16)?;
         build_original_trampoline(effective_patch, 4, effective_bti, tramp_addr)?
     } else {
-        0
+        (0, PcMap::empty())
     };
 
     let mut patch_words = Vec::with_capacity(4);
     emit_far_branch(&mut patch_words, entry_reg, replacement);
     let patch_bytes = words_to_bytes_16(&patch_words);
-    Ok((original, PendingPatch::new(effective_patch, &patch_bytes)))
+    Ok((
+        original,
+        PendingPatch::with_pc_map(effective_patch, &patch_bytes, pc_map),
+    ))
 }
 
 /// Tier 1: 4-byte `B rel26` to a relay stub within ±120 MiB.
@@ -217,16 +220,16 @@ fn try_prepare_replace_tier1(
     };
 
     if let Some((trampoline_slot, relay_addr)) = tier1_alloc {
-        let original = if let Some(tramp_addr) = trampoline_slot {
+        let (original, pc_map) = if let Some(tramp_addr) = trampoline_slot {
             build_original_trampoline(patch_addr, 1, had_bti, tramp_addr)?
         } else {
-            0
+            (0, PcMap::empty())
         };
         write_relay(relay_addr, had_bti, replacement);
         let b_insn = encode_b(patch_addr, relay_addr)?;
         return Ok(Some((
             original,
-            PendingPatch::new(patch_addr, &b_insn.to_le_bytes()),
+            PendingPatch::with_pc_map(patch_addr, &b_insn.to_le_bytes(), pc_map),
         )));
     }
 
@@ -268,10 +271,10 @@ fn try_prepare_replace_tier2(
     {
         let br = 0xd61f_0000 | ((entry_reg & 0x1f) << 5); // unsigned BR (no auth for ADRP page)
 
-        let original = if let Some(tramp_addr) = trampoline_slot {
+        let (original, pc_map) = if let Some(tramp_addr) = trampoline_slot {
             build_original_trampoline(patch_addr, 2, had_bti, tramp_addr)?
         } else {
-            0
+            (0, PcMap::empty())
         };
         write_relay(relay_addr, had_bti, replacement);
 
@@ -284,7 +287,7 @@ fn try_prepare_replace_tier2(
         }
         return Ok(Some((
             original,
-            PendingPatch::new(patch_addr, &patch_bytes),
+            PendingPatch::with_pc_map(patch_addr, &patch_bytes, pc_map),
         )));
     }
 
@@ -381,7 +384,8 @@ pub(crate) fn prepare_probe(
     let base = allocator.alloc_any(total_size, 16)?;
     let tramp_addr = base;
     let stub_addr = base.wrapping_add(TRAMPOLINE_SLOT_SIZE);
-    let original = build_original_trampoline(effective_patch, 4, effective_bti, tramp_addr)?;
+    let (original, pc_map) =
+        build_original_trampoline(effective_patch, 4, effective_bti, tramp_addr)?;
     write_probe_stub(
         stub_addr,
         effective_bti,
@@ -393,7 +397,11 @@ pub(crate) fn prepare_probe(
     let mut patch_words = Vec::with_capacity(4);
     emit_far_branch(&mut patch_words, entry_reg, stub_addr);
     let patch_bytes = words_to_bytes_16(&patch_words);
-    Ok(PendingPatch::new(effective_patch, &patch_bytes))
+    Ok(PendingPatch::with_pc_map(
+        effective_patch,
+        &patch_bytes,
+        pc_map,
+    ))
 }
 
 fn try_prepare_probe_tier1(
@@ -408,10 +416,14 @@ fn try_prepare_probe_tier1(
     if let Some(base) = allocator.alloc_near(patch_addr, NEAR_RANGE_ARM64, total_size, 16) {
         let tramp_addr = base;
         let stub_addr = base.wrapping_add(TRAMPOLINE_SLOT_SIZE);
-        let original = build_original_trampoline(patch_addr, 1, had_bti, tramp_addr)?;
+        let (original, pc_map) = build_original_trampoline(patch_addr, 1, had_bti, tramp_addr)?;
         write_probe_stub(stub_addr, had_bti, on_hit, user_data, original)?;
         let b_insn = encode_b(patch_addr, stub_addr)?;
-        return Ok(Some(PendingPatch::new(patch_addr, &b_insn.to_le_bytes())));
+        return Ok(Some(PendingPatch::with_pc_map(
+            patch_addr,
+            &b_insn.to_le_bytes(),
+            pc_map,
+        )));
     }
 
     Ok(None)
@@ -438,7 +450,7 @@ fn try_prepare_probe_tier2(
         let tramp_addr = base.wrapping_add(PROBE_STUB_SLOT_SIZE);
         let br = 0xd61f_0000 | ((entry_reg & 0x1f) << 5);
 
-        let original = build_original_trampoline(patch_addr, 2, had_bti, tramp_addr)?;
+        let (original, pc_map) = build_original_trampoline(patch_addr, 2, had_bti, tramp_addr)?;
         write_probe_stub(stub_addr, had_bti, on_hit, user_data, original)?;
 
         let mut patch_bytes = [0u8; ADRP_PATCH_LEN];
@@ -448,7 +460,11 @@ fn try_prepare_probe_tier2(
         if let Some(dst) = patch_bytes.get_mut(4..8) {
             dst.copy_from_slice(&br.to_le_bytes());
         }
-        return Ok(Some(PendingPatch::new(patch_addr, &patch_bytes)));
+        return Ok(Some(PendingPatch::with_pc_map(
+            patch_addr,
+            &patch_bytes,
+            pc_map,
+        )));
     }
 
     Ok(None)
@@ -888,7 +904,7 @@ fn build_original_trampoline(
     count: usize,
     had_bti: bool,
     tramp_addr: usize,
-) -> Result<usize> {
+) -> Result<(usize, PcMap)> {
     let stolen_bytes = count * 4;
     let resume_addr = patch_addr.wrapping_add(stolen_bytes);
 
@@ -1167,8 +1183,13 @@ fn build_original_trampoline(
         });
     }
 
+    let mut pc_map = PcMap::empty();
+    for (idx, &word_off) in insn_word_offsets.iter().take(active_count).enumerate() {
+        pc_map.push(idx * 4, tramp_addr.wrapping_add(word_off * 4));
+    }
+
     write_u32s(tramp_addr, &out);
-    Ok(tramp_addr)
+    Ok((tramp_addr, pc_map))
 }
 
 /// Refuses turning a direct branch into an indirect `BR Xreg` under BTI when the destination lacks
