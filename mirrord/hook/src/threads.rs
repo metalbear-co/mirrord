@@ -124,9 +124,7 @@ mod linux {
     };
 
     use super::MAX_CONFLICT_RETRIES;
-    #[cfg(target_arch = "aarch64")]
-    use crate::arch;
-    use crate::memory::PendingPatch;
+    use crate::{arch, memory::PendingPatch};
 
     const FUTEX_WAIT_PRIVATE: usize = 128;
     const FUTEX_WAKE_PRIVATE: usize = 129;
@@ -852,7 +850,7 @@ mod darwin {
     #[cfg(target_arch = "aarch64")]
     #[allow(dead_code)]
     #[repr(C)]
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Default)]
     struct ThreadState {
         x: [u64; 29],
         fp: u64,
@@ -861,21 +859,6 @@ mod darwin {
         pc: u64,
         cpsr: u32,
         flags: u32,
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    impl Default for ThreadState {
-        fn default() -> Self {
-            Self {
-                x: [0; 29],
-                fp: 0,
-                lr: 0,
-                sp: 0,
-                pc: 0,
-                cpsr: 0,
-                flags: 0,
-            }
-        }
     }
 
     #[cfg(target_arch = "x86_64")]

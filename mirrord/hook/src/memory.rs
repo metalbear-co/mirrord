@@ -71,10 +71,6 @@ pub(crate) struct PendingPatch {
 }
 
 impl PendingPatch {
-    pub(crate) fn new(addr: usize, src: &[u8]) -> Self {
-        Self::with_pc_map(addr, src, PcMap::empty())
-    }
-
     pub(crate) fn with_pc_map(addr: usize, src: &[u8], pc_map: PcMap) -> Self {
         let mut bytes = [0u8; MAX_PATCH_LEN];
         let len = src.len().min(MAX_PATCH_LEN);
@@ -340,7 +336,7 @@ pub(crate) fn apply_patches(
     let mut first_err: Option<Error> = None;
     let mut failed_patches: Vec<PendingPatch> = Vec::new();
 
-    for ((_, _, patch_indices), err_opt) in merged.into_iter().zip(group_errors.into_iter()) {
+    for ((_, _, patch_indices), err_opt) in merged.into_iter().zip(group_errors) {
         if let Some(err) = err_opt {
             if first_err.is_none() {
                 first_err = Some(err);
