@@ -50,7 +50,7 @@ pub use winapi::{
 };
 
 #[cfg(unix)]
-use crate::detour::{Detour, DetourGuard, OptionExt};
+use crate::detour::{Detour, DetourError, DetourGuard, OptionExt};
 #[cfg(windows)]
 use crate::error::windows::{WindowsError, WindowsResult};
 use crate::setup::SetupError;
@@ -267,15 +267,28 @@ impl UserSocket {
 
 #[cfg(unix)]
 pub trait SocketAddrExt {
-    /// Converts a raw [`sockaddr`] pointer into a more _Rusty_ type
-    fn try_from_raw(raw_address: *const sockaddr, address_length: socklen_t) -> Detour<Self>
+    /// Converts a raw [`sockaddr`] pointer into a more _Rusty_ type.
+    ///
+    /// Bypasses when `raw_address` is null, so that the original call reports the error.
+    ///
+    /// # Safety
+    /// Unless it is null, `raw_address` must point to at least `address_length` readable bytes that
+    /// contain a valid `sockaddr`.
+    unsafe fn try_from_raw(raw_address: *const sockaddr, address_length: socklen_t) -> Detour<Self>
     where
         Self: Sized;
 }
 
 #[cfg(unix)]
 impl SocketAddrExt for SockAddr {
-    fn try_from_raw(raw_address: *const sockaddr, address_length: socklen_t) -> Detour<SockAddr> {
+    unsafe fn try_from_raw(
+        raw_address: *const sockaddr,
+        address_length: socklen_t,
+    ) -> Detour<SockAddr> {
+        if raw_address.is_null() {
+            return Err(DetourError::Bypass(Bypass::AddressConversion));
+        }
+
         unsafe {
             SockAddr::try_init(|storage, len| {
                 // `storage` is a fixed-size `sockaddr_storage` (its size is in `*len`), but callers
@@ -295,8 +308,11 @@ impl SocketAddrExt for SockAddr {
 
 #[cfg(unix)]
 impl SocketAddrExt for SocketAddr {
-    fn try_from_raw(raw_address: *const sockaddr, address_length: socklen_t) -> Detour<SocketAddr> {
-        SockAddr::try_from_raw(raw_address, address_length)
+    unsafe fn try_from_raw(
+        raw_address: *const sockaddr,
+        address_length: socklen_t,
+    ) -> Detour<SocketAddr> {
+        unsafe { SockAddr::try_from_raw(raw_address, address_length) }
             .and_then(|address| address.as_socket().bypass(Bypass::AddressConversion))
     }
 }
