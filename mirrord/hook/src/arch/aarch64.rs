@@ -759,8 +759,8 @@ fn describe_gpr_access(insn: u32) -> (u32, u32) {
     if (insn & 0x1fe0_0c00) == 0x1a80_0000 {
         return (bit(insn >> 5) | bit(insn >> 16), bit(insn));
     }
-    // `CCMP` / `CCMN` (reg or imm)
-    if (insn & 0x1fe0_0410) == 0x3a40_0000 {
+    // `CCMP` / `CCMN` (reg or imm): S=1 (bit 29), op=0/1 (bit 30), sf=0/1 (bit 31).
+    if (insn & 0x3fe0_0410) == 0x3a40_0000 {
         let is_imm = ((insn >> 11) & 1) != 0;
         let rm = if is_imm { 0 } else { bit(insn >> 16) };
         return (bit(insn >> 5) | rm, 0);
