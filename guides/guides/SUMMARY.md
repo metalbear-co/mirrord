@@ -26,6 +26,7 @@
 * [Preview Environments in CI](ci/preview-environments-in-ci.md "GitHub Actions")
 * [GitLab CI](ci/gitlab-ci.md)
 * [Jenkins](ci/jenkins.md)
+* [Argo CD](ci/argo-cd.md)
 * [Test Claude Ship Pull Requests Against Staging](ci/claude-ship.md "Claude Ship")
 
 ## End-to-End Tests

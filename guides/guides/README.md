@@ -49,6 +49,7 @@ Run mirrord in your CI pipeline, and start a preview environment for each pull r
 | **GitHub Actions** | [Preview Environments in CI](ci/preview-environments-in-ci.md) |
 | **GitLab CI** | [GitLab CI](ci/gitlab-ci.md) |
 | **Jenkins** | [Jenkins](ci/jenkins.md) |
+| **Argo CD** | [Argo CD](ci/argo-cd.md) |
 | **Claude Ship** | [Test Claude Ship Pull Requests Against Staging](ci/claude-ship.md) |
 
 ## End-to-End Tests
