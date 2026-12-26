@@ -20,6 +20,7 @@ members = [
     "mirrord/config/derive",
     "mirrord/console",
     "mirrord/debug-hold",
+    "mirrord/hook",
     "mirrord/intproxy",
     "mirrord/intproxy/protocol",
     "mirrord/jaq",
@@ -205,6 +206,13 @@ hyper-rustls = { version = "0.27", default-features = false, features = [
     "aws-lc-rs",
 ] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio", "server"] }
+iced-x86 = { version = "1.21", default-features = false, features = [
+    "std",
+    "decoder",
+    "encoder",
+    "block_encoder",
+    "instr_info",
+] }
 ignore = "0.4"
 indicatif = "0.18"
 inquire = "0.9.4"
@@ -247,6 +255,7 @@ mirrord-config = { path = "mirrord/config" }
 mirrord-config-derive = { path = "mirrord/config/derive" }
 mirrord-console = { path = "mirrord/console" }
 mirrord-debug-hold = { path = "mirrord/debug-hold" }
+mirrord-hook = { path = "mirrord/hook" }
 mirrord-intproxy = { path = "mirrord/intproxy" }
 mirrord-intproxy-protocol = { path = "mirrord/intproxy/protocol" }
 mirrord-jaq = { path = "mirrord/jaq" }

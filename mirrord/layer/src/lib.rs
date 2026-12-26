@@ -603,7 +603,7 @@ fn sip_only_layer_start(
 ) {
     load_only_layer_start(&config);
 
-    let mut hook_manager = HookManager::default();
+    let mut hook_manager = HookManager::new(config.experimental.native_hooks.unwrap_or_default());
 
     unsafe {
         exec_utils::enable_macos_hooks(&mut hook_manager, patch_binaries, skip_patch_binaries)
@@ -614,6 +614,9 @@ fn sip_only_layer_start(
     init_layer_setup(config, true);
 
     unsafe { file::hooks::enable_file_hooks(&mut hook_manager) };
+    hook_manager
+        .commit()
+        .expect("failed to commit mirrord hooks");
     register_atfork_handlers();
 
     if let Some(unset) = setup().env_config().unset.as_ref() {
@@ -642,7 +645,7 @@ fn enable_hooks(state: &LayerSetup) {
     let enabled_file_ops = state.fs_config().is_active();
     let enabled_remote_dns = state.remote_dns_enabled();
 
-    let mut hook_manager = HookManager::default();
+    let mut hook_manager = HookManager::new(state.experimental().native_hooks.unwrap_or_default());
 
     unsafe {
         replace!(&mut hook_manager, "close", close_detour, FnClose, FN_CLOSE);
@@ -754,6 +757,10 @@ fn enable_hooks(state: &LayerSetup) {
             }
         }
     }
+
+    hook_manager
+        .commit()
+        .expect("failed to commit mirrord hooks");
 }
 
 /// Keeps a `fork` out of the middle of a close.
@@ -1238,6 +1245,35 @@ pub(crate) unsafe extern "C" fn syscall_detour(number: c_long, mut args: ...) ->
     }
 }
 
+/// Returns `(dlpi_name, dlpi_addr)` for every currently mapped ELF module via `dl_iterate_phdr`.
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_os = "linux"
+))]
+fn loaded_module_bases() -> HashSet<(String, usize)> {
+    unsafe extern "C" fn cb(
+        info: *mut libc::dl_phdr_info,
+        _size: libc::size_t,
+        data: *mut c_void,
+    ) -> libc::c_int {
+        let (info, set) = unsafe { (&*info, &mut *data.cast::<HashSet<(String, usize)>>()) };
+        if !info.dlpi_name.is_null() {
+            let name = unsafe { std::ffi::CStr::from_ptr(info.dlpi_name) }
+                .to_string_lossy()
+                .into_owned();
+            set.insert((name, info.dlpi_addr as usize));
+        }
+        0
+    }
+
+    let mut set: HashSet<(String, usize)> = HashSet::new();
+    // SAFETY: `set` lives for the duration of `dl_iterate_phdr`.
+    unsafe {
+        libc::dl_iterate_phdr(Some(cb), (&mut set as *mut HashSet<_>).cast::<c_void>());
+    }
+    set
+}
+
 /// ## Hook
 ///
 /// Detect if `dlopen()` loaded go dynamic library. If so, enable go specific hooks.
@@ -1250,22 +1286,76 @@ pub(crate) unsafe extern "C" fn dlopen_detour(
     raw_path: *const c_char,
     mode: c_int,
 ) -> *const c_void {
+    static HOOKED_DLOPEN_MODULES: std::sync::LazyLock<std::sync::Mutex<HashSet<(String, usize)>>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
+
+    let filename = if raw_path.is_null() {
+        None
+    } else {
+        let path_str = unsafe { std::ffi::CStr::from_ptr(raw_path) }
+            .to_string_lossy()
+            .into_owned();
+        std::path::Path::new(&path_str)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    };
+
+    // If the library is not currently mapped before `dlopen`, clear any stale entries for it so a
+    // `dlclose` + re-`dlopen` (even at the same handle and load base) re-installs Go hooks.
+    if let Some(ref filename) = filename {
+        let before = loaded_module_bases();
+        let was_loaded = before.iter().any(|(path, _)| {
+            std::path::Path::new(path)
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy() == *filename)
+        });
+        if !was_loaded && let Ok(mut hooked) = HOOKED_DLOPEN_MODULES.lock() {
+            hooked.retain(|(path, _)| {
+                std::path::Path::new(path)
+                    .file_name()
+                    .is_none_or(|n| n.to_string_lossy() != *filename)
+            });
+        }
+    }
+
     let handle = unsafe { FN_DLOPEN(raw_path, mode) };
+    let Some(filename) = filename else {
+        return handle;
+    };
+    if handle.is_null() {
+        return handle;
+    }
     let _guard = DetourGuard::new();
 
-    let mut hook_manager = HookManager::default();
-    let path_str = unsafe {
-        std::ffi::CStr::from_ptr(raw_path)
-            .to_string_lossy()
-            .into_owned()
+    let Ok(mut hooked) = HOOKED_DLOPEN_MODULES.lock() else {
+        return handle;
     };
-    let filename = std::path::Path::new(&path_str)
-        .file_name()
-        .expect("cannot get the filename of the dynamic library")
-        .to_string_lossy()
-        .into_owned();
+
+    // Prune unloaded modules so reused `dlopen` handles never skip hooking a new library.
+    let live = loaded_module_bases();
+    hooked.retain(|entry| live.contains(entry));
+
+    let mut newly_loaded = false;
+    for entry in &live {
+        if std::path::Path::new(&entry.0)
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy() == filename)
+            && hooked.insert(entry.clone())
+        {
+            newly_loaded = true;
+        }
+    }
+    if !newly_loaded {
+        return handle;
+    }
+
+    let mut hook_manager =
+        HookManager::new(setup().experimental().native_hooks.unwrap_or_default());
     let go_asmcgocall = setup().experimental().go_asmcgocall.unwrap_or_default();
     go::enable_hooks_in_loaded_module(&mut hook_manager, filename, go_asmcgocall);
+    if let Err(err) = hook_manager.commit() {
+        tracing::error!(?err, "failed to commit dlopen Go hooks");
+    }
 
     handle
 }

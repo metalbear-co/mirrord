@@ -29,3 +29,4 @@ tracing.workspace = true
 frida-gum.workspace = true
 # Not used directly: it pins the Frida core version that frida-gum links, see the workspace `Cargo.toml`.
 frida-gum-sys.workspace = true
+mirrord-hook.workspace = true

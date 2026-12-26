@@ -1,5 +1,6 @@
 load("@crates//mirrord-layer-tests:data.bzl", "crate_data")
 load("//bazel:compatibility.bzl", "LINUX_ONLY", "MACOS_ONLY", "UNIX_ONLY", "WINDOWS_ONLY")
+load("//bazel:nextest.bzl", "rust_nextest_suite")
 load("//bazel:rust.bzl", "crate_package")
 
 crate = crate_package(crate_data = crate_data())
@@ -21,6 +22,10 @@ crate.library()
 # - `data`: the other files that the test needs, like the interpreter of a script that the test
 #   writes itself.
 # - `test_threads`: how many of the test's cases run at a time, if not one.
+# - `hooks`: whether the test exercises Unix layer hooks and should also run under the Frida
+#   backend (`<name>_frida`). Defaults to `True` for every non-Windows test.
+# - `frida_tags`: extra Bazel tags for `<name>_frida`, e.g. `exclusive` when a test writes fixed
+#   `/tmp` paths that would race with its native twin on macOS.
 TESTS = {
     "bash": {
         "apps": ["env-bash-cat"],
@@ -101,6 +106,8 @@ TESTS = {
             "@platforms//os:linux": ["//mirrord/layer-tests/apps/fileops/go"],
             "//conditions:default": [],
         }),
+        # Writes `/tmp/test_file2.txt` directly, so don't race with the native twin on macOS.
+        "frida_tags": ["exclusive"],
         "target_compatible_with": UNIX_ONLY,
     },
     "filter_ports": {
@@ -207,6 +214,8 @@ TESTS = {
     },
     "issue3456": {
         "apps": ["issue3456"],
+        # Creates and removes fixed `/tmp/*.pol` files, so don't race with the native twin on macOS.
+        "frida_tags": ["exclusive"],
         "target_compatible_with": UNIX_ONLY,
     },
     "issue4622": {
@@ -231,6 +240,7 @@ TESTS = {
         "target_compatible_with": LINUX_ONLY,
     },
     "local_share": {
+        "hooks": False,
         "target_compatible_with": LINUX_ONLY,
     },
     "low_fd_reuse": {
@@ -332,6 +342,7 @@ TESTS = {
             "up-greeter",
             "up-sleeper",
         ],
+        "hooks": False,
     },
 }
 
@@ -353,3 +364,19 @@ crate.integration_tests(
     # timeout is one minute, which a busy machine can exceed.
     size = "medium",
 )
+
+# Run every Unix hooking test under the Frida backend too (`experimental.native_hooks = false`),
+# reusing the compiled test binary so both flavors stay covered without extra Rust builds.
+[
+    rust_nextest_suite(
+        name = name + "_frida",
+        env = {"MIRRORD_EXPERIMENTAL_NATIVE_HOOKS": "false"},
+        test_threads = test.get("test_threads", 1),
+        tests = [":" + name],
+        size = "medium",
+        tags = test.get("frida_tags", []),
+        target_compatible_with = test.get("target_compatible_with", UNIX_ONLY),
+    )
+    for name, test in TESTS.items()
+    if test.get("hooks", True) and test.get("target_compatible_with") != WINDOWS_ONLY
+]

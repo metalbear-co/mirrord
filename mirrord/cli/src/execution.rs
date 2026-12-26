@@ -914,6 +914,8 @@ impl MirrordExecution {
         })?;
         debug!("{MIRRORD_TEST_INTPROXY_ADDR} was set, Using existing intproxy {intproxy_address}");
 
+        config.experimental.native_hooks = config.experimental.native_hooks.or(Some(true));
+
         let mut env_vars: HashMap<String, String> = Default::default();
         env_vars.insert(LayerConfig::RESOLVED_CONFIG_ENV.into(), config.encode()?);
         env_vars.insert(

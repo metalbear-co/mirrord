@@ -249,6 +249,10 @@ pub enum LayerError {
     #[error("mirrord-layer: Frida failed with `{0}`!")]
     Frida(frida_gum::Error),
 
+    #[cfg(unix)]
+    #[error("mirrord-layer: Native hook failed with `{0}`!")]
+    Hook(#[from] mirrord_hook::Error),
+
     #[error("mirrord-layer: Failed to find export for name `{0}`!")]
     NoExportName(String),
 
