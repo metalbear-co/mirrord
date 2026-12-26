@@ -26,6 +26,7 @@ use crate::{
     connection::{ConnectData, create_and_connect},
     data::UserData,
     error::{CliResult, LocalShareError},
+    serverless_split,
 };
 
 /// Implements the `mirrord dump` command.
@@ -70,6 +71,8 @@ pub async fn dump_command(
     }
     // Collect analytics
     (&config).collect_analytics(analytics.get_mut());
+
+    serverless_split::warn_not_split(&config, &progress, "dump");
 
     // Create connection to the agent
     let ConnectData {

@@ -231,8 +231,9 @@ IDEs that it still waits.
   shows what the wait is for, because older plugins show that task's name as the progress text.
 - Only keep a wait alive when it ends on its own, with a timeout or with a resource that the operator marks as
   failed. The IDEs take a keep-alive as progress, so a wait that can hang forever would keep them waiting forever.
-- `keep_alive_while` is private to `mirrord-operator`. A wait in another crate needs it moved to a crate that both
-  depend on, and that crate can't be `mirrord-progress`, because `mirrord-layer-win` depends on it without tokio.
+- `keep_alive_while` lives in `mirrord-operator`, which the CLI depends on. A wait in a crate that doesn't depend on
+  it needs it moved to a crate that both depend on, and that crate can't be `mirrord-progress`, because
+  `mirrord-layer-win` depends on it without tokio.
 
 ## Stack Usage
 

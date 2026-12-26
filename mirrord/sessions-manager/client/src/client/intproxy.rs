@@ -70,20 +70,28 @@ pub struct SessionsManagerConnectInfo {
 }
 
 impl SessionsManagerConnectInfo {
-    /// The source of the token presented to a standalone sessions-manager: the one the
-    /// environment's API key is exchanged for when [`Self::api_key_client`] is set, and the
-    /// caller's `login_tokens` otherwise.
+    /// See [`login_tokens`].
     pub fn login_tokens(
         &self,
-        login_tokens: Option<Arc<dyn LoginTokenSource>>,
+        tokens: Option<Arc<dyn LoginTokenSource>>,
     ) -> Result<Option<Arc<dyn LoginTokenSource>>, SessionsManagerClientError> {
-        if self.api_key_client.not() {
-            return Ok(login_tokens);
-        }
-        let credentials = CloudTokenCredentials::from_env()?
-            .ok_or(SessionsManagerClientError::ApiKeyClientWithoutApiKey)?;
-        Ok(Some(Arc::new(credentials)))
+        login_tokens(self.api_key_client, tokens)
     }
+}
+
+/// The source of the token a session presents to a standalone sessions-manager: the one the
+/// environment's API key is exchanged for with `api_key_client`
+/// ([`SessionsManagerConnectInfo::api_key_client`]), and the caller's `login_tokens` otherwise.
+pub fn login_tokens(
+    api_key_client: bool,
+    login_tokens: Option<Arc<dyn LoginTokenSource>>,
+) -> Result<Option<Arc<dyn LoginTokenSource>>, SessionsManagerClientError> {
+    if api_key_client.not() {
+        return Ok(login_tokens);
+    }
+    let credentials = CloudTokenCredentials::from_env()?
+        .ok_or(SessionsManagerClientError::ApiKeyClientWithoutApiKey)?;
+    Ok(Some(Arc::new(credentials)))
 }
 
 /// Connects an intproxy to the data plane assigned by sessions-manager.

@@ -386,6 +386,7 @@ mod profile;
 mod queue_splitting;
 mod queues;
 mod replay;
+mod serverless_split;
 mod session;
 mod subscribe;
 mod teams;
@@ -1195,6 +1196,8 @@ async fn port_forward(
         progress.warning(&warning);
     }
     result?;
+
+    serverless_split::warn_not_split(&config, &progress, "port-forward");
 
     let branch_name = GIT_BRANCH.clone();
     let mirrord_for_ci = MirrordCi::new(CiCommonArgs::default())?;

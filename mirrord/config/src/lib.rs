@@ -23,7 +23,7 @@ pub mod template;
 pub mod util;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
     io::Read,
     ops::Not,
@@ -1203,6 +1203,68 @@ impl LayerConfig {
         Ok(())
     }
 
+    /// Refuses the parts of `feature.split_queues` that a serverless target can't use.
+    ///
+    /// The queues of a serverless service are declared on its task definition, where a queue can
+    /// have a filter for the sessions that bring none. Whether an entry without a filter can be
+    /// served is therefore left to the service's resource manager. `*` stands for every queue of
+    /// its type that the service declares and the session doesn't name. Which queues those are,
+    /// only the resource manager knows.
+    fn verify_serverless_split_queues(&self) -> Result<(), ConfigError> {
+        let splits = self.feature.split_queues.splits();
+        if splits.is_empty() {
+            return Ok(());
+        }
+
+        if self.operator == Some(true) {
+            return Err(ConfigError::ConflictAt {
+                setting: "operator".into(),
+                message: "`feature.split_queues` with a serverless target needs a standalone \
+                          sessions-manager or the MetalBear Cloud one, so `operator` can't be \
+                          `true`. Set `operator` to `false` in the config file or in \
+                          MIRRORD_OPERATOR_ENABLE: removing it is not enough after a session \
+                          with the operator, which mirrord remembers in its global config."
+                    .to_owned(),
+            });
+        }
+
+        if let Some(Target::Serverless(target)) = &self.target.path
+            && target.container.is_some()
+        {
+            return Err(ConfigError::ConflictAt {
+                setting: "target.path".into(),
+                message: "`feature.split_queues` can restart the service of a serverless target, \
+                          which replaces its tasks, so the session can't follow one container. \
+                          Remove the `/container/` part of `target.path`."
+                    .to_owned(),
+            });
+        }
+
+        let mut ids = HashSet::with_capacity(splits.len());
+        for split in splits {
+            let id = &split.queue_id;
+            let problem = if split.queue_type != QueueKind::Sqs {
+                format!(
+                    "splitting {} queues is not supported with serverless targets yet. \
+                     Supported: SQS.",
+                    split.queue_type
+                )
+            } else if ids.insert(id).not() {
+                "the queue is listed more than once, which is not supported with serverless \
+                 targets."
+                    .to_owned()
+            } else {
+                continue;
+            };
+            return Err(ConfigError::ConflictAt {
+                setting: format!("feature.split_queues.{id}").into(),
+                message: format!("`feature.split_queues.{id}`: {problem}"),
+            });
+        }
+
+        Ok(())
+    }
+
     /// Verifies that there are no conflicting settings in this config.
     ///
     /// Fills the given [`ConfigContext`] with warnings.
@@ -1553,11 +1615,7 @@ impl LayerConfig {
                 ));
             }
 
-            if self.feature.split_queues.is_set() {
-                return Err(ConfigError::Conflict(
-                    "`feature.split_queues` is not supported with serverless targets.".to_owned(),
-                ));
-            }
+            self.verify_serverless_split_queues()?;
 
             if self.feature.db_branches.is_empty().not() {
                 return Err(ConfigError::Conflict(
@@ -2664,17 +2722,13 @@ mod tests {
         );
     }
 
-    /// Serverless sessions can't split queues, branch databases, or copy the target, so asking for either must fail
-    /// rather than leave the local process on the shared queues and databases. The docs quote
-    /// these messages.
+    /// Serverless sessions can't branch databases or copy the target, so asking for either must
+    /// fail rather than leave the local process on the shared databases. The docs quote these
+    /// messages.
     #[rstest]
     #[case::kafka_branch(
         json!({ "kafka_branch": true }),
         "`feature.kafka_branch` is not supported with serverless targets."
-    )]
-    #[case::split_queues(
-        json!({ "split_queues": { "queue": { "queue_type": "SQS", "filter": { "metadata": "^a$" } } } }),
-        "`feature.split_queues` is not supported with serverless targets."
     )]
     #[case::db_branches(
         json!({ "db_branches": [{ "type": "pg", "connection": { "url": { "type": "env", "variable": "DB_URL" } } }] }),
@@ -2702,6 +2756,91 @@ mod tests {
             matches!(&error, ConfigError::Conflict(message) if message == expected),
             "{error}"
         );
+    }
+
+    /// A split restarts the service, which ends the one task that the target names.
+    #[test]
+    fn verify_rejects_a_split_of_one_serverless_task() {
+        let config: LayerFileConfig = serde_json::from_value(json!({
+            "target": "serverless/service/container/task",
+            "feature": { "split_queues": {
+                "orders": { "queue_type": "SQS", "filter": { "metadata": "^a$" } }
+            } },
+        }))
+        .unwrap();
+        let mut context = ConfigContext::default().strict_env(true);
+        let error = config
+            .generate_config(&mut context)
+            .and_then(|config| config.verify(&mut context))
+            .unwrap_err();
+        assert!(
+            matches!(&error, ConfigError::ConflictAt { setting, .. } if setting == "target.path"),
+            "{error}"
+        );
+    }
+
+    /// What a serverless target can't split is refused before the session starts, rather than
+    /// leaving the local process on the shared queue. An entry without a filter passes: the queue
+    /// may give its sessions one, which only the resource manager knows, and it refuses the
+    /// session when the queue doesn't.
+    #[rstest]
+    #[case::sqs(None, json!({ "orders": { "queue_type": "SQS", "filter": { "metadata": "^a$" } } }), None)]
+    #[case::match_nothing(None, json!({ "orders": { "queue_type": "SQS", "message_filter": {} } }), None)]
+    #[case::other_kind(
+        None,
+        json!({ "orders": { "queue_type": "Kafka", "filter": { "metadata": "^a$" } } }),
+        Some(("feature.split_queues.orders", "Supported: SQS"))
+    )]
+    #[case::wildcard(None, json!({ "*": { "queue_type": "SQS", "filter": { "metadata": "^a$" } } }), None)]
+    #[case::wildcard_and_named(
+        None,
+        json!({
+            "*": { "queue_type": "SQS", "filter": { "metadata": "^a$" } },
+            "orders": { "queue_type": "SQS", "filter": { "metadata": "^b$" } },
+        }),
+        None
+    )]
+    #[case::wildcard_without_filter(None, json!({ "*": { "queue_type": "SQS" } }), None)]
+    #[case::no_filter(None, json!({ "orders": { "queue_type": "SQS" } }), None)]
+    #[case::duplicate(
+        None,
+        json!([
+            { "queue_id": "orders", "queue_type": "SQS", "filter": { "metadata": "^a$" } },
+            { "queue_id": "orders", "queue_type": "SQS", "filter": { "metadata": "^b$" } },
+        ]),
+        Some(("feature.split_queues.orders", "more than once"))
+    )]
+    #[case::operator(
+        Some(true),
+        json!({ "orders": { "queue_type": "SQS", "filter": { "metadata": "^a$" } } }),
+        Some(("operator", "standalone sessions-manager"))
+    )]
+    fn verify_serverless_split_queues(
+        #[case] operator: Option<bool>,
+        #[case] split_queues: serde_json::Value,
+        #[case] expected: Option<(&str, &str)>,
+    ) {
+        let config: LayerFileConfig = serde_json::from_value(json!({
+            "target": "serverless/service",
+            "operator": operator,
+            "feature": { "split_queues": split_queues },
+        }))
+        .unwrap();
+        let mut context = ConfigContext::default().strict_env(true);
+        let result = config
+            .generate_config(&mut context)
+            .and_then(|config| config.verify(&mut context));
+        match (result, expected) {
+            (Ok(()), None) => {}
+            (
+                Err(ConfigError::ConflictAt { setting, message }),
+                Some((expected_setting, expected_message)),
+            ) => {
+                assert_eq!(setting, expected_setting);
+                assert!(message.contains(expected_message), "{message}");
+            }
+            (result, expected) => panic!("expected {expected:?}, got {result:?}"),
+        }
     }
 
     /// The error names the filter that doesn't compile and the value given for it.

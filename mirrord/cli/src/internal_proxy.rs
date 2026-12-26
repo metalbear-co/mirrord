@@ -63,6 +63,7 @@ use crate::{
     data::{StoredLogin, UserData},
     error::{CliResult, InternalProxyError},
     execution::MIRRORD_EXECUTION_KIND_ENV,
+    serverless_split::HeldSplit,
     util::create_listen_socket,
 };
 
@@ -417,6 +418,9 @@ pub(crate) async fn proxy(
         unsafe { detach_io() }.map_err(InternalProxyError::SetSid)?;
     }
 
+    // After the last step that can fail, so that a failed start leaves nothing holding the split.
+    let held_split = HeldSplit::from_env(&config, shutdown.clone());
+
     let first_connection_timeout = Duration::from_secs(
         config
             .internal_proxy
@@ -454,6 +458,10 @@ pub(crate) async fn proxy(
     )
     .await
     .map_err(From::from);
+
+    if let Some(held_split) = held_split {
+        held_split.end().await;
+    }
 
     if res.is_err()
         && tokio::time::timeout(Duration::from_secs(1), async {

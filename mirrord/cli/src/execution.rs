@@ -73,6 +73,7 @@ use crate::{
     connector::AgentConnector,
     error::{CliError, LocalShareError},
     extract::extract_library,
+    serverless_split::{self, SPLIT_SESSION_ENV},
     up::MirrordUp,
     util::remove_proxy_env,
 };
@@ -781,6 +782,11 @@ impl MirrordExecution {
         let branch_name = GIT_BRANCH.clone();
 
         let mirrord_up = MirrordUp::from_env();
+        // Before connecting to a task, since the split can restart the service's tasks. Held until
+        // the proxy runs, which takes it over.
+        let split_session = serverless_split::start(config, progress, mirrord_for_ci)
+            .await
+            .inspect_err(|error| analytics.set_error(error.connect_analytics_error()))?;
         let ConnectData {
             connect_info,
             connector,
@@ -806,6 +812,9 @@ impl MirrordExecution {
                 .await
                 .inspect_err(|_| analytics.set_error(AnalyticsError::EnvFetch))?
         };
+        if let Some(split_session) = &split_session {
+            split_session.apply_env(config, &mut env_vars);
+        }
         env_vars.insert(
             MIRRORD_LAYER_TARGET_CONTAINER_PORTS.to_owned(),
             target_container_ports.iter().join(","),
@@ -846,6 +855,9 @@ impl MirrordExecution {
 
         if let Some(tls) = tls {
             proxy_command.env(MIRRORD_EXTPROXY_TLS_SETUP_PEM, tls.server_pem());
+        }
+        if let Some(split_session) = &split_session {
+            proxy_command.env(SPLIT_SESSION_ENV, split_session.for_proxy()?);
         }
 
         let mut proxy_process = proxy_command.spawn().map_err(|e| {
@@ -944,6 +956,11 @@ impl MirrordExecution {
     ) -> CliResult<SpawnedIntproxy> {
         let branch_name = GIT_BRANCH.clone();
         let mirrord_up = MirrordUp::from_env();
+        // Before connecting to a task, since the split can restart the service's tasks. Held until
+        // the proxy runs, which takes it over.
+        let split_session = serverless_split::start(config, progress, mirrord_for_ci)
+            .await
+            .inspect_err(|error| analytics.set_error(error.connect_analytics_error()))?;
         let ConnectData {
             connect_info,
             connector,
@@ -982,6 +999,9 @@ impl MirrordExecution {
                 .await
                 .inspect_err(|_| analytics.set_error(AnalyticsError::EnvFetch))?
         };
+        if let Some(split_session) = &split_session {
+            split_session.apply_env(config, &mut env_vars);
+        }
         let remote_args = Self::remote_args(config, &mut client, progress)
             .await
             .inspect_err(|_| analytics.set_error(AnalyticsError::EnvFetch))?;
@@ -1046,6 +1066,10 @@ impl MirrordExecution {
         #[cfg(unix)]
         if let Some(directory) = prefetch_guard.as_ref().map(|guard| guard.path()) {
             proxy_command.env(mirrord_config::MIRRORD_FS_PREFETCH_DIR, directory);
+        }
+
+        if let Some(split_session) = &split_session {
+            proxy_command.env(SPLIT_SESSION_ENV, split_session.for_proxy()?);
         }
 
         // Use the operator session ID when available, otherwise preserve the sessions-manager

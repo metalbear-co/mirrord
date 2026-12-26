@@ -56,6 +56,7 @@ use crate::{
     error::{CliResult, ExternalProxyError},
     execution::MIRRORD_EXECUTION_KIND_ENV,
     internal_proxy::connect_and_ping,
+    serverless_split::HeldSplit,
     util::create_listen_socket,
 };
 
@@ -156,6 +157,7 @@ pub async fn proxy(
     }
 
     let cancellation_token = CancellationToken::new();
+    let held_split = HeldSplit::from_env(&config, cancellation_token.clone());
     let connections = Arc::new(AtomicUsize::new(0));
     let idle_timeout = config.external_proxy.idle_timeout;
 
@@ -165,7 +167,8 @@ pub async fn proxy(
 
     let mut ping_pong_ticker = tokio::time::interval(Duration::from_secs(30));
 
-    loop {
+    // Every way out of the loop is a `break`, so that the split is ended after it.
+    let served: CliResult<()> = loop {
         tokio::select! {
             conn = listener.accept() => {
                 match conn { Ok((stream, peer_addr)) => {
@@ -182,7 +185,13 @@ pub async fn proxy(
                     let cancellation_token = cancellation_token.clone();
                     let connection_cancelation_token = cancellation_token.child_token();
 
-                    let agent_conn = connect_and_ping(&config, agent_connect_info.clone(), &mut analytics).await.inspect_err(|_| cancellation_token.cancel())?;
+                    let agent_conn = match connect_and_ping(&config, agent_connect_info.clone(), &mut analytics).await {
+                        Ok(agent_conn) => agent_conn,
+                        Err(error) => {
+                            cancellation_token.cancel();
+                            break Err(error.into());
+                        }
+                    };
                     connections.fetch_add(1, Ordering::Relaxed);
 
                     let fut = async move {
@@ -213,7 +222,7 @@ pub async fn proxy(
                         }
                     });
                 } _ => {
-                    break;
+                    break Ok(());
                 }}
             }
 
@@ -238,7 +247,7 @@ pub async fn proxy(
                         tracing::warn!("agent log: {message}");
                     }
                     Some(DaemonMessage::Close(reason)) => {
-                        return Err(
+                        break Err(
                             ExternalProxyError::PingPongFailed(format!(
                                 "agent closed connection with message: {reason}"
                             )).into()
@@ -257,14 +266,14 @@ pub async fn proxy(
                     | message @ Some(DaemonMessage::SwitchProtocolVersionResponse(_))
                     | message @ Some(DaemonMessage::Vpn(_))
                     | message @ Some(DaemonMessage::ReverseDnsLookup(_)) => {
-                        return Err(
+                        break Err(
                             ExternalProxyError::PingPongFailed(format!(
                                 "agent sent an unexpected message: {message:?}"
                             )).into()
                         );
                     }
                     None => {
-                        return Err(
+                        break Err(
                             ExternalProxyError::PingPongFailed(
                                 "agent unexpectedly closed connection".to_owned(),
                             ).into()
@@ -282,18 +291,22 @@ pub async fn proxy(
             _ = initial_connection_timeout.as_mut(), if connections.load(Ordering::Relaxed) == 0 => {
                 tracing::debug!("closing listener due to initial connection timeout");
 
-                break;
+                break Ok(());
             }
 
             _ = cancellation_token.cancelled() => {
                 tracing::debug!("closing listener due to cancellation_token");
 
-                break;
+                break Ok(());
             }
         }
+    };
+
+    if let Some(held_split) = held_split {
+        held_split.end().await;
     }
 
-    Ok(())
+    served
 }
 
 #[tracing::instrument(level = Level::TRACE, skip(agent_conn))]

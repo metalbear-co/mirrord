@@ -12,6 +12,10 @@
 //! developer can select agents by the tags of their tasks, or watch every matching task, and an
 //! agent can name the task it serves and hold it for an admission verdict.
 //!
+//! A serverless service's queues are split over connections of their own, which the
+//! sessions-manager relays between agents, developers and the resource manager
+//! ([`EnvironmentSnapshot`]).
+//!
 //! This crate only describes sessions-manager coordination and connection
 //! establishment. The mirrord protocol carried over the resulting connection is
 //! defined by `mirrord-protocol`.
@@ -25,6 +29,14 @@ pub use data_plane::{
     DataPlaneAuthorization, DataPlaneEndpoint, OPERATOR_DATA_PLANE_AUTHORIZATION_HEADER,
 };
 pub use error::SessionsManagerProtocolError;
+pub use queue_splits::{
+    ALL_QUEUES, AppAddresses, AppPlatform, AppQueue, AppReplica, EnvironmentAnswers,
+    EnvironmentSnapshot, QUEUE_SPLITS_IDLE_TIMEOUT, QUEUE_SPLITS_PING_INTERVAL, QueueDeclaration,
+    QueueSettings, ReplicaAnswer, ReplicaSnapshot, ReplicaState, SPLIT_QUEUES_ENV,
+    SPLIT_QUEUES_WHEN_ENV, SPLIT_SESSION_GRACE, SplitClientMessage, SplitQueueKind,
+    SplitQueueRequest, SplitRequest, SplitSessionAnswer, SplitSessionSnapshot, SplitStatus,
+    SplitWhen,
+};
 use serde::{Deserialize, Serialize};
 pub use sessions::{SessionList, SessionOwner, SessionSummary};
 pub use subscription_options::{
@@ -35,6 +47,7 @@ pub use subscription_options::{
 mod control_plane;
 mod data_plane;
 mod error;
+mod queue_splits;
 mod sessions;
 mod subscription_options;
 
