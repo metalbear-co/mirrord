@@ -1,15 +1,15 @@
-use std::ptr;
+use std::{collections::HashSet, ptr};
 
 use iced_x86::{
-    BlockEncoder, BlockEncoderOptions, Code, Decoder, DecoderOptions, Instruction,
-    InstructionBlock, OpKind, Register,
+    BlockEncoder, BlockEncoderOptions, Code, Decoder, DecoderOptions, FlowControl, Instruction,
+    InstructionBlock, InstructionInfoFactory, OpKind, Register,
 };
 
 use crate::{
     ProbeContext,
     error::{Error, Result},
     invoke_probe,
-    memory::{CodeAllocator, MAX_PATCH_LEN, PendingPatch},
+    memory::{CodeAllocator, MAX_PATCH_LEN, PendingPatch, page_size},
 };
 
 /// Safely inside signed `i32` ±2 GiB range for `JMP rel32` and RIP-relative displacements.
@@ -20,6 +20,8 @@ const ENDBR64: [u8; 4] = [0xf3, 0x0f, 0x1e, 0xfa];
 const TRAMPOLINE_SLOT_SIZE: usize = 384;
 const RELAY_SLOT_SIZE: usize = 16;
 const PROBE_STUB_SLOT_SIZE: usize = 320;
+/// Maximum bytes scanned past the prologue for backward branches into the stolen bytes.
+const MAX_REACHABILITY_SCAN_BYTES: usize = 1024;
 
 /// Identity on x86_64 (no pointer authentication bits).
 #[inline]
@@ -33,25 +35,42 @@ pub(crate) fn sign_code_pointer(addr: usize) -> usize {
     addr
 }
 
+/// Returns the number of bytes from `addr` to the end of its OS page (at least 1).
+#[inline]
+fn bytes_left_in_page(addr: usize) -> usize {
+    let ps = page_size();
+    let page_end = (addr & !(ps - 1)).saturating_add(ps);
+    page_end.saturating_sub(addr).max(1)
+}
+
 /// Follows direct relative jump thunks (`jmp rel8`, `jmp rel32`) at function entry.
 ///
 /// Indirect `jmp [rip + disp32]` / `jmp [disp32]` stubs (lazy PLT entries and gVisor's `ff 24 25`
 /// patched syscalls) are intentionally left unfollowed.
 pub(crate) fn resolve_target(mut addr: usize) -> usize {
     for _ in 0..4 {
+        // Clamp read to the current OS page so we never fault reading into an unmapped guard page
+        // after a short function near a page boundary.
+        let avail = bytes_left_in_page(addr).min(16);
         let mut buf = [0u8; 16];
-        // SAFETY: `addr` is a resolved code address in a loaded module.
+        // SAFETY: `[addr, addr + avail)` lies within `addr`'s mapped code page.
         unsafe {
-            ptr::copy_nonoverlapping(addr as *const u8, buf.as_mut_ptr(), buf.len());
+            ptr::copy_nonoverlapping(addr as *const u8, buf.as_mut_ptr(), avail);
         }
-        let skip = if buf.starts_with(&ENDBR64) { 4 } else { 0 };
-        let Some(slice) = buf.get(skip..) else {
+        let Some(head) = buf.get(..avail) else {
             break;
         };
+        let skip = if head.starts_with(&ENDBR64) { 4 } else { 0 };
+        let Some(slice) = head.get(skip..) else {
+            break;
+        };
+        if slice.is_empty() {
+            break;
+        }
         let ip = addr.wrapping_add(skip) as u64;
         let mut decoder = Decoder::with_ip(64, slice, ip, DecoderOptions::NONE);
         let insn = decoder.decode();
-        if matches!(insn.code(), Code::Jmp_rel8_64 | Code::Jmp_rel32_64) {
+        if !insn.is_invalid() && matches!(insn.code(), Code::Jmp_rel8_64 | Code::Jmp_rel32_64) {
             let next = insn.near_branch_target() as usize;
             if next != addr && next != 0 {
                 addr = next;
@@ -70,12 +89,7 @@ pub(crate) fn prepare_replace(
     replacement: usize,
     build_trampoline: bool,
 ) -> Result<(usize, PendingPatch)> {
-    let mut head = [0u8; 4];
-    // SAFETY: `target` is a valid code address.
-    unsafe {
-        ptr::copy_nonoverlapping(target as *const u8, head.as_mut_ptr(), head.len());
-    }
-    let had_endbr64 = head == ENDBR64;
+    let had_endbr64 = starts_with_endbr64(target);
     let patch_addr = if had_endbr64 {
         target.wrapping_add(ENDBR64.len())
     } else {
@@ -144,11 +158,7 @@ pub(crate) fn prepare_probe(
     on_hit: fn(&ProbeContext, *mut libc::c_void),
     user_data: usize,
 ) -> Result<PendingPatch> {
-    let mut head = [0u8; 4];
-    unsafe {
-        ptr::copy_nonoverlapping(target as *const u8, head.as_mut_ptr(), head.len());
-    }
-    let had_endbr64 = head == ENDBR64;
+    let had_endbr64 = starts_with_endbr64(target);
     let patch_addr = if had_endbr64 {
         target.wrapping_add(ENDBR64.len())
     } else {
@@ -177,6 +187,18 @@ pub(crate) fn prepare_probe(
     Ok(make_padded_patch(patch_addr, &patch_bytes, stolen_len))
 }
 
+fn starts_with_endbr64(target: usize) -> bool {
+    if bytes_left_in_page(target) < ENDBR64.len() {
+        return false;
+    }
+    let mut head = [0u8; 4];
+    // SAFETY: `[target, target + 4)` lies within `target`'s mapped code page.
+    unsafe {
+        ptr::copy_nonoverlapping(target as *const u8, head.as_mut_ptr(), head.len());
+    }
+    head == ENDBR64
+}
+
 /// NOP-pads any trailing overwritten instruction bytes in `[patch.len() .. stolen_len]` so
 /// disassemblers and debuggers see clean instructions after the redirect.
 fn make_padded_patch(addr: usize, patch: &[u8], stolen_len: usize) -> PendingPatch {
@@ -194,45 +216,70 @@ fn build_original_trampoline(
     had_endbr64: bool,
     tramp_addr: usize,
 ) -> Result<(usize, usize)> {
-    let mut raw = [0u8; 48];
-    // SAFETY: reading the target function prologue bytes.
-    unsafe {
-        ptr::copy_nonoverlapping(patch_addr as *const u8, raw.as_mut_ptr(), raw.len());
-    }
-
-    let mut decoder = Decoder::with_ip(64, &raw, patch_addr as u64, DecoderOptions::NONE);
+    // Decode instruction-by-instruction without unconditionally reading past the end of the
+    // current OS page. Only read across a page boundary if the instruction stream itself reaches
+    // it before `patch_len` bytes are collected.
     let mut stolen: Vec<Instruction> = Vec::new();
     let mut stolen_len: usize = 0;
     let mut terminated = false;
 
     while stolen_len < patch_len {
-        if !decoder.can_decode() {
-            return Err(Error::FunctionTooSmall {
-                addr: patch_addr,
-                available: stolen_len,
-                needed: patch_len,
-            });
+        let cur_addr = patch_addr.wrapping_add(stolen_len);
+        // Max x86_64 instruction length is 15 bytes.
+        let chunk_len = bytes_left_in_page(cur_addr).min(15);
+        let mut buf = [0u8; 15];
+        // SAFETY: `[cur_addr, cur_addr + chunk_len)` lies within `cur_addr`'s mapped code page.
+        unsafe {
+            ptr::copy_nonoverlapping(cur_addr as *const u8, buf.as_mut_ptr(), chunk_len);
         }
+        let slice = buf.get(..chunk_len).unwrap_or(&[]);
+        let mut decoder = Decoder::with_ip(64, slice, cur_addr as u64, DecoderOptions::NONE);
         let insn = decoder.decode();
+        let insn = if insn.is_invalid() && chunk_len < 15 {
+            // Instruction straddles the page boundary into the next code page of the function.
+            let mut full = [0u8; 15];
+            // SAFETY: function prologue continues onto the adjacent mapped code page.
+            unsafe {
+                ptr::copy_nonoverlapping(cur_addr as *const u8, full.as_mut_ptr(), full.len());
+            }
+            let mut full_dec = Decoder::with_ip(64, &full, cur_addr as u64, DecoderOptions::NONE);
+            full_dec.decode()
+        } else {
+            insn
+        };
+
         if insn.is_invalid() {
             return Err(Error::UnsupportedInstruction {
-                addr: patch_addr.wrapping_add(stolen_len),
+                addr: cur_addr,
                 detail: "invalid x86_64 instruction in prologue".to_owned(),
             });
         }
         stolen_len = stolen_len.saturating_add(insn.len());
-        let code = insn.code();
+        let flow = insn.flow_control();
         stolen.push(insn);
 
-        if is_terminator(code) {
+        if is_terminator_flow(flow) {
             terminated = true;
             break;
         }
     }
 
     if stolen_len < patch_len {
-        let pad_slice = raw.get(stolen_len..patch_len).unwrap_or(&[]);
-        if !is_padding(pad_slice) {
+        let pad_len = patch_len - stolen_len;
+        let pad_addr = patch_addr.wrapping_add(stolen_len);
+        if bytes_left_in_page(pad_addr) < pad_len {
+            return Err(Error::FunctionTooSmall {
+                addr: patch_addr,
+                available: stolen_len,
+                needed: patch_len,
+            });
+        }
+        let mut pad_buf = [0u8; FAR_JMP_LEN];
+        // SAFETY: `[pad_addr, pad_addr + pad_len)` lies within the same mapped code page.
+        unsafe {
+            ptr::copy_nonoverlapping(pad_addr as *const u8, pad_buf.as_mut_ptr(), pad_len);
+        }
+        if !is_padding(pad_buf.get(..pad_len).unwrap_or(&[])) {
             return Err(Error::FunctionTooSmall {
                 addr: patch_addr,
                 available: stolen_len,
@@ -241,17 +288,27 @@ fn build_original_trampoline(
         }
     }
 
+    // Refuse if reachable code later in the function jumps back into `(patch_addr, patch_addr +
+    // stolen_len)`, which would land inside our redirect patch.
+    check_backward_branches(patch_addr, stolen_len, &stolen, terminated)?;
+
     let resume_addr = patch_addr.wrapping_add(stolen_len);
     let prefix_len = if had_endbr64 { ENDBR64.len() } else { 0 };
     let code_start = tramp_addr.wrapping_add(prefix_len);
 
-    // Fast path: let `iced-x86::BlockEncoder` relocate everything directly (succeeds whenever
-    // `tramp_addr` is within ±2 GiB of `patch_addr` and no short-only `LOOP`/`JRCXZ` leaves the
-    // stolen block).
-    let block = InstructionBlock::new(&stolen, code_start as u64);
-    let code_buffer = match BlockEncoder::encode(64, block, BlockEncoderOptions::NONE) {
-        Ok(encoded) => encoded.code_buffer,
-        Err(_) => encode_far_instructions(&stolen, patch_addr, stolen_len, code_start)?,
+    // `BlockEncoder::encode` does NOT fail when a `call`/`jcc`/`jmp` target is out of `rel32`
+    // range — it silently rewrites it as an indirect branch and appends `0xCC` + an 8-byte pointer
+    // table after the last instruction, which a falling-through trampoline would execute into.
+    // Route directly to `encode_far_instructions` whenever any branch or RIP-relative operand is
+    // outside ±1.75 GiB or a short-only branch (`LOOP*`/`JRCXZ`) leaves the stolen block.
+    let code_buffer = if needs_far_relocation(&stolen, patch_addr, stolen_len, code_start) {
+        encode_far_instructions(&stolen, patch_addr, stolen_len, code_start)?
+    } else {
+        let block = InstructionBlock::new(&stolen, code_start as u64);
+        match BlockEncoder::encode(64, block, BlockEncoderOptions::NONE) {
+            Ok(encoded) => encoded.code_buffer,
+            Err(_) => encode_far_instructions(&stolen, patch_addr, stolen_len, code_start)?,
+        }
     };
 
     let epilogue_len = if terminated { 0 } else { FAR_JMP_LEN };
@@ -285,9 +342,156 @@ fn build_original_trampoline(
     Ok((tramp_addr, stolen_len))
 }
 
-/// Far-trampoline relocation fallback for when `tramp_addr` is outside ±2 GiB of `patch_addr`
-/// (re-encoding `[rip + disp32]` operands via a SysV red-zone scratch spill) or when a stolen
-/// instruction is a short-only branch (`LOOP*` / `JRCXZ`) targeting outside the trampoline.
+/// Scans reachable instructions past `[patch_addr, patch_addr + stolen_len)` within the same OS
+/// page (up to `MAX_REACHABILITY_SCAN_BYTES`) and returns `Error::FunctionTooSmall` if any branch
+/// lands inside `(patch_addr, patch_addr + stolen_len)`.
+fn check_backward_branches(
+    patch_addr: usize,
+    stolen_len: usize,
+    stolen: &[Instruction],
+    entry_terminated: bool,
+) -> Result<()> {
+    let block_end = patch_addr.wrapping_add(stolen_len);
+    let ps = page_size();
+    let page_start = patch_addr & !(ps - 1);
+    let page_end = page_start.saturating_add(ps);
+
+    let mut visited: HashSet<usize> = HashSet::new();
+    let mut worklist: Vec<usize> = Vec::new();
+
+    for &insn in stolen {
+        if matches!(
+            insn.flow_control(),
+            FlowControl::UnconditionalBranch | FlowControl::ConditionalBranch
+        ) && insn.op0_kind() == OpKind::NearBranch64
+        {
+            let target = insn.near_branch_target() as usize;
+            if target >= block_end && visited.insert(target) {
+                worklist.push(target);
+            }
+        }
+    }
+
+    if !entry_terminated && visited.insert(block_end) {
+        worklist.push(block_end);
+    }
+
+    let mut budget = MAX_REACHABILITY_SCAN_BYTES;
+    while let Some(mut cur) = worklist.pop() {
+        while budget > 0 && cur >= page_start && cur < page_end {
+            let avail = (page_end - cur).min(15);
+            let mut buf = [0u8; 15];
+            // SAFETY: `[cur, cur + avail)` lies within `patch_addr`'s mapped code page.
+            unsafe {
+                ptr::copy_nonoverlapping(cur as *const u8, buf.as_mut_ptr(), avail);
+            }
+            let mut decoder = Decoder::with_ip(
+                64,
+                buf.get(..avail).unwrap_or(&[]),
+                cur as u64,
+                DecoderOptions::NONE,
+            );
+            let insn = decoder.decode();
+            if insn.is_invalid() || insn.len() == 0 {
+                break;
+            }
+            budget = budget.saturating_sub(insn.len());
+
+            match insn.flow_control() {
+                FlowControl::UnconditionalBranch => {
+                    if insn.op0_kind() == OpKind::NearBranch64 {
+                        let target = insn.near_branch_target() as usize;
+                        if target > patch_addr && target < block_end {
+                            return Err(Error::FunctionTooSmall {
+                                addr: patch_addr,
+                                available: target - patch_addr,
+                                needed: stolen_len,
+                            });
+                        }
+                        if target >= block_end && visited.insert(target) {
+                            worklist.push(target);
+                        }
+                    }
+                    break;
+                }
+                FlowControl::ConditionalBranch => {
+                    if insn.op0_kind() == OpKind::NearBranch64 {
+                        let target = insn.near_branch_target() as usize;
+                        if target > patch_addr && target < block_end {
+                            return Err(Error::FunctionTooSmall {
+                                addr: patch_addr,
+                                available: target - patch_addr,
+                                needed: stolen_len,
+                            });
+                        }
+                        if target >= block_end && visited.insert(target) {
+                            worklist.push(target);
+                        }
+                    }
+                }
+                FlowControl::Return | FlowControl::IndirectBranch | FlowControl::Exception => {
+                    break;
+                }
+                _ => {}
+            }
+
+            cur = cur.wrapping_add(insn.len());
+        }
+        if budget == 0 {
+            break;
+        }
+    }
+
+    Ok(())
+}
+
+/// Returns true if any stolen instruction cannot be safely encoded directly by `BlockEncoder`
+/// without appending indirect-branch pointer tables or failing out-of-range checks.
+fn needs_far_relocation(
+    stolen: &[Instruction],
+    patch_addr: usize,
+    stolen_len: usize,
+    code_start: usize,
+) -> bool {
+    let block_end = patch_addr.wrapping_add(stolen_len);
+    for &insn in stolen {
+        if insn.op0_kind() == OpKind::NearBranch64 {
+            let target = insn.near_branch_target() as usize;
+            let is_internal = target >= patch_addr && target < block_end;
+            if !is_internal
+                && (is_short_only_branch(insn.code())
+                    || target.abs_diff(code_start) > NEAR_RANGE_X64)
+            {
+                return true;
+            }
+        }
+        if insn.is_ip_rel_memory_operand() {
+            let target = insn.ip_rel_memory_address() as usize;
+            if target.abs_diff(code_start) > NEAR_RANGE_X64 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_short_only_branch(code: Code) -> bool {
+    matches!(
+        code,
+        Code::Loop_rel8_64_RCX
+            | Code::Loope_rel8_64_RCX
+            | Code::Loopne_rel8_64_RCX
+            | Code::Loop_rel8_64_ECX
+            | Code::Loope_rel8_64_ECX
+            | Code::Loopne_rel8_64_ECX
+            | Code::Jrcxz_rel8_64
+            | Code::Jecxz_rel8_64
+    )
+}
+
+/// Far-trampoline relocation fallback for when any branch or RIP-relative operand is outside
+/// ±1.75 GiB of `code_start`, or when a stolen instruction is a short-only branch (`LOOP*`/
+/// `JRCXZ`) targeting outside the trampoline.
 fn encode_far_instructions(
     stolen: &[Instruction],
     patch_addr: usize,
@@ -296,6 +500,7 @@ fn encode_far_instructions(
 ) -> Result<Vec<u8>> {
     let block_end = patch_addr.wrapping_add(stolen_len);
     let mut out: Vec<u8> = Vec::with_capacity(TRAMPOLINE_SLOT_SIZE);
+    let mut info_factory = InstructionInfoFactory::new();
 
     for &insn in stolen {
         let cur_ip = code_start.wrapping_add(out.len()) as u64;
@@ -394,14 +599,27 @@ fn encode_far_instructions(
                 continue;
             }
 
-            if matches!(code, Code::Push_rm64 | Code::Pop_rm64) || uses_rsp(&insn) {
+            let info = info_factory.info(&insn);
+            let used_regs: Vec<Register> = info
+                .used_registers()
+                .iter()
+                .map(|r| r.register().full_register())
+                .collect();
+
+            // Reject stack-touching RIP-relative instructions (`PUSH`/`POP`/explicit or implicit
+            // `RSP` usage) since our red-zone spill shifts `RSP`.
+            if matches!(code, Code::Push_rm64 | Code::Pop_rm64)
+                || used_regs.contains(&Register::RSP)
+            {
                 return Err(Error::UnsupportedInstruction {
                     addr: insn.ip() as usize,
                     detail: "RIP-relative stack instruction outside ±2 GiB".to_owned(),
                 });
             }
 
-            let Some(scratch) = pick_unused_gpr(&insn) else {
+            // Pick a scratch GPR unused by both explicit and implicit operands (e.g. `cmpxchg`,
+            // `mul`, `div` implicitly use `RAX`/`RDX`).
+            let Some(scratch) = pick_unused_gpr(&used_regs) else {
                 return Err(Error::UnsupportedInstruction {
                     addr: insn.ip() as usize,
                     detail: "no free scratch register for far RIP-relative instruction".to_owned(),
@@ -441,43 +659,7 @@ fn encode_single(insn: &Instruction, ip: u64) -> Result<Vec<u8>> {
         })
 }
 
-fn full_gpr(reg: Register) -> Option<Register> {
-    match reg {
-        Register::AL | Register::AH | Register::AX | Register::EAX | Register::RAX => {
-            Some(Register::RAX)
-        }
-        Register::CL | Register::CH | Register::CX | Register::ECX | Register::RCX => {
-            Some(Register::RCX)
-        }
-        Register::DL | Register::DH | Register::DX | Register::EDX | Register::RDX => {
-            Some(Register::RDX)
-        }
-        Register::SPL | Register::SP | Register::ESP | Register::RSP => Some(Register::RSP),
-        Register::R8L | Register::R8W | Register::R8D | Register::R8 => Some(Register::R8),
-        Register::R9L | Register::R9W | Register::R9D | Register::R9 => Some(Register::R9),
-        Register::R10L | Register::R10W | Register::R10D | Register::R10 => Some(Register::R10),
-        Register::R11L | Register::R11W | Register::R11D | Register::R11 => Some(Register::R11),
-        _ => None,
-    }
-}
-
-fn uses_rsp(insn: &Instruction) -> bool {
-    if full_gpr(insn.memory_base()) == Some(Register::RSP)
-        || full_gpr(insn.memory_index()) == Some(Register::RSP)
-    {
-        return true;
-    }
-    for i in 0..insn.op_count() {
-        if insn.op_kind(i) == OpKind::Register
-            && full_gpr(insn.op_register(i)) == Some(Register::RSP)
-        {
-            return true;
-        }
-    }
-    false
-}
-
-fn pick_unused_gpr(insn: &Instruction) -> Option<Register> {
+fn pick_unused_gpr(used_full_regs: &[Register]) -> Option<Register> {
     const CANDIDATES: [Register; 7] = [
         Register::RAX,
         Register::RCX,
@@ -487,18 +669,9 @@ fn pick_unused_gpr(insn: &Instruction) -> Option<Register> {
         Register::R8,
         Register::R9,
     ];
-    'outer: for cand in CANDIDATES {
-        if full_gpr(insn.memory_index()) == Some(cand) {
-            continue;
-        }
-        for i in 0..insn.op_count() {
-            if insn.op_kind(i) == OpKind::Register && full_gpr(insn.op_register(i)) == Some(cand) {
-                continue 'outer;
-            }
-        }
-        return Some(cand);
-    }
-    None
+    CANDIDATES
+        .into_iter()
+        .find(|cand| !used_full_regs.contains(cand))
 }
 
 fn gpr_encoding(reg: Register) -> (bool, u8) {
@@ -537,17 +710,13 @@ fn emit_movabs_gpr(out: &mut Vec<u8>, reg: Register, val: u64) {
     out.extend_from_slice(&val.to_le_bytes());
 }
 
-fn is_terminator(code: Code) -> bool {
+fn is_terminator_flow(flow: FlowControl) -> bool {
     matches!(
-        code,
-        Code::Retnq
-            | Code::Retnq_imm16
-            | Code::Jmp_rel8_64
-            | Code::Jmp_rel32_64
-            | Code::Jmp_rm64
-            | Code::Ud0
-            | Code::Ud2
-            | Code::Int3
+        flow,
+        FlowControl::Return
+            | FlowControl::UnconditionalBranch
+            | FlowControl::IndirectBranch
+            | FlowControl::Exception
     )
 }
 

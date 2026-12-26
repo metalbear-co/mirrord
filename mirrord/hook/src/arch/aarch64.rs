@@ -21,11 +21,17 @@ const MAX_REACHABILITY_SCAN_BYTES: usize = 1024;
 
 const INSN_NOP: u32 = 0xd503_201f;
 const INSN_BTI_C: u32 = 0xd503_245f;
+const INSN_BTI_J: u32 = 0xd503_249f;
+const INSN_BTI_JC: u32 = 0xd503_24df;
+const INSN_PACIASP: u32 = 0xd503_233f;
+const INSN_PACIBSP: u32 = 0xd503_237f;
 
 /// Caller-saved non-argument scratch register priority for entry redirects.
 const ENTRY_SCRATCH_CANDIDATES: [u32; 9] = [16, 17, 9, 10, 11, 12, 13, 14, 15];
 /// Caller-saved non-argument scratch register priority for trampoline exits.
 const EXIT_SCRATCH_CANDIDATES: [u32; 9] = [17, 16, 9, 10, 11, 12, 13, 14, 15];
+/// Bitmask covering all caller-saved scratch candidates (`x9..=x17`).
+const SCRATCH_CANDIDATE_MASK: u32 = 0x0003_fe00;
 
 /// Strips any ARMv8.3-A PAC signature bits from a code pointer using the architectural `XPACLRI`
 /// hint (`HINT #7`, a harmless NOP on ARMv8.0–8.2 CPUs without `FEAT_PAuth`).
@@ -169,6 +175,11 @@ pub(crate) fn prepare_replace(
         });
     }
 
+    let entry_reg = pick_entry_scratch_reg(effective_patch, 4, build_trampoline, effective_bti)
+        .ok_or_else(|| Error::UnsupportedInstruction {
+            addr: effective_patch,
+            detail: "no free scratch register for aarch64 far entry redirect".to_owned(),
+        })?;
     let original = if build_trampoline {
         let tramp_addr = allocator.alloc_any(TRAMPOLINE_SLOT_SIZE, 16)?;
         build_original_trampoline(effective_patch, 4, effective_bti, tramp_addr)?
@@ -176,7 +187,6 @@ pub(crate) fn prepare_replace(
         0
     };
 
-    let entry_reg = pick_entry_scratch_reg(effective_patch, 4, build_trampoline);
     let mut patch_words = Vec::with_capacity(4);
     emit_far_branch(&mut patch_words, entry_reg, replacement);
     let patch_bytes = words_to_bytes_16(&patch_words);
@@ -231,6 +241,10 @@ fn try_prepare_replace_tier2(
     replacement: usize,
     build_trampoline: bool,
 ) -> Result<Option<(usize, PendingPatch)>> {
+    let Some(entry_reg) = pick_entry_scratch_reg(patch_addr, 2, build_trampoline, had_bti) else {
+        return Ok(None);
+    };
+
     // Place `relay_addr` at the 4 KiB-aligned base so `ADRP` directly yields `relay_addr`.
     let relay_stride = align_up_16(RELAY_SLOT_SIZE);
     let tier2_alloc = if build_trampoline {
@@ -250,10 +264,8 @@ fn try_prepare_replace_tier2(
 
     if let Some((relay_addr, trampoline_slot)) = tier2_alloc
         && relay_addr.is_multiple_of(4096)
-        && let Ok(adrp_insn) = encode_adrp(patch_addr, 16, relay_addr)
+        && let Ok(adrp) = encode_adrp(patch_addr, entry_reg, relay_addr)
     {
-        let entry_reg = pick_entry_scratch_reg(patch_addr, 2, build_trampoline);
-        let adrp = (adrp_insn & !0x1f) | (entry_reg & 0x1f);
         let br = 0xd61f_0000 | ((entry_reg & 0x1f) << 5); // unsigned BR (no auth for ADRP page)
 
         let original = if let Some(tramp_addr) = trampoline_slot {
@@ -282,7 +294,7 @@ fn try_prepare_replace_tier2(
 fn write_relay(relay_addr: usize, had_bti: bool, replacement: usize) {
     let mut relay = Vec::with_capacity(5);
     if had_bti {
-        relay.push(INSN_BTI_C);
+        relay.push(INSN_BTI_JC);
     }
     emit_far_branch(&mut relay, 16, replacement);
     write_u32s(relay_addr, &relay);
@@ -357,6 +369,14 @@ pub(crate) fn prepare_probe(
         });
     }
 
+    let entry_reg =
+        pick_entry_scratch_reg(effective_patch, 4, true, effective_bti).ok_or_else(|| {
+            Error::UnsupportedInstruction {
+                addr: effective_patch,
+                detail: "no free scratch register for aarch64 far probe redirect".to_owned(),
+            }
+        })?;
+
     let total_size = TRAMPOLINE_SLOT_SIZE + PROBE_STUB_SLOT_SIZE;
     let base = allocator.alloc_any(total_size, 16)?;
     let tramp_addr = base;
@@ -370,7 +390,6 @@ pub(crate) fn prepare_probe(
         original,
     )?;
 
-    let entry_reg = pick_entry_scratch_reg(effective_patch, 4, true);
     let mut patch_words = Vec::with_capacity(4);
     emit_far_branch(&mut patch_words, entry_reg, stub_addr);
     let patch_bytes = words_to_bytes_16(&patch_words);
@@ -405,16 +424,18 @@ fn try_prepare_probe_tier2(
     on_hit: usize,
     user_data: usize,
 ) -> Result<Option<PendingPatch>> {
+    let Some(entry_reg) = pick_entry_scratch_reg(patch_addr, 2, true, had_bti) else {
+        return Ok(None);
+    };
+
     let total_size = TRAMPOLINE_SLOT_SIZE + PROBE_STUB_SLOT_SIZE;
 
     if let Some(base) = allocator.alloc_near(patch_addr, NEAR_RANGE_ADRP, total_size, 4096)
         && base.is_multiple_of(4096)
-        && let Ok(adrp_insn) = encode_adrp(patch_addr, 16, base)
+        && let Ok(adrp) = encode_adrp(patch_addr, entry_reg, base)
     {
         let stub_addr = base;
         let tramp_addr = base.wrapping_add(PROBE_STUB_SLOT_SIZE);
-        let entry_reg = pick_entry_scratch_reg(patch_addr, 2, true);
-        let adrp = (adrp_insn & !0x1f) | (entry_reg & 0x1f);
         let br = 0xd61f_0000 | ((entry_reg & 0x1f) << 5);
 
         let original = build_original_trampoline(patch_addr, 2, had_bti, tramp_addr)?;
@@ -450,7 +471,6 @@ fn max_safe_patch_bytes(patch_addr: usize, max_bytes: usize) -> usize {
     let mut worklist: Vec<usize> = Vec::new();
     let mut entry_terminated = false;
 
-    // Seed worklist from any forward branches inside the candidate prologue that leave it.
     let count = safe_bytes / 4;
     for i in 0..count {
         let pc = patch_addr.wrapping_add(i * 4);
@@ -518,20 +538,16 @@ fn max_safe_patch_bytes(patch_addr: usize, max_bytes: usize) -> usize {
 /// (`B`, `B.cond`, `CBZ`, `CBNZ`, `TBZ`, `TBNZ`). Does not follow `BL` (call).
 fn extract_branch_target(pc: usize, insn: u32) -> Option<(usize, bool)> {
     if (insn & 0xfc00_0000) == 0x1400_0000 {
-        // `B imm26`
         return Some((decode_b_target(pc, insn), true));
     }
     if (insn & 0xff00_0010) == 0x5400_0000 {
-        // `B.cond imm19`
         let cond = insn & 0x0f;
         return Some((decode_imm19_target(pc, insn), cond >= 14));
     }
     if (insn & 0x7e00_0000) == 0x3400_0000 {
-        // `CBZ` / `CBNZ`
         return Some((decode_imm19_target(pc, insn), false));
     }
     if (insn & 0x7e00_0000) == 0x3600_0000 {
-        // `TBZ` / `TBNZ`
         return Some((decode_imm14_target(pc, insn), false));
     }
     None
@@ -547,7 +563,6 @@ fn follow_short_thunk(mut addr: usize) -> usize {
                 continue;
             }
         }
-        // macOS 12-byte dyld stub: `ADRP x16/x17, page; LDR/ADD x16/x17, ...; BR/BRAAZ x16/x17`.
         #[cfg(target_os = "macos")]
         {
             if let Some(next) = try_decode_macos_stub(addr)
@@ -569,7 +584,6 @@ fn try_decode_macos_stub(addr: usize) -> Option<usize> {
     let i1 = read_u32(addr.wrapping_add(4));
     let i2 = read_u32(addr.wrapping_add(8));
 
-    // i0: ADRP X16/X17, page
     if (i0 & 0x9f00_0000) != 0x9000_0000 {
         return None;
     }
@@ -579,7 +593,6 @@ fn try_decode_macos_stub(addr: usize) -> Option<usize> {
     }
     let page = decode_adrp_target(addr, i0);
 
-    // i2: BR Xreg, BRAAZ Xreg, BRABZ Xreg, BRAA Xreg, Xm, or BRAB Xreg, Xm.
     let is_br = i2 == (0xd61f_0000 | (reg << 5))
         || i2 == (0xd61f_081f | (reg << 5))
         || i2 == (0xd61f_0c1f | (reg << 5))
@@ -589,7 +602,6 @@ fn try_decode_macos_stub(addr: usize) -> Option<usize> {
         return None;
     }
 
-    // i1: LDR Xreg, [Xreg, #imm12*8]
     if (i1 & 0xffc0_03ff) == (0xf940_0000 | (reg << 5) | reg) {
         let imm12 = ((i1 >> 10) & 0xfff) as usize;
         let slot = page.wrapping_add(imm12 * 8);
@@ -598,7 +610,6 @@ fn try_decode_macos_stub(addr: usize) -> Option<usize> {
         return Some(strip_code_pointer(target));
     }
 
-    // i1: ADD Xreg, Xreg, #imm12
     if (i1 & 0xffc0_03ff) == (0x9100_0000 | (reg << 5) | reg) {
         let imm12 = ((i1 >> 10) & 0xfff) as usize;
         return Some(page.wrapping_add(imm12));
@@ -608,32 +619,43 @@ fn try_decode_macos_stub(addr: usize) -> Option<usize> {
 }
 
 /// Picks a caller-saved scratch register for an entry redirect at `patch_addr`.
-fn pick_entry_scratch_reg(patch_addr: usize, count: usize, preserve_for_original: bool) -> u32 {
+///
+/// When `had_bti` is true, restricts to `x16`/`x17` because `BTI c` / `PACI*SP` landing pads only
+/// accept indirect `BR` through `x16` or `x17`. Returns `None` if no candidate is provably free.
+fn pick_entry_scratch_reg(
+    patch_addr: usize,
+    count: usize,
+    preserve_for_original: bool,
+    had_bti: bool,
+) -> Option<u32> {
     if !preserve_for_original {
-        return 16;
+        return Some(16);
     }
     let live = analyze_live_gprs(patch_addr, count.max(16));
-    for &reg in &ENTRY_SCRATCH_CANDIDATES {
-        if (live & (1u32 << reg)) == 0 {
-            return reg;
-        }
-    }
-    16
+    let candidates: &[u32] = if had_bti {
+        &[16, 17]
+    } else {
+        &ENTRY_SCRATCH_CANDIDATES
+    };
+    candidates
+        .iter()
+        .copied()
+        .find(|&reg| (live & (1u32 << reg)) == 0)
 }
 
-/// Picks a caller-saved scratch register that is not live at `resume_addr`.
-fn pick_exit_scratch_reg(resume_addr: usize) -> u32 {
+/// Picks a caller-saved scratch register that is provably not live at `resume_addr`.
+fn pick_exit_scratch_reg(resume_addr: usize) -> Option<u32> {
     let live = analyze_live_gprs(resume_addr, 16);
-    for &reg in &EXIT_SCRATCH_CANDIDATES {
-        if (live & (1u32 << reg)) == 0 {
-            return reg;
-        }
-    }
-    17
+    EXIT_SCRATCH_CANDIDATES
+        .iter()
+        .copied()
+        .find(|&reg| (live & (1u32 << reg)) == 0)
 }
 
 /// Forward GPR liveness scan within the same OS page starting at `start_pc`.
-/// Returns a bitmask of GPRs (`0..31`) read before being written.
+///
+/// Returns a bitmask of GPRs (`0..31`) that may be read before being written. Unrecognized
+/// instructions conservatively mark all scratch candidates (`x9..=x17`) as read.
 fn analyze_live_gprs(start_pc: usize, max_insns: usize) -> u32 {
     let ps = page_size();
     let page_start = start_pc & !(ps - 1);
@@ -660,19 +682,43 @@ fn analyze_live_gprs(start_pc: usize, max_insns: usize) -> u32 {
 }
 
 /// Classifies GPR `(reads, writes)` bitmasks (`bit i = Xi`, ignoring `X31`/`SP`/`XZR`).
+///
+/// Any unrecognized instruction conservatively returns `(SCRATCH_CANDIDATE_MASK, 0)` so liveness
+/// analysis never assumes a live scratch register is dead.
 fn describe_gpr_access(insn: u32) -> (u32, u32) {
     let bit = |r: u32| -> u32 {
         let r = r & 0x1f;
         if r == 31 { 0 } else { 1u32 << r }
     };
 
+    // `HINT` space (`NOP`, `BTI*`, `PACIASP`, `PACIBSP`, `AUTIASP`, `AUTIBSP`, `XPACLRI`, etc.).
+    if (insn & 0xffff_f01f) == 0xd503_201f {
+        return (0, 0);
+    }
     // `SVC #imm`: reads arg regs x0..x8 + x16 (macOS syscall number).
     if (insn & 0xffe0_001f) == 0xd400_0001 {
         return (0x0001_01ff, bit(0) | bit(1));
     }
-    // `BL imm26`: calls a function — caller-saved temps x9..x17 are clobbered (dead).
+    // `B imm26` / `B.cond imm19` (reads flags only).
+    if (insn & 0xfc00_0000) == 0x1400_0000 || (insn & 0xff00_0010) == 0x5400_0000 {
+        return (0, 0);
+    }
+    // `BL imm26`: calls a function — caller-saved temps x9..x17 are dead across the call.
     if (insn & 0xfc00_0000) == 0x9400_0000 {
         return (0x0000_01ff, 0x4003_fe00);
+    }
+    // `RET` / `RETAA` / `RETAB`: caller-saved temps x9..x17 are dead on return.
+    if (insn & 0xffff_fc1f) == 0xd65f_0000 || insn == 0xd65f_0bff || insn == 0xd65f_0fff {
+        let rn = if insn == 0xd65f_0bff || insn == 0xd65f_0fff {
+            bit(30)
+        } else {
+            bit(insn >> 5)
+        };
+        return (rn | bit(0) | bit(1), SCRATCH_CANDIDATE_MASK);
+    }
+    // `MRS Xt, sysreg`
+    if (insn & 0xfff0_0000) == 0xd530_0000 {
+        return (0, bit(insn));
     }
     // `ADR` / `ADRP`
     if (insn & 0x1f00_0000) == 0x1000_0000 {
@@ -684,29 +730,93 @@ fn describe_gpr_access(insn: u32) -> (u32, u32) {
         let rd = bit(insn);
         return if opc == 3 { (rd, rd) } else { (0, rd) };
     }
-    // `LDR (literal)` (GP)
-    if (insn & 0x3f00_0000) == 0x1800_0000 {
-        return (0, bit(insn));
+    // `AND`/`ORR`/`EOR`/`ANDS` (immediate)
+    if (insn & 0x1f80_0000) == 0x1200_0000 {
+        return (bit(insn >> 5), bit(insn));
     }
-    // `ADD` / `SUB` immediate
+    // `SBFM` / `BFM` / `UBFM` (bitfield ops, `LSL`/`LSR`/`ASR`/`UXT*`/`SXT*`)
+    if (insn & 0x1f80_0000) == 0x1300_0000 {
+        let opc = (insn >> 29) & 0x3;
+        let rn = bit(insn >> 5);
+        let rd = bit(insn);
+        // `BFM` (`opc == 1`) also reads `Rd`.
+        return if opc == 1 { (rn | rd, rd) } else { (rn, rd) };
+    }
+    // `LDR (literal)` (GP vs FP/SIMD via bit 26)
+    if (insn & 0x3b00_0000) == 0x1800_0000 {
+        let is_fp = ((insn >> 26) & 1) != 0;
+        return if is_fp { (0, 0) } else { (0, bit(insn)) };
+    }
+    // `ADD` / `SUB` / `ADDS` / `SUBS` (immediate)
     if (insn & 0x1f00_0000) == 0x1100_0000 {
         return (bit(insn >> 5), bit(insn));
     }
-    // `AND`/`ORR`/`EOR` (shifted reg) or `ADD`/`SUB` (shifted/extended reg)
+    // `AND`/`ORR`/`EOR`/`ANDS` (shifted reg) or `ADD`/`SUB`/`ADDS`/`SUBS` (shifted/extended reg)
     if (insn & 0x1f00_0000) == 0x0a00_0000 || (insn & 0x1f00_0000) == 0x0b00_0000 {
         return (bit(insn >> 5) | bit(insn >> 16), bit(insn));
     }
-    // `LDR` / `STR` (unsigned immediate, GP)
+    // `CSEL` / `CSINC` / `CSINV` / `CSNEG`
+    if (insn & 0x1fe0_0c00) == 0x1a80_0000 {
+        return (bit(insn >> 5) | bit(insn >> 16), bit(insn));
+    }
+    // `CCMP` / `CCMN` (reg or imm)
+    if (insn & 0x1fe0_0410) == 0x3a40_0000 {
+        let is_imm = ((insn >> 11) & 1) != 0;
+        let rm = if is_imm { 0 } else { bit(insn >> 16) };
+        return (bit(insn >> 5) | rm, 0);
+    }
+    // `LDR` / `STR` (unsigned immediate) — check bit 26 (`V`) so FP/SIMD loads don't look like GP.
     if (insn & 0x3b00_0000) == 0x3900_0000 {
+        let is_fp = ((insn >> 26) & 1) != 0;
         let is_load = ((insn >> 22) & 0x3) != 0;
         let rn = bit(insn >> 5);
+        if is_fp {
+            return (rn, 0);
+        }
         let rt = bit(insn);
         return if is_load { (rn, rt) } else { (rn | rt, 0) };
     }
-    // `LDP` / `STP` (GP)
+    // `LDUR` / `STUR` and pre/post-indexed `LDR` / `STR` (imm9) — check bit 26 (`V`).
+    if (insn & 0x3b20_0000) == 0x3800_0000 {
+        let is_fp = ((insn >> 26) & 1) != 0;
+        let is_load = ((insn >> 22) & 0x3) != 0;
+        let rn = bit(insn >> 5);
+        let is_wb = ((insn >> 10) & 0x3) != 0 && ((insn >> 10) & 0x3) != 2;
+        let wb_write = if is_wb { rn } else { 0 };
+        if is_fp {
+            return (rn, wb_write);
+        }
+        let rt = bit(insn);
+        return if is_load {
+            (rn, rt | wb_write)
+        } else {
+            (rn | rt, wb_write)
+        };
+    }
+    // `LDR` / `STR` (register offset) — check bit 26 (`V`).
+    if (insn & 0x3b20_0c00) == 0x3820_0800 {
+        let is_fp = ((insn >> 26) & 1) != 0;
+        let is_load = ((insn >> 22) & 0x3) != 0;
+        let rn = bit(insn >> 5);
+        let rm = bit(insn >> 16);
+        if is_fp {
+            return (rn | rm, 0);
+        }
+        let rt = bit(insn);
+        return if is_load {
+            (rn | rm, rt)
+        } else {
+            (rn | rm | rt, 0)
+        };
+    }
+    // `LDP` / `STP` — check bit 26 (`V`) so FP/SIMD pairs don't look like GP pairs.
     if (insn & 0x3a00_0000) == 0x2800_0000 {
+        let is_fp = ((insn >> 26) & 1) != 0;
         let is_load = ((insn >> 22) & 0x1) != 0;
         let rn = bit(insn >> 5);
+        if is_fp {
+            return (rn, 0);
+        }
         let rt1 = bit(insn);
         let rt2 = bit(insn >> 10);
         return if is_load {
@@ -729,15 +839,32 @@ fn describe_gpr_access(insn: u32) -> (u32, u32) {
         };
         return (rn | rm, 0);
     }
-    (0, 0)
+
+    // Unrecognized instruction: conservatively treat every scratch candidate as read so we never
+    // clobber a live register.
+    (SCRATCH_CANDIDATE_MASK, 0)
+}
+
+/// Checks whether `dest` begins with a valid BTI landing pad for an indirect `BR Xreg`.
+fn is_valid_bti_target_for_br(dest: usize, reg: u32) -> bool {
+    let first = read_u32(dest);
+    if reg == 16 || reg == 17 {
+        matches!(
+            first,
+            INSN_BTI_C | INSN_BTI_J | INSN_BTI_JC | INSN_PACIASP | INSN_PACIBSP
+        )
+    } else {
+        matches!(first, INSN_BTI_J | INSN_BTI_JC)
+    }
 }
 
 /// Relocates `count` ARM64 instructions (1 for 4-byte `B`, 2 for 8-byte `ADRP+BR`, 4 for 16-byte
 /// far patch) from `patch_addr` into `tramp_addr`, appending a jump back to `patch_addr + count *
 /// 4`.
 ///
-/// Uses a two-pass fixup for any branch whose target lies inside `[patch_addr, patch_addr +
-/// count * 4)`.
+/// Prefers direct PC-relative `B`/`BL` when destinations lie within ±128 MiB (avoiding both
+/// scratch-register pressure and BTI landing-pad requirements), falling back to indirect
+/// `LDR + BR[AAZ]` with BTI landing-pad verification when out of range.
 fn build_original_trampoline(
     patch_addr: usize,
     count: usize,
@@ -774,17 +901,20 @@ fn build_original_trampoline(
         }
     }
 
-    let exit_reg = pick_exit_scratch_reg(resume_addr);
+    let exit_reg_opt = pick_exit_scratch_reg(resume_addr);
+    let require_exit_reg = |pc: usize| -> Result<u32> {
+        exit_reg_opt.ok_or_else(|| Error::UnsupportedInstruction {
+            addr: pc,
+            detail: "no provably free scratch register for aarch64 far relocation".to_owned(),
+        })
+    };
 
     let mut out: Vec<u32> = Vec::with_capacity(48);
     if had_bti {
         out.push(INSN_BTI_C);
     }
 
-    // Track starting word index in `out` for each stolen instruction so intra-prologue branches
-    // can be patched in pass 2.
     let mut insn_word_offsets: Vec<usize> = Vec::with_capacity(active_count + 1);
-    // (word index of placeholder `.quad` low word in `out`, target instruction index, sign_for_pac)
     let mut internal_fixups: Vec<(usize, usize, bool)> = Vec::new();
     let pac = has_ptrauth();
 
@@ -808,47 +938,96 @@ fn build_original_trampoline(
     for (idx, &insn) in insns.iter().take(active_count).enumerate() {
         insn_word_offsets.push(out.len());
         let pc = patch_addr.wrapping_add(idx * 4);
+        let cur_tramp_pc = tramp_addr.wrapping_add(out.len() * 4);
 
         if (insn & 0xfc00_0000) == 0x1400_0000 {
             // `B imm26`
             let dest = resolve_dest(decode_b_target(pc, insn))?;
-            emit_reloc_far_branch(&mut out, &mut internal_fixups, exit_reg, dest);
+            if let Dest::External(ext) = dest
+                && let Ok(direct_b) = encode_b(cur_tramp_pc, ext)
+            {
+                out.push(direct_b);
+            } else {
+                let reg = require_exit_reg(pc)?;
+                check_bti_external(had_bti, dest, reg, pc)?;
+                emit_reloc_far_branch(&mut out, &mut internal_fixups, reg, dest);
+            }
         } else if (insn & 0xfc00_0000) == 0x9400_0000 {
             // `BL imm26`
             let dest = resolve_dest(decode_b_target(pc, insn))?;
-            // +0: LDR Xscratch, #12
-            // +4: BLR[AAZ] Xscratch
-            // +8: B #12 (skips 8-byte literal)
-            // +12: .quad dest (signed if PAC)
-            out.push(encode_ldr_lit64(exit_reg, 12));
-            out.push(encode_blr(exit_reg, pac));
-            out.push(0x1400_0003); // b +12
-            emit_quad_dest(&mut out, &mut internal_fixups, dest, pac);
+            if let Dest::External(ext) = dest
+                && let Ok(direct_bl) = encode_bl(cur_tramp_pc, ext)
+            {
+                out.push(direct_bl);
+            } else {
+                let reg = require_exit_reg(pc)?;
+                out.push(encode_ldr_lit64(reg, 12));
+                out.push(encode_blr(reg, pac));
+                out.push(0x1400_0003); // b +12
+                emit_quad_dest(&mut out, &mut internal_fixups, dest, pac);
+            }
         } else if (insn & 0xff00_0010) == 0x5400_0000 {
             // `B.cond imm19`
             let cond = insn & 0x0f;
             let dest = resolve_dest(decode_imm19_target(pc, insn))?;
             if cond >= 14 {
-                emit_reloc_far_branch(&mut out, &mut internal_fixups, exit_reg, dest);
+                if let Dest::External(ext) = dest
+                    && let Ok(direct_b) = encode_b(cur_tramp_pc, ext)
+                {
+                    out.push(direct_b);
+                } else {
+                    let reg = require_exit_reg(pc)?;
+                    check_bti_external(had_bti, dest, reg, pc)?;
+                    emit_reloc_far_branch(&mut out, &mut internal_fixups, reg, dest);
+                }
             } else {
-                // +0: B.(cond ^ 1) #20 (skip 16-byte far branch if condition NOT met)
-                // +4..+20: LDR Xscratch, #8; BR[AAZ] Xscratch; .quad dest
                 let inv_cond = cond ^ 1;
-                out.push(0x5400_0000 | (5 << 5) | inv_cond);
-                emit_reloc_far_branch(&mut out, &mut internal_fixups, exit_reg, dest);
+                if let Dest::External(ext) = dest
+                    && let Ok(direct_b) = encode_b(cur_tramp_pc.wrapping_add(4), ext)
+                {
+                    // +0: B.(cond ^ 1) #8 (skip 4-byte `B dest`)
+                    // +4: B dest
+                    out.push(0x5400_0000 | (2 << 5) | inv_cond);
+                    out.push(direct_b);
+                } else {
+                    let reg = require_exit_reg(pc)?;
+                    check_bti_external(had_bti, dest, reg, pc)?;
+                    out.push(0x5400_0000 | (5 << 5) | inv_cond);
+                    emit_reloc_far_branch(&mut out, &mut internal_fixups, reg, dest);
+                }
             }
         } else if (insn & 0x7e00_0000) == 0x3400_0000 {
             // `CBZ` / `CBNZ`
             let dest = resolve_dest(decode_imm19_target(pc, insn))?;
-            let inv = ((insn ^ (1 << 24)) & !0x00ff_ffe0) | (5 << 5);
-            out.push(inv);
-            emit_reloc_far_branch(&mut out, &mut internal_fixups, exit_reg, dest);
+            if let Dest::External(ext) = dest
+                && let Ok(direct_b) = encode_b(cur_tramp_pc.wrapping_add(4), ext)
+            {
+                let inv = ((insn ^ (1 << 24)) & !0x00ff_ffe0) | (2 << 5);
+                out.push(inv);
+                out.push(direct_b);
+            } else {
+                let reg = require_exit_reg(pc)?;
+                check_bti_external(had_bti, dest, reg, pc)?;
+                let inv = ((insn ^ (1 << 24)) & !0x00ff_ffe0) | (5 << 5);
+                out.push(inv);
+                emit_reloc_far_branch(&mut out, &mut internal_fixups, reg, dest);
+            }
         } else if (insn & 0x7e00_0000) == 0x3600_0000 {
             // `TBZ` / `TBNZ`
             let dest = resolve_dest(decode_imm14_target(pc, insn))?;
-            let inv = ((insn ^ (1 << 24)) & !0x0007_ffe0) | (5 << 5);
-            out.push(inv);
-            emit_reloc_far_branch(&mut out, &mut internal_fixups, exit_reg, dest);
+            if let Dest::External(ext) = dest
+                && let Ok(direct_b) = encode_b(cur_tramp_pc.wrapping_add(4), ext)
+            {
+                let inv = ((insn ^ (1 << 24)) & !0x0007_ffe0) | (2 << 5);
+                out.push(inv);
+                out.push(direct_b);
+            } else {
+                let reg = require_exit_reg(pc)?;
+                check_bti_external(had_bti, dest, reg, pc)?;
+                let inv = ((insn ^ (1 << 24)) & !0x0007_ffe0) | (5 << 5);
+                out.push(inv);
+                emit_reloc_far_branch(&mut out, &mut internal_fixups, reg, dest);
+            }
         } else if (insn & 0x9f00_0000) == 0x1000_0000 {
             // `ADR Xd, imm21`
             let rd = insn & 0x1f;
@@ -880,19 +1059,20 @@ fn build_original_trampoline(
                 } else {
                     out.push(encode_ldr_lit64(rt, 12));
                     let load_insn = match opc {
-                        0 => 0xb940_0000 | (rt << 5) | rt, // ldr Wt, [Xt]
-                        1 => 0xf940_0000 | (rt << 5) | rt, // ldr Xt, [Xt]
-                        _ => 0xb980_0000 | (rt << 5) | rt, // ldrsw Xt, [Xt]
+                        0 => 0xb940_0000 | (rt << 5) | rt,
+                        1 => 0xf940_0000 | (rt << 5) | rt,
+                        _ => 0xb980_0000 | (rt << 5) | rt,
                     };
                     out.push(load_insn);
                     out.push(0x1400_0003); // b +12
                     emit_u64(&mut out, lit_addr as u64);
                 }
             } else {
+                let reg = require_exit_reg(pc)?;
                 let load_insn = match opc {
-                    0 => 0xbd40_0000 | (exit_reg << 5) | rt, // ldr St, [Xscratch]
-                    1 => 0xfd40_0000 | (exit_reg << 5) | rt, // ldr Dt, [Xscratch]
-                    2 => 0x3dc0_0000 | (exit_reg << 5) | rt, // ldr Qt, [Xscratch]
+                    0 => 0xbd40_0000 | (reg << 5) | rt,
+                    1 => 0xfd40_0000 | (reg << 5) | rt,
+                    2 => 0x3dc0_0000 | (reg << 5) | rt,
                     _ => {
                         return Err(Error::UnsupportedInstruction {
                             addr: pc,
@@ -900,7 +1080,7 @@ fn build_original_trampoline(
                         });
                     }
                 };
-                out.push(encode_ldr_lit64(exit_reg, 12));
+                out.push(encode_ldr_lit64(reg, 12));
                 out.push(load_insn);
                 out.push(0x1400_0003);
                 emit_u64(&mut out, lit_addr as u64);
@@ -914,13 +1094,29 @@ fn build_original_trampoline(
     insn_word_offsets.push(out.len());
 
     // Append jump back to `resume_addr` unless the last relocated instruction was an unconditional
-    // return/branch.
+    // return/branch. Prefer direct `B resume_addr` when within ±128 MiB (needs neither a scratch
+    // register nor a BTI landing pad).
     let ends_unconditionally = insns
         .get(active_count.saturating_sub(1))
         .copied()
         .is_some_and(|w| is_terminator(w) || (w & 0xfc00_0000) == 0x1400_0000);
     if !ends_unconditionally {
-        emit_far_branch(&mut out, exit_reg, resume_addr);
+        let exit_pc = tramp_addr.wrapping_add(out.len() * 4);
+        if let Ok(direct_b) = encode_b(exit_pc, resume_addr) {
+            out.push(direct_b);
+        } else {
+            let reg = require_exit_reg(resume_addr)?;
+            // If `resume_addr` sits on a different BTI-guarded page without a landing pad, refuse.
+            let ps = page_size();
+            let same_page = (resume_addr & !(ps - 1)) == (patch_addr & !(ps - 1));
+            if had_bti && !same_page && !is_valid_bti_target_for_br(resume_addr, reg) {
+                return Err(Error::UnsupportedInstruction {
+                    addr: resume_addr,
+                    detail: "aarch64 indirect trampoline exit lacks BTI landing pad".to_owned(),
+                });
+            }
+            emit_far_branch(&mut out, reg, resume_addr);
+        }
     }
 
     // Pass 2: resolve internal branch `.quad` slots to their final trampoline addresses.
@@ -955,6 +1151,21 @@ fn build_original_trampoline(
 
     write_u32s(tramp_addr, &out);
     Ok(tramp_addr)
+}
+
+/// Refuses turning a direct branch into an indirect `BR Xreg` under BTI when the destination lacks
+/// a valid BTI landing pad.
+fn check_bti_external(had_bti: bool, dest: Dest, reg: u32, pc: usize) -> Result<()> {
+    if had_bti
+        && let Dest::External(ext) = dest
+        && !is_valid_bti_target_for_br(ext, reg)
+    {
+        return Err(Error::UnsupportedInstruction {
+            addr: pc,
+            detail: format!("relocated aarch64 branch target {ext:#x} lacks BTI landing pad"),
+        });
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -1052,6 +1263,18 @@ fn encode_b(from: usize, to: usize) -> Result<u32> {
     Ok(0x1400_0000 | imm26)
 }
 
+fn encode_bl(from: usize, to: usize) -> Result<u32> {
+    let delta = (to as isize).wrapping_sub(from as isize);
+    if delta % 4 != 0 || !(-(1 << 27)..(1 << 27)).contains(&delta) {
+        return Err(Error::UnsupportedInstruction {
+            addr: from,
+            detail: format!("aarch64 BL target {to:#x} out of ±128 MiB range"),
+        });
+    }
+    let imm26 = ((delta >> 2) as u32) & 0x03ff_ffff;
+    Ok(0x9400_0000 | imm26)
+}
+
 fn encode_adrp(from: usize, rd: u32, to_page: usize) -> Result<u32> {
     let delta_pages = ((to_page & !0xfff) as isize).wrapping_sub((from & !0xfff) as isize) >> 12;
     if !(-(1isize << 20)..(1isize << 20)).contains(&delta_pages) {
@@ -1111,18 +1334,15 @@ fn is_bti(insn: u32) -> bool {
 /// Returns true for unconditional non-returning control-flow terminators:
 /// `RET`, `RETAA`, `RETAB`, `BR`, `BRAA`, `BRAAZ`, `BRAB`, `BRABZ`.
 fn is_terminator(insn: u32) -> bool {
-    // RET (any Xn), RETAA, RETAB
     if (insn & 0xffff_fc1f) == 0xd65f_0000 || insn == 0xd65f_0bff || insn == 0xd65f_0fff {
         return true;
     }
-    // BR Xn, BRAAZ Xn, BRABZ Xn
     if (insn & 0xffff_fc1f) == 0xd61f_0000
         || (insn & 0xffff_fc1f) == 0xd61f_081f
         || (insn & 0xffff_fc1f) == 0xd61f_0c1f
     {
         return true;
     }
-    // BRAA Xn, Xm / BRAB Xn, Xm
     (insn & 0xffff_fc00) == 0xd71f_0800 || (insn & 0xffff_fc00) == 0xd71f_0c00
 }
 
@@ -1183,7 +1403,7 @@ fn write_probe_stub(
     let pac = has_ptrauth();
     let mut out: Vec<u32> = Vec::with_capacity(52);
     if had_bti {
-        out.push(INSN_BTI_C);
+        out.push(INSN_BTI_JC);
     }
 
     // Reserve 224 bytes (16-byte aligned): 96 bytes for x0..x9,x29,x30 + 128 bytes for q0..q7.

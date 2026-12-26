@@ -59,6 +59,7 @@ enum HookBackend<'a> {
         // process is needed for Linux build and having different struct between OS feels overkill
         #[allow(dead_code)]
         process: Process<'a>,
+        committed: bool,
     },
     Native(mirrord_hook::HookManager),
 }
@@ -88,7 +89,27 @@ impl<'a> HookManager<'a> {
                     interceptor,
                     modules,
                     process,
+                    committed: false,
                 },
+            }
+        }
+    }
+
+    /// Commits all staged hooks (sealing trampoline memory and applying inline patches for the
+    /// native backend, or ending the transaction for Frida).
+    pub fn commit(&mut self) -> Result<()> {
+        match &mut self.backend {
+            HookBackend::Native(native) => native.commit().map_err(Into::into),
+            HookBackend::Frida {
+                interceptor,
+                committed,
+                ..
+            } => {
+                if !*committed {
+                    interceptor.end_transaction();
+                    *committed = true;
+                }
+                Ok(())
             }
         }
     }
@@ -354,8 +375,15 @@ impl<'a> Default for HookManager<'a> {
 
 impl<'a> Drop for HookManager<'a> {
     fn drop(&mut self) {
-        if let HookBackend::Frida { interceptor, .. } = &mut self.backend {
+        if let HookBackend::Frida {
+            interceptor,
+            committed,
+            ..
+        } = &mut self.backend
+            && !*committed
+        {
             interceptor.end_transaction();
+            *committed = true;
         }
         // `HookBackend::Native(mirrord_hook::HookManager)` commits on its own `Drop`.
     }

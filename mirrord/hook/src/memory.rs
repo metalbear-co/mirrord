@@ -164,8 +164,17 @@ impl CodeAllocator {
 
 /// Applies all staged code patches, grouped by OS page so protection transitions happen once per
 /// page.
-pub(crate) fn apply_patches(patches: &[PendingPatch]) -> Result<()> {
+///
+/// Snapshots original page protections before modifying any code page (so hooking `open`/`open64`
+/// in an earlier page group cannot intercept subsequent protection queries). Attempts every page
+/// group even if one fails, returning the first error alongside any unapplied patches so the
+/// caller retains them.
+pub(crate) fn apply_patches(
+    patches: &[PendingPatch],
+) -> std::result::Result<(), (Error, Vec<PendingPatch>)> {
     let ps = page_size();
+    let prot_snapshot = os_snapshot_page_prots();
+
     // Group patches by the range of pages they touch. Most patches fit inside a single page, but a
     // patch may straddle a page boundary, in which case we unprotect both pages together.
     let mut by_start_page: BTreeMap<usize, (usize, Vec<&PendingPatch>)> = BTreeMap::new();
@@ -200,9 +209,20 @@ pub(crate) fn apply_patches(patches: &[PendingPatch]) -> Result<()> {
         merged.push((start, end, list));
     }
 
+    let mut first_err: Option<Error> = None;
+    let mut failed_patches: Vec<PendingPatch> = Vec::new();
     for (start_page, end_page, group) in merged {
         let range_len = end_page.saturating_sub(start_page);
-        os_patch_page_group(start_page, range_len, &group)?;
+        if let Err(err) = os_patch_page_group(start_page, range_len, &group, &prot_snapshot) {
+            if first_err.is_none() {
+                first_err = Some(err);
+            }
+            failed_patches.extend(group.into_iter().cloned());
+        }
+    }
+
+    if let Some(err) = first_err {
+        return Err((err, failed_patches));
     }
 
     Ok(())
@@ -448,10 +468,15 @@ fn os_make_rx(addr: usize, size: usize) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_query_page_prot(addr: usize) -> libc::c_int {
-    let default_prot = libc::PROT_READ | libc::PROT_EXEC;
+struct PageProtSnapshot {
+    ranges: Vec<(usize, usize, libc::c_int)>,
+}
+
+#[cfg(target_os = "linux")]
+fn os_snapshot_page_prots() -> PageProtSnapshot {
+    let mut ranges = Vec::new();
     let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else {
-        return default_prot;
+        return PageProtSnapshot { ranges };
     };
     for line in maps.lines() {
         let mut parts = line.split_whitespace();
@@ -465,26 +490,42 @@ fn linux_query_page_prot(addr: usize) -> libc::c_int {
         else {
             continue;
         };
-        if addr >= start && addr < end {
-            let mut prot = 0;
-            if perms.contains('r') {
-                prot |= libc::PROT_READ;
-            }
-            if perms.contains('w') {
-                prot |= libc::PROT_WRITE;
-            }
-            if perms.contains('x') {
-                prot |= libc::PROT_EXEC;
-            }
-            return if prot == 0 { default_prot } else { prot };
+        let mut prot = 0;
+        if perms.contains('r') {
+            prot |= libc::PROT_READ;
+        }
+        if perms.contains('w') {
+            prot |= libc::PROT_WRITE;
+        }
+        if perms.contains('x') {
+            prot |= libc::PROT_EXEC;
+        }
+        if prot != 0 {
+            ranges.push((start, end, prot));
         }
     }
-    default_prot
+    PageProtSnapshot { ranges }
 }
 
 #[cfg(target_os = "linux")]
-fn os_patch_page_group(start_page: usize, len: usize, group: &[&PendingPatch]) -> Result<()> {
-    let orig_prot = linux_query_page_prot(start_page);
+impl PageProtSnapshot {
+    fn prot_for(&self, addr: usize) -> libc::c_int {
+        self.ranges
+            .iter()
+            .find(|&&(start, end, _)| addr >= start && addr < end)
+            .map(|&(_, _, prot)| prot)
+            .unwrap_or(libc::PROT_READ | libc::PROT_EXEC)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn os_patch_page_group(
+    start_page: usize,
+    len: usize,
+    group: &[&PendingPatch],
+    prot_snapshot: &PageProtSnapshot,
+) -> Result<()> {
+    let orig_prot = prot_snapshot.prot_for(start_page);
 
     // Prefer temporary RWX so concurrent threads executing other functions on the same code page
     // don't fault; fall back to RW if the kernel/SELinux forbids RWX.
@@ -768,7 +809,20 @@ fn os_make_rx(addr: usize, size: usize) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn os_patch_page_group(start_page: usize, len: usize, group: &[&PendingPatch]) -> Result<()> {
+struct PageProtSnapshot;
+
+#[cfg(target_os = "macos")]
+fn os_snapshot_page_prots() -> PageProtSnapshot {
+    PageProtSnapshot
+}
+
+#[cfg(target_os = "macos")]
+fn os_patch_page_group(
+    start_page: usize,
+    len: usize,
+    group: &[&PendingPatch],
+    _prot_snapshot: &PageProtSnapshot,
+) -> Result<()> {
     let task = darwin::task_self();
 
     // On macOS x86_64 (including Rosetta 2 on Apple Silicon), `mach_vm_remap` does not invalidate

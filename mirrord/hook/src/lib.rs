@@ -96,11 +96,19 @@ impl HookManager {
 
     /// Seals newly allocated trampoline pages as `RX` (flushing icache) and applies all staged
     /// inline code patches grouped by page.
+    ///
+    /// If patching any page group fails, remaining independent groups are still attempted and the
+    /// unapplied patches remain queued in `pending_patches` so the error is never silently dropped.
     pub fn commit(&mut self) -> Result<()> {
         self.allocator.seal_all()?;
         if !self.pending_patches.is_empty() {
-            let patches = std::mem::take(&mut self.pending_patches);
-            memory::apply_patches(&patches)?;
+            match memory::apply_patches(&self.pending_patches) {
+                Ok(()) => self.pending_patches.clear(),
+                Err((err, failed_patches)) => {
+                    self.pending_patches = failed_patches;
+                    return Err(err);
+                }
+            }
         }
         Ok(())
     }
@@ -380,7 +388,7 @@ impl Default for HookManager {
 impl Drop for HookManager {
     fn drop(&mut self) {
         if let Err(err) = self.commit() {
-            tracing::warn!(?err, "failed to commit native hook batch");
+            tracing::error!(?err, "failed to commit native hook batch on Drop");
         }
     }
 }
