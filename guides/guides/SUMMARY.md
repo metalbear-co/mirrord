@@ -11,6 +11,8 @@
 ## AI Coding Agents
 
 * [Test Claude Code Changes Against Staging](ai-agents/claude-code.md "Claude Code")
+* [Test Cursor Changes Against Staging](ai-agents/cursor.md "Cursor")
+* [Test Codex Changes Against Staging](ai-agents/codex.md "Codex")
 * [Using mirrord with Cloud Agents](ai-agents/cloud-agents.md "Cloud Agents")
 * [Test Devin Changes Against Staging](ai-agents/devin.md "Devin")
 * [Test Factory Droid Changes Against Staging](ai-agents/factory.md "Factory Droid")
