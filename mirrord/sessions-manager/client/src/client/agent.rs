@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use mirrord_protocol_io::{Agent, Connection};
 use mirrord_sessions_manager_protocol::{
-    AdmissionVerdict, AgentIdentity, AgentSubscriptionOptions, AssignmentId, AwsBatchJob,
-    ConnectionAssignment, GateState, ReplicaId, ServiceScope,
+    AdmissionVerdict, AgentIdentity, AgentSubscriptionOptions, AssignmentId, ConnectionAssignment,
+    GateState, ReplicaId, ServiceScope,
 };
 use tokio::{
     sync::{Notify, mpsc},
@@ -84,26 +84,23 @@ impl AgentGate {
 impl AgentClient {
     /// Spawns the control-plane task, so this must be called within a Tokio runtime.
     ///
-    /// `aws_batch` is the AWS Batch job of the agent's task, sent on every subscription so that
-    /// the operator can look up the job's tags and select the task by them. Without it the agent
-    /// registers as agents that predate task selection do, and never matches a selector.
-    ///
-    /// `gate` is the state of the task's admission gate the first subscription sends. With one,
-    /// [`Self::take_gate`] hands out the [`AgentGate`] that receives the verdict and changes the
-    /// state. Without one, the agent registers as agents that predate admission do.
+    /// `options` go with every subscription. With a [`AgentSubscriptionOptions::gate`], it is the
+    /// state the first subscription sends, and [`Self::take_gate`] hands out the [`AgentGate`]
+    /// that receives the verdict and changes the state. Without one, the agent registers as
+    /// agents that predate admission do.
     ///
     /// `cancellation` shuts the control plane down when fired, as does [`Self::shutdown`].
     pub fn start<T: SessionsManagerTransport>(
         scope: ServiceScope,
         replica_id: ReplicaId,
-        aws_batch: Option<AwsBatchJob>,
-        gate: Option<GateState>,
+        options: AgentSubscriptionOptions,
         transport: T,
         cancellation: impl Into<Option<CancellationToken>>,
     ) -> Result<Self, SessionsManagerClientError> {
         let scope = validate_scope(scope)?;
         let identity = AgentIdentity::new(replica_id);
-        let options = SharedAgentOptions::new(AgentSubscriptionOptions { aws_batch, gate });
+        let gate = options.gate;
+        let options = SharedAgentOptions::new(options);
         let cancellation = cancellation.into().unwrap_or_default();
         let (sender, receiver) = mpsc::channel(CONNECTIONS_QUEUE_CAPACITY);
         let queue = QueueSender { sender };
@@ -449,8 +446,7 @@ mod tests {
         let mut client = AgentClient::start(
             scope,
             "replica-a".to_owned().into(),
-            None,
-            None,
+            AgentSubscriptionOptions::default(),
             MockTransport::default(),
             None,
         )
@@ -482,8 +478,7 @@ mod tests {
         let mut client = AgentClient::start(
             scope,
             "replica-a".to_owned().into(),
-            None,
-            None,
+            AgentSubscriptionOptions::default(),
             transport.clone(),
             None,
         )

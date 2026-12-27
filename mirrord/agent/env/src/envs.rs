@@ -79,6 +79,12 @@ pub const REMOTE_SERVICE_REPLICA: CheckedEnv<String> =
 /// This is distinct from `MIRRORD_TARGET_NAMESPACE`, which configures a local mirrord process.
 pub const REMOTE_ENVIRONMENT: CheckedEnv<String> = CheckedEnv::new("MIRRORD_REMOTE_ENVIRONMENT");
 
+/// Set by a platform integration whose workload is suspended between requests, and whose agent
+/// stops with each suspension, such as the AWS Lambda layer. The workload companion tells the
+/// sessions-manager, which then keeps the sessions it pairs with the workload open between
+/// requests.
+pub const REMOTE_SUSPENDS: CheckedEnv<bool> = CheckedEnv::new("MIRRORD_REMOTE_SUSPENDS");
+
 /// Base URL of the standalone sessions-manager the workload companion registers with, including
 /// any path prefix it is served under, e.g. `https://example.com/sm`.
 ///
