@@ -178,7 +178,7 @@ eventsource-stream = "0.2"
 exec = "0.3"
 faccess = "0.2"
 fancy-regex = { version = "0.14" }
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # Our fork, for Frida core 17.32.3, which works under gVisor's syscall patching. Go back to the
 # crates.io release once one ships this Frida core (https://github.com/frida/frida-rust/pull/253) and
 # `replace_fast_with_options` (https://github.com/frida/frida-rust/pull/254).
