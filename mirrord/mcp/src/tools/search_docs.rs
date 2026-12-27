@@ -1,5 +1,5 @@
-//! The `search_docs` tool: keyword search over the embedded docs and skills, so an agent finds the
-//! page that answers its question without network access.
+//! The `search_docs` tool: keyword search over the embedded docs, guides and skills, so an agent
+//! finds the page that answers its question without network access.
 //!
 //! Pages are ranked with [BM25](https://en.wikipedia.org/wiki/Okapi_BM25), with title matches
 //! weighted up and words that start with a query word weighted down. The index is kept in sorted
@@ -101,7 +101,7 @@ struct Index {
     average_length: f64,
 }
 
-/// The sections of the markdown of the docs and skills, and every config option with a
+/// The sections of the markdown of the docs, guides and skills, and every config option with a
 /// description. A page is searched by section so that a long page ranks on the part that matches,
 /// rather than having the match diluted by the rest, and its snippet comes from that part. Left out
 /// are
