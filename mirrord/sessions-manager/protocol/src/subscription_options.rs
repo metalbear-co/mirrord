@@ -201,6 +201,14 @@ pub struct AgentSubscriptionOptions {
     /// for a verdict. Absent for a task without a gate, or one told to run its own code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<GateState>,
+
+    /// The agent's task is suspended between the requests it serves, and its agent leaves with
+    /// each suspension, as on AWS Lambda, where a new agent starts for every invocation. A session
+    /// paired with such an agent waits for the next one however long its task stays suspended,
+    /// instead of closing once it has gone without an agent for the sessions-manager's
+    /// no-live-agent timeout.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suspends: bool,
 }
 
 /// Identifies an AWS Batch job, as its container sees it.
