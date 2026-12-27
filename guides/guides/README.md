@@ -26,7 +26,9 @@ Let a coding agent run its changes against your staging cluster before it opens 
 | Agent | Guide |
 |-------|-------|
 | **Claude Code** | [Test Claude Code Changes Against Staging](ai-agents/claude-code.md) |
-| **Cursor, Codex, and other cloud agents** | [Using mirrord with Cloud Agents](ai-agents/cloud-agents.md) |
+| **Cursor** | [Test Cursor Changes Against Staging](ai-agents/cursor.md) |
+| **Codex** | [Test Codex Changes Against Staging](ai-agents/codex.md) |
+| **Cloud agents (Cursor, Codex, and others)** | [Using mirrord with Cloud Agents](ai-agents/cloud-agents.md) |
 | **Devin** | [Test Devin Changes Against Staging](ai-agents/devin.md) |
 | **Factory Droid** | [Test Factory Droid Changes Against Staging](ai-agents/factory.md) |
 

@@ -157,6 +157,8 @@ For other errors, see [Common Issues](https://metalbear.com/mirrord/docs/faq/tro
 
 - [mirrord MCP Server](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/mcp-server)
 - [Agent Skills for mirrord](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/ai-skills-plugin)
+- [Test Cursor changes against staging](cursor.md)
+- [Test Codex changes against staging](codex.md)
 - [Configure AI agents to use mirrord](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/the-meta-prompt) (the meta-prompt)
 - [metalbear.com/agents.md](https://metalbear.com/agents.md), instructions written for agents
 - [mirrord integrations](https://metalbear.com/mirrord/integrations/), setup for Codex, Cursor, GitHub Copilot, and other agents
