@@ -1388,7 +1388,7 @@ pub(crate) enum CliError {
 
     /// Errors produced by the `mirrord lambda` command, and by wrapping a Lambda target's command.
     #[error(transparent)]
-    #[diagnostic(help("{GENERAL_HELP}"))]
+    #[diagnostic(transparent)]
     Lambda(#[from] crate::lambda::LambdaError),
 
     /// Errors produced by the `mirrord login`, `mirrord logout` and `mirrord whoami` commands.

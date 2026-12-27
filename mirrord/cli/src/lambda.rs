@@ -23,11 +23,12 @@ use std::{
 };
 
 use axum::{Router, extract::DefaultBodyLimit};
+use miette::Diagnostic;
 use mirrord_command::resolve_tokio_command;
 use thiserror::Error;
 use tokio::net::TcpListener;
 
-use crate::config::LambdaRuntimeArgs;
+use crate::{config::LambdaRuntimeArgs, error::GENERAL_HELP};
 
 mod invocation;
 mod runtime_api;
@@ -48,9 +49,10 @@ const IGNORE_DEBUGGER_PORTS_ENV: &str = "MIRRORD_IGNORE_DEBUGGER_PORTS";
 /// event and the runtime's response.
 const MAX_PAYLOAD: usize = 6 * 1024 * 1024;
 
-#[derive(Debug, Error)]
+#[derive(Debug, Error, Diagnostic)]
 pub(crate) enum LambdaError {
     #[error("failed to listen on the invocation port {port}")]
+    #[diagnostic(help("{GENERAL_HELP}"))]
     InvocationListener {
         port: NonZeroU16,
         #[source]
@@ -58,9 +60,11 @@ pub(crate) enum LambdaError {
     },
 
     #[error("failed to listen for the local Runtime API")]
+    #[diagnostic(help("{GENERAL_HELP}"))]
     RuntimeApiListener(#[source] std::io::Error),
 
     #[error("failed to start `{program}`")]
+    #[diagnostic(help("{GENERAL_HELP}"))]
     Spawn {
         program: String,
         #[source]
@@ -68,6 +72,7 @@ pub(crate) enum LambdaError {
     },
 
     #[error("failed to wait for `{program}`")]
+    #[diagnostic(help("{GENERAL_HELP}"))]
     Wait {
         program: String,
         #[source]
@@ -81,14 +86,21 @@ pub(crate) enum LambdaError {
         "an AWS Lambda target needs `feature.network.incoming.mode` set to `steal`, otherwise the \
          deployed function also runs every invocation"
     )]
+    #[diagnostic(help(
+        "Set `feature.network.incoming.mode` to `steal` in your mirrord config, or pass \
+         `--steal`. An HTTP filter in `feature.network.incoming.http_filter` limits which \
+         invocations the session takes."
+    ))]
     NeedsSteal,
 
     #[cfg(unix)]
     #[error("failed to listen for signals")]
+    #[diagnostic(help("{GENERAL_HELP}"))]
     Signals(#[source] std::io::Error),
 
     #[cfg(not(target_os = "windows"))]
     #[error("failed to find the mirrord binary to run the Lambda runtime adapter")]
+    #[diagnostic(help("{GENERAL_HELP}"))]
     CurrentExe(#[source] std::io::Error),
 }
 
