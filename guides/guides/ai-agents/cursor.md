@@ -139,6 +139,8 @@ If you use the Cursor CLI, add the same permission to `.cursor/cli.json` in the 
 }
 ```
 
+`Shell(mirrord)` allows every mirrord command.
+
 Do not turn off the sandbox for all commands. The allowlist lets mirrord through and keeps the sandbox for all other commands.
 
 ## 7. Ask the agent to make and test a change
@@ -165,7 +167,7 @@ If the cluster has no license, the agent can start a seven-day Enterprise trial 
 ## If a session does not start
 
 - **The session cannot reach the cluster.** Check that the command ran outside the sandbox. If it ran in the sandbox, add the command to the allowlist (step 6). Then check that `kubectl get pods -n <namespace>` works from the same terminal.
-- **The agent cannot connect to the mirrord agent.** Check that you can create pods in the namespace where mirrord starts its agent. Without the Operator, that is the current namespace of your kubecontext, not the target's namespace, unless you set `agent.namespace` in the config. Tell the agent to stop and report the error after two failures, not to retry in a loop.
+- **The agent cannot connect to the mirrord agent.** Check that you can create pods in the namespace where mirrord starts its agent. Without the Operator, that is the current namespace of your kubecontext, not the target's namespace, unless you set `agent.namespace` under `services.<name>.config_patch` in `mirrord-up.yaml`. Tell the agent to stop and report the error after two failures, not to retry in a loop.
 - **The requests do not reach the local process.** Check that the requests carry the `baggage` entry `mirrord-session=<your-name>`, with the same key as `--key`. If the requests come through other services, check that those services [propagate the header](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation).
 - **The service reads a file that is not on your machine.** mirrord reads files from the pod by default. Change the `fs` setting of the service if it must read local files.
 
