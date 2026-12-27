@@ -177,7 +177,7 @@ The handler reads the function's deployed code, in `/var/task`, and EFS mounts, 
 ## Limitations
 
 * **`steal` mode only.** Mirroring isn't supported.
-* **Between invocations, the session has no agent.** DNS lookups, file operations, and new connections wait for the next tagged invocation. The session ends after a minute without one.
+* **Between invocations, the session has no agent.** DNS lookups, file operations, and new connections wait for the next tagged invocation. The session stays open however long that takes, until you stop `mirrord exec`.
 * **Connections close with the invocation.** Connections the handler opens during an invocation close when it's answered, so connection pools must reconnect.
 * **Concurrent invocations.** Your handler gets one invocation at a time. A new outgoing connection can go through the agent of another concurrent invocation, and then closes when that invocation is answered.
 * **The tag isn't authenticated.** See the warning in [Set the variables](#set-the-variables).
