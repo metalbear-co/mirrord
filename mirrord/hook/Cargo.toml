@@ -1,0 +1,32 @@
+[package]
+name = "mirrord-hook"
+version.workspace = true
+authors.workspace = true
+description = "Pure-Rust inline function hooking and symbol resolution for mirrord-layer."
+documentation.workspace = true
+readme.workspace = true
+homepage.workspace = true
+repository.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+test = false
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+object.workspace = true
+
+[target.'cfg(all(unix, target_arch = "x86_64"))'.dependencies]
+iced-x86.workspace = true

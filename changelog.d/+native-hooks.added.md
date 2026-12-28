@@ -1,0 +1,1 @@
+Added the `experimental.native_hooks` runtime flag and the pure-Rust `mirrord-hook` inline hooking backend as an alternative to Frida on Linux and macOS (enabled by default for OSS users, opt-in for operator users).

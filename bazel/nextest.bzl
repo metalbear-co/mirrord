@@ -315,7 +315,7 @@ def _rust_nextest_suite_impl(ctx):
             runfiles = ctx.runfiles().merge_all([test[DefaultInfo].default_runfiles for test in tests]),
         ),
         RunEnvironmentInfo(
-            environment = environment | _runner_environment(nextest_info, ctx.attr.test_threads),
+            environment = environment | ctx.attr.env | _runner_environment(nextest_info, ctx.attr.test_threads),
             inherited_environment = inherited_environment,
         ),
         nextest_info,
@@ -326,15 +326,18 @@ _rust_nextest_suite_test = rule(
     doc = "Runs the binaries of several `rust_nextest_test` targets in one nextest run.",
     test = True,
     attrs = {
+        "env": attr.string_dict(
+            doc = "Environment variables for the test run.",
+        ),
+        "test_threads": attr.int(
+            doc = "How many tests nextest runs at a time, unless the profile sets it.",
+            default = 1,
+        ),
         "tests": attr.label_list(
             doc = "The `rust_nextest_test` targets, or other suites, whose binaries the run runs.",
             mandatory = True,
             allow_empty = False,
             providers = [NextestInfo, RunEnvironmentInfo],
-        ),
-        "test_threads": attr.int(
-            doc = "How many tests nextest runs at a time, unless the profile sets it.",
-            default = 1,
         ),
     } | _RUNNER_ATTRS,
 )

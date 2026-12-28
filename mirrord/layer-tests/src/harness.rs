@@ -686,6 +686,9 @@ pub fn get_env(
         // require it.
         default_env.push(("MIRRORD_FILE_MODE".to_owned(), "local".to_owned()));
     }
+    if let Ok(native_hooks) = std::env::var("MIRRORD_EXPERIMENTAL_NATIVE_HOOKS") {
+        default_env.push(("MIRRORD_EXPERIMENTAL_NATIVE_HOOKS".to_owned(), native_hooks));
+    }
 
     let mut exec_env_map: HashMap<String, String> =
         default_env.into_iter().chain(extra_vars_owned).collect();
