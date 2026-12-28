@@ -123,9 +123,14 @@ A branch that an earlier operator created keeps its rows until it is recreated.
 
 ## Custom Dump Arguments
 
-The `dump_args` field lets you override the default arguments passed to `pg_dump`, the tool mirrord uses to copy the source database. It is available in all three copy modes (`empty`, `schema`, and `all`).
+The `dump_args` field lets you override the default arguments passed to `pg_dump`, the tool mirrord uses to copy the source database. It is available in all three copy modes (`empty`, `schema`, and `all`). In `empty` mode, it applies from operator `3.250.1` and only when you [list tables](#filtered-data-clone). An earlier operator ignores it there.
 
 When `dump_args` is set, it **replaces** the defaults entirely. If you want to keep the defaults while adding your own flags, include them explicitly. The PostgreSQL defaults are `--no-owner` and `--no-acl`. An empty list (`[]`) removes all default dump arguments.
+
+Some arguments fail the branch:
+
+- `--section`, in every copy that runs `pg_dump`, from operator `3.248.0`. To copy no rows, use `schema` mode.
+- `--table`, in `empty` mode, when it matches a table you didn't list.
 
 ### Example - exclude a large table from the dump
 
