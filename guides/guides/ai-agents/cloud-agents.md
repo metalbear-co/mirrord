@@ -27,6 +27,96 @@ The agent environment needs a [kubeconfig](https://kubernetes.io/docs/concepts/c
 
 Add the kubeconfig to the environment that the agents start from, for example as a file in the agent image.
 
+### If your cluster is behind Teleport
+
+If you use [Teleport](https://goteleport.com/docs/enroll-resources/kubernetes-access/introduction/) to access your cluster, don't put a kubeconfig in the agent image. Run `tbot`, Teleport's agent for machines, when the agent environment starts. It writes a kubeconfig with short-lived credentials, and mirrord uses that kubeconfig like any other.
+
+You need Operator version `3.206.0` or later. For [DB branching](https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching) with literal connection values, you need Operator version `3.220.0` or later and mirrord CLI version `3.273.0` or later.
+
+1. Create a Teleport role for your agents. The role must allow the resources of the mirrord Operator and the workloads that the agents target:
+
+   ```yaml
+   kind: role
+   version: v8
+   metadata:
+     name: mirrord-agents
+   spec:
+     allow:
+       kubernetes_labels:
+         env: staging
+       kubernetes_groups: ["mirrord-agents"]
+       kubernetes_resources:
+         - kind: "*"
+           api_group: operator.metalbear.co
+           namespace: "*"
+           name: "*"
+           verbs: ["*"]
+         - kind: deployments
+           api_group: apps
+           namespace: "*"
+           name: "*"
+           verbs: ["get", "list"]
+         - kind: pods
+           api_group: ""
+           namespace: "*"
+           name: "*"
+           verbs: ["get", "list"]
+   ```
+
+   Keep `namespace: "*"` in the first rule, because some Operator resources are cluster-wide. Add a rule for each other type of workload that the agents target, for example `rollouts` in the `argoproj.io` API group. For DB branching, add a rule like the first one for the `dbs.mirrord.metalbear.co` API group, and for [mirrord profiles](https://metalbear.com/mirrord/docs/sharing-the-cluster/profiles), for `profiles.mirrord.metalbear.co`.
+
+2. In the cluster, give the group from the Teleport role the `mirrord-operator-ci` ClusterRole, and read access to the same workloads:
+
+   ```sh
+   kubectl create clusterrolebinding mirrord-agents --clusterrole=mirrord-operator-ci --group=mirrord-agents
+   kubectl create clusterrole mirrord-agents-targets --verb=get,list --resource=deployments.apps,pods
+   kubectl create clusterrolebinding mirrord-agents-targets --clusterrole=mirrord-agents-targets --group=mirrord-agents
+   ```
+
+3. Create a Teleport bot with the `mirrord-agents` role, and a [join token](https://goteleport.com/docs/reference/deployment/join-methods/) for it. Each new agent environment joins again, so use a join method that works more than once. If the agents run on a platform that Teleport can identify, such as AWS or Kubernetes, use the join method for that platform. If not, use a [static key](https://goteleport.com/docs/reference/machine-workload-identity/bound-keypair/static-keys/), and store the key as a secret.
+
+4. Install `tbot` in the agent environment, and add this configuration as `/etc/tbot.yaml`. Set `join_method` and `token` to the values from step 3:
+
+   ```yaml
+   version: v2
+   proxy_server: example.teleport.sh:443
+   oneshot: true
+   onboarding:
+     join_method: <join-method>
+     token: <token-name>
+   storage:
+     type: memory
+   credential_ttl: 8h
+   services:
+     - type: kubernetes/v2
+       selectors:
+         - name: <teleport-kubernetes-cluster>
+       destination:
+         type: directory
+         path: /opt/teleport
+   ```
+
+   Set `credential_ttl` to more than the length of your longest agent task. The default is one hour, and the maximum is 24 hours.
+
+5. When the agent environment starts, run `tbot`, and set `KUBECONFIG` for the agent:
+
+   ```sh
+   mkdir -p /opt/teleport
+   tbot start -c /etc/tbot.yaml
+   export KUBECONFIG=/opt/teleport/kubeconfig.yaml
+   kubectl get mirrordoperators operator
+   ```
+
+   The last command checks the access. The kubeconfig runs `tbot` to get the credentials, so keep `tbot` installed after this step.
+
+   With a static key, Teleport can refuse agents that start within a few seconds of each other, with the error `please try again`. In that case, replace the `tbot start` line with a Bash loop that tries again after a random pause:
+
+   ```sh
+   for i in {1..10}; do tbot start -c /etc/tbot.yaml && break; sleep $((RANDOM % 10 + 1)); done
+   ```
+
+If mirrord or `kubectl` prints a `forbidden` error that contains `Ask your Teleport admin`, the Teleport role does not allow the resource that the error names.
+
 ## 2. Create a CI API key
 
 Run this command from a machine that has access to the cluster:

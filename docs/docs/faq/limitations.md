@@ -52,11 +52,13 @@ Yes, mirrord works with OpenShift. However, OpenShift usually ships with a defau
 
 ## Does mirrord support Teleport, Tailscale, or other secure cluster access tools?
 
-Yes, and there's nothing to configure.
+Yes, and there's nothing to configure in mirrord.
 
 mirrord reaches your cluster entirely through the Kubernetes API, using the same kubeconfig `kubectl` uses. That covers everything it does: the [mirrord Operator](../managing-mirrord/operator.md) is exposed as a Kubernetes APIService, and the connection to the [mirrord agent](../reference/architecture.md#mirrord-agent) runs over Kubernetes port forwarding. mirrord never opens a network path of its own.
 
 If `kubectl` works through your access provider, mirrord works through it too. Customers run mirrord behind Teleport and Tailscale today.
+
+If your Teleport roles limit `kubernetes_resources`, they must also allow the resources of the mirrord Operator. For an example role, see [Using mirrord with Cloud Agents](https://metalbear.com/mirrord/docs/guides/ai-coding-agents/cloud-agents#if-your-cluster-is-behind-teleport).
 
 ## Does mirrord support binaries that are statically compiled? (Linux)
 
