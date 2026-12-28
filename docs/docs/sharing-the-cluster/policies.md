@@ -350,6 +350,14 @@ Rules match the name of the source a branch copies from, using `*` and `?` wildc
 
 Names are case-sensitive, except that from operator `3.251.0` a `databaseName` rule ignores case for `mssql`, `mysql`, and `mariadb`: `orders` also blocks `ORDERS`, even on a server that treats them as two databases.
 
+From operator `3.251.0`, a `databaseName` rule also checks a second name for some engines:
+
+- `cockroachdb`: the part after the first dot. `orders` also blocks `<cluster>.orders`, and a self-hosted database named `eu.orders`.
+- `clickhouse`: the branch's `name`, as well as the source database in its `connection`.
+- `pg`: a name longer than 63 bytes, as the server shortens it.
+
+Operators from `3.222.0` and lower than `3.251.0` did not record the second name, so sessions can still use their branches when only that name matches a rule. [Destroy](db-branching/management.md#destroy-branches) any branch that a rule should block.
+
 `dynamodb`, `redis`, and `generic` branches have no source name and can only be matched by `type`. Redis branches with `location: local` run on the user's machine, so policies do not apply to them. A PostgreSQL branch is blocked when any of its databases, including `additional_databases`, matches.
 
 When a name rule applies to a branch, the branch is also blocked if its source name cannot be read, or if it sets `copy.dump_args`, which can copy more databases than the source.
