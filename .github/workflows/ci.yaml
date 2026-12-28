@@ -158,7 +158,7 @@ jobs:
   # The operator branch merges after this PR, so while it is open, operator `main` doesn't compile
   # with mirrord `main`, and other PRs fail this check. They can add the `skip-operator-check` label
   # and re-run the failed jobs. The label is read when the job runs, since a re-run gets the labels
-  # of the original event. Fork and Dependabot PRs don't get the token, and the merge queue doesn't
+  # of the original event. Fork and Dependabot PRs don't get the secrets, and the merge queue doesn't
   # run it, as a PR in the queue has already passed it or been labeled to skip it.
   operator_compat_check:
     needs: [plan]
@@ -166,8 +166,8 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login != 'dependabot[bot]' &&
-      (needs.plan.outputs.rs_changed == 'true' || needs.plan.outputs.ci_changed == 'true')
-    runs-on: ${{ needs.plan.outputs.runner_4 }}
+      needs.plan.outputs.build_changed == 'true' && needs.plan.outputs.content_only != 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     permissions:
       contents: read
       pull-requests: read
@@ -184,13 +184,23 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Create GitHub App token (operator repo, dispatch)
+        id: dispatch-token
+        if: ${{ steps.skip.outputs.skip != 'true' }}
+        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3.0.0
+        with:
+          app-id: ${{ secrets.CUBBY_CLIENT_ID }}
+          private-key: ${{ secrets.CUBBY_PRIVATE_KEY }}
+          owner: metalbear-co
+          repositories: operator
+          permission-actions: write
+
       - name: Start the operator check
         id: dispatch
         if: ${{ steps.skip.outputs.skip != 'true' }}
-        uses: metalbear-co/return-dispatch@main
+        uses: metalbear-co/return-dispatch@dac7338c24ea3a5c470ba13f9c3425537afa3439 # main
         with:
-          # `OPERATOR_E2E_PAT` needs `Actions: read` and `Actions: write` on `metalbear-co/operator`.
-          token: ${{ secrets.OPERATOR_E2E_PAT }}
+          token: ${{ steps.dispatch-token.outputs.token }}
           ref: main
           repo: operator
           owner: metalbear-co
@@ -209,26 +219,40 @@ jobs:
           RUN_URL: ${{ steps.dispatch.outputs.run_url }}
         run: echo "Operator check at $RUN_URL"
 
-      - if: ${{ steps.skip.outputs.skip != 'true' }}
-        uses: metalbear-co/await-remote-run@main
+      # App tokens expire after an hour, so the wait gets its own and ends before it does.
+      - name: Create GitHub App token (operator repo, await)
+        id: await-token
+        if: ${{ steps.skip.outputs.skip != 'true' }}
+        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3.0.0
         with:
-          token: ${{ secrets.OPERATOR_E2E_PAT }}
+          app-id: ${{ secrets.CUBBY_CLIENT_ID }}
+          private-key: ${{ secrets.CUBBY_PRIVATE_KEY }}
+          owner: metalbear-co
+          repositories: operator
+          permission-actions: read
+
+      - name: Wait for the operator check
+        id: wait
+        if: ${{ steps.skip.outputs.skip != 'true' }}
+        uses: metalbear-co/await-remote-run@1fef79c6a9f061b4acf1773834285709fa4a7d5f # main
+        with:
+          token: ${{ steps.await-token.outputs.token }}
           repo: operator
           owner: metalbear-co
           run_id: ${{ steps.dispatch.outputs.run_id }}
-          run_timeout_seconds: 3600
+          run_timeout_seconds: 3300
           poll_interval_ms: 10000
 
       # A failed label lookup already explains itself in its own log.
       - name: Explain the failure
         if: ${{ failure() && steps.skip.outcome == 'success' && steps.skip.outputs.skip != 'true' }}
         env:
-          DISPATCH: ${{ steps.dispatch.outcome }}
+          WAIT: ${{ steps.wait.outcome }}
           RUN_URL: ${{ steps.dispatch.outputs.run_url }}
         run: |
-          if [ "$DISPATCH" != success ]; then
+          if [ "$WAIT" != failure ]; then
             echo "::error::The operator check didn't start, or its run wasn't found." \
-              "The \"Start the operator check\" step says why."
+              "The step that failed says why."
             exit 0
           fi
           echo "::error::The operator check failed: $RUN_URL." \
