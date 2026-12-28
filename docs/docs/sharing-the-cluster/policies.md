@@ -348,6 +348,22 @@ Rules match the name of the source a branch copies from, using `*` and `?` wildc
 | `bucket`       | `s3`                                                                                               |
 | `namespace`    | `turbopuffer`                                                                                      |
 
+Names are case-sensitive, except that from operator `3.250.0` a `databaseName` rule ignores case for `mssql`, `mysql`, and `mariadb`: `orders` also blocks `ORDERS`, even on a server that treats them as two databases.
+
+From operator `3.250.0`, a `databaseName` rule also checks a second name for some engines:
+
+- `cockroachdb`: the part after the first dot. `orders` also blocks `<cluster>.orders`, and a self-hosted database named `eu.orders`.
+- `clickhouse`: the branch's `name`, as well as the source database in its `connection`.
+- `pg`: the first 63 bytes of a longer name, which is the name the server opens.
+
+Branches created by operator versions from `3.222.0` and lower than `3.250.0` do not record the second name, or the database behind a source name written as an option or a connection string. Sessions can still use such a branch after the upgrade, and `mirrord db-branches status` does not show its source name. If a `databaseName` rule covers `cockroachdb`, `clickhouse`, `pg`, `mysql`, `mariadb`, or `spanner`, [destroy](db-branching/management.md#destroy-branches) every branch of those engines that these versions created.
+
+{% hint style="warning" %}
+Upgrading to operator `3.250.0` fails previews whose database branch is newly blocked: a `databaseName` rule matches its `mssql`, `mysql`, or `mariadb` source only when case is ignored, or its row `filter` in `copy.tables` is no longer allowed under a `databaseName` rule. Such a preview cannot be resumed, and its database branch is deleted, with its data, once its TTL (5 minutes by default) passes with no session on it.
+
+Before upgrading, relax the rule or save the data you need. A rewritten filter applies only once the branch is created again. To keep a branch with a blocked filter, relax the rule until it no longer covers the branch's engine or target. Narrowing the name pattern is not enough. After the upgrade, you can reach the data only until the branch is deleted, so do not destroy it: relax the rule, then start the preview again with the same key, target, and configuration, which reuses the branch. Once the branch is gone, the same command makes a new copy of the source.
+{% endhint %}
+
 `dynamodb`, `redis`, and `generic` branches have no source name and can only be matched by `type`. Redis branches with `location: local` run on the user's machine, so policies do not apply to them. A PostgreSQL branch is blocked when any of its databases, including `additional_databases`, matches.
 
 When a name rule applies to a branch, the branch is also blocked if its source name cannot be read, or if it sets `copy.dump_args`, which can copy more databases than the source.
