@@ -636,6 +636,18 @@ pub struct PreviewSessionStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_port: Option<u16>,
 
+    /// Whether `mirrord-share-ingress` sends `share_host` requests to the operator, which injects
+    /// them into the preview, instead of to the Service named after the target workload, where the
+    /// preview has to steal them.
+    ///
+    /// The operator writes it with the phase that makes the preview reachable, so share-ingress
+    /// never routes to a preview whose path it doesn't know. It is `false` while a `mirrord exec`
+    /// session pauses the preview, because the link then has to reach that session through the
+    /// Service. `None` also means the Service, as with an older operator that does not set this
+    /// field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_via_operator: Option<bool>,
+
     /// Timestamp of when the session last entered the `Idle` phase.
     ///
     /// Set when the preview pods are scaled to zero due to inactivity (or the session started
@@ -875,6 +887,9 @@ pub struct PreviewStatusUpdate {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub share_port: Option<u16>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share_via_operator: Option<bool>,
 
     /// Double `Option` so the merge patch can distinguish "leave unchanged" (outer `None`,
     /// skipped) from "clear the field" (`Some(None)`, serialized as an explicit `null`).

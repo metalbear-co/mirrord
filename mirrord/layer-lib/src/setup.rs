@@ -200,6 +200,7 @@ impl LayerSetup {
         let incoming_mode = IncomingMode::new(
             &mut config.feature.network.incoming,
             shared_session_key.as_deref(),
+            config.share,
         )?;
         // The configuration holds the values of `feature.env.override`, which can be secrets, and
         // the layer's log file goes into crash bundles, so it is only logged at trace.
@@ -349,6 +350,12 @@ impl LayerSetup {
 
     /// Prints to stderr, not `tracing`: the layer logs nothing unless `MIRRORD_LOG` is set.
     pub fn warn_if_port_not_in_target(&self, local_port: Port, remote_port: Port) {
+        // Nothing subscribes to the target's port here, so it doesn't matter whether the target
+        // declares it. The CLI prints the one port that the share link needs.
+        if matches!(self.incoming_mode.kind, SubscriptionKind::ShareOnly) {
+            return;
+        }
+
         let Some(example_port) = self.target_container_ports.first() else {
             return;
         };
@@ -387,11 +394,16 @@ impl LayerSetup {
         !matches!(self.config.feature.fs.mode, FsModeConfig::Local)
     }
 
+    /// Whether the application's listeners subscribe through the intproxy: in incoming modes
+    /// `steal` and `mirror`, and in mode `off` for a shared session
+    /// ([`PortSubscription::ShareOnly`]).
+    pub fn subscribes_listeners(&self) -> bool {
+        self.config.feature.network.incoming.mode != ConfigIncomingMode::Off || self.config.share
+    }
+
     /// Check if socket hooks should be enabled based on configuration
     pub fn socket_hooks_enabled(&self) -> bool {
-        self.config.feature.network.incoming.mode != ConfigIncomingMode::Off
-            || self.outgoing_config().tcp
-            || self.outgoing_config().udp
+        self.subscribes_listeners() || self.outgoing_config().tcp || self.outgoing_config().udp
     }
 
     /// Check if DNS hooks should be enabled based on configuration
@@ -416,9 +428,21 @@ pub struct HttpSettings {
     pub ports: Option<HashSet<Port>>,
 }
 
+/// How the application's listeners subscribe, one variant per [`PortSubscription`] kind.
+#[derive(Debug, Clone, Copy)]
+enum SubscriptionKind {
+    Steal,
+    /// Mode `mirror`. Mode `off` without `share` maps here too, but its listeners never subscribe
+    /// ([`LayerSetup::subscribes_listeners`]), so the variant isn't used for it.
+    Mirror,
+    /// A shared session in mode `off`: its listeners subscribe as
+    /// [`PortSubscription::ShareOnly`].
+    ShareOnly,
+}
+
 #[derive(Debug)]
 pub struct IncomingMode {
-    pub steal: bool,
+    kind: SubscriptionKind,
     pub http_settings: Option<HttpSettings>,
 }
 
@@ -429,9 +453,11 @@ impl IncomingMode {
     /// * `config` - [`IncomingConfig`] is taken as `&mut` due to `add_probe_ports_to_http_ports`.
     /// * `shared_session_key` - [`LayerConfig::shared_session_key`], which the filter matches in
     ///   addition to the configured one.
+    /// * `share` - [`LayerConfig::share`].
     pub fn new(
         config: &mut IncomingConfig,
         shared_session_key: Option<&str>,
+        share: bool,
     ) -> Result<Self, SetupError> {
         let http_settings = (config.http_filter.is_filter_set() || shared_session_key.is_some())
             .then(|| {
@@ -452,54 +478,66 @@ impl IncomingMode {
             })
             .transpose()?;
 
+        let kind = match config.mode {
+            ConfigIncomingMode::Steal => SubscriptionKind::Steal,
+            ConfigIncomingMode::Off if share => SubscriptionKind::ShareOnly,
+            ConfigIncomingMode::Mirror | ConfigIncomingMode::Off => SubscriptionKind::Mirror,
+        };
+
         Ok(Self {
-            steal: config.is_steal(),
+            kind,
             http_settings,
         })
     }
 
     /// Returns [`PortSubscription`] request to be used for the given port.
     pub fn subscription(&self, port: Port) -> PortSubscription {
-        if self.steal {
-            let steal_type = match &self.http_settings {
-                None => StealType::All(port),
-                Some(settings) => {
-                    if settings
-                        .ports
-                        .as_ref()
-                        .is_some_and(|p| p.contains(&port).not())
-                    {
-                        StealType::All(port)
-                    } else {
-                        StealType::FilteredHttpEx(port, settings.filter.clone())
+        match self.kind {
+            SubscriptionKind::ShareOnly => PortSubscription::ShareOnly(port),
+            SubscriptionKind::Steal => {
+                let steal_type = match &self.http_settings {
+                    None => StealType::All(port),
+                    Some(settings) => {
+                        if settings
+                            .ports
+                            .as_ref()
+                            .is_some_and(|p| p.contains(&port).not())
+                        {
+                            StealType::All(port)
+                        } else {
+                            StealType::FilteredHttpEx(port, settings.filter.clone())
+                        }
                     }
-                }
-            };
-            PortSubscription::Steal(steal_type)
-        } else {
-            let mirror_type = match &self.http_settings {
-                None => MirrorType::All(port),
-                Some(settings) => {
-                    if settings
-                        .ports
-                        .as_ref()
-                        .is_some_and(|p| p.contains(&port).not())
-                    {
-                        MirrorType::All(port)
-                    } else {
-                        MirrorType::FilteredHttp(port, settings.filter.clone())
+                };
+                PortSubscription::Steal(steal_type)
+            }
+            SubscriptionKind::Mirror => {
+                let mirror_type = match &self.http_settings {
+                    None => MirrorType::All(port),
+                    Some(settings) => {
+                        if settings
+                            .ports
+                            .as_ref()
+                            .is_some_and(|p| p.contains(&port).not())
+                        {
+                            MirrorType::All(port)
+                        } else {
+                            MirrorType::FilteredHttp(port, settings.filter.clone())
+                        }
                     }
-                }
-            };
-            PortSubscription::Mirror(mirror_type)
+                };
+                PortSubscription::Mirror(mirror_type)
+            }
         }
     }
 }
 
-/// Helper trait for network hook decisions
+/// Helper trait for network hook decisions.
+///
+/// Whether the incoming hooks are needed is [`LayerSetup::subscribes_listeners`], because it also
+/// depends on [`LayerConfig::share`], outside the network config.
 #[cfg(windows)]
 pub trait NetworkHookConfig {
-    fn requires_incoming_hooks(&self) -> bool;
     fn requires_outgoing_hooks(&self) -> bool;
     fn requires_tcp_hooks(&self) -> bool;
     fn requires_udp_hooks(&self) -> bool;
@@ -507,10 +545,6 @@ pub trait NetworkHookConfig {
 
 #[cfg(windows)]
 impl NetworkHookConfig for NetworkConfig {
-    fn requires_incoming_hooks(&self) -> bool {
-        self.incoming.mode != ConfigIncomingMode::Off
-    }
-
     fn requires_outgoing_hooks(&self) -> bool {
         self.outgoing.tcp || self.outgoing.udp
     }
@@ -566,5 +600,25 @@ mod tests {
             message.contains("feature.fs.mapping") && message.contains("unclosed group"),
             "the message names the list and the reason: {message}"
         );
+    }
+
+    /// Trace-only mode runs the application without an intproxy. A shared session's listeners
+    /// subscribe through the intproxy even in incoming mode `off`, so unless trace-only mode
+    /// leaves them alone, every `listen` of the application fails.
+    #[test]
+    fn trace_only_mode_leaves_shared_session_listeners_alone() {
+        let mut config = default_config();
+        config.share = true;
+        config.feature.network.incoming.mode = ConfigIncomingMode::Steal;
+        modify_config_for_trace_only(&mut config);
+
+        // SAFETY: nextest runs each test in a process of its own, so no other thread reads the
+        // environment while this one sets it.
+        unsafe { std::env::set_var(MIRRORD_LAYER_INTPROXY_ADDR, "127.0.0.1:1") };
+        let setup = LayerSetup::new(config, DebuggerPorts::from_env(), true)
+            .expect("the trace-only setup builds");
+
+        assert!(setup.subscribes_listeners().not());
+        assert!(setup.socket_hooks_enabled().not());
     }
 }

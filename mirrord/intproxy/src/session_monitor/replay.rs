@@ -324,7 +324,8 @@ struct StoredRequest {
 
     captured_at: SystemTime,
 
-    is_steal: bool,
+    /// The mode of the port's subscription, as [`CapturedRequestSummary::mode`] reports it.
+    mode: &'static str,
 
     port: Port,
 
@@ -401,7 +402,7 @@ impl StoredRequest {
         CapturedRequestSummary {
             id: self.id,
             captured_at_ms: unix_millis(self.captured_at),
-            mode: if self.is_steal { "steal" } else { "mirror" }.to_owned(),
+            mode: self.mode.to_owned(),
             port: self.port,
             method: self.method.to_string(),
             path: redacted_path(&self.uri),
@@ -481,14 +482,15 @@ impl ReplayStore {
     /// Captures a request that is about to be sent to the local application.
     ///
     /// `body_is_complete` says whether the request already has every frame of its body.
-    /// Otherwise, the rest goes to [`CaptureHandle::body_arrived`].
+    /// Otherwise, the rest goes to [`CaptureHandle::body_arrived`]. `mode` is the mode of the
+    /// port's subscription that took the request, as the session monitor shows it.
     ///
     /// Returns [`None`] for a health probe of the kubelet, which the store doesn't capture.
     pub(crate) fn capture(
         &self,
         request: &HttpRequest<StreamingBody>,
         body_is_complete: bool,
-        is_steal: bool,
+        mode: &'static str,
         client_store: &ClientStore,
         transport: &IncomingTrafficTransportType,
     ) -> Option<CaptureHandle> {
@@ -535,7 +537,7 @@ impl ReplayStore {
         state.requests.push_back(StoredRequest {
             id,
             captured_at: SystemTime::now(),
-            is_steal,
+            mode,
             port: request.port,
             method: method.clone(),
             uri: uri.clone(),
@@ -942,7 +944,7 @@ mod tests {
         store.capture(
             request,
             body_is_complete,
-            true,
+            "steal",
             &ClientStore::new_with_timeout(Duration::from_secs(10), None),
             &IncomingTrafficTransportType::Tcp,
         )
