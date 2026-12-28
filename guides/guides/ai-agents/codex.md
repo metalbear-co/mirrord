@@ -155,7 +155,7 @@ The rule covers only the mirrord commands. The commands that Codex uses to test 
 network_access = true
 ```
 
-This setting gives network access to all commands in the sandbox, but keeps the limits on which files they can write. Without it, Codex asks for approval for each test request.
+This setting gives network access to all commands in the sandbox, but keeps the limits on which files they can write. Without it, the test requests fail with a connection error. In an interactive session, Codex may ask for approval to run each one outside the sandbox.
 
 Do not set `sandbox_mode = "danger-full-access"` for this. The rule lets mirrord through and keeps the sandbox for all other commands.
 
