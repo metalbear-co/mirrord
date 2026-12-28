@@ -33,7 +33,7 @@ BLOCK = f"""{ZONE} {{
 
 KUBE_SYSTEM = ["--namespace", "kube-system"]
 
-# How long the old CoreDNS pods may take to stop, and then the new ones to be ready, the same time
+# How long the new CoreDNS pods may take to be ready, and then the old ones to stop, the same time
 # that the runner gives the cluster's system pods to be ready.
 COREDNS_TIMEOUT = "120s"
 
@@ -43,30 +43,34 @@ def kubectl(*arguments):
         sys.exit(f"`kubectl {' '.join(arguments)}` failed.")
 
 
+def kubectl_output(*arguments):
+    result = subprocess.run(["kubectl", *arguments, *KUBE_SYSTEM], capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        sys.exit(f"`kubectl {' '.join(arguments)}` failed: {result.stderr}")
+    return result.stdout
+
+
 def main():
-    corefile = subprocess.run(
-        ["kubectl", "get", "configmap", "coredns", *KUBE_SYSTEM, "--output", "jsonpath={.data.Corefile}"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if corefile.returncode != 0:
-        sys.exit(f"Failed to read the CoreDNS ConfigMap: {corefile.stderr}")
-    if BLOCK not in corefile.stdout:
-        if ZONE in corefile.stdout:
+    corefile = kubectl_output("get", "configmap", "coredns", "--output", "jsonpath={.data.Corefile}")
+    if BLOCK not in corefile:
+        if ZONE in corefile:
             sys.exit(
                 f"The CoreDNS Corefile already mentions `{ZONE}`, but not as this block:\n{BLOCK}"
                 "Remove that block from the `coredns` ConfigMap in `kube-system`, or delete the cluster."
             )
-        patch = {"data": {"Corefile": BLOCK + corefile.stdout}}
+        patch = {"data": {"Corefile": BLOCK + corefile}}
         kubectl("patch", "configmap", "coredns", "--type", "merge", "--patch", json.dumps(patch))
+    old_pods = kubectl_output("get", "pods", "--selector", "k8s-app=kube-dns", "--output", "name").split()
+    if not old_pods:
+        sys.exit("Found no CoreDNS pods with the label `k8s-app=kube-dns` in `kube-system`.")
     # The running pods would see the change only once the kubelet syncs the ConfigMap into them and
     # CoreDNS's `reload` plugin checks it again, which can take a while. New pods read it when they
-    # start. `kubectl delete` returns once the old pods are gone, which `rollout restart` with
-    # `rollout status` doesn't wait for: a CoreDNS pod that is stopping answers for a few more
-    # seconds, without the block.
-    kubectl("delete", "pods", "--selector", "k8s-app=kube-dns", f"--timeout={COREDNS_TIMEOUT}")
+    # start.
+    kubectl("rollout", "restart", "deployment", "coredns")
     kubectl("rollout", "status", "deployment", "coredns", f"--timeout={COREDNS_TIMEOUT}")
+    # `rollout status` doesn't count pods that are stopping, and a CoreDNS pod that is stopping
+    # answers for a few more seconds. One that started before the patch may still resolve the zone.
+    kubectl("wait", "--for=delete", *old_pods, f"--timeout={COREDNS_TIMEOUT}")
 
 
 if __name__ == "__main__":
