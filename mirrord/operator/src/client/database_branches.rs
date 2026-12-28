@@ -36,7 +36,10 @@ use uuid::Uuid;
 use walkdir::WalkDir;
 
 use crate::{
-    client::error::{OperatorApiError, OperatorOperation},
+    client::{
+        error::{OperatorApiError, OperatorOperation},
+        keep_alive_while,
+    },
     crd::db_branching::{
         branch_database::{
             BranchDatabase, BranchDatabaseSpec, ClickhouseOptions, CockroachdbOptions,
@@ -133,11 +136,14 @@ pub async fn create_mysql_branches<P: Progress>(
         .collect::<Vec<_>>();
 
     subtask.info("waiting for readiness");
-    let results = tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed))
-        .await
-        .map_err(|_| OperatorApiError::OperationTimeout {
-            operation: OperatorOperation::MysqlBranching,
-        })?;
+    let results = keep_alive_while(
+        &subtask,
+        tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed)),
+    )
+    .await
+    .map_err(|_| OperatorApiError::OperationTimeout {
+        operation: OperatorOperation::MysqlBranching,
+    })?;
 
     // Check if any branch failed
     for result in results {
@@ -293,11 +299,14 @@ pub async fn create_pg_branches<P: Progress>(
         .collect::<Vec<_>>();
 
     subtask.info("waiting for readiness");
-    let results = tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed))
-        .await
-        .map_err(|_| OperatorApiError::OperationTimeout {
-            operation: OperatorOperation::PgBranching,
-        })?;
+    let results = keep_alive_while(
+        &subtask,
+        tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed)),
+    )
+    .await
+    .map_err(|_| OperatorApiError::OperationTimeout {
+        operation: OperatorOperation::PgBranching,
+    })?;
 
     // Check if any branch failed
     for result in results {
@@ -452,11 +461,14 @@ pub async fn create_mongodb_branches<P: Progress>(
         .collect::<Vec<_>>();
 
     subtask.info("waiting for readiness");
-    let results = tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed))
-        .await
-        .map_err(|_| OperatorApiError::OperationTimeout {
-            operation: OperatorOperation::MongodbBranching,
-        })?;
+    let results = keep_alive_while(
+        &subtask,
+        tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed)),
+    )
+    .await
+    .map_err(|_| OperatorApiError::OperationTimeout {
+        operation: OperatorOperation::MongodbBranching,
+    })?;
 
     // Check if any branch failed
     for result in results {
@@ -1443,6 +1455,7 @@ async fn wait_allowing_snapshot_builds<F: std::future::Future>(
     subtask: &mut impl Progress,
     wait: F,
 ) -> Result<F::Output, OperatorApiError> {
+    let wait = keep_alive_while(&*subtask, wait);
     tokio::pin!(wait);
     let mut deadline = tokio::time::Instant::now() + timeout;
     let mut told = false;
@@ -2259,7 +2272,8 @@ pub async fn ensure_branch_migrations<P: Progress>(
         }
     };
 
-    let Ok(applied) = tokio::time::timeout(timeout, applied).await else {
+    let Ok(applied) = keep_alive_while(&subtask, tokio::time::timeout(timeout, applied)).await
+    else {
         // The branch holding another session's set at the timeout means that session replaced
         // this one's, even when no run of that set has finished yet.
         let holds_other_set = match &own_set {

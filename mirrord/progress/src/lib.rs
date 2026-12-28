@@ -121,6 +121,14 @@ pub trait Progress: Sized + Send + Sync {
     /// You may use this to pass additional context to the IDE through the `value` object.
     fn ide(&self, _: serde_json::Value) {}
 
+    /// Tells the IDEs that this task still waits on something, so they don't give up on a session
+    /// that prints nothing for a while. Only `JsonProgress` prints it.
+    ///
+    /// Call it only from a wait that ends on its own, with a timeout or with a resource that the
+    /// operator fails: the IDEs take it as progress, so a wait that can hang forever would keep
+    /// them waiting forever too.
+    fn keep_alive(&self) {}
+
     /// When you want to print a message, cli only.
     fn print(&self, _: &str) {}
 

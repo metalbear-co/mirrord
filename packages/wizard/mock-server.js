@@ -15,7 +15,7 @@ const mockData = {
       http_filter: true,
       traffic_question: "Customize the header filter and ports?",
       traffic_default:
-        "Default: `baggage: .*mirrord-session={key}.*` header filter on every port your app listens on.",
+        "Default: `baggage: mirrord-session={key}` header filter on every port your app listens on.",
     },
     {
       id: "mirror",
@@ -28,7 +28,7 @@ const mockData = {
       http_filter: true,
       traffic_question: "Customize the header filter and ports?",
       traffic_default:
-        "Default: `baggage: .*mirrord-session={key}.*` header filter on every port your app listens on.",
+        "Default: `baggage: mirrord-session={key}` header filter on every port your app listens on.",
     },
     {
       id: "replace",

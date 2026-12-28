@@ -2,7 +2,6 @@
 title: PostgreSQL
 description: Spin up an isolated PostgreSQL branch of your remote database with mirrord
 tags:
-  - beta
   - team
   - enterprise
 ---
@@ -59,6 +58,7 @@ Copying large datasets can significantly increase branch creation time and stora
 ### Filtered Data Clone
 
 Developers can customize what gets copied per table. This allows copying only specific rows or subsets of data using SQL query filters.
+For tables outside the `public` schema, use a schema-qualified key in `copy.tables`, such as `schema_a.orders`.
 
 ```Json
 {
@@ -87,6 +87,17 @@ Filtering can also be combined with `"mode": "empty"`, in which case only the sp
 Note: Filtering is not compatible with `"mode": "all"`.
 If both are specified, mirrord ignores the `tables` configuration.
 
+From operator `3.248.0`, a filter is refused when it has:
+
+- a `--` or `/*` comment outside a string, such as `id = 1 -- old` or `a -/* b */ 1` (`a --1` reads as a comment too, so write `a - -1`),
+- a `$` outside a string, except in a dollar quote with no tag (`$$...$$`) or with a tag of letters, digits and `_` that starts with a letter or `_` (so `$1`, `$1$...$1$`, `$€$...$€$` and `$a€$...$a€$` are refused),
+- a `?` or `&>` operator with no space after it,
+- a backslash in a `b'...'`, `x'...'` or `n'...'` string.
+
+The branch then fails when it copies data, with a message that names the entry (``the filter of '<table>' in `copy.tables` ``) and says what to change. When `connection_settings` or the source sets `standard_conforming_strings` to `off`, a plain string with a backslash and a `U&'...'` string are refused too. Write the string as `E'...'`, which reads a backslash as an escape (a `U&'...'` string's `\XXXX` becomes `\uXXXX` there), or set `standard_conforming_strings` to `on` in `connection_settings`, which reads every backslash in a plain string as a plain character.
+
+From operator `3.248.0`, a filtered copy of a table that other tables inherit from with `INHERITS` (not a partitioned table) copies only that table's own rows. Add each child table to `copy.tables` to copy its rows too, and each child of a child as well. A branch that an earlier operator created keeps the children's rows in the parent until it is recreated.
+
 ## Custom Dump Arguments
 
 The `dump_args` field lets you override the default arguments passed to `pg_dump`, the tool mirrord uses to copy the source database. It is available in all three copy modes (`empty`, `schema`, and `all`).
@@ -105,6 +116,19 @@ When `dump_args` is set, it **replaces** the defaults entirely. If you want to k
 ```
 
 This keeps the PostgreSQL defaults and adds `--exclude-table=audit_logs` so `pg_dump` skips the `audit_logs` table.
+
+### Example - dump only one schema
+
+```json
+{
+  "copy": {
+    "mode": "schema",
+    "dump_args": ["--no-owner", "--no-acl", "--schema=orders"]
+  }
+}
+```
+
+Without `--schema`, `pg_dump` reads every schema in the database. When the connection user can read only its own schema, the branch fails with `permission denied for schema <name>`. `--schema=orders` limits the dump to the `orders` schema.
 
 #### Remove all default dump arguments
 
@@ -132,7 +156,7 @@ operator:
 
 `full` recreates roles with their real attributes (`LOGIN`, `CREATEDB`, connection limits) and `GRANT role TO role` memberships, and the copy keeps table ownership and grants. The branch then enforces the same permissions as the source: a table your role cannot read in the source stays unreadable in the branch. This is useful when your flows depend on role membership or you want branch testing to match production permission behavior. In `full` mode, mirrord's env overrides only redirect the connection address, so the app keeps using its own user and password (see the table below for how this interacts with `url`-style connections).
 
-The branch copy runs `pg_dump` as the declared connection user, so that user must be able to read everything the copy includes. If it lacks access to some tables (a common setup with per-schema roles), either grant it read access, or exclude those tables with `dump_args`/`tables` filters. Sequences count too: a `SERIAL` column's sequence follows its table's owner and needs its own `SELECT` grant.
+The branch copy runs `pg_dump` as the declared connection user, so that user must be able to read everything the copy includes. If it lacks access to some tables (a common setup with per-schema roles), either grant it read access, or exclude those tables with `dump_args`/`tables` filters. If it can read only its own schema, [limit the dump to that schema](#example-dump-only-one-schema). Sequences count too: a `SERIAL` column's sequence follows its table's owner and needs its own `SELECT` grant.
 
 ### The source user's password
 
@@ -203,6 +227,8 @@ Setting it through `connection_settings` makes the copy read past the policy:
 ```
 
 These settings only apply while mirrord reads from the source, they are never written into the branch itself.
+
+The schema dump and each filtered data copy run in a transaction on the source, so a source behind PgBouncer in `statement` pool mode can't be copied in `schema` or `all` mode. Connect through a `session` pool or to the server directly: `pg_dump` also runs `SET` statements before its transaction, which a `transaction` pool can send to another server connection.
 
 ## Several Databases in One Branch
 

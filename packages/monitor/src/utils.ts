@@ -68,6 +68,7 @@ export function previewPhaseTone(preview: OperatorPreviewSession): PreviewTone {
     case 'waiting':
       return 'pending'
     case 'idle':
+    case 'paused':
       return 'idle'
     case 'failed':
       return 'failed'
@@ -87,6 +88,7 @@ export function previewPhaseLabel(
     case 'initializing':
     case 'waiting':
     case 'failed':
+    case 'paused':
       return preview.phase
     case 'ready':
     case 'unknown':

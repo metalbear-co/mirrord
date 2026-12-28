@@ -208,6 +208,24 @@ pub struct HttpFilterConfig {
     pub ports: Option<VecOrSingle<u16>>,
 }
 
+/// The default `header_filter` of `mirrord up`, and with a leading `^` of `mirrord preview` when
+/// the operator is new enough to pause such a preview: selects the requests whose
+/// `baggage` header has the entry `mirrord-session=<key>`, among any other entries.
+///
+/// The entry has to match as a whole. Teams derive keys from pull request numbers and branch
+/// names, so one key often starts with another (`pr-1` and `pr-12`), and a session must not take
+/// the requests of the other one.
+///
+/// Has no `^` in front, because a `MirrordPolicy` header filter such as `^baggage: .+` is matched
+/// against the text of this pattern.
+pub fn session_key_header_filter(key: &str) -> String {
+    let key = fancy_regex::escape(key);
+    // The browser extension injects a header it generates from this pattern, taking the first
+    // alternative of every group. With `$` last it would send `mirrord-session=<key>,`. It cannot
+    // read `(?-i:...)`, so keys that differ only in case match each other.
+    format!(r"baggage: (?:.*,)?\s*mirrord-session={key}\s*(?:$|[,;])")
+}
+
 impl HttpFilterConfig {
     pub fn is_filter_set(&self) -> bool {
         self.header_filter.is_some()
@@ -771,4 +789,35 @@ pub enum HttpFilterParseError {
 
     #[error("error while compiling jq expression: {0}")]
     Jq(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    /// The filter must keep sessions apart whose keys contain each other, wherever the entry
+    /// stands in the `baggage` list. The agent matches a header as `<name>: <value>`, ignoring
+    /// case.
+    #[rstest]
+    #[case::only_entry("mirrord-session=v1.2", true)]
+    #[case::between_entries("team=a, mirrord-session=v1.2 , region=eu", true)]
+    #[case::with_a_property("team=a,mirrord-session=v1.2;hop=1", true)]
+    #[case::longer_key("mirrord-session=v1.2-x", false)]
+    #[case::longer_number("mirrord-session=v1.23", false)]
+    #[case::shorter_key("mirrord-session=v1", false)]
+    #[case::prefixed_key("mirrord-session=xv1.2", false)]
+    #[case::unescaped_dot("mirrord-session=v1x2", false)]
+    #[case::other_entry_name("x-mirrord-session=v1.2", false)]
+    #[case::inside_a_value("other=mirrord-session=v1.2", false)]
+    fn session_key_filter_matches_the_whole_entry(#[case] baggage: &str, #[case] matches: bool) {
+        let filter = session_key_header_filter("v1.2");
+        let regex = fancy_regex::Regex::new(&format!("(?i){filter}")).unwrap();
+
+        assert_eq!(
+            regex.is_match(&format!("baggage: {baggage}")).unwrap(),
+            matches
+        );
+    }
 }

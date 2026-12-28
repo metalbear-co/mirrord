@@ -78,4 +78,5 @@ allow-git = [
   "https://github.com/metalbear-co/null-terminated.rs",
   "https://github.com/metalbear-co/stork",
   "https://github.com/metalbear-co/dotnot",
+  "https://github.com/metalbear-co/frida-rust",
 ]

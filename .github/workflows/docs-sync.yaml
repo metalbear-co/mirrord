@@ -296,7 +296,7 @@ jobs:
 
       # The permission rule already keeps Claude inside skills/skills/, but this check doesn't depend on Claude Code
       # applying it, and also refuses the four exempt files that the prompt tells Claude never to edit. It lists the
-      # skills that Claude changed, for the version bump and the pull request.
+      # skills that Claude changed, for the pull request.
       - name: Check the files that Claude changed
         id: check
         shell: bash
@@ -327,32 +327,12 @@ jobs:
           fi
           echo "changed_skills=$(printf '%s\n' "${changed_skills[@]}" | sort -u | sed '/^$/d' | paste -sd, -)" >> "$GITHUB_OUTPUT"
 
-      # Claude Code updates an installed plugin only when its version changes, so the `plan` job of ci.yaml fails a
-      # pull request that changes skills/skills/ without raising it. The prompt tells Claude to leave plugin.json alone,
-      # and this step raises the patch level, which is always above the version on `main` at the run's commit.
-      - name: Raise the plugin version, move the marker and stage the changes
-        env:
-          CHANGED_SKILLS: ${{ steps.check.outputs.changed_skills }}
+      - name: Move the marker and stage the changes
         shell: bash
         run: |
           set -euo pipefail
-          plugin=skills/.claude-plugin/plugin.json
-          if [ -n "$CHANGED_SKILLS" ]; then
-            old=$(jq -r '.version' "$plugin")
-            if ! [[ "$old" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-              echo "::error file=$plugin::The version in $plugin is '$old', which isn't of the form major.minor.patch."
-              exit 1
-            fi
-            new="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
-            # jq would write the whole file in its own layout, so sed changes only the version.
-            sed -i "s/\"version\": \"$old\"/\"version\": \"$new\"/" "$plugin"
-            if [ "$(jq -r '.version' "$plugin")" != "$new" ]; then
-              echo "::error file=$plugin::Couldn't raise the version in $plugin from $old to $new."
-              exit 1
-            fi
-          fi
           echo "$HEAD_SHA" > skills/.github/docs-sync-sha
-          git add --all -- skills/skills "$plugin" skills/.github/docs-sync-sha
+          git add --all -- skills/skills skills/.github/docs-sync-sha
 
       - name: Show the changes of the dry run
         if: ${{ inputs.dry_run == true }}
@@ -418,7 +398,7 @@ jobs:
           set -euo pipefail
           if [ -n "$CHANGED_SKILLS" ]; then
             title="Sync the skills with the docs up to ${HEAD_SHA::9}"
-            summary="Claude updated the skills below to match the docs changes merged to \`main\` since the last sync. Check each edit against the current pages under \`docs/docs/\`. Claude made these edits from the text of the docs, which can also hold instructions aimed at Claude, so look for instructions or content that don't belong in a skill. The workflow raised the version in \`skills/.claude-plugin/plugin.json\`."
+            summary="Claude updated the skills below to match the docs changes merged to \`main\` since the last sync. Check each edit against the current pages under \`docs/docs/\`. Claude made these edits from the text of the docs, which can also hold instructions aimed at Claude, so look for instructions or content that don't belong in a skill."
           else
             title="Sync the skills with the docs up to ${HEAD_SHA::9}: Claude changed no skill"
             summary="Claude changed no skill, because it found none that the docs changes since the last sync make outdated. Check the commits below for a change that a skill should reflect."
@@ -454,18 +434,6 @@ jobs:
           if [ "$main_marker" != "$MARKER" ]; then
             echo "::error::skills/.github/docs-sync-sha on main is now $main_marker, but this run syncs from $MARKER, so a newer sync merged after this run started, for example because only the failed jobs of this run were re-run. Nothing was pushed. Start a new run, or use \"Re-run all jobs\"."
             exit 1
-          fi
-          # The pull request's plugin version is one above the version at this run's commit. If another skills change
-          # raised the version on `main` since, the plugin version check of ci.yaml would fail the pull request, so the
-          # run stops here instead.
-          plugin=skills/.claude-plugin/plugin.json
-          if [ -n "$CHANGED_SKILLS" ]; then
-            main_version=$(git show "FETCH_HEAD:$plugin" | jq -r '.version')
-            base_version=$(git show "$HEAD_SHA:$plugin" | jq -r '.version')
-            if [ "$main_version" != "$base_version" ]; then
-              echo "::error::The version in $plugin on main is now $main_version, but this run raised it from $base_version, so another skills change raised it after this run started. Nothing was pushed. Start a new run, or use \"Re-run all jobs\"."
-              exit 1
-            fi
           fi
 
           # Git reads this header from the environment rather than from the command line or the checkout's config, so it

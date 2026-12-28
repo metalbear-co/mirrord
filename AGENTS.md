@@ -161,8 +161,8 @@ schedule. What's only on `main` hasn't shipped and needs no compatibility; what'
   a config change updates those instead. GitBook's Documentation and Guides spaces sync `docs/` and `guides/` on
   `main`, so an edit reaches the site once GitBook imports its merge commit, even when the change it documents isn't
   released yet. A pull request into `main` from a branch of this repository gets a GitBook preview. `mirrord mcp`
-  embeds `docs/docs` when it's built, so an edit there reaches it only with the next release. `docs/AGENTS.md` says how
-  to check that GitBook imported a merge, and what to do when an import fails.
+  embeds `docs/docs` and `guides/guides` when it's built, so an edit there reaches it only with the next release.
+  `docs/AGENTS.md` says how to check that GitBook imported a merge, and what to do when an import fails.
 - `skills/` came from `metalbear-co/skills`, which keeps its earlier history. Users install the skills from that
   repository, so `publish-skills.yaml` copies `skills/` there on every merge to `main` that changes it, and the next
   copy replaces a change made in that repository directly. `mirrord mcp` embeds `skills/skills` when it's built
@@ -218,6 +218,21 @@ every log line, span field and error message, at every level.
 - Don't log whole requests, messages, bodies, header maps or environments with `?` or `%`, and don't format them into
   an error. `#[tracing::instrument]` records every argument it doesn't skip, so skip those arguments, or use `skip_all`
   and add fields by name.
+
+## Long Waits in a Session's Start
+
+The IDE plugins start a session with `mirrord ext`, read its JSON progress lines, and give up on a start that prints
+nothing for two minutes, the default of JetBrains' task timeout setting. A step that waits on the cluster, such as for a
+branch database, a target copy or the operator's answer to the connect, can stay silent for longer, so it must tell the
+IDEs that it still waits.
+
+- Wrap a new wait that can last longer than a few seconds in `keep_alive_while` (`mirrord/operator/src/client.rs`). A
+  loop that polls should instead call `Progress::keep_alive` every `KEEP_ALIVE_INTERVAL`. Call it on the task that
+  shows what the wait is for, because older plugins show that task's name as the progress text.
+- Only keep a wait alive when it ends on its own, with a timeout or with a resource that the operator marks as
+  failed. The IDEs take a keep-alive as progress, so a wait that can hang forever would keep them waiting forever.
+- `keep_alive_while` is private to `mirrord-operator`. A wait in another crate needs it moved to a crate that both
+  depend on, and that crate can't be `mirrord-progress`, because `mirrord-layer-win` depends on it without tokio.
 
 ## Stack Usage
 

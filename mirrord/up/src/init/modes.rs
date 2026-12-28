@@ -85,7 +85,7 @@ impl ServiceMode {
     /// without `ports`, so it applies to every port not in `ignore_ports`.
     pub fn traffic_default(self) -> &'static str {
         if self.uses_http_filter() {
-            "Default: `baggage: .*mirrord-session={key}.*` header filter on every port your app listens on."
+            "Default: `baggage: mirrord-session={key}` header filter on every port your app listens on."
         } else {
             "Default: all traffic on every port your app listens on, unfiltered."
         }

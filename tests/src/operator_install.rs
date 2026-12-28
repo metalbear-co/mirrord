@@ -6,7 +6,9 @@
 //! earlier test could have left in the cluster, and a test that fails removes what it created (see
 //! [`ResetOnFailure`]).
 //!
-//! The operator gets an API key that the MetalBear cloud rejects, so that no test starts a trial.
+//! The operator gets an API key that the MetalBear cloud would reject, so that no test starts a
+//! trial. The cluster's DNS has no `metalbear.com`, so the operator can't send that key to the
+//! cloud, where each rejection logs a warning in production (see [`assert_cloud_unreachable`]).
 //! Without a license, the operator still serves its status.
 #![cfg(test)]
 
@@ -20,8 +22,9 @@ use k8s_openapi::api::{
 };
 use kube::{
     Api, Client, Config, ResourceExt,
-    api::{DeleteParams, DynamicObject, ListParams, PostParams},
+    api::{DeleteParams, DynamicObject, ListParams, LogParams, PostParams},
     discovery::{Discovery, verbs},
+    runtime::watcher,
 };
 use mirrord_command::resolve_tokio_command;
 use mirrord_operator::crd::{MirrordOperatorCrd, OPERATOR_STATUS_NAME};
@@ -30,7 +33,14 @@ use reqwest::StatusCode;
 use rstest::rstest;
 use tempfile::TempDir;
 
-use crate::utils::client::{KubeClient, kube_client};
+use crate::utils::{
+    client::{KubeClient, kube_client},
+    get_test_resource_label_map,
+    images::PYTEST_IMAGE,
+    random_string,
+    resource_guard::ResourceGuard,
+    watch::Watcher,
+};
 
 const API_KEY: &str = "mirrord-e2e-tests-invalid-api-key";
 
@@ -55,6 +65,48 @@ const DENY_OPERATOR_PODS: &str = "mirrord-e2e-deny-operator-pods";
 
 /// The message of the admission policy when it denies a pod.
 const DENIED_MESSAGE: &str = "denied by the e2e tests";
+
+/// The hosts of the MetalBear cloud that the released operator has compiled in: its key exchange
+/// and license, and its telemetry.
+const CLOUD_HOSTS: [&str; 2] = ["app.metalbear.com", "analytics.metalbear.com"];
+
+/// Looks up each host after its first three arguments, which are [`LOOKUP_NO_SUCH_NAME`],
+/// [`LOOKUP_FAILED`] and [`LOOKUP_RESOLVED`], so the codes have one source. Exits with
+/// [`LOOKUP_NO_SUCH_NAME`] when the DNS answers that no host exists, and otherwise prints the first
+/// host that doesn't get that answer, then exits with [`LOOKUP_RESOLVED`] when it resolves or with
+/// [`LOOKUP_FAILED`] when its lookup fails another way, like a DNS server that doesn't answer. Any
+/// other code means the program itself failed, like Python raising another error or the container
+/// being killed.
+const CLOUD_LOOKUP: &str = r#"
+import socket, sys
+no_such_name, failed, resolved = map(int, sys.argv[1:4])
+for host in sys.argv[4:]:
+    try:
+        socket.getaddrinfo(host, 443)
+    except socket.gaierror as error:
+        if error.errno == socket.EAI_NONAME:
+            continue
+        print(f"{host}: {error}", file=sys.stderr)
+        sys.exit(failed)
+    print(host, file=sys.stderr)
+    sys.exit(resolved)
+sys.exit(no_such_name)
+"#;
+
+/// The exit codes of [`CLOUD_LOOKUP`]. None is 0, which a program that ends normally gives, 1,
+/// which Python gives on an uncaught exception, or 2, which Python gives on a command-line error,
+/// so only the lookups themselves can pass the check.
+const LOOKUP_NO_SUCH_NAME: i32 = 3;
+const LOOKUP_RESOLVED: i32 = 4;
+const LOOKUP_FAILED: i32 = 5;
+
+/// How long the pod of [`CLOUD_LOOKUP`] may take to finish, which covers pulling its image on a
+/// node that doesn't have it yet, and a resolver that waits for a DNS server that doesn't answer.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The container of the pod that runs [`CLOUD_LOOKUP`]. A sidecar injector can add others next to
+/// it, so the check reads only this one.
+const LOOKUP_CONTAINER: &str = "main";
 
 /// Lets the install that cannot succeed fail after it checks the operator one time.
 const SHORT_READY_TIMEOUT: &str = "0s";
@@ -220,8 +272,17 @@ impl Drop for ResetOnFailure {
 /// Resets the cluster for a new test.
 async fn start_test(kube_client: KubeClient) -> (Client, ResetOnFailure) {
     let client = kube_client.get_client();
-    assert_operators_from_tests(&client).await;
-    reset(&client).await;
+    if assert_operators_from_tests(&client).await {
+        // The check can panic before `ResetOnFailure` exists, so `reset` goes first: an operator
+        // that an earlier run left behind, and that may already call the cloud, is then gone.
+        reset(&client).await;
+        assert_cloud_unreachable(&kube_client).await;
+    } else {
+        // With no operator to remove, the check goes first, so a cluster that resolves the cloud
+        // loses none of its mirrord policies and profiles to `reset`.
+        assert_cloud_unreachable(&kube_client).await;
+        reset(&client).await;
+    }
 
     (client, ResetOnFailure(kube_client.get_config()))
 }
@@ -229,14 +290,16 @@ async fn start_test(kube_client: KubeClient) -> (Client, ResetOnFailure) {
 /// Panics, before anything is deleted, if the cluster has an operator that these tests did not
 /// install, since [`reset`] removes the operator with all mirrord policies and profiles of the
 /// cluster. Every operator that the tests install has [`API_KEY`], also after helm adopts it.
-async fn assert_operators_from_tests(client: &Client) {
+///
+/// Returns whether the cluster has an operator, which is then one that the tests installed.
+async fn assert_operators_from_tests(client: &Client) -> bool {
     let (label, value) = OPERATOR_LABEL;
     let deployments = Api::<Deployment>::all(client.clone())
         .list(&ListParams::default().labels(&format!("{label}={value}")))
         .await
         .unwrap();
 
-    for deployment in deployments {
+    for deployment in &deployments.items {
         let api_key = deployment
             .spec
             .iter()
@@ -254,6 +317,122 @@ async fn assert_operators_from_tests(client: &Client) {
             deployment.name_any(),
         );
     }
+
+    !deployments.items.is_empty()
+}
+
+/// Panics, before the test installs anything, unless a pod in the cluster gets "no such name" for
+/// each of [`CLOUD_HOSTS`].
+///
+/// The tests install the released operator, which exchanges its API key with the MetalBear cloud
+/// that it has compiled in. The cloud rejects the tests' key and logs a warning for it in
+/// production. The setup of `//tests:e2e_operator_install` blocks the cloud's zone in the
+/// cluster's DNS (`tests/scripts/block_metalbear_cloud.py`), but no setup runs with the cluster
+/// runtime `none`, so this checks the effect in every cluster.
+async fn assert_cloud_unreachable(kube_client: &KubeClient) {
+    let name = format!("mirrord-e2e-cloud-lookup-{}", random_string());
+    let hosts = CLOUD_HOSTS.join(", ");
+    let codes = [LOOKUP_NO_SUCH_NAME, LOOKUP_FAILED, LOOKUP_RESOLVED].map(|code| code.to_string());
+    let command = ["python3", "-c", CLOUD_LOOKUP]
+        .into_iter()
+        .chain(codes.iter().map(String::as_str))
+        .chain(CLOUD_HOSTS)
+        .collect::<Vec<_>>();
+    let pod = serde_json::from_value::<Pod>(serde_json::json!({
+        "metadata": {
+            "name": name,
+            "labels": get_test_resource_label_map(),
+            // Keeps Istio's sidecar off the pod, so its DNS proxy, where the mesh turns that on,
+            // can't answer the lookup instead of the cluster's DNS.
+            "annotations": { "sidecar.istio.io/inject": "false" },
+        },
+        "spec": {
+            "restartPolicy": "Never",
+            "containers": [{
+                "name": LOOKUP_CONTAINER,
+                "image": PYTEST_IMAGE,
+                "command": command,
+            }],
+        },
+    }))
+    .unwrap();
+    let pods = Api::<Pod>::default_namespaced(kube_client.get_client());
+    // Deletes the pod when this returns or panics, since `reset` doesn't.
+    let (_guard, _) = ResourceGuard::create(pods.clone(), &pod, true, kube_client.get_config())
+        .await
+        .unwrap();
+
+    let config = watcher::Config {
+        field_selector: Some(format!("metadata.name={name}")),
+        ..Default::default()
+    };
+    // Waits for the lookup container rather than for the pod to succeed, which a sidecar keeps
+    // from happening. A pod that fails, like one that the node rejects, ends the wait too.
+    let mut finished = Watcher::new(pods.clone(), config, |pods| {
+        pods.values().any(|pod| {
+            let phase = pod
+                .status
+                .as_ref()
+                .and_then(|status| status.phase.as_deref());
+            lookup_exit_code(pod).is_some() || phase == Some("Failed")
+        })
+    });
+    if tokio::time::timeout(LOOKUP_TIMEOUT, finished.run())
+        .await
+        .is_err()
+    {
+        let status = pods.get(&name).await.ok().and_then(|pod| pod.status);
+        panic!("pod {name}, which looks up {hosts}, did not finish in time: {status:?}");
+    }
+
+    let pod = pods.get(&name).await.unwrap();
+    let Some(exit_code) = lookup_exit_code(&pod) else {
+        panic!(
+            "Pod {name}, which looks up {hosts}, failed before the lookup ran: {:?}",
+            pod.status
+        );
+    };
+    if exit_code == LOOKUP_NO_SUCH_NAME {
+        return;
+    }
+    let log_params = LogParams {
+        container: Some(LOOKUP_CONTAINER.to_owned()),
+        ..Default::default()
+    };
+    let logs = pods.logs(&name, &log_params).await.unwrap_or_else(|error| {
+        format!("one of {hosts} (the pod's logs could not be read: {error})")
+    });
+    match exit_code {
+        LOOKUP_RESOLVED => panic!(
+            "The cluster resolves {}, so the operator that these tests install could send its \
+            rejected API key to the MetalBear cloud, which logs a warning for it in production. \
+            Run the tests with `bazel test //tests:e2e_operator_install` on kind or minikube, \
+            whose setup blocks the zone, or make this cluster's DNS answer that no name under \
+            `metalbear.com` exists.",
+            logs.trim()
+        ),
+        LOOKUP_FAILED => {
+            panic!("Pod {name} could not check {hosts}, the lookup failed: {logs}")
+        }
+        other => {
+            panic!("Pod {name} could not check {hosts}, its program failed ({other}): {logs}")
+        }
+    }
+}
+
+/// The exit code of [`LOOKUP_CONTAINER`] in `pod`, once it has finished.
+fn lookup_exit_code(pod: &Pod) -> Option<i32> {
+    pod.status
+        .as_ref()?
+        .container_statuses
+        .iter()
+        .flatten()
+        .find(|container| container.name == LOOKUP_CONTAINER)?
+        .state
+        .as_ref()?
+        .terminated
+        .as_ref()
+        .map(|terminated| terminated.exit_code)
 }
 
 /// Makes the cluster reject new operator pods, so that the operator can't become ready.

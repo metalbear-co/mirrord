@@ -25,9 +25,10 @@ pub fn regex_set_builder() -> RegexSetBuilder {
         r".\.plist$",
         r".\.nls$",
         r"venv\.cfg$",
-        // Python folder on Windows.
-        r"^(?i)^\/Users\/[^/]+\/AppData\/Local\/Programs\/Python",
-        r"^(?i)^\/windows\/system32",
+        r"^/Windows(/|$)",
+        r"^/Users(/|$)",
+        r"^/Temp(/|$)",
+        r"^/ProgramData(/|$)",
         r"^(?i)^\/Program Files",
     ]
     .into_iter()

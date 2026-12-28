@@ -2,7 +2,6 @@
 title: "Operator-Hosted Sessions-Manager"
 description: "Run sessions-manager inside the mirrord Operator, so developers can target workloads outside Kubernetes such as Amazon ECS tasks through your cluster's API server."
 tags:
-  - alpha
   - enterprise
 ---
 

@@ -132,6 +132,29 @@ pub use queue_split_progress::temporal_mirror_warning;
 
 const BAGGAGE_HEADER: &str = "baggage";
 
+/// How often a session's start that waits on the cluster calls [`Progress::keep_alive`]. The
+/// IDEs give up on a session that prints nothing for two minutes by default.
+pub(crate) const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(20);
+
+/// Awaits `future`, calling [`Progress::keep_alive`] on `progress` every
+/// [`KEEP_ALIVE_INTERVAL`] meanwhile, so an IDE doesn't give up on a wait that prints nothing,
+/// like a branch database that takes minutes to become ready.
+///
+/// Only for a `future` that ends on its own, see [`Progress::keep_alive`].
+pub(crate) async fn keep_alive_while<P: Progress, F: Future>(progress: &P, future: F) -> F::Output {
+    let mut ticks = tokio::time::interval_at(
+        tokio::time::Instant::now() + KEEP_ALIVE_INTERVAL,
+        KEEP_ALIVE_INTERVAL,
+    );
+    tokio::pin!(future);
+    loop {
+        tokio::select! {
+            output = &mut future => return output,
+            _ = ticks.tick() => progress.keep_alive(),
+        }
+    }
+}
+
 /// Builds a client from `config` with the layers mirrord's operator clients carry: a request
 /// buffer, retries per `retry`, and, when `through_login`, the [`LoginRoutesLayer`] that
 /// sends branch database requests to the operator's route for them. [`OperatorApi`]'s clients,
@@ -2541,6 +2564,22 @@ fn disable_unsupported_auto_splits(
 }
 
 impl OperatorApi<PreparedClientCert> {
+    /// Requires `feature` like [`MirrordOperatorSpec::require_feature`], and reports a refusal by
+    /// the operator's license to the operator, which never sees the request that stops here.
+    pub async fn require_feature_or_report(
+        &self,
+        feature: NewOperatorFeature,
+    ) -> Result<(), OperatorApiError> {
+        let result = self.operator.spec.require_feature(feature);
+        if matches!(
+            result,
+            Err(OperatorApiError::LocalFeatureNotLicensed { .. })
+        ) {
+            self.cli_gated_feature(feature).await;
+        }
+        result
+    }
+
     /// Requests stopped by discovery checks never reach the operator's refusal telemetry.
     /// Reporting fills that gap without delaying the paid diagnosis indefinitely or authorizing
     /// a resource action.
@@ -2787,6 +2826,10 @@ impl OperatorApi<PreparedClientCert> {
                 layer_config.key.as_str(),
             );
             params.startup_retry = self.connect_startup_retry(layer_config);
+            params.multi_cluster = self.operator.spec.multi_cluster_param(
+                layer_config.multi_cluster,
+                layer_config.target.path.as_ref(),
+            );
             let connect_url = Self::target_connect_url(use_proxy_api, &target, &params);
 
             let session = self.make_operator_session(
@@ -2984,14 +3027,17 @@ impl OperatorApi<PreparedClientCert> {
         // where the target is resolved and the session is created
 
         if layer_config.feature.kafka_branch {
-            let reason = if self.through_login() {
-                "Kafka branching is not available while logged in to the operator; run `mirrord \
-                 logout` and use a kubeconfig for this session"
-            } else {
-                "Kafka branching is not available in multi-cluster sessions; set `multi_cluster` \
-                 to false to run the session on the primary cluster"
-            };
-            return Err(OperatorApiError::UnsupportedTargetConfig(reason.to_owned()));
+            if self.through_login() {
+                return Err(OperatorApiError::UnsupportedTargetConfig(
+                    "Kafka branching is not available while logged in to the operator; run \
+                     `mirrord logout` and use a kubeconfig for this session"
+                        .to_owned(),
+                ));
+            }
+            // The primary hands the branch to the Default cluster and checks that cluster's
+            // operator itself, so only the primary's support is checked here.
+            self.require_feature_or_report(NewOperatorFeature::MultiClusterKafkaBranching)
+                .await?;
         }
 
         // Owned: branch preparation below edits the config while the target is still needed.
@@ -3027,6 +3073,28 @@ impl OperatorApi<PreparedClientCert> {
         );
 
         let do_copy_target = self.should_copy_target_mc(layer_config, auto_queue_splitting)?;
+        // Refused before any branch or copy exists, so nothing is left behind.
+        if do_copy_target && layer_config.feature.kafka_branch {
+            let cause = if layer_config
+                .target
+                .path
+                .as_ref()
+                .is_some_and(Target::requires_copy)
+            {
+                "a Job or CronJob target always runs in a copy; run the session without \
+                 `feature.kafka_branch`"
+            } else if layer_config.feature.copy_target.enabled {
+                "it sets `copy_target`, as `mirrord up` does for a `replace` service; turn off \
+                 `copy_target`, or run the session without `feature.kafka_branch`"
+            } else {
+                "this primary runs its queue splits only on a copy; drop the queue split, or run \
+                 the session without `feature.kafka_branch`"
+            };
+            return Err(OperatorApiError::UnsupportedTargetConfig(format!(
+                "Kafka branching is not available in multi-cluster sessions that copy the target, \
+                 and this one copies it: {cause}"
+            )));
+        }
 
         let use_proxy_api = self
             .operator
@@ -3120,6 +3188,10 @@ impl OperatorApi<PreparedClientCert> {
                 layer_config.key.as_str(),
             );
             params.startup_retry = self.connect_startup_retry(layer_config);
+            params.multi_cluster = self
+                .operator
+                .spec
+                .multi_cluster_param(layer_config.multi_cluster, Some(&target));
 
             let namespace = namespace
                 .as_deref()
@@ -3625,6 +3697,7 @@ impl OperatorApi<PreparedClientCert> {
             queue_filters: Default::default(),
             queue_modes: Default::default(),
             kafka_branch: false,
+            kafka_branch_elsewhere: false,
             branch_name,
             pg_branch_names: branch_db_names.pg,
             mysql_branch_names: branch_db_names.mysql,
@@ -3829,6 +3902,7 @@ impl OperatorApi<PreparedClientCert> {
             .ok_or_else(|| KubeApiError::invalid_state(&copied, "no name"))?;
         let api = Api::<CopyTargetCrd>::namespaced(self.client.clone(), namespace);
         let mut wait_subtask: Option<P> = None;
+        let mut last_keep_alive = tokio::time::Instant::now();
         let mut split_progress = copied
             .spec
             .split_queues
@@ -3843,11 +3917,20 @@ impl OperatorApi<PreparedClientCert> {
         loop {
             let phase = copied.status.as_ref().and_then(|status| status.phase());
             match phase {
-                Some(CopyTargetPhase::InProgress) => {
-                    if wait_subtask.is_none() {
+                Some(CopyTargetPhase::InProgress) => match &wait_subtask {
+                    None => {
                         wait_subtask.replace(progress.subtask("waiting for the copy to be ready"));
                     }
-                }
+                    Some(subtask) if last_keep_alive.elapsed() >= KEEP_ALIVE_INTERVAL => {
+                        split_progress
+                            .as_ref()
+                            .and_then(QueueSplitProgress::waiting_task)
+                            .unwrap_or(subtask)
+                            .keep_alive();
+                        last_keep_alive = tokio::time::Instant::now();
+                    }
+                    Some(_) => {}
+                },
                 Some(CopyTargetPhase::Ready) | None => {
                     if let Some(split_progress) = split_progress {
                         split_progress.finish().await;
@@ -3959,7 +4042,8 @@ impl OperatorApi<PreparedClientCert> {
     }
 
     /// [`OperatorApi::connect_to_session`], reporting what the session's queue split waits on
-    /// while the operator starts it.
+    /// while the operator starts it. The operator answers the connect only once it has started
+    /// the session, which can take minutes when it restarts the target or splits its queues.
     async fn connect_reporting_split<P: Progress>(
         &self,
         session: &OperatorSession,
@@ -3967,7 +4051,7 @@ impl OperatorApi<PreparedClientCert> {
         progress: &P,
     ) -> OperatorApiResult<OperatorConnection> {
         if layer_config.feature.split_queues.is_set().not() {
-            return self.connect_to_session(session).await;
+            return keep_alive_while(progress, self.connect_to_session(session)).await;
         }
 
         let namespace = layer_config
@@ -4641,6 +4725,7 @@ mod test {
             startup_retry: None,
             queue_modes: Default::default(),
             kafka_branch: false,
+            kafka_branch_elsewhere: false,
         };
 
         let produced = OperatorApi::target_connect_url(use_proxy, &target, &params);
@@ -4789,6 +4874,7 @@ mod test {
             startup_retry: None,
             queue_modes: Default::default(),
             kafka_branch: false,
+            kafka_branch_elsewhere: false,
         };
         let produced =
             OperatorApi::target_connect_url_from_config(use_proxy, &target, namespace, &params);

@@ -2,7 +2,6 @@
 title: ClickHouse
 description: Spin up an isolated ClickHouse branch of your remote database with mirrord
 tags:
-  - alpha
   - team
   - enterprise
 ---

@@ -1,7 +1,6 @@
 ---
 title: "Replaying Requests"
 tags:
-  - alpha
   - oss
   - team
   - enterprise

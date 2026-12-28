@@ -22,7 +22,7 @@ use mirrord_config::{
         env::{EnvConfig, EnvFileConfig},
         network::incoming::{
             IncomingMode,
-            http_filter::{HttpFilterConfig, HttpFilterFileConfig},
+            http_filter::{HttpFilterConfig, HttpFilterFileConfig, session_key_header_filter},
         },
         preview::{PreviewAutoscaleConfig, PreviewFileConfig},
         split_queues::{QueueKind, QueueMode, SplitQueuesConfig},
@@ -59,9 +59,8 @@ use crate::{UpError, kube_context::UpKubeContext};
 pub enum ServiceMode {
     /// Incoming traffic is split between the local and the original service using HTTP filtering.
     ///
-    /// Uses the service's `http_filter` if set. Otherwise, requests with a header matching the
-    /// regex `baggage: .*mirrord-session={key}.*` go to the local service, where `{key}` is the
-    /// session key.
+    /// Uses the service's `http_filter` if set. Otherwise, requests whose `baggage` header has
+    /// the entry `mirrord-session={key}` go to the local service, where `{key}` is the session key.
     #[default]
     Split,
 
@@ -76,8 +75,8 @@ pub enum ServiceMode {
     /// Incoming traffic is mirrored to the local service, leaving traffic to the original service
     /// unaltered.
     ///
-    /// Uses the service's `http_filter` if set. Otherwise, requests with a header matching the
-    /// regex `baggage: .*mirrord-session={key}.*` are mirrored, where `{key}` is the session key.
+    /// Uses the service's `http_filter` if set. Otherwise, requests whose `baggage` header has
+    /// the entry `mirrord-session={key}` are mirrored, where `{key}` is the session key.
     // The fallback filter is built in `ServiceConfig::assemble`.
     Mirror,
 }
@@ -743,8 +742,8 @@ pub struct ServiceConfig {
     /// HTTP filter that selects which requests reach the local service in `split` and `mirror`
     /// modes.
     ///
-    /// When not set, requests with a header matching the regex
-    /// `baggage: .*mirrord-session={key}.*` are selected, where `{key}` is the session key.
+    /// When not set, requests whose `baggage` header has the entry `mirrord-session={key}` are
+    /// selected, where `{key}` is the session key.
     /// Ignored in `replace` mode. For example:
     ///
     /// ```yaml
@@ -1109,9 +1108,8 @@ impl ServiceConfig {
         let autoscale_origin = self.autoscale_origin(base.feature.preview.autoscale);
         let mut cfg = self.unpatched_config(base, mode, &key, kube_context.clone());
 
-        // `PreviewIncomingConfig` falls back to the anchored `^baggage: ...$` filter only when
-        // none is set, and share ingress only serves sessions with exactly that filter, so up's
-        // own default must not get in the way.
+        // A preview gets its default filter when it starts, since that depends on the operator,
+        // and only when none is set here, so up's own default must not get in the way.
         if preview && self.http_filter.is_filter_set().not() {
             cfg.feature.network.incoming.http_filter = HttpFilterConfig::default();
         }
@@ -1358,10 +1356,7 @@ impl ServiceConfig {
                     self.http_filter.clone()
                 } else {
                     HttpFilterConfig {
-                        header_filter: Some(format!(
-                            "baggage: .*mirrord-session={}.*",
-                            key.as_str()
-                        )),
+                        header_filter: Some(session_key_header_filter(key.as_str())),
                         ..Default::default()
                     }
                 };
@@ -3345,7 +3340,7 @@ mod tests {
                 .http_filter
                 .header_filter
                 .as_deref(),
-            Some("baggage: .*mirrord-session=key.*")
+            Some(r"baggage: (?:.*,)?\s*mirrord-session=key\s*(?:$|[,;])")
         );
         assert!(
             config

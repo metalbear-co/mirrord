@@ -136,7 +136,7 @@ Earlier chart versions named these `sessionTtlSecs` and `remoteSessionTimeoutSec
 still work, so an existing values file needs no changes.
 
 Change `multiCluster.sessionSetupDeadlineSeconds` and `sessionSetupDeadlineSeconds` together. The primary creates
-a session on every cluster before a client connects to any of them, so multi-cluster sessions
+a session on every cluster that has the target before a client connects to any of them, so multi-cluster sessions
 spend longer starting up than single-cluster ones. Closing the session on the primary also closes
 it on every other cluster.
 

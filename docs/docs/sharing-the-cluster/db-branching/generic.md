@@ -2,7 +2,6 @@
 title: Generic
 description: Branch any stateful service with mirrord by supplying your own container image
 tags:
-  - alpha
   - team
   - enterprise
 ---

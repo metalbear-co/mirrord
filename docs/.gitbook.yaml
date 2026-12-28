@@ -52,7 +52,6 @@ redirects:
   coming-soon/preview-env/preview-env: use-cases/preview-environments.md
   coming-soon/preview-env: use-cases/preview-environments.md
   using-mirrord/preview-environments: use-cases/preview-environments.md
-  using-mirrord/preview-environments-in-ci: use-cases/preview-environments-in-ci.md
 
   # Installing mirrord section removed: install pages under Quick Start, IDE pages in IDE Extensions, the rest in Reference
   installing-mirrord: getting-started/install-mirrord.md

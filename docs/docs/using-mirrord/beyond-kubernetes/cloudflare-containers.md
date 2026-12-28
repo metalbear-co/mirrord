@@ -2,7 +2,6 @@
 title: "Cloudflare Containers"
 description: "Add the mirrord remote bootstrap to a Cloudflare Container and connect it to the MetalBear Cloud sessions-manager, so developers can target it with mirrord."
 tags:
-  - alpha
   - team
 ---
 
