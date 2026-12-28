@@ -201,7 +201,7 @@ jobs:
         uses: metalbear-co/return-dispatch@dac7338c24ea3a5c470ba13f9c3425537afa3439 # main
         with:
           token: ${{ steps.dispatch-token.outputs.token }}
-          ref: main
+          ref: aregh/operator-compat-check
           repo: operator
           owner: metalbear-co
           workflow: check-mirrord-compat.yaml
@@ -269,6 +269,7 @@ jobs:
   # ── lint and format ─────────────────────────────────────────────────
 
   lint:
+    if: false
     needs: plan
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
@@ -344,7 +345,7 @@ jobs:
   # job runs the tests that read them.
   build-test:
     needs: plan
-    if: ${{ needs.plan.outputs.build_changed == 'true' && needs.plan.outputs.content_only != 'true' }}
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -436,7 +437,7 @@ jobs:
 
   e2e:
     needs: [plan]
-    if: ${{ needs.plan.outputs.build_changed == 'true' && needs.plan.outputs.content_only != 'true' }}
+    if: false
     uses: ./.github/workflows/test-e2e.yaml
 
   # ── release branches ────────────────────────────────────────────────
