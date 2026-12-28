@@ -352,6 +352,8 @@ Rules match the name of the source a branch copies from, using `*` and `?` wildc
 
 When a name rule applies to a branch, the branch is also blocked if its source name cannot be read, or if it sets `copy.dump_args`, which can copy more databases than the source.
 
+An S3 access point is another way to reach a bucket, and its alias or ARN does not show which bucket that is. From operator `3.251.0`, when a `bucket` rule applies to an `s3` branch whose source is an access point, the branch is blocked, whichever bucket the rule names. Use the bucket's own name as the source instead.
+
 A user whose branch is blocked sees:
 
 ```
