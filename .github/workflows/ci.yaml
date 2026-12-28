@@ -147,8 +147,8 @@ jobs:
 
   # ── checks (no build) ───────────────────────────────────────────────
 
-  # A change to the public API of a crate the operator uses blocks the next bump of the mirrord
-  # dependencies in the operator, until someone adapts the operator to it. This compiles the operator
+  # A change to the public API of a crate the operator uses blocks the next bump of the mirrord pin in
+  # the operator, until someone adapts the operator to it. This moves the pin and compiles the operator
   # with the crates of this PR merged into `main`, the commit the other jobs build, so a PR that
   # doesn't contain a change that already merged isn't judged without it. It runs through
   # `check-mirrord-compat.yaml` in the operator repo, whose logs are private, since compiler errors
@@ -258,7 +258,8 @@ jobs:
           echo "::error::The operator check failed: $RUN_URL." \
             "If the operator doesn't compile with this PR merged into main, push an operator branch" \
             "named like this PR's branch that fixes it, and re-run the failed jobs." \
-            "If operator main is already broken by an earlier mirrord PR, add the skip-operator-check label instead."
+            "If operator main is already broken by an earlier mirrord PR, add the skip-operator-check label" \
+            "and re-run the failed jobs instead."
 
   install_script:
     needs: [plan]

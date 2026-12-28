@@ -152,10 +152,6 @@ schedule. What's only on `main` hasn't shipped and needs no compatibility; what'
   (`required_branching_feature`).
 - An older CLI must keep working against a newer operator, so new behavior is opt-in and no client has to change. The
   rules this puts on the shared CRD types are in `mirrord/operator/AGENTS.md`.
-- The operator uses the mirrord crates as a library, pinned to a mirrord commit. A pull request that breaks its build
-  once merged into `main` fails `operator_compat_check` in `ci.yaml` until the operator has a branch with the same name
-  that fixes it. Merge the pull request first, then that branch, with its mirrord dependencies bumped to the merge
-  commit.
 
 ## Related Repositories
 
@@ -175,6 +171,15 @@ schedule. What's only on `main` hasn't shipped and needs no compatibility; what'
   with the prompt in `skills/.github/docs-sync-prompt.md`, and opens a pull request with the result.
 - `metalbear-co/mirrord-vscode` and `metalbear-co/mirrord-intellij` drive the CLI; `ci.yaml` runs their end-to-end
   tests on release branches.
+- `metalbear-co/operator` (private) links the mirrord crates and uses mirrord's Bazel module, both pinned to one mirrord
+  commit. `operator_compat_check` in `ci.yaml` moves that pin to the pull request merged into `main`, and fails when the
+  operator doesn't build with it. Deprecating an API that the operator uses fails it too, because warnings fail the
+  operator's build, and so does a change in `MODULE.bazel` that the operator's has to repeat.
+  - If your pull request breaks the operator, push an operator branch with the same name that fixes it, and re-run the
+    failed jobs. Merge the pull request first, then that branch, with its mirrord pin moved to the merge commit.
+  - Until that branch merges, the check fails on other pull requests too. If yours didn't cause the failure, don't push
+    an operator branch: add the `skip-operator-check` label and re-run the failed jobs, because adding a label doesn't
+    start CI.
 - `metalbear-co/test-images` builds the app images the end-to-end tests deploy.
 
 ## Generated Files
