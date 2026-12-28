@@ -181,7 +181,7 @@ From operator `3.249.0`, `operator.multiCluster.dbBranches.location` in the Prim
 
 With `target-cluster`, turn on the branching value of the database's engine, such as `operator.pgBranching`, in the chart of the Primary, of the Default cluster and of every cluster that can build branches. The cluster that builds a branch must be able to reach the source database. When a branch's connection values are written literally in the config, the target's namespace must exist on the Default cluster too, which receives those values first.
 
-A session reads and writes its branch from the cluster that built it, so that cluster must have the session's target too. The Primary refuses a session whose target doesn't run there, and one whose branches are on different clusters. A preview doesn't have this limit, see [Previews With a Branch on Another Cluster](#previews-with-a-branch-on-another-cluster). A branch stays on its cluster after the value changes.
+A session reads and writes its branch from the cluster that built it, so that cluster must have the session's target too. The Primary refuses a session whose target doesn't run there, and one whose branches are on different clusters. A preview with a target doesn't have this limit, see [Previews With a Branch on Another Cluster](#previews-with-a-branch-on-another-cluster). A branch stays on its cluster after the value changes.
 
 With `default-cluster`, from operator `3.251.0`, a new branch whose target runs only on other clusters fails at once, and the error says what to change. Set `target-cluster`, or deploy the target to the Default cluster too. A preview can also share the branch of a service that runs on the Default cluster: start that service first, with the same branch `id`. The failed branch keeps the `id` for a minute: wait that long, or delete it with the command in the error.
 
@@ -345,7 +345,8 @@ The Primary carries the preview's connections to the branch, so the clusters nee
 * Both targets have to be in namespaces of the same name, and both configs need the same branch `type`, `id` and, for PostgreSQL, `additional_databases`. Otherwise each service gets a branch of its own.
 * With [`dbBranches.location`](#where-branches-are-built) set to `default-cluster`, the service that runs on the Default cluster has to create the branch. Start it first, and don't start both with one `mirrord preview up`.
 * With `target-cluster`, two previews can start in any order. A local session has to start before the previews, because it can only use a branch on its own target's cluster.
-* A preview can use several branches that are on different clusters. A preview without a target can only use branches on the Default cluster, where the branches it creates are built.
+* A preview can use several branches that are on different clusters.
+* A preview without a target, which runs no pods and just keeps its branches up, can use only branches on the Default cluster, where the ones it creates are built. With a branch on another cluster, it fails.
 * The branch stays up while such a preview uses it. After the preview ends, the branch expires after its own time-to-live, unless something else uses it.
 * While the Primary is down, the preview can't reach the branch, and reconnects once it is back. If the Primary stays down for longer than about 7 minutes, the branch can expire and its data is gone. A branch with a time-to-live over 15 minutes lasts at least half of it.
 * [Policies](../sharing-the-cluster/policies.md#db-branching-policy) of the cluster that builds the branch apply when it is created. Policies of the preview's cluster apply when the preview starts. With `replicas`, that is the cluster in the `operator.metalbear.co/preview-home-cluster` annotation.
