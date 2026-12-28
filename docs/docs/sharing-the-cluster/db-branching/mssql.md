@@ -90,7 +90,7 @@ From operator `3.249.2`, filtering can also be combined with `"mode": "empty"`, 
 - A key that matches no table the source user can see fails the branch, with the message `` `copy.tables` entries that match no table on the source ``. Keys name tables of the `dbo` schema, without the schema in front. Tables of another schema can't be listed.
 - The source user needs the same access as in `schema` mode, also to the tables you don't list.
 - The branch gets no views, no foreign keys that reference a table you didn't list, and no function or procedure created `WITH SCHEMABINDING` that uses a view or such a table.
-- A listed system-versioned table brings its history table, without rows.
+- A listed [system-versioned table](#system-versioned-tables) brings its history table, without rows unless you list that one too.
 - If a security policy, constraint or computed column of a listed table uses a function that reads another table, list that table too. Otherwise the branch fails to start, or, if the function isn't schema-bound, queries on the listed table fail. If the function uses a view or a table outside `dbo`, use `schema` mode.
 - Other procedures, and the triggers on listed tables, are copied unchanged. If a trigger uses another table, list that table too, or your application's writes fail. If it uses a view, use `schema` mode.
 - If your application or its migrations create the listed tables, remove `tables` to keep starting from an empty database.
@@ -101,3 +101,12 @@ If both are specified, mirrord ignores the `tables` configuration.
 {% hint style="info" %}
 The `dump_args` field is not supported for MSSQL. MSSQL branches use their own internal dump mechanism, so only MySQL, MariaDB, and PostgreSQL branches accept custom dump arguments.
 {% endhint %}
+
+## System-versioned tables
+
+From operator `3.250.1`, a branch copies the rows of system-versioned (temporal) tables with the period times they have on the source. With an earlier operator, a branch that copies the rows of a history table fails to start, and the current rows get the time of the copy.
+
+- Mode `all` copies the current rows and the history. With listed tables, a history table's old rows are copied only when you list it too, by its own name. A filter on the current table doesn't apply to it.
+- The history table must be in the `dbo` schema. If it is in another schema, use `schema` or `empty` mode and list only the current table.
+- If a view or function created `WITH SCHEMABINDING` reads the table, SQL Server can refuse the source's times, and the current rows get the time of the copy. If it reads the history, for example with `FOR SYSTEM_TIME`, the history table is empty too. The branch starts either way, and its setup log has SQL Server's reason.
+- The current table and its history are read one after the other. A row that changes in between can be in both, or its last version can be missing.
