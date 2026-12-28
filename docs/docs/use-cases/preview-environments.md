@@ -86,12 +86,13 @@ Example output:
     * key: <key>
     * namespace: <namespace>
     * session: <target>-<key>-<id>
-    * preview URL: https://<slug>.<shareDomain>
+    * preview URL: https://<service>--<key>-<random>.<shareDomain>
+    * global URL: https://<key>-<random>.<shareDomain>
 ```
 
 * If `-k` is omitted, mirrord generates a new key and prints it in the output.
 * The image must be pullable from inside the cluster. The preview pod is a copy of the target's pod spec with the image swapped, so it pulls with the same credentials as the target — use a registry and repository the target already pulls from, otherwise the preview fails with `ErrImagePull`.
-* The `preview URL` line only appears when [sharing via a link](#sharing-a-preview-via-a-link) is configured.
+* The `preview URL` line (and `global URL` when the session holds the key's global link) only appears when [sharing via a link](#sharing-a-preview-via-a-link) is configured.
 
 ***
 
@@ -267,9 +268,7 @@ Running `mirrord preview up` again with the same key replaces each previewed ser
 
 ### Sharing Previews via a Link
 
-As with `mirrord preview start`, each service gets its own preview URL when [sharing via a link](#sharing-a-preview-via-a-link) is set up.
-
-The one limitation is [stable share hosts](#stable-share-hosts): leave `operator.shareIngress.stableSlugs` off, the default. A stable slug comes from the key alone, so all services under one key get the same slug, and every service's preview except the first one fails.
+As with `mirrord preview start`, each service gets its own per-service preview URL (`<service>--<key>-<random>.<shareDomain>`, or `<service>--<key>.<shareDomain>` with [stable share hosts](#stable-share-hosts), where `<service>` is the target workload's sanitized `metadata.name`) when [sharing via a link](#sharing-a-preview-via-a-link) is set up. This works with `operator.shareIngress.stableSlugs` enabled as well, because each workload name produces a distinct host. Whichever service starts first under the key also receives the key's global URL (`<key>-<random>.<shareDomain>` or `<key>.<shareDomain>`), printed as `global URL`.
 
 ### Stopping
 
@@ -285,9 +284,11 @@ When `mirrord-up.yaml` (or the file passed with `-f`) exists, `mirrord preview d
 
 By default, opening a Preview Environment as a recipient requires the mirrord browser extension, which injects the `baggage: mirrord-session=<key>` header the operator routes on. That works for developers, but it's a non-starter for sharing a preview with a non-technical stakeholder.
 
-`mirrord-share-ingress` moves that header injection off the client and onto a server-side component, so a plain HTTPS link works on its own with nothing to install on the recipient's side. Each shareable preview is reachable at its own host, `<slug>.<shareDomain>`, printed by `mirrord preview start` as the `preview URL`.
+`mirrord-share-ingress` moves that header injection off the client and onto a server-side component, so a plain HTTPS link works on its own with nothing to install on the recipient's side. Each shareable preview is reachable at its own per-service host, `<service>--<key>-<random>.<shareDomain>` (where `<service>` is the target workload's sanitized `metadata.name`), printed by `mirrord preview start` as the `preview URL`.
 
-The `slug` mirrors the preview's key with a random suffix (for example `pr-myrepo-a1b2c3`), so the link is recognizable but unguessable; [stable share hosts](#stable-share-hosts) drop the suffix. Running `mirrord preview start` again with the same key and target (for example on every push to a PR) replaces the session but keeps its host, so a link already posted keeps working with the new image. Once the session is gone, after `mirrord preview stop` or an expired TTL, the next start gets a new suffix. When the session's TTL expires the host stops resolving, and the link falls through to a "preview not found" page. By default that page redirects to your app domain after a few seconds; with `shareIngress.notFound.redirect: false` it is a plain 404 (see [Setup](#setup)).
+The service and key make the link recognizable and the random suffix makes it unguessable; [stable share hosts](#stable-share-hosts) drop the suffix to mint `<service>--<key>.<shareDomain>`. The first shareable preview started under a key also receives the key-level global link (`<key>-<random>.<shareDomain>` with the same random suffix, or `<key>.<shareDomain>` with `stableSlugs: true`), printed as `global URL`, for its lifetime. When starting several services concurrently with `mirrord preview up`, whichever service starts first holds that global link; if it stops or expires while other sessions under the key remain live, existing siblings (even when replaced) do not take it over, and the next brand-new session started under the key without a carried host claims the global link.
+
+Running `mirrord preview start` (or `mirrord preview up`) again with the same key and target (for example on every push to a PR) replaces the session while keeping its host(s), so a link already posted keeps working with the new image. Once the session is gone, after `mirrord preview stop` or an expired TTL, the next start gets a new suffix. When the session's TTL expires the host stops resolving, and the link falls through to a "preview not found" page. By default that page redirects to your app domain after a few seconds; with `shareIngress.notFound.redirect: false` it is a plain 404 (see [Setup](#setup)).
 
 Keeping a random-suffix host across a replacement requires mirrord `3.274.0` or later and mirrord operator `3.221.0` or later; with an older operator or CLI every start gets a new suffix unless `operator.shareIngress.stableSlugs` is enabled.
 
@@ -377,7 +378,7 @@ Share-ingress replaces the `Host` header with the in-cluster Service address, so
 
 ### Stable share hosts
 
-By default the slug carries a random suffix, so the link only exists once `mirrord preview start` prints it (replacing the session with a new image keeps it, stopping the session does not). Set `operator.shareIngress.stableSlugs` when you need the link before that - for example when a PR bot posts the preview URL built from the PR number:
+By default the slug carries a random suffix, so the link only exists once `mirrord preview start` prints it (replacing the session with a new image keeps it, stopping the session does not). Set `operator.shareIngress.stableSlugs` when you need the link before that - for example when a PR bot posts the preview URL built from the service name and PR number:
 
 ```yaml
 operator:
@@ -387,11 +388,13 @@ operator:
     stableSlugs: true
 ```
 
-The host is then `<sanitized key>.<shareDomain>`: the key lowercased, every other character replaced with `-`, runs of `-` collapsed, and the whole label cut at 63 characters. A session with key `pr-myrepo-42` is reachable at `pr-myrepo-42.preview.example.com`.
+The per-service host is then `<service>--<key>.<shareDomain>`, where `<service>` is the target workload's sanitized `metadata.name` and `<key>` is the sanitized environment key: each part is lowercased, runs of other characters are collapsed to a single `-`, and leading or trailing `-` characters are trimmed. Because `--` cannot appear inside either sanitized part, it unambiguously separates the service name from the key. A preview of `deployment/web` with key `pr-myrepo-42` is reachable at `web--pr-myrepo-42.preview.example.com`, and if it is the first shareable session under that key it is also reachable at the global link `pr-myrepo-42.preview.example.com`.
 
-Since anyone who knows the key can build the link, it is guessable. Only enable this when the ingress in front of `mirrord-share-ingress` authenticates every request.
+DNS labels are capped at 63 characters. Short names stay `<service>--<key>.<shareDomain>`. When `<service>--<key>` exceeds 63 characters with `stableSlugs: true`, the operator shortens both names and adds a deterministic hash, so links for names over the limit can't be built in advance and should be read from the `preview URL` in the CLI output.
 
-A cluster allows one live session per host. Starting a second session whose key gives the same host fails right away with `share host <host> is already held by live preview session <namespace>/<name>`; stop that session or pick a different key. Failed sessions and sessions being deleted do not hold their host, so restarting a preview under the same key reuses the same link. Sessions that already have a host keep it when you turn the option on or off.
+Since anyone who knows the service name and key can build the link, it is guessable. Only enable this when the ingress in front of `mirrord-share-ingress` authenticates every request.
+
+A cluster allows one live session per host. Starting a second session under the same key for a workload with the same `metadata.name` (for example `web` in two namespaces, or a Deployment and a Rollout both named `web`), or with two keys that sanitize to the same value, fails right away with `share host <host> is already held by live preview session <namespace>/<name>`; stop that session, pick a different key, or leave `stableSlugs` set to `false`. Failed sessions and sessions being deleted do not hold their service host, so restarting the same service under the same key reuses the same link. A `Failed` session still keeps the key-level global link reserved for its own service until the session is deleted, so a new service cannot take the global link while the first session is `Failed`. Sessions that already have a host keep it when you turn the option on or off.
 
 ## Auto Scaling Idle Mode
 
