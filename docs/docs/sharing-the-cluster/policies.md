@@ -394,7 +394,7 @@ DB branch app_main was blocked by mirrord policy restrict-billing, which matches
 
 The rest of the message names the part of the filter that is not allowed. If the session takes its branches from the workload (`"db_branches": "*"` or a list of ids), the filter is in `dbBranches` on the workload's [`MirrordSplitConfig`](db-branching.md#branches-defined-on-the-workload), so change it there.
 
-A branch keeps the filter it was created with, so after changing the filter, [destroy the branch](db-branching/management.md#destroy-branches).
+A branch keeps the filter it was created with, so after changing the filter, [destroy the branch](db-branching/management.md#destroy-branches). This deletes its data, so save the data you need first, or relax the rule instead.
 
 ## Restricting targets affected by mirrord policies
 
