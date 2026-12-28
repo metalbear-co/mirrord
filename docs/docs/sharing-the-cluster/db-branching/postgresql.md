@@ -127,10 +127,10 @@ The `dump_args` field lets you override the default arguments passed to `pg_dump
 
 When `dump_args` is set, it **replaces** the defaults entirely. If you want to keep the defaults while adding your own flags, include them explicitly. The PostgreSQL defaults are `--no-owner` and `--no-acl`. An empty list (`[]`) removes all default dump arguments.
 
-Some arguments fail the branch:
+Leave these arguments out:
 
-- `--section`, in every copy that runs `pg_dump`, from operator `3.248.0`. To copy no rows, use `schema` mode.
-- `--table`, in `empty` mode, when it matches a table you didn't list.
+- `--section`. From operator `3.248.0`, it fails every branch whose copy runs `pg_dump`. To copy no rows, use `schema` mode without `tables`.
+- `--table` (`-t`), when you list tables in `copy.tables`. With both, the branch can fail, or get rows you didn't list. To leave a table out, use `--exclude-table`.
 
 ### Example - exclude a large table from the dump
 

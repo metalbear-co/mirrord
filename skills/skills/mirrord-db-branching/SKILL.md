@@ -433,7 +433,7 @@ Redis supports `empty` / `all` (remote only; local always starts empty). Narrow 
 
 Customize `mysqldump` / `mariadb-dump` / `pg_dump`. Available in all copy modes. **MSSQL, MongoDB, ClickHouse do not support `dump_args`** (they use their own internal dump mechanism or don't accept custom arguments).
 - MySQL / MariaDB: default passes no args (the tool uses its own `--opt` defaults). Listed args are passed to the tool as-is and can leave out what the copy mode copies, such as stored routines with `--skip-routines`; `[]` removes the tool's built-in defaults.
-- PostgreSQL: setting `dump_args` **replaces** defaults entirely (defaults are `--no-owner --no-acl`); include them if you want to keep them; `[]` removes all. In mode `empty`, they apply only with `tables`, from operator **3.250.1**, and a `--table` that matches an unlisted table fails the branch. `--section` fails every copy.
+- PostgreSQL: setting `dump_args` **replaces** defaults entirely (defaults are `--no-owner --no-acl`); include them if you want to keep them; `[]` removes all. In mode `empty`, they apply only with `tables`, from operator **3.250.1**. Leave out `--section`, which fails the copy from operator **3.248.0**, and `--table` next to `tables`: the branch can fail, or get rows you didn't list.
 
 ```json mirrord=feature.db_branches[]
 { "copy": { "mode": "schema", "dump_args": ["--no-owner", "--no-acl", "--exclude-table=audit_logs"] } }
