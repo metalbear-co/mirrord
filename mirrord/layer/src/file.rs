@@ -29,7 +29,8 @@ pub(crate) mod ops;
 
 type RemoteFd = u64;
 type LocalFd = RawFd;
-type DirStreamFd = usize;
+/// The address in the `DIR *` that an application holds.
+type DirStreamAddr = usize;
 
 /// `OPEN_FILES` is used to track open files and their corrospending remote file descriptor.
 /// We use Arc so we can support dup more nicely, this means that if user

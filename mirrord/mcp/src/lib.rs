@@ -5,10 +5,11 @@
 //! JSON-RPC messages over its stdin/stdout, so nothing else may ever be written to stdout (logs go
 //! to stderr). It exposes:
 //! - the tools in [`tools`], answered offline from what is compiled into this binary: the
-//!   [`corpus`] of docs and skills of the checkout it was built from, and the config schemas;
+//!   [`corpus`] of docs, guides and skills of the checkout it was built from, and the config
+//!   schemas;
 //! - the `mirrord://info` resource, which gives the version of this mirrord installation;
 //! - every skill, as a prompt and as a `mirrord://skills/<name>` resource;
-//! - every docs page, as a `mirrord://docs/<path>` resource;
+//! - every docs page and guide, as a `mirrord://docs/<path>` or `mirrord://guides/<path>` resource;
 //! - [`INSTRUCTIONS`], which clients hand to the model.
 //!
 //! Usage is reported through [`telemetry`], from [`McpServer`]'s handler methods, so tools do not
@@ -194,7 +195,7 @@ impl ServerHandler for McpServer {
     ) -> Result<ListResourcesResult, ErrorData> {
         let info = Resource::new(INFO_RESOURCE_URI, "info")
             .with_description(
-                "The installed mirrord version. The docs and skills this server answers from come with it.",
+                "The installed mirrord version. The docs, guides and skills this server answers from come with it.",
             )
             .with_mime_type("application/json");
         let skills = SKILLS.iter().map(|(name, skill)| {
@@ -204,7 +205,7 @@ impl ServerHandler for McpServer {
         });
         let docs = PAGES
             .iter()
-            .filter(|(path, _)| path.starts_with("docs/"))
+            .filter(|(path, _)| path.starts_with("docs/") || path.starts_with("guides/"))
             .map(|(path, page)| {
                 Resource::new(&page.resource_uri, *path)
                     .with_title(&page.title)

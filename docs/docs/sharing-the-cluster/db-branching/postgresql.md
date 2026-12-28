@@ -87,6 +87,17 @@ Filtering can also be combined with `"mode": "empty"`, in which case only the sp
 Note: Filtering is not compatible with `"mode": "all"`.
 If both are specified, mirrord ignores the `tables` configuration.
 
+From operator `3.248.0`, a filter is refused when it has:
+
+- a `--` or `/*` comment outside a string, such as `id = 1 -- old` or `a -/* b */ 1` (`a --1` reads as a comment too, so write `a - -1`),
+- a `$` outside a string, except in a dollar quote with no tag (`$$...$$`) or with a tag of letters, digits and `_` that starts with a letter or `_` (so `$1`, `$1$...$1$`, `$€$...$€$` and `$a€$...$a€$` are refused),
+- a `?` or `&>` operator with no space after it,
+- a backslash in a `b'...'`, `x'...'` or `n'...'` string.
+
+The branch then fails when it copies data, with a message that names the entry (``the filter of '<table>' in `copy.tables` ``) and says what to change. When `connection_settings` or the source sets `standard_conforming_strings` to `off`, a plain string with a backslash and a `U&'...'` string are refused too. Write the string as `E'...'`, which reads a backslash as an escape (a `U&'...'` string's `\XXXX` becomes `\uXXXX` there), or set `standard_conforming_strings` to `on` in `connection_settings`, which reads every backslash in a plain string as a plain character.
+
+From operator `3.248.0`, a filtered copy of a table that other tables inherit from with `INHERITS` (not a partitioned table) copies only that table's own rows. Add each child table to `copy.tables` to copy its rows too, and each child of a child as well. A branch that an earlier operator created keeps the children's rows in the parent until it is recreated.
+
 ## Custom Dump Arguments
 
 The `dump_args` field lets you override the default arguments passed to `pg_dump`, the tool mirrord uses to copy the source database. It is available in all three copy modes (`empty`, `schema`, and `all`).
@@ -216,6 +227,8 @@ Setting it through `connection_settings` makes the copy read past the policy:
 ```
 
 These settings only apply while mirrord reads from the source, they are never written into the branch itself.
+
+The schema dump and each filtered data copy run in a transaction on the source, so a source behind PgBouncer in `statement` pool mode can't be copied in `schema` or `all` mode. Connect through a `session` pool or to the server directly: `pg_dump` also runs `SET` statements before its transaction, which a `transaction` pool can send to another server connection.
 
 ## Several Databases in One Branch
 

@@ -504,7 +504,7 @@ The operator restarts the pods of the Deployment again. Run the `kubectl logs --
 
 The `az servicebus queue list` command from above now shows `orders` and the temporary queues of the two sessions. Azure removes those about 5 minutes after they were last used, and then the command shows only `orders`.
 
-If you do not set `drainTimeout`, the operator waits until the temporary queue of the deployed consumer is empty. If you set `drainTimeout: 0`, the operator deletes the temporary queue of the deployed consumer immediately, and unread messages can be lost. Scheduled messages keep the drain open until they are due and the deployed consumer reads them. Deferred messages do not keep the drain open, except in a queue or subscription that requires sessions (see [Drain timeout](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/azure-service-bus#drain-timeout)).
+If you do not set `drainTimeout`, the operator waits until the temporary queue of the deployed consumer is empty. From mirrord operator `3.248.0`, it also stops waiting when it could not check the queue for 10 minutes, and deletes the queue with any messages left in it. If you set `drainTimeout: 0`, the operator deletes the temporary queue of the deployed consumer immediately, and unread messages can be lost. Scheduled messages keep the drain open until they are due and the deployed consumer reads them. Deferred messages do not keep the drain open, except in a queue or subscription that requires sessions (see [Drain timeout](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/azure-service-bus#drain-timeout)).
 
 ## How it works
 

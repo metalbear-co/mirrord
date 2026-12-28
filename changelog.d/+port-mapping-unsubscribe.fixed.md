@@ -1,1 +1,0 @@
-Closing a listening socket whose port `feature.network.incoming.port_mapping` maps to another port of the target stops mirrord from stealing or mirroring that port, instead of leaving it in place until the process exits.

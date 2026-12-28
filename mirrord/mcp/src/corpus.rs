@@ -1,9 +1,9 @@
-//! The mirrord docs and skills compiled into this binary, which `mirrord mcp` answers from without
-//! network access.
+//! The mirrord docs, guides and skills compiled into this binary, which `mirrord mcp` answers from
+//! without network access.
 //!
-//! The build packs them from `docs/docs` and `skills/skills` at the repository root, so a binary
-//! serves the docs and skills of the checkout it is built from. The tests below are the checks the
-//! content has to pass to ship, so a pull request that breaks a page or a skill fails them.
+//! The build packs them from `docs/docs`, `guides/guides` and `skills/skills` at the repository
+//! root, so a binary serves those of the checkout it is built from. The tests below are the checks
+//! the content has to pass to ship, so a pull request that breaks a page or a skill fails them.
 
 use std::{collections::BTreeMap, io::Read, ops::Not, sync::LazyLock};
 
@@ -11,16 +11,16 @@ use flate2::read::GzDecoder;
 use serde_json::Value;
 use thiserror::Error;
 
-/// The docs and skills as a gzipped tar, which Bazel packs (`:corpus` in `BUILD.bazel`), with each
-/// file at its path in the repository, e.g. `skills/skills/mirrord-up/SKILL.md`.
+/// The docs, guides and skills as a gzipped tar, which Bazel packs (`:corpus` in `BUILD.bazel`),
+/// with each file at its path in the repository, e.g. `skills/skills/mirrord-up/SKILL.md`.
 ///
 /// A Cargo build gets an empty placeholder from `.cargo/config.toml`, so that it compiles, and then
-/// has no docs or skills to serve.
+/// has nothing to serve.
 static ARCHIVE: &[u8] = include_bytes!(env!("MIRRORD_BUNDLED_MCP_CORPUS"));
 
-/// Every packed file, keyed by its path in `docs/` or `skills/`, e.g. `skills/mirrord-up/SKILL.md`
-/// for `skills/skills/mirrord-up/SKILL.md`, which is the file's path in the repository it was
-/// imported from, `metalbear-co/docs` or `metalbear-co/skills`.
+/// Every packed file, keyed by its path in `docs/`, `guides/` or `skills/`, e.g.
+/// `skills/mirrord-up/SKILL.md` for `skills/skills/mirrord-up/SKILL.md`, which is the file's path
+/// in the repository it was imported from, `metalbear-co/docs` or `metalbear-co/skills`.
 pub(crate) static FILES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     if ARCHIVE.is_empty() {
         return BTreeMap::new();
@@ -171,7 +171,7 @@ fn parse_skill<'a>(
     })
 }
 
-/// A file of the docs or skills, as `search_docs`, `read_doc` and the resources serve it.
+/// A file of the docs, guides or skills, as `search_docs`, `read_doc` and the resources serve it.
 pub(crate) struct Page {
     pub(crate) title: String,
     /// Where the page is published, for linking the user to it.
@@ -196,8 +196,8 @@ pub(crate) static PAGES: LazyLock<BTreeMap<&'static str, Page>> = LazyLock::new(
         .collect()
 });
 
-/// The `title` (docs) or `name` (skills) in the front matter, else the first heading, else the file
-/// name.
+/// The `title` (docs and guides) or `name` (skills) in the front matter, else the first heading,
+/// else the file name.
 fn title(path: &str, body: &str) -> String {
     let from_front_matter = front_matter(body)
         .and_then(|front_matter| serde_saphyr::from_str::<Value>(front_matter).ok())
@@ -220,7 +220,10 @@ fn title(path: &str, body: &str) -> String {
         .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_owned())
 }
 
-/// Docs are published on `metalbear.com`, a directory's `README.md` at the directory's URL. Skills
+/// The URL of a page.
+///
+/// Docs and guides are published on `metalbear.com`, a directory's `README.md` at the directory's
+/// URL. GitBook builds a page's URL from the sidebar, and redirects the page's path to it. Skills
 /// link to their file in `skills/skills` of the mirrord repository, at the release tag of this
 /// version, which holds the files a release binary embeds. A build between releases links to the
 /// last release, whose file may be older, or missing if that release predates `skills/` in the
@@ -228,7 +231,12 @@ fn title(path: &str, body: &str) -> String {
 /// `.git`, and a link to `main` would drift from what the binary serves and break when a file
 /// moves.
 fn source_url(path: &str) -> String {
-    match path.strip_prefix("docs/") {
+    let page = match path.split_once('/') {
+        Some(("docs", page)) => Some(page),
+        Some(("guides", _)) => Some(path),
+        _ => None,
+    };
+    match page {
         Some(page) => {
             let page = page.strip_suffix(".md").unwrap_or(page);
             let page = match page.strip_suffix("README") {
@@ -245,8 +253,8 @@ fn source_url(path: &str) -> String {
     }
 }
 
-/// `mirrord://docs/<path>` for docs. A skill's `SKILL.md` is the skill's own resource,
-/// `mirrord://skills/<name>`, and its other files are under it.
+/// `mirrord://docs/<path>` for docs and `mirrord://guides/<path>` for guides. A skill's `SKILL.md`
+/// is the skill's own resource, `mirrord://skills/<name>`, and its other files are under it.
 fn resource_uri(path: &str) -> String {
     match path.strip_prefix("skills/") {
         Some(file) => {

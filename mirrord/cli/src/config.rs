@@ -665,8 +665,7 @@ impl ExecParams {
 // `mirrord exec` command
 #[derive(Args, Debug)]
 pub(super) struct ExecArgs {
-    /// Print a temporary link that reaches this session (Team or Enterprise, needs
-    /// `incoming.mode = "steal"`).
+    /// Print a temporary link that reaches this session (Team or Enterprise).
     #[arg(long)]
     pub share: bool,
 
@@ -2235,8 +2234,8 @@ pub(super) struct UpArgs {
     /// `modes` in the config file.
     ///
     /// - `split`: incoming traffic is split between the local and original services using HTTP
-    ///   filtering. If no filter is provided, a header filter matching the regex `baggage:
-    ///   .*mirrord-session={session key}.*` is used.
+    ///   filtering. If no filter is provided, requests whose `baggage` header has the entry
+    ///   `mirrord-session={session key}` go to the local service.
     ///
     /// - `replace`: the local service replaces the original one: the target workload is copied and
     ///   scaled down to zero, so all incoming traffic reaches your local process. Any configured
