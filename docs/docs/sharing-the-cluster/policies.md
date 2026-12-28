@@ -392,7 +392,9 @@ A user whose filter is blocked sees:
 DB branch app_main was blocked by mirrord policy restrict-billing, which matches branches by source name: the operator cannot tell that the filter of table `users` reads only the source. Ask your cluster admin, or rewrite the filter in db_branches as a plain condition, such as `id > 10 AND name = 'alice'`, and delete the branch if it exists already
 ```
 
-The rest of the message names the part of the filter that is not allowed. A branch keeps the filter it was created with, so after changing the filter, [destroy the branch](db-branching/management.md#destroy-branches).
+The rest of the message names the part of the filter that is not allowed. If the session takes its branches from the workload (`"db_branches": "*"` or a list of ids), the filter is in `dbBranches` on the workload's [`MirrordSplitConfig`](db-branching.md#branches-defined-on-the-workload), so change it there.
+
+A branch keeps the filter it was created with, so after changing the filter, [destroy the branch](db-branching/management.md#destroy-branches).
 
 ## Restricting targets affected by mirrord policies
 
