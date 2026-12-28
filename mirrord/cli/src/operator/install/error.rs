@@ -36,7 +36,8 @@ pub(crate) enum OperatorInstallError {
 
     #[error("failed to fetch `{url}`")]
     #[diagnostic(help(
-        "Check that this machine can reach the URL. If it needs a proxy, set `HTTPS_PROXY`."
+        "If the server answered with an error, try again in a few minutes. Otherwise, check that \
+        this machine can reach the URL. If it needs a proxy, set `HTTPS_PROXY`."
     ))]
     Fetch {
         url: String,

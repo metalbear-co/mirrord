@@ -41,6 +41,9 @@ fn mirrord_operator(directory: &Path, cluster: &str, arguments: &[&str]) -> Comm
     let mut command = resolve_tokio_command(mirrord_runfiles::runfile_program("cli/mirrord"));
     command
         .current_dir(directory)
+        // The user's own global config can select another kubecontext.
+        .env("HOME", directory)
+        .env("USERPROFILE", directory)
         .env("KUBECONFIG", kubeconfig)
         .env("MIRRORD_PROGRESS_MODE", "off")
         .env("MIRRORD_TELEMETRY", "false")
