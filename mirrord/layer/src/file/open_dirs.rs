@@ -2,6 +2,7 @@
 //! `readdir` family.
 
 use std::{
+    cell::UnsafeCell,
     collections::HashMap,
     ffi::{CStr, CString},
     sync::{Arc, LazyLock, PoisonError},
@@ -14,7 +15,7 @@ use mirrord_layer_lib::{
 };
 use mirrord_protocol::file::{CloseDirRequest, DirEntryInternal, ReadDirRequest, ReadDirResponse};
 
-use super::{DirStreamFd, LocalFd, OPEN_FILES, RemoteFd};
+use super::{DirStreamAddr, LocalFd, OPEN_FILES, RemoteFd};
 use crate::{CLOSE_FORK_LOCK, common};
 
 /// Global instance of [`OpenDirs`]. Used in hooks.
@@ -22,7 +23,7 @@ pub static OPEN_DIRS: LazyLock<OpenDirs> = LazyLock::new(OpenDirs::new);
 
 /// State related to open remote directories.
 pub struct OpenDirs {
-    inner: Mutex<HashMap<DirStreamFd, Arc<Mutex<OpenDir>>>>,
+    inner: Mutex<HashMap<DirStreamAddr, Arc<Mutex<OpenDir>>>>,
 }
 
 impl OpenDirs {
@@ -33,32 +34,29 @@ impl OpenDirs {
         }
     }
 
-    /// Inserts a new entry into this state.
+    /// Inserts a new entry into this state, and returns the address that the application gets as
+    /// its `DIR *`. The address is valid until [`Self::close`].
     ///
     /// # Arguments
     ///
-    /// * `local_dir_fd` - opaque identifier
     /// * `remote_fd` - descriptor of the remote directory (received from the agent)
-    pub fn insert(
-        &self,
-        local_dir_fd: DirStreamFd,
-        remote_fd: RemoteFd,
-        base_fd: LocalFd,
-    ) -> Detour<()> {
-        self.inner.lock()?.insert(
-            local_dir_fd,
-            Mutex::new(OpenDir::new(local_dir_fd, remote_fd, base_fd)).into(),
-        );
-        Ok(())
+    /// * `base_fd` - descriptor that the application gets from `dirfd`
+    pub fn insert(&self, remote_fd: RemoteFd, base_fd: LocalFd) -> Detour<DirStreamAddr> {
+        let dir = OpenDir::new(remote_fd, base_fd);
+        let dir_stream = dir.stream_addr();
+        self.inner
+            .lock()?
+            .insert(dir_stream, Mutex::new(dir).into());
+        Ok(dir_stream)
     }
 
-    /// Reads next entry from the open directory with the given [`DirStreamFd`].
-    pub fn read_r(&self, local_dir_fd: DirStreamFd) -> Detour<Option<DirEntryInternal>> {
+    /// Reads next entry from the open directory with the given [`DirStreamAddr`].
+    pub fn read_r(&self, dir_stream: DirStreamAddr) -> Detour<Option<DirEntryInternal>> {
         let dir = self
             .inner
             .lock()?
-            .get(&local_dir_fd)
-            .ok_or(Bypass::LocalDirStreamNotFound(local_dir_fd))?
+            .get(&dir_stream)
+            .ok_or(Bypass::LocalDirStreamNotFound(dir_stream))?
             .clone();
 
         let guard = dir.lock().expect("lock poisoned");
@@ -66,13 +64,13 @@ impl OpenDirs {
         guard.read_r()
     }
 
-    /// Gets fd used to open dir [`DirStreamFd`].
-    pub fn get_fd(&self, local_dir_fd: DirStreamFd) -> Detour<LocalFd> {
+    /// Gets fd used to open dir [`DirStreamAddr`].
+    pub fn get_fd(&self, dir_stream: DirStreamAddr) -> Detour<LocalFd> {
         let dir = self
             .inner
             .lock()?
-            .get(&local_dir_fd)
-            .ok_or(Bypass::LocalDirStreamNotFound(local_dir_fd))?
+            .get(&dir_stream)
+            .ok_or(Bypass::LocalDirStreamNotFound(dir_stream))?
             .clone();
 
         let guard = dir.lock().expect("lock poisoned");
@@ -80,8 +78,8 @@ impl OpenDirs {
         Ok(guard.get_base_fd())
     }
 
-    /// Reads next entry from the open directory with the given [`DirStreamFd`] and copies the data
-    /// into an internal buffer. Returns a raw pointer to that buffer.
+    /// Reads next entry from the open directory with the given [`DirStreamAddr`] and copies the
+    /// data into an internal buffer. Returns a raw pointer to that buffer.
     ///
     /// If there are no more entries, returns [`std::ptr::null`].
     ///
@@ -92,12 +90,12 @@ impl OpenDirs {
     /// 3. Consecutive calls of this method overwrite the buffer.
     ///
     /// Given above, the returned pointer is good enough to be used as a result of `readdir`.
-    pub fn read(&self, local_dir_fd: DirStreamFd) -> Detour<*const libc::dirent> {
+    pub fn read(&self, dir_stream: DirStreamAddr) -> Detour<*const libc::dirent> {
         let dir = self
             .inner
             .lock()?
-            .get(&local_dir_fd)
-            .ok_or(Bypass::LocalDirStreamNotFound(local_dir_fd))?
+            .get(&dir_stream)
+            .ok_or(Bypass::LocalDirStreamNotFound(dir_stream))?
             .clone();
 
         let mut guard = dir.lock().expect("lock poisoned");
@@ -111,8 +109,8 @@ impl OpenDirs {
         Ok(&guard.dirent)
     }
 
-    /// Reads next entry from the open directory with the given [`DirStreamFd`] and copies the data
-    /// into an internal buffer. Returns a raw pointer to that buffer.
+    /// Reads next entry from the open directory with the given [`DirStreamAddr`] and copies the
+    /// data into an internal buffer. Returns a raw pointer to that buffer.
     ///
     /// If there are no more entries, returns [`std::ptr::null`].
     ///
@@ -124,12 +122,12 @@ impl OpenDirs {
     ///
     /// Given above, the returned pointer is good enough to be used as a result of `readdir64`.
     #[cfg(target_os = "linux")]
-    pub fn read64(&self, local_dir_fd: DirStreamFd) -> Detour<*const libc::dirent64> {
+    pub fn read64(&self, dir_stream: DirStreamAddr) -> Detour<*const libc::dirent64> {
         let dir = self
             .inner
             .lock()?
-            .get(&local_dir_fd)
-            .ok_or(Bypass::LocalDirStreamNotFound(local_dir_fd))?
+            .get(&dir_stream)
+            .ok_or(Bypass::LocalDirStreamNotFound(dir_stream))?
             .clone();
 
         let mut guard = dir.lock().expect("lock poisoned");
@@ -143,12 +141,12 @@ impl OpenDirs {
         Ok(&guard.dirent64)
     }
 
-    /// Closes the open directory with the given [`DirStreamFd`].
-    pub fn close(&self, local_dir_fd: DirStreamFd) -> Detour<libc::c_int> {
+    /// Closes the open directory with the given [`DirStreamAddr`].
+    pub fn close(&self, dir_stream: DirStreamAddr) -> Detour<libc::c_int> {
         // Most directories are local, so look first, and only take the lock for a remote one.
-        if !self.inner.lock()?.contains_key(&local_dir_fd) {
+        if !self.inner.lock()?.contains_key(&dir_stream) {
             return Err(DetourError::Bypass(Bypass::LocalDirStreamNotFound(
-                local_dir_fd,
+                dir_stream,
             )));
         }
         // A `fork` must not happen between the removal of the directory and its close requests,
@@ -159,8 +157,8 @@ impl OpenDirs {
         let dir = self
             .inner
             .lock()?
-            .remove(&local_dir_fd)
-            .ok_or(Bypass::LocalDirStreamNotFound(local_dir_fd))?;
+            .remove(&dir_stream)
+            .ok_or(Bypass::LocalDirStreamNotFound(dir_stream))?;
 
         let mut guard = dir.lock().expect("lock poisoned");
         guard.closed = true;
@@ -174,9 +172,25 @@ impl OpenDirs {
     }
 }
 
+/// The memory behind the `DIR *` that an application gets for a remote directory.
+///
+/// Our hooks only use its address, but frida cannot hook `dirfd` on every system: the part of the
+/// function that frida can overwrite can be shorter than its jump. Then libc's own `dirfd` runs and
+/// reads the descriptor from this memory, so `fd` is where glibc and macOS keep it.
+#[repr(C)]
+struct DirStream {
+    fd: LocalFd,
+    /// The fields of `DIR` take 48 bytes in glibc and 136 on macOS. This covers both, so that a
+    /// libc function without a hook, such as glibc's `rewinddir`, does not write past the end. Such
+    /// a function does not move the position in the remote directory.
+    _rest: [u64; 32],
+}
+
 struct OpenDir {
     closed: bool,
-    local_fd: DirStreamFd,
+    /// Boxed, so that its address stays the same, and in an [`UnsafeCell`], because libc can write
+    /// to it.
+    stream: Box<UnsafeCell<DirStream>>,
     remote_fd: RemoteFd,
     // fd used for opening the dir originally
     base_fd: LocalFd,
@@ -186,7 +200,7 @@ struct OpenDir {
 }
 
 impl OpenDir {
-    fn new(local_fd: DirStreamFd, remote_fd: RemoteFd, base_fd: LocalFd) -> Self {
+    fn new(remote_fd: RemoteFd, base_fd: LocalFd) -> Self {
         #[cfg(not(target_os = "macos"))]
         let dirent = libc::dirent {
             d_ino: 0,
@@ -208,7 +222,10 @@ impl OpenDir {
 
         Self {
             closed: false,
-            local_fd,
+            stream: Box::new(UnsafeCell::new(DirStream {
+                fd: base_fd,
+                _rest: Default::default(),
+            })),
             remote_fd,
             base_fd,
             dirent,
@@ -228,7 +245,7 @@ impl OpenDir {
         if self.closed {
             // This thread got this struct from `OpenDirs` before `close` removed it.
             return Err(DetourError::Bypass(Bypass::LocalDirStreamNotFound(
-                self.local_fd,
+                self.stream_addr(),
             )));
         }
 
@@ -241,6 +258,10 @@ impl OpenDir {
 
     fn get_base_fd(&self) -> LocalFd {
         self.base_fd
+    }
+
+    fn stream_addr(&self) -> DirStreamAddr {
+        self.stream.get().expose_provenance()
     }
 }
 

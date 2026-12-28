@@ -22,11 +22,11 @@ Your consumer code does not change. You do not add an SDK, an interceptor, or a 
 
 | System | Guide | Where the filter of `mirrord up` looks for `mirrord-session=<key>` |
 |---|---|---|
-| Amazon SQS | [How to Debug SQS Consumers](../how-to-debug-sqs-consumers.md) | Message attributes |
+| Amazon SQS | [How to Debug SQS Consumers](how-to-debug-sqs-consumers.md) | Message attributes |
 | Azure Service Bus | [How to Test Azure Service Bus Consumers](how-to-test-azure-service-bus-consumers.md) | Application properties |
 | BullMQ | [How to Test BullMQ Workers](how-to-test-bullmq-workers.md) | The job data |
 | Google Cloud Pub/Sub | [How to Test GCP Pub/Sub Consumers](how-to-test-gcp-pubsub-consumers.md) | Message attributes |
-| Kafka | [How to Debug Kafka Consumers](../how-to-debug-kafka-consumers.md) | Message headers |
+| Kafka | [How to Debug Kafka Consumers](how-to-debug-kafka-consumers.md) | Message headers |
 | NATS | [How to Test NATS Consumers](how-to-test-nats-consumers.md) | JetStream message headers. Core NATS needs a filter in `config_patch`. |
 | RabbitMQ | [How to Test RabbitMQ Consumers](how-to-test-rabbitmq-consumers.md) | Message headers |
 | Redis Pub/Sub | [How to Test Redis Pub/Sub Consumers](how-to-test-redis-pubsub-consumers.md) | The JSON payload |

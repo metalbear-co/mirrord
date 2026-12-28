@@ -173,7 +173,7 @@ pub(super) fn bind(
     raw_address: *const sockaddr,
     address_length: socklen_t,
 ) -> Detour<i32> {
-    let requested_address = SocketAddr::try_from_raw(raw_address, address_length)?;
+    let requested_address = unsafe { SocketAddr::try_from_raw(raw_address, address_length) }?;
     let requested_port = requested_address.port();
     let incoming_config = crate::setup().incoming_config();
     let mut socket = {
@@ -509,7 +509,7 @@ pub(super) fn connect(
     raw_address: *const sockaddr,
     address_length: socklen_t,
 ) -> Detour<ConnectResult> {
-    let remote_address = SockAddr::try_from_raw(raw_address, address_length)?;
+    let remote_address = unsafe { SockAddr::try_from_raw(raw_address, address_length) }?;
     let connect_fn = |layer_address: SockAddr| -> ConnectResult {
         unsafe { FN_CONNECT(sockfd, layer_address.as_ptr(), layer_address.len()) }.into()
     };
@@ -1092,7 +1092,7 @@ pub(super) fn send_to(
     raw_destination: *const sockaddr,
     destination_length: socklen_t,
 ) -> Detour<isize> {
-    let destination = SockAddr::try_from_raw(raw_destination, destination_length)?;
+    let destination = unsafe { SockAddr::try_from_raw(raw_destination, destination_length) }?;
     trace!("destination {:?}", destination.as_socket());
 
     let user_socket_info = SOCKETS
@@ -1184,7 +1184,7 @@ pub(super) fn sendmsg(
         .then(|| {
             let raw_destination = unsafe { *raw_message_header }.msg_name as *const libc::sockaddr;
             let destination_length = unsafe { *raw_message_header }.msg_namelen;
-            SockAddr::try_from_raw(raw_destination, destination_length)
+            unsafe { SockAddr::try_from_raw(raw_destination, destination_length) }
         })
         .bypass(Bypass::EmptyOption)??;
 
