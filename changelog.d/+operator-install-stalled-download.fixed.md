@@ -1,1 +1,1 @@
-`mirrord operator install` and `mirrord operator uninstall` no longer hang when the download of the operator manifest stalls. They try the download again, and fail with an error that names the URL if it keeps failing. `mirrord operator install` and `mirrord operator signup` also stop waiting for the MetalBear app when it sends nothing for 30 seconds.
+Fixed the `mirrord operator` install, uninstall and signup commands hanging on a stalled connection. A failed download of the operator manifest is now tried again.

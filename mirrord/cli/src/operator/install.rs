@@ -37,9 +37,14 @@ pub(super) use uninstall::operator_uninstall;
 
 const USER_AGENT: &str = concat!("mirrord-cli/", env!("CARGO_PKG_VERSION"));
 
-/// How long a server may send nothing before a request to it fails, the time that `mirrord login`
-/// gives the MetalBear app. A download that is slow but still moves does not reach it.
+/// How long a request of [`http_client`] may take until its response starts, and then how long the
+/// response may pause. A long download that keeps moving does not reach it.
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the cluster may send nothing before a request to it fails, including the time that the
+/// connection was idle before the request. Longer than the 60 seconds after which the Kubernetes
+/// API server ends a request itself by default.
+const CLUSTER_READ_TIMEOUT: Duration = Duration::from_secs(75);
 
 pub(super) async fn operator_install(
     args: OperatorInstallArgs,
@@ -246,6 +251,7 @@ impl Connection {
         // unavailable operator API answers, both when checking for an existing operator and while
         // waiting for the new one to come up.
         kube_config.default_retry = false;
+        kube_config.read_timeout = Some(CLUSTER_READ_TIMEOUT);
         let release_namespace = kube_config.default_namespace.clone();
         let client = Client::try_from(kube_config)
             .map_err(|error| OperatorInstallError::KubeClient(Box::new(error)))?;
@@ -259,12 +265,15 @@ impl Connection {
     }
 }
 
-/// The client for the requests to the MetalBear app and the downloads of the operator manifest.
+/// The client that downloads the operator manifest, creates the operator API key, and starts a
+/// trial.
 fn http_client() -> Result<reqwest::Client, OperatorInstallError> {
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
-        // Without it, a request on a connection that stalls never ends.
         .read_timeout(HTTP_READ_TIMEOUT)
+        // Opens a new connection for each request. Otherwise, a download that is tried again could
+        // go out on the HTTP/2 connection that stalled.
+        .pool_max_idle_per_host(0)
         .build()
         .map_err(OperatorInstallError::HttpClient)
 }

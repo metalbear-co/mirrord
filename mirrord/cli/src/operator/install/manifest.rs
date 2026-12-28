@@ -50,8 +50,8 @@ const MIN_OPERATOR_VERSION: semver::Version = semver::Version::new(3, 197, 0);
 /// (e.g. the CRDs).
 const MANAGED_BY_LABEL: &str = "app.kubernetes.io/managed-by";
 
-/// How many times a download is tried again after it fails. A connection that stalls or drops
-/// rarely does so twice in a row, and a user without internet access still gets the error soon.
+/// How many times a download is tried again after it fails, for a connection that stalls or drops
+/// by chance.
 const DOWNLOAD_RETRIES: usize = 2;
 
 /// The parts of a helm repository `index.yaml` needed to find the latest chart version.
@@ -117,7 +117,8 @@ pub(super) fn read_manifest(path: &Path) -> Result<String, OperatorInstallError>
 
 /// Downloads `url`, returning `None` if it does not exist.
 ///
-/// Tries again when the network or the server fails, but not when the server refuses the request.
+/// Tries again when the network or the server fails, or when the server gets too many requests, but
+/// not when it refuses the request for another reason.
 async fn fetch(http: &reqwest::Client, url: &str) -> Result<Option<String>, OperatorInstallError> {
     // 1 second, then 2.
     let delays = ExponentialBackoff::from_millis(2)
@@ -131,7 +132,11 @@ async fn fetch(http: &reqwest::Client, url: &str) -> Result<Option<String>, Oper
                 .await
                 .inspect_err(|error| tracing::debug!(?error, url, "failed to download"))
         },
-        |error: &reqwest::Error| error.status().is_none_or(|status| status.is_server_error()),
+        |error: &reqwest::Error| {
+            error.status().is_none_or(|status| {
+                status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+            })
+        },
     )
     .await
     .map_err(|source| OperatorInstallError::Fetch {
@@ -140,7 +145,7 @@ async fn fetch(http: &reqwest::Client, url: &str) -> Result<Option<String>, Oper
     })
 }
 
-/// GETs `url` one time, returning `None` if it does not exist.
+/// GETs `url` without the retries of [`fetch`], returning `None` if it does not exist.
 async fn get(http: &reqwest::Client, url: &str) -> reqwest::Result<Option<String>> {
     let response = http.get(url).send().await?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
