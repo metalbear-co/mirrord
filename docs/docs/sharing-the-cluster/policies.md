@@ -368,10 +368,18 @@ Before upgrading, relax the rule or save the data you need. A rewritten filter a
 
 When a name rule applies to a branch, the branch is also blocked if its source name cannot be read, or if it sets `copy.dump_args`, which can copy more databases than the source. From operator `3.250.0`, its row filters are limited too on most SQL engines, see [Row filters under a name rule](#row-filters-under-a-name-rule).
 
+From operator `3.250.0`, a `bucket` rule also blocks every `s3` branch whose source is not a plain bucket name, whichever bucket the rule names. That covers any ARN, and the alias of an S3 access point, which does not show its bucket. To branch the bucket behind it, use the bucket's own name as the source, and give the branch a new `id`. In a multi-cluster install, the cluster that builds the branches needs operator `3.250.0` or later.
+
 A user whose branch is blocked sees:
 
 ```
 DB branch billing_main was blocked by mirrord policy restrict-billing. Ask your cluster admin, or remove this entry from db_branches.
+```
+
+For a source that is not a plain bucket name and does not match any rule, the message is:
+
+```
+DB branch reports-aqfqprnstn7aefdfbarligizwgyfouse1a-s3alias was blocked by mirrord policy restrict-uploads, which matches branches by bucket name: the source is an S3 access point, or not a plain bucket name. Ask your cluster admin, or change the source to the bucket's own name and give the branch a new id.
 ```
 
 The policy applies both when a branch is created and when a session uses an existing branch, whichever target created it, regardless of `appliesToCopyTargets`. Branches created by operator versions lower than 3.222.0 do not record their source names, so sessions cannot use them under a name rule. In a [multi-cluster](../using-mirrord/multi-cluster.md) setup, the cluster that builds a branch applies its own policies. That is the Default cluster, unless [`dbBranches.location`](../using-mirrord/multi-cluster.md#where-branches-are-built) is `target-cluster`: then put the policies on every cluster that can build branches.
