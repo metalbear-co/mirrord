@@ -183,7 +183,7 @@ With `target-cluster`, turn on the branching value of the database's engine, suc
 
 A session reads and writes its branch from the cluster that built it, so that cluster must have the session's target too. The Primary refuses a session whose target doesn't run there, and one whose branches are on different clusters. A preview doesn't have this limit, see [Previews With a Branch on Another Cluster](#previews-with-a-branch-on-another-cluster). A branch stays on its cluster after the value changes.
 
-With `default-cluster`, from operator `3.251.0`, a new branch whose target runs only on other clusters fails at once, and the error says what to change. For a session, set `target-cluster`. For a preview, you can also start a service that runs on the Default cluster with the same branch `id` first. The failed branch keeps the `id` for a minute: wait that long, or delete it with the command in the error.
+With `default-cluster`, from operator `3.251.0`, a new branch whose target runs only on other clusters fails at once, and the error says what to change. Set `target-cluster`, or deploy the target to the Default cluster too. A preview can also share the branch of a service that runs on the Default cluster: start that service first, with the same branch `id`. The failed branch keeps the `id` for a minute: wait that long, or delete it with the command in the error.
 
 A Primary that runs workloads and isn't the Default cluster can't build a branch. When the branch would be built there, it fails, and the error says to deploy the target to the Default cluster too.
 
@@ -349,7 +349,7 @@ The Primary carries the preview's connections to the branch, so the clusters nee
 * The branch stays up while such a preview uses it. After the preview ends, the branch expires after its own time-to-live, unless something else uses it.
 * While the Primary is down, the preview can't reach the branch, and reconnects once it is back. After 15 minutes without the Primary, or the branch's time-to-live when that is longer, the branch can expire and its data is gone.
 * [Policies](../sharing-the-cluster/policies.md#db-branching-policy) of the cluster that builds the branch apply when it is created. Policies of the preview's cluster apply when the preview starts. With `replicas`, that is the cluster in the `operator.metalbear.co/preview-home-cluster` annotation.
-* A preview away from its Redis branch with `"cluster": true` fails when it starts, and the error says what to change.
+* A Redis branch with `"cluster": true` works only when the preview runs on the cluster that built all of its branches. Otherwise the preview fails when it starts, and the error says what to change.
 * S3 and turbopuffer branches aren't in a cluster, so the preview connects to them directly, and its cluster needs access to them.
 
 ### Code Sync in Multi-Cluster
