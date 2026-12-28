@@ -352,7 +352,7 @@ Rules match the name of the source a branch copies from, using `*` and `?` wildc
 
 When a name rule applies to a branch, the branch is also blocked if its source name cannot be read, or if it sets `copy.dump_args`, which can copy more databases than the source.
 
-From operator `3.251.0`, a `bucket` rule also blocks every `s3` branch whose source is not a plain bucket name, whichever bucket the rule names. That covers any ARN, and the alias of an S3 access point, which does not show its bucket. To branch the bucket behind it, put the bucket's own name in the variable that the branch reads, and give the branch a new `id`.
+From operator `3.250.0`, a `bucket` rule also blocks every `s3` branch whose source is not a plain bucket name, whichever bucket the rule names. That covers any ARN, and the alias of an S3 access point, which does not show its bucket. To branch the bucket behind it, use the bucket's own name as the source, and give the branch a new `id`. In a multi-cluster install, the cluster that builds the branches needs that operator version.
 
 A user whose branch is blocked sees:
 
@@ -360,7 +360,7 @@ A user whose branch is blocked sees:
 DB branch billing_main was blocked by mirrord policy restrict-billing. Ask your cluster admin, or remove this entry from db_branches.
 ```
 
-For a source that is not a plain bucket name, the message is:
+For a source that is not a plain bucket name and does not match the rule's pattern, the message is:
 
 ```
 DB branch reports-aqfqprnstn7aefdfbarligizwgyfouse1a-s3alias was blocked by mirrord policy restrict-uploads, which matches branches by bucket name: the source is an S3 access point, or not a plain bucket name. Ask your cluster admin, or change the source to the bucket's own name and give the branch a new id.
