@@ -358,6 +358,12 @@ From operator `3.251.0`, a `databaseName` rule also checks a second name for som
 
 Branches created by operator versions from `3.222.0` and lower than `3.251.0` do not record the second name, or the database behind a source name written as an option or a connection string. Sessions can still use such a branch after the upgrade, and `mirrord db-branches status` does not show its source name. If a `databaseName` rule covers `cockroachdb`, `clickhouse`, `pg`, `mysql`, `mariadb`, or `spanner`, [destroy](db-branching/management.md#destroy-branches) every branch of those engines that these versions created.
 
+{% hint style="warning" %}
+Upgrading to operator `3.251.0` fails previews whose database branch is newly blocked: a `databaseName` rule matches its `mssql`, `mysql`, or `mariadb` source only when case is ignored, or its row `filter` in `copy.tables` is no longer allowed under a `databaseName` rule. Such a preview cannot be resumed, and its database branch is deleted, with its data, once its TTL passes with no session on it.
+
+Before upgrading, change the rule or save the data you need. After the upgrade, you can still reach the data until the branch is deleted: relax the rule, then start the preview again with the same key and configuration, which reuses the branch.
+{% endhint %}
+
 `dynamodb`, `redis`, and `generic` branches have no source name and can only be matched by `type`. Redis branches with `location: local` run on the user's machine, so policies do not apply to them. A PostgreSQL branch is blocked when any of its databases, including `additional_databases`, matches.
 
 When a name rule applies to a branch, the branch is also blocked if its source name cannot be read, or if it sets `copy.dump_args`, which can copy more databases than the source.
