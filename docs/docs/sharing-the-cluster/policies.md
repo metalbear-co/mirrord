@@ -358,7 +358,7 @@ A user whose branch is blocked sees:
 DB branch billing_main was blocked by mirrord policy restrict-billing. Ask your cluster admin, or remove this entry from db_branches.
 ```
 
-The policy applies both when a branch is created and when a session uses an existing branch, whichever target created it, regardless of `appliesToCopyTargets`. Branches created by operator versions lower than 3.222.0 do not record their source names, so sessions cannot use them under a name rule. In a [multi-cluster](../using-mirrord/multi-cluster.md) setup, the cluster that builds a branch applies its own policies. That is the Default cluster, unless [`dbBranches.location`](../using-mirrord/multi-cluster.md#where-branches-are-built) is `target-cluster`: then put the policies on every cluster that can build branches.
+The policy applies both when a branch is created and when a session uses an existing branch, whichever target created it, regardless of `appliesToCopyTargets`. Branches created by operator versions lower than 3.222.0 do not record their source names, so sessions cannot use them under a name rule. In a [multi-cluster](../using-mirrord/multi-cluster.md) setup, the cluster that builds a branch applies its own policies. That is the Default cluster, unless [`dbBranches.location`](../using-mirrord/multi-cluster.md#where-branches-are-built) is `target-cluster`: then put the policies on every cluster that can build branches. A preview that [uses a branch of another cluster](../using-mirrord/multi-cluster.md#previews-with-a-branch-on-another-cluster) is checked against the policies of its own cluster, so put them there too.
 
 ## Restricting targets affected by mirrord policies
 
