@@ -8,10 +8,10 @@ never reach production.
 
 On kind and minikube, `cluster_test` runs this program with the cluster's `KUBECONFIG` every time the
 target runs, also on a cluster that it already set up. So the program adds the block only when it is
-missing, and stops when the Corefile already names the zone some other way. It restarts CoreDNS on
-every run, so a run that patched the ConfigMap and failed before the restart doesn't leave the next
-run with pods that haven't loaded the block yet. The tests check from inside the cluster that the zone
-is blocked before they install anything.
+missing, and stops when the Corefile already names the zone some other way. It replaces the CoreDNS
+pods on every run, so a run that patched the ConfigMap and failed before it replaced them doesn't
+leave the next run with pods that haven't loaded the block yet. The tests check from inside the
+cluster that the zone is blocked before they install anything.
 """
 
 import json
@@ -33,9 +33,9 @@ BLOCK = f"""{ZONE} {{
 
 KUBE_SYSTEM = ["--namespace", "kube-system"]
 
-# How long the restarted CoreDNS may take to roll out, the same time that the runner gives the
-# cluster's system pods to be ready.
-ROLLOUT_TIMEOUT = "120s"
+# How long the old CoreDNS pods may take to stop, and then the new ones to be ready, the same time
+# that the runner gives the cluster's system pods to be ready.
+COREDNS_TIMEOUT = "120s"
 
 
 def kubectl(*arguments):
@@ -62,10 +62,11 @@ def main():
         kubectl("patch", "configmap", "coredns", "--type", "merge", "--patch", json.dumps(patch))
     # The running pods would see the change only once the kubelet syncs the ConfigMap into them and
     # CoreDNS's `reload` plugin checks it again, which can take a while. New pods read it when they
-    # start, so the block holds before the tests start, also after an earlier run that patched the
-    # ConfigMap and failed before this restart.
-    kubectl("rollout", "restart", "deployment", "coredns")
-    kubectl("rollout", "status", "deployment", "coredns", f"--timeout={ROLLOUT_TIMEOUT}")
+    # start. `kubectl delete` returns once the old pods are gone, which `rollout restart` with
+    # `rollout status` doesn't wait for: a CoreDNS pod that is stopping answers for a few more
+    # seconds, without the block.
+    kubectl("delete", "pods", "--selector", "k8s-app=kube-dns", f"--timeout={COREDNS_TIMEOUT}")
+    kubectl("rollout", "status", "deployment", "coredns", f"--timeout={COREDNS_TIMEOUT}")
 
 
 if __name__ == "__main__":
