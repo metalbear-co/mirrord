@@ -45,7 +45,7 @@ The `copy` field controls what data gets cloned when creating a PostgreSQL branc
 
 | Mode | What gets cloned | Best for |
 | --- | --- | --- |
-| `"empty"` (default) | Nothing - an empty database with no schema or data, unless you [list tables](#filtered-data-clone) (operator `3.250.1` or later) | Workflows where your application initializes the schema or runs migrations as part of startup |
+| `"empty"` (default) | Nothing - an empty database with no schema or data, unless you [list tables](#filtered-data-clone) (operator `3.250.0` or later) | Workflows where your application initializes the schema or runs migrations as part of startup |
 | `"schema"` | Only the table structures (schemas) from the source database, without any data | Testing schema changes or local development where structure is needed but data is not |
 | `"all"` | Everything from the source database - both schema and data | A full clone of your environment data for debugging or reproducing production-like scenarios |
 
@@ -82,7 +82,7 @@ The schema for all tables is cloned.
 The `users` table copy includes only rows for `alice` and `bob`.
 The `orders` table copy includes only rows created after a certain timestamp.
 
-From operator `3.250.1`, filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded. An earlier operator ignores `tables` in this mode and creates an empty database. In this mode:
+From operator `3.250.0`, filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded. An earlier operator ignores `tables` in this mode and creates an empty database. In this mode:
 
 - A key that matches no table fails the branch, with the message `` `copy.tables` entries that match no table on the source ``.
 - The source user needs the same access as in `schema` mode, also to the tables you don't list. Leave out what it can't read with [`dump_args`](#custom-dump-arguments).
@@ -108,7 +108,7 @@ The branch then fails when it copies data, with a message that names the entry (
 
 From operator `3.248.0`, a filtered copy of a table that other tables inherit from with `INHERITS` (not a partitioned table) copies only that table's own rows. Add each child table to `copy.tables` to copy its rows too, and each child of a child as well. A branch that an earlier operator created keeps the children's rows in the parent until it is recreated.
 
-From operator `3.250.1`, a partitioned table listed without a filter is copied with the rows of its partitions. An earlier operator copies none of them unless the entry has a filter, such as `"filter": "true"`. Rows of a foreign partition are not copied: the branch's foreign table reads them from their own server.
+From operator `3.250.0`, a partitioned table listed without a filter is copied with the rows of its partitions. An earlier operator copies none of them unless the entry has a filter, such as `"filter": "true"`. Rows of a foreign partition are not copied: the branch's foreign table reads them from their own server.
 
 The copy reads a partitioned table with all its partitions, also those whose rows it then leaves out: foreign partitions, and partitions with an entry of their own. That takes time, and the branch fails when a foreign partition's server can't be read. To skip them, do one of these:
 
@@ -117,7 +117,7 @@ The copy reads a partitioned table with all its partitions, also those whose row
 
 An entry or a pattern that matches a partitioned table but not its partitions doesn't follow [`dump_args`](#custom-dump-arguments). The rows of a partition that `--exclude-table-data` leaves out are copied, those of a partition that `--table` names are copied twice, and the branch fails when `--exclude-table` or `--exclude-schema` keeps the partition itself off it. Rule the partition out with a filter too, or list a pattern that matches the partitions as well, which follows `--exclude-table` and `--exclude-table-data`.
 
-From operator `3.250.1`, a row that several `copy.tables` entries cover is copied once. An earlier operator can copy it once per entry. An entry that names one partition decides over the entry of its partitioned table. Between two names for one table, such as `users` and `public.users`, a filter wins over no filter, and two filters copy the rows that match either. A filter with an `ORDER BY` or `LIMIT` is refused when another entry or a foreign partition holds some of that table's rows.
+From operator `3.250.0`, a row that several `copy.tables` entries cover is copied once. An earlier operator can copy it once per entry. An entry that names one partition decides over the entry of its partitioned table. Between two names for one table, such as `users` and `public.users`, a filter wins over no filter, and two filters copy the rows that match either. A filter with an `ORDER BY` or `LIMIT` is refused when another entry or a foreign partition holds some of that table's rows.
 
 A branch that an earlier operator created keeps its rows until it is recreated.
 

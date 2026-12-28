@@ -530,7 +530,7 @@ impl IamAuthConfig {
 ///
 /// A requested `copy.mode` replaces only the `copy.mode` of each entry, and only for the entry's
 /// own database: the rest of its `copy` block and its additional databases stay as the entry
-/// defines them. From operator 3.250.1, a mode of `empty` also leaves out the `tables` or
+/// defines them. From operator 3.250.0, a mode of `empty` also leaves out the `tables` or
 /// `collections` of an entry whose own mode is another one. The operator refuses a mode missing
 /// from the entry's `copy.allowedModes`, and ignores it for generic entries, which have no copy
 /// modes.

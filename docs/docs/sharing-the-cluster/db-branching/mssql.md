@@ -49,7 +49,7 @@ The `copy` field controls what data gets cloned when creating an MSSQL branch.
 
 | Mode | What gets cloned | Best for |
 | --- | --- | --- |
-| `"empty"` (default) | Nothing - an empty database with no schema or data, unless you [list tables](#filtered-data-clone) (operator `3.250.1` or later) | Workflows where your application initializes the schema or runs migrations as part of startup |
+| `"empty"` (default) | Nothing - an empty database with no schema or data, unless you [list tables](#filtered-data-clone) (operator `3.250.0` or later) | Workflows where your application initializes the schema or runs migrations as part of startup |
 | `"schema"` | Only the table structures (schemas) from the source database, without any data | Testing schema changes or local development where structure is needed but data is not |
 | `"all"` | Everything from the source database - both schema and data | A full clone of your environment data for debugging or reproducing production-like scenarios |
 
@@ -85,7 +85,7 @@ The schema for all tables is cloned.
 The `users` table copy includes only rows for `alice` and `bob`.
 The `orders` table copy includes only rows created after a certain timestamp.
 
-From operator `3.250.1`, filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded. An earlier operator ignores `tables` in this mode and creates an empty database, which stays empty until the branch is recreated. In this mode:
+From operator `3.250.0`, filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded. An earlier operator ignores `tables` in this mode and creates an empty database, which stays empty until the branch is recreated. In this mode:
 
 - A key that matches no table the source user can see fails the branch, with the message `` `copy.tables` entries that match no table on the source ``. Keys name tables of the `dbo` schema, without the schema in front. Tables of another schema can't be listed.
 - The source user needs the same access as in `schema` mode, also to the tables you don't list.
@@ -104,7 +104,7 @@ The `dump_args` field is not supported for MSSQL. MSSQL branches use their own i
 
 ## System-versioned tables
 
-From operator `3.250.1`, a branch copies the rows of system-versioned (temporal) tables with the period times they have on the source. The same goes for a table that has a `PERIOD FOR SYSTEM_TIME` and no history.
+From operator `3.250.0`, a branch copies the rows of system-versioned (temporal) tables with the period times they have on the source. The same goes for a table that has a `PERIOD FOR SYSTEM_TIME` and no history.
 
 With an earlier operator, a branch that copies the rows of a history table fails with `Failed to import data for table`. A branch that copies only the current rows starts, but they get the time of the copy, and keep it until the branch is recreated.
 
