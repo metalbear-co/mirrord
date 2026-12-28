@@ -148,6 +148,15 @@ codex execpolicy check --pretty \
 
 To share the rule with everyone who works in the repository, put the file in `.codex/rules/` in the repository instead. Codex loads project rules only when you trust the project.
 
+The rule covers only the mirrord commands. The commands that Codex uses to test the service, such as `curl` to the staging URL or `kubectl`, still run in the sandbox, so they cannot reach the network. To let them reach staging, add this to `~/.codex/config.toml`:
+
+```toml
+[sandbox_workspace_write]
+network_access = true
+```
+
+This setting gives network access to all commands in the sandbox, but keeps the limits on which files they can write. Without it, the test requests fail with a connection error. In an interactive session, Codex may ask for approval to run each one outside the sandbox.
+
 Do not set `sandbox_mode = "danger-full-access"` for this. The rule lets mirrord through and keeps the sandbox for all other commands.
 
 ## 7. Ask Codex to make and test a change
@@ -174,6 +183,7 @@ If the cluster has no license, Codex can start a seven-day Enterprise trial itse
 ## If a session does not start
 
 - **The session cannot reach the cluster.** Check that the command ran outside the sandbox. If Codex asks for approval for each mirrord command, the rule did not match. Rules match a command only when Codex runs it alone: a command inside a longer shell script, with `&`, `>`, or an environment variable before it, does not match. Check the rule with `codex execpolicy check`, and restart Codex. Then check that `kubectl get pods -n <namespace>` works from the same terminal.
+- **mirrord starts, but the test requests fail with a connection error.** The requests run in the sandbox. Set `network_access = true` as in step 6, and restart Codex.
 - **Codex cannot connect to the mirrord agent.** Check that you can create pods in the namespace where mirrord starts its agent. Without the Operator, that is the current namespace of your kubecontext, not the target's namespace, unless you set `agent.namespace` under `services.<name>.config_patch` in `mirrord-up.yaml`. Tell Codex to stop and report the error after two failures, not to retry in a loop.
 - **The requests do not reach the local process.** Check that the requests carry the `baggage` entry `mirrord-session=<your-name>`, with the same key as `--key`. If the requests come through other services, check that those services [propagate the header](https://metalbear.com/mirrord/docs/sharing-the-cluster/header-propagation).
 - **The service reads a file that is not on your machine.** mirrord reads files from the pod by default. Change the `fs` setting of the service if it must read local files.
