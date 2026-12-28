@@ -352,12 +352,18 @@ Rules match the name of the source a branch copies from, using `*` and `?` wildc
 
 When a name rule applies to a branch, the branch is also blocked if its source name cannot be read, or if it sets `copy.dump_args`, which can copy more databases than the source.
 
-An S3 access point is another way to reach a bucket, and its alias or ARN does not show which bucket that is. From operator `3.251.0`, when a `bucket` rule applies to an `s3` branch whose source is an access point, the branch is blocked, whichever bucket the rule names. Use the bucket's own name as the source instead.
+From operator `3.251.0`, a `bucket` rule also blocks every `s3` branch whose source is an S3 access point, whichever bucket the rule names. The alias or ARN of an access point does not show its bucket. To branch the bucket behind it, put the bucket's own name in the variable that the branch reads.
 
 A user whose branch is blocked sees:
 
 ```
 DB branch billing_main was blocked by mirrord policy restrict-billing. Ask your cluster admin, or remove this entry from db_branches.
+```
+
+For an S3 access point, the message is:
+
+```
+DB branch reports-aqfqprnstn7aefdfbarligizwgyfouse1a-s3alias was blocked by mirrord policy restrict-uploads, which matches branches by bucket name: the source is an S3 access point, or not a plain bucket name. Ask your cluster admin, or change the source to the bucket's own name.
 ```
 
 The policy applies both when a branch is created and when a session uses an existing branch, whichever target created it, regardless of `appliesToCopyTargets`. Branches created by operator versions lower than 3.222.0 do not record their source names, so sessions cannot use them under a name rule. In a [multi-cluster](../using-mirrord/multi-cluster.md) setup, the cluster that builds a branch applies its own policies. That is the Default cluster, unless [`dbBranches.location`](../using-mirrord/multi-cluster.md#where-branches-are-built) is `target-cluster`: then put the policies on every cluster that can build branches.
