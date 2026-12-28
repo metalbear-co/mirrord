@@ -348,7 +348,7 @@ Rules match the name of the source a branch copies from, using `*` and `?` wildc
 | `bucket`       | `s3`                                                                                               |
 | `namespace`    | `turbopuffer`                                                                                      |
 
-Names are case-sensitive, except that from operator `3.250.1` a `databaseName` rule ignores case for `mssql`, `mysql`, and `mariadb`: `orders` also blocks `ORDERS`, even on a server that treats them as two databases.
+Names are case-sensitive, except that from operator `3.251.0` a `databaseName` rule ignores case for `mssql`, `mysql`, and `mariadb`: `orders` also blocks `ORDERS`, even on a server that treats them as two databases.
 
 `dynamodb`, `redis`, and `generic` branches have no source name and can only be matched by `type`. Redis branches with `location: local` run on the user's machine, so policies do not apply to them. A PostgreSQL branch is blocked when any of its databases, including `additional_databases`, matches.
 
