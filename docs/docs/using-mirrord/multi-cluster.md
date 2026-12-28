@@ -336,18 +336,18 @@ When the Default cluster doesn't have the target, the first cluster by name that
 
 ### Previews With a Branch on Another Cluster
 
-From operator `3.251.0`, a preview can use a [branch database](../sharing-the-cluster/db-branching.md) that another cluster built, in both preview modes. Say `orders` runs only on cluster A, `billing` runs only on cluster B, both in the namespace `shop`, and both should work on the same data. Start `orders` with a branch `id` of `checkout`, as a session or a preview, then preview `billing` with the same `id`. The branch stays on cluster A, the preview runs on cluster B, and both read and write the same database.
+From operator `3.251.0`, a preview can use a [branch database](../sharing-the-cluster/db-branching.md) that another cluster built, in both preview modes. Say `orders` runs only on cluster A, which is the Default cluster, `billing` runs only on cluster B, both in the namespace `shop`, and both should work on the same data. Start `orders` with a branch `id` of `checkout`, as a session or a preview, then preview `billing` with the same `id`. The branch stays on cluster A, the preview runs on cluster B, and both read and write the same database.
 
 The Primary carries the preview's connections to the branch, so the clusters need no route to each other and the branch needs no load balancer. A preview only reaches the branches that its config names.
 
 * mirrord CLI `3.269.0` or later, and operator and Helm chart `3.251.0` or later on the Primary and on the cluster that runs the preview. When the preview's cluster is older, the preview fails and the error names that cluster.
 * The preview's cluster has to meet the [requirements](multi-cluster-setup.md#preview-environment-replicas) of a cluster that runs replicas.
-* Both targets have to be in namespaces of the same name, and both configs need the same branch `type` and `id`. Otherwise each service gets a branch of its own.
+* Both targets have to be in namespaces of the same name, and both configs need the same branch `type`, `id` and, for PostgreSQL, `additional_databases`. Otherwise each service gets a branch of its own.
 * With [`dbBranches.location`](#where-branches-are-built) set to `default-cluster`, the service that runs on the Default cluster has to create the branch. Start it first, and don't start both with one `mirrord preview up`.
 * With `target-cluster`, two previews can start in any order. A local session has to start before the previews, because it can only use a branch on its own target's cluster.
 * A preview can use several branches that are on different clusters.
 * The branch stays up while such a preview uses it. After the preview ends, the branch expires after its own time-to-live, unless something else uses it.
-* While the Primary is down, the preview can't reach the branch, and reconnects once it is back. After 15 minutes without the Primary, or the branch's time-to-live when that is longer, the branch can expire and its data is gone.
+* While the Primary is down, the preview can't reach the branch, and reconnects once it is back. If the Primary stays down for longer than about 7 minutes, the branch can expire and its data is gone. A branch with a time-to-live over 15 minutes lasts at least half of it.
 * [Policies](../sharing-the-cluster/policies.md#db-branching-policy) of the cluster that builds the branch apply when it is created. Policies of the preview's cluster apply when the preview starts. With `replicas`, that is the cluster in the `operator.metalbear.co/preview-home-cluster` annotation.
 * A Redis branch with `"cluster": true` works only when the preview runs on the cluster that built all of its branches. Otherwise the preview fails when it starts, and the error says what to change.
 * S3 and turbopuffer branches aren't in a cluster, so the preview connects to them directly, and its cluster needs access to them.
