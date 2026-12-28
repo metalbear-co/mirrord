@@ -84,7 +84,7 @@ The `orders` table copy includes only rows created after a certain timestamp.
 
 From operator `3.250.1`, filtering can also be combined with `"mode": "empty"`, in which case only the specified tables (and their filtered data) are copied, while all others are excluded. An earlier operator ignores `tables` in this mode and creates an empty database. In this mode:
 
-- A key that matches no table fails the branch.
+- A key that matches no table fails the branch, with the message `` `copy.tables` entries that match no table on the source ``.
 - The source user needs the same access as in `schema` mode, also to the tables you don't list. Leave out what it can't read with [`dump_args`](#custom-dump-arguments).
 - The branch image needs the extensions of the source, as in `schema` mode.
 - The branch gets no views, and no foreign keys that reference a table you didn't list.
