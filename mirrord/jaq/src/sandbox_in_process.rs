@@ -72,7 +72,7 @@ impl Sandbox {
 
     /// Serializes `value` for evaluation. An input can be passed to any number of evaluations,
     /// concurrent ones included. It is read by filters as its JSON serialization.
-    pub fn input<T: Serialize + ?Sized>(&self, value: &T) -> Result<Input, Error> {
+    pub fn input_renamed<T: Serialize + ?Sized>(&self, value: &T) -> Result<Input, Error> {
         let limit = self.0.max_input_len;
         let json =
             serde_json::to_vec(value).map_err(|error| Error::InvalidInput(error.to_string()))?;

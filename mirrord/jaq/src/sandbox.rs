@@ -26,7 +26,7 @@
 //!     let high = sandbox.compile(r#".priority == "high""#).await?;
 //!     let acme = sandbox.compile(r#".tenant | startswith("ac")"#).await?;
 //!
-//!     let message = sandbox.input(&serde_json::json!({"priority": "high", "tenant": "acme"}))?;
+//!     let message = sandbox.input_renamed(&serde_json::json!({"priority": "high", "tenant": "acme"}))?;
 //!     assert!(sandbox.evaluate(&high, &message).await?);
 //!     let verdicts = sandbox.evaluate_many(&[&high, &acme], &message).await;
 //!     assert!(verdicts.into_iter().all(|verdict| matches!(verdict, Ok(true))));
@@ -207,7 +207,7 @@ impl Sandbox {
 
     /// Serializes `value` for evaluation. An input can be passed to any number of evaluations,
     /// concurrent ones included. It is read by filters as its JSON serialization.
-    pub fn input<T: Serialize + ?Sized>(&self, value: &T) -> Result<Input, Error> {
+    pub fn input_renamed<T: Serialize + ?Sized>(&self, value: &T) -> Result<Input, Error> {
         let limit = self.0.config.max_input_len;
         let json =
             serde_json::to_vec(value).map_err(|error| Error::InvalidInput(error.to_string()))?;
