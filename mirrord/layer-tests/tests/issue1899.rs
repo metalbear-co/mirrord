@@ -10,8 +10,10 @@ use mirrord_layer_tests::*;
 ///
 /// Test the `opendir` hook by calling it and asserting that `*DIR` is not `null`.
 ///
-/// Then the app calls `dirfd` on it, which frida cannot hook on every system, and `fstat` on the
-/// result. The `fstat` must reach the agent with the remote descriptor of the opened directory.
+/// Then the app calls `dirfd` on it and `fstat` on the result, which must reach the agent with the
+/// remote descriptor of the opened directory. Frida cannot hook `dirfd` on Ubuntu 24.04 for x86-64,
+/// so there libc's own `dirfd` runs on the pointer. If that crashes the app, the next message is
+/// the intproxy's `Close` of the directory instead.
 #[rstest]
 #[tokio::test]
 async fn test_issue1899(#[values(Application::RustIssue1899)] application: Application) {

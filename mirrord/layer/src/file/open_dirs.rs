@@ -78,8 +78,8 @@ impl OpenDirs {
         Ok(guard.get_base_fd())
     }
 
-    /// Reads next entry from the open directory with the given [`DirStreamAddr`] and copies the data
-    /// into an internal buffer. Returns a raw pointer to that buffer.
+    /// Reads next entry from the open directory with the given [`DirStreamAddr`] and copies the
+    /// data into an internal buffer. Returns a raw pointer to that buffer.
     ///
     /// If there are no more entries, returns [`std::ptr::null`].
     ///
@@ -109,8 +109,8 @@ impl OpenDirs {
         Ok(&guard.dirent)
     }
 
-    /// Reads next entry from the open directory with the given [`DirStreamAddr`] and copies the data
-    /// into an internal buffer. Returns a raw pointer to that buffer.
+    /// Reads next entry from the open directory with the given [`DirStreamAddr`] and copies the
+    /// data into an internal buffer. Returns a raw pointer to that buffer.
     ///
     /// If there are no more entries, returns [`std::ptr::null`].
     ///
@@ -174,14 +174,15 @@ impl OpenDirs {
 
 /// The memory behind the `DIR *` that an application gets for a remote directory.
 ///
-/// Our hooks only use its address, but frida cannot hook `dirfd` on every system: the function can
-/// be shorter than the jump that frida writes. Then libc's own `dirfd` runs and reads the
-/// descriptor from this memory, so `fd` is where glibc and macOS keep it.
-#[repr(C, align(16))]
+/// Our hooks only use its address, but frida cannot hook `dirfd` on every system: the part of the
+/// function that frida can overwrite can be shorter than its jump. Then libc's own `dirfd` runs and
+/// reads the descriptor from this memory, so `fd` is where glibc and macOS keep it.
+#[repr(C)]
 struct DirStream {
     fd: LocalFd,
-    /// Makes this larger than the fields of `DIR` on both systems, so that a libc function that
-    /// has no hook, such as `rewinddir`, does not write past it.
+    /// The fields of `DIR` take 48 bytes in glibc and 136 on macOS. This covers both, so that a
+    /// libc function without a hook, such as glibc's `rewinddir`, does not write past the end. Such
+    /// a function does not move the position in the remote directory.
     _rest: [u64; 32],
 }
 
