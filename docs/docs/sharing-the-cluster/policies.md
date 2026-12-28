@@ -350,7 +350,7 @@ Rules match the name of the source a branch copies from, using `*` and `?` wildc
 
 `dynamodb`, `redis`, and `generic` branches have no source name and can only be matched by `type`. Redis branches with `location: local` run on the user's machine, so policies do not apply to them. A PostgreSQL branch is blocked when any of its databases, including `additional_databases`, matches.
 
-When a name rule applies to a branch, the branch is also blocked if its source name cannot be read, or if it sets `copy.dump_args`, which can copy more databases than the source.
+When a name rule applies to a branch, the branch is also blocked if its source name cannot be read, or if it sets `copy.dump_args`, which can copy more databases than the source. On most SQL engines its row filters are limited too, see [Row filters under a name rule](#row-filters-under-a-name-rule).
 
 A user whose branch is blocked sees:
 
@@ -359,6 +359,41 @@ DB branch billing_main was blocked by mirrord policy restrict-billing. Ask your 
 ```
 
 The policy applies both when a branch is created and when a session uses an existing branch, whichever target created it, regardless of `appliesToCopyTargets`. Branches created by operator versions lower than 3.222.0 do not record their source names, so sessions cannot use them under a name rule. In a [multi-cluster](../using-mirrord/multi-cluster.md) setup, the cluster that builds a branch applies its own policies. That is the Default cluster, unless [`dbBranches.location`](../using-mirrord/multi-cluster.md#where-branches-are-built) is `target-cluster`: then put the policies on every cluster that can build branches.
+
+#### Row filters under a name rule
+
+From operator `3.251.0`, when a `databaseName` rule applies to a branch, a row `filter` in `copy.tables` must be a plain condition on the table's own columns. The operator cannot tell whether any other filter reads a blocked database, so it blocks the branch. This covers `pg`, `mysql`, `mariadb`, `mssql`, `cockroachdb`, and `clickhouse` branches, whatever the name of their source database.
+
+Comparisons, `AND`, `OR`, `NOT`, `LIKE`, `BETWEEN`, `IS NULL`, `IN` with a list of numbers or strings, and basic arithmetic all work. Write a space before a negative number, as in `id < -1`.
+
+| Blocked                                                                                | Write instead                                                                    |
+| -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Subqueries, `EXISTS`, `UNION`, such as `id IN (SELECT id FROM tenants)`                | The values themselves, such as `id IN (1, 2)`                                    |
+| Functions not in the list below, such as `dblink` or `joinGet`                         | A listed function, or a plain comparison                                         |
+| `EXTRACT(YEAR FROM created_at)`                                                        | `YEAR(created_at)`, or `DATE_PART('year', created_at)` on `pg` and `cockroachdb` |
+| `FROM` inside a function, such as `TRIM(LEADING ' ' FROM name)`                        | The form without it, such as `LTRIM(name)`                                       |
+| `CASE`                                                                                 | Conditions joined with `AND` and `OR`                                            |
+| Backslashes, also inside strings, such as `'^\d+$'`                                    | A pattern without them, such as `'^[0-9]+$'`                                     |
+| Comments, `IS DISTINCT FROM`, `ESCAPE`, `AT TIME ZONE`, `E'...'` and `$$...$$` strings | The condition without them                                                       |
+| Names with three parts, such as `public.users.id`                                      | The column name alone, such as `id`                                              |
+
+| Kind                  | Functions, and types with a length, in any case                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Text                  | `CHAR`, `CHAR_LENGTH`, `CONCAT`, `LEFT`, `LEN`, `LENGTH`, `LOWER`, `LTRIM`, `MD5`, `NVARCHAR`, `REPLACE`, `RIGHT`, `RTRIM`, `startsWith`, `SUBSTR`, `SUBSTRING`, `TRIM`, `UPPER`, `VARCHAR`                                                                                                                                                                                                                                                                                              |
+| Numbers               | `ABS`, `CEIL`, `CEILING`, `CRC32`, `DECIMAL`, `FLOOR`, `GREATEST`, `LEAST`, `MOD`, `NUMERIC`, `RAND`, `RANDOM`, `ROUND`                                                                                                                                                                                                                                                                                                                                                                  |
+| Dates                 | `CURDATE`, `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `DATE`, `DATEADD`, `DATEDIFF`, `DATEPART`, `DATETIME`, `DATE_ADD`, `DATE_FORMAT`, `DATE_PART`, `DATE_SUB`, `DATE_TRUNC`, `DAY`, `FROM_UNIXTIME`, `GETDATE`, `GETUTCDATE`, `HOUR`, `MINUTE`, `MONTH`, `NOW`, `SYSDATETIME`, `SYSUTCDATETIME`, `TIMESTAMP`, `toDate`, `toDateTime`, `today`, `toStartOfDay`, `toStartOfMonth`, `toYYYYMM`, `toYYYYMMDD`, `TO_DATE`, `TO_TIMESTAMP`, `UNIX_TIMESTAMP`, `UTC_TIMESTAMP`, `YEAR`, `yesterday` |
+| Conversion and `NULL` | `CAST`, `COALESCE`, `CONVERT`, `IF`, `IFNULL`, `ISNULL`, `NULLIF`                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| JSON                  | `JSON_EXTRACT`, `JSON_UNQUOTE`, `JSON_VALUE`                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+
+Put a column name in quotes if it is `from`, `join`, `select`, `table`, or `union`, or has anything other than English letters, digits, and `_`. Use backticks on `mysql` and `mariadb`, square brackets on `mssql`, and double quotes on the other engines.
+
+A user whose filter is blocked sees:
+
+```
+DB branch app_main was blocked by mirrord policy restrict-billing, which matches branches by source name: the operator cannot tell that the filter of table `users` reads only the source. Ask your cluster admin, or rewrite the filter in db_branches as a plain condition, such as `id > 10 AND name = 'alice'`, and delete the branch if it exists already
+```
+
+The rest of the message names the part of the filter that is not allowed. A branch keeps the filter it was created with, so after changing the filter, [destroy the branch](db-branching/management.md#destroy-branches).
 
 ## Restricting targets affected by mirrord policies
 
