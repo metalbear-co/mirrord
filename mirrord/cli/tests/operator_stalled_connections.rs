@@ -6,6 +6,7 @@ use std::{
     ops::Not,
     path::Path,
     process::{Output, Stdio},
+    time::{Duration, Instant},
 };
 
 use mirrord_command::resolve_tokio_command;
@@ -67,6 +68,9 @@ fn assert_failed_with(output: &Output, message: &str) {
 
 /// Runs `mirrord operator uninstall`, which downloads the manifest before it calls the cluster,
 /// behind a proxy that never answers the first connection and closes the later ones.
+///
+/// The first retry has to come within 20 seconds, since the limit on opening a connection ends the
+/// first try before the 30 seconds without a response do.
 #[tokio::test]
 async fn stalled_download_is_tried_again_and_then_fails() {
     let directory = tempfile::tempdir().unwrap();
@@ -81,16 +85,18 @@ async fn stalled_download_is_tried_again_and_then_fails() {
     tokio::pin!(command);
 
     let mut stalled = None;
+    let mut first_retry_after = None;
     let mut retries = 0;
     let output = loop {
         tokio::select! {
             output = &mut command => break output.unwrap(),
             connection = proxy.accept() => {
                 let (connection, _) = connection.unwrap();
-                if stalled.is_none() {
-                    stalled = Some(connection);
-                } else {
+                if let Some((_, since)) = &stalled {
+                    first_retry_after.get_or_insert_with(|| Instant::elapsed(since));
                     retries += 1;
+                } else {
+                    stalled = Some((connection, Instant::now()));
                 }
             }
         }
@@ -98,6 +104,11 @@ async fn stalled_download_is_tried_again_and_then_fails() {
 
     assert_failed_with(&output, "https://metalbear-co.github.io/charts/index.yaml");
     assert_eq!(retries, 2);
+    let first_retry_after = first_retry_after.unwrap();
+    assert!(
+        first_retry_after < Duration::from_secs(20),
+        "{first_retry_after:?}"
+    );
 }
 
 #[tokio::test]

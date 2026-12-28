@@ -37,14 +37,15 @@ pub(super) use uninstall::operator_uninstall;
 
 const USER_AGENT: &str = concat!("mirrord-cli/", env!("CARGO_PKG_VERSION"));
 
-/// How long a connection of [`http_client`] may take to open, through a proxy and with the TLS
-/// handshake. Shorter than [`HTTP_READ_TIMEOUT`], which also runs while the connection opens. The
-/// addresses of a host share this time, so when one does not answer, the next one is still tried.
-const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// How long a request of [`http_client`] may take until its response starts, and then how long the
 /// response may pause. A long download that keeps moving does not reach it.
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a connection of [`http_client`] may take to open, with the name lookup, a proxy and the
+/// TLS handshake. [`HTTP_READ_TIMEOUT`] also runs during this time, but an address that never
+/// answers can use all of it. When a host has several addresses of one IP version, each gets only
+/// a part of this limit, which usually leaves time to try the next one.
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long the cluster may send nothing before a request to it fails, including the time that the
 /// connection was idle before the request. Longer than the 60 seconds after which the Kubernetes
