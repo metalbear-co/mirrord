@@ -345,7 +345,7 @@ The Primary carries the preview's connections to the branch, so the clusters nee
 * Both targets have to be in namespaces of the same name, and both configs need the same branch `type`, `id` and, for PostgreSQL, `additional_databases`. Otherwise each service gets a branch of its own.
 * With [`dbBranches.location`](#where-branches-are-built) set to `default-cluster`, the service that runs on the Default cluster has to create the branch. Start it first, and don't start both with one `mirrord preview up`.
 * With `target-cluster`, two previews can start in any order. A local session has to start before the previews, because it can only use a branch on its own target's cluster.
-* A preview can use several branches that are on different clusters.
+* A preview can use several branches that are on different clusters. A preview without a target can only use branches on the Default cluster, where the branches it creates are built.
 * The branch stays up while such a preview uses it. After the preview ends, the branch expires after its own time-to-live, unless something else uses it.
 * While the Primary is down, the preview can't reach the branch, and reconnects once it is back. If the Primary stays down for longer than about 7 minutes, the branch can expire and its data is gone. A branch with a time-to-live over 15 minutes lasts at least half of it.
 * [Policies](../sharing-the-cluster/policies.md#db-branching-policy) of the cluster that builds the branch apply when it is created. Policies of the preview's cluster apply when the preview starts. With `replicas`, that is the cluster in the `operator.metalbear.co/preview-home-cluster` annotation.
