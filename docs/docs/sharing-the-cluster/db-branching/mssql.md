@@ -108,5 +108,5 @@ From operator `3.250.1`, a branch copies the rows of system-versioned (temporal)
 
 - Mode `all` copies the current rows and the history. With listed tables, a history table's old rows are copied only when you list it too, by its own name. A filter on the current table doesn't apply to it.
 - The history table must be in the `dbo` schema. If it is in another schema, use `schema` or `empty` mode and list only the current table.
-- If a view or function created `WITH SCHEMABINDING` reads the table, SQL Server can refuse the source's times, and the current rows get the time of the copy. If it reads the history, for example with `FOR SYSTEM_TIME`, the history table is empty too. The branch starts either way, and its setup log has SQL Server's reason.
-- The current table and its history are read one after the other. A row that changes in between can be in both, or its last version can be missing.
+- If a view or function created `WITH SCHEMABINDING` reads the table, SQL Server can refuse the source's times, and the current rows get the time of the copy. If it reads the history, for example with `FOR SYSTEM_TIME`, the history table can be empty too. The branch starts in both cases, and its setup log has SQL Server's reason.
+- The current table and its history are read one after the other. A row that changes in between can be in both, or its last old version can be missing.
