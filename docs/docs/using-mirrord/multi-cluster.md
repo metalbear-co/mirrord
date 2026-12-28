@@ -181,7 +181,9 @@ From operator `3.249.0`, `operator.multiCluster.dbBranches.location` in the Prim
 
 With `target-cluster`, turn on the branching value of the database's engine, such as `operator.pgBranching`, in the chart of the Primary, of the Default cluster and of every cluster that can build branches. The cluster that builds a branch must be able to reach the source database. When a branch's connection values are written literally in the config, the target's namespace must exist on the Default cluster too, which receives those values first.
 
-A session reads and writes its branch from the cluster that built it, so that cluster must have the session's target too. The Primary refuses a session whose target doesn't run there, and one whose branches are on different clusters. A branch stays on its cluster after the value changes.
+A session reads and writes its branch from the cluster that built it, so that cluster must have the session's target too. The Primary refuses a session whose target doesn't run there, and one whose branches are on different clusters. A preview doesn't have this limit, see [Previews With a Branch on Another Cluster](#previews-with-a-branch-on-another-cluster). A branch stays on its cluster after the value changes.
+
+With `default-cluster`, from operator `3.250.0`, a new branch whose target runs only on other clusters fails at once, and the error says what to change. Either start a service that runs on the Default cluster with the same branch `id` first, or set `target-cluster`.
 
 A Primary that runs workloads and isn't the Default cluster can't build a branch. When the branch would be built there, it fails, and the error says to deploy the target to the Default cluster too.
 
@@ -314,7 +316,7 @@ Most services behave identically everywhere, with small differences in where tem
 
 With `default-cluster`, a Temporal task matched on another cluster waits in that cluster's operator, and once the preview's session queue there reaches the [task buffer cap](../sharing-the-cluster/queue-splitting/temporal.md#task-buffer-cap), that cluster drops the preview's new matched tasks on operator `3.248.0` or later, while its deployed worker keeps getting its own. On operators `3.241.0` to `3.247.0`, that cluster's split instead stops polling the task queue for that task kind, its deployed worker included, until the preview ends. Everything else behaves the same in both modes. Previews do not read [`consumerCluster`](#splitting-from-one-cluster): they split on every cluster either way. With `replicas`, each cluster serves its own traffic and idles on it independently, and all replicas share one [branch database](../sharing-the-cluster/db-branching.md) - a write from any cluster is visible to all of them, and nothing reaches the source database.
 
-Replicas on other clusters reach the branch database through a tunnel between the operators, initiated by the Primary. Workload clusters need no route to the Default cluster, and no cluster credentials are ever placed in your namespaces.
+Replicas on other clusters than the branch's reach the branch database through a tunnel between the operators, initiated by the Primary. Workload clusters need no route to the branch's cluster, and no cluster credentials are ever placed in your namespaces.
 
 ![Preview replicas: every workload cluster serves its own traffic, and replicas reach the shared branch database through the operator tunnel](../.gitbook/assets/preview-h2.svg)
 
@@ -329,8 +331,22 @@ When the Default cluster doesn't have the target, the first cluster by name that
 * The cluster is picked when the preview starts and doesn't change. The `operator.metalbear.co/preview-home-cluster` annotation of the preview's `PreviewSession` on the Primary names it.
 * `operator.previewEnv` has to be on in the chart of every cluster that has the target.
 * A Primary that runs workloads and isn't the Default cluster can't run a preview. When the preview would run there, it fails, and the error says to deploy the target to the Default cluster too.
-* A preview with database branches runs where its branches were built, so it needs [`dbBranches.location`](#where-branches-are-built) set to `target-cluster`.
+* A preview with database branches runs on the cluster that built them when that cluster has the target. When it doesn't, the preview needs operator `3.250.0` or later, see [Previews With a Branch on Another Cluster](#previews-with-a-branch-on-another-cluster).
 * A preview with [Kafka branching](#kafka-branching-in-multi-cluster) still has its broker on the Default cluster and reaches it from there, so both clusters' charts need the Kafka values.
+
+### Previews With a Branch on Another Cluster
+
+From operator `3.250.0`, a preview can use a [branch database](../sharing-the-cluster/db-branching.md) that another cluster built, in both preview modes. Say `orders` runs only on cluster A, `billing` runs only on cluster B, and both should work on the same data. Start `orders` first, with a branch `id` of `checkout`, then preview `billing` with the same `id`. The branch stays on cluster A, the preview runs on cluster B, and both read and write the same database.
+
+The preview's pod connects to a local proxy, and the Primary carries each connection to the branch. The clusters need no route to each other, and the branch needs no load balancer. The Primary only lets a preview reach the branches it uses.
+
+* The Primary and the cluster that runs the preview need operator and Helm chart `3.250.0` or later. When the preview's cluster is older, the preview fails and the error names that cluster.
+* The cluster that runs the preview has to meet the same [requirements](multi-cluster-setup.md#preview-environment-replicas) as one that runs replicas: Kubernetes `1.29` or later, and egress to the operator's namespace on port `4980`.
+* With [`dbBranches.location`](#where-branches-are-built) set to `default-cluster`, start the service that runs on the Default cluster first. With `target-cluster`, any order works: the first service to start decides where the branch is built.
+* A preview can use several branches that are on different clusters.
+* The branch stays up while such a preview uses it. After the preview ends, the branch expires after its own `ttl_secs`, unless something else uses it.
+* [Policies](../sharing-the-cluster/policies.md) that restrict database branching are checked on the cluster that runs the preview.
+* A branch of a Redis Cluster works only from the cluster that built it, because its clients connect to the branch pod's own address.
 
 ### Code Sync in Multi-Cluster
 
