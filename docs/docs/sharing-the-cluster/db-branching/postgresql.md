@@ -115,7 +115,7 @@ The copy reads a partitioned table with all its partitions, also those whose row
 - Add a filter on the partition key that rules those partitions out, such as `"filter": "created_at >= '2026-01-01'"`.
 - List a pattern that matches every partition, such as `events*`.
 
-An entry that names a partitioned table doesn't follow [`dump_args`](#custom-dump-arguments). The rows of a partition that `--exclude-table-data` leaves out are copied, and the branch fails when `--exclude-table` or `--exclude-schema` keeps the partition itself off it. Rule the partition out with a filter too, or list only a pattern that matches the partitions, which follows `dump_args`.
+An entry or a pattern that matches a partitioned table but not its partitions doesn't follow [`dump_args`](#custom-dump-arguments). The rows of a partition that `--exclude-table-data` leaves out are copied, those of a partition that `--table` names are copied twice, and the branch fails when `--exclude-table` or `--exclude-schema` keeps the partition itself off it. Rule the partition out with a filter too, or list a pattern that matches the partitions as well, which follows `--exclude-table` and `--exclude-table-data`.
 
 From operator `3.250.1`, a row that several `copy.tables` entries cover is copied once. An earlier operator can copy it once per entry. An entry that names one partition decides over the entry of its partitioned table. Between two names for one table, such as `users` and `public.users`, a filter wins over no filter, and two filters copy the rows that match either. A filter with an `ORDER BY` or `LIMIT` is refused when another entry or a foreign partition holds some of that table's rows.
 
