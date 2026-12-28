@@ -80,7 +80,7 @@ pub struct SpannerBranchConfig {
 ///   migrations.
 ///
 ///   With `tables`, copies only the listed tables, with the rows their filters match. Requires
-///   operator 3.250.1 or later: an earlier one ignores `tables` and creates an empty database.
+///   operator 3.250.0 or later: an earlier one ignores `tables` and creates an empty database.
 ///
 /// - Schema
 ///
