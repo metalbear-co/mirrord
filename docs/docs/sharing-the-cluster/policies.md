@@ -350,7 +350,7 @@ Rules match the name of the source a branch copies from, using `*` and `?` wildc
 
 `dynamodb`, `redis`, and `generic` branches have no source name and can only be matched by `type`. Redis branches with `location: local` run on the user's machine, so policies do not apply to them. A PostgreSQL branch is blocked when any of its databases, including `additional_databases`, matches.
 
-When a name rule applies to a branch, the branch is also blocked if its source name cannot be read, or if it sets `copy.dump_args`, which can copy more databases than the source. From operator `3.251.0`, its row filters are limited too on most SQL engines, see [Row filters under a name rule](#row-filters-under-a-name-rule).
+When a name rule applies to a branch, the branch is also blocked if its source name cannot be read, or if it sets `copy.dump_args`, which can copy more databases than the source. From operator `3.250.0`, its row filters are limited too on most SQL engines, see [Row filters under a name rule](#row-filters-under-a-name-rule).
 
 A user whose branch is blocked sees:
 
@@ -362,7 +362,7 @@ The policy applies both when a branch is created and when a session uses an exis
 
 #### Row filters under a name rule
 
-From operator `3.251.0`, when a `databaseName` rule applies to a branch, a row `filter` in `copy.tables` must be a plain condition on the table's own columns. The operator cannot tell whether any other filter reads a blocked database, so it blocks the branch. This covers `pg`, `mysql`, `mariadb`, `mssql`, `cockroachdb`, and `clickhouse` branches, whatever the name of their source database.
+From operator `3.250.0`, when a `databaseName` rule applies to a branch, a row `filter` in `copy.tables` must be a plain condition on the table's own columns. The operator cannot tell whether any other filter reads a blocked database, so it blocks the branch. This covers `pg`, `mysql`, `mariadb`, `mssql`, `cockroachdb`, and `clickhouse` branches, whatever the name of their source database.
 
 Comparisons, `AND`, `OR`, `NOT`, `LIKE`, `BETWEEN`, `IS NULL`, `IS DISTINCT FROM`, `EXTRACT(YEAR FROM created_at)`, `IN` with a list of numbers or strings, and basic arithmetic all work. Write a space before a negative number, as in `id < -1`.
 
