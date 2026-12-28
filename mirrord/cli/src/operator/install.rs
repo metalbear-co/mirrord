@@ -1,6 +1,6 @@
 //! `mirrord operator install`, `signup` and `uninstall`: the operator lifecycle without helm.
 
-use std::{io::IsTerminal, ops::Not};
+use std::{io::IsTerminal, ops::Not, time::Duration};
 
 use inquire::{Confirm, InquireError};
 use kube::Client;
@@ -36,6 +36,10 @@ pub(crate) use telemetry::OperatorTelemetry;
 pub(super) use uninstall::operator_uninstall;
 
 const USER_AGENT: &str = concat!("mirrord-cli/", env!("CARGO_PKG_VERSION"));
+
+/// How long a server may send nothing before a request to it fails, the time that `mirrord login`
+/// gives the MetalBear app. A download that is slow but still moves does not reach it.
+const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) async fn operator_install(
     args: OperatorInstallArgs,
@@ -245,18 +249,24 @@ impl Connection {
         let release_namespace = kube_config.default_namespace.clone();
         let client = Client::try_from(kube_config)
             .map_err(|error| OperatorInstallError::KubeClient(Box::new(error)))?;
-        let http = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
-            .build()
-            .map_err(OperatorInstallError::HttpClient)?;
 
         Ok(Self {
             client,
-            http,
+            http: http_client()?,
             release_namespace,
             context,
         })
     }
+}
+
+/// The client for the requests to the MetalBear app and the downloads of the operator manifest.
+fn http_client() -> Result<reqwest::Client, OperatorInstallError> {
+    reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        // Without it, a request on a connection that stalls never ends.
+        .read_timeout(HTTP_READ_TIMEOUT)
+        .build()
+        .map_err(OperatorInstallError::HttpClient)
 }
 
 /// Asks the user to confirm a change to the cluster, so that a wrong current kubecontext does not
