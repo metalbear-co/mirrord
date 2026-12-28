@@ -665,8 +665,7 @@ impl ExecParams {
 // `mirrord exec` command
 #[derive(Args, Debug)]
 pub(super) struct ExecArgs {
-    /// Print a temporary link that reaches this session (Team or Enterprise, needs
-    /// `incoming.mode = "steal"`).
+    /// Print a temporary link that reaches this session (Team or Enterprise).
     #[arg(long)]
     pub share: bool,
 
