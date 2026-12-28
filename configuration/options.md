@@ -1,7 +1,7 @@
 ---
 title: Configuration Options
 date: 2023-05-17T12:59:39.000Z
-lastmod: 2026-12-24T00:00:00.000Z
+lastmod: 2026-12-28T00:00:00.000Z
 draft: false
 images: []
 menu:
@@ -3367,9 +3367,9 @@ For example, this filter steals HTTP requests to `/api/my-endpoint`, or requests
 }
 ```
 
-A session started with [`share`](#root-share) steals a request that matches the filter above,
-or that carries the session key in `baggage` (see [`key`](#root-key)). The examples above
-describe the filter on its own.
+In mode `"steal"`, a session started with [`share`](#root-share) steals a request that matches
+the filter above, or that carries the session key in `baggage` (see [`key`](#root-key)). The
+examples above describe the filter on its own.
 
 ##### feature.network.incoming.http_filter.all_of {#feature-network-incoming-http_filter-all_of}
 
@@ -3795,8 +3795,9 @@ Can be set to either `"mirror"` (default), `"steal"` or `"off"`.
    on a port is HTTP (in a best-effort kind of way, not guaranteed to be HTTP), and steals the
    traffic on the port if it is HTTP;
 
-A session started with [`share`](#root-share) steals only the HTTP requests that carry its
-session key (see [`key`](#root-key)), plus the requests that match its `http_filter`.
+A session in mode `"steal"` started with [`share`](#root-share) steals only the HTTP requests
+that carry its session key (see [`key`](#root-key)), plus the requests that match its
+`http_filter`.
 
 ##### feature.network.incoming.on_concurrent_steal {#feature-network-incoming-on_concurrent_steal}
 
@@ -5018,16 +5019,18 @@ The recommended use is to propagate it in W3C `baggage` or `tracestate`, then fi
 }
 ```
 
-A session started with [`share`](#root-share) doesn't need that `header_filter`, because
-it filters on its key on its own: it steals the HTTP requests whose W3C `baggage` header is
-exactly `mirrord-session=<key>`, because share-ingress sets that header on every request
-it forwards, replacing any `baggage` the request had. A custom `http_filter` still applies,
-so a shared session steals a request that matches the filter or that carries the key.
-Without a custom filter, a shared session steals only the requests that carry the key, not
-the whole port. `http_filter.ports` still limits the ports. A session without `share`
-keeps its configured filter, so a service that the shared service calls, such as
-`payments` behind a shared `web`, runs without `share` and with the `header_filter` above,
-which also matches a `baggage` header that carries other members.
+A session in mode `"steal"` started with [`share`](#root-share) doesn't need that
+`header_filter`, because it filters on its key on its own: it steals the HTTP requests whose
+W3C `baggage` header is exactly `mirrord-session=<key>`, because share-ingress sets that
+header on every request it forwards, replacing any `baggage` the request had. A custom
+`http_filter` still applies, so a shared session steals a request that matches the filter or
+that carries the key. Without a custom filter, a shared session steals only the requests
+that carry the key, not the whole port. `http_filter.ports` still limits the ports. A shared
+session in mode `"mirror"` or `"off"` steals nothing, and gets the link's requests from the
+operator. A session without `share` keeps its configured filter, so a service that the
+shared service calls, such as `payments` behind a shared `web`, runs without `share` and
+with the `header_filter` above, which also matches a `baggage` header that carries other
+members.
 
 The key of a shared session may hold only printable ASCII characters other than a space,
 `"`, `%`, `,`, `;` and `\`, because share-ingress sends it as it is in `baggage`, where
@@ -5139,24 +5142,33 @@ Defaults to the MetalBear Cloud sessions-manager,
 ## share {#root-share}
 
 Prints a temporary HTTPS link to this session. People who open the link reach the service
-on your machine, and the target's own service in the cluster whenever a request doesn't
-reach your machine, so the cluster's access rules for share links protect both. Needs the
-Team or Enterprise mirrord operator, share-ingress in the cluster, and
-`feature.network.incoming.mode` set to `"steal"`. Share links don't work with
-`feature.copy_target` yet.
+on your machine. The cluster's access rules for share links decide who can open it. Needs
+the Team or Enterprise mirrord operator and share-ingress in the cluster. Share links don't
+work with `feature.copy_target` yet.
 
-The link reaches the target through the Kubernetes Service named after it, so the namespace
-must have a Service with the target's name, such as Service `web` for target
-`deployment/web`. The link opens the first port in `feature.network.incoming.ports` that
-this Service exposes: with `ports = [3000, 9000]` and a Service that exposes only 9000, the
-link opens 9000. Without that list, the link opens one of the ports that the target
-container declares, that mirrord steals and that the Service leads to: the one behind the
-Service's port 80, or else behind the Service's first such port. mirrord prints the link
-before your application starts. Requests through the link reach your application while it
-listens on that port, and the service running in the cluster otherwise: before your
-application listens, after it stops listening, until the session ends after mirrord exits,
-and on target pods that the session's agent doesn't run on. The link lasts as long as the
-session; starting the session again creates a different link.
+The link needs a Kubernetes Service named after the target, such as Service `web` for target
+`deployment/web`, which picks the link's port. The link opens the first port in
+`feature.network.incoming.ports` that this Service exposes: with `ports = [3000, 9000]` and
+a Service that exposes only 9000, the link opens 9000. Without that list, the link opens one
+of the ports that the target container declares, that
+`feature.network.incoming.ignore_ports` doesn't list and that the Service leads to: the one
+behind the Service's port 80, or else behind the Service's first such port. In mode
+`"steal"`, the port must also be in `feature.network.incoming.http_filter.ports` when that
+list is set. mirrord prints the link before your application starts. The link lasts as long
+as the session; starting the session again creates a different link.
+
+With an operator and a share-ingress that deliver share-link requests to the session
+itself, the link works in every `feature.network.incoming.mode`, and its requests never
+reach the target. They reach your application while it listens on the link's port, and get
+an error page otherwise: before your application listens, after it stops listening, and
+until the session ends after mirrord exits. While mirrord runs, the error page names the
+ports your application listens on.
+
+With an older operator or share-ingress, the link needs `feature.network.incoming.mode`
+set to `"steal"`, and its requests reach the service running in the cluster whenever they
+don't reach your application: in the cases above, and on target pods that the session's
+agent doesn't run on. The cluster's access rules for share links then protect that service
+too.
 
 `mirrord exec --share` turns it on, and so does the environment variable
 `MIRRORD_SHARE=true`. Other commands, such as `mirrord dump` and `mirrord port-forward`,
