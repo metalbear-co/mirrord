@@ -94,6 +94,8 @@ From operator `3.250.0`, filtering can also be combined with `"mode": "empty"`, 
 - A function tied to a table you didn't list, by an argument or return value of its row type or by a `BEGIN ATOMIC` body, is left out, with the defaults, checks and generated columns of listed tables that use it. If an index or a row-level security policy uses it, the branch fails to start, and so it does when a listed table has a column of that row type. List that table too, or use `schema` mode.
 - If your application or its migrations create the listed tables, or types and functions that the source has, remove `tables` to keep starting from an empty database.
 
+From operator `3.250.0`, if a policy blocks databases of this engine by name, only plain conditions are allowed as filters. See [Row filters under a name rule](../policies.md#row-filters-under-a-name-rule).
+
 Note: Filtering is not compatible with `"mode": "all"`.
 If both are specified, mirrord ignores the `tables` configuration.
 
@@ -104,7 +106,7 @@ From operator `3.248.0`, a filter is refused when it has:
 - a `?` or `&>` operator with no space after it,
 - a backslash in a `b'...'`, `x'...'` or `n'...'` string.
 
-The branch then fails when it copies data, with a message that names the entry (``the filter of '<table>' in `copy.tables` ``) and says what to change. When `connection_settings` or the source sets `standard_conforming_strings` to `off`, a plain string with a backslash and a `U&'...'` string are refused too. Write the string as `E'...'`, which reads a backslash as an escape (a `U&'...'` string's `\XXXX` becomes `\uXXXX` there), or set `standard_conforming_strings` to `on` in `connection_settings`, which reads every backslash in a plain string as a plain character.
+The branch then fails when it copies data, with a message that names the entry (``the filter of '<table>' in `copy.tables` ``) and says what to change. When `connection_settings` or the source sets `standard_conforming_strings` to `off`, a plain string with a backslash and a `U&'...'` string are refused too. Write the string as `E'...'`, which reads a backslash as an escape (a `U&'...'` string's `\XXXX` becomes `\uXXXX` there), or set `standard_conforming_strings` to `on` in `connection_settings`, which reads every backslash in a plain string as a plain character. Neither helps under a policy that blocks databases by name: from operator `3.250.0` it blocks every filter with a backslash or an `E'...'` string, so rewrite the filter without them.
 
 From operator `3.248.0`, a filtered copy of a table that other tables inherit from with `INHERITS` (not a partitioned table) copies only that table's own rows. Add each child table to `copy.tables` to copy its rows too, and each child of a child as well. A branch that an earlier operator created keeps the children's rows in the parent until it is recreated.
 

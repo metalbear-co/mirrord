@@ -394,8 +394,6 @@ fn insert_open_file(local_fd: RawFd, file: RemoteFile) -> Detour<()> {
 /// creates a directory stream for the `remote_fd` in the agent
 #[mirrord_layer_macro::instrument(level = "trace", ret)]
 pub(crate) fn fdopendir(fd: RawFd) -> Detour<usize> {
-    // usize == ptr size
-    // we don't return a pointer to an address that contains DIR
     let remote_file_fd = OPEN_FILES
         .lock()?
         .get(&fd)
@@ -409,12 +407,8 @@ pub(crate) fn fdopendir(fd: RawFd) -> Detour<usize> {
     let OpenDirResponse { fd: remote_dir_fd } =
         common::make_proxy_request_with_response(open_dir_request)??;
 
-    let local_dir_fd = create_local_fake_file(remote_dir_fd)?;
-    OPEN_DIRS.insert(local_dir_fd as usize, remote_dir_fd, fd)?;
-
-    // Let it stay in OPEN_FILES, as some functions might use it in comibination with dirfd
-
-    Ok(local_dir_fd as usize)
+    // Let `fd` stay in OPEN_FILES, as some functions might use it in combination with dirfd
+    OPEN_DIRS.insert(remote_dir_fd, fd)
 }
 
 #[mirrord_layer_macro::instrument(level = "trace", ret)]
